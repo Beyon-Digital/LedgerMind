@@ -6,6 +6,7 @@
 
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use serde_json::Value;
+use uuid::Uuid;
 
 use crate::tax::types::{TaxCode, TaxComponentSpec, TaxDirection};
 
@@ -31,24 +32,88 @@ pub fn uses_input_accounts(source: Option<TaxSource>, direction: TaxDirection) -
     direction == TaxDirection::Input && !matches!(source, None | Some(TaxSource::Original))
 }
 
+/// The line an `ORIGINAL` line mirrors: its `source_line_ref` names the
+/// issued line it corrects (requirement 2.9). Any other line mirrors nothing.
+pub fn original_line_of(source: Option<TaxSource>, source_line_ref: Option<&str>) -> Option<Uuid> {
+    if source != Some(TaxSource::Original) {
+        return None;
+    }
+    source_line_ref.and_then(|r| r.parse().ok())
+}
+
 /// Load a line's tax code the way its tax source and the document's
-/// direction say it posts: [`load_tax_code`] for a legacy or `ORIGINAL`
-/// line or any `OUTPUT` line, and the same code with each component moved to
-/// its input account (when it has one) for every other `INPUT` line.
+/// direction say it posts:
+/// * an `ORIGINAL` line (`original_line` names the issued line it mirrors)
+///   keeps the code's identity and inclusive flag but takes its components
+///   (name, rate and account) from that line's `commercial_line_taxes` rows,
+///   never from the current code row, so a note, a void or a replacement
+///   reverses tax where the original posted it whatever a later upgrade did
+///   to the code (requirements 2.9, 6.7);
+/// * a legacy line, and any `OUTPUT` line, load through [`load_tax_code`];
+/// * every other `INPUT` line moves each component to its input account when
+///   it has one (requirement 6.3).
 pub async fn load_tax_code_settled(
     tx: &DatabaseTransaction,
     code: &str,
     source: Option<TaxSource>,
     direction: TaxDirection,
+    original_line: Option<Uuid>,
 ) -> Result<Option<TaxCode>, DocumentError> {
-    let loaded = load_tax_code(tx, code).await?;
-    Ok(loaded.map(|c| {
-        if uses_input_accounts(source, direction) {
-            c.with_input_accounts()
-        } else {
-            c
+    let Some(mut loaded) = load_tax_code(tx, code).await? else {
+        return Ok(None);
+    };
+    if source == Some(TaxSource::Original) {
+        if let Some(line_id) = original_line {
+            let components = original_components(tx, &line_id, &loaded).await?;
+            if !components.is_empty() {
+                loaded.components = components;
+            }
         }
-    }))
+        return Ok(Some(loaded));
+    }
+    if uses_input_accounts(source, direction) {
+        loaded = loaded.with_input_accounts();
+    }
+    Ok(Some(loaded))
+}
+
+/// The components an issued line was taxed with, rebuilt from its tax rows in
+/// component order. A row stores no compounding flag, so it is taken from the
+/// code's component of the same name (a component the code no longer has
+/// does not compound).
+async fn original_components(
+    tx: &DatabaseTransaction,
+    line_id: &Uuid,
+    code: &TaxCode,
+) -> Result<Vec<TaxComponentSpec>, DocumentError> {
+    let rows = tx
+        .query_all(rowutil::stmt(
+            "SELECT component_name, rate, account_number \
+             FROM commercial_line_taxes \
+             WHERE line_id = $1::uuid AND tax_code = $2::varchar \
+             ORDER BY component_ordinal",
+            vec![line_id.to_string().into(), code.code.clone().into()],
+        ))
+        .await
+        .map_err(DocumentError::storage)?;
+    rows.iter()
+        .map(|row| {
+            let name = rowutil::req_str(row, "component_name")?;
+            let compound = code
+                .components
+                .iter()
+                .find(|c| c.name == name)
+                .map(|c| c.compound)
+                .unwrap_or(false);
+            Ok(TaxComponentSpec {
+                name,
+                rate: rowutil::req_str(row, "rate")?,
+                account_number: rowutil::req_str(row, "account_number")?,
+                input_account_number: None,
+                compound,
+            })
+        })
+        .collect()
 }
 
 /// Load a tax code by `code` inside the transaction — decoded into the

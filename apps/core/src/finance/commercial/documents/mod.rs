@@ -18,6 +18,7 @@ pub mod corrections;
 pub mod ddl;
 pub mod determine;
 pub mod digest;
+pub mod draft_tax;
 pub mod drafts;
 pub mod error;
 pub mod issue;

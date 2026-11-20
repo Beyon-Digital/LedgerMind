@@ -96,6 +96,7 @@ impl TestDraftTool {
 
 fn spec_from(payload: &Value, party: Uuid, book: Uuid) -> dty::DraftSpec {
     dty::DraftSpec {
+        tax: Default::default(),
         kind: dty::DocumentKind::Invoice,
         party_id: party,
         book_id: book,
@@ -110,6 +111,7 @@ fn spec_from(payload: &Value, party: Uuid, book: Uuid) -> dty::DraftSpec {
         memo: payload["memo"].as_str().unwrap_or_default().into(),
         source_channel: "API".into(),
         lines: vec![dty::DraftLineSpec {
+            tax: Default::default(),
             catalog_item_id: None,
             description: "Consulting".into(),
             quantity: "1.00000000".into(),

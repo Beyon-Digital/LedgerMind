@@ -65,9 +65,15 @@ async fn recalculate(
     for line in lines {
         let tax_code = match &line.tax_code {
             Some(code) => Some(
-                super::tax::load_tax_code_settled(tx, code, line.tax_source, direction)
-                    .await?
-                    .ok_or_else(|| DocumentError::dependency(format!("tax_code_missing:{code}")))?,
+                super::tax::load_tax_code_settled(
+                    tx,
+                    code,
+                    line.tax_source,
+                    direction,
+                    super::tax::original_line_of(line.tax_source, line.source_line_ref.as_deref()),
+                )
+                .await?
+                .ok_or_else(|| DocumentError::dependency(format!("tax_code_missing:{code}")))?,
             ),
             None => None,
         };

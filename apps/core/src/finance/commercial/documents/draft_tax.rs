@@ -1,0 +1,1109 @@
+//! Tax settlement of draft lines on every path that drafts a document (roadmap
+//! Phase 5c, spec `india-tax-determination`, slice 4b: requirements 1.1, 1.2,
+//! 1.8, 1.9, 2.9 to 2.11, 3.1 to 3.7 and 3.9).
+//!
+//! The pure decisions live in [`super::determine`]; this module is the I/O
+//! around them:
+//!
+//! * [`HeaderTax`] is the draft's own tax state kept in its header `detail`
+//!   (the tax date and the place-of-supply override);
+//! * [`load_document_facts`] reads the counterparty and the items a line names;
+//! * [`for_draft`] settles every line of a draft: a line that mirrors an issued
+//!   line is `ORIGINAL`, a source-attested line is `MANUAL`, every other line is
+//!   determined against the entity's one determining registration and settled
+//!   with the caller's choice;
+//! * [`resettle`] re-settles the saved lines of a draft in place when its
+//!   party, place of supply or tax date changed;
+//! * [`preview_view`] reads back what was settled, with the candidates and
+//!   whether determining again now would give another answer.
+//!
+//! Nothing here runs for a tenant without a determining registration beyond one
+//! registry read: every such line is `NOT_DETERMINED` with the caller's code
+//! exactly as it was before this phase (requirement 1.2).
+
+use std::collections::{HashMap, HashSet};
+
+use sea_orm::{ConnectionTrait, DatabaseTransaction};
+use serde_json::{json, Map, Value};
+use uuid::Uuid;
+
+use crate::finance::authorization::ResolvedExecutionContext;
+use crate::finance::commands::uow;
+use crate::finance::commercial::master_data::types::{AddressKind, CatalogItemKind};
+use crate::finance::context::AccountingDate;
+use crate::tax::registrations::{RegistrationSelector, Resolver};
+use crate::tax::types::TaxDirection;
+use crate::tax::TaxError;
+
+use super::determine::{
+    audit_note, determine, settle, valid_reason, AddressFacts, Determination, Determined,
+    ItemFacts, LineFacts, PartyFacts, PosOverride, Settled, TaxCarry, TaxChoice,
+};
+use super::error::DocumentError;
+use super::rows;
+use super::rowutil as ru;
+use super::types::*;
+
+fn tax_err(e: TaxError) -> DocumentError {
+    DocumentError::dependency(format!("tax_resolution:{e}"))
+}
+
+// ----------------------------------------------------------------------
+// The draft's own tax state
+// ----------------------------------------------------------------------
+
+/// A place-of-supply override as it is stored (requirement 3.7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredPlace {
+    /// `export` or a two-digit GST state code.
+    pub value: String,
+    pub reason: String,
+    /// The kind of principal that set it.
+    pub set_by: String,
+}
+
+/// The tax state of a draft header, kept in `detail.tax`:
+/// `{"date": "2025-08-14", "place_of_supply": {"value": "27", "reason": "…",
+/// "set_by": "USER"}}`. The header guard freezes it once the document issues.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HeaderTax {
+    /// The date determination runs for, `YYYY-MM-DD` (requirement 1.8).
+    pub date: Option<String>,
+    pub place: Option<StoredPlace>,
+}
+
+impl HeaderTax {
+    /// The state a header's `detail` holds.
+    pub fn from_detail(detail: &Value) -> Self {
+        let tax = detail.get("tax");
+        let text = |v: Option<&Value>, key: &str| {
+            v.and_then(|v| v.get(key))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        };
+        let place = tax.and_then(|t| t.get("place_of_supply")).and_then(|p| {
+            Some(StoredPlace {
+                value: text(Some(p), "value")?,
+                reason: text(Some(p), "reason").unwrap_or_default(),
+                set_by: text(Some(p), "set_by").unwrap_or_default(),
+            })
+        });
+        HeaderTax {
+            date: text(tax, "date"),
+            place,
+        }
+    }
+
+    /// A state that only carries the tax date (corrections draft and issue in
+    /// one command, so the issue date is the tax date by construction).
+    pub fn on(date: &AccountingDate) -> Self {
+        HeaderTax {
+            date: Some(date.to_db_string()),
+            place: None,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.date.is_none() && self.place.is_none()
+    }
+
+    /// The `tax` object stored in the header's detail.
+    pub fn to_json(&self) -> Value {
+        let mut map = Map::new();
+        if let Some(date) = &self.date {
+            map.insert("date".into(), json!(date));
+        }
+        if let Some(place) = &self.place {
+            map.insert(
+                "place_of_supply".into(),
+                json!({
+                    "value": place.value,
+                    "reason": place.reason,
+                    "set_by": place.set_by,
+                }),
+            );
+        }
+        Value::Object(map)
+    }
+
+    /// The whole `detail` of a new draft header: empty when nothing was said.
+    pub fn detail(&self) -> Value {
+        if self.is_empty() {
+            json!({})
+        } else {
+            json!({ "tax": self.to_json() })
+        }
+    }
+
+    /// The patch an update merges into the header's detail (`detail || patch`):
+    /// the whole new `tax` object when it changed, nothing otherwise.
+    pub fn patch_from(&self, new: &HeaderTax) -> Value {
+        if self == new {
+            json!({})
+        } else {
+            json!({ "tax": new.to_json() })
+        }
+    }
+
+    /// This state with `intent` applied (requirements 3.7 and 3.9): a tax date
+    /// replaces the stored one; a place-of-supply override must be `export` or
+    /// a two-digit GST state code and needs a reason of 1 to 500 characters;
+    /// the value `auto` removes an earlier override.
+    pub fn apply(
+        &self,
+        intent: &HeaderTaxIntent,
+        principal_kind: &str,
+    ) -> Result<HeaderTax, DocumentError> {
+        let mut next = self.clone();
+        if let Some(date) = &intent.tax_date {
+            next.date = Some(date.to_db_string());
+        }
+        if let Some(place) = &intent.place_of_supply {
+            if place.value.trim().eq_ignore_ascii_case("auto") {
+                next.place = None;
+            } else {
+                let value = match PosOverride::parse(&place.value) {
+                    Some(PosOverride::Export) => "export".to_string(),
+                    Some(PosOverride::State(code)) => code,
+                    None => return Err(DocumentError::forbidden("place_of_supply_invalid")),
+                };
+                let reason = valid_reason(place.reason.as_deref())
+                    .ok_or_else(|| DocumentError::forbidden("place_of_supply_reason_required"))?;
+                next.place = Some(StoredPlace {
+                    value,
+                    reason,
+                    set_by: principal_kind.to_string(),
+                });
+            }
+        }
+        Ok(next)
+    }
+
+    /// The date determination runs for and where it came from: the draft's
+    /// own, else today (UTC).
+    pub fn tax_date(&self) -> (String, &'static str) {
+        match &self.date {
+            Some(date) => (date.clone(), "draft"),
+            None => (
+                chrono::Utc::now()
+                    .date_naive()
+                    .format("%Y-%m-%d")
+                    .to_string(),
+                "today",
+            ),
+        }
+    }
+
+    pub fn place_override(&self) -> Option<PosOverride> {
+        self.place
+            .as_ref()
+            .and_then(|p| PosOverride::parse(&p.value))
+    }
+}
+
+// ----------------------------------------------------------------------
+// Facts
+// ----------------------------------------------------------------------
+
+/// What determination reads about a document's counterparty and items.
+#[derive(Debug, Clone, Default)]
+pub struct DocFacts {
+    pub party: PartyFacts,
+    pub items: HashMap<Uuid, ItemFacts>,
+}
+
+/// Read the counterparty (stored treatment, GSTIN, primary address of each
+/// kind) and the items (kind, tax category, HSN/SAC) a document names,
+/// scoped to the entity (requirements 1.4, 1.5, 9.1). A party or item that is
+/// not found simply has no facts: unknown never removes a candidate.
+pub async fn load_document_facts(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    party_id: Option<Uuid>,
+    item_ids: &[Uuid],
+) -> Result<DocFacts, DocumentError> {
+    let mut facts = DocFacts::default();
+    if let Some(party_id) = party_id {
+        let entity = entity_id.to_string();
+        let party = party_id.to_string();
+        let treatment = tx
+            .query_one(ru::stmt(
+                "SELECT tax_treatment FROM parties \
+                 WHERE entity_id = $1::uuid AND party_id = $2::uuid",
+                vec![entity.clone().into(), party.clone().into()],
+            ))
+            .await
+            .map_err(DocumentError::storage)?
+            .map(|r| ru::opt_str(&r, "tax_treatment"))
+            .transpose()?
+            .flatten();
+        let gstin = tx
+            .query_one(ru::stmt(
+                "SELECT identity_value FROM party_tax_identities \
+                 WHERE entity_id = $1::uuid AND party_id = $2::uuid \
+                   AND jurisdiction = 'IN' AND upper(identity_type) = 'GSTIN' \
+                 ORDER BY identity_type LIMIT 1",
+                vec![entity.clone().into(), party.clone().into()],
+            ))
+            .await
+            .map_err(DocumentError::storage)?
+            .map(|r| ru::opt_str(&r, "identity_value"))
+            .transpose()?
+            .flatten();
+        let mut addresses = Vec::new();
+        for row in tx
+            .query_all(ru::stmt(
+                "SELECT address_kind, country_code, region FROM party_addresses \
+                 WHERE entity_id = $1::uuid AND party_id = $2::uuid AND is_primary \
+                 ORDER BY address_kind, created_at, address_id",
+                vec![entity.into(), party.into()],
+            ))
+            .await
+            .map_err(DocumentError::storage)?
+        {
+            let Some(kind) = AddressKind::parse(&ru::req_str(&row, "address_kind")?) else {
+                continue;
+            };
+            addresses.push(AddressFacts {
+                kind,
+                country: ru::req_str(&row, "country_code")?,
+                region: ru::opt_str(&row, "region")?,
+            });
+        }
+        facts.party = PartyFacts::from_stored(treatment.as_deref(), gstin.as_deref(), addresses);
+    }
+    if !item_ids.is_empty() {
+        let ids: Vec<String> = item_ids.iter().map(Uuid::to_string).collect();
+        for row in tx
+            .query_all(ru::stmt(
+                "SELECT catalog_item_id::text AS catalog_item_id, item_kind, \
+                        tax_category, hsn_sac \
+                 FROM catalog_items \
+                 WHERE entity_id = $1::uuid AND catalog_item_id::text = ANY($2::text[])",
+                vec![entity_id.to_string().into(), ids.into()],
+            ))
+            .await
+            .map_err(DocumentError::storage)?
+        {
+            let Some(kind) = CatalogItemKind::parse(&ru::req_str(&row, "item_kind")?) else {
+                continue;
+            };
+            facts.items.insert(
+                ru::req_uuid(&row, "catalog_item_id")?,
+                ItemFacts {
+                    category: ru::opt_str(&row, "tax_category")?,
+                    hsn_sac: ru::opt_str(&row, "hsn_sac")?,
+                    kind,
+                },
+            );
+        }
+    }
+    Ok(facts)
+}
+
+// ----------------------------------------------------------------------
+// Settlement
+// ----------------------------------------------------------------------
+
+/// The draft a settlement is for.
+#[derive(Debug, Clone)]
+pub struct TaxDoc<'a> {
+    pub header_id: Uuid,
+    pub kind: DocumentKind,
+    pub party_id: Option<Uuid>,
+    /// The issued document a correction draft corrects.
+    pub original_header_id: Option<Uuid>,
+    pub tax: &'a HeaderTax,
+}
+
+/// What a caller says about one line.
+#[derive(Debug, Clone)]
+pub struct LineInput<'a> {
+    pub ordinal: i32,
+    pub catalog_item_id: Option<Uuid>,
+    pub tax_code: Option<&'a str>,
+    pub source_line_ref: Option<&'a str>,
+    pub intent: &'a LineTaxIntent,
+}
+
+impl<'a> LineInput<'a> {
+    pub fn of_spec(ordinal: i32, spec: &'a DraftLineSpec) -> Self {
+        LineInput {
+            ordinal,
+            catalog_item_id: spec.catalog_item_id,
+            tax_code: spec.tax_code.as_deref(),
+            source_line_ref: spec.source_line_ref.as_deref(),
+            intent: &spec.tax,
+        }
+    }
+}
+
+/// How one line's tax was settled, with the record kept on the line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LineSettlement {
+    pub settled: Settled,
+    /// The line's `tax_determination` (requirement 1.9).
+    pub record: Value,
+    /// The issued line an `ORIGINAL` line mirrors.
+    pub original_line_id: Option<Uuid>,
+}
+
+impl LineSettlement {
+    fn new(settled: Settled, record: Value) -> Self {
+        LineSettlement {
+            settled,
+            record,
+            original_line_id: None,
+        }
+    }
+}
+
+fn not_engaged_record() -> Value {
+    json!({ "reason": NO_DETERMINING_REGISTRATION })
+}
+
+fn line_choice(input: &LineInput<'_>) -> Result<TaxChoice, DocumentError> {
+    match (input.tax_code, input.intent.choice) {
+        (Some(_), Some(_)) => Err(DocumentError::forbidden(format!(
+            "tax_choice_conflict:{}",
+            input.ordinal
+        ))),
+        (Some(code), None) => Ok(TaxChoice::Code(code.to_string())),
+        (None, Some(TaxChoiceSpec::NoTax)) => Ok(TaxChoice::NoTax),
+        (None, None) => Ok(TaxChoice::Auto),
+    }
+}
+
+/// The resolver plus everything determination reads for one document.
+struct Engine {
+    resolver: Resolver,
+    engaged: bool,
+    facts: DocFacts,
+    direction: TaxDirection,
+    tax_date: String,
+    place: Option<PosOverride>,
+}
+
+impl Engine {
+    async fn load_resolver(
+        tx: &DatabaseTransaction,
+        entity_id: Uuid,
+    ) -> Result<Resolver, DocumentError> {
+        Resolver::load_tx(tx, Some(entity_id), RegistrationSelector::default())
+            .await
+            .map_err(tax_err)
+    }
+
+    fn new(resolver: Resolver, doc: &TaxDoc<'_>, facts: DocFacts) -> Self {
+        Engine {
+            engaged: !resolver.determining().is_empty(),
+            resolver,
+            facts,
+            direction: super::tax::direction_of(doc.kind),
+            tax_date: doc.tax.tax_date().0,
+            place: doc.tax.place_override(),
+        }
+    }
+
+    fn determine(&self, item: Option<Uuid>) -> Result<Determination, DocumentError> {
+        determine(
+            &self.resolver,
+            &LineFacts {
+                direction: self.direction,
+                party: &self.facts.party,
+                item: item.and_then(|id| self.facts.items.get(&id)),
+                place_override: self.place.as_ref(),
+                tax_date: &self.tax_date,
+            },
+        )
+        .map_err(tax_err)
+    }
+}
+
+/// A code a person chose must exist, be active and be in force on the tax
+/// date (requirement 3.5).
+async fn ensure_code_usable(
+    tx: &DatabaseTransaction,
+    ordinal: i32,
+    code: &str,
+    tax_date: &str,
+) -> Result<(), DocumentError> {
+    let Some(loaded) = super::tax::load_tax_code(tx, code).await? else {
+        return Err(DocumentError::forbidden(format!(
+            "tax_code_unknown:{ordinal}:{code}"
+        )));
+    };
+    if !loaded.is_active {
+        return Err(DocumentError::forbidden(format!(
+            "tax_code_inactive:{ordinal}:{code}"
+        )));
+    }
+    let before = loaded
+        .effective_from
+        .as_deref()
+        .is_some_and(|from| tax_date < from);
+    let after = loaded
+        .effective_to
+        .as_deref()
+        .is_some_and(|to| tax_date > to);
+    if before || after {
+        return Err(DocumentError::forbidden(format!(
+            "tax_code_not_in_force:{ordinal}:{code}:{tax_date}"
+        )));
+    }
+    Ok(())
+}
+
+fn with_carry(mut record: Value, carry: Option<&TaxCarry>) -> Value {
+    if let (Value::Object(map), Some(carry)) = (&mut record, carry) {
+        let (kind, label) = match carry {
+            TaxCarry::Source { label } => ("source", label),
+            TaxCarry::Attested { label } => ("attested", label),
+        };
+        map.insert("carry".into(), json!({ "kind": kind, "label": label }));
+    }
+    record
+}
+
+/// Settle a line that names a line of the corrected original (requirement
+/// 2.9). Under a determining registration it is `ORIGINAL` when the choice is
+/// automatic or the original's code, and an `OVERRIDE` against the original's
+/// code otherwise (a reason is required). Without one nothing changes from
+/// before this phase except that a line that keeps the original's own code is
+/// `ORIGINAL`, so it reverses where the original posted.
+fn settle_original(
+    engaged: bool,
+    input: &LineInput<'_>,
+    choice: &TaxChoice,
+    original: &DocumentLine,
+) -> Result<Option<LineSettlement>, DocumentError> {
+    let original_code = original.tax_code.clone();
+    let keeps = match choice {
+        TaxChoice::Code(code) => original_code.as_deref() == Some(code.as_str()),
+        TaxChoice::Auto => original_code.is_none(),
+        TaxChoice::NoTax => false,
+    };
+    if !engaged && !keeps {
+        return Ok(None);
+    }
+    let record = json!({
+        "outcome": "original",
+        "original_line_id": original.line_id.to_string(),
+        "code": original_code,
+    });
+    if !engaged {
+        return Ok(Some(LineSettlement {
+            settled: Settled {
+                source: TaxSource::Original,
+                code: original_code.clone(),
+                determined_code: original_code.clone(),
+                determined: original_code.clone().unwrap_or_else(|| "untaxed".into()),
+                reason: None,
+                note: None,
+            },
+            record,
+            original_line_id: Some(original.line_id),
+        }));
+    }
+    let stands_for = match &original_code {
+        Some(code) => Determined::One {
+            code: code.clone(),
+            registration_id: String::new(),
+            jurisdiction: String::new(),
+            supply: String::new(),
+        },
+        None => Determined::NotTaxable {
+            reason: "original_untaxed".to_string(),
+        },
+    };
+    let mut settled = settle(
+        input.ordinal as usize,
+        &stands_for,
+        choice,
+        input.intent.reason.as_deref(),
+        input.intent.carry.as_ref(),
+        |_| true,
+    )?;
+    if matches!(
+        settled.source,
+        TaxSource::Determined | TaxSource::NotTaxable
+    ) {
+        settled.source = TaxSource::Original;
+    }
+    let original_line_id = (settled.source == TaxSource::Original).then_some(original.line_id);
+    Ok(Some(LineSettlement {
+        settled,
+        record,
+        original_line_id,
+    }))
+}
+
+/// Settle every line of a draft (requirements 1.1, 1.2, 2.9, 2.11, 3.2 to 3.5),
+/// one `LineSettlement` per input in order, or the first refusal. Reads only;
+/// the caller writes the lines and records the audit note
+/// ([`record_audit`]).
+pub async fn for_draft(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    doc: &TaxDoc<'_>,
+    inputs: &[LineInput<'_>],
+) -> Result<Vec<LineSettlement>, DocumentError> {
+    let entity_id = ctx.entity_id();
+    let resolver = Engine::load_resolver(tx, entity_id).await?;
+    let engaged = !resolver.determining().is_empty();
+
+    let originals: HashMap<Uuid, DocumentLine> = match doc.original_header_id {
+        Some(original) => rows::list_lines(tx, &original)
+            .await?
+            .into_iter()
+            .map(|l| (l.line_id, l))
+            .collect(),
+        None => HashMap::new(),
+    };
+    let needs_facts = engaged
+        && inputs
+            .iter()
+            .any(|i| !is_attested(i) && original_of(&originals, i).is_none());
+    let facts = if needs_facts {
+        let items: Vec<Uuid> = inputs
+            .iter()
+            .filter_map(|i| i.catalog_item_id)
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        load_document_facts(tx, &entity_id, doc.party_id, &items).await?
+    } else {
+        DocFacts::default()
+    };
+    let engine = Engine::new(resolver, doc, facts);
+
+    let mut out = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        let choice = line_choice(input)?;
+        let ordinal = input.ordinal as usize;
+
+        if let (Some(TaxCarry::Attested { label }), true) = (&input.intent.carry, engine.engaged) {
+            out.push(LineSettlement::new(
+                Settled::attested(choice_code(&choice), label.clone()),
+                with_carry(
+                    json!({ "outcome": "attested" }),
+                    input.intent.carry.as_ref(),
+                ),
+            ));
+            continue;
+        }
+
+        if let Some(original) = original_of(&originals, input) {
+            if let Some(settlement) = settle_original(engine.engaged, input, &choice, original)? {
+                if engine.engaged {
+                    if let (TaxSource::Override, Some(code)) =
+                        (settlement.settled.source, &settlement.settled.code)
+                    {
+                        ensure_code_usable(tx, input.ordinal, code, &engine.tax_date).await?;
+                    }
+                }
+                out.push(settlement);
+                continue;
+            }
+        }
+
+        if !engine.engaged {
+            let settled = settle(
+                ordinal,
+                &Determined::NotEngaged,
+                &choice,
+                input.intent.reason.as_deref(),
+                input.intent.carry.as_ref(),
+                |_| true,
+            )?;
+            out.push(LineSettlement::new(settled, not_engaged_record()));
+            continue;
+        }
+
+        let determination = engine.determine(input.catalog_item_id)?;
+        let settled = settle(
+            ordinal,
+            &determination.outcome,
+            &choice,
+            input.intent.reason.as_deref(),
+            input.intent.carry.as_ref(),
+            |code| engine.resolver.active_codes().contains_key(code),
+        )?;
+        if let (TaxSource::Override | TaxSource::Manual, Some(code)) =
+            (settled.source, &settled.code)
+        {
+            ensure_code_usable(tx, input.ordinal, code, &engine.tax_date).await?;
+        }
+        out.push(LineSettlement::new(
+            settled,
+            with_carry(determination.record, input.intent.carry.as_ref()),
+        ));
+    }
+    Ok(out)
+}
+
+/// The issued line a draft line names as the one it corrects.
+fn original_of<'o>(
+    originals: &'o HashMap<Uuid, DocumentLine>,
+    input: &LineInput<'_>,
+) -> Option<&'o DocumentLine> {
+    input
+        .source_line_ref
+        .and_then(|r| r.parse::<Uuid>().ok())
+        .and_then(|id| originals.get(&id))
+}
+
+fn is_attested(input: &LineInput<'_>) -> bool {
+    matches!(input.intent.carry, Some(TaxCarry::Attested { .. }))
+}
+
+fn choice_code(choice: &TaxChoice) -> Option<String> {
+    match choice {
+        TaxChoice::Code(code) => Some(code.clone()),
+        _ => None,
+    }
+}
+
+/// Record the audit note of one drafted document (requirement 3.6): every
+/// `OVERRIDE` and `MANUAL` line and the place-of-supply override, under the
+/// key `tax_determination:<header_id>`, unique to the document so a command
+/// that drafts several documents keeps each record.
+pub fn record_audit(doc: &TaxDoc<'_>, lines: &[(i32, &LineSettlement)], principal_kind: &str) {
+    let settled: Vec<(usize, &Settled)> = lines
+        .iter()
+        .map(|(ordinal, s)| (*ordinal as usize, &s.settled))
+        .collect();
+    let mut entries = match audit_note(&doc.header_id.to_string(), &settled, principal_kind) {
+        Some((_, Value::Array(entries))) => entries,
+        _ => Vec::new(),
+    };
+    if let Some(place) = &doc.tax.place {
+        entries.push(json!({
+            "header": "place_of_supply",
+            "value": place.value,
+            "reason": place.reason,
+            "principal_kind": place.set_by,
+        }));
+    }
+    if !entries.is_empty() {
+        uow::record_audit_note(
+            &format!("tax_determination:{}", doc.header_id),
+            Value::Array(entries),
+        );
+    }
+}
+
+// ----------------------------------------------------------------------
+// Re-settling saved lines
+// ----------------------------------------------------------------------
+
+/// The carry a saved line was settled with, read from its record.
+fn stored_carry(line: &DocumentLine) -> Option<TaxCarry> {
+    let carry = line.tax_determination.as_ref()?.get("carry")?;
+    let label = carry.get("label")?.as_str()?.to_string();
+    match carry.get("kind")?.as_str()? {
+        "source" => Some(TaxCarry::Source { label }),
+        "attested" => Some(TaxCarry::Attested { label }),
+        _ => None,
+    }
+}
+
+/// What a saved line asks of determination again (requirement 3.9): an
+/// `OVERRIDE` or `MANUAL` line keeps its code (or "no tax") and reason; a
+/// `DETERMINED`, `NOT_TAXABLE` or `UNRESOLVED` line is determined again; a
+/// line with no tax source (legacy) and an `ORIGINAL` line are not touched.
+fn stored_intent(line: &DocumentLine) -> Option<(Option<String>, LineTaxIntent)> {
+    let carry = stored_carry(line);
+    match line.tax_source? {
+        TaxSource::Original => None,
+        TaxSource::Override | TaxSource::Manual => Some((
+            line.tax_code.clone(),
+            LineTaxIntent {
+                choice: line.tax_code.is_none().then_some(TaxChoiceSpec::NoTax),
+                reason: line.tax_reason.clone(),
+                carry,
+            },
+        )),
+        TaxSource::NotDetermined => Some((
+            line.tax_code.clone(),
+            LineTaxIntent {
+                choice: None,
+                reason: line.tax_reason.clone(),
+                carry,
+            },
+        )),
+        TaxSource::Determined | TaxSource::NotTaxable | TaxSource::Unresolved => {
+            Some((None, LineTaxIntent::default()))
+        }
+    }
+}
+
+/// Re-settle the saved lines of a draft in place with their stored choices,
+/// after its party, place of supply or tax date changed (requirement 3.9).
+/// Returns the lines' new settlements with their ordinals; a re-settled line
+/// that now needs a reason refuses the whole update.
+pub async fn resettle(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    doc: &TaxDoc<'_>,
+) -> Result<Vec<(DocumentLine, LineSettlement)>, DocumentError> {
+    let lines = rows::list_lines(tx, &doc.header_id).await?;
+    let mut touched: Vec<(&DocumentLine, Option<String>, LineTaxIntent)> = Vec::new();
+    for line in &lines {
+        if let Some((code, intent)) = stored_intent(line) {
+            touched.push((line, code, intent));
+        }
+    }
+    let inputs: Vec<LineInput<'_>> = touched
+        .iter()
+        .map(|(line, code, intent)| LineInput {
+            ordinal: line.ordinal,
+            catalog_item_id: line.catalog_item_id,
+            tax_code: code.as_deref(),
+            source_line_ref: line.source_line_ref.as_deref(),
+            intent,
+        })
+        .collect();
+    let settlements = for_draft(tx, ctx, doc, &inputs).await?;
+    Ok(touched
+        .into_iter()
+        .zip(settlements)
+        .map(|((line, _, _), settlement)| (line.clone(), settlement))
+        .collect())
+}
+
+// ----------------------------------------------------------------------
+// Reading back
+// ----------------------------------------------------------------------
+
+/// One code a person can choose, with its components for the screen to put
+/// in words.
+fn code_view(code: &str, info: &HashMap<String, CodeInfo>) -> Value {
+    match info.get(code) {
+        Some(c) => json!({
+            "code": code,
+            "name": c.name,
+            "jurisdiction": c.jurisdiction,
+            "components": c.components,
+        }),
+        None => json!({ "code": code }),
+    }
+}
+
+struct CodeInfo {
+    name: String,
+    jurisdiction: String,
+    components: Vec<Value>,
+}
+
+async fn load_code_info(
+    tx: &DatabaseTransaction,
+    codes: &[String],
+) -> Result<HashMap<String, CodeInfo>, DocumentError> {
+    let mut out = HashMap::new();
+    if codes.is_empty() {
+        return Ok(out);
+    }
+    for row in tx
+        .query_all(ru::stmt(
+            "SELECT code, name, jurisdiction, components::text AS components \
+             FROM tax_codes WHERE code = ANY($1::text[])",
+            vec![codes.to_vec().into()],
+        ))
+        .await
+        .map_err(DocumentError::storage)?
+    {
+        let components: Vec<crate::tax::types::TaxComponentSpec> = ru::opt_str(&row, "components")?
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        out.insert(
+            ru::req_str(&row, "code")?,
+            CodeInfo {
+                name: ru::req_str(&row, "name")?,
+                jurisdiction: ru::req_str(&row, "jurisdiction")?,
+                components: components
+                    .iter()
+                    .map(|c| json!({ "name": c.name, "rate": c.rate }))
+                    .collect(),
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// What a draft's tax looks like now: the header's tax state and, per line
+/// (keyed by line id), the source, the determined code, the reason, the place
+/// of supply, the candidates and the other codes a person may choose, and
+/// whether determining again now, for the draft's tax date, would give a
+/// different outcome (requirements 1.9, 3.4).
+pub struct TaxView {
+    pub header: Value,
+    pub lines: HashMap<String, Value>,
+}
+
+/// The outcome a stored record says determination reached, as a token that
+/// compares with [`Determined::token`].
+fn stored_token(record: &Value) -> Option<String> {
+    match record.get("outcome")?.as_str()? {
+        "determined" => record.get("code")?.as_str().map(str::to_string),
+        "not_taxable" => Some("not_taxable".into()),
+        "unresolved" => Some("unresolved".into()),
+        _ => None,
+    }
+}
+
+pub async fn preview_view(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    header: &DocumentHeader,
+    lines: &[DocumentLine],
+) -> Result<TaxView, DocumentError> {
+    let entity_id = ctx.entity_id();
+    let header_tax = HeaderTax::from_detail(&header.detail);
+    let doc = TaxDoc {
+        header_id: header.header_id,
+        kind: header.kind,
+        party_id: header.party_id,
+        original_header_id: header.original_header_id,
+        tax: &header_tax,
+    };
+    let resolver = Engine::load_resolver(tx, entity_id).await?;
+    let engaged = !resolver.determining().is_empty();
+    let rechecked = |line: &DocumentLine| {
+        engaged
+            && line
+                .tax_determination
+                .as_ref()
+                .and_then(stored_token)
+                .is_some()
+    };
+    let facts = if lines.iter().any(rechecked) {
+        let items: Vec<Uuid> = lines
+            .iter()
+            .filter(|l| rechecked(l))
+            .filter_map(|l| l.catalog_item_id)
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        load_document_facts(tx, &entity_id, doc.party_id, &items).await?
+    } else {
+        DocFacts::default()
+    };
+    let engine = Engine::new(resolver, &doc, facts);
+
+    let mut wanted: HashSet<String> = HashSet::new();
+    if engaged {
+        wanted.extend(engine.resolver.active_codes().keys().cloned());
+    }
+    wanted.extend(lines.iter().filter_map(|l| l.tax_code.clone()));
+    let wanted: Vec<String> = wanted.into_iter().collect();
+    let info = load_code_info(tx, &wanted).await?;
+
+    let mut by_line = HashMap::new();
+    for line in lines {
+        let record = line.tax_determination.clone().unwrap_or(Value::Null);
+        let text = |key: &str| record.get(key).and_then(Value::as_str).map(str::to_string);
+        let candidates: Vec<String> = match record.get("outcome").and_then(Value::as_str) {
+            Some("determined") => text("code").into_iter().collect(),
+            Some("unresolved") => record
+                .get("candidates")
+                .and_then(Value::as_array)
+                .map(|c| {
+                    c.iter()
+                        .filter_map(|c| c.get("code").and_then(Value::as_str).map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let mut others: Vec<&String> = if engaged {
+            engine
+                .resolver
+                .active_codes()
+                .keys()
+                .filter(|c| !candidates.contains(c))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        others.sort();
+        let stale = if rechecked(line) {
+            let now = engine.determine(line.catalog_item_id)?;
+            line.tax_determination.as_ref().and_then(stored_token) != Some(now.outcome.token())
+        } else {
+            false
+        };
+        let jurisdiction = line
+            .tax_code
+            .as_ref()
+            .and_then(|c| info.get(c))
+            .map(|c| c.jurisdiction.clone())
+            .or_else(|| text("jurisdiction"));
+        by_line.insert(
+            line.line_id.to_string(),
+            json!({
+                "tax_source": line.tax_source.map(|s| s.as_str()),
+                "determined_tax_code": line.determined_tax_code,
+                "tax_reason": line.tax_reason,
+                "outcome": text("outcome"),
+                "outcome_reason": text("reason"),
+                "place_of_supply": record.get("place_of_supply").cloned(),
+                "supply": text("supply"),
+                "jurisdiction": jurisdiction,
+                "unknown": record.get("unknown").cloned().unwrap_or_else(|| json!([])),
+                "candidates": candidates.iter().map(|c| code_view(c, &info)).collect::<Vec<_>>(),
+                "other_codes": others.iter().map(|c| code_view(c, &info)).collect::<Vec<_>>(),
+                "stale": stale,
+            }),
+        );
+    }
+    let (tax_date, tax_date_source) = header_tax.tax_date();
+    Ok(TaxView {
+        header: json!({
+            "engaged": engaged,
+            "tax_date": tax_date,
+            "tax_date_source": tax_date_source,
+            "place_of_supply_override": header_tax.place.as_ref().map(|p| json!({
+                "value": p.value,
+                "reason": p.reason,
+                "set_by": p.set_by,
+            })),
+        }),
+        lines: by_line,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pos(value: &str, reason: Option<&str>) -> PosOverrideSpec {
+        PosOverrideSpec {
+            value: value.into(),
+            reason: reason.map(str::to_string),
+        }
+    }
+
+    fn intent(date: Option<&str>, place: Option<PosOverrideSpec>) -> HeaderTaxIntent {
+        HeaderTaxIntent {
+            tax_date: date.map(|d| AccountingDate::parse(d).expect("date")),
+            place_of_supply: place,
+        }
+    }
+
+    #[test]
+    fn an_empty_state_stores_nothing_and_a_set_one_round_trips() {
+        assert_eq!(HeaderTax::default().detail(), json!({}));
+        let state = HeaderTax::default()
+            .apply(
+                &intent(
+                    Some("2025-08-14"),
+                    Some(pos(" 29 ", Some(" shipped to Bengaluru "))),
+                ),
+                "USER",
+            )
+            .expect("valid");
+        assert_eq!(state.date.as_deref(), Some("2025-08-14"));
+        let place = state.place.clone().expect("place");
+        assert_eq!(
+            (
+                place.value.as_str(),
+                place.reason.as_str(),
+                place.set_by.as_str()
+            ),
+            ("29", "shipped to Bengaluru", "USER")
+        );
+        assert_eq!(HeaderTax::from_detail(&state.detail()), state);
+        assert_eq!(state.place_override(), PosOverride::parse("29"));
+        assert_eq!(state.tax_date(), ("2025-08-14".to_string(), "draft"));
+        assert_eq!(HeaderTax::default().tax_date().1, "today");
+    }
+
+    #[test]
+    fn an_override_needs_a_state_code_or_export_and_a_reason() {
+        let apply = |value: &str, reason: Option<&str>| {
+            HeaderTax::default()
+                .apply(&intent(None, Some(pos(value, reason))), "USER")
+                .map(|s| s.place.map(|p| p.value))
+                .map_err(|e| e.reason().to_string())
+        };
+        assert_eq!(apply("export", Some("LUT")), Ok(Some("export".into())));
+        assert_eq!(apply("EXPORT", Some("LUT")), Ok(Some("export".into())));
+        assert_eq!(apply("27", Some("x")), Ok(Some("27".into())));
+        assert_eq!(
+            apply("ZZ", Some("x")),
+            Err("place_of_supply_invalid".into())
+        );
+        assert_eq!(apply("", Some("x")), Err("place_of_supply_invalid".into()));
+        assert_eq!(
+            apply("27", None),
+            Err("place_of_supply_reason_required".into())
+        );
+        assert_eq!(
+            apply("27", Some("  ")),
+            Err("place_of_supply_reason_required".into())
+        );
+        let long = "x".repeat(501);
+        assert_eq!(
+            apply("27", Some(&long)),
+            Err("place_of_supply_reason_required".into())
+        );
+    }
+
+    #[test]
+    fn auto_removes_an_override_and_the_patch_names_only_a_change() {
+        let set = HeaderTax::default()
+            .apply(
+                &intent(Some("2026-06-15"), Some(pos("27", Some("why")))),
+                "USER",
+            )
+            .expect("set");
+        let cleared = set
+            .apply(&intent(None, Some(pos("auto", None))), "USER")
+            .expect("cleared");
+        assert_eq!(cleared.place, None);
+        assert_eq!(cleared.date.as_deref(), Some("2026-06-15"));
+        assert_eq!(set.patch_from(&set), json!({}));
+        assert_eq!(
+            set.patch_from(&cleared),
+            json!({ "tax": { "date": "2026-06-15" } })
+        );
+    }
+
+    #[test]
+    fn a_saved_detail_without_tax_is_an_empty_state() {
+        assert_eq!(HeaderTax::from_detail(&json!({})), HeaderTax::default());
+        assert_eq!(HeaderTax::from_detail(&Value::Null), HeaderTax::default());
+        assert_eq!(
+            HeaderTax::from_detail(&json!({"other": 1, "tax": {"date": "2026-01-01"}})).date,
+            Some("2026-01-01".to_string())
+        );
+    }
+
+    #[test]
+    fn stored_tokens_compare_with_what_determination_says_now() {
+        assert_eq!(
+            stored_token(&json!({"outcome": "determined", "code": "GST18"})),
+            Some("GST18".to_string())
+        );
+        assert_eq!(
+            stored_token(&json!({"outcome": "unresolved"})),
+            Some(
+                Determined::Unresolved {
+                    reason: String::new(),
+                    candidates: vec![]
+                }
+                .token()
+            )
+        );
+        assert_eq!(
+            stored_token(&json!({"outcome": "not_taxable"})),
+            Some("not_taxable".to_string())
+        );
+        assert_eq!(stored_token(&json!({"outcome": "original"})), None);
+        assert_eq!(
+            stored_token(&json!({"reason": "no_determining_registration"})),
+            None
+        );
+    }
+}

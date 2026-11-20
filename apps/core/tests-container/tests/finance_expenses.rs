@@ -1688,3 +1688,127 @@ async fn posted_claim_voids_through_correction_lifecycle() {
 
     teardown(&fx).await;
 }
+
+/// Phase 5c, requirements 1.1 and 2.11.4: under a determining registration a
+/// posted claim's bill lines are source-attested. Each keeps the code its
+/// claim line names (or no tax) as `MANUAL`, with the reason `From expense
+/// claim <reference>`, and the post succeeds: the counterparty is the
+/// employee, not the supplier, so nothing is determined against it and
+/// nothing is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn claim_bill_lines_are_source_attested_under_a_determining_registration() {
+    use sea_orm::TransactionTrait;
+
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("o01_taxdet").await else {
+        return;
+    };
+    docs::upsert_series(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "s-bill-taxdet",
+        dty::SeriesUpsertSpec {
+            kind: dty::DocumentKind::Bill,
+            code: "BILL".into(),
+            label: "Bill".into(),
+            prefix: "BILL-2026-".into(),
+            fiscal_profile: dty::FiscalProfile::Strict,
+            numbering_scope: dty::NumberingScope::Continuous,
+            next_number_start: 1,
+            requires_approval: false,
+            is_active: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    // A determining India registration: the candidate `in-gst 2026.2.0`.
+    let pack =
+        core_lib::tax::pack::parse_pack(include_str!("../../tests/fixtures/in-gst-2026.2.0.json"))
+            .expect("fixture pack");
+    let manifest = core_lib::tax::store::export_manifest(
+        &pack,
+        "IN",
+        &core_lib::tax::store::ExportOptions {
+            source_ref: "test:in-gst-2026.2.0",
+            source_label: "Fixture",
+            accessed_on: "2026-11-20",
+            reviewed: true,
+        },
+    )
+    .expect("manifest");
+    let conn = fx.harness.pool_conn().await;
+    let tx = conn.begin().await.expect("begin");
+    tx.execute_unprepared(&format!(
+        "SET LOCAL search_path TO \"{}\", public",
+        fx.tenant.schema
+    ))
+    .await
+    .expect("search_path");
+    core_lib::finance::extensions::install::install_reviewed_pack_tx(
+        &tx,
+        fx.owner_ctx.entity_id(),
+        &manifest,
+        "claims-taxdet-test",
+        chrono::Utc::now().date_naive(),
+    )
+    .await
+    .expect("install pack");
+    tx.commit().await.expect("commit");
+    let enabled = core_lib::tax::commands::enable(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "enable-in-gst",
+        core_lib::tax::EnableRequest {
+            pack_id: "in-gst".into(),
+            jurisdiction: "IN".into(),
+            registration_number: "27AAPFU0939F1ZV".into(),
+            account_map: Default::default(),
+        },
+    )
+    .await
+    .expect("enable");
+    committed_wf(&Ok(enabled));
+
+    let mut spec = claim_spec(&fx, "EXP-TAX-1");
+    spec.lines = vec![
+        ClaimLineSpec {
+            tax_code: Some("EXP0".into()),
+            ..personal_line("Conference fee", "100.0000")
+        },
+        personal_line("Taxi", "50.0000"),
+        ClaimLineSpec {
+            tax_code: Some("GST0".into()),
+            ..personal_line("Stationery", "25.0000")
+        },
+    ];
+    let posted = posted_claim(&fx, "taxdet", spec).await;
+    assert_eq!(posted["claim"]["lifecycle"].as_str().unwrap(), "POSTED");
+
+    let lines = query_value(
+        &fx,
+        &format!(
+            "SELECT json_agg(json_build_object('source', l.tax_source, 'code', l.tax_code, \
+                    'reason', l.tax_reason) ORDER BY l.ordinal)::text AS v \
+             FROM {} l JOIN {} c ON c.employee_header_id = l.header_id \
+             WHERE c.claim_reference = 'EXP-TAX-1'",
+            fx.tenant.table("commercial_lines_v2"),
+            fx.tenant.table("expense_claims"),
+        ),
+    )
+    .await
+    .expect("bill lines");
+    let lines: serde_json::Value = serde_json::from_str(&lines).expect("json");
+    let lines = lines.as_array().expect("array");
+    assert_eq!(lines.len(), 3);
+    let expected = [Some("EXP0"), None, Some("GST0")];
+    for (line, code) in lines.iter().zip(expected) {
+        assert_eq!(line["source"], "MANUAL", "{line}");
+        assert_eq!(line["code"].as_str(), code, "{line}");
+        assert_eq!(line["reason"], "From expense claim EXP-TAX-1", "{line}");
+    }
+
+    teardown(&fx).await;
+}

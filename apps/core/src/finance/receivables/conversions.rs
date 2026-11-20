@@ -11,10 +11,12 @@ use uuid::Uuid;
 
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::commands::uow::Invocation;
+use crate::finance::commercial::documents::determine::TaxCarry;
 use crate::finance::commercial::documents::drafts;
 use crate::finance::commercial::documents::rows as doc_rows;
 use crate::finance::commercial::documents::types::{
-    DocumentKind, DocumentStatus, DraftLineSpec, DraftSpec,
+    DocumentKind, DocumentStatus, DraftLineSpec, DraftSpec, HeaderTaxIntent, LineTaxIntent,
+    TaxChoiceSpec, TaxSource,
 };
 
 use super::error::ReceivableError;
@@ -72,7 +74,10 @@ pub async fn convert_quote(
         .unwrap_or_else(|| quote.temporary_ref.clone());
 
     // Lines copy the quote's frozen rows — source_line_ref carries the
-    // provenance pointer back to the quote line (§10.2).
+    // provenance pointer back to the quote line (§10.2). The quote line's tax
+    // choice travels with it (requirement 2.11.1): its code, an explicit "no
+    // tax" and the reason it was chosen, kept under a label naming the quote
+    // line so a choice that needs a reason never fails the conversion.
     let quote_lines = doc_rows::list_lines(tx, &quote.header_id)
         .await
         .map_err(ReceivableError::from)?;
@@ -90,6 +95,15 @@ pub async fn convert_quote(
             account_id: l.account_id,
             dimension_set_id: l.dimension_set_id,
             source_line_ref: Some(l.line_id.to_string()),
+            tax: LineTaxIntent {
+                choice: (l.tax_code.is_none()
+                    && matches!(l.tax_source, Some(TaxSource::Override | TaxSource::Manual)))
+                .then_some(TaxChoiceSpec::NoTax),
+                reason: l.tax_reason.clone(),
+                carry: Some(TaxCarry::Source {
+                    label: format!("Kept from quote {quote_number} line {}", l.ordinal),
+                }),
+            },
         })
         .collect::<Vec<_>>();
 
@@ -112,6 +126,7 @@ pub async fn convert_quote(
         memo: format!("Converted from quote {quote_number}"),
         source_channel: "ASYNC".into(), // internal derivation channel
         lines,
+        tax: HeaderTaxIntent::default(),
     };
     let invoice = drafts::create_draft(tx, ctx, inv, &draft)
         .await

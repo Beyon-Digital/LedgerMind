@@ -78,6 +78,13 @@ export type {
   TaxReportQuery,
   TaxReportRow,
   TaxReport,
+  DocumentTaxSource,
+  DocumentTaxCodeOption,
+  DocumentPlaceOfSupply,
+  DraftLineTax,
+  DraftTaxHeader,
+  DraftTaxPreviewLine,
+  DraftTaxPreview,
 } from "./tax-v2";
 export type {
   CommandReceipt,

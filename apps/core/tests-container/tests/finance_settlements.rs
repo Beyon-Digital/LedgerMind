@@ -553,6 +553,7 @@ fn series(kind: dty::DocumentKind, code: &str) -> dty::SeriesUpsertSpec {
 
 fn line(desc: &str, qty: &str, price: &str, tax: Option<&str>) -> dty::DraftLineSpec {
     dty::DraftLineSpec {
+        tax: Default::default(),
         catalog_item_id: None,
         description: desc.into(),
         quantity: qty.into(),
@@ -570,6 +571,7 @@ fn line(desc: &str, qty: &str, price: &str, tax: Option<&str>) -> dty::DraftLine
 /// The §11.5 invoice: 100.0000 net + TEST_PROFILE tax 20.0000 → 120.0000.
 fn invoice_spec(fx: &Fx, party: Uuid) -> dty::DraftSpec {
     dty::DraftSpec {
+        tax: Default::default(),
         kind: dty::DocumentKind::Invoice,
         party_id: party,
         book_id: fx.book_id,
@@ -756,6 +758,7 @@ async fn reverse(fx: &Fx, key: &str, allocation_id: Uuid) -> Result<Execution, S
 /// Posted bill → ap open item. Returns (bill_id, header_id, open_item_id).
 async fn posted_bill_item(fx: &Fx, tag: &str, amount: &str) -> (Uuid, Uuid, Uuid) {
     let spec = dty::DraftSpec {
+        tax: Default::default(),
         kind: dty::DocumentKind::Bill,
         party_id: fx.vendor_id,
         book_id: fx.book_id,
@@ -1404,6 +1407,7 @@ async fn concurrent_unapplied_applies_linearize() {
     let payment_id: Uuid = r["payment_id"].as_str().unwrap().parse().unwrap();
     // Big invoice to absorb 2400.
     let spec = dty::DraftSpec {
+        tax: Default::default(),
         lines: vec![
             line("Big", "1.00000000", "2500.00000000", None),
             line("B", "1.00000000", "500.00000000", None),

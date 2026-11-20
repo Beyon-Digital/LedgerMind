@@ -827,6 +827,7 @@ async fn po_line_row(fx: &Fx, po_line_id: Uuid) -> (Decimal, Decimal, Decimal) {
 
 fn bill_line(desc: &str, qty: &str, price: &str, acct: Option<Uuid>) -> dty::DraftLineSpec {
     dty::DraftLineSpec {
+        tax: Default::default(),
         catalog_item_id: None,
         description: desc.into(),
         quantity: qty.into(),
@@ -855,6 +856,7 @@ async fn registered_bill(
         &fx.owner_ctx,
         &format!("d-{tag}"),
         dty::DraftSpec {
+            tax: Default::default(),
             kind: dty::DocumentKind::Bill,
             party_id: party,
             book_id: fx.book_id,

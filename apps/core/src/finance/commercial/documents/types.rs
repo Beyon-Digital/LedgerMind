@@ -18,6 +18,8 @@ use uuid::Uuid;
 use crate::finance::context::AccountingDate;
 use crate::tax::types::TaxMode;
 
+use super::determine::TaxCarry;
+
 /// The calculator/policy version stamped on every issued snapshot
 /// (§10.3 freeze). Bump when `calc` semantics change — issued documents
 /// keep the version they were computed under.
@@ -577,6 +579,59 @@ pub struct SeriesUpsertSpec {
     pub is_active: bool,
 }
 
+/// An explicit "no tax" on a line. An explicit tax code stays in
+/// `DraftLineSpec::tax_code`; the absence of both is "automatic".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaxChoiceSpec {
+    NoTax,
+}
+
+impl TaxChoiceSpec {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TaxChoiceSpec::NoTax => "NO_TAX",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "NO_TAX" => Some(TaxChoiceSpec::NoTax),
+            _ => None,
+        }
+    }
+}
+
+/// What a caller says about one line's tax beyond the code (requirements 3.1
+/// and 2.11). Grouped so each struct literal gains one field.
+#[derive(Debug, Clone, Default)]
+pub struct LineTaxIntent {
+    /// `None` is automatic (or the explicit `tax_code`); `Some(NoTax)` is an
+    /// explicit "no tax".
+    pub choice: Option<TaxChoiceSpec>,
+    /// Why the choice differs from determination: 1 to 500 characters.
+    pub reason: Option<String>,
+    /// Where a derived draft's choice comes from. Internal only: never
+    /// decoded from a payload.
+    pub carry: Option<TaxCarry>,
+}
+
+/// A place-of-supply override on a draft (requirement 3.7): India's two-digit
+/// GST state code or `export`, with the reason it was set. The value `auto`
+/// on an update removes an earlier override.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PosOverrideSpec {
+    pub value: String,
+    pub reason: Option<String>,
+}
+
+/// What a caller says about a draft's tax as a whole (requirements 3.7, 3.9).
+#[derive(Debug, Clone, Default)]
+pub struct HeaderTaxIntent {
+    /// The date determination runs for, instead of today's.
+    pub tax_date: Option<AccountingDate>,
+    pub place_of_supply: Option<PosOverrideSpec>,
+}
+
 /// One line of a draft create/update — the calculator inputs.
 #[derive(Debug, Clone)]
 pub struct DraftLineSpec {
@@ -597,6 +652,7 @@ pub struct DraftLineSpec {
     pub account_id: Option<Uuid>,
     pub dimension_set_id: Option<Uuid>,
     pub source_line_ref: Option<String>,
+    pub tax: LineTaxIntent,
 }
 
 /// `commercial.document.create` input.
@@ -624,6 +680,7 @@ pub struct DraftSpec {
     pub memo: String,
     pub source_channel: String,
     pub lines: Vec<DraftLineSpec>,
+    pub tax: HeaderTaxIntent,
 }
 
 /// `commercial.document.update` input — `None` fields keep the draft's
@@ -643,6 +700,7 @@ pub struct UpdateDraftSpec {
     pub doc_discount_amount: Option<Option<String>>,
     pub memo: Option<String>,
     pub lines: Option<Vec<DraftLineSpec>>,
+    pub tax: HeaderTaxIntent,
 }
 
 /// `commercial.document.discard` input — drafts only; the row is deleted

@@ -23,9 +23,10 @@ use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::commands::digest::{payload_digest, PayloadView};
 use crate::finance::commands::envelope::CommandEnvelope;
 use crate::finance::commands::uow::Invocation;
+use crate::finance::commercial::documents::determine::TaxCarry;
 use crate::finance::commercial::documents::drafts;
 use crate::finance::commercial::documents::types::{
-    DocumentHeader, DocumentKind, DraftLineSpec, DraftSpec,
+    DocumentHeader, DocumentKind, DraftLineSpec, DraftSpec, LineTaxIntent,
 };
 use crate::finance::context::AccountingDate;
 use crate::finance::jobs::queue::{self, NewJob};
@@ -1062,6 +1063,7 @@ async fn create_occurrence_draft(
             account_id: None,
             dimension_set_id: None,
             source_line_ref: None,
+            tax: Default::default(),
         }]
     } else {
         spec_lines
@@ -1088,11 +1090,26 @@ async fn create_occurrence_draft(
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string()),
                 discount_percent: None,
-                tax_code: None,
+                tax_code: l
+                    .get("tax_code")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string()),
                 tax_mode: None,
                 account_id: None,
                 dimension_set_id: None,
                 source_line_ref: None,
+                // A template line's own code is kept under a label naming the
+                // template, so determination never refuses the occurrence
+                // for want of a reason (requirement 2.11.2).
+                tax: LineTaxIntent {
+                    carry: Some(TaxCarry::Source {
+                        label: format!(
+                            "Kept from recurring template {} version {}",
+                            t.code, version.version_no
+                        ),
+                    }),
+                    ..Default::default()
+                },
             })
             .collect()
     };
@@ -1152,6 +1169,7 @@ async fn create_occurrence_draft(
             // Job-generated — `ASYNC` is the substrate channel vocab.
             source_channel: "ASYNC".to_string(),
             lines,
+            tax: Default::default(),
         },
     )
     .await

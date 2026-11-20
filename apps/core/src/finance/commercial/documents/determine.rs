@@ -692,8 +692,24 @@ pub struct Settled {
     pub note: Option<String>,
 }
 
+impl Settled {
+    /// A source-attested line (requirement 2.11.4): `MANUAL`, never refused,
+    /// the label as its reason. `determined` says why determination did not
+    /// run.
+    pub fn attested(code: Option<String>, label: String) -> Self {
+        Settled {
+            source: TaxSource::Manual,
+            code,
+            determined_code: None,
+            determined: "attested".to_string(),
+            reason: Some(label),
+            note: None,
+        }
+    }
+}
+
 /// A reason is valid when, trimmed, it is 1 to 500 characters.
-fn valid_reason(reason: Option<&str>) -> Option<String> {
+pub fn valid_reason(reason: Option<&str>) -> Option<String> {
     reason
         .map(str::trim)
         .filter(|r| !r.is_empty() && r.chars().count() <= REASON_MAX_CHARS)

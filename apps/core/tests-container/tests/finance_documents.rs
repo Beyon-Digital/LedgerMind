@@ -399,6 +399,7 @@ fn series(kind: DocumentKind, code: &str) -> SeriesUpsertSpec {
 
 fn line(desc: &str, qty: &str, price: &str, tax: Option<&str>) -> DraftLineSpec {
     DraftLineSpec {
+        tax: Default::default(),
         catalog_item_id: None,
         description: desc.into(),
         quantity: qty.into(),
@@ -415,6 +416,7 @@ fn line(desc: &str, qty: &str, price: &str, tax: Option<&str>) -> DraftLineSpec 
 
 fn invoice_spec(fx: &Fx) -> DraftSpec {
     DraftSpec {
+        tax: Default::default(),
         kind: DocumentKind::Invoice,
         party_id: fx.party_id,
         book_id: fx.book_id,
@@ -843,6 +845,7 @@ async fn frozen_snapshot_rejects_in_place_edits() {
         &fx.owner_ctx,
         "u2",
         UpdateDraftSpec {
+            tax: Default::default(),
             header_id: hid2,
             expected_version: v2 + 7,
             party_id: None,

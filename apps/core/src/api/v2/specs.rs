@@ -1507,6 +1507,46 @@ pub fn decode_cancelreplacespec(
     decode_cancelreplacespec_v(c.payload)
 }
 
+/// A line's optional `tax_choice` (`NO_TAX`) and `tax_reason`.
+fn decode_line_tax_intent(
+    v: &Value,
+) -> Result<crate::finance::commercial::documents::types::LineTaxIntent, ApiErr> {
+    Ok(
+        crate::finance::commercial::documents::types::LineTaxIntent {
+            choice: opt_string_field(v, "tax_choice")?
+                .map(|c| {
+                    crate::finance::commercial::documents::types::TaxChoiceSpec::parse(&c)
+                        .ok_or_else(|| ApiErr::invalid_field("tax_choice", "expected_no_tax"))
+                })
+                .transpose()?,
+            reason: opt_string_field(v, "tax_reason")?,
+            carry: None,
+        },
+    )
+}
+
+/// A draft's optional `tax_date` and `place_of_supply` (`{value, reason}`).
+fn decode_header_tax_intent(
+    v: &Value,
+) -> Result<crate::finance::commercial::documents::types::HeaderTaxIntent, ApiErr> {
+    Ok(
+        crate::finance::commercial::documents::types::HeaderTaxIntent {
+            tax_date: opt_date_field(v, "tax_date")?,
+            place_of_supply: opt_value_field(v, "place_of_supply")?
+                .map(|p| {
+                    Ok::<_, ApiErr>(
+                        crate::finance::commercial::documents::types::PosOverrideSpec {
+                            value: string_field(&p, "value")?,
+                            reason: opt_string_field(&p, "reason")?,
+                        },
+                    )
+                })
+                .transpose()
+                .map_err(|e| e.field("place_of_supply"))?,
+        },
+    )
+}
+
 pub fn decode_draftlinespec_v(
     v: &Value,
 ) -> Result<crate::finance::commercial::documents::types::DraftLineSpec, ApiErr> {
@@ -1526,6 +1566,7 @@ pub fn decode_draftlinespec_v(
             account_id: opt_uuid_field(v, "account_id")?,
             dimension_set_id: opt_uuid_field(v, "dimension_set_id")?,
             source_line_ref: opt_string_field(v, "source_line_ref")?,
+            tax: decode_line_tax_intent(v)?,
         },
     )
 }
@@ -1603,6 +1644,7 @@ pub fn decode_draftspec_v(
         memo: string_field(v, "memo")?,
         source_channel: string_field(v, "source_channel")?,
         lines: list_field(v, "lines", decode_draftlinespec_v)?,
+        tax: decode_header_tax_intent(v)?,
     })
 }
 
@@ -1722,6 +1764,7 @@ pub fn decode_updatedraftspec_v(
                 .map_err(|e: ApiErr| e.field("doc_discount_amount"))?,
             memo: opt_string_field(v, "memo")?,
             lines: opt_list_field(v, "lines", decode_draftlinespec_v)?,
+            tax: decode_header_tax_intent(v)?,
         },
     )
 }

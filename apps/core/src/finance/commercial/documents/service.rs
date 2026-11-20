@@ -233,7 +233,7 @@ pub async fn upsert_series(
 // ---------------------------------------------------------------------------
 
 fn draft_payload(spec: &DraftSpec) -> serde_json::Value {
-    serde_json::json!({
+    let mut payload = serde_json::json!({
         "document_kind": spec.kind.as_str(),
         "party_id": spec.party_id.to_string(),
         "book_id": spec.book_id.to_string(),
@@ -247,23 +247,47 @@ fn draft_payload(spec: &DraftSpec) -> serde_json::Value {
         "doc_discount_amount": spec.doc_discount_amount,
         "memo": spec.memo,
         "source_channel": spec.source_channel,
-        "lines": spec.lines.iter().map(|l| serde_json::json!({
-            "catalog_item_id": l.catalog_item_id.map(|v| v.to_string()),
-            "description": l.description,
-            "quantity": l.quantity,
-            "unit_price": l.unit_price,
-            "uom_code": l.uom_code,
-            "discount_percent": l.discount_percent,
-            "tax_code": l.tax_code,
-            "tax_mode": l.tax_mode.map(|m| match m {
-                crate::tax::types::TaxMode::Exclusive => "EXCLUSIVE",
-                crate::tax::types::TaxMode::Inclusive => "INCLUSIVE",
-            }),
-            "account_id": l.account_id.map(|v| v.to_string()),
-            "dimension_set_id": l.dimension_set_id.map(|v| v.to_string()),
-            "source_line_ref": l.source_line_ref,
-        })).collect::<Vec<_>>(),
-    })
+        "lines": spec.lines.iter().map(|l| {
+            let mut line = serde_json::json!({
+                "catalog_item_id": l.catalog_item_id.map(|v| v.to_string()),
+                "description": l.description,
+                "quantity": l.quantity,
+                "unit_price": l.unit_price,
+                "uom_code": l.uom_code,
+                "discount_percent": l.discount_percent,
+                "tax_code": l.tax_code,
+                "tax_mode": l.tax_mode.map(|m| match m {
+                    crate::tax::types::TaxMode::Exclusive => "EXCLUSIVE",
+                    crate::tax::types::TaxMode::Inclusive => "INCLUSIVE",
+                }),
+                "account_id": l.account_id.map(|v| v.to_string()),
+                "dimension_set_id": l.dimension_set_id.map(|v| v.to_string()),
+                "source_line_ref": l.source_line_ref,
+            });
+            insert_line_tax_intent(&mut line, &l.tax);
+            line
+        }).collect::<Vec<_>>(),
+    });
+    // The tax fields join the payload only when stated, so the idempotency
+    // digest of every request that does not use them is unchanged.
+    if let Some(date) = &spec.tax.tax_date {
+        payload["tax_date"] = serde_json::json!(date.to_db_string());
+    }
+    if let Some(place) = &spec.tax.place_of_supply {
+        payload["place_of_supply"] =
+            serde_json::json!({ "value": place.value, "reason": place.reason });
+    }
+    payload
+}
+
+/// Add a line's tax choice and reason to its payload entry when stated.
+fn insert_line_tax_intent(line: &mut serde_json::Value, tax: &LineTaxIntent) {
+    if let Some(choice) = tax.choice {
+        line["tax_choice"] = serde_json::json!(choice.as_str());
+    }
+    if let Some(reason) = &tax.reason {
+        line["tax_reason"] = serde_json::json!(reason);
+    }
 }
 
 /// `commercial.document.draft`.
@@ -577,12 +601,16 @@ pub async fn correct_document(
         "book_id": spec.book_id.map(|v| v.to_string()),
         "currency": spec.currency,
         "correction_kind": spec.correction_kind.map(|k| k.as_str()),
-        "lines": spec.lines.as_ref().map(|ls| ls.iter().map(|l| serde_json::json!({
-            "description": l.description,
-            "quantity": l.quantity,
-            "unit_price": l.unit_price,
-            "tax_code": l.tax_code,
-        })).collect::<Vec<_>>()),
+        "lines": spec.lines.as_ref().map(|ls| ls.iter().map(|l| {
+            let mut line = serde_json::json!({
+                "description": l.description,
+                "quantity": l.quantity,
+                "unit_price": l.unit_price,
+                "tax_code": l.tax_code,
+            });
+            insert_line_tax_intent(&mut line, &l.tax);
+            line
+        }).collect::<Vec<_>>()),
     });
     let env = envelope(
         ctx,

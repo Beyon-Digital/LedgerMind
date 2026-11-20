@@ -659,6 +659,7 @@ fn target(open_item_id: Uuid, amount: &str) -> sty::PaymentTarget {
 
 fn line(desc: &str, qty: &str, price: &str, tax: Option<&str>) -> dty::DraftLineSpec {
     dty::DraftLineSpec {
+        tax: Default::default(),
         catalog_item_id: None,
         description: desc.into(),
         quantity: qty.into(),
@@ -687,6 +688,7 @@ async fn draft(fx: &Fx, key: &str, spec: dty::DraftSpec) -> (Uuid, i64) {
 /// Posted bill → ap open item. Returns (bill_id, header_id, open_item_id).
 async fn posted_bill_item(fx: &Fx, tag: &str, amount: &str) -> (Uuid, Uuid, Uuid) {
     let spec = dty::DraftSpec {
+        tax: Default::default(),
         kind: dty::DocumentKind::Bill,
         party_id: fx.vendor_id,
         book_id: fx.book_id,

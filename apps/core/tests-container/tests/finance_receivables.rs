@@ -513,6 +513,7 @@ fn series(kind: dty::DocumentKind, code: &str) -> dty::SeriesUpsertSpec {
 
 fn line(desc: &str, qty: &str, price: &str, tax: Option<&str>) -> dty::DraftLineSpec {
     dty::DraftLineSpec {
+        tax: Default::default(),
         catalog_item_id: None,
         description: desc.into(),
         quantity: qty.into(),
@@ -529,6 +530,7 @@ fn line(desc: &str, qty: &str, price: &str, tax: Option<&str>) -> dty::DraftLine
 
 fn invoice_spec(fx: &Fx, party: Uuid) -> dty::DraftSpec {
     dty::DraftSpec {
+        tax: Default::default(),
         kind: dty::DocumentKind::Invoice,
         party_id: party,
         book_id: fx.book_id,

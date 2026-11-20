@@ -118,6 +118,91 @@ describe("canonical tax client", () => {
     expect(bare.searchParams.has("jurisdiction")).toBe(false);
   });
 
+  it("reads a draft's tax settlement beside its exact figures", async () => {
+    const preview = {
+      header_id: "7f3f2f27-86c4-4a0a-8b0e-0b6f8e4f6a11",
+      tax: {
+        engaged: true,
+        tax_date: "2026-06-15",
+        tax_date_source: "draft",
+        place_of_supply_override: null,
+      },
+      lines: [
+        {
+          line_key: "9c2d9a1f-7c1e-4b5a-9b57-5b0f6f4d2c01",
+          extended: "1000.0000",
+          line_discount: "0.0000",
+          doc_discount_share: "0.0000",
+          tax_base: "1000.0000",
+          net: "1000.0000",
+          tax: "180.0000",
+          gross: "1180.0000",
+          tax_code: "GST18",
+          components: [
+            {
+              name: "CGST",
+              rate: "9",
+              account_number: "2110",
+              tax_amount: "90.0000",
+            },
+            {
+              name: "SGST",
+              rate: "9",
+              account_number: "2120",
+              tax_amount: "90.0000",
+            },
+          ],
+          tax_source: "DETERMINED",
+          determined_tax_code: "GST18",
+          tax_reason: null,
+          outcome: "determined",
+          outcome_reason: null,
+          place_of_supply: { country: "IN", region: "27", source: "gstin" },
+          supply: "intra_state",
+          jurisdiction: "IN",
+          unknown: [],
+          candidates: [
+            {
+              code: "GST18",
+              name: "GST 18%",
+              jurisdiction: "IN",
+              components: [
+                { name: "CGST", rate: "9" },
+                { name: "SGST", rate: "9" },
+              ],
+            },
+          ],
+          other_codes: [{ code: "GST5", name: "GST 5%" }],
+          stale: false,
+        },
+      ],
+      extended_total: "1000.0000",
+      discount_total: "0.0000",
+      net_total: "1000.0000",
+      tax_total: "180.0000",
+      gross_total: "1180.0000",
+      residual_net: "0.0000",
+    };
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(async () => response({ ok: true, data: preview }));
+    configureClientEnvironment({
+      apiBaseUrl: "http://test.local",
+      getAccessToken: () => "t",
+      getTenantId: () => "tenant-a",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    const result = await taxV2Api.draftTaxPreview(preview.header_id);
+    expect(result).toEqual(preview);
+    expect(result.lines[0]?.tax_source).toBe("DETERMINED");
+    expect(typeof result.lines[0]?.tax).toBe("string");
+    const url = new URL(fetchMock.mock.calls[0]?.[0] as string);
+    expect(url.pathname).toBe(
+      "/api/v2/finance/reads/commercial/preview_totals",
+    );
+    expect(url.searchParams.get("header_id")).toBe(preview.header_id);
+  });
+
   it("retries profile saves with the same body and idempotency key after a disconnect", async () => {
     const fetchMock = vi
       .fn()

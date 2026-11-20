@@ -299,6 +299,7 @@ pub async fn insert_header_draft(
     entity_id: &Uuid,
     header_id: &Uuid,
     spec: &DraftSpec,
+    detail: &serde_json::Value,
     command_id: &Uuid,
     actor_kind: &str,
     actor_id: &Uuid,
@@ -337,7 +338,7 @@ pub async fn insert_header_draft(
             command_id.to_string().into(),
             actor_kind.to_string().into(),
             actor_id.to_string().into(),
-            serde_json::json!({}).to_string().into(),
+            detail.to_string().into(),
         ],
     ))
     .await
@@ -347,12 +348,15 @@ pub async fn insert_header_draft(
 
 /// Draft update — status stays DRAFT; the header guard bumps
 /// `row_version` exactly once. Caller's optimistic check happens on the
-/// `WHERE row_version =` compare below.
+/// `WHERE row_version =` compare below. `detail_patch` is merged into the
+/// header's detail key by key (`detail || patch`), so keys the patch does not
+/// name survive.
 pub async fn update_draft_header(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
     h: &DocumentHeader,
     expected_version: i64,
+    detail_patch: &serde_json::Value,
 ) -> Result<(), DocumentError> {
     let res = tx
         .execute(ru::stmt(
@@ -364,6 +368,7 @@ pub async fn update_draft_header(
                doc_discount_amount = $10::numeric, \
                series_id = $13::uuid, \
                independent_credit_reason = $11::varchar, memo = $12::text, \
+               detail = COALESCE(detail, '{}'::jsonb) || $14::jsonb, \
                updated_at = NOW(), row_version = row_version + 1 \
              WHERE header_id = $1::uuid AND entity_id = $2::uuid \
                AND status = 'DRAFT' AND row_version = $3",
@@ -381,6 +386,7 @@ pub async fn update_draft_header(
                 h.independent_credit_reason.clone().into(),
                 h.memo.clone().into(),
                 h.series_id.map(|v| v.to_string()).into(),
+                detail_patch.to_string().into(),
             ],
         ))
         .await
@@ -652,10 +658,10 @@ pub async fn replace_lines(
     Ok(())
 }
 
-/// Insert one line with its computed columns filled. Every new line is
-/// written `NOT_DETERMINED`: the caller's tax code (or none) stands exactly
-/// as it did before determination existed, and the line's determination
-/// record says why.
+/// Insert one line with its computed columns filled and its tax settled: the
+/// tax code, source, determined code, reason and determination record come
+/// from `settlement` (a line of a tenant with no determining registration is
+/// `NOT_DETERMINED` with the caller's code, as before this phase).
 #[allow(clippy::too_many_arguments)]
 pub async fn insert_line(
     tx: &DatabaseTransaction,
@@ -663,6 +669,7 @@ pub async fn insert_line(
     header_id: &Uuid,
     ordinal: i32,
     spec: &DraftLineSpec,
+    settlement: &super::draft_tax::LineSettlement,
     calc: &super::calc::CalculatedLine,
     quantity: &Decimal,
     unit_price: &Decimal,
@@ -676,13 +683,13 @@ pub async fn insert_line(
           discount_percent, extended, line_discount, doc_discount_share, \
           tax_base, net_amount, tax_amount, gross_amount, tax_code, \
           tax_mode, uom_code, source_line_ref, dimension_set_id, detail, \
-          tax_source, tax_determination) \
+          tax_source, determined_tax_code, tax_reason, tax_determination) \
          VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::text, $6::uuid, \
                  $7::uuid, $8::numeric, $9::numeric, $10::numeric, \
                  $11::numeric, $12::numeric, $13::numeric, $14::numeric, \
                  $15::numeric, $16::numeric, $17::numeric, $18::varchar, \
                  $19::varchar, $20::varchar, $21::varchar, $22::uuid, \
-                 $23::jsonb, $24::varchar, $25::jsonb)",
+                 $23::jsonb, $24::varchar, $25::varchar, $26::text, $27::jsonb)",
         vec![
             line_id.to_string().into(),
             header_id.to_string().into(),
@@ -701,7 +708,7 @@ pub async fn insert_line(
             money(&calc.net),
             money(&calc.tax),
             money(&calc.gross),
-            spec.tax_code.clone().into(),
+            settlement.settled.code.clone().into(),
             calc.tax_mode_applied
                 .map(|m| match m {
                     crate::tax::types::TaxMode::Exclusive => "EXCLUSIVE",
@@ -712,15 +719,58 @@ pub async fn insert_line(
             spec.source_line_ref.clone().into(),
             spec.dimension_set_id.map(|v| v.to_string()).into(),
             serde_json::json!({}).to_string().into(),
-            TaxSource::NotDetermined.as_str().into(),
-            serde_json::json!({ "reason": NO_DETERMINING_REGISTRATION })
-                .to_string()
-                .into(),
+            settlement.settled.source.as_str().into(),
+            settlement.settled.determined_code.clone().into(),
+            settlement.settled.reason.clone().into(),
+            settlement.record.to_string().into(),
         ],
     ))
     .await
     .map_err(DocumentError::storage)?;
     Ok(line_id)
+}
+
+/// Rewrite a saved draft line's tax in place after its settlement changed
+/// (requirement 3.9): the code, source, determined code, reason and record,
+/// and the computed columns the new code changes. Allowed while the parent is
+/// `DRAFT` (the line guard freezes an issued document's lines).
+pub async fn update_line_tax(
+    tx: &DatabaseTransaction,
+    line_id: &Uuid,
+    settlement: &super::draft_tax::LineSettlement,
+    calc: &super::calc::CalculatedLine,
+) -> Result<(), DocumentError> {
+    tx.execute(ru::stmt(
+        "UPDATE commercial_lines_v2 SET \
+           tax_code = $2::varchar, tax_source = $3::varchar, \
+           determined_tax_code = $4::varchar, tax_reason = $5::text, \
+           tax_determination = $6::jsonb, tax_mode = $7::varchar, \
+           tax_base = $8::numeric, net_amount = $9::numeric, \
+           tax_amount = $10::numeric, gross_amount = $11::numeric, \
+           row_version = row_version + 1 \
+         WHERE line_id = $1::uuid",
+        vec![
+            line_id.to_string().into(),
+            settlement.settled.code.clone().into(),
+            settlement.settled.source.as_str().into(),
+            settlement.settled.determined_code.clone().into(),
+            settlement.settled.reason.clone().into(),
+            settlement.record.to_string().into(),
+            calc.tax_mode_applied
+                .map(|m| match m {
+                    crate::tax::types::TaxMode::Exclusive => "EXCLUSIVE",
+                    crate::tax::types::TaxMode::Inclusive => "INCLUSIVE",
+                })
+                .into(),
+            money(&calc.tax_base),
+            money(&calc.net),
+            money(&calc.tax),
+            money(&calc.gross),
+        ],
+    ))
+    .await
+    .map_err(DocumentError::storage)?;
+    Ok(())
 }
 
 /// The per-component tax snapshot for one line, stamped with the code's

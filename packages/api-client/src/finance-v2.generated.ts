@@ -4262,6 +4262,17 @@ export interface DraftLineSpec {
   account_id: UuidString | null;
   dimension_set_id: UuidString | null;
   source_line_ref: string | null;
+  /** An explicit "no tax" (`tax_code` stays null); omit for automatic. */
+  tax_choice?: "NO_TAX" | null;
+  /** Why the line's tax differs from what determination chose: 1 to 500 characters. */
+  tax_reason?: string | null;
+}
+/** A draft's place-of-supply override: India's two-digit GST state code or
+ * `export`, with a required reason. The value `auto` on an update removes an
+ * earlier override. */
+export interface PlaceOfSupplyOverride {
+  value: string;
+  reason?: string | null;
 }
 export interface CancelReplaceSpec {
   original_document_id: UuidString;
@@ -4311,6 +4322,9 @@ export interface DraftSpec {
   memo: string;
   source_channel: string;
   lines: DraftLineSpec[];
+  /** The date the draft's tax is worked out for; today when omitted. */
+  tax_date?: string /* YYYY-MM-DD */ | null;
+  place_of_supply?: PlaceOfSupplyOverride | null;
 }
 export interface FulfillSpec {
   header_id: UuidString;
@@ -4341,6 +4355,8 @@ export interface UpdateDraftSpec {
   doc_discount_amount: JsonRecord | null;
   memo: string | null;
   lines: DraftLineSpec[] | null;
+  tax_date?: string /* YYYY-MM-DD */ | null;
+  place_of_supply?: PlaceOfSupplyOverride | null;
 }
 export interface DocumentsVoidSpec {
   header_id: UuidString;

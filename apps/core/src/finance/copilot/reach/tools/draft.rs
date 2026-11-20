@@ -383,6 +383,7 @@ impl ReachTool for DraftTool {
                     account_id: None,
                     dimension_set_id: None,
                     source_line_ref: None,
+                    tax: Default::default(),
                 })
                 .collect();
             let spec = DraftSpec {
@@ -400,6 +401,7 @@ impl ReachTool for DraftTool {
                 memo: payload["memo"].as_str().unwrap_or_default().to_string(),
                 source_channel: "API".to_string(),
                 lines,
+                tax: Default::default(),
             };
             docs::draft_document(registry, ctx, idempotency_key, spec)
                 .await

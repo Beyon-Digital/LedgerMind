@@ -10,11 +10,80 @@ use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::commands::uow::Invocation;
 
 use super::calc::{calculate, CalcInput, CalcLineInput, CalculatedDocument, DocDiscount};
-use super::corrections::insert_draft_line;
+use super::corrections::{compute_line, insert_draft_line};
 use super::digest;
+use super::draft_tax::{self, HeaderTax, LineInput, LineSettlement, TaxDoc};
 use super::error::DocumentError;
 use super::rows;
 use super::types::*;
+
+/// Settle and write the lines of a draft (requirements 1.1, 3.2 to 3.5): the
+/// tax of every line is settled in this transaction before the line is
+/// written, and the document's audit note is recorded (requirement 3.6).
+pub async fn write_lines(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    doc: &TaxDoc<'_>,
+    specs: &[DraftLineSpec],
+) -> Result<(), DocumentError> {
+    let inputs: Vec<LineInput<'_>> = specs
+        .iter()
+        .enumerate()
+        .map(|(i, spec)| LineInput::of_spec(i as i32 + 1, spec))
+        .collect();
+    let settlements = draft_tax::for_draft(tx, ctx, doc, &inputs).await?;
+    let marks: Vec<(i32, &LineSettlement)> = inputs
+        .iter()
+        .map(|i| i.ordinal)
+        .zip(settlements.iter())
+        .collect();
+    draft_tax::record_audit(doc, &marks, ctx.principal().kind_str());
+    let direction = super::tax::direction_of(doc.kind);
+    for (input, (spec, settlement)) in inputs.iter().zip(specs.iter().zip(&settlements)) {
+        insert_draft_line(
+            tx,
+            &ctx.entity_id(),
+            &doc.header_id,
+            input.ordinal,
+            spec,
+            settlement,
+            direction,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Re-settle the saved lines of a draft in place with their stored choices
+/// (requirement 3.9), after its party, place of supply or tax date changed.
+async fn resettle_saved_lines(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    doc: &TaxDoc<'_>,
+) -> Result<(), DocumentError> {
+    let resettled = draft_tax::resettle(tx, ctx, doc).await?;
+    let marks: Vec<(i32, &LineSettlement)> = resettled
+        .iter()
+        .map(|(line, settlement)| (line.ordinal, settlement))
+        .collect();
+    draft_tax::record_audit(doc, &marks, ctx.principal().kind_str());
+    let direction = super::tax::direction_of(doc.kind);
+    for (line, settlement) in &resettled {
+        let calc = compute_line(
+            tx,
+            line.ordinal,
+            line.quantity,
+            line.unit_price,
+            line.discount_percent,
+            line.tax_mode,
+            settlement,
+            direction,
+        )
+        .await?;
+        rows::update_line_tax(tx, &line.line_id, settlement, &calc).await?;
+    }
+    Ok(())
+}
 
 /// `commercial.document.draft` — create the DRAFT header + its lines.
 /// The header id derives deterministically from
@@ -84,19 +153,31 @@ pub async fn create_draft(
         }
         return Ok(existing);
     }
+    let header_tax = HeaderTax::default().apply(&spec.tax, ctx.principal().kind_str())?;
     rows::insert_header_draft(
         tx,
         &entity_id,
         &header_id,
         spec,
+        &header_tax.detail(),
         &inv.command_id,
         ctx.principal().kind_str(),
         &ctx.principal().id(),
     )
     .await?;
-    for (i, ls) in spec.lines.iter().enumerate() {
-        insert_draft_line(tx, &entity_id, &header_id, i as i32 + 1, ls).await?;
-    }
+    write_lines(
+        tx,
+        ctx,
+        &TaxDoc {
+            header_id,
+            kind: spec.kind,
+            party_id: Some(spec.party_id),
+            original_header_id: spec.original_header_id,
+            tax: &header_tax,
+        },
+        &spec.lines,
+    )
+    .await?;
     rows::get_header(tx, &entity_id, &header_id)
         .await?
         .ok_or_else(|| DocumentError::dependency("draft_after_insert"))
@@ -123,6 +204,7 @@ pub async fn update_draft(
         return Err(DocumentError::version_conflict("document", spec.header_id));
     }
 
+    let party_before = header.party_id;
     if let Some(v) = spec.party_id {
         header.party_id = Some(rows::resolve_party_alias(tx, v).await?);
     }
@@ -163,12 +245,28 @@ pub async fn update_draft(
     if let Some(v) = spec.memo.clone() {
         header.memo = v;
     }
-    rows::update_draft_header(tx, &entity_id, &header, spec.expected_version).await?;
+    let tax_before = HeaderTax::from_detail(&header.detail);
+    let tax_after = tax_before.apply(&spec.tax, ctx.principal().kind_str())?;
+    rows::update_draft_header(
+        tx,
+        &entity_id,
+        &header,
+        spec.expected_version,
+        &tax_before.patch_from(&tax_after),
+    )
+    .await?;
+    let doc = TaxDoc {
+        header_id: header.header_id,
+        kind: header.kind,
+        party_id: header.party_id,
+        original_header_id: header.original_header_id,
+        tax: &tax_after,
+    };
     if let Some(lines) = &spec.lines {
         rows::replace_lines(tx, &header.header_id).await?;
-        for (i, ls) in lines.iter().enumerate() {
-            insert_draft_line(tx, &entity_id, &header.header_id, i as i32 + 1, ls).await?;
-        }
+        write_lines(tx, ctx, &doc, lines).await?;
+    } else if header.party_id != party_before || tax_after != tax_before {
+        resettle_saved_lines(tx, ctx, &doc).await?;
     }
     rows::get_header(tx, &entity_id, &spec.header_id)
         .await?
@@ -227,6 +325,24 @@ pub async fn fulfill(
         .ok_or_else(|| DocumentError::dependency("fulfillment_missing"))
 }
 
+/// [`preview`] together with what was settled for each line's tax and the
+/// header's tax state (requirements 1.9, 3.4): source, determined code,
+/// reason, place of supply, candidates, other codes and `stale`.
+pub async fn preview_with_tax(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    header_id: &Uuid,
+) -> Result<(CalculatedDocument, draft_tax::TaxView), DocumentError> {
+    let calc = preview(tx, ctx, header_id).await?;
+    let entity_id = ctx.entity_id();
+    let header = rows::get_header(tx, &entity_id, header_id)
+        .await?
+        .ok_or_else(|| DocumentError::not_found("document", *header_id))?;
+    let lines = rows::list_lines(tx, header_id).await?;
+    let view = draft_tax::preview_view(tx, ctx, &header, &lines).await?;
+    Ok((calc, view))
+}
+
 /// The read-only preview — the shared calculator over the draft's
 /// current inputs (the same numbers `issue` would freeze). No command,
 /// no writes.
@@ -245,9 +361,15 @@ pub async fn preview(
     for line in &lines {
         let tax_code = match &line.tax_code {
             Some(code) => Some(
-                super::tax::load_tax_code_settled(tx, code, line.tax_source, direction)
-                    .await?
-                    .ok_or_else(|| DocumentError::dependency(format!("tax_code_missing:{code}")))?,
+                super::tax::load_tax_code_settled(
+                    tx,
+                    code,
+                    line.tax_source,
+                    direction,
+                    super::tax::original_line_of(line.tax_source, line.source_line_ref.as_deref()),
+                )
+                .await?
+                .ok_or_else(|| DocumentError::dependency(format!("tax_code_missing:{code}")))?,
             ),
             None => None,
         };

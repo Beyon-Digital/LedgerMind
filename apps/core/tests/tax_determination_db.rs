@@ -145,3 +145,20 @@ db_case!(copilot_tax_report_tool_nets_credit_notes);
 db_case!(report_reads_tax_postings_before_activation);
 db_case!(input_tax_posts_to_the_input_account);
 db_case!(resolve_read_and_tool_keep_their_shape);
+db_case!(drafts_determine_every_supply_case);
+db_case!(choices_overrides_and_refusals);
+db_case!(place_of_supply_and_tax_date_paths);
+db_case!(p14_corrections_mirror_the_original);
+db_case!(p20_non_determining_tenants_are_unchanged);
+db_case!(p21_derived_drafts_keep_working);
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn p16_tenant_isolation() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let a = setup_tenant(&db).await;
+    let b = setup_tenant(&db).await;
+    cases::p16_tenant_isolation(&db.registry, &a, &b).await;
+    db.finish().await;
+}

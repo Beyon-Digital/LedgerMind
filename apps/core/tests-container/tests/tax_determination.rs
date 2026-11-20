@@ -59,3 +59,20 @@ container_case!(copilot_tax_report_tool_nets_credit_notes, "taxdet-tool");
 container_case!(report_reads_tax_postings_before_activation, "taxdet-legacy");
 container_case!(input_tax_posts_to_the_input_account, "taxdet-input");
 container_case!(resolve_read_and_tool_keep_their_shape, "taxdet-resolve");
+container_case!(drafts_determine_every_supply_case, "taxdet-supply");
+container_case!(choices_overrides_and_refusals, "taxdet-choice");
+container_case!(place_of_supply_and_tax_date_paths, "taxdet-place");
+container_case!(p14_corrections_mirror_the_original, "taxdet-p14");
+container_case!(p20_non_determining_tenants_are_unchanged, "taxdet-p20");
+container_case!(p21_derived_drafts_keep_working, "taxdet-p21");
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn p16_tenant_isolation() {
+    let Some((h, a)) = boot("taxdet-p16a").await else {
+        return;
+    };
+    let fixture = h.pool_tenant("taxdet-p16b").await;
+    let b = cases::prepare_tenant(&h.registry, fixture.tenant_id, &fixture.schema).await;
+    cases::p16_tenant_isolation(&h.registry, &a, &b).await;
+    h.shutdown().await;
+}
