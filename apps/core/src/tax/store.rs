@@ -15,7 +15,12 @@
 //!   code, the payload is the template (name, inclusive, components,
 //!   determination rule, order). The row window is the template window; an
 //!   unbounded start is [`OPEN_FROM`]. Extension windows end *exclusively*,
-//!   tax-code windows *inclusively*, so the end maps by one day.
+//!   tax-code windows *inclusively*, so the end maps by one day;
+//! * `REPORTING_MAP` rows `rcm-rule.<key>` (reverse-charge rules),
+//!   `itc-rule.<key>` (input-credit rules) and `composition-rate.<category>`
+//!   (composition rates, one row per window), each with its own order and the
+//!   source it restates. Row keys are registry slugs, so the separator is a
+//!   dot.
 //!
 //! Rates stay decimal strings end to end.
 
@@ -29,11 +34,13 @@ use uuid::Uuid;
 
 use crate::finance::extensions::install;
 use crate::finance::extensions::types::{ConfigRow, ConfigRowKind, ExtensionManifest, PackRow};
+use crate::tax::itc::{ItcRule, ItcWhen};
 use crate::tax::pack::{
     builtin_packs, validate_pack, AccountRole, AppliesWhen, CodeTemplate, ComponentTemplate,
-    JurisdictionSpec, PackDescriptor, PackError,
+    CompositionRate, JurisdictionSpec, PackDescriptor, PackError,
 };
 use crate::tax::provider::{provider_for, TaxProvider};
+use crate::tax::rcm::RcmRule;
 use crate::tax::service::db_err;
 use crate::tax::TaxError;
 
@@ -48,6 +55,10 @@ pub const SYSTEM_REVIEWER: &str = "system:bundled-tax-pack";
 /// Date the bundled descriptors were last reviewed for provenance.
 pub const BUNDLED_ACCESSED_ON: &str = "2026-11-18";
 const META_SCHEMA: &str = "tax-pack/1";
+/// `row_key` prefixes of the depth data rows.
+const RCM_ROW_PREFIX: &str = "rcm-rule.";
+const ITC_ROW_PREFIX: &str = "itc-rule.";
+const COMPOSITION_ROW_PREFIX: &str = "composition-rate.";
 
 /// Extension pack id for a (family, jurisdiction).
 pub fn ext_pack_id(family: &str, jurisdiction: &str) -> String {
@@ -175,6 +186,43 @@ struct RatePayload {
     order: u32,
 }
 
+/// A reverse-charge rule's row payload: the rule without its key (the row
+/// key carries it).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RcmPayload {
+    direction: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    item_category: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sac_prefix: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    party_treatment: Option<Vec<String>>,
+    source_ref: String,
+    order: u32,
+}
+
+/// An input-credit rule's row payload.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ItcPayload {
+    when: ItcWhen,
+    outcome: String,
+    blocked: bool,
+    reason_code: String,
+    source_ref: String,
+    order: u32,
+}
+
+/// A composition rate's row payload; the window is the row's.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompositionPayload {
+    rate: String,
+    source_ref: String,
+    order: u32,
+}
+
 fn parse_date(field: &str, s: &str) -> Result<NaiveDate, PackError> {
     NaiveDate::parse_from_str(s, "%Y-%m-%d")
         .map_err(|_| err(format!("{field} '{s}' is not a date")))
@@ -182,6 +230,10 @@ fn parse_date(field: &str, s: &str) -> Result<NaiveDate, PackError> {
 
 fn fmt_date(d: NaiveDate) -> String {
     d.format("%Y-%m-%d").to_string()
+}
+
+fn order_of(index: usize) -> Result<u32, PackError> {
+    u32::try_from(index).map_err(|_| err("too many rows"))
 }
 
 /// Slug accepted by the registry for a row key.
@@ -288,6 +340,62 @@ pub fn export_manifest(
         config_rows.push(row(
             &key,
             "TAX_RATE",
+            &from,
+            to,
+            serde_json::to_value(&payload).map_err(|e| err(e.to_string()))?,
+        ));
+    }
+    for (order, r) in pack.rcm_rules.iter().enumerate() {
+        let payload = RcmPayload {
+            direction: r.direction.clone(),
+            item_category: r.item_category.clone(),
+            sac_prefix: r.sac_prefix.clone(),
+            party_treatment: r.party_treatment.clone(),
+            source_ref: r.source_ref.clone(),
+            order: order_of(order)?,
+        };
+        config_rows.push(row(
+            &format!("{RCM_ROW_PREFIX}{}", r.key),
+            "REPORTING_MAP",
+            OPEN_FROM,
+            None,
+            serde_json::to_value(&payload).map_err(|e| err(e.to_string()))?,
+        ));
+    }
+    for (order, r) in pack.itc_rules.iter().enumerate() {
+        let payload = ItcPayload {
+            when: r.when.clone(),
+            outcome: r.outcome.clone(),
+            blocked: r.blocked,
+            reason_code: r.reason_code.clone(),
+            source_ref: r.source_ref.clone(),
+            order: order_of(order)?,
+        };
+        config_rows.push(row(
+            &format!("{ITC_ROW_PREFIX}{}", r.key),
+            "REPORTING_MAP",
+            OPEN_FROM,
+            None,
+            serde_json::to_value(&payload).map_err(|e| err(e.to_string()))?,
+        ));
+    }
+    for (order, r) in pack.composition_rates.iter().enumerate() {
+        let from = match &r.effective_from {
+            Some(d) => fmt_date(parse_date("effective_from", d)?),
+            None => OPEN_FROM.to_string(),
+        };
+        let to = match &r.effective_to {
+            Some(d) => Some(fmt_date(parse_date("effective_to", d)? + Duration::days(1))),
+            None => None,
+        };
+        let payload = CompositionPayload {
+            rate: r.rate.clone(),
+            source_ref: r.source_ref.clone(),
+            order: order_of(order)?,
+        };
+        config_rows.push(row(
+            &format!("{COMPOSITION_ROW_PREFIX}{}", r.category),
+            "REPORTING_MAP",
             &from,
             to,
             serde_json::to_value(&payload).map_err(|e| err(e.to_string()))?,
@@ -409,6 +517,59 @@ pub fn assemble(stored: &StoredPack) -> Result<PackDescriptor, PackError> {
         ));
     }
     rates.sort_by_key(|(order, _)| *order);
+    let mut rcm_rules: Vec<(u32, RcmRule)> = Vec::new();
+    let mut itc_rules: Vec<(u32, ItcRule)> = Vec::new();
+    let mut composition_rates: Vec<(u32, CompositionRate)> = Vec::new();
+    for r in stored
+        .rows
+        .iter()
+        .filter(|r| r.kind == ConfigRowKind::ReportingMap && r.row_key != META_ROW_KEY)
+    {
+        let bad = |e: serde_json::Error| err(format!("row {}: {e}", r.row_key));
+        if let Some(key) = r.row_key.strip_prefix(RCM_ROW_PREFIX) {
+            let p: RcmPayload = serde_json::from_value(r.payload.clone()).map_err(bad)?;
+            rcm_rules.push((
+                p.order,
+                RcmRule {
+                    key: key.to_string(),
+                    direction: p.direction,
+                    item_category: p.item_category,
+                    sac_prefix: p.sac_prefix,
+                    party_treatment: p.party_treatment,
+                    source_ref: p.source_ref,
+                },
+            ));
+        } else if let Some(key) = r.row_key.strip_prefix(ITC_ROW_PREFIX) {
+            let p: ItcPayload = serde_json::from_value(r.payload.clone()).map_err(bad)?;
+            itc_rules.push((
+                p.order,
+                ItcRule {
+                    key: key.to_string(),
+                    when: p.when,
+                    outcome: p.outcome,
+                    blocked: p.blocked,
+                    reason_code: p.reason_code,
+                    source_ref: p.source_ref,
+                },
+            ));
+        } else if let Some(category) = r.row_key.strip_prefix(COMPOSITION_ROW_PREFIX) {
+            let p: CompositionPayload = serde_json::from_value(r.payload.clone()).map_err(bad)?;
+            composition_rates.push((
+                p.order,
+                CompositionRate {
+                    category: category.to_string(),
+                    rate: p.rate,
+                    effective_from: (fmt_date(r.effective_from) != OPEN_FROM)
+                        .then(|| fmt_date(r.effective_from)),
+                    effective_to: r.effective_to.map(|d| fmt_date(d - Duration::days(1))),
+                    source_ref: p.source_ref,
+                },
+            ));
+        }
+    }
+    rcm_rules.sort_by_key(|(order, _)| *order);
+    itc_rules.sort_by_key(|(order, _)| *order);
+    composition_rates.sort_by_key(|(order, _)| *order);
     let pack = PackDescriptor {
         pack_id: family,
         version: stored.version.clone(),
@@ -419,6 +580,9 @@ pub fn assemble(stored: &StoredPack) -> Result<PackDescriptor, PackError> {
         notes: meta.notes,
         approximate: meta.approximate,
         account_roles: meta.account_roles,
+        rcm_rules: rcm_rules.into_iter().map(|(_, r)| r).collect(),
+        itc_rules: itc_rules.into_iter().map(|(_, r)| r).collect(),
+        composition_rates: composition_rates.into_iter().map(|(_, r)| r).collect(),
         jurisdictions: vec![JurisdictionSpec {
             id: stored.jurisdiction.clone(),
             name: meta.jurisdiction_name,
@@ -879,8 +1043,12 @@ mod tests {
                 1..3,
             )),
             prop::option::of(any::<bool>()),
+            prop::option::of(prop::collection::vec(
+                prop::sample::select(vec!["regular", "composition"]),
+                1..3,
+            )),
         )
-            .prop_map(|(s, d, ic, nic, pt, rc)| {
+            .prop_map(|(s, d, ic, nic, pt, rc, hs)| {
                 let a = AppliesWhen {
                     supply: s.map(str::to_string),
                     direction: d.map(str::to_string),
@@ -888,6 +1056,7 @@ mod tests {
                     not_item_category: nic,
                     party_treatment: pt.map(|v| v.into_iter().map(str::to_string).collect()),
                     reverse_charge: rc,
+                    home_scheme: hs.map(|v| v.into_iter().map(str::to_string).collect()),
                 };
                 (a != AppliesWhen::default()).then_some(a)
             })
@@ -939,23 +1108,36 @@ mod tests {
                 .into_iter()
                 .enumerate()
                 .map(
-                    |(i, (code, name, inclusive, (from, to), applies_when, comps))| CodeTemplate {
-                        code: format!("{code}{i}"),
-                        name,
-                        inclusive,
-                        effective_from: from,
-                        effective_to: to,
-                        applies_when,
-                        components: comps
-                            .into_iter()
-                            .map(|(n, rate, compound, input)| ComponentTemplate {
-                                name: n,
-                                rate,
-                                account_role: "OUT".into(),
-                                input_account_role: input.map(str::to_string),
-                                compound,
-                            })
-                            .collect(),
+                    |(i, (code, name, inclusive, (from, to), applies_when, comps))| {
+                        // A reverse-charge code is never inclusive, and one
+                        // applied to purchases offsets every component into
+                        // the recoverable account (the pack rules).
+                        let reverse = applies_when
+                            .as_ref()
+                            .is_some_and(|a| a.reverse_charge == Some(true));
+                        let on_input = applies_when
+                            .as_ref()
+                            .is_some_and(|a| a.direction.as_deref() == Some("INPUT"));
+                        CodeTemplate {
+                            code: format!("{code}{i}"),
+                            name,
+                            inclusive: inclusive && !reverse,
+                            effective_from: from,
+                            effective_to: to,
+                            applies_when,
+                            components: comps
+                                .into_iter()
+                                .map(|(n, rate, compound, input)| ComponentTemplate {
+                                    name: n,
+                                    rate,
+                                    account_role: "OUT".into(),
+                                    input_account_role: input.map(str::to_string),
+                                    offset_account_role: (reverse && on_input)
+                                        .then(|| "INP".to_string()),
+                                    compound,
+                                })
+                                .collect(),
+                        }
                     },
                 )
                 .collect();
@@ -982,6 +1164,9 @@ mod tests {
                         account_type: "ASSET".into(),
                     },
                 ],
+                rcm_rules: Vec::new(),
+                itc_rules: Vec::new(),
+                composition_rates: Vec::new(),
                 jurisdictions: vec![JurisdictionSpec {
                     id: "XX".into(),
                     name: "Testland".into(),
@@ -1002,8 +1187,9 @@ mod tests {
         /// the input account through the account map (else the role's
         /// suggested number), and an input role that is undeclared or not an
         /// `ASSET` is refused with a named reason, in the descriptor and in
-        /// the stored rows. Every bundled pack is `2026.2.0`; of them only
-        /// `in-gst` declares rate selection (and it declares input roles),
+        /// the stored rows. Every bundled pack is `2026.2.0`, `in-gst` being
+        /// `2026.3.0`; of them only `in-gst` declares rate selection (and it
+        /// declares input roles),
         /// each VAT and GST pack names its one recoverable `ASSET` role as the
         /// input role of every component, `us-sales-tax` names none and limits
         /// each template to `OUTPUT`, and every bundled descriptor validates
@@ -1063,7 +1249,8 @@ mod tests {
             }
 
             for bundled in builtin_packs() {
-                prop_assert_eq!(bundled.version.as_str(), "2026.2.0", "{}", bundled.pack_id);
+                let version = if bundled.pack_id == "in-gst" { "2026.3.0" } else { "2026.2.0" };
+                prop_assert_eq!(bundled.version.as_str(), version, "{}", bundled.pack_id);
                 let determining = bundled.pack_id == "in-gst";
                 let input_roles: Vec<Option<&str>> = bundled.jurisdictions.iter()
                     .flat_map(|j| &j.codes)
@@ -1137,5 +1324,215 @@ mod tests {
             let stored = StoredPack::from_manifest(&parsed).unwrap();
             prop_assert_eq!(assemble(&stored).unwrap(), pack);
         }
+    }
+
+    fn arb_strings(choices: &'static [&'static str]) -> impl Strategy<Value = Option<Vec<String>>> {
+        prop::option::of(prop::collection::vec(
+            prop::sample::select(choices.to_vec()),
+            1..3,
+        ))
+        .prop_map(|o| o.map(|v| v.into_iter().map(String::from).collect()))
+    }
+
+    fn arb_rcm_rules() -> impl Strategy<Value = Vec<RcmRule>> {
+        prop::collection::vec(
+            (
+                prop::sample::select(vec!["INPUT", "OUTPUT"]),
+                arb_strings(&["gst-5", "gst-18", "food"]),
+                arb_strings(&["99", "9965", "99821", "99833333"]),
+                arb_strings(&["registered", "unregistered", "composition"]),
+                "[A-Za-z0-9 .,()/-]{1,40}",
+            ),
+            0..4,
+        )
+        .prop_map(|rules| {
+            rules
+                .into_iter()
+                .enumerate()
+                .map(|(i, (direction, category, sac, party, source))| RcmRule {
+                    key: format!("rule-{i}"),
+                    direction: direction.into(),
+                    item_category: category,
+                    sac_prefix: sac,
+                    party_treatment: party,
+                    source_ref: format!("s{source}"),
+                })
+                .collect()
+        })
+    }
+
+    fn arb_itc_rules() -> impl Strategy<Value = Vec<ItcRule>> {
+        prop::collection::vec(
+            (
+                arb_strings(&["gst-5", "gst-18"]),
+                arb_strings(&["8703", "99633", "9954", "87"]),
+                arb_strings(&["registered", "unregistered"]),
+                any::<bool>(),
+                "[a-z0-9_]{1,20}",
+            ),
+            0..4,
+        )
+        .prop_map(|rules| {
+            rules
+                .into_iter()
+                .enumerate()
+                .map(|(i, (category, hsn, party, blocked, reason))| {
+                    let named = category.is_some() || hsn.is_some() || party.is_some();
+                    ItcRule {
+                        key: format!("rule-{i}"),
+                        when: ItcWhen {
+                            item_category: category,
+                            // A rule names at least one fact.
+                            hsn_prefix: if named {
+                                hsn
+                            } else {
+                                Some(vec!["8703".into()])
+                            },
+                            party_treatment: party,
+                        },
+                        outcome: "INELIGIBLE".into(),
+                        blocked,
+                        reason_code: reason,
+                        source_ref: format!("s{i}"),
+                    }
+                })
+                .collect()
+        })
+    }
+
+    /// Composition rates: for each chosen category one to three windows that
+    /// follow one another without overlapping, the first and last possibly
+    /// open.
+    fn arb_composition_rates() -> impl Strategy<Value = Vec<CompositionRate>> {
+        let category =
+            prop::sample::select(vec!["manufacturer", "trader", "restaurant", "services"]);
+        let windows = prop::collection::vec(1i64..400, 1..4);
+        let rate = (0u32..100, 0u32..1000).prop_map(|(a, b)| {
+            if b % 2 == 0 {
+                format!("{a}")
+            } else {
+                format!("{a}.{b}")
+            }
+        });
+        prop::collection::btree_map(
+            category,
+            (
+                windows,
+                prop::option::of(2019i32..2026),
+                any::<bool>(),
+                rate,
+            ),
+            0..4,
+        )
+        .prop_map(|by_category| {
+            let mut out = Vec::new();
+            for (category, (lengths, first_year, open_end, rate)) in by_category {
+                let mut start = first_year.map(|y| NaiveDate::from_ymd_opt(y, 4, 1).unwrap());
+                let last = lengths.len() - 1;
+                for (i, days) in lengths.into_iter().enumerate() {
+                    let from = start;
+                    let to = (i < last || !open_end).then(|| {
+                        from.unwrap_or_else(|| NaiveDate::from_ymd_opt(2018, 1, 1).unwrap())
+                            + Duration::days(days)
+                    });
+                    start = to.map(|d| d + Duration::days(1));
+                    out.push(CompositionRate {
+                        category: category.to_string(),
+                        rate: rate.clone(),
+                        effective_from: from.map(fmt_date),
+                        effective_to: to.map(fmt_date),
+                        source_ref: format!("rule 7 window {i}"),
+                    });
+                }
+            }
+            out
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        /// Property 1: Pack round trip with depth fields. Validates:
+        /// Requirements 1.2, 1.3, 1.4.
+        ///
+        /// A valid descriptor whose templates name offset roles and a
+        /// `home_scheme`, and which carries reverse-charge rules, input-credit
+        /// rules and composition rates, survives export to registry rows and
+        /// assembly back unchanged, in rule order, with each composition
+        /// window. (Withholding sections, requirement 7.1, join this
+        /// property in slice 8.)
+        #[test]
+        fn property_1_pack_round_trip_with_depth_fields(
+            mut pack in arb_pack(),
+            rcm in arb_rcm_rules(),
+            itc in arb_itc_rules(),
+            rates in arb_composition_rates(),
+        ) {
+            pack.rcm_rules = rcm;
+            pack.itc_rules = itc;
+            pack.composition_rates = rates;
+            prop_assume!(validate_pack(&pack).is_ok());
+            let manifest = bundled_manifest(&pack, "XX").expect("export");
+            let parsed = parse_manifest(&manifest).expect("the registry accepts the depth rows");
+            let stored = StoredPack::from_manifest(&parsed).unwrap();
+            prop_assert_eq!(assemble(&stored).unwrap(), pack);
+        }
+    }
+
+    #[test]
+    fn depth_rows_that_are_malformed_are_refused_with_their_row_named() {
+        let mut pack = builtin_packs()
+            .into_iter()
+            .find(|p| p.pack_id == "in-gst")
+            .unwrap();
+        pack.jurisdictions.retain(|j| j.id == "IN");
+        let stored = StoredPack::from_manifest(
+            &parse_manifest(&bundled_manifest(&pack, "IN").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let row = |prefix: &str| {
+            stored
+                .rows
+                .iter()
+                .position(|r| r.row_key.starts_with(prefix))
+                .unwrap_or_else(|| panic!("a {prefix} row"))
+        };
+
+        let mut bad = stored.clone();
+        let i = row(RCM_ROW_PREFIX);
+        bad.rows[i].payload["direction"] = json!("SIDEWAYS");
+        assert!(assemble(&bad)
+            .unwrap_err()
+            .0
+            .contains("direction 'SIDEWAYS'"));
+
+        let mut bad = stored.clone();
+        bad.rows[row(RCM_ROW_PREFIX)].payload["surprise"] = json!(1);
+        assert!(assemble(&bad).unwrap_err().0.contains("rcm-rule."));
+
+        let mut bad = stored.clone();
+        bad.rows[row(ITC_ROW_PREFIX)].payload["outcome"] = json!("ELIGIBLE");
+        assert!(assemble(&bad).unwrap_err().0.contains("outcome 'ELIGIBLE'"));
+
+        let mut bad = stored.clone();
+        bad.rows[row(ITC_ROW_PREFIX)].payload["when"] = json!({});
+        assert!(assemble(&bad).unwrap_err().0.contains("at least one fact"));
+
+        let mut bad = stored.clone();
+        bad.rows[row(COMPOSITION_ROW_PREFIX)].payload["rate"] = json!("-1");
+        assert!(assemble(&bad).unwrap_err().0.contains("composition rate"));
+
+        let mut bad = stored.clone();
+        let i = row(COMPOSITION_ROW_PREFIX);
+        bad.rows[i].row_key = format!("{COMPOSITION_ROW_PREFIX}wholesaler");
+        assert!(assemble(&bad).unwrap_err().0.contains("wholesaler"));
+
+        // An unrecognised reporting row is not a depth row and is ignored.
+        let mut other = stored.clone();
+        let mut extra = other.rows[row(RCM_ROW_PREFIX)].clone();
+        extra.row_key = "something-else".into();
+        extra.payload = json!({"free": "form"});
+        other.rows.push(extra);
+        assert_eq!(assemble(&other).unwrap(), assemble(&stored).unwrap());
     }
 }

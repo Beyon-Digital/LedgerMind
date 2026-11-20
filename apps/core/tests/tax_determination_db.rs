@@ -166,6 +166,8 @@ db_case!(a_uk_vat_update_posts_new_bills_to_the_recoverable_account);
 db_case!(us_sales_tax_offers_no_purchase_codes_and_an_explicit_code_still_posts);
 db_case!(p17_ai_tax_choices_are_visible_and_gated);
 db_case!(ai_draft_tools_say_what_the_books_settled);
+db_case!(p3_pinned_registrations_survive_a_new_india_version);
+db_case!(the_depth_upgrade_names_its_accounts_and_chooses_reverse_charge);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p16_tenant_isolation() {

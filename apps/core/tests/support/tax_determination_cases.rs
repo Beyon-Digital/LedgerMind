@@ -2592,6 +2592,11 @@ pub async fn resolve_read_and_tool_keep_their_shape(reg: &DbRegistry, t: &Tenant
             counterparty_country: Some("FR".into()),
             direction: Some("OUTPUT".into()),
             document_date: Some("2026-11-19".into()),
+            // An ordinary sale by a regular seller: left unknown, these
+            // facts would offer India's zero-rate reverse-charge and
+            // bill-of-supply codes as well.
+            reverse_charge: Some(false),
+            home_scheme: Some("regular".into()),
             ..Default::default()
         },
     )
@@ -2646,6 +2651,8 @@ pub async fn resolve_read_and_tool_keep_their_shape(reg: &DbRegistry, t: &Tenant
     let zone = |direction: &str| ResolveRequest {
         direction: Some(direction.into()),
         party_treatment: Some("sez".into()),
+        reverse_charge: Some(false),
+        home_scheme: (direction == "OUTPUT").then(|| "regular".to_string()),
         ..same_state.clone()
     };
     let sale = resolve_tax(reg, &t.tctx, &zone("OUTPUT"))
@@ -2719,7 +2726,7 @@ const HOME_GSTIN: &str = "27AAPFU0939F1ZV";
 /// case depends on the clock.
 const TAX_DATE: &str = "2026-06-15";
 
-/// Enable the India registration on the bundled `in-gst 2026.2.0`: from then
+/// Enable the India registration on the bundled `in-gst 2026.3.0`: from then
 /// on the entity has a determining registration (home state `27`).
 pub async fn enable_determining_india(reg: &DbRegistry, t: &Tenant) -> String {
     p4_enable(reg, t, "in-gst", "IN", HOME_GSTIN).await
@@ -3138,7 +3145,7 @@ pub async fn drafts_determine_every_supply_case(reg: &DbRegistry, t: &Tenant) {
         );
         assert_eq!(
             record_text(line, &["pack_version"]).as_deref(),
-            Some("2026.2.0")
+            Some("2026.3.0")
         );
         assert!(record_text(line, &["registration_id"]).is_some());
     }
@@ -6325,7 +6332,7 @@ pub async fn issue_stamps_freezes_and_checks_choices(reg: &DbRegistry, t: &Tenan
 }
 
 /// Requirements 4.1 to 4.7, 5.1 to 5.4, 6.4 and 6.5 end to end against the
-/// bundled `in-gst 2026.2.0`, the acceptance scenario of the slices: a
+/// bundled `in-gst 2026.3.0`, the acceptance scenario of the slices: a
 /// Maharashtra registration pinned to `2026.1.0` is upgraded after a bill was
 /// posted under it; sales to a Maharashtra and a Karnataka customer settle to
 /// CGST + SGST and IGST with no code chosen, stamped with the registration,
@@ -6437,7 +6444,7 @@ pub async fn acceptance_against_the_bundled_pack(reg: &DbRegistry, t: &Tenant) {
                 row.registration_id.map(|r| r.to_string()),
                 Some(registration.clone())
             );
-            assert_eq!(row.pack_version.as_deref(), Some("2026.2.0"));
+            assert_eq!(row.pack_version.as_deref(), Some("2026.3.0"));
             assert_eq!(row.hsn_sac.as_deref(), Some("998314"));
             assert_eq!(row.tax_category.as_deref(), Some("gst-18"));
             assert_eq!(
@@ -6456,7 +6463,7 @@ pub async fn acceptance_against_the_bundled_pack(reg: &DbRegistry, t: &Tenant) {
             assert_eq!(tax["tax_source"], "DETERMINED");
             assert_eq!(tax["supply"], supply);
             assert_eq!(tax["place_of_supply"], place);
-            assert_eq!(tax["pack_version"], "2026.2.0");
+            assert_eq!(tax["pack_version"], "2026.3.0");
             assert_eq!(tax["reverses"], false);
         }
         entries.extend(p4_entries(reg, t, id, 1, day, true, None).await);
@@ -6629,7 +6636,7 @@ async fn posted_digest(reg: &DbRegistry, t: &Tenant, header_id: Uuid) -> String 
     .await
 }
 
-/// Requirements 6.4 and 6.5: the bundled `in-gst 2026.2.0` changes nothing
+/// Requirements 6.4 and 6.5: the bundled `in-gst 2026.3.0` changes nothing
 /// until a person upgrades, and the upgrade turns determination on without
 /// touching history.
 ///
@@ -6657,7 +6664,7 @@ pub async fn an_upgrade_turns_determination_on_and_leaves_history(reg: &DbRegist
         .find(|r| r.id == registration)
         .expect("the registration is listed");
     assert_eq!(mine.pack_version, "2026.1.0");
-    assert!(mine.update_available, "the bundled 2026.2.0 is on offer");
+    assert!(mine.update_available, "the bundled 2026.3.0 is on offer");
 
     // Not determining: no code chosen is no tax, and nothing is refused.
     let (unchosen, unchosen_version) = draft(
@@ -6713,7 +6720,8 @@ pub async fn an_upgrade_turns_determination_on_and_leaves_history(reg: &DbRegist
                              WHERE account_number IN ('1410', '1420', '1430')";
     assert_eq!(count(reg, &t.schema, no_input_accounts).await, 0);
 
-    // The upgrade creates the three input accounts and names them.
+    // The upgrade creates the three input accounts and the three accounts
+    // for tax owed on reverse charge, and names them.
     let upgraded = committed(
         tax_cmd::upgrade(
             reg,
@@ -6730,7 +6738,7 @@ pub async fn an_upgrade_turns_determination_on_and_leaves_history(reg: &DbRegist
     assert_eq!(upgraded["registration"]["action"], "upgraded");
     assert_eq!(
         upgraded["registration"]["registration"]["pack_version"],
-        "2026.2.0"
+        "2026.3.0"
     );
     assert_eq!(
         upgraded["registration"]["registration"]["upgraded_from_version"],
@@ -6747,7 +6755,11 @@ pub async fn an_upgrade_turns_determination_on_and_leaves_history(reg: &DbRegist
         .map(|a| a.as_str().expect("account").to_string())
         .collect();
     created.sort();
-    assert_eq!(created, ["1410", "1420", "1430"]);
+    assert_eq!(
+        created,
+        ["1410", "1420", "1430", "2115", "2125", "2135"],
+        "the input accounts and the reverse-charge payables"
+    );
     assert_eq!(count(reg, &t.schema, no_input_accounts).await, 3);
 
     // History is untouched, and a draft saved before the upgrade issues as
@@ -6797,7 +6809,7 @@ pub async fn an_upgrade_turns_determination_on_and_leaves_history(reg: &DbRegist
 }
 
 /// Turning a disabled registration back on keeps it on the pack version it
-/// held (requirement 6.4): the move to 2026.2.0 stays a person's decision made
+/// held (requirement 6.4): the move to 2026.3.0 stays a person's decision made
 /// through the Update dialog, so neither the enable command nor the tax
 /// profile's ensure path switches determination on or creates the input
 /// accounts, and the registration still offers the update afterwards.
@@ -7874,4 +7886,363 @@ pub async fn ai_draft_tools_say_what_the_books_settled(reg: &DbRegistry, t: &Ten
         .await
         .expect_err("inactive item");
     assert_eq!(inactive.to_string(), "the item ITEM-B is not active");
+}
+
+// ---------------------------------------------------------------------------
+// Depth data on the India pack (roadmap Phase 5d, slice 1,
+// `.kiro/specs/india-tax-depth/`)
+// ---------------------------------------------------------------------------
+
+/// `in-gst 2026.2.0`, the revision the depth version replaced, as it shipped.
+fn india_before_depth() -> core_lib::tax::PackDescriptor {
+    parse_pack(include_str!("../fixtures/in-gst-2026.2.0.json")).expect("previous pack")
+}
+
+/// A service item in `gst-18` whose SAC code is `sac`.
+async fn make_coded_service(reg: &DbRegistry, t: &Tenant, sku: &str, sac: &str) -> Uuid {
+    let out = committed(
+        md::upsert_catalog_item(
+            reg,
+            &t.ctx,
+            &key("item"),
+            CatalogItemSpec {
+                sku: sku.into(),
+                label: sku.into(),
+                description: String::new(),
+                item_kind: CatalogItemKind::Service,
+                uom: None,
+                price: None,
+                hsn_sac: Some(sac.into()),
+                tax_category: Some("gst-18".into()),
+            },
+        )
+        .await
+        .expect("item"),
+        "item",
+    );
+    out["catalog_item_id"].as_str().unwrap().parse().unwrap()
+}
+
+/// The code of a one-line draft's only line, with how it was settled.
+async fn one_line(
+    reg: &DbRegistry,
+    t: &Tenant,
+    kind: DocumentKind,
+    party: Uuid,
+    item: Uuid,
+) -> (TaxSource, Option<String>, DocumentLine) {
+    let (id, _) = draft(
+        reg,
+        t,
+        tdraft(t, kind, party, vec![tline(Some(item), None)]),
+    )
+    .await;
+    let line = typed_lines(reg, t, id).await.remove(0);
+    (source_of(&line), line.tax_code.clone(), line)
+}
+
+/// Property 3: Pinned registrations survive a new India version. Validates:
+/// Requirements 1.5.
+///
+/// A registration pinned to `in-gst 2026.2.0` is untouched when the depth
+/// version reaches the registry: it stays on `2026.2.0` and offers the
+/// update, its materialized codes and its own row are byte-identical, the sale
+/// and bill issued under it keep their journal lines, tax rows and snapshot,
+/// and a new draft is still determined by the pinned version with a record
+/// that says nothing of reverse charge or scheme. A notified service is still
+/// the supplier's on the pinned version, and a purchase from an unregistered
+/// supplier is still outside the tax.
+pub async fn p3_pinned_registrations_survive_a_new_india_version(reg: &DbRegistry, t: &Tenant) {
+    activate_canonical_lane(reg, t).await;
+    let registration =
+        enable_on_previous_revision(reg, t, &india_before_depth(), "IN", HOME_GSTIN).await;
+    let c = cast(reg, t).await;
+    let transport = make_coded_service(reg, t, "GTA", "996511").await;
+
+    let (sale, sale_version) = draft(
+        reg,
+        t,
+        tdraft(
+            t,
+            DocumentKind::Invoice,
+            c.same_state,
+            vec![tline(Some(c.service_18), None)],
+        ),
+    )
+    .await;
+    issue(reg, t, sale, sale_version, None).await;
+    let (bill, bill_version) = draft(
+        reg,
+        t,
+        tdraft(
+            t,
+            DocumentKind::Bill,
+            c.same_state,
+            vec![tline(Some(transport), None)],
+        ),
+    )
+    .await;
+    issue(reg, t, bill, bill_version, None).await;
+    let digests = (
+        posted_digest(reg, t, sale).await,
+        posted_digest(reg, t, bill).await,
+    );
+    let codes = "SELECT md5(string_agg(code || '|' || COALESCE(pack_version, '') || '|' \
+                 || components::text || '|' || is_active::text, ',' ORDER BY code)) AS v \
+                 FROM tax_codes";
+    let codes_before = scalar(reg, &t.schema, codes).await;
+    let own_row = format!(
+        "SELECT md5(r::text) AS v FROM tenant_tax_registrations r WHERE id = '{registration}'"
+    );
+    let row_before = scalar(reg, &t.schema, &own_row).await;
+    assert_eq!(
+        count(
+            reg,
+            &t.schema,
+            "SELECT count(*)::text AS v FROM tax_codes WHERE code LIKE 'RCM%' OR code = 'BOS0'"
+        )
+        .await,
+        0
+    );
+
+    // The bundle reaches the registry on the next tax read.
+    let listed = core_lib::tax::registrations::list_registrations(reg, &t.tctx, false)
+        .await
+        .expect("list registrations");
+    let mine = listed
+        .iter()
+        .find(|r| r.id == registration)
+        .expect("the registration is listed");
+    assert_eq!(mine.pack_version, "2026.2.0");
+    assert!(mine.update_available, "the depth version is on offer");
+    let packs = core_lib::tax::registrations::list_packs(reg, &t.tctx)
+        .await
+        .expect("list packs");
+    let india = packs
+        .iter()
+        .find(|p| p.pack_id == "in-gst")
+        .expect("in-gst");
+    assert_eq!(india.version, "2026.3.0");
+    assert!(india.approximate, "its rates are bundled defaults");
+
+    // Nothing the registration owns or has issued changed.
+    assert_eq!(scalar(reg, &t.schema, codes).await, codes_before);
+    assert_eq!(scalar(reg, &t.schema, &own_row).await, row_before);
+    assert_eq!(posted_digest(reg, t, sale).await, digests.0);
+    assert_eq!(posted_digest(reg, t, bill).await, digests.1);
+    assert_eq!(
+        count(
+            reg,
+            &t.schema,
+            "SELECT count(*)::text AS v FROM chart_of_accounts \
+             WHERE account_number IN ('2115', '2125', '2135')"
+        )
+        .await,
+        0,
+        "the reverse-charge accounts wait for the upgrade"
+    );
+
+    // New drafts are still worked out by the pinned version.
+    let (source, code, line) =
+        one_line(reg, t, DocumentKind::Invoice, c.same_state, c.service_18).await;
+    assert_eq!(
+        (source, code.as_deref()),
+        (TaxSource::Determined, Some("GST18"))
+    );
+    assert_eq!(
+        record_text(&line, &["pack_version"]).as_deref(),
+        Some("2026.2.0")
+    );
+    let record = line.tax_determination.as_ref().expect("a record");
+    assert!(record.get("reverse_charge").is_none() && record.get("home_scheme").is_none());
+    let (source, code, _) = one_line(reg, t, DocumentKind::Bill, c.same_state, transport).await;
+    assert_eq!(
+        (source, code.as_deref()),
+        (TaxSource::Determined, Some("GST18"))
+    );
+    let (source, code, _) = one_line(reg, t, DocumentKind::Bill, c.unregistered, transport).await;
+    assert_eq!((source, code), (TaxSource::NotTaxable, None));
+}
+
+/// Requirements 1.1, 1.5 and 4.7 end to end: the upgrade to the depth version
+/// creates the three accounts for tax owed on reverse charge and nothing else,
+/// materializes the reverse-charge codes with their offset accounts, leaves
+/// history untouched, and from then on determines a notified service to a
+/// reverse-charge code (inside the tax even from an unregistered supplier)
+/// while every other line resolves to the one supplier code it did before.
+pub async fn the_depth_upgrade_names_its_accounts_and_chooses_reverse_charge(
+    reg: &DbRegistry,
+    t: &Tenant,
+) {
+    activate_canonical_lane(reg, t).await;
+    let registration =
+        enable_on_previous_revision(reg, t, &india_before_depth(), "IN", HOME_GSTIN).await;
+    let c = cast(reg, t).await;
+    let transport = make_coded_service(reg, t, "GTA", "996511").await;
+    let (bill, bill_version) = draft(
+        reg,
+        t,
+        tdraft(
+            t,
+            DocumentKind::Bill,
+            c.same_state,
+            vec![tline(Some(transport), None)],
+        ),
+    )
+    .await;
+    issue(reg, t, bill, bill_version, None).await;
+    let digest = posted_digest(reg, t, bill).await;
+    core_lib::tax::registrations::list_registrations(reg, &t.tctx, false)
+        .await
+        .expect("the bundle reaches the registry");
+
+    let upgraded = committed(
+        tax_cmd::upgrade(
+            reg,
+            &t.ctx,
+            &key("upgrade"),
+            core_lib::tax::commands::RegistrationRef {
+                registration_id: registration.clone(),
+            },
+        )
+        .await
+        .expect("upgrade"),
+        "upgrade",
+    );
+    let change = &upgraded["registration"];
+    assert_eq!(change["action"], "upgraded");
+    assert_eq!(change["registration"]["pack_version"], "2026.3.0");
+    assert_eq!(change["registration"]["upgraded_from_version"], "2026.2.0");
+    assert_eq!(change["registration"]["update_available"], false);
+    let mut created: Vec<String> = change["accounts_created"]
+        .as_array()
+        .expect("accounts_created")
+        .iter()
+        .map(|a| a.as_str().expect("account").to_string())
+        .collect();
+    created.sort();
+    assert_eq!(created, ["2115", "2125", "2135"]);
+
+    // The codes carry the offset account of each component.
+    let components = scalar(
+        reg,
+        &t.schema,
+        "SELECT components::text AS v FROM tax_codes WHERE code = 'RCM18'",
+    )
+    .await;
+    let components: Json = serde_json::from_str(&components).expect("components json");
+    let shape: Vec<(String, String, String)> = components
+        .as_array()
+        .expect("components")
+        .iter()
+        .map(|k| {
+            (
+                k["name"].as_str().unwrap().to_string(),
+                k["account_number"].as_str().unwrap().to_string(),
+                k["offset_account_number"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            ("CGST".to_string(), "2115".to_string(), "1410".to_string()),
+            ("SGST".to_string(), "2125".to_string(), "1420".to_string()),
+        ]
+    );
+    let plain = scalar(
+        reg,
+        &t.schema,
+        "SELECT components::text AS v FROM tax_codes WHERE code = 'GST18'",
+    )
+    .await;
+    assert!(!plain.contains("offset_account_number"), "{plain}");
+    assert_eq!(posted_digest(reg, t, bill).await, digest);
+
+    // A notified service is on reverse charge, intra-state or inter-state,
+    // and from an unregistered supplier it stays inside the tax.
+    let ordinary = c.service_18;
+    for (label, kind, party, item, source, code) in [
+        (
+            "intra",
+            DocumentKind::Bill,
+            c.same_state,
+            transport,
+            TaxSource::Determined,
+            Some("RCM18"),
+        ),
+        (
+            "inter",
+            DocumentKind::Bill,
+            c.other_state,
+            transport,
+            TaxSource::Determined,
+            Some("RCM-IGST18"),
+        ),
+        (
+            "unregistered",
+            DocumentKind::Bill,
+            c.unregistered,
+            transport,
+            TaxSource::Determined,
+            Some("RCM-IGST18"),
+        ),
+        (
+            "ordinary",
+            DocumentKind::Bill,
+            c.same_state,
+            ordinary,
+            TaxSource::Determined,
+            Some("GST18"),
+        ),
+        (
+            "ordinary inter",
+            DocumentKind::Bill,
+            c.other_state,
+            ordinary,
+            TaxSource::Determined,
+            Some("IGST18"),
+        ),
+        (
+            "ordinary unregistered",
+            DocumentKind::Bill,
+            c.unregistered,
+            ordinary,
+            TaxSource::NotTaxable,
+            None,
+        ),
+        (
+            "sale",
+            DocumentKind::Invoice,
+            c.same_state,
+            transport,
+            TaxSource::Determined,
+            Some("GST18"),
+        ),
+        (
+            "sale inter",
+            DocumentKind::Invoice,
+            c.other_state,
+            transport,
+            TaxSource::Determined,
+            Some("IGST18"),
+        ),
+        (
+            "sale abroad",
+            DocumentKind::Invoice,
+            c.abroad,
+            transport,
+            TaxSource::Determined,
+            Some("EXP0"),
+        ),
+    ] {
+        let (got_source, got_code, line) = one_line(reg, t, kind, party, item).await;
+        assert_eq!(got_source, source, "{label}");
+        assert_eq!(got_code.as_deref(), code, "{label}");
+        assert_eq!(
+            record_text(&line, &["pack_version"]).as_deref(),
+            Some("2026.3.0"),
+            "{label}"
+        );
+    }
 }

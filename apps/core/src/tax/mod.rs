@@ -13,9 +13,11 @@
 pub mod commands;
 pub mod compute;
 pub mod gst;
+pub mod itc;
 pub mod pack;
 pub mod profile;
 pub mod provider;
+pub mod rcm;
 pub mod registrations;
 pub mod service;
 pub mod store;
@@ -42,6 +44,6 @@ pub use service::{
     TaxReportFilters, TaxReportRow, TaxedEntrySpec, TaxedLineSpec,
 };
 pub use types::{
-    TaxCode, TaxCodeSpec, TaxComponentAmount, TaxComponentSpec, TaxComputation, TaxDirection,
-    TaxMode,
+    ChargeBasis, TaxCode, TaxCodeSpec, TaxComponentAmount, TaxComponentSpec, TaxComputation,
+    TaxDirection, TaxMode,
 };

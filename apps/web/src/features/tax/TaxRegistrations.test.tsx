@@ -268,6 +268,35 @@ describe("TaxRegistrations", () => {
     });
   });
 
+  it("says bundled rates are defaults to check against current law, only for a pack flagged approximate", async () => {
+    const approximate: TaxPack = { ...PACKS[1]!, approximate: true };
+    reads([], true, [approximate, PACKS[0]!]);
+    mount("SG");
+    await userEvent.click(
+      (await screen.findAllByRole("button", { name: "Enable a registration" }))[0]!,
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Enable a registration" });
+    await userEvent.click(within(dialog).getByRole("combobox", { name: "Tax system" }));
+    await userEvent.click(await screen.findByRole("option", { name: "Singapore GST · Singapore" }));
+    expect(
+      within(dialog).getByText(
+        /These rates are bundled defaults\. Check them against current law before you rely on them/,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("does not say it for a pack that is not approximate", async () => {
+    reads([]);
+    mount("SG");
+    await userEvent.click(
+      (await screen.findAllByRole("button", { name: "Enable a registration" }))[0]!,
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Enable a registration" });
+    await userEvent.click(within(dialog).getByRole("combobox", { name: "Tax system" }));
+    await userEvent.click(await screen.findByRole("option", { name: "Singapore GST · Singapore" }));
+    expect(within(dialog).queryByText(/bundled defaults/)).not.toBeInTheDocument();
+  });
+
   it("shows why a change failed and keeps the dialog open to retry", async () => {
     reads([GST]);
     vi.spyOn(taxV2Api, "disableRegistration").mockRejectedValue(

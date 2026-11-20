@@ -151,6 +151,7 @@ async fn resolve(
                 item_category: r.q_string("item_category")?,
                 party_treatment: r.q_string("party_treatment")?,
                 reverse_charge: r.q_bool("reverse_charge")?,
+                home_scheme: None,
             };
             let rows = registrations::resolve_tx(tx, Some(r.ctx.entity_id()), &req)
                 .await

@@ -30,6 +30,7 @@ use crate::finance::commercial::master_data::types::{AddressKind, CatalogItemKin
 use crate::finance::commercial::master_data::validate::{
     gstin_parts, normalize_identity_value, state_code_for_region, state_name,
 };
+use crate::tax::rcm::{self, RcmFacts};
 use crate::tax::registrations::{ResolveRequest, ResolveRow, Resolver, TaxRegistration};
 use crate::tax::types::TaxDirection;
 use crate::tax::TaxError;
@@ -586,6 +587,30 @@ pub fn determine(resolver: &Resolver, facts: &LineFacts<'_>) -> Result<Determina
         &home,
         facts.place_override,
     );
+    // A version that lists reverse-charge rules says whether the supply is on
+    // reverse charge (requirement 4.7 of `india-tax-depth`), and its outward
+    // codes are limited by the workspace's scheme: every workspace is
+    // regular, because no registration can record another yet. A version
+    // that lists none is asked neither, so it resolves as it always did.
+    let depth = resolver
+        .descriptor_for(&registration.id)
+        .is_some_and(|d| d.declared_rcm_rules().is_some());
+    let reverse_charge = resolver.descriptor_for(&registration.id).and_then(|d| {
+        rcm::reverse_charge(
+            d.declared_rcm_rules(),
+            &RcmFacts {
+                direction: Some(facts.direction.as_str()),
+                item_category: facts.item.and_then(|i| i.category.as_deref()),
+                sac: facts
+                    .item
+                    .and_then(|i| i.hsn_sac.as_deref())
+                    .filter(|code| !code.is_empty()),
+                party_treatment: facts.party.treatment.as_deref(),
+            },
+        )
+    });
+    let home_scheme =
+        (depth && facts.direction == TaxDirection::Output).then(|| "regular".to_string());
     let request = ResolveRequest {
         registration_id: None,
         jurisdiction: None,
@@ -596,7 +621,8 @@ pub fn determine(resolver: &Resolver, facts: &LineFacts<'_>) -> Result<Determina
         direction: Some(facts.direction.as_str().to_string()),
         item_category: facts.item.and_then(|i| i.category.clone()),
         party_treatment: facts.party.treatment.clone(),
-        reverse_charge: None,
+        reverse_charge,
+        home_scheme: home_scheme.clone(),
     };
     let rows = resolver.resolve_for(&registration.id, &request)?;
     let outside = resolver.outside_scope_for(&registration.id, &request);
@@ -624,6 +650,10 @@ pub fn determine(resolver: &Resolver, facts: &LineFacts<'_>) -> Result<Determina
             json!(facts.item.map(|i| i.kind.as_str())),
         );
         map.insert("home_region".into(), json!(place.home_region));
+        if depth {
+            map.insert("reverse_charge".into(), json!(reverse_charge));
+            map.insert("home_scheme".into(), json!(home_scheme));
+        }
         map.insert(
             "place_of_supply".into(),
             json!({
@@ -898,8 +928,8 @@ mod tests {
     const REG_ID: &str = "11111111-1111-1111-1111-111111111111";
     const OTHER_REG_ID: &str = "22222222-2222-2222-2222-222222222222";
 
-    /// The bundled `in-gst 2026.2.0` descriptor (input roles and slab
-    /// category rules).
+    /// The bundled `in-gst 2026.3.0` descriptor (input roles, slab category
+    /// rules and the reverse-charge and composition data).
     fn bundled_india() -> PackDescriptor {
         crate::tax::pack::builtin_packs()
             .into_iter()
@@ -1670,7 +1700,7 @@ mod tests {
         let pack = bundled_india();
         validate_pack(&pack).unwrap();
         assert!(crate::tax::pack::declares_rate_selection(&pack));
-        assert_eq!(pack.version, "2026.2.0");
+        assert_eq!(pack.version, "2026.3.0");
         let roles: Vec<&str> = pack.account_roles.iter().map(|r| r.role.as_str()).collect();
         assert!(["CGST_INPUT", "SGST_INPUT", "IGST_INPUT"]
             .iter()
@@ -2022,7 +2052,7 @@ mod tests {
         assert_eq!(inter.outcome.code(), Some("IGST18"));
         // The record keeps the facts, the registration and the date.
         assert_eq!(inter.record["registration_id"], json!(REG_ID));
-        assert_eq!(inter.record["pack_version"], json!("2026.2.0"));
+        assert_eq!(inter.record["pack_version"], json!("2026.3.0"));
         assert_eq!(inter.record["tax_date"], json!("2026-11-19"));
         assert_eq!(inter.record["item_category"], json!("gst-18"));
         assert_eq!(inter.record["place_of_supply"]["source"], json!("gstin"));
@@ -2048,6 +2078,163 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(unknown.record["unknown"], json!(["item_category"]));
+    }
+
+    fn coded(category: &str, code: &str) -> ItemFacts {
+        ItemFacts {
+            category: Some(category.to_string()),
+            hsn_sac: Some(code.to_string()),
+            kind: CatalogItemKind::Service,
+        }
+    }
+
+    /// Requirement 4.7 of `india-tax-depth`: under the depth version a
+    /// purchase of a notified service is on reverse charge, chosen from the
+    /// pack's rules and the item's code, and a purchase from an unregistered
+    /// supplier is inside the tax exactly then.
+    #[test]
+    fn a_purchase_of_a_notified_service_is_determined_to_the_reverse_charge_code() {
+        let resolver = resolver_in("27");
+        let transport = coded("gst-18", "996511");
+        let consulting = coded("gst-18", "998314");
+        let uncoded = item(CatalogItemKind::Service, Some("gst-18"));
+        let maharashtra = party(Some("registered"), Some("27"), vec![]);
+        let karnataka = party(Some("registered"), Some("29"), vec![]);
+        let unregistered = party(
+            Some("unregistered"),
+            None,
+            vec![address(AddressKind::Registered, "IN", Some("KA"))],
+        );
+        let buy = |p: &PartyFacts, i: &ItemFacts| {
+            run(
+                &resolver,
+                TaxDirection::Input,
+                p,
+                Some(i),
+                None,
+                "2026-11-19",
+            )
+        };
+        assert_eq!(buy(&maharashtra, &transport).outcome.code(), Some("RCM18"));
+        assert_eq!(
+            buy(&karnataka, &transport).outcome.code(),
+            Some("RCM-IGST18")
+        );
+        // Any other service, and an item with no code, is the supplier's.
+        assert_eq!(buy(&maharashtra, &consulting).outcome.code(), Some("GST18"));
+        assert_eq!(buy(&karnataka, &consulting).outcome.code(), Some("IGST18"));
+        assert_eq!(buy(&maharashtra, &uncoded).outcome.code(), Some("GST18"));
+        // A notified service from an unregistered supplier is assessed by the
+        // recipient; anything else from one is outside the document tax.
+        let assessed = buy(&unregistered, &transport);
+        assert_eq!(assessed.outcome.code(), Some("RCM-IGST18"));
+        assert_eq!(assessed.record["reverse_charge"], json!(true));
+        let outside = buy(&unregistered, &consulting);
+        assert_eq!(
+            outside.outcome,
+            Determined::NotTaxable {
+                reason: "supplier_not_charging_gst".into()
+            }
+        );
+        assert_eq!(outside.record["reverse_charge"], json!(false));
+        // The slab decides: a 40% line has no reverse-charge code, and no rule
+        // names it.
+        assert_eq!(
+            buy(&maharashtra, &coded("gst-40", "996511")).outcome.code(),
+            Some("GST40")
+        );
+        // A line whose category is unknown cannot be settled either way.
+        let unknown = ItemFacts {
+            category: None,
+            hsn_sac: Some("996511".into()),
+            kind: CatalogItemKind::Service,
+        };
+        let open = buy(&maharashtra, &unknown);
+        assert!(matches!(open.outcome, Determined::Unresolved { .. }));
+        assert_eq!(open.record["reverse_charge"], json!(null));
+    }
+
+    #[test]
+    fn a_sale_is_the_regular_schemes_unless_the_supply_is_on_reverse_charge() {
+        let resolver = resolver_in("27");
+        let maharashtra = party(Some("registered"), Some("27"), vec![]);
+        let sell = |i: &ItemFacts| {
+            run(
+                &resolver,
+                TaxDirection::Output,
+                &maharashtra,
+                Some(i),
+                None,
+                "2026-11-19",
+            )
+        };
+        let sold = sell(&coded("gst-18", "998314"));
+        assert_eq!(sold.outcome.code(), Some("GST18"));
+        assert_eq!(sold.record["home_scheme"], json!("regular"));
+        assert_eq!(sold.record["reverse_charge"], json!(false));
+        // Legal services to a registered business are the recipient's tax:
+        // the invoice charges none.
+        let legal = sell(&coded("gst-18", "998212"));
+        assert_eq!(legal.outcome.code(), Some("RCM-OUT"));
+        assert_eq!(legal.record["reverse_charge"], json!(true));
+        // To a customer with no GSTIN the supplier charges.
+        let consumer = party(Some("unregistered"), None, vec![]);
+        let to_consumer = run(
+            &resolver,
+            TaxDirection::Output,
+            &consumer,
+            Some(&coded("gst-18", "998212")),
+            None,
+            "2026-11-19",
+        );
+        assert_eq!(to_consumer.outcome.code(), Some("GST18"));
+    }
+
+    /// A version that lists no reverse-charge rules is asked nothing new: the
+    /// determination, and its record, are as they were.
+    #[test]
+    fn the_previous_india_version_resolves_and_records_as_it_always_did() {
+        let previous = crate::tax::pack::parse_pack(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/in-gst-2026.2.0.json"
+        )))
+        .unwrap();
+        assert_eq!(previous.version, "2026.2.0");
+        let resolver = resolver_with(previous, &gstin_for("27"));
+        let transport = coded("gst-18", "996511");
+        let unregistered = party(
+            Some("unregistered"),
+            None,
+            vec![address(AddressKind::Registered, "IN", Some("KA"))],
+        );
+        let bought = run(
+            &resolver,
+            TaxDirection::Input,
+            &unregistered,
+            Some(&transport),
+            None,
+            "2026-11-19",
+        );
+        assert_eq!(
+            bought.outcome,
+            Determined::NotTaxable {
+                reason: "supplier_not_charging_gst".into()
+            }
+        );
+        let maharashtra = party(Some("registered"), Some("27"), vec![]);
+        let sold = run(
+            &resolver,
+            TaxDirection::Output,
+            &maharashtra,
+            Some(&transport),
+            None,
+            "2026-11-19",
+        );
+        assert_eq!(sold.outcome.code(), Some("GST18"));
+        for record in [&bought.record, &sold.record] {
+            assert!(record.get("reverse_charge").is_none());
+            assert!(record.get("home_scheme").is_none());
+        }
     }
 
     #[test]

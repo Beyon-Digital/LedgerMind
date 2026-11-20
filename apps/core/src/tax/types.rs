@@ -56,6 +56,13 @@ pub struct TaxComponentSpec {
     /// `account_number` in both directions, as it always did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_account_number: Option<String>,
+    /// Ledger account debited with the self-assessed amount, opposite
+    /// `account_number`, when the code is a reverse-charge code: the
+    /// recipient owes the tax (credit `account_number`) and, when it is
+    /// creditable, claims it (debit this account). Absent for every
+    /// supplier-charged code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_account_number: Option<String>,
     /// When true the component applies on (base + prior component taxes).
     #[serde(default)]
     pub compound: bool,
@@ -131,7 +138,41 @@ pub struct TaxCode {
     pub effective_to: Option<String>,
 }
 
+/// Who charges the tax on a code's lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChargeBasis {
+    /// The supplier charges it and is paid it (every ordinary code).
+    Supplier,
+    /// The recipient assesses it on itself and the supplier is never paid it.
+    ReverseCharge,
+}
+
+impl ChargeBasis {
+    /// The stored token: `SUPPLIER` or `REVERSE_CHARGE`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ChargeBasis::Supplier => "SUPPLIER",
+            ChargeBasis::ReverseCharge => "REVERSE_CHARGE",
+        }
+    }
+}
+
 impl TaxCode {
+    /// How the code's tax is charged: `ReverseCharge` when any component
+    /// names an offset account, else `Supplier`. Derived from the components,
+    /// so no column records it.
+    pub fn charge_basis(&self) -> ChargeBasis {
+        if self
+            .components
+            .iter()
+            .any(|c| c.offset_account_number.is_some())
+        {
+            ChargeBasis::ReverseCharge
+        } else {
+            ChargeBasis::Supplier
+        }
+    }
+
     /// The code as applied in the `INPUT` direction: every component that
     /// declares an input account posts there instead of to its own account.
     /// Components without one keep their account (the single control-account

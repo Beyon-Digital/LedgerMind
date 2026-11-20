@@ -125,6 +125,9 @@ pub struct ResolveRequest {
     pub party_treatment: Option<String>,
     /// Whether reverse charge applies, when known.
     pub reverse_charge: Option<bool>,
+    /// The workspace's own scheme as a supplier (`regular`, `composition`),
+    /// when known: determination passes it for outward supplies only.
+    pub home_scheme: Option<String>,
 }
 
 /// One resolve response row — a suggested code plus its registration.
@@ -1249,7 +1252,16 @@ impl Resolver {
             item_category: req.item_category.clone(),
             party_treatment: req.party_treatment.clone(),
             reverse_charge: req.reverse_charge,
+            home_scheme: req.home_scheme.clone(),
         }
+    }
+
+    /// The descriptor of the version a registration is pinned to, when the
+    /// resolver holds that registration.
+    pub fn descriptor_for(&self, registration_id: &str) -> Option<&PackDescriptor> {
+        self.entry(registration_id)
+            .ok()
+            .map(|e| e.provider.descriptor())
     }
 
     fn rows(
@@ -1500,6 +1512,11 @@ mod tests {
             counterparty_country: Some("FR".into()),
             direction: Some("OUTPUT".into()),
             document_date: Some("2026-11-19".into()),
+            // An ordinary sale by a regular seller: left unknown, these
+            // facts would offer India's zero-rate reverse-charge and
+            // bill-of-supply codes as well.
+            reverse_charge: Some(false),
+            home_scheme: Some("regular".into()),
             ..Default::default()
         };
         let rows = resolver.resolve(&req).unwrap();
@@ -1609,6 +1626,8 @@ mod tests {
             counterparty_country: Some("DE".into()),
             direction: Some("OUTPUT".into()),
             document_date: Some("2026-11-19".into()),
+            reverse_charge: Some(false),
+            home_scheme: Some("regular".into()),
             ..Default::default()
         };
         // Germany is abroad for the India registration and home for the
@@ -1693,7 +1712,7 @@ mod tests {
         assert!(resolver.determining().is_empty());
 
         let bundled = descriptor("in-gst");
-        assert_eq!(bundled.version, "2026.2.0");
+        assert_eq!(bundled.version, "2026.3.0");
         let resolver = Resolver::new(
             vec![
                 (

@@ -70,6 +70,10 @@ pub struct ResolveContext {
     pub party_treatment: Option<String>,
     /// Whether reverse charge applies to this supply, when known.
     pub reverse_charge: Option<bool>,
+    /// The workspace's own scheme as a supplier on the document date
+    /// (`regular`, `composition`). Known only for outward supplies; for a
+    /// purchase it stays unknown and removes nothing.
+    pub home_scheme: Option<String>,
 }
 
 /// The facts a determination rule is evaluated against, besides the
@@ -80,6 +84,7 @@ pub struct RuleFacts<'a> {
     pub item_category: Option<&'a str>,
     pub party_treatment: Option<&'a str>,
     pub reverse_charge: Option<bool>,
+    pub home_scheme: Option<&'a str>,
 }
 
 /// Whether a template's determination rule admits the situation. A rule key
@@ -120,7 +125,8 @@ pub fn rule_applies(rule: Option<&AppliesWhen>, supply: Supply, facts: &RuleFact
         (Some(want), Some(have)) => want == have,
         _ => true,
     };
-    supply_ok && direction_ok && category_ok && party_ok && reverse_ok
+    let scheme_ok = in_list(&a.home_scheme, facts.home_scheme);
+    supply_ok && direction_ok && category_ok && party_ok && reverse_ok && scheme_ok
 }
 
 /// One suggested tax code from a provider's `resolve`.
@@ -223,6 +229,7 @@ pub trait TaxProvider: Send + Sync {
             item_category: ctx.item_category.as_deref(),
             party_treatment: ctx.party_treatment.as_deref(),
             reverse_charge: ctx.reverse_charge,
+            home_scheme: ctx.home_scheme.as_deref(),
         };
         let mut out = Vec::new();
         // Undated resolution defaults to today — matching the posting-time
@@ -329,17 +336,22 @@ impl TaxProvider for IndiaGstProvider {
     }
 
     /// Purchases only. A supplier that is unregistered or under the
-    /// composition scheme does not charge GST (`supplier_not_charging_gst`).
-    /// Goods and services from abroad, and supplies from a special economic
-    /// zone unit, carry IGST that is paid on the bill of entry or under
-    /// reverse charge, not on the supplier's document
-    /// (`import_outside_document_tax`).
+    /// composition scheme does not charge GST (`supplier_not_charging_gst`),
+    /// except that a purchase from an unregistered supplier on which reverse
+    /// charge applies is inside the tax: the recipient assesses it. Goods and
+    /// services from abroad, and supplies from a special economic zone unit,
+    /// carry IGST that is paid on the bill of entry or under reverse charge,
+    /// not on the supplier's document (`import_outside_document_tax`).
     fn outside_scope(&self, jurisdiction: &str, ctx: &ResolveContext) -> Option<&'static str> {
         if ctx.direction != Some(TaxDirection::Input) {
             return None;
         }
         let treatment = ctx.party_treatment.as_deref();
-        if matches!(treatment, Some("unregistered" | "composition")) {
+        let assessed_by_recipient =
+            treatment == Some("unregistered") && ctx.reverse_charge == Some(true);
+        if treatment == Some("composition")
+            || (treatment == Some("unregistered") && !assessed_by_recipient)
+        {
             return Some("supplier_not_charging_gst");
         }
         let foreign = ctx
@@ -491,7 +503,15 @@ mod tests {
 
     #[test]
     fn india_foreign_counterparty_resolves_export() {
-        let out = gst().resolve("IN", &ctx(Some("GJ"), Some("DE"), None));
+        // Said to be an ordinary sale by a regular seller: with those facts
+        // unknown the zero-rate reverse-charge and bill-of-supply codes are
+        // offered too (an unknown fact removes nothing).
+        let ordinary = ResolveContext {
+            reverse_charge: Some(false),
+            home_scheme: Some("regular".into()),
+            ..ctx(Some("GJ"), Some("DE"), None)
+        };
+        let out = gst().resolve("IN", &ordinary);
         assert_eq!(
             out.iter().map(|r| r.code.as_str()).collect::<Vec<_>>(),
             ["EXP0"]
@@ -698,12 +718,16 @@ mod tests {
     fn india_sale_to_an_sez_unit_is_an_export_in_any_state() {
         let gst = gst();
         for region in [Some("GJ"), Some("MH"), None] {
-            let c = party_ctx(
-                TaxDirection::Output,
-                Some("sez"),
-                Some("IN"),
-                (Some("GJ"), region),
-            );
+            let c = ResolveContext {
+                reverse_charge: Some(false),
+                home_scheme: Some("regular".into()),
+                ..party_ctx(
+                    TaxDirection::Output,
+                    Some("sez"),
+                    Some("IN"),
+                    (Some("GJ"), region),
+                )
+            };
             assert_eq!(gst.classify("IN", &c), Supply::Export);
             let out = gst.resolve("IN", &c);
             assert_eq!(
@@ -816,14 +840,19 @@ mod tests {
                 1..3,
             )),
             prop::option::of(any::<bool>()),
+            prop::option::of(prop::collection::vec(
+                prop::sample::select(vec!["regular", "composition"]),
+                1..3,
+            )),
         )
-            .prop_map(|(s, d, ic, nic, pt, rc)| AppliesWhen {
+            .prop_map(|(s, d, ic, nic, pt, rc, hs)| AppliesWhen {
                 supply: s.map(str::to_string),
                 direction: d.map(str::to_string),
                 item_category: ic.map(|v| v.into_iter().map(str::to_string).collect()),
                 not_item_category: nic.map(|v| v.into_iter().map(str::to_string).collect()),
                 party_treatment: pt.map(|v| v.into_iter().map(str::to_string).collect()),
                 reverse_charge: rc,
+                home_scheme: hs.map(|v| v.into_iter().map(str::to_string).collect()),
             })
     }
 
@@ -840,15 +869,17 @@ mod tests {
             cat in prop::option::of(prop::sample::select(vec!["food", "books", "fuel"])),
             party in prop::option::of(prop::sample::select(vec!["registered", "unregistered", "sez"])),
             rc in prop::option::of(any::<bool>()),
-            mask in 0u8..16,
+            scheme in prop::option::of(prop::sample::select(vec!["regular", "composition"])),
+            mask in 0u8..32,
         ) {
-            let full = RuleFacts { direction: dir, item_category: cat, party_treatment: party, reverse_charge: rc };
+            let full = RuleFacts { direction: dir, item_category: cat, party_treatment: party, reverse_charge: rc, home_scheme: scheme };
             // `less` forgets the facts selected by the mask.
             let less = RuleFacts {
                 direction: if mask & 1 == 0 { full.direction } else { None },
                 item_category: if mask & 2 == 0 { full.item_category } else { None },
                 party_treatment: if mask & 4 == 0 { full.party_treatment } else { None },
                 reverse_charge: if mask & 8 == 0 { full.reverse_charge } else { None },
+                home_scheme: if mask & 16 == 0 { full.home_scheme } else { None },
             };
             if rule_applies(Some(&rule), supply, &full) {
                 prop_assert!(rule_applies(Some(&rule), supply, &less));
@@ -861,5 +892,201 @@ mod tests {
                 rule_applies(Some(&supply_only), supply, &none)
             );
         }
+    }
+
+    /// The templates of `rules` that admit a situation, by position.
+    fn admitted(rules: &[AppliesWhen], supply: Supply, facts: &RuleFacts<'_>) -> Vec<usize> {
+        rules
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| rule_applies(Some(r), supply, facts))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        /// Property 2: Scheme and reverse-charge facts narrow to one.
+        /// Validates: Requirements 1.3, 4.7, 6.2.
+        ///
+        /// (a) For any templates and context, adding a known `home_scheme` or
+        /// `reverse_charge` never adds a resolved template, and leaving one
+        /// unknown removes none: it is as if no template named the key.
+        /// (b) For the bundled depth India version, any category in force,
+        /// any supply and either direction, with the reverse-charge fact from
+        /// `rcm::reverse_charge` and the scheme known on sales only, exactly
+        /// one template resolves whenever the supply is inside the document
+        /// tax and the fact is known: the supplier slab when the fact is
+        /// false and the scheme regular, the reverse-charge slab when it is
+        /// true on a purchase, `RCM-OUT` when it is true on a sale and `BOS0`
+        /// for a composition seller. On a purchase the supplier slab is the
+        /// answer whichever scheme the workspace is under, because the scheme
+        /// is unknown there.
+        #[test]
+        fn property_2_scheme_and_reverse_charge_facts_narrow_to_one(
+            rules in prop::collection::vec(arb_rule(), 1..6),
+            supply in prop::sample::select(vec![
+                Supply::Domestic, Supply::IntraState, Supply::InterState, Supply::Export, Supply::Unknown,
+            ]),
+            dir in prop::option::of(prop::sample::select(vec!["OUTPUT", "INPUT"])),
+            cat in prop::option::of(prop::sample::select(vec!["food", "books", "fuel"])),
+            party in prop::option::of(prop::sample::select(vec!["registered", "unregistered", "sez"])),
+            rc in prop::option::of(any::<bool>()),
+            scheme in prop::option::of(prop::sample::select(vec!["regular", "composition"])),
+            sale in any::<bool>(),
+            kind in 0u8..3,
+            treatment in prop::option::of(prop::sample::select(vec![
+                "registered", "unregistered", "composition", "sez", "overseas",
+            ])),
+            category in prop::sample::select(vec![
+                "gst-0", "nil-rated", "exempt", "gst-5", "gst-18", "gst-40",
+            ]),
+            sac in prop::option::of(prop::sample::select(vec![
+                "996511", "998211", "997211", "998314", "8703",
+            ])),
+            home_scheme in prop::sample::select(vec!["regular", "composition"]),
+        ) {
+            // (a) over arbitrary templates.
+            let full = RuleFacts { direction: dir, item_category: cat, party_treatment: party, reverse_charge: rc, home_scheme: scheme };
+            let unknown_rc = RuleFacts { reverse_charge: None, ..full.clone() };
+            let unknown_scheme = RuleFacts { home_scheme: None, ..full.clone() };
+            let with_all = admitted(&rules, supply, &full);
+            for fewer in [&unknown_rc, &unknown_scheme] {
+                let wider = admitted(&rules, supply, fewer);
+                prop_assert!(with_all.iter().all(|i| wider.contains(i)), "a known fact added a template");
+            }
+            let without_rc_key: Vec<AppliesWhen> = rules.iter().cloned().map(|mut r| { r.reverse_charge = None; r }).collect();
+            prop_assert_eq!(admitted(&rules, supply, &unknown_rc), admitted(&without_rc_key, supply, &unknown_rc));
+            let without_scheme_key: Vec<AppliesWhen> = rules.iter().cloned().map(|mut r| { r.home_scheme = None; r }).collect();
+            prop_assert_eq!(admitted(&rules, supply, &unknown_scheme), admitted(&without_scheme_key, supply, &unknown_scheme));
+
+            // (b) over the bundled India version.
+            let india = provider("in-gst").unwrap();
+            let pack = india.descriptor();
+            prop_assert_eq!(pack.version.as_str(), "2026.3.0");
+            let direction = if sale { TaxDirection::Output } else { TaxDirection::Input };
+            let (country, region) = match kind {
+                0 => ("IN", Some("27")),
+                1 => ("IN", Some("29")),
+                _ => ("DE", None),
+            };
+            let fact = crate::tax::rcm::reverse_charge(
+                pack.declared_rcm_rules(),
+                &crate::tax::rcm::RcmFacts {
+                    direction: Some(direction.as_str()),
+                    item_category: Some(category),
+                    sac,
+                    party_treatment: treatment,
+                },
+            );
+            if treatment.is_some() {
+                prop_assert!(fact.is_some(), "a known category and party always settle the fact");
+            }
+            let ctx = ResolveContext {
+                home_country: Some("IN".into()),
+                home_region: Some("27".into()),
+                counterparty_country: Some(country.into()),
+                counterparty_region: region.map(str::to_string),
+                direction: Some(direction),
+                document_date: Some("2026-06-15".into()),
+                item_category: Some(category.into()),
+                party_treatment: treatment.map(str::to_string),
+                reverse_charge: fact,
+                home_scheme: sale.then(|| home_scheme.to_string()),
+            };
+            if india.outside_scope("IN", &ctx).is_some() || fact.is_none() {
+                return Ok(());
+            }
+            let codes: Vec<String> = india.resolve("IN", &ctx).into_iter().map(|r| r.code).collect();
+            prop_assert_eq!(codes.len(), 1, "{:?}", codes);
+            let code = codes[0].as_str();
+            let supplier = code.starts_with("GST") || code.starts_with("IGST") || code == "EXP0";
+            match (sale, fact, home_scheme) {
+                (true, Some(true), _) => prop_assert_eq!(code, "RCM-OUT"),
+                (true, Some(false), "composition") => prop_assert_eq!(code, "BOS0"),
+                (true, Some(false), _) => prop_assert!(supplier, "{}", code),
+                (false, Some(true), _) => prop_assert!(code.starts_with("RCM") && code != "RCM-OUT", "{}", code),
+                (false, Some(false), _) => prop_assert!(supplier, "{}", code),
+                (_, None, _) => unreachable!("an unknown fact returned above"),
+            }
+        }
+    }
+
+    #[test]
+    fn home_scheme_removes_a_template_only_when_the_scheme_is_known() {
+        let regular_only = rule(|a| a.home_scheme = Some(vec!["regular".into()]));
+        let unknown = RuleFacts::default();
+        let regular = RuleFacts {
+            home_scheme: Some("regular"),
+            ..Default::default()
+        };
+        let composition = RuleFacts {
+            home_scheme: Some("composition"),
+            ..Default::default()
+        };
+        assert!(rule_applies(
+            Some(&regular_only),
+            Supply::Domestic,
+            &unknown
+        ));
+        assert!(rule_applies(
+            Some(&regular_only),
+            Supply::Domestic,
+            &regular
+        ));
+        assert!(!rule_applies(
+            Some(&regular_only),
+            Supply::Domestic,
+            &composition
+        ));
+    }
+
+    #[test]
+    fn a_purchase_from_an_unregistered_supplier_is_inside_the_tax_only_on_reverse_charge() {
+        let gst = gst();
+        let ask = |treatment: &str, reverse_charge: Option<bool>| {
+            gst.outside_scope(
+                "IN",
+                &ResolveContext {
+                    reverse_charge,
+                    ..party_ctx(
+                        TaxDirection::Input,
+                        Some(treatment),
+                        Some("IN"),
+                        (Some("GJ"), Some("GJ")),
+                    )
+                },
+            )
+        };
+        assert_eq!(ask("unregistered", None), Some("supplier_not_charging_gst"));
+        assert_eq!(
+            ask("unregistered", Some(false)),
+            Some("supplier_not_charging_gst")
+        );
+        assert_eq!(ask("unregistered", Some(true)), None);
+        // A composition supplier never charges GST, whatever the recipient owes.
+        assert_eq!(
+            ask("composition", Some(true)),
+            Some("supplier_not_charging_gst")
+        );
+        assert_eq!(ask("composition", None), Some("supplier_not_charging_gst"));
+        // The fact changes nothing for a registered supplier.
+        assert_eq!(ask("registered", Some(true)), None);
+        // Imports stay outside the document tax: from abroad on reverse
+        // charge the IGST is paid on the bill of entry.
+        let foreign = ResolveContext {
+            reverse_charge: Some(true),
+            ..party_ctx(
+                TaxDirection::Input,
+                Some("unregistered"),
+                Some("US"),
+                (Some("GJ"), None),
+            )
+        };
+        assert_eq!(
+            gst.outside_scope("IN", &foreign),
+            Some("import_outside_document_tax")
+        );
     }
 }

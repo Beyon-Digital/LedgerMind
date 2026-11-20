@@ -110,6 +110,7 @@ async fn original_components(
                 rate: rowutil::req_str(row, "rate")?,
                 account_number: rowutil::req_str(row, "account_number")?,
                 input_account_number: None,
+                offset_account_number: None,
                 compound,
             })
         })
@@ -193,6 +194,7 @@ mod tests {
                 rate: Decimal::new(rate, scale).to_string(),
                 account_number: format!("21{n:02}"),
                 input_account_number: input.map(|i| format!("14{i:02}")),
+                offset_account_number: None,
                 compound,
             })
     }

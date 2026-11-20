@@ -1,11 +1,12 @@
 {
   "pack_id": "in-gst",
-  "version": "2026.2.0",
+  "version": "2026.3.0",
   "display_name": "India — Goods and Services Tax",
   "provider": "in-gst",
   "registration_label": "GSTIN",
   "registration_hint": "15-character GSTIN (e.g. 24ABCDE1234F1Z5); the embedded state code drives intra/inter-state resolution",
-  "notes": "2026.2.0 chooses the rate from each item's tax category and posts input tax on new bills to separate credit accounts. Lines whose item has no GST category will need a tax code before you issue. CGST+SGST split applies to intra-state supplies, IGST to inter-state and import/export. GST 2.0 (2025-09-22) merged the 12% and 28% slabs into 18% and added the 40% demerit slab — effective dates encode both eras so backdated books resolve correctly.",
+  "notes": "2026.3.0 adds reverse charge: purchase codes for the 5% and 18% slabs where you, not the supplier, pay the GST (accounts 2115, 2125 and 2135 hold what you owe), a zero-rate sales code for supplies where your customer pays, and rules naming the notified supplies. It also adds rules for input credit that section 17(5) blocks, and data for the composition scheme. These rates and rules are bundled defaults to check against current law. It keeps everything 2026.2.0 does: it chooses the rate from each item's tax category and posts input tax on new bills to separate credit accounts. Lines whose item has no GST category will need a tax code before you issue. CGST+SGST split applies to intra-state supplies, IGST to inter-state and import/export. GST 2.0 (2025-09-22) merged the 12% and 28% slabs into 18% and added the 40% demerit slab — effective dates encode both eras so backdated books resolve correctly.",
+  "approximate": true,
   "account_roles": [
     {
       "role": "CGST_PAYABLE",
@@ -42,6 +43,141 @@
       "suggested_number": "1430",
       "suggested_name": "Input IGST credit",
       "account_type": "ASSET"
+    },
+    {
+      "role": "CGST_RCM_PAYABLE",
+      "suggested_number": "2115",
+      "suggested_name": "CGST payable under reverse charge",
+      "account_type": "LIABILITY"
+    },
+    {
+      "role": "SGST_RCM_PAYABLE",
+      "suggested_number": "2125",
+      "suggested_name": "SGST/UTGST payable under reverse charge",
+      "account_type": "LIABILITY"
+    },
+    {
+      "role": "IGST_RCM_PAYABLE",
+      "suggested_number": "2135",
+      "suggested_name": "IGST payable under reverse charge",
+      "account_type": "LIABILITY"
+    }
+  ],
+  "rcm_rules": [
+    {
+      "key": "gta-road-transport",
+      "direction": "INPUT",
+      "item_category": [
+        "gst-5",
+        "gst-18"
+      ],
+      "sac_prefix": [
+        "9965"
+      ],
+      "source_ref": "Notification No. 13/2017-Central Tax (Rate), as amended: services by a goods transport agency"
+    },
+    {
+      "key": "legal-services-advocates",
+      "direction": "INPUT",
+      "item_category": [
+        "gst-18"
+      ],
+      "sac_prefix": [
+        "99821"
+      ],
+      "source_ref": "Notification No. 13/2017-Central Tax (Rate), as amended: legal services by an advocate or a firm of advocates"
+    },
+    {
+      "key": "legal-services-advocates-supplied",
+      "direction": "OUTPUT",
+      "item_category": [
+        "gst-18"
+      ],
+      "sac_prefix": [
+        "99821"
+      ],
+      "party_treatment": [
+        "registered"
+      ],
+      "source_ref": "Notification No. 13/2017-Central Tax (Rate), as amended: legal services by an advocate or a firm of advocates"
+    }
+  ],
+  "itc_rules": [
+    {
+      "key": "motor-vehicles",
+      "when": {
+        "hsn_prefix": [
+          "8703",
+          "8711"
+        ]
+      },
+      "outcome": "INELIGIBLE",
+      "blocked": true,
+      "reason_code": "motor_vehicles",
+      "source_ref": "CGST Act 2017, section 17(5)(a): motor vehicles for carrying persons"
+    },
+    {
+      "key": "food-beverages-catering",
+      "when": {
+        "hsn_prefix": [
+          "99633"
+        ]
+      },
+      "outcome": "INELIGIBLE",
+      "blocked": true,
+      "reason_code": "food_beverages_catering",
+      "source_ref": "CGST Act 2017, section 17(5)(b)(i): food and beverages and outdoor catering"
+    },
+    {
+      "key": "health-beauty-cosmetic",
+      "when": {
+        "hsn_prefix": [
+          "99931",
+          "99972"
+        ]
+      },
+      "outcome": "INELIGIBLE",
+      "blocked": true,
+      "reason_code": "health_beauty_cosmetic",
+      "source_ref": "CGST Act 2017, section 17(5)(b)(i): beauty treatment, health services and cosmetic surgery"
+    },
+    {
+      "key": "construction-immovable-property",
+      "when": {
+        "hsn_prefix": [
+          "9954"
+        ]
+      },
+      "outcome": "INELIGIBLE",
+      "blocked": true,
+      "reason_code": "immovable_property_construction",
+      "source_ref": "CGST Act 2017, section 17(5)(c) and (d): works contract and construction of immovable property"
+    }
+  ],
+  "composition_rates": [
+    {
+      "category": "manufacturer",
+      "rate": "1",
+      "effective_from": "2018-01-01",
+      "source_ref": "CGST Rules 2017, rule 7 (composition levy), as amended"
+    },
+    {
+      "category": "trader",
+      "rate": "1",
+      "effective_from": "2017-07-01",
+      "source_ref": "CGST Rules 2017, rule 7 (composition levy), as amended"
+    },
+    {
+      "category": "restaurant",
+      "rate": "5",
+      "effective_from": "2017-07-01",
+      "source_ref": "CGST Rules 2017, rule 7 (composition levy), as amended"
+    },
+    {
+      "category": "services",
+      "rate": "6",
+      "effective_from": "2019-04-01",
+      "source_ref": "Notification No. 2/2019-Central Tax (Rate), composition levy for service providers"
     }
   ],
   "jurisdictions": [
@@ -59,6 +195,10 @@
               "gst-0",
               "nil-rated",
               "exempt"
+            ],
+            "reverse_charge": false,
+            "home_scheme": [
+              "regular"
             ]
           },
           "components": [
@@ -84,6 +224,10 @@
             "supply": "intra_state",
             "item_category": [
               "gst-5"
+            ],
+            "reverse_charge": false,
+            "home_scheme": [
+              "regular"
             ]
           },
           "components": [
@@ -110,6 +254,10 @@
             "supply": "intra_state",
             "item_category": [
               "gst-12"
+            ],
+            "reverse_charge": false,
+            "home_scheme": [
+              "regular"
             ]
           },
           "components": [
@@ -135,6 +283,10 @@
             "supply": "intra_state",
             "item_category": [
               "gst-18"
+            ],
+            "reverse_charge": false,
+            "home_scheme": [
+              "regular"
             ]
           },
           "components": [
@@ -161,6 +313,10 @@
             "supply": "intra_state",
             "item_category": [
               "gst-28"
+            ],
+            "reverse_charge": false,
+            "home_scheme": [
+              "regular"
             ]
           },
           "components": [
@@ -187,6 +343,10 @@
             "supply": "intra_state",
             "item_category": [
               "gst-40"
+            ],
+            "reverse_charge": false,
+            "home_scheme": [
+              "regular"
             ]
           },
           "components": [
@@ -214,6 +374,10 @@
               "gst-0",
               "nil-rated",
               "exempt"
+            ],
+            "reverse_charge": false,
+            "home_scheme": [
+              "regular"
             ]
           },
           "components": [
@@ -233,6 +397,10 @@
             "supply": "inter_state",
             "item_category": [
               "gst-5"
+            ],
+            "reverse_charge": false,
+            "home_scheme": [
+              "regular"
             ]
           },
           "components": [
@@ -253,6 +421,10 @@
             "supply": "inter_state",
             "item_category": [
               "gst-12"
+            ],
+            "reverse_charge": false,
+            "home_scheme": [
+              "regular"
             ]
           },
           "components": [
@@ -272,6 +444,10 @@
             "supply": "inter_state",
             "item_category": [
               "gst-18"
+            ],
+            "reverse_charge": false,
+            "home_scheme": [
+              "regular"
             ]
           },
           "components": [
@@ -292,6 +468,10 @@
             "supply": "inter_state",
             "item_category": [
               "gst-28"
+            ],
+            "reverse_charge": false,
+            "home_scheme": [
+              "regular"
             ]
           },
           "components": [
@@ -312,6 +492,10 @@
             "supply": "inter_state",
             "item_category": [
               "gst-40"
+            ],
+            "reverse_charge": false,
+            "home_scheme": [
+              "regular"
             ]
           },
           "components": [
@@ -328,7 +512,11 @@
           "name": "Export / SEZ — zero-rated (LUT)",
           "inclusive": false,
           "applies_when": {
-            "supply": "export"
+            "supply": "export",
+            "reverse_charge": false,
+            "home_scheme": [
+              "regular"
+            ]
           },
           "components": [
             {
@@ -336,6 +524,137 @@
               "rate": "0",
               "account_role": "IGST_PAYABLE",
               "input_account_role": "IGST_INPUT"
+            }
+          ]
+        },
+        {
+          "code": "RCM5",
+          "name": "GST 5% — reverse charge (intra-state purchase)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "intra_state",
+            "direction": "INPUT",
+            "item_category": [
+              "gst-5"
+            ],
+            "reverse_charge": true
+          },
+          "components": [
+            {
+              "name": "CGST",
+              "rate": "2.5",
+              "account_role": "CGST_RCM_PAYABLE",
+              "offset_account_role": "CGST_INPUT"
+            },
+            {
+              "name": "SGST",
+              "rate": "2.5",
+              "account_role": "SGST_RCM_PAYABLE",
+              "offset_account_role": "SGST_INPUT"
+            }
+          ]
+        },
+        {
+          "code": "RCM18",
+          "name": "GST 18% — reverse charge (intra-state purchase)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "intra_state",
+            "direction": "INPUT",
+            "item_category": [
+              "gst-18"
+            ],
+            "reverse_charge": true
+          },
+          "components": [
+            {
+              "name": "CGST",
+              "rate": "9",
+              "account_role": "CGST_RCM_PAYABLE",
+              "offset_account_role": "CGST_INPUT"
+            },
+            {
+              "name": "SGST",
+              "rate": "9",
+              "account_role": "SGST_RCM_PAYABLE",
+              "offset_account_role": "SGST_INPUT"
+            }
+          ]
+        },
+        {
+          "code": "RCM-IGST5",
+          "name": "IGST 5% — reverse charge (inter-state purchase)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state",
+            "direction": "INPUT",
+            "item_category": [
+              "gst-5"
+            ],
+            "reverse_charge": true
+          },
+          "components": [
+            {
+              "name": "IGST",
+              "rate": "5",
+              "account_role": "IGST_RCM_PAYABLE",
+              "offset_account_role": "IGST_INPUT"
+            }
+          ]
+        },
+        {
+          "code": "RCM-IGST18",
+          "name": "IGST 18% — reverse charge (inter-state purchase)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state",
+            "direction": "INPUT",
+            "item_category": [
+              "gst-18"
+            ],
+            "reverse_charge": true
+          },
+          "components": [
+            {
+              "name": "IGST",
+              "rate": "18",
+              "account_role": "IGST_RCM_PAYABLE",
+              "offset_account_role": "IGST_INPUT"
+            }
+          ]
+        },
+        {
+          "code": "RCM-OUT",
+          "name": "Supply on reverse charge — no tax charged",
+          "inclusive": false,
+          "applies_when": {
+            "direction": "OUTPUT",
+            "reverse_charge": true
+          },
+          "components": [
+            {
+              "name": "GST",
+              "rate": "0",
+              "account_role": "IGST_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "BOS0",
+          "name": "Bill of supply — composition taxpayer, no tax charged",
+          "inclusive": false,
+          "applies_when": {
+            "direction": "OUTPUT",
+            "reverse_charge": false,
+            "home_scheme": [
+              "composition"
+            ]
+          },
+          "components": [
+            {
+              "name": "GST",
+              "rate": "0",
+              "account_role": "IGST_PAYABLE"
             }
           ]
         }

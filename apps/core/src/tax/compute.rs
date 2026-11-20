@@ -293,6 +293,7 @@ mod tests {
                         rate: rate.to_string(),
                         account_number: "2100".to_string(),
                         input_account_number: None,
+                        offset_account_number: None,
                         compound: *compound,
                     },
                 )
@@ -465,6 +466,7 @@ mod tests {
                     rate: format!("{}.{:02}", rate4 / 100, rate4 % 100),
                     account_number: "2100".into(),
                     input_account_number: None,
+                    offset_account_number: None,
                     compound: *compound,
                 })
                 .collect();
@@ -509,6 +511,7 @@ mod tests {
                     rate: format!("{}.{:02}", rate4 / 100, rate4 % 100),
                     account_number: "2100".into(),
                     input_account_number: None,
+                    offset_account_number: None,
                     compound: *compound,
                 })
                 .collect();
@@ -558,6 +561,7 @@ mod tests {
                     rate: format!("{}.{:02}", rate4 / 100, rate4 % 100),
                     account_number: "2100".into(),
                     input_account_number: None,
+                    offset_account_number: None,
                     compound: *compound,
                 })
                 .collect();

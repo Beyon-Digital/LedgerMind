@@ -840,6 +840,7 @@ mod tests {
                 rate: "18".into(),
                 account_number: "2100".into(),
                 input_account_number: None,
+                offset_account_number: None,
                 compound: false,
             }],
             is_active: true,

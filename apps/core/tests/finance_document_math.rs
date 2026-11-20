@@ -81,6 +81,7 @@ fn component(name: &str, rate: &str, account: &str, compound: bool) -> TaxCompon
         rate: rate.to_string(),
         account_number: account.to_string(),
         input_account_number: None,
+        offset_account_number: None,
         compound,
     }
 }

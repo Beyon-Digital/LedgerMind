@@ -378,7 +378,8 @@ export function TaxRegistrations({
                 </Field>
                 {chosen?.pack.approximate ? (
                   <p className="text-sm text-text-2">
-                    These are base rates only. Local or combined rates may differ.
+                    These rates are bundled defaults. Check them against current law before you rely
+                    on them, because local or combined rates may differ.
                   </p>
                 ) : null}
               </div>

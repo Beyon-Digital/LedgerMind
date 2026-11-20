@@ -102,6 +102,14 @@ container_case!(
     us_sales_tax_offers_no_purchase_codes_and_an_explicit_code_still_posts,
     "taxdet-us"
 );
+container_case!(
+    p3_pinned_registrations_survive_a_new_india_version,
+    "taxdet-depth-pin"
+);
+container_case!(
+    the_depth_upgrade_names_its_accounts_and_chooses_reverse_charge,
+    "taxdet-depth-up"
+);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p16_tenant_isolation() {
