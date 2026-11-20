@@ -9,7 +9,7 @@ import { clearWorkspace, resolveActiveWorkspace } from "../lib/active-workspace"
 import { copilotApi } from "../lib/copilot-api";
 import { navigate } from "../lib/router";
 import { AppShell } from "./AppShell";
-import { useCopilotRecord } from "./copilot-context";
+import { useCopilotRecord, useHandToCopilot } from "./copilot-context";
 import { PANEL_DEFAULT, PANEL_MIN, PANEL_STEP, panelMaxWidth } from "./copilot-dock";
 
 const WIDTH_KEY = "lm.copilot-panel";
@@ -440,6 +440,99 @@ describe("the record in context", () => {
     const user = userEvent.setup();
     shell(1024, "/app/money");
     await user.click(copilotControl());
+    expect(window.location.pathname + window.location.search).toBe("/app/ask");
+  });
+});
+
+/** A page with rows that hand things to Copilot: Correct, and an empty state. */
+function HandOff() {
+  const { ask, handDocument } = useHandToCopilot();
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => ask({ kind: "ai_action", id: "ap-1", label: "Journal 1" })}
+      >
+        Correct it
+      </button>
+      <button type="button" onClick={handDocument}>
+        Hand a document
+      </button>
+    </>
+  );
+}
+
+describe("what a page hands to Copilot", () => {
+  it("docks the panel with the change in its chip, and drops the chip when the page changes", async () => {
+    const user = userEvent.setup();
+    shell(1280, "/app/home", <HandOff />);
+    expect(screen.queryByRole("complementary", { name: "Copilot" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Correct it" }));
+    const dock = await screen.findByRole("complementary", { name: "Copilot" });
+    expect(within(dock).getByRole("group", { name: "Record in context" })).toHaveTextContent(
+      "Journal 1",
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("textbox", { name: "Message Copilot" })).toHaveFocus(),
+    );
+    // The panel stays across navigation; what the old page's row handed over does not.
+    act(() => navigate("/app/money"));
+    await waitFor(() => expect(chip()).not.toBeInTheDocument());
+    expect(screen.getByRole("complementary", { name: "Copilot" })).toBeVisible();
+  });
+
+  it("brings the chip back when asked again after the person removed it", async () => {
+    const user = userEvent.setup();
+    shell(1280, "/app/home", <HandOff />);
+    await user.click(screen.getByRole("button", { name: "Correct it" }));
+    const dock = await screen.findByRole("complementary", { name: "Copilot" });
+    await user.click(
+      within(dock).getByRole("button", { name: "Remove Journal 1 from this message" }),
+    );
+    expect(chip()).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Correct it" }));
+    expect(await screen.findByRole("group", { name: "Record in context" })).toHaveTextContent(
+      "Journal 1",
+    );
+  });
+
+  it("opens the full-page Copilot with the change in the address below 1280px", async () => {
+    const user = userEvent.setup();
+    shell(1024, "/app/home", <HandOff />);
+    await user.click(screen.getByRole("button", { name: "Correct it" }));
+    expect(window.location.pathname).toBe("/app/ask");
+    const params = new URLSearchParams(window.location.search);
+    expect(params.get("context")).toBe("ai_action:ap-1");
+    expect(params.get("label")).toBe("Journal 1");
+  });
+
+  it("opens the docked composer's add menu to hand Copilot a document", async () => {
+    const user = userEvent.setup();
+    shell(1280, "/app/home", <HandOff />);
+    await user.click(screen.getByRole("button", { name: "Hand a document" }));
+    const menu = await screen.findByRole("menu", { name: "Add to message" });
+    expect(within(menu).getByRole("menuitem", { name: "Add a document" })).toBeVisible();
+    expect(within(menu).getByRole("menuitem", { name: "Review it myself" })).toBeVisible();
+  });
+
+  it("opens the add menu once, not again each time the composer comes back", async () => {
+    const user = userEvent.setup();
+    shell(1280, "/app/home", <HandOff />);
+    await user.click(screen.getByRole("button", { name: "Hand a document" }));
+    await screen.findByRole("menu", { name: "Add to message" });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+    const dock = await screen.findByRole("complementary", { name: "Copilot" });
+    await user.click(within(dock).getByRole("button", { name: "Close Copilot" }));
+    await user.click(copilotControl());
+    await screen.findByRole("complementary", { name: "Copilot" });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("opens the full-page Copilot below 1280px to hand over a document", async () => {
+    const user = userEvent.setup();
+    shell(1024, "/app/home", <HandOff />);
+    await user.click(screen.getByRole("button", { name: "Hand a document" }));
     expect(window.location.pathname + window.location.search).toBe("/app/ask");
   });
 });

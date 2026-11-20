@@ -52,11 +52,14 @@ export function recordKindWords(kind: RecordKind): string {
 /** The longest label kept, in characters. */
 export const MAX_LABEL = 80;
 
-function isKind(value: string): value is RecordKind {
+/** Is this a kind the server resolves into context? */
+export function isRecordKind(value: string): value is RecordKind {
   return (RECORD_KINDS as readonly string[]).includes(value);
 }
 
-function tidy(label: string): string {
+/** What a person calls a record in the chip: one line, at most `MAX_LABEL`
+ * characters. */
+export function recordLabel(label: string): string {
   const flat = label.replace(/\s+/g, " ").trim();
   return Array.from(flat).slice(0, MAX_LABEL).join("");
 }
@@ -85,8 +88,8 @@ export function recordFromSearch(search: string): RecordRef | null {
   if (at < 1) return null;
   const kind = raw.slice(0, at);
   const id = raw.slice(at + 1);
-  if (!isKind(kind) || !id || id.length > 64) return null;
-  const label = tidy(params.get("label") ?? "") || recordKindWords(kind);
+  if (!isRecordKind(kind) || !id || id.length > 64) return null;
+  const label = recordLabel(params.get("label") ?? "") || recordKindWords(kind);
   return { kind, id, label };
 }
 
@@ -95,22 +98,30 @@ export interface RecordState {
   registered: RecordRef[];
   /** Keys of records whose chip the person removed. */
   removed: string[];
+  /** Keys of records a person handed to Copilot from a list row (a Copilot
+   * change has no screen of its own). They leave with the page that offered them. */
+  asked: string[];
 }
 
-export const NO_RECORDS: RecordState = { registered: [], removed: [] };
+export const NO_RECORDS: RecordState = { registered: [], removed: [], asked: [] };
 
 export type RecordAction =
   | { type: "register"; record: RecordRef }
   | { type: "unregister"; record: Pick<RecordRef, "kind" | "id"> }
-  | { type: "remove"; key: string };
+  | { type: "remove"; key: string }
+  /** A person chose "Ask Copilot" on a row: the record joins the chip even if
+   * they removed it before. */
+  | { type: "ask"; record: RecordRef }
+  /** The page changed: what its rows handed to Copilot goes with it. */
+  | { type: "leave" };
 
 export function recordReducer(state: RecordState, action: RecordAction): RecordState {
   switch (action.type) {
     case "register": {
       const key = recordKey(action.record);
       return {
+        ...state,
         registered: [...state.registered.filter((r) => recordKey(r) !== key), action.record],
-        removed: state.removed,
       };
     }
     case "unregister": {
@@ -118,6 +129,23 @@ export function recordReducer(state: RecordState, action: RecordAction): RecordS
       return {
         registered: state.registered.filter((r) => recordKey(r) !== key),
         removed: state.removed.filter((k) => k !== key),
+        asked: state.asked.filter((k) => k !== key),
+      };
+    }
+    case "ask": {
+      const key = recordKey(action.record);
+      return {
+        registered: [...state.registered.filter((r) => recordKey(r) !== key), action.record],
+        removed: state.removed.filter((k) => k !== key),
+        asked: [...state.asked.filter((k) => k !== key), key],
+      };
+    }
+    case "leave": {
+      if (state.asked.length === 0) return state;
+      return {
+        registered: state.registered.filter((r) => !state.asked.includes(recordKey(r))),
+        removed: state.removed.filter((k) => !state.asked.includes(k)),
+        asked: [],
       };
     }
     case "remove":

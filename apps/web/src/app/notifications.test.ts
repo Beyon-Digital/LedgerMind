@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { NeedItem } from "@finops/api-client";
 
-import { announcement, bellName, countLabel, isUnseen, needItemHref } from "./notifications";
+import {
+  announcement,
+  bellName,
+  countLabel,
+  isUnseen,
+  needItemHref,
+  openHref,
+} from "./notifications";
 
 function item(open: NeedItem["open"], createdAt = "2026-11-20T09:00:00+00:00"): NeedItem {
   return {
@@ -62,8 +69,15 @@ describe("where a notification opens", () => {
       "/app/tools/procurement",
     );
     expect(needItemHref(item({ href_kind: "period_close", id: null }))).toBe("/app/tools/close");
-    expect(needItemHref(item({ href_kind: "bill", id: null }))).toBe("/app/tasks");
-    expect(needItemHref(item({ href_kind: "payment_approval", id: "p1" }))).toBe("/app/tasks");
+    expect(needItemHref(item({ href_kind: "bill", id: null }))).toBe("/app/money/bills");
+    expect(needItemHref(item({ href_kind: "payment_approval", id: "p1" }))).toBe(
+      "/app/money/payments/approve?intent=p1&approval=1",
+    );
+    expect(needItemHref(item({ href_kind: "payment_approval", id: null }))).toBe("/app/tasks");
+    expect(needItemHref(item({ href_kind: "work_item", id: "w1" }))).toBe("/app/tools/audit");
+    expect(needItemHref(item({ href_kind: "unknown_kind", id: "x" }))).toBe("/app/tasks");
     expect(needItemHref(item(null))).toBe("/app/tasks");
+    expect(openHref(null)).toBeNull();
+    expect(openHref({ href_kind: "unknown_kind", id: null })).toBeNull();
   });
 });

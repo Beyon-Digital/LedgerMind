@@ -44,7 +44,12 @@ import {
   panelReducer,
   savePanelPrefs,
 } from "./copilot-dock";
-import { CopilotContextProvider, useCopilotRecordChip } from "./copilot-context";
+import {
+  CopilotContextProvider,
+  useCopilotOpener,
+  useCopilotRecordChip,
+  type CopilotRequest,
+} from "./copilot-context";
 import { contextSearch } from "./copilot-record";
 import { CopilotDock } from "./CopilotDock";
 import {
@@ -216,6 +221,24 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
     dispatchPanel({ type: "close" });
     copilotControl.current?.focus();
   }, []);
+  /** A page asked for Copilot on a record or on its add menu (Correct, "Ask
+   * Copilot to do it", an empty state's "Hand Copilot a document"). Docked, the
+   * panel opens and takes focus; below 1280px the full-page Copilot opens, with
+   * the record in the address. */
+  const handOff = useCallback(
+    (request: CopilotRequest) => {
+      if (isChat || (mode === "docked" && panel.open)) {
+        document.getElementById("copilot-message")?.focus();
+      } else if (mode === "docked") {
+        setFocusDock(true);
+        dispatchPanel({ type: "open" });
+      } else {
+        navigate(request.record ? `/app/ask?${contextSearch(request.record)}` : "/app/ask");
+      }
+    },
+    [isChat, mode, panel.open],
+  );
+  useCopilotOpener(handOff);
 
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {

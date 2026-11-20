@@ -144,8 +144,9 @@ export function useResolveProposal(runId: string | null) {
     void queryClient.invalidateQueries({
       queryKey: workspaceKeys.copilotRun(runId ?? "none", t),
     });
-    // A decided draft is no longer waiting in Tasks.
-    void queryClient.invalidateQueries({ queryKey: workspaceKeys.copilotTriggerRuns(t) });
+    // A decided draft is no longer waiting in Needs you, and the bell counts one less.
+    void queryClient.invalidateQueries({ queryKey: workspaceKeys.needsYou(t) });
+    void queryClient.invalidateQueries({ queryKey: workspaceKeys.inboxState(t) });
   };
   const approve = useMutation({
     mutationFn: (proposalId: string) => copilotApi.approveProposal(proposalId),

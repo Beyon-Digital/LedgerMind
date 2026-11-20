@@ -113,6 +113,23 @@ describe("the records on screen", () => {
     expect(currentRecord(state)).toEqual(invoice);
   });
 
+  it("puts a change handed to Copilot in the chip, even one the person removed, until the page changes", () => {
+    const change: RecordRef = { kind: "ai_action", id: "ap1", label: "Journal 1" };
+    let state = recordReducer(NO_RECORDS, { type: "register", record: invoice });
+    state = recordReducer(state, { type: "ask", record: change });
+    expect(currentRecord(state)).toEqual(change);
+    state = recordReducer(state, { type: "remove", key: "ai_action:ap1" });
+    expect(currentRecord(state)).toEqual(invoice);
+    // Choosing "Correct" on the same change again brings its chip back.
+    state = recordReducer(state, { type: "ask", record: change });
+    expect(currentRecord(state)).toEqual(change);
+    // Leaving the page takes it with it; the screen's own record stays.
+    state = recordReducer(state, { type: "leave" });
+    expect(currentRecord(state)).toEqual(invoice);
+    expect(state.asked).toEqual([]);
+    expect(recordReducer(state, { type: "leave" })).toBe(state);
+  });
+
   it("ignores the removal of a record that is not on screen", () => {
     const state = recordReducer(NO_RECORDS, { type: "remove", key: "invoice:nope" });
     expect(state).toBe(NO_RECORDS);

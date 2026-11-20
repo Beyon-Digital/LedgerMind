@@ -1,9 +1,16 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { cleanup, render, screen, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { workspaceKeys } from "../../lib/query";
+import { ComingRow } from "../home/ComingUp";
+import { DoneRow } from "../home/DoneForYou";
+import { comingItem, doneItem, needItem } from "../home/surfaceWorld";
+import { suiteKeys } from "../suite/api";
+import { NeedRow } from "../tasks/NeedRow";
 import { NoReadableChange, ReadablePreview, readableView } from "./ReadablePreview";
 
 afterEach(cleanup);
@@ -290,13 +297,45 @@ describe("Property 29: money is rendered from strings only", () => {
         expect(text).toContain(`${total} ${code}`);
         expect(text).toContain(debit);
         unmount();
+
+        // The lists of Needs you, Done for you and Coming up show their amounts
+        // the same way: the server's digits with the currency code in front.
+        const client = new QueryClient();
+        client.setQueryData(suiteKeys.members(), []);
+        client.setQueryData(workspaceKeys.suggestions(), []);
+        const rows = render(
+          <QueryClientProvider client={client}>
+            <ul>
+              <NeedRow item={needItem({ amount: net, currency: code })} />
+              <DoneRow item={doneItem({ amount: total, currency: code })} />
+              <ComingRow item={comingItem({ amount: tax, currency: code })} />
+            </ul>
+          </QueryClientProvider>,
+        );
+        const listed = rows.container.textContent ?? "";
+        expect(listed).toContain(`${code} ${net}`);
+        expect(listed).toContain(`${code} ${total}`);
+        expect(listed).toContain(`${code} ${tax}`);
+        rows.unmount();
+        client.clear();
       }),
       { numRuns: 200 },
     );
   });
 
-  it("never converts an amount to a number in the renderer", () => {
-    const source = readFileSync(resolve(__dirname, "ReadablePreview.tsx"), "utf8");
-    expect(source).not.toMatch(/\bNumber\s*\(|\bparseFloat\s*\(|\bparseInt\s*\(|toFixed|Math\./);
+  it("never converts an amount to a number in the renderers", () => {
+    for (const file of [
+      "ReadablePreview.tsx",
+      "../tasks/NeedRow.tsx",
+      "../home/DoneForYou.tsx",
+      "../home/UndoDialog.tsx",
+      "../home/ComingUp.tsx",
+      "../home/HomePage.tsx",
+    ]) {
+      const source = readFileSync(resolve(__dirname, file), "utf8");
+      expect(source, file).not.toMatch(
+        /\bNumber\s*\(|\bparseFloat\s*\(|\bparseInt\s*\(|toFixed|Math\./,
+      );
+    }
   });
 });

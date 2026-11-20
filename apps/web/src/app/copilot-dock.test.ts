@@ -48,6 +48,12 @@ const pool: RecordRef[] = [
   { kind: "gst_return", id: "2026-04:06AAACM5586C1ZL", label: "GST return" },
 ];
 
+/** Changes a person handed to Copilot from a list row; they have no screen. */
+const askedPool: RecordRef[] = [
+  { kind: "ai_action", id: "x", label: "Journal 1" },
+  { kind: "ai_action", id: "y", label: "Journal 2" },
+];
+
 type Step = { scope: "panel"; action: PanelAction } | { scope: "record"; action: RecordAction };
 
 const record = fc.constantFrom(...pool);
@@ -71,12 +77,20 @@ const step: fc.Arbitrary<Step> = fc.oneof(
       (r): Step => ({ scope: "record", action: { type: "remove", key: recordKey(r) } }),
     ),
   },
+  {
+    weight: 1,
+    arbitrary: fc
+      .constantFrom(...askedPool)
+      .map((r): Step => ({ scope: "record", action: { type: "ask", record: r } })),
+  },
+  { weight: 1, arbitrary: fc.constant<Step>({ scope: "record", action: { type: "leave" } }) },
 );
 
 /** What the chip must be, computed the slow way from the actions alone. */
 function expectedChip(steps: Step[]): RecordRef | null {
-  const shown: RecordRef[] = [];
+  let shown: RecordRef[] = [];
   let removed = new Set<string>();
+  let asked = new Set<string>();
   for (const { scope, action: a } of steps) {
     if (scope !== "record") continue;
     if (a.type === "register") {
@@ -87,6 +101,18 @@ function expectedChip(steps: Step[]): RecordRef | null {
       const at = shown.findIndex((r) => recordKey(r) === recordKey(a.record));
       if (at >= 0) shown.splice(at, 1);
       removed = new Set([...removed].filter((k) => k !== recordKey(a.record)));
+      asked.delete(recordKey(a.record));
+    } else if (a.type === "ask") {
+      // Asking again brings back a chip the person removed.
+      shown = shown.filter((r) => recordKey(r) !== recordKey(a.record));
+      shown.push(a.record);
+      removed.delete(recordKey(a.record));
+      asked.add(recordKey(a.record));
+    } else if (a.type === "leave") {
+      // Leaving the page takes what its rows handed to Copilot with it.
+      shown = shown.filter((r) => !asked.has(recordKey(r)));
+      removed = new Set([...removed].filter((k) => !asked.has(k)));
+      asked = new Set();
     } else if (shown.some((r) => recordKey(r) === a.key)) {
       removed.add(a.key);
     }

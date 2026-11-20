@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { ArrowUpRight, FilePlus, Paperclip, Plus } from "lucide-react";
 import { Icon, IconButton } from "@finops/ui";
 import {
@@ -9,6 +9,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@finops/ui/primitives";
+import { useAddMenuRequest } from "../../app/copilot-context";
 import type { RecordRef } from "../../app/copilot-record";
 import type { CopilotModel, RunMode } from "../../lib/copilot-api";
 import { navigate } from "../../lib/router";
@@ -86,6 +87,15 @@ export function CopilotComposer({
     input.style.height = `${Math.max(52, Math.min(input.scrollHeight, 200))}px`;
   }, [text, inputRef]);
   const locked = busy || disabled;
+  // A page's empty state can hand a document to Copilot: it opens the shell's
+  // composer with this menu open, as soon as the composer can take it.
+  const { pending: menuRequested, consume: consumeMenuRequest } = useAddMenuRequest();
+  const [menuOpen, setMenuOpen] = useState(false);
+  useEffect(() => {
+    if (!menuRequested || locked || uploading) return;
+    setMenuOpen(true);
+    consumeMenuRequest();
+  }, [menuRequested, consumeMenuRequest, locked, uploading]);
   const canSubmit = !locked && !sendDisabled && !running && !uploading && !!text.trim();
   return (
     <form
@@ -169,7 +179,7 @@ export function CopilotComposer({
           {MODE_HINTS[mode]} Enter, Command+Enter or Control+Enter sends. Shift+Enter adds a new
           line. You can also drop files into the conversation.
         </p>
-        <DropdownMenu>
+        <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
           <DropdownMenuTrigger asChild>
             <Button
               variant="ghost"
