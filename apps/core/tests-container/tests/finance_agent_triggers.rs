@@ -4444,3 +4444,42 @@ async fn the_capabilities_report_says_whether_the_document_trigger_takes_a_compo
         None
     );
 }
+
+/// A trigger whose budget is spent would admit nothing, so the report must not
+/// say the document is with Copilot: the composer then starts its own run.
+#[tokio::test]
+async fn the_capabilities_report_says_no_when_the_trigger_has_no_budget_left() {
+    let Some(fx) = sup::sme_support::fixture("trig-capability-budget").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let row = trigger_row(Trigger::DocumentRegistered, "documents", 1, 10);
+    let reg = register(&fx, &fx.owner_ctx, &row).await.expect("register");
+    activate(&fx, &fx.owner_ctx, &reg).await.expect("activate");
+    assert_eq!(document_trigger_flag(&fx).await, Some(true));
+    assert!(matches!(
+        admit(
+            &fx,
+            Trigger::DocumentRegistered,
+            Some("SUPPLIER_BILL"),
+            "budget-1",
+            None
+        )
+        .await,
+        Admit::Enqueued { .. }
+    ));
+    // Today's cap of one run is spent: the next document is refused, and the
+    // report says so before it is added.
+    assert_eq!(document_trigger_flag(&fx).await, Some(false));
+    assert!(matches!(
+        admit(
+            &fx,
+            Trigger::DocumentRegistered,
+            Some("SUPPLIER_BILL"),
+            "budget-2",
+            None
+        )
+        .await,
+        Admit::OverDailyCap { .. }
+    ));
+}

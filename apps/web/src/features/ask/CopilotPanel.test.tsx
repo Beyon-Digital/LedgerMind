@@ -269,10 +269,11 @@ describe("Add a document from the composer", () => {
     });
   });
 
-  const added = () =>
+  const added = (queued = true) =>
     vi.mocked(addDocument).mockResolvedValue({
       media: { id: "media-1", original_filename: "harbour-bill.pdf" },
       evidenceId: "evidence-1",
+      queued,
     } as Awaited<ReturnType<typeof addDocument>>);
 
   it("starts nothing and says the document is with Copilot when the document trigger takes it", async () => {
@@ -294,6 +295,27 @@ describe("Add a document from the composer", () => {
     expect(copilotApi.startRun).not.toHaveBeenCalled();
     expect(screen.queryByLabelText("Attached files")).not.toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Message Copilot" })).toHaveValue("");
+  });
+
+  it("starts its own run when the trigger is on but the extraction it waits for was not queued", async () => {
+    added(false);
+    vi.mocked(copilotApi.capabilities).mockResolvedValue({
+      domains: [],
+      document_trigger_active: true,
+    });
+    mount("docked");
+    await choose(bill);
+    await waitFor(() => expect(copilotApi.startRun).toHaveBeenCalledOnce());
+    expect(vi.mocked(copilotApi.startRun).mock.calls[0]?.[1]).toMatchObject({
+      mode: "act",
+      profile: "agent.ap_specialist",
+      attachment_ids: ["media-1"],
+    });
+    expect(
+      screen.queryByText(
+        "The document is with Copilot. It will appear in Needs you when it is ready.",
+      ),
+    ).not.toBeInTheDocument();
   });
 
   it("starts an Act run under the payables profile with the document attached when no trigger takes it", async () => {

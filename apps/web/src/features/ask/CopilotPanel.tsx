@@ -340,12 +340,13 @@ export function CopilotPanel({
   };
 
   /** Store and register the document as the manual upload does, then hand it to
-   * Copilot (requirement 7.7). When the workspace's document trigger already takes
-   * it, the document is with Copilot and nothing more starts, so it is never
-   * drafted twice. Otherwise an Act-mode run starts at once with the document
-   * attached under the payables profile; a run that cannot start, or a workspace
-   * whose trigger cannot be read, leaves the document attached and the request
-   * drafted for the person to send. */
+   * Copilot (requirement 7.7). When the workspace's document trigger takes it (it
+   * is subscribed to supplier bills, has budget today, and the extraction the
+   * trigger waits for was queued), the document is with Copilot and nothing more
+   * starts, so it is never drafted twice. Otherwise an Act-mode run starts at once
+   * with the document attached under the payables profile; a run that cannot
+   * start, or a workspace whose trigger cannot be read, leaves the document
+   * attached and the request drafted for the person to send. */
   const addDocuments = async (files: readonly File[]) => {
     const file = files[0];
     if (!file || uploading || inFlight.current) return;
@@ -369,7 +370,7 @@ export function CopilotPanel({
         .then((report) => report.document_trigger_active ?? null)
         .catch(() => null);
       if (!stillCurrent()) return;
-      if (trigger === true) {
+      if (trigger === true && added.queued) {
         setNotice("The document is with Copilot. It will appear in Needs you when it is ready.");
         return;
       }

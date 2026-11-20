@@ -218,9 +218,10 @@ pub async fn invocable_for(registry: &DbRegistry, ctx: &TenantContext) -> Vec<To
 pub struct CapabilityReport {
     pub domains: Vec<CapabilityDomain>,
     /// Whether this workspace's document trigger is subscribed to the kind of
-    /// document the composer's "Add a document" registers (a supplier bill), so a
-    /// document added there is already with Copilot and the composer must not
-    /// start a run for it as well. `null` when it cannot be established (the
+    /// document the composer's "Add a document" registers (a supplier bill) and
+    /// still has budget today, so a document added there is already with Copilot
+    /// and the composer must not start a run for it as well. A trigger that has
+    /// spent its daily cap or its lifetime budget reports `false`. `null` when it cannot be established (the
     /// workspace is not on the canonical lane, or the read failed); a client then
     /// starts nothing itself.
     pub document_trigger_active: Option<bool>,
@@ -281,7 +282,7 @@ async fn document_trigger_active(
     let entity_id = fctx.entity_id();
     crate::finance::copilot::grounding::resolver::read_tx(registry, fctx, move |tx| {
         Box::pin(async move {
-            crate::finance::copilot::enterprise::document_trigger_subscribed(
+            crate::finance::copilot::enterprise::document_trigger_admits(
                 tx,
                 &entity_id,
                 COMPOSER_DOCUMENT_TYPE,

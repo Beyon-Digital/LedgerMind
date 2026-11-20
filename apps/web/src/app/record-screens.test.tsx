@@ -1,7 +1,7 @@
 //! Each record screen puts the record it shows in Copilot's context once it has
 //! loaded, and takes it out when it goes (requirement 7.3): the invoice, the
-//! bill, the contact, the item (its dialog and the stock screen), the bank line
-//! and the GST return.
+//! bill, the contact, the item (the stock screen registers it; the modal item
+//! dialog hands it over in the address), the bank line and the GST return.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
@@ -19,6 +19,7 @@ import { InventoryItemPage } from "../features/inventory/InventoryItemPage";
 import { BankMatchPage } from "../features/banking/BankMatchPage";
 import { GstReturnPanel } from "../features/tax/GstReturnPanel";
 import { CopilotContextProvider, useCopilotRecordChip } from "./copilot-context";
+import { recordFromSearch } from "./copilot-record";
 
 const ID = "5b0d2d46-6a1c-4c4e-9f0e-1a2b3c4d5e6f";
 
@@ -199,13 +200,17 @@ describe("record screens register their record", () => {
     await waitFor(() => expect(chip()).toHaveTextContent(`party|${ID}|Acme Traders`));
   });
 
-  it("an item, while its dialog is open", async () => {
+  it("an item, from its dialog: the modal hides the Copilot control, so the dialog carries the item in the address", async () => {
     mount(<ItemsPage />);
-    expect(chip()).toHaveTextContent("none");
     await userEvent.click(await screen.findByRole("button", { name: "Edit Blue widget" }));
-    await waitFor(() => expect(chip()).toHaveTextContent(`item|${ID}|Blue widget`));
-    await userEvent.keyboard("{Escape}");
-    await waitFor(() => expect(chip()).toHaveTextContent("none"));
+    await userEvent.click(await screen.findByRole("button", { name: "Ask Copilot" }));
+    expect(window.location.pathname).toBe("/app/ask");
+    expect(recordFromSearch(window.location.search)).toEqual({
+      kind: "item",
+      id: ID,
+      label: "Blue widget",
+    });
+    window.history.replaceState({}, "", "/");
   });
 
   it("a stock item, by its id and code", async () => {

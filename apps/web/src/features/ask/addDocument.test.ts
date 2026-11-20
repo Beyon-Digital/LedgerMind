@@ -30,7 +30,7 @@ describe("addDocument", () => {
   it("stores the original, registers it exactly as the manual page does, and queues its extraction", async () => {
     const { register, start } = stub();
     const added = await addDocument(FILE, "book-1");
-    expect(added).toEqual({ media: MEDIA, evidenceId: "evidence-1" });
+    expect(added).toEqual({ media: MEDIA, evidenceId: "evidence-1", queued: true });
     expect(accountingApi.uploadMedia).toHaveBeenCalledWith(FILE);
     expect(register).toHaveBeenCalledOnce();
     const [input, key] = register.mock.calls[0]!;
@@ -64,7 +64,10 @@ describe("addDocument", () => {
   it("does not make a stored document look lost when its extraction cannot be queued", async () => {
     const { start } = stub();
     start.mockRejectedValue(new Error("queue down"));
-    await expect(addDocument(FILE, "book-1")).resolves.toMatchObject({ evidenceId: "evidence-1" });
+    await expect(addDocument(FILE, "book-1")).resolves.toMatchObject({
+      evidenceId: "evidence-1",
+      queued: false,
+    });
   });
 
   it("fails when the record has no id, and when the upload or registration fails", async () => {

@@ -196,6 +196,23 @@ async fn seed(fx: &sup::sme_support::Fx, item_label: &str) -> Seeded {
         ),
     )
     .await;
+    // A raised price leaves the older row open: only the newest per currency is
+    // the price today, as the item list shows it.
+    for (valid_from, price) in [(400, "100"), (30, "120")] {
+        sup::exec_sql(
+            fx,
+            format!(
+                "INSERT INTO {} (price_id, entity_id, catalog_item_id, price_list, currency, \
+                 unit_price, valid_from) \
+                 VALUES ('{}', '{}', '{item}', 'BASE', 'INR', {price}, \
+                 CURRENT_DATE - {valid_from})",
+                fx.tenant.table("prices"),
+                Uuid::new_v4(),
+                fx.entity_id,
+            ),
+        )
+        .await;
+    }
     let query = |sql: String| async move {
         sup::query_value(fx, sql.clone())
             .await
@@ -350,6 +367,7 @@ async fn records_reach_the_model_only_as_quoted_data_in_the_context_turn() {
                 "<record kind=\"item\"".to_string(),
                 format!("Name: {}", seeded.item_name),
                 "HSN or SAC: 9983".to_string(),
+                "INR 120.0000".to_string(),
                 "<record kind=\"bank_line\"".to_string(),
                 seeded.bank_description.clone(),
                 "<record kind=\"gst_return\"".to_string(),
@@ -383,6 +401,11 @@ async fn records_reach_the_model_only_as_quoted_data_in_the_context_turn() {
         for words in &expect {
             assert!(holders[0].1.contains(words.as_str()), "{words} missing: {}", holders[0].1);
         }
+        assert!(
+            !holders[0].1.contains("INR 100.0000"),
+            "a superseded price is not today's price: {}",
+            holders[0].1
+        );
         let own = turns.last().expect("the run's own message");
         assert!(own.1.contains("what is this?") && !own.1.contains("<record"));
     }

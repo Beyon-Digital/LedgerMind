@@ -26,7 +26,8 @@ import {
   upsertCatalogItem,
   type CatalogItem,
 } from "../suite/api";
-import { useCopilotRecord } from "../../app/copilot-context";
+import { contextSearch } from "../../app/copilot-record";
+import { navigate } from "../../lib/router";
 import { CURRENCIES } from "../contacts/partyModel";
 import {
   TAX_CATEGORY_SUGGESTIONS,
@@ -66,10 +67,14 @@ export function ItemDialog({
 }) {
   const client = useQueryClient();
   const editing = item !== null;
-  // Copilot can be asked about an item while its dialog is open (requirement 7.3).
-  useCopilotRecord(
-    open && item ? { kind: "item", id: item.catalog_item_id, label: item.label } : null,
-  );
+  // The dialog is modal, so the Copilot control behind it cannot be reached: the
+  // item goes to Copilot from here, in the address (requirement 7.3).
+  const askCopilot = () => {
+    if (!item) return;
+    navigate(
+      `/app/ask?${contextSearch({ kind: "item", id: item.catalog_item_id, label: item.label })}`,
+    );
+  };
   const [sku, setSku] = useState(item?.sku ?? "");
   const [label, setLabel] = useState(item?.label ?? "");
   const [description, setDescription] = useState(item?.description ?? "");
@@ -149,6 +154,11 @@ export function ItemDialog({
           description="The tax code and category help work out tax on invoices and bills."
           footer={
             <>
+              {item ? (
+                <Button variant="ghost" disabled={save.isPending} onClick={askCopilot}>
+                  Ask Copilot
+                </Button>
+              ) : null}
               <DialogClose asChild>
                 <Button variant="secondary" disabled={save.isPending}>
                   Cancel

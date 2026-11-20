@@ -440,12 +440,14 @@ pub enum Admit {
     },
 }
 
-/// Is this entity's document trigger subscribed to documents of `document_type`?
+/// Would this entity's document trigger take a document of `document_type` now?
 /// The lookup and the type filter of [`admit_event_on`] (one ACTIVE event trigger
 /// of the kind that is not being cancelled, limited to the document kinds it
-/// names), read without the row lock and without spending any budget, so a
+/// names), then the budget's verdict on a new event today: a trigger whose daily
+/// cap or lifetime budget is spent would admit nothing, so the document is not
+/// with Copilot. Read without the row lock and without spending any budget, so a
 /// composer can tell whether a document it adds is already with Copilot.
-pub async fn document_trigger_subscribed(
+pub async fn document_trigger_admits(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
     document_type: &str,
@@ -469,7 +471,10 @@ pub async fn document_trigger_subscribed(
         return Ok(false);
     };
     let row = decode_automation(&row)?;
-    Ok(parse_action(&row.action)?.accepts_document_type(Some(document_type)))
+    if !parse_action(&row.action)?.accepts_document_type(Some(document_type)) {
+        return Ok(false);
+    }
+    Ok(Budget::of(&row)?.judge(Utc::now().date_naive(), false) == Verdict::Admit)
 }
 
 /// Offer an event to its trigger inside the caller's transaction, so the run
