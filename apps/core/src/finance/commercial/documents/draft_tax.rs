@@ -375,7 +375,7 @@ fn line_choice(input: &LineInput<'_>) -> Result<TaxChoice, DocumentError> {
 }
 
 /// The resolver plus everything determination reads for one document.
-struct Engine {
+pub(super) struct Engine {
     resolver: Resolver,
     engaged: bool,
     facts: DocFacts,
@@ -385,7 +385,7 @@ struct Engine {
 }
 
 impl Engine {
-    async fn load_resolver(
+    pub(super) async fn load_resolver(
         tx: &DatabaseTransaction,
         entity_id: Uuid,
     ) -> Result<Resolver, DocumentError> {
@@ -394,7 +394,7 @@ impl Engine {
             .map_err(tax_err)
     }
 
-    fn new(resolver: Resolver, doc: &TaxDoc<'_>, facts: DocFacts) -> Self {
+    pub(super) fn new(resolver: Resolver, doc: &TaxDoc<'_>, facts: DocFacts) -> Self {
         Engine {
             engaged: !resolver.determining().is_empty(),
             resolver,
@@ -405,7 +405,7 @@ impl Engine {
         }
     }
 
-    fn determine(&self, item: Option<Uuid>) -> Result<Determination, DocumentError> {
+    pub(super) fn determine(&self, item: Option<Uuid>) -> Result<Determination, DocumentError> {
         determine(
             &self.resolver,
             &LineFacts {
@@ -432,7 +432,7 @@ pub async fn is_engaged(tx: &DatabaseTransaction, entity_id: Uuid) -> Result<boo
 
 /// A code a person chose must exist, be active and be in force on the tax
 /// date (requirement 3.5).
-async fn ensure_code_usable(
+pub(super) async fn ensure_code_usable(
     tx: &DatabaseTransaction,
     ordinal: i32,
     code: &str,
@@ -853,7 +853,7 @@ pub struct TaxView {
 
 /// The outcome a stored record says determination reached, as a token that
 /// compares with [`Determined::token`].
-fn stored_token(record: &Value) -> Option<String> {
+pub(super) fn stored_token(record: &Value) -> Option<String> {
     match record.get("outcome")?.as_str()? {
         "determined" => record.get("code")?.as_str().map(str::to_string),
         "not_taxable" => Some("not_taxable".into()),

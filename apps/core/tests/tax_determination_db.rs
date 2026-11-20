@@ -155,6 +155,10 @@ db_case!(quote_conversion_determines_again);
 db_case!(derived_drafts_of_a_non_determining_tenant_are_unchanged);
 db_case!(corrections_keep_the_original_under_determination);
 db_case!(draft_preview_reads_back_what_was_settled);
+db_case!(p12_issue_recheck_is_fail_closed_leaves_nothing_and_converges);
+db_case!(p13_unresolved_never_posts_or_registers);
+db_case!(issue_stamps_freezes_and_checks_choices);
+db_case!(acceptance_against_the_fixture_pack);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p16_tenant_isolation() {

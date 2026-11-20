@@ -2757,6 +2757,14 @@ fn fixture_descriptor() -> core_lib::tax::PackDescriptor {
 /// the reviewed-install gate and enable the India registration on it: from
 /// then on the entity has a determining registration (home state `27`).
 pub async fn enable_determining_india(reg: &DbRegistry, t: &Tenant) -> String {
+    install_fixture_pack(reg, t).await;
+    p4_enable(reg, t, "in-gst", "IN", HOME_GSTIN).await
+}
+
+/// Install the candidate `in-gst 2026.2.0` descriptor (the fixture) through the
+/// reviewed-install gate, so a registration enabled or upgraded from then on
+/// pins it.
+async fn install_fixture_pack(reg: &DbRegistry, t: &Tenant) {
     let manifest = store::export_manifest(
         &fixture_descriptor(),
         "IN",
@@ -2786,7 +2794,6 @@ pub async fn enable_determining_india(reg: &DbRegistry, t: &Tenant) -> String {
     .await
     .expect("install fixture pack");
     tx.commit().await.expect("commit");
-    p4_enable(reg, t, "in-gst", "IN", HOME_GSTIN).await
 }
 
 /// A valid GSTIN in `state` (two digits): the check character is found by
@@ -2831,11 +2838,24 @@ pub async fn make_party(
         Uuid::new_v4(),
         Uuid::new_v4(),
     );
+    sql.push_str(&party_facts_sql(&entity, &id, gstin, addresses));
+    exec(reg, &t.schema, &sql).await;
+    id
+}
+
+/// The statements that give a party its GSTIN and primary addresses.
+fn party_facts_sql(
+    entity: &Uuid,
+    party: &Uuid,
+    gstin: Option<&str>,
+    addresses: &[Address],
+) -> String {
+    let mut sql = String::new();
     if let Some(gstin) = gstin {
         sql.push_str(&format!(
             "INSERT INTO party_tax_identities \
              (tax_identity_id, entity_id, party_id, jurisdiction, identity_type, identity_value) \
-             VALUES ('{}', '{entity}', '{id}', 'IN', 'GSTIN', '{gstin}');",
+             VALUES ('{}', '{entity}', '{party}', 'IN', 'GSTIN', '{gstin}');",
             Uuid::new_v4()
         ));
     }
@@ -2843,12 +2863,11 @@ pub async fn make_party(
         sql.push_str(&format!(
             "INSERT INTO party_addresses \
              (address_id, entity_id, party_id, address_kind, line1, region, country_code, is_primary) \
-             VALUES ('{}', '{entity}', '{id}', '{kind}', '1 Main Road', '{region}', '{country}', true);",
+             VALUES ('{}', '{entity}', '{party}', '{kind}', '1 Main Road', '{region}', '{country}', true);",
             Uuid::new_v4()
         ));
     }
-    exec(reg, &t.schema, &sql).await;
-    id
+    sql
 }
 
 /// A catalog item of `kind` with the tax category given.
@@ -5254,4 +5273,1289 @@ pub async fn draft_preview_reads_back_what_was_settled(reg: &DbRegistry, t: &Ten
         .map(|l| view.lines[&l.line_key]["stale"].as_bool().expect("a flag"))
         .collect();
     assert_eq!(stale, [false, true, false]);
+}
+
+// ---------------------------------------------------------------------------
+// Issue enforcement (slice 5: requirements 4.1 to 4.7, 5.1, 5.4, 3.6)
+// ---------------------------------------------------------------------------
+
+/// What a command ended with, as a value: the result of a committed command,
+/// or the reason it was refused with (the recorded receipt's, or the error's).
+fn ended<E>(result: Result<Execution, E>, reason: impl Fn(&E) -> String) -> Result<Json, String> {
+    let bare = |reason: String| {
+        reason
+            .strip_prefix("command:")
+            .unwrap_or(&reason)
+            .to_string()
+    };
+    match result {
+        Ok(Execution::Committed { receipt, .. }) => {
+            if receipt.state.as_str() == "SUCCEEDED" {
+                Ok(receipt.result.clone().unwrap_or(Json::Null))
+            } else {
+                Err(bare(receipt.error_reason.clone().unwrap_or_default()))
+            }
+        }
+        Ok(other) => Err(format!("unexpected {other:?}")),
+        Err(e) => Err(bare(reason(&e))),
+    }
+}
+
+/// Try to issue a draft on [`POST_DATE`], leaving the outcome to the caller.
+async fn try_issue(
+    reg: &DbRegistry,
+    t: &Tenant,
+    header_id: Uuid,
+    version: i64,
+) -> Result<Json, String> {
+    ended(
+        service::issue_document(
+            reg,
+            &t.ctx,
+            &key("issue"),
+            IssueSpec {
+                header_id,
+                expected_version: version,
+                series_id: None,
+                book_id: Some(t.book_id),
+                accounting_date: date(POST_DATE),
+                issue_date: None,
+                approval_id: None,
+                rate_version_id: None,
+            },
+        )
+        .await,
+        |e| e.reason().to_string(),
+    )
+}
+
+/// Everything a refused issue must leave alone: the series counters, the
+/// snapshots, the journal lines, the line-tax rows, the open items and the
+/// issued headers.
+async fn issue_fingerprint(reg: &DbRegistry, t: &Tenant) -> String {
+    scalar(
+        reg,
+        &t.schema,
+        "SELECT (SELECT COALESCE(SUM(next_number), 0) FROM commercial_series_counters)::text \
+          || '/' || (SELECT count(*) FROM commercial_series_counters)::text \
+          || '/' || (SELECT count(*) FROM commercial_document_snapshots)::text \
+          || '/' || (SELECT count(*) FROM book_journal_lines)::text \
+          || '/' || (SELECT count(*) FROM commercial_line_taxes)::text \
+          || '/' || (SELECT count(*) FROM ar_open_items)::text \
+          || '/' || (SELECT count(*) FROM ap_open_items)::text \
+          || '/' || (SELECT count(*) FROM commercial_headers_v2 WHERE status <> 'DRAFT')::text \
+          AS v",
+    )
+    .await
+}
+
+/// The outcome determination reached for a saved line, as a token: the
+/// determined code, `not_taxable`, `unresolved`, or the source's name.
+fn token_of(line: &DocumentLine) -> String {
+    match source_of(line) {
+        TaxSource::Determined => line.tax_code.clone().expect("a determined line has a code"),
+        TaxSource::NotTaxable => "not_taxable".to_string(),
+        TaxSource::Unresolved => "unresolved".to_string(),
+        TaxSource::NotDetermined => "not_engaged".to_string(),
+        other => format!("{other:?}"),
+    }
+}
+
+fn unresolved_ordinals(lines: &[DocumentLine]) -> Vec<String> {
+    lines
+        .iter()
+        .filter(|l| source_of(l) == TaxSource::Unresolved)
+        .map(|l| l.ordinal.to_string())
+        .collect()
+}
+
+/// What the issue of `saved` must be refused with, given `fresh`, the same
+/// lines drafted again for the issue date against today's facts (requirements
+/// 4.2 and 4.3): an unresolved line first, then the first line whose outcome
+/// is not the one it was saved with. `None` when the issue goes through.
+fn expected_refusal(saved: &[DocumentLine], fresh: &[DocumentLine]) -> Option<String> {
+    let unresolved = unresolved_ordinals(saved);
+    if !unresolved.is_empty() {
+        return Some(format!("tax_unresolved:{}", unresolved.join(",")));
+    }
+    saved
+        .iter()
+        .zip(fresh)
+        .find(|(before, after)| token_of(before) != token_of(after))
+        .map(|(before, after)| {
+            format!(
+                "tax_determination_changed:{}:{}:{}:{POST_DATE}",
+                before.ordinal,
+                token_of(before),
+                token_of(after)
+            )
+        })
+}
+
+/// The kinds of counterparty the issue cases give a party, and change a party
+/// into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Home,
+    Karnataka,
+    Sez,
+    Unregistered,
+    Overseas,
+    Abroad,
+}
+
+const SHAPES: [Shape; 6] = [
+    Shape::Home,
+    Shape::Karnataka,
+    Shape::Sez,
+    Shape::Unregistered,
+    Shape::Overseas,
+    Shape::Abroad,
+];
+
+impl Shape {
+    /// Stored treatment, GSTIN and primary addresses of this kind of party.
+    fn facts(self) -> (Option<&'static str>, Option<String>, Vec<Address>) {
+        match self {
+            Shape::Home => (None, Some(HOME_GSTIN.to_string()), vec![]),
+            Shape::Karnataka => (None, None, vec![("BILLING", "IN", "Karnataka")]),
+            Shape::Sez => (Some("SEZ"), Some(gstin_in("29")), vec![]),
+            Shape::Unregistered => (
+                Some("UNREGISTERED"),
+                None,
+                vec![("REGISTERED", "IN", "Karnataka")],
+            ),
+            Shape::Overseas => (
+                Some("OVERSEAS"),
+                None,
+                vec![("REGISTERED", "DE", "Bavaria")],
+            ),
+            Shape::Abroad => (None, None, vec![("BILLING", "US", "California")]),
+        }
+    }
+}
+
+async fn party_of_shape(reg: &DbRegistry, t: &Tenant, name: &str, shape: Shape) -> Uuid {
+    let (treatment, gstin, addresses) = shape.facts();
+    make_party(reg, t, name, treatment, gstin.as_deref(), &addresses).await
+}
+
+/// Give a saved party the facts of another kind of counterparty.
+async fn reshape_party(reg: &DbRegistry, t: &Tenant, party: Uuid, shape: Shape) {
+    let (treatment, gstin, addresses) = shape.facts();
+    let treatment_sql = treatment
+        .map(|v| format!("'{v}'"))
+        .unwrap_or_else(|| "NULL".into());
+    let sql = format!(
+        "DELETE FROM party_addresses WHERE party_id = '{party}'; \
+         DELETE FROM party_tax_identities WHERE party_id = '{party}'; \
+         UPDATE parties SET tax_treatment = {treatment_sql}, row_version = row_version + 1 \
+         WHERE party_id = '{party}'; {}",
+        party_facts_sql(&t.ctx.entity_id(), &party, gstin.as_deref(), &addresses)
+    );
+    exec(reg, &t.schema, &sql).await;
+}
+
+/// The item tax categories the issue cases draw from: the slabs, `nil-rated`,
+/// and none at all (which leaves a line unresolved).
+const CATEGORIES: [Option<&str>; 7] = [
+    Some("gst-18"),
+    Some("gst-12"),
+    Some("gst-5"),
+    Some("gst-28"),
+    Some("gst-40"),
+    Some("nil-rated"),
+    None,
+];
+
+fn shape_strategy() -> impl Strategy<Value = Shape> {
+    prop::sample::select(SHAPES.to_vec())
+}
+
+/// An index into [`CATEGORIES`], the last (no category) one rarely.
+fn category_strategy() -> impl Strategy<Value = usize> {
+    prop_oneof![6 => 0..6usize, 1 => Just(6usize)]
+}
+
+/// What changes between saving a draft and issuing it.
+#[derive(Debug, Clone)]
+enum Change {
+    Nothing,
+    /// The party becomes another kind of counterparty.
+    Party(Shape),
+    /// One line's item takes another tax category.
+    Category(usize, usize),
+}
+
+#[derive(Debug, Clone)]
+struct P12 {
+    bill: bool,
+    shape: Shape,
+    /// The draft's tax date is before the 22 September 2025 rate change
+    /// instead of the issue date.
+    back: bool,
+    cats: Vec<usize>,
+    change: Change,
+}
+
+fn p12_strategy() -> impl Strategy<Value = P12> {
+    (
+        any::<bool>(),
+        shape_strategy(),
+        any::<bool>(),
+        prop::collection::vec(category_strategy(), 1..=3),
+        (0u8..3, shape_strategy(), 0usize..3, 0usize..7),
+    )
+        .prop_map(|(bill, shape, back, cats, (kind, other, line, category))| {
+            let change = match kind {
+                0 => Change::Nothing,
+                1 => Change::Party(other),
+                _ => Change::Category(line % cats.len(), category),
+            };
+            P12 {
+                bill,
+                shape,
+                back,
+                cats,
+                change,
+            }
+        })
+}
+
+fn item_lines(items: &[Uuid]) -> Vec<DraftLineSpec> {
+    items.iter().map(|id| tline(Some(*id), None)).collect()
+}
+
+/// One generated case of Property 12.
+async fn p12_case(reg: &DbRegistry, t: &Tenant, serial: usize, g: &P12) -> Result<(), String> {
+    let kind = if g.bill {
+        DocumentKind::Bill
+    } else {
+        DocumentKind::Invoice
+    };
+    let party = party_of_shape(reg, t, &format!("P12 party {serial}"), g.shape).await;
+    let mut items = Vec::new();
+    for (i, category) in g.cats.iter().enumerate() {
+        let item_kind = if i % 2 == 0 {
+            CatalogItemKind::Service
+        } else {
+            CatalogItemKind::Good
+        };
+        items.push(
+            make_item(
+                reg,
+                t,
+                &format!("P12-{serial}-{i}"),
+                item_kind,
+                CATEGORIES[*category],
+            )
+            .await,
+        );
+    }
+    let mut spec = tdraft(t, kind, party, item_lines(&items));
+    spec.tax.tax_date = Some(date(if g.back { "2025-08-14" } else { POST_DATE }));
+    let (header_id, version) = draft(reg, t, spec).await;
+    let saved = typed_lines(reg, t, header_id).await;
+
+    // The facts move after the draft was saved.
+    match &g.change {
+        Change::Nothing => {}
+        Change::Party(shape) => reshape_party(reg, t, party, *shape).await,
+        Change::Category(line, category) => {
+            let value = CATEGORIES[*category]
+                .map(|c| format!("'{c}'"))
+                .unwrap_or_else(|| "NULL".into());
+            exec(
+                reg,
+                &t.schema,
+                &format!(
+                    "UPDATE catalog_items SET tax_category = {value} \
+                     WHERE catalog_item_id = '{}'",
+                    items[*line]
+                ),
+            )
+            .await;
+        }
+    }
+
+    // The oracle: the same lines drafted again for the issue date, against
+    // the facts as they are now.
+    let mut again = tdraft(t, kind, party, item_lines(&items));
+    again.tax.tax_date = Some(date(POST_DATE));
+    let (fresh_id, _) = draft(reg, t, again).await;
+    let fresh = typed_lines(reg, t, fresh_id).await;
+    let expected = expected_refusal(&saved, &fresh);
+
+    let before = issue_fingerprint(reg, t).await;
+    let first = try_issue(reg, t, header_id, version).await;
+    match (&expected, first) {
+        (None, Ok(_)) => {}
+        (Some(want), Err(got)) if *want == got => {
+            if issue_fingerprint(reg, t).await != before {
+                return Err(format!("{want}: a refused issue left a trace"));
+            }
+            if header_version(reg, t, header_id).await != version {
+                return Err(format!("{want}: a refused issue moved the draft"));
+            }
+        }
+        (want, got) => return Err(format!("expected {want:?}, the issue ended {got:?}")),
+    }
+
+    if let Some(refusal) = &expected {
+        if !refusal.starts_with("tax_determination_changed") {
+            return Ok(());
+        }
+        // "Review tax for <issue date>": stating the issue date as the tax date
+        // determines the saved lines again with the facts and date the issue
+        // uses, so the next issue is not refused for the same reason.
+        let mut review = header_update(header_id, version);
+        review.tax.tax_date = Some(date(POST_DATE));
+        update_draft(reg, t, review).await;
+        let reviewed = typed_lines(reg, t, header_id).await;
+        for (line, want) in reviewed.iter().zip(&fresh) {
+            if line.tax_code != want.tax_code || line.tax_source != want.tax_source {
+                return Err(format!(
+                    "line {} reviewed to {:?}/{:?}, drafting again gives {:?}/{:?}",
+                    line.ordinal, line.tax_code, line.tax_source, want.tax_code, want.tax_source
+                ));
+            }
+        }
+        let version = header_version(reg, t, header_id).await;
+        let unresolved = unresolved_ordinals(&fresh);
+        let second = try_issue(reg, t, header_id, version).await;
+        match (unresolved.is_empty(), second) {
+            (true, Ok(_)) => {}
+            (false, Err(got)) if got == format!("tax_unresolved:{}", unresolved.join(",")) => {
+                return Ok(())
+            }
+            (_, got) => {
+                return Err(format!(
+                    "after the review the issue ended {got:?}, unresolved {unresolved:?}"
+                ))
+            }
+        }
+    }
+
+    // Issued: every tax row carries the source its line was settled with, and
+    // a line determined again froze the record of the issue date.
+    let issued = typed_lines(reg, t, header_id).await;
+    for row in typed_line_taxes(reg, t, header_id).await {
+        let line = issued
+            .iter()
+            .find(|l| l.line_id == row.line_id)
+            .ok_or("a tax row names no line")?;
+        if row.tax_source != line.tax_source {
+            return Err(format!(
+                "line {}: row source {:?}, line source {:?}",
+                line.ordinal, row.tax_source, line.tax_source
+            ));
+        }
+        if matches!(line.tax_source, Some(TaxSource::Determined)) && row.supply.is_none() {
+            return Err(format!(
+                "line {}: a determined row has no supply",
+                line.ordinal
+            ));
+        }
+    }
+    for line in &issued {
+        if matches!(
+            line.tax_source,
+            Some(TaxSource::Determined | TaxSource::NotTaxable)
+        ) && record_text(line, &["tax_date"]).as_deref() != Some(POST_DATE)
+        {
+            return Err(format!(
+                "line {}: the frozen record is for {:?}, not the issue date",
+                line.ordinal,
+                record_text(line, &["tax_date"])
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Property 12: Issue re-check is fail-closed, leaves nothing, and converges.
+/// Validates: Requirements 4.1, 4.2, 4.6, 1.8, 3.9.
+///
+/// For any invoice or bill drafted for some tax date against a counterparty of
+/// some kind, any item categories, and any change between saving and issuing
+/// (the party becomes another kind of counterparty, one item takes another
+/// category, or nothing changes), the issue on [`POST_DATE`] is refused with
+/// `tax_determination_changed` exactly when drafting the same lines again for
+/// that date, against the facts as they are, gives another outcome (and with
+/// `tax_unresolved` first when a line was saved unresolved). A refused issue
+/// leaves the series counters, snapshots, journal lines, line-tax rows, open
+/// items and issued headers as they were. After the draft's tax date is set to
+/// the issue date, the saved lines equal the lines drafted again and the next
+/// issue is not refused for that reason. Finally a registration that stops
+/// determining after the draft was saved is a changed outcome too, and the
+/// review settles the lines as not determined.
+pub async fn p12_issue_recheck_is_fail_closed_leaves_nothing_and_converges(
+    reg: &DbRegistry,
+    t: &Tenant,
+) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let registration = enable_determining_india(reg, t).await;
+    let serial = AtomicUsize::new(0);
+    check(100, p12_strategy(), |g| {
+        let serial = &serial;
+        async move {
+            let n = serial.fetch_add(1, Ordering::SeqCst);
+            p12_case(reg, t, n, &g).await
+        }
+    });
+
+    // The registration stops determining after the draft was saved.
+    let party = party_of_shape(reg, t, "P12 home customer", Shape::Home).await;
+    let item = make_item(
+        reg,
+        t,
+        "P12-DISABLE",
+        CatalogItemKind::Service,
+        Some("gst-18"),
+    )
+    .await;
+    let (header_id, version) = draft(
+        reg,
+        t,
+        tdraft(
+            t,
+            DocumentKind::Invoice,
+            party,
+            vec![tline(Some(item), None)],
+        ),
+    )
+    .await;
+    assert_eq!(
+        source_of(&typed_lines(reg, t, header_id).await[0]),
+        TaxSource::Determined
+    );
+    committed(
+        tax_cmd::disable(
+            reg,
+            &t.ctx,
+            &key("disable"),
+            core_lib::tax::commands::RegistrationRef {
+                registration_id: registration,
+            },
+        )
+        .await
+        .expect("disable"),
+        "disable",
+    );
+    let before = issue_fingerprint(reg, t).await;
+    assert_eq!(
+        try_issue(reg, t, header_id, version).await.unwrap_err(),
+        format!("tax_determination_changed:1:GST18:not_engaged:{POST_DATE}")
+    );
+    assert_eq!(issue_fingerprint(reg, t).await, before);
+    let mut review = header_update(header_id, version);
+    review.tax.tax_date = Some(date(POST_DATE));
+    update_draft(reg, t, review).await;
+    let reviewed = typed_lines(reg, t, header_id).await;
+    assert_eq!(source_of(&reviewed[0]), TaxSource::NotDetermined);
+    assert_eq!(reviewed[0].tax_code, None);
+    let version = header_version(reg, t, header_id).await;
+    try_issue(reg, t, header_id, version)
+        .await
+        .expect("a line that is no longer determined issues as written");
+}
+
+/// How a person settles a line that was left unresolved.
+#[derive(Debug, Clone)]
+enum Fix {
+    NoTax,
+    Code(&'static str),
+}
+
+/// One generated line of Property 13.
+#[derive(Debug, Clone)]
+struct P13Line {
+    quantity: u32,
+    price: u32,
+    /// An item with no tax category, so the line is saved unresolved.
+    open: bool,
+    fix: Fix,
+}
+
+fn p13_strategy() -> impl Strategy<Value = (bool, Vec<P13Line>)> {
+    let fix = prop_oneof![
+        Just(Fix::NoTax),
+        Just(Fix::Code("GST5")),
+        Just(Fix::Code("GST18")),
+        Just(Fix::Code("HA18")),
+    ];
+    let line =
+        (1u32..20, 1u32..5_000, any::<bool>(), fix).prop_map(|(quantity, price, open, fix)| {
+            P13Line {
+                quantity,
+                price,
+                open,
+                fix,
+            }
+        });
+    (any::<bool>(), prop::collection::vec(line, 1..=3)).prop_map(|(bill, mut lines)| {
+        // At least one line is left open.
+        if !lines.iter().any(|l| l.open) {
+            lines[0].open = true;
+        }
+        (bill, lines)
+    })
+}
+
+/// The draft lines of a Property 13 case: `settled` writes each open line's
+/// fix, otherwise every line is left to determination.
+fn p13_specs(t: &Tenant, lines: &[P13Line], settled: bool) -> Vec<DraftLineSpec> {
+    lines
+        .iter()
+        .map(|l| {
+            let item = if l.open { t.item_b } else { t.item_a };
+            let mut spec = tline(Some(item), None);
+            spec.quantity = format!("{}.00000000", l.quantity);
+            spec.unit_price = format!("{}.00000000", l.price);
+            if settled && l.open {
+                match l.fix {
+                    Fix::NoTax => spec.tax.choice = Some(TaxChoiceSpec::NoTax),
+                    Fix::Code(code) => spec.tax_code = Some(code.to_string()),
+                }
+            }
+            spec
+        })
+        .collect()
+}
+
+/// Property 13: Unresolved never posts or registers.
+/// Validates: Requirements 4.3, 4.7, 3.4.
+///
+/// For any invoice or bill with at least one line that determination left
+/// unresolved (an item with no tax category), the issue is refused naming the
+/// unresolved lines, and so is `payables.bill.register` for a bill, which
+/// leaves no bill behind and nothing posted. After each unresolved line is
+/// given "no tax" or an allowed code (a candidate or a hand-authored code), the
+/// bill registers and the same draft issues, the lines a person settled are
+/// `MANUAL`, the ones determination settled stay `DETERMINED`, and the tax
+/// posted equals what the calculator gives for the chosen codes.
+pub async fn p13_unresolved_never_posts_or_registers(reg: &DbRegistry, t: &Tenant) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    enable_determining_india(reg, t).await;
+    let party = party_of_shape(reg, t, "P13 vendor and customer", Shape::Home).await;
+    let serial = AtomicUsize::new(0);
+    check(100, p13_strategy(), |(bill, lines)| {
+        let serial = &serial;
+        async move {
+            let n = serial.fetch_add(1, Ordering::SeqCst);
+            let kind = if bill {
+                DocumentKind::Bill
+            } else {
+                DocumentKind::Invoice
+            };
+            let (header_id, version) =
+                draft(reg, t, tdraft(t, kind, party, p13_specs(t, &lines, false))).await;
+            let saved = typed_lines(reg, t, header_id).await;
+            let open: Vec<String> = lines
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.open)
+                .map(|(i, _)| (i + 1).to_string())
+                .collect();
+            if unresolved_ordinals(&saved) != open {
+                return Err(format!(
+                    "unresolved lines {:?}, expected {open:?}",
+                    unresolved_ordinals(&saved)
+                ));
+            }
+            let refusal = format!("tax_unresolved:{}", open.join(","));
+
+            let before = issue_fingerprint(reg, t).await;
+            let bills_before =
+                count(reg, &t.schema, "SELECT count(*)::text AS v FROM ap_bills").await;
+            match try_issue(reg, t, header_id, version).await {
+                Err(got) if got == refusal => {}
+                other => return Err(format!("the issue ended {other:?}, expected {refusal}")),
+            }
+            if bill {
+                let registered = register_bill(reg, t, header_id, &format!("P13-{n}")).await;
+                match &registered {
+                    Err(got) if got.ends_with(&refusal) => {}
+                    other => return Err(format!("register ended {other:?}, expected {refusal}")),
+                }
+            }
+            if issue_fingerprint(reg, t).await != before
+                || count(reg, &t.schema, "SELECT count(*)::text AS v FROM ap_bills").await
+                    != bills_before
+            {
+                return Err("a refused issue or registration left a trace".to_string());
+            }
+
+            // Settle the open lines: the same draft registers and issues.
+            let settled = p13_specs(t, &lines, true);
+            let mut update = header_update(header_id, version);
+            update.lines = Some(settled.clone());
+            update_draft(reg, t, update).await;
+            let version = header_version(reg, t, header_id).await;
+            if bill {
+                // A second draft of the same bill registers once it is settled,
+                // and its declared total includes the settled tax.
+                let (second, second_version) =
+                    draft(reg, t, tdraft(t, kind, party, p13_specs(t, &lines, false))).await;
+                let mut fix = header_update(second, second_version);
+                fix.lines = Some(settled.clone());
+                update_draft(reg, t, fix).await;
+                match register_bill(reg, t, second, &format!("P13-{n}")).await {
+                    Ok(out) if out["created"] == true => {}
+                    other => return Err(format!("register ended {other:?}")),
+                }
+                let gross = scalar(
+                    reg,
+                    &t.schema,
+                    &format!("SELECT COALESCE(SUM(gross_amount), 0)::text AS v FROM commercial_lines_v2 WHERE header_id = '{second}'"),
+                )
+                .await;
+                let declared = scalar(
+                    reg,
+                    &t.schema,
+                    &format!("SELECT declared_total::text AS v FROM ap_bills WHERE header_id = '{second}'"),
+                )
+                .await;
+                if gross.parse::<Decimal>() != declared.parse::<Decimal>() {
+                    return Err(format!("declared total {declared}, lines gross {gross}"));
+                }
+            }
+            try_issue(reg, t, header_id, version)
+                .await
+                .map_err(|e| format!("the settled draft was refused: {e}"))?;
+
+            let issued = typed_lines(reg, t, header_id).await;
+            for (line, g) in issued.iter().zip(&lines) {
+                let want = if g.open {
+                    TaxSource::Manual
+                } else {
+                    TaxSource::Determined
+                };
+                if line.tax_source != Some(want) {
+                    return Err(format!(
+                        "line {} is {:?}, expected {want:?}",
+                        line.ordinal, line.tax_source
+                    ));
+                }
+            }
+            // The calculator over the codes the lines ended with.
+            let mut codes = settled;
+            for (spec, line) in codes.iter_mut().zip(&issued) {
+                spec.tax_code = line.tax_code.clone();
+                spec.tax.choice = None;
+            }
+            let expected = oracle(reg, t, &codes).await;
+            let rows = scalar(
+                reg,
+                &t.schema,
+                &format!("SELECT COALESCE(SUM(tax_amount), 0)::text AS v FROM commercial_line_taxes WHERE header_id = '{header_id}'"),
+            )
+            .await;
+            let header = scalar(
+                reg,
+                &t.schema,
+                &format!("SELECT tax_total::text AS v FROM commercial_headers_v2 WHERE header_id = '{header_id}'"),
+            )
+            .await;
+            if rows.parse::<Decimal>() != Ok(expected.tax_total)
+                || header.parse::<Decimal>() != Ok(expected.tax_total)
+            {
+                return Err(format!(
+                    "tax rows {rows} and header {header} differ from the calculator's {}",
+                    expected.tax_total
+                ));
+            }
+            Ok(())
+        }
+    });
+}
+
+/// `payables.bill.register` for a draft bill, as it ended: the registered
+/// bill's result, or the reason it was refused with.
+async fn register_bill(
+    reg: &DbRegistry,
+    t: &Tenant,
+    header_id: Uuid,
+    vendor_reference: &str,
+) -> Result<Json, String> {
+    use core_lib::finance::payables::service as payables;
+    use core_lib::finance::payables::types::RegisterSpec as BillRegisterSpec;
+    ended(
+        payables::register_bill(
+            reg,
+            &t.ctx,
+            &key("register"),
+            BillRegisterSpec {
+                header_id,
+                vendor_reference: vendor_reference.to_string(),
+                vendor_invoice_date: date(POST_DATE),
+                evidence_id: None,
+                beneficiary_id: None,
+                allow_ref_collision: false,
+            },
+        )
+        .await,
+        |e| e.reason().to_string(),
+    )
+}
+
+/// The tax lines of a document's journal, in posting order.
+async fn journal_tax_lines(reg: &DbRegistry, t: &Tenant, header_id: Uuid) -> Vec<JournalLineRow> {
+    let journal = header_journal(reg, t, header_id, "journal_id").await;
+    journal_lines(reg, t, &journal)
+        .await
+        .into_iter()
+        .filter(|l| l.tax.is_some())
+        .collect()
+}
+
+/// The snapshot an issued document froze, as JSON.
+async fn issued_snapshot(reg: &DbRegistry, t: &Tenant, header_id: Uuid) -> Json {
+    let payload = scalar(
+        reg,
+        &t.schema,
+        &format!(
+            "SELECT payload AS v FROM commercial_document_snapshots WHERE header_id = '{header_id}'"
+        ),
+    )
+    .await;
+    serde_json::from_str(&payload).expect("snapshot payload")
+}
+
+/// The audit note a command recorded under `key`, from the audit row of
+/// `operation`.
+async fn audit_note_of(reg: &DbRegistry, t: &Tenant, operation: &str, key: &str) -> Option<Json> {
+    column(
+        reg,
+        &t.schema,
+        &format!(
+            "SELECT (detail->'{key}')::text AS v FROM command_audit_events \
+             WHERE operation = '{operation}' AND detail ? '{key}'"
+        ),
+    )
+    .await
+    .into_iter()
+    .next()
+    .flatten()
+    .map(|note| serde_json::from_str(&note).expect("audit note"))
+}
+
+/// Requirements 4.1, 4.4, 4.5, 3.6, 5.1, 5.3 and 5.4 on the issue path: the
+/// tax rows and journal tax lines carry the supply, place of supply and source
+/// determination recorded, the snapshot freezes each line's source, determined
+/// code, reason, place of supply, tax date and determination record under
+/// `commercial-taxdet/1`, the issue's audit note lists the overridden and the
+/// hand-chosen lines under the document's own key, a chosen code that is no
+/// longer active or in force on the issue date refuses the issue and leaves
+/// nothing behind, and a correction line that mirrors an original whose tax
+/// rows cannot be read is refused.
+pub async fn issue_stamps_freezes_and_checks_choices(reg: &DbRegistry, t: &Tenant) {
+    let registration = enable_determining_india(reg, t).await;
+    let c = cast(reg, t).await;
+    let reason = "Customer holds a lower-rate certificate";
+    let lines = vec![
+        tline(Some(c.service_18), None),
+        tline_with(Some(c.service_18), Some("GST5"), false, Some(reason)),
+        tline(Some(c.service_unknown), Some("HA18")),
+    ];
+    let (header_id, version) = draft(
+        reg,
+        t,
+        tdraft(t, DocumentKind::Invoice, c.same_state, lines),
+    )
+    .await;
+    issue(reg, t, header_id, version, None).await;
+
+    // The audit note lists the override and the manual choice, not the line
+    // determination settled.
+    let note = audit_note_of(
+        reg,
+        t,
+        "commercial.document.issue",
+        &format!("tax_issue:{header_id}"),
+    )
+    .await
+    .expect("the issue recorded a tax note");
+    let entries = note.as_array().expect("entries");
+    assert_eq!(entries.len(), 2, "{note}");
+    assert_eq!(
+        (
+            entries[0]["ordinal"].as_i64(),
+            entries[0]["source"].as_str()
+        ),
+        (Some(2), Some("OVERRIDE"))
+    );
+    assert_eq!(entries[0]["determined"], "GST18");
+    assert_eq!(entries[0]["chosen"], "GST5");
+    assert_eq!(entries[0]["reason"], reason);
+    assert_eq!(entries[0]["principal_kind"], "USER");
+    assert_eq!(
+        (
+            entries[1]["ordinal"].as_i64(),
+            entries[1]["source"].as_str()
+        ),
+        (Some(3), Some("MANUAL"))
+    );
+    assert_eq!(entries[1]["determined"], "unresolved");
+    assert_eq!(entries[1]["chosen"], "HA18");
+
+    // The rows and the journal carry what determination recorded.
+    let issued = typed_lines(reg, t, header_id).await;
+    let rows = typed_line_taxes(reg, t, header_id).await;
+    let line_of = |row: &LineTax| {
+        issued
+            .iter()
+            .find(|l| l.line_id == row.line_id)
+            .expect("a line")
+            .ordinal
+    };
+    for row in &rows {
+        assert_eq!(
+            row.supply.as_deref(),
+            Some("intra_state"),
+            "line {}",
+            line_of(row)
+        );
+        assert_eq!(row.place_of_supply.as_deref(), Some("27"));
+        assert_eq!(row.direction.as_deref(), Some("OUTPUT"));
+    }
+    let sources: Vec<(i32, Option<TaxSource>)> =
+        rows.iter().map(|r| (line_of(r), r.tax_source)).collect();
+    assert!(sources.contains(&(1, Some(TaxSource::Determined))));
+    assert!(sources.contains(&(2, Some(TaxSource::Override))));
+    assert!(sources.contains(&(3, Some(TaxSource::Manual))));
+    let journal = journal_tax_lines(reg, t, header_id).await;
+    assert_eq!(journal.len(), rows.len());
+    for line in &journal {
+        let tax = line.tax.as_ref().expect("tax meta");
+        assert_eq!(tax["supply"], "intra_state");
+        assert_eq!(tax["place_of_supply"], "27");
+        assert_eq!(tax["reverses"], false);
+        assert!(tax["tax_source"].is_string());
+    }
+    let determined = journal
+        .iter()
+        .find(|l| l.tax.as_ref().expect("tax")["tax_source"] == "DETERMINED")
+        .expect("a determined tax line");
+    assert_eq!(
+        determined.tax.as_ref().expect("tax")["registration_id"],
+        registration
+    );
+
+    // The snapshot froze every line's determination.
+    let snapshot = issued_snapshot(reg, t, header_id).await;
+    assert_eq!(snapshot["determination_version"], "commercial-taxdet/1");
+    let frozen = snapshot["lines"].as_array().expect("lines");
+    assert_eq!(frozen[0]["tax_source"], "DETERMINED");
+    assert_eq!(frozen[0]["tax_code"], "GST18");
+    assert_eq!(frozen[0]["determined_tax_code"], "GST18");
+    assert_eq!(frozen[0]["place_of_supply"], "27");
+    assert_eq!(frozen[0]["supply"], "intra_state");
+    assert_eq!(frozen[0]["jurisdiction"], "IN");
+    assert_eq!(frozen[0]["registration_id"], registration);
+    assert_eq!(
+        frozen[0]["tax_date"], POST_DATE,
+        "determined again for the issue date"
+    );
+    assert_eq!(frozen[0]["tax_determination"]["outcome"], "determined");
+    assert_eq!(frozen[1]["tax_source"], "OVERRIDE");
+    assert_eq!(frozen[1]["tax_reason"], reason);
+    assert_eq!(frozen[1]["determined_tax_code"], "GST18");
+    assert_eq!(frozen[2]["tax_source"], "MANUAL");
+    assert_eq!(frozen[2]["tax_determination"]["outcome"], "unresolved");
+
+    // A quote is not checked: an unresolved line does not stop it issuing, and
+    // its invoice determines the line again when it converts.
+    let (quote, quote_version) = draft(
+        reg,
+        t,
+        tdraft(
+            t,
+            DocumentKind::Quote,
+            c.same_state,
+            vec![tline(Some(c.service_unknown), None)],
+        ),
+    )
+    .await;
+    assert_eq!(
+        source_of(&typed_lines(reg, t, quote).await[0]),
+        TaxSource::Unresolved
+    );
+    issue(reg, t, quote, quote_version, None).await;
+
+    // 4.4: a hand-chosen code that went inactive, or out of force, refuses the
+    // issue and leaves nothing behind; restored, the same draft issues.
+    let (header_id, version) = draft(
+        reg,
+        t,
+        tdraft(
+            t,
+            DocumentKind::Invoice,
+            c.same_state,
+            vec![
+                tline(Some(c.service_18), None),
+                tline(Some(c.service_unknown), Some("HA18")),
+            ],
+        ),
+    )
+    .await;
+    let before = issue_fingerprint(reg, t).await;
+    exec(
+        reg,
+        &t.schema,
+        "UPDATE tax_codes SET is_active = false WHERE code = 'HA18'",
+    )
+    .await;
+    assert_eq!(
+        try_issue(reg, t, header_id, version).await.unwrap_err(),
+        "tax_code_inactive:2:HA18"
+    );
+    exec(
+        reg,
+        &t.schema,
+        "UPDATE tax_codes SET is_active = true, effective_to = '2020-01-01' WHERE code = 'HA18'",
+    )
+    .await;
+    assert_eq!(
+        try_issue(reg, t, header_id, version).await.unwrap_err(),
+        format!("tax_code_not_in_force:2:HA18:{POST_DATE}")
+    );
+    assert_eq!(issue_fingerprint(reg, t).await, before);
+    exec(
+        reg,
+        &t.schema,
+        "UPDATE tax_codes SET effective_to = NULL WHERE code = 'HA18'",
+    )
+    .await;
+    try_issue(reg, t, header_id, version)
+        .await
+        .expect("the restored code issues");
+
+    // 4.5: a correction line that keeps its original's code but whose original
+    // tax rows are not those of that code is refused naming the line.
+    let original = header_id;
+    let original_lines = typed_lines(reg, t, original).await;
+    let (note, note_version) = draft(reg, t, {
+        let mut spec = draft_spec(
+            t,
+            DocumentKind::CreditNote,
+            "INR",
+            original_lines.iter().map(mirror_line).collect(),
+        );
+        spec.party_id = c.same_state;
+        spec.original_header_id = Some(original);
+        spec
+    })
+    .await;
+    let note_lines = typed_lines(reg, t, note).await;
+    assert!(note_lines
+        .iter()
+        .all(|l| l.tax_source == Some(TaxSource::Original)));
+    exec(
+        reg,
+        &t.schema,
+        &format!(
+            "UPDATE commercial_lines_v2 SET tax_code = 'HA7' WHERE line_id = '{}'",
+            note_lines[1].line_id
+        ),
+    )
+    .await;
+    let before = issue_fingerprint(reg, t).await;
+    assert_eq!(
+        try_issue(reg, t, note, note_version).await.unwrap_err(),
+        "tax_original_unreadable:2:HA7"
+    );
+    assert_eq!(issue_fingerprint(reg, t).await, before);
+    exec(
+        reg,
+        &t.schema,
+        &format!(
+            "UPDATE commercial_lines_v2 SET tax_code = 'HA18' WHERE line_id = '{}'",
+            note_lines[1].line_id
+        ),
+    )
+    .await;
+    try_issue(reg, t, note, note_version)
+        .await
+        .expect("a mirrored note issues whatever the window of its code");
+}
+
+/// Requirements 4.1 to 4.7 and 5.1 to 5.4 end to end against the fixture pack
+/// (the `in-gst 2026.2.0` candidate), the acceptance scenario of the slice: a
+/// Maharashtra registration is upgraded after a bill was posted under
+/// `2026.1.0`; sales to a Maharashtra and a Karnataka customer settle to
+/// CGST + SGST and IGST with no code chosen, stamped with the registration,
+/// pack version, supply and place of supply on rows and journal lines; a USD
+/// export is zero-rated and its book amounts are in INR; a bill from a
+/// Karnataka supplier posts IGST to the new input account 1430 and one from a
+/// Maharashtra supplier posts CGST and SGST to 1410 and 1420; the debit note on
+/// the bill posted before the upgrade reverses on the payable accounts that bill
+/// used; a credit note mirrors its invoice; a void nets its invoice; and the tax
+/// report per registration equals the line-tax book sums to the paisa.
+pub async fn acceptance_against_the_fixture_pack(reg: &DbRegistry, t: &Tenant) {
+    activate_canonical_lane(reg, t).await;
+    let registration = p4_enable(reg, t, "in-gst", "IN", HOME_GSTIN).await;
+    let mut entries: Vec<P4Entry> = Vec::new();
+    let day = 14u32; // POST_DATE
+
+    // A bill posted while the registration is pinned to 2026.1.0.
+    let old_bill = {
+        let mut spec = draft_spec(
+            t,
+            DocumentKind::Bill,
+            "INR",
+            vec![tline(None, Some("GST18"))],
+        );
+        spec.party_id = t.party_id;
+        let (id, version) = draft(reg, t, spec).await;
+        issue(reg, t, id, version, None).await;
+        id
+    };
+    let old_shape = tax_shape(reg, t, old_bill).await;
+    assert_eq!(old_shape.len(), 2);
+    assert!(
+        old_shape.iter().all(|s| s.3.starts_with("21")),
+        "the pinned pack posts input tax on payable accounts: {old_shape:?}"
+    );
+    entries.extend(p4_entries(reg, t, old_bill, 1, day, true, None).await);
+
+    // The upgrade moves the registration to the determining version and
+    // creates the three input accounts.
+    install_fixture_pack(reg, t).await;
+    committed(
+        tax_cmd::upgrade(
+            reg,
+            &t.ctx,
+            &key("upgrade"),
+            core_lib::tax::commands::RegistrationRef {
+                registration_id: registration.clone(),
+            },
+        )
+        .await
+        .expect("upgrade"),
+        "upgrade",
+    );
+    assert_eq!(
+        count(
+            reg,
+            &t.schema,
+            "SELECT count(*)::text AS v FROM chart_of_accounts \
+             WHERE account_number IN ('1410', '1420', '1430')"
+        )
+        .await,
+        3
+    );
+
+    let c = cast(reg, t).await;
+    let mumbai = c.same_state;
+    let bengaluru = c.other_state;
+    let sale = |party: Uuid| {
+        tdraft(
+            t,
+            DocumentKind::Invoice,
+            party,
+            vec![tline(Some(c.service_18), None)],
+        )
+    };
+    let purchase = |party: Uuid| {
+        tdraft(
+            t,
+            DocumentKind::Bill,
+            party,
+            vec![tline(Some(c.service_18), None)],
+        )
+    };
+
+    // Sales: no tax code chosen anywhere.
+    let mut issued: Vec<(&str, Uuid, DocumentKind)> = Vec::new();
+    for (label, party, code, supply, place) in [
+        ("Maharashtra", mumbai, "GST18", "intra_state", "27"),
+        ("Karnataka", bengaluru, "IGST18", "inter_state", "29"),
+    ] {
+        let (id, version) = draft(reg, t, sale(party)).await;
+        let saved = typed_lines(reg, t, id).await;
+        assert_eq!(source_of(&saved[0]), TaxSource::Determined, "{label}");
+        assert_eq!(saved[0].tax_code.as_deref(), Some(code), "{label}");
+        issue(reg, t, id, version, None).await;
+        let rows = typed_line_taxes(reg, t, id).await;
+        assert_eq!(
+            rows.len(),
+            if code == "GST18" { 2 } else { 1 },
+            "{label}: CGST and SGST, or IGST"
+        );
+        for row in &rows {
+            assert_eq!(row.tax_code, code, "{label}");
+            assert_eq!(row.tax_source, Some(TaxSource::Determined));
+            assert_eq!(row.supply.as_deref(), Some(supply));
+            assert_eq!(row.place_of_supply.as_deref(), Some(place));
+            assert_eq!(row.direction.as_deref(), Some("OUTPUT"));
+            assert_eq!(row.jurisdiction.as_deref(), Some("IN"));
+            assert_eq!(
+                row.registration_id.map(|r| r.to_string()),
+                Some(registration.clone())
+            );
+            assert_eq!(row.pack_version.as_deref(), Some("2026.2.0"));
+            assert_eq!(row.hsn_sac.as_deref(), Some("998314"));
+            assert_eq!(row.tax_category.as_deref(), Some("gst-18"));
+            assert_eq!(
+                row.tax_amount,
+                Decimal::new(900_000, 4)
+                    * if code == "GST18" {
+                        Decimal::ONE
+                    } else {
+                        Decimal::TWO
+                    }
+            );
+        }
+        for line in journal_tax_lines(reg, t, id).await {
+            let tax = line.tax.expect("tax meta");
+            assert_eq!(tax["registration_id"], registration, "{label}");
+            assert_eq!(tax["tax_source"], "DETERMINED");
+            assert_eq!(tax["supply"], supply);
+            assert_eq!(tax["place_of_supply"], place);
+            assert_eq!(tax["pack_version"], "2026.2.0");
+            assert_eq!(tax["reverses"], false);
+        }
+        entries.extend(p4_entries(reg, t, id, 1, day, true, None).await);
+        issued.push((label, id, DocumentKind::Invoice));
+    }
+
+    // A USD export: zero-rated under the export code, book amounts in INR.
+    let rate = committed(
+        fx_service::publish_manual_rate(
+            reg,
+            &t.ctx,
+            &key("rate"),
+            ManualRateSpec {
+                version_label: "acceptance-usd".into(),
+                base_currency: "USD".into(),
+                quote_currency: "INR".into(),
+                rate: Decimal::new(835_000, 4),
+                effective_date: date("2026-06-01"),
+                note: "acceptance".into(),
+            },
+        )
+        .await
+        .expect("manual rate"),
+        "manual rate",
+    );
+    let rate_version: Uuid = rate["rate_version_id"].as_str().unwrap().parse().unwrap();
+    let mut export = sale(c.abroad);
+    export.currency = "USD".into();
+    let (export_id, version) = draft(reg, t, export).await;
+    assert_eq!(
+        typed_lines(reg, t, export_id).await[0].tax_code.as_deref(),
+        Some("EXP0")
+    );
+    issue(reg, t, export_id, version, Some(rate_version)).await;
+    for row in typed_line_taxes(reg, t, export_id).await {
+        assert_eq!(row.tax_code, "EXP0");
+        assert_eq!(row.supply.as_deref(), Some("export"));
+        assert_eq!(row.book_currency.as_deref(), Some("INR"));
+        assert_eq!(row.book_tax_amount, Some(Decimal::ZERO));
+    }
+    entries.extend(
+        p4_entries(
+            reg,
+            t,
+            export_id,
+            1,
+            day,
+            true,
+            Some(Decimal::new(835_000, 4)),
+        )
+        .await,
+    );
+
+    // Bills: IGST from a Karnataka supplier posts to 1430, CGST and SGST from
+    // a Maharashtra supplier to 1410 and 1420.
+    for (label, party, accounts) in [
+        ("Karnataka supplier", bengaluru, vec!["1430"]),
+        ("Maharashtra supplier", mumbai, vec!["1410", "1420"]),
+    ] {
+        let (id, version) = draft(reg, t, purchase(party)).await;
+        issue(reg, t, id, version, None).await;
+        let rows = typed_line_taxes(reg, t, id).await;
+        let posted: Vec<String> = rows.iter().map(|r| r.account_number.clone()).collect();
+        assert_eq!(posted, accounts, "{label}");
+        for row in &rows {
+            assert_eq!(row.direction.as_deref(), Some("INPUT"));
+            assert_eq!(row.tax_source, Some(TaxSource::Determined));
+        }
+        let journal: Vec<String> = journal_tax_lines(reg, t, id)
+            .await
+            .into_iter()
+            .map(|l| l.account)
+            .collect();
+        assert_eq!(
+            journal, accounts,
+            "{label}: the journal posts where the rows say"
+        );
+        entries.extend(p4_entries(reg, t, id, 1, day, true, None).await);
+        issued.push((label, id, DocumentKind::Bill));
+    }
+
+    // The debit note on the bill posted before the upgrade reverses on the
+    // payable accounts that bill used.
+    let debit = correct_on(reg, t, old_bill, POST_DATE).await;
+    assert!(typed_lines(reg, t, debit)
+        .await
+        .iter()
+        .all(|l| l.tax_source == Some(TaxSource::Original)));
+    assert_eq!(
+        tax_shape(reg, t, debit)
+            .await
+            .iter()
+            .map(|s| s.3.clone())
+            .collect::<Vec<_>>(),
+        old_shape.iter().map(|s| s.3.clone()).collect::<Vec<_>>()
+    );
+    let reversed: Vec<String> = journal_tax_lines(reg, t, debit)
+        .await
+        .into_iter()
+        .map(|l| l.account)
+        .collect();
+    assert_eq!(
+        reversed,
+        old_shape
+            .iter()
+            .map(|s| s.3.split('@').next().unwrap().to_string())
+            .collect::<Vec<_>>()
+    );
+    entries.extend(p4_entries(reg, t, debit, -1, day, true, None).await);
+
+    // A credit note mirrors its invoice; a void nets another one.
+    let (_, maharashtra, _) = issued[0];
+    let credit = correct_on(reg, t, maharashtra, POST_DATE).await;
+    assert_eq!(
+        tax_shape(reg, t, credit)
+            .await
+            .iter()
+            .map(|s| (s.2.clone(), s.3.clone()))
+            .collect::<Vec<_>>(),
+        tax_shape(reg, t, maharashtra)
+            .await
+            .iter()
+            .map(|s| (s.2.clone(), s.3.clone()))
+            .collect::<Vec<_>>()
+    );
+    entries.extend(p4_entries(reg, t, credit, -1, day, true, None).await);
+    let (_, karnataka, _) = issued[1];
+    void(reg, t, karnataka).await;
+    entries.extend(p4_entries(reg, t, karnataka, -1, day, true, None).await);
+
+    // The report per registration equals the line-tax book sums to the paisa.
+    let reader = P4Reader::open(reg, t).await;
+    for registration_filter in [None, Some(registration.as_str())] {
+        let report = p4_compare(&reader, &entries, (0, 60), registration_filter, None)
+            .await
+            .expect("the report equals the line-tax book sums");
+        let collected: Decimal = report.values().map(|r| r.collected).sum();
+        let paid: Decimal = report.values().map(|r| r.paid).sum();
+        // Output: Maharashtra 180 and Karnataka 180 less the credit note 180
+        // and the void 180; the export is zero. Input: three bills of 180 less
+        // the debit note 180.
+        assert_eq!(collected, Decimal::ZERO, "{registration_filter:?}");
+        assert_eq!(paid, Decimal::new(3_600_000, 4), "{registration_filter:?}");
+    }
 }

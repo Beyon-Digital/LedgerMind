@@ -41,32 +41,56 @@ pub struct LineTaxStamp {
     pub tax_source: Option<TaxSource>,
 }
 
+/// The supply classification a determination record states: the determined
+/// code's, else the one every candidate of an unresolved line agrees on
+/// (requirement 5.1). Disagreeing or absent candidates state none.
+fn supply_of(record: &serde_json::Value) -> Option<String> {
+    if let Some(supply) = record.get("supply").and_then(|v| v.as_str()) {
+        return Some(supply.to_string());
+    }
+    let mut supplies = record
+        .get("candidates")?
+        .as_array()?
+        .iter()
+        .map(|c| c.get("supply").and_then(|v| v.as_str()));
+    let first = supplies.next()??;
+    supplies
+        .all(|s| s == Some(first))
+        .then(|| first.to_string())
+}
+
+/// The place of supply a determination record states, as stored on tax rows:
+/// the state or region, else the country when no region is known (an export
+/// is `ZZ`, "unknown or unspecified", outside India).
+fn place_of_supply_of(record: &serde_json::Value) -> Option<String> {
+    let place = record.get("place_of_supply")?;
+    ["region", "country"]
+        .iter()
+        .find_map(|key| place.get(*key).and_then(|v| v.as_str()))
+        .map(str::to_string)
+}
+
 impl LineTaxStamp {
     /// The stamp for one line. `code` is the tax code loaded for the line
     /// (`None` for an untaxed line, which writes no tax rows and posts no
     /// tax lines); `item` is the line's catalog item, when it names one.
     /// Supply and place of supply are read from the line's determination
-    /// record, where they are kept as `supply` and `place_of_supply`.
+    /// record: `supply`, and `place_of_supply` (an object of `country`,
+    /// `region` and `source`) which is stamped as its region, else country.
     pub fn for_line(
         line: &DocumentLine,
         code: Option<&TaxCode>,
         item: Option<&ItemTaxFacts>,
     ) -> Self {
-        let record_text = |key: &str| {
-            line.tax_determination
-                .as_ref()
-                .and_then(|d| d.get(key))
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-        };
+        let record = line.tax_determination.as_ref();
         LineTaxStamp {
             jurisdiction: code.map(|c| c.jurisdiction.clone()),
             registration_id: code.and_then(|c| c.registration_id.clone()),
             tax_code_id: code.and_then(|c| c.id.clone()),
             pack_id: code.and_then(|c| c.pack_id.clone()),
             pack_version: code.and_then(|c| c.pack_version.clone()),
-            supply: record_text("supply"),
-            place_of_supply: record_text("place_of_supply"),
+            supply: record.and_then(supply_of),
+            place_of_supply: record.and_then(place_of_supply_of),
             hsn_sac: item.and_then(|i| i.hsn_sac.clone()),
             tax_category: item.and_then(|i| i.tax_category.clone()),
             tax_source: line.tax_source,
@@ -198,8 +222,65 @@ mod tests {
     }
 
     #[test]
+    fn an_unresolved_line_stamps_the_supply_its_candidates_agree_on() {
+        let stamp = |record: serde_json::Value| {
+            LineTaxStamp::for_line(
+                &line(Some(TaxSource::Manual), Some(record)),
+                Some(&code(true)),
+                None,
+            )
+            .supply
+        };
+        let agree = serde_json::json!({"outcome": "unresolved", "candidates": [
+            {"code": "GST5", "supply": "intra_state"},
+            {"code": "GST18", "supply": "intra_state"}]});
+        assert_eq!(stamp(agree).as_deref(), Some("intra_state"));
+        let differ = serde_json::json!({"outcome": "unresolved", "candidates": [
+            {"code": "GST5", "supply": "intra_state"},
+            {"code": "IGST5", "supply": "inter_state"}]});
+        assert_eq!(stamp(differ), None);
+        assert_eq!(
+            stamp(serde_json::json!({"outcome": "unresolved", "candidates": []})),
+            None
+        );
+        assert_eq!(stamp(serde_json::json!({"outcome": "attested"})), None);
+    }
+
+    #[test]
+    fn the_place_of_supply_is_stamped_as_its_region_else_its_country() {
+        let stamp = |place: serde_json::Value| {
+            LineTaxStamp::for_line(
+                &line(
+                    Some(TaxSource::Determined),
+                    Some(serde_json::json!({"place_of_supply": place})),
+                ),
+                Some(&code(true)),
+                None,
+            )
+            .place_of_supply
+        };
+        assert_eq!(
+            stamp(serde_json::json!({"country": "IN", "region": "27", "source": "gstin"}))
+                .as_deref(),
+            Some("27")
+        );
+        assert_eq!(
+            stamp(serde_json::json!({"country": "ZZ", "region": null, "source": "override"}))
+                .as_deref(),
+            Some("ZZ")
+        );
+        assert_eq!(
+            stamp(serde_json::json!({"country": null, "region": null, "source": "unknown"})),
+            None
+        );
+    }
+
+    #[test]
     fn supply_and_place_of_supply_come_from_the_determination_record() {
-        let record = serde_json::json!({"supply": "intra_state", "place_of_supply": "27"});
+        let record = serde_json::json!({
+            "supply": "intra_state",
+            "place_of_supply": {"country": "IN", "region": "27", "source": "billing_address"}
+        });
         let stamp = LineTaxStamp::for_line(
             &line(Some(TaxSource::Determined), Some(record)),
             Some(&code(true)),

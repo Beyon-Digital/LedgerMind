@@ -25,6 +25,11 @@ use super::determine::TaxCarry;
 /// keep the version they were computed under.
 pub const CALC_VERSION: &str = "commercial-doccalc/1";
 
+/// The determination version stamped on every issued snapshot beside
+/// [`CALC_VERSION`]: the shape of the per-line tax determination the snapshot
+/// freezes (roadmap Phase 5c, requirement 5.4).
+pub const TAXDET_VERSION: &str = "commercial-taxdet/1";
+
 /// `evidence_objects.document_type` for the issued snapshot.
 pub const SNAPSHOT_DOCUMENT_TYPE: &str = "COMMERCIAL_DOCUMENT_SNAPSHOT";
 

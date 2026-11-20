@@ -265,7 +265,13 @@ pub async fn update_draft(
     if let Some(lines) = &spec.lines {
         rows::replace_lines(tx, &header.header_id).await?;
         write_lines(tx, ctx, &doc, lines).await?;
-    } else if header.party_id != party_before || tax_after != tax_before {
+    } else if header.party_id != party_before
+        || tax_after != tax_before
+        || spec.tax.tax_date.is_some()
+    {
+        // A stated tax date always determines the saved lines again, even when
+        // it equals the stored one: "Review tax for <issue date>" must show the
+        // outcome the issue will check against the current facts (4.2).
         resettle_saved_lines(tx, ctx, &doc).await?;
     }
     rows::get_header(tx, &entity_id, &spec.header_id)

@@ -75,6 +75,13 @@ container_case!(
     "taxdet-correct"
 );
 container_case!(draft_preview_reads_back_what_was_settled, "taxdet-preview");
+container_case!(
+    p12_issue_recheck_is_fail_closed_leaves_nothing_and_converges,
+    "taxdet-p12"
+);
+container_case!(p13_unresolved_never_posts_or_registers, "taxdet-p13");
+container_case!(issue_stamps_freezes_and_checks_choices, "taxdet-issue");
+container_case!(acceptance_against_the_fixture_pack, "taxdet-accept");
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p16_tenant_isolation() {

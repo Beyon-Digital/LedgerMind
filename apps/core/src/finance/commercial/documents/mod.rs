@@ -22,6 +22,7 @@ pub mod draft_tax;
 pub mod drafts;
 pub mod error;
 pub mod issue;
+pub mod issue_tax;
 pub mod posting;
 pub mod rows;
 pub mod rowutil;
