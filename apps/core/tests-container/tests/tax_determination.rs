@@ -86,6 +86,10 @@ container_case!(
     an_upgrade_turns_determination_on_and_leaves_history,
     "taxdet-upgrade"
 );
+container_case!(
+    re_enabling_a_registration_keeps_its_pinned_version,
+    "taxdet-reenable"
+);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p16_tenant_isolation() {

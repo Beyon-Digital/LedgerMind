@@ -289,3 +289,9 @@ Deviations from the design, and findings:
 - **Property 6 wording.** "Every bundled `2026.2.0` pack" is only `in-gst` until slice 10, so the loop covers every bundled descriptor and asserts the determining flag for `in-gst 2026.2.0` and its absence elsewhere; it does not assert that no other pack has an input role, which slice 10 adds.
 - **Validation gaps:** the DB-backed root cases were not run against a private Postgres (the container run executed the same case bodies on real Postgres); no mobile change, so no mobile run.
 
+
+### 2026-11-20: slice 9 review fix, re-enabling keeps the pinned version (branch `feat/lane-tax`)
+
+- **Finding (medium), verified.** `enable_tx` re-pinned a disabled registration to the newest catalog version when it was turned back on, from the enable dialog or the tax profile's ensure path. With 2026.2.0 bundled, a disabled India registration on 2026.1.0 would have moved to 2026.2.0 without the Update dialog, switching determination on and creating the 1410, 1420 and 1430 accounts unseen, against requirement 6.4.
+- **Fix.** A reactivated registration is materialized from, and keeps, the pack version it held (`store::load_pinned_tx`), so it still lists an update available and the Update dialog stays the only way to 2026.2.0. An `account_map` role the pinned version does not declare is refused rather than dropped. Only a pinned version the registry no longer holds falls back to the current one, since the registration could not be resolved otherwise. A first-time enable still takes the newest version.
+- **Test.** `re_enabling_a_registration_keeps_its_pinned_version` (container `tax_determination`, 27 cases pass; `tax_runtime_packs` 5 pass): disable then re-enable through the command and through `EnableMode::Ensure` stays on 2026.1.0 with `update_available`, creates no input accounts, a draft stays `NOT_DETERMINED`, and a 2026.2.0-only role in `account_map` is refused.

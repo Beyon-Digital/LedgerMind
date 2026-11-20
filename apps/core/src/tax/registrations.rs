@@ -607,7 +607,8 @@ pub async fn enable_tx(
         tx,
         Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "SELECT id::text AS id, is_active, registration_number FROM tenant_tax_registrations \
+            "SELECT id::text AS id, is_active, registration_number, pack_version \
+             FROM tenant_tax_registrations \
              WHERE pack_id=$1::varchar AND jurisdiction=$2::varchar FOR UPDATE",
             [req.pack_id.clone().into(), req.jurisdiction.clone().into()],
         ),
@@ -648,6 +649,44 @@ pub async fn enable_tx(
         }
     }
 
+    // A disabled registration stays pinned to the version it held: turning it
+    // back on must not move it to a newer pack, since an upgrade is a person's
+    // decision made through the Update dialog (requirement 6.4). Only a
+    // pinned version the registry no longer holds falls back to the current
+    // one, as it could not be resolved otherwise.
+    let pack = match &existing {
+        Some(row) => {
+            let pinned: String = row.try_get("", "pack_version").map_err(db_err)?;
+            if pinned == pack.version {
+                pack
+            } else {
+                match store::load_pinned_tx(tx, entity_id, &req.pack_id, &req.jurisdiction, &pinned)
+                    .await?
+                {
+                    Some(old) => {
+                        let declared: HashSet<&str> =
+                            old.account_roles.iter().map(|r| r.role.as_str()).collect();
+                        if let Some(k) = req
+                            .account_map
+                            .keys()
+                            .find(|k| !declared.contains(k.as_str()))
+                        {
+                            return Err(TaxError::validation(
+                                "account_map",
+                                format!(
+                                    "'{k}' is not a role declared by pack '{}' version {pinned}",
+                                    req.pack_id
+                                ),
+                            ));
+                        }
+                        old
+                    }
+                    None => pack,
+                }
+            }
+        }
+        None => pack,
+    };
     let account_map = resolve_account_map(&pack, &req.account_map);
     let specs = materialize(&pack, &req.jurisdiction, &account_map, None)
         .map_err(|e| TaxError::validation("jurisdiction", e.to_string()))?;

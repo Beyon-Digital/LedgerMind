@@ -6745,6 +6745,122 @@ pub async fn an_upgrade_turns_determination_on_and_leaves_history(reg: &DbRegist
     );
 }
 
+/// Turning a disabled registration back on keeps it on the pack version it
+/// held (requirement 6.4): the move to 2026.2.0 stays a person's decision made
+/// through the Update dialog, so neither the enable command nor the tax
+/// profile's ensure path switches determination on or creates the input
+/// accounts, and the registration still offers the update afterwards.
+pub async fn re_enabling_a_registration_keeps_its_pinned_version(reg: &DbRegistry, t: &Tenant) {
+    activate_canonical_lane(reg, t).await;
+    let registration = enable_previous_india(reg, t).await;
+    let c = cast(reg, t).await;
+    // The bundle reaches the registry on the next tax read.
+    core_lib::tax::registrations::list_registrations(reg, &t.tctx, false)
+        .await
+        .expect("list registrations");
+
+    let no_input_accounts = "SELECT count(*)::text AS v FROM chart_of_accounts \
+                             WHERE account_number IN ('1410', '1420', '1430')";
+    let turn_off = |label: &'static str| {
+        let registration = registration.clone();
+        async move {
+            committed(
+                tax_cmd::disable(
+                    reg,
+                    &t.ctx,
+                    &key(label),
+                    core_lib::tax::commands::RegistrationRef {
+                        registration_id: registration,
+                    },
+                )
+                .await
+                .expect("disable"),
+                label,
+            );
+        }
+    };
+    let request = EnableRequest {
+        pack_id: "in-gst".into(),
+        jurisdiction: "IN".into(),
+        registration_number: HOME_GSTIN.into(),
+        account_map: Default::default(),
+    };
+
+    // The enable command.
+    turn_off("reenable-off-1").await;
+    let enabled = committed(
+        tax_cmd::enable(reg, &t.ctx, &key("reenable-on-1"), request.clone())
+            .await
+            .expect("re-enable"),
+        "re-enable",
+    );
+    assert_eq!(enabled["registration"]["action"], "reactivated");
+    assert_eq!(
+        enabled["registration"]["registration"]["pack_version"],
+        "2026.1.0"
+    );
+    assert_eq!(
+        enabled["registration"]["registration"]["update_available"],
+        true
+    );
+    assert_eq!(count(reg, &t.schema, no_input_accounts).await, 0);
+
+    // The tax profile's ensure path.
+    turn_off("reenable-off-2").await;
+    let conn = reg.dedicated_tenant_pool_connection().await.expect("conn");
+    let tx = conn.begin().await.expect("begin");
+    tx.execute_unprepared(&format!(
+        "SET LOCAL search_path TO \"{}\", public",
+        t.schema
+    ))
+    .await
+    .expect("search_path");
+    let ensured = core_lib::tax::registrations::enable_tx(
+        &tx,
+        &t.tctx.tenant_id,
+        Some(t.ctx.entity_id()),
+        &request,
+        core_lib::tax::registrations::EnableMode::Ensure,
+    )
+    .await
+    .expect("ensure");
+    tx.commit().await.expect("commit");
+    assert_eq!(ensured.action, "reactivated");
+    assert_eq!(ensured.registration.pack_version, "2026.1.0");
+    assert!(ensured.accounts_created.is_empty());
+    assert_eq!(count(reg, &t.schema, no_input_accounts).await, 0);
+
+    // Still not determining: a draft with no tax code settles as before.
+    let (draft_id, _) = draft(
+        reg,
+        t,
+        tdraft(
+            t,
+            DocumentKind::Invoice,
+            c.same_state,
+            vec![tline(Some(c.service_18), None)],
+        ),
+    )
+    .await;
+    assert_eq!(
+        source_of(&typed_lines(reg, t, draft_id).await[0]),
+        TaxSource::NotDetermined
+    );
+
+    // A role the older pack does not declare is refused rather than dropped.
+    turn_off("reenable-off-3").await;
+    let mut asks_for_input_account = request.clone();
+    asks_for_input_account
+        .account_map
+        .insert("CGST_INPUT".into(), "1410".into());
+    assert!(
+        tax_cmd::enable(reg, &t.ctx, &key("reenable-on-3"), asks_for_input_account)
+            .await
+            .is_err(),
+        "2026.1.0 declares no input-tax role"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // slice 6: AI draft tools (requirement 3.8)
 // ---------------------------------------------------------------------------
