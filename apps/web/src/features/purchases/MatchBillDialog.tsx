@@ -111,9 +111,11 @@ function LinePreviewBlock({
       ? `The price is the order's price, ${priceText(orderLine.unit_price)}.`
       : `The bill charges ${priceText(billLine.unit_price)} a unit against ${priceText(orderLine.unit_price)} on the order, ${difference.startsWith("-") ? "less" : "more"} by ${difference.replace("-", "")}${preview.pricePercent ? ` (${percentText(preview.pricePercent)})` : ""}.`;
   const quantitySentence =
-    preview.shortfall.units === 0n
-      ? `Receipts fund all ${formatQty(preview.funded)} billed.`
-      : `Receipts fund ${formatQty(preview.funded)} of the ${billLine.quantity} billed (${percentText(preview.qtyPercent)} is not funded).`;
+    preview.excess.units > 0n
+      ? `Receipts fund ${formatQty(preview.funded)}, which is ${formatQty(preview.excess)} more than the ${billLine.quantity} billed (${percentText(preview.qtyPercent)} over).`
+      : preview.shortfall.units === 0n
+        ? `Receipts fund all ${formatQty(preview.funded)} billed.`
+        : `Receipts fund ${formatQty(preview.funded)} of the ${billLine.quantity} billed (${percentText(preview.qtyPercent)} is not funded).`;
   return (
     <div role="status" className="flex flex-col items-start gap-2 text-sm text-text-2">
       <p className="m-0">{priceSentence}</p>

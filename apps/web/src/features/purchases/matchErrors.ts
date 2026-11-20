@@ -17,6 +17,10 @@ const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/lines_required/, "Choose an order line for at least one line of the bill."],
   [/bill_line_duplicated/, "A bill line can only be matched once."],
   [
+    /po_line_duplicated|receipt_allocation_duplicated/,
+    "An order line, and each receipt line under it, can be used for one bill line only. Match each order line to a single bill line.",
+  ],
+  [
     /bill_already_matched/,
     "This bill has already been matched to a purchase order. Reload the page to see the match.",
   ],

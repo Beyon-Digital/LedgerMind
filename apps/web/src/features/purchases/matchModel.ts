@@ -4,8 +4,9 @@
 //! variances and applies the tolerance. What is computed here is only the preview
 //! a person reads before sending, worked out the way the server does it (the
 //! price variance is the difference from the order price as a percentage of that
-//! price, in either direction; the quantity variance is what the bill claims that
-//! received goods do not fund, as a percentage of the claim), compared exactly
+//! price, in either direction; the quantity variance is the gap, in either
+//! direction, between what the bill claims and what the receipts fund, as a
+//! percentage of the claim), compared exactly
 //! with no rounding, so a preview never disagrees with the server about a close
 //! call.
 
@@ -169,11 +170,14 @@ export interface LinePreview {
   funded: Dec;
   /** What the bill claims that is not funded. */
   shortfall: Dec;
+  /** What is funded beyond what the bill claims (a three-way match can take
+   * more from receipts than the bill's quantity). */
+  excess: Dec;
   /** Bill price less order price, exact. */
   priceDifference: Dec;
   /** The price difference as a percentage of the order price, two places. */
   pricePercent: Dec | null;
-  /** The quantity shortfall as a percentage of the claim, two places. */
+  /** The quantity gap (shortfall or excess) as a percentage of the claim, two places. */
   qtyPercent: Dec;
   priceOutside: boolean;
   qtyOutside: boolean;
@@ -231,11 +235,13 @@ export function previewLine(input: {
   }
 
   const shortfall = positive(sub(declared, funded));
+  const excess = positive(sub(funded, declared));
+  const gap = add(shortfall, excess);
   const poPrice = qty(orderLine.unit_price);
   const priceDifference = sub(qty(billLine.unit_price), poPrice);
   const pricePercent =
     sign(poPrice) > 0 ? ratio(mul(absolute(priceDifference), HUNDRED), poPrice, 2) : null;
-  const qtyPercent = sign(declared) > 0 ? ratio(mul(shortfall, HUNDRED), declared, 2) : ZERO;
+  const qtyPercent = sign(declared) > 0 ? ratio(mul(gap, HUNDRED), declared, 2) : ZERO;
 
   // Exact: variance% > tolerance%  <=>  |diff| * 100 > tolerance * basis.
   const priceTolerance = qty(policy.price_tolerance_pct);
@@ -245,12 +251,13 @@ export function previewLine(input: {
       ? compare(mul(absolute(priceDifference), HUNDRED), mul(priceTolerance, poPrice)) > 0
       : sign(priceDifference) !== 0;
   const qtyOutside =
-    sign(declared) > 0 && compare(mul(shortfall, HUNDRED), mul(qtyTolerance, declared)) > 0;
+    sign(declared) > 0 && compare(mul(gap, HUNDRED), mul(qtyTolerance, declared)) > 0;
 
   return {
     problem,
     funded,
     shortfall,
+    excess,
     priceDifference,
     pricePercent,
     qtyPercent,

@@ -321,6 +321,52 @@ describe("the quantity check, three-way", () => {
     expect(got.qtyOutside).toBe(false);
   });
 
+  it("counts funding above the bill's quantity as a variance, the way the server does", () => {
+    const receipts = [receiptLine(), receiptLine({ receipt_line_id: "rl-2", free: "8" })];
+    const line = { net_received: "12", billed_qty: "0" };
+    const got = preview({
+      ...entries({ "rl-1": "6", "rl-2": "6" }),
+      receipts,
+      line,
+      tolerance: ["5", "5"],
+    });
+    expect(formatQty(got.funded)).toBe("12");
+    expect(formatQty(got.shortfall)).toBe("0");
+    expect(formatQty(got.excess)).toBe("2");
+    expect(percentText(got.qtyPercent)).toBe("20%");
+    expect(got.problem).toBeNull();
+    expect(got.qtyOutside).toBe(true);
+    expect(
+      preview({
+        ...entries({ "rl-1": "6", "rl-2": "6" }),
+        receipts,
+        line,
+        tolerance: ["5", "20"],
+      }).qtyOutside,
+    ).toBe(false);
+  });
+
+  it("measures the gap between the bill's quantity and the funding in either direction", () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 1, max: 1_000 }),
+        fc.integer({ min: 1, max: 1_000 }),
+        fc.integer({ min: 0, max: 100 }),
+        (declared, taken, tolerance) => {
+          const got = preview({
+            ...entries({ "rl-1": String(taken) }),
+            bill: { quantity: String(declared) },
+            receipts: [receiptLine({ quantity: "1000", free: "1000" })],
+            line: { net_received: "1000", billed_qty: "0" },
+            tolerance: ["100", String(tolerance)],
+          });
+          expect(got.qtyOutside).toBe(100 * Math.abs(declared - taken) > tolerance * declared);
+        },
+      ),
+      { numRuns: 200 },
+    );
+  });
+
   it("asks for a quantity before it can be sent", () => {
     expect(preview({ ...entries({}) }).problem).toBe(
       "Choose the quantity to take from at least one receipt line.",

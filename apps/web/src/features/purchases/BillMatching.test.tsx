@@ -412,6 +412,20 @@ describe("Match to purchase order", () => {
     });
   });
 
+  it("says a three-way entry that takes more than the bill claims is a variance, not inside the tolerance", async () => {
+    billLines = [billLine({ quantity: "4" })];
+    mount(dialog());
+    await screen.findByText("Receipts fund all 4 billed.");
+    await choose(/How to check it/, /Three-way/);
+    await userEvent.type(await screen.findByLabelText(/Receipt GRN-1/), "6");
+    expect(
+      await screen.findByText("Receipts fund 6, which is 2 more than the 4 billed (50% over)."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Outside the tolerance")).toBeInTheDocument();
+    expect(screen.queryByText("Inside the tolerance")).toBeNull();
+    expect(screen.getByText(/this match will wait for an approver/)).toBeInTheDocument();
+  });
+
   it("says why a three-way entry cannot be sent and sends nothing", async () => {
     mount(dialog());
     await screen.findByText("Receipts fund all 6 billed.");
