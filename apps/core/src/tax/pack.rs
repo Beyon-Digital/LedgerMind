@@ -86,6 +86,11 @@ pub struct ComponentTemplate {
     pub rate: String,
     /// Role key into the pack's `account_roles`.
     pub account_role: String,
+    /// Role of the `ASSET` account the component posts to when the code is
+    /// applied in the `INPUT` direction (recoverable tax on purchases).
+    /// Absent: the component keeps one account in both directions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_account_role: Option<String>,
     #[serde(default)]
     pub compound: bool,
 }
@@ -170,6 +175,19 @@ impl PackDescriptor {
     fn role(&self, role: &str) -> Option<&AccountRole> {
         self.account_roles.iter().find(|r| r.role == role)
     }
+}
+
+/// Whether the descriptor chooses a rate from the item's category: at least
+/// one code template carries an `item_category` rule. A registration pinned
+/// to such a version is a determining registration (the glossary of the
+/// `india-tax-determination` spec); every other pack leaves the document's
+/// tax code to the caller.
+pub fn declares_rate_selection(pack: &PackDescriptor) -> bool {
+    pack.jurisdictions.iter().flat_map(|j| &j.codes).any(|t| {
+        t.applies_when
+            .as_ref()
+            .is_some_and(|a| a.item_category.is_some())
+    })
 }
 
 fn validate_date(field: &str, value: &str) -> Result<(), PackError> {
@@ -320,6 +338,16 @@ pub fn validate_pack(pack: &PackDescriptor) -> Result<(), PackError> {
                         pack.pack_id, c.account_role
                     )));
                 }
+                if let Some(input) = &c.input_account_role {
+                    let declared_asset =
+                        pack.role(input).is_some_and(|r| r.account_type == "ASSET");
+                    if !declared_asset {
+                        return Err(PackError(format!(
+                            "pack {}: input role '{input}' must be a declared ASSET role",
+                            pack.pack_id
+                        )));
+                    }
+                }
                 let rate: Decimal = c.rate.trim().parse().map_err(|_| {
                     PackError(format!(
                         "pack {}: code '{code}' component '{}' rate '{}' is not a decimal",
@@ -395,10 +423,28 @@ pub fn materialize(
                 .get(&c.account_role)
                 .cloned()
                 .unwrap_or_else(|| role.suggested_number.clone());
+            let input_account_number = match &c.input_account_role {
+                None => None,
+                Some(input) => {
+                    let input_role = pack.role(input).ok_or_else(|| {
+                        PackError(format!(
+                            "pack {}: undeclared input role '{input}'",
+                            pack.pack_id
+                        ))
+                    })?;
+                    Some(
+                        account_map
+                            .get(input)
+                            .cloned()
+                            .unwrap_or_else(|| input_role.suggested_number.clone()),
+                    )
+                }
+            };
             components.push(TaxComponentSpec {
                 name: c.name.clone(),
                 rate: c.rate.clone(),
                 account_number,
+                input_account_number,
                 compound: c.compound,
             });
         }
@@ -508,6 +554,91 @@ mod tests {
         // Unmapped roles fall back to the pack's suggested number.
         let sgst = gst18.components.iter().find(|c| c.name == "SGST").unwrap();
         assert_eq!(sgst.account_number, "2120");
+    }
+
+    #[test]
+    fn input_roles_are_validated_and_materialized_to_their_accounts() {
+        let packs = builtin_packs();
+        let mut pk = packs
+            .iter()
+            .find(|p| p.pack_id == "in-gst")
+            .unwrap()
+            .clone();
+        pk.account_roles.push(AccountRole {
+            role: "CGST_INPUT".into(),
+            suggested_number: "1410".into(),
+            suggested_name: "CGST input credit".into(),
+            account_type: "ASSET".into(),
+        });
+        fn cgst(p: &mut PackDescriptor) -> &mut ComponentTemplate {
+            p.jurisdictions[0]
+                .codes
+                .iter_mut()
+                .find(|t| t.code == "GST18")
+                .unwrap()
+                .components
+                .iter_mut()
+                .find(|c| c.name == "CGST")
+                .unwrap()
+        }
+        cgst(&mut pk).input_account_role = Some("CGST_INPUT".into());
+        validate_pack(&pk).unwrap();
+
+        let codes = materialize(&pk, "IN", &HashMap::new(), None).unwrap();
+        let gst18 = codes.iter().find(|c| c.code == "GST18").unwrap();
+        let by_name = |n: &str| gst18.components.iter().find(|c| c.name == n).unwrap();
+        assert_eq!(
+            by_name("CGST").input_account_number.as_deref(),
+            Some("1410")
+        );
+        assert_eq!(by_name("CGST").account_number, "2110");
+        assert_eq!(by_name("SGST").input_account_number, None);
+        let mapped = HashMap::from([("CGST_INPUT".to_string(), "1415".to_string())]);
+        let codes = materialize(&pk, "IN", &mapped, None).unwrap();
+        let gst18 = codes.iter().find(|c| c.code == "GST18").unwrap();
+        let cgst_input = gst18.components.iter().find(|c| c.name == "CGST").unwrap();
+        assert_eq!(cgst_input.input_account_number.as_deref(), Some("1415"));
+
+        // Codes without an input role serialize exactly as before.
+        let plain = materialize(&pk, "IN", &HashMap::new(), None).unwrap();
+        let sgst =
+            serde_json::to_value(&plain.iter().find(|c| c.code == "GST18").unwrap().components[1])
+                .unwrap();
+        assert!(sgst.get("input_account_number").is_none());
+
+        cgst(&mut pk).input_account_role = Some("SGST_INPUT".into());
+        let err = validate_pack(&pk).unwrap_err().0;
+        assert!(
+            err.contains("input role 'SGST_INPUT' must be a declared ASSET role"),
+            "{err}"
+        );
+        // A declared LIABILITY role is not an input role either.
+        cgst(&mut pk).input_account_role = Some("CGST_PAYABLE".into());
+        let err = validate_pack(&pk).unwrap_err().0;
+        assert!(
+            err.contains("input role 'CGST_PAYABLE' must be a declared ASSET role"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn rate_selection_is_declared_by_item_category_rules_only() {
+        let mut packs = builtin_packs();
+        assert!(packs.iter().all(|p| !declares_rate_selection(p)));
+        let pk = packs.iter_mut().find(|p| p.pack_id == "in-gst").unwrap();
+        pk.jurisdictions[0].codes[0].applies_when = Some(AppliesWhen {
+            not_item_category: Some(vec!["gst-0".into()]),
+            ..AppliesWhen::default()
+        });
+        assert!(
+            !declares_rate_selection(pk),
+            "a negative rule selects no rate"
+        );
+        pk.jurisdictions[0].codes[0].applies_when = Some(AppliesWhen {
+            item_category: Some(vec!["gst-18".into()]),
+            ..AppliesWhen::default()
+        });
+        assert!(declares_rate_selection(pk));
     }
 
     #[test]

@@ -61,10 +61,11 @@ async fn recalculate(
 ) -> Result<(CalculatedDocument, Vec<Option<TaxCode>>), DocumentError> {
     let mut inputs = Vec::with_capacity(lines.len());
     let mut codes = Vec::with_capacity(lines.len());
+    let direction = super::tax::direction_of(header.kind);
     for line in lines {
         let tax_code = match &line.tax_code {
             Some(code) => Some(
-                super::tax::load_tax_code(tx, code)
+                super::tax::load_tax_code_settled(tx, code, line.tax_source, direction)
                     .await?
                     .ok_or_else(|| DocumentError::dependency(format!("tax_code_missing:{code}")))?,
             ),

@@ -527,6 +527,12 @@ pub fn expand_taxed_entry(
                         )
                     })?,
                 };
+                // Recoverable tax on a purchase posts to the component's input
+                // account when its pack declares one; amounts do not change.
+                let code = match direction {
+                    TaxDirection::Input => code.with_input_accounts(),
+                    TaxDirection::Output => code,
+                };
                 let mode = if code.inclusive {
                     TaxMode::Inclusive
                 } else {
@@ -552,6 +558,8 @@ pub fn expand_taxed_entry(
                         "code": comp.code,
                         "component": c.name,
                         "direction": direction.as_str(),
+                        // A hand-entered taxed journal is a forward entry.
+                        "reverses": false,
                         "base_amount": comp.base_amount,
                         "line_seq": base_line_seq,
                         "jurisdiction": jurisdiction,
@@ -831,6 +839,7 @@ mod tests {
                 name: "T".into(),
                 rate: "18".into(),
                 account_number: "2100".into(),
+                input_account_number: None,
                 compound: false,
             }],
             is_active: true,

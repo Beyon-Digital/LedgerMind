@@ -292,6 +292,7 @@ mod tests {
                         name: name.to_string(),
                         rate: rate.to_string(),
                         account_number: "2100".to_string(),
+                        input_account_number: None,
                         compound: *compound,
                     },
                 )
@@ -463,6 +464,7 @@ mod tests {
                     // rates as percent with 2dp, max 100.00%
                     rate: format!("{}.{:02}", rate4 / 100, rate4 % 100),
                     account_number: "2100".into(),
+                    input_account_number: None,
                     compound: *compound,
                 })
                 .collect();
@@ -506,6 +508,7 @@ mod tests {
                     name: name.clone(),
                     rate: format!("{}.{:02}", rate4 / 100, rate4 % 100),
                     account_number: "2100".into(),
+                    input_account_number: None,
                     compound: *compound,
                 })
                 .collect();
@@ -554,6 +557,7 @@ mod tests {
                     name: name.clone(),
                     rate: format!("{}.{:02}", rate4 / 100, rate4 % 100),
                     account_number: "2100".into(),
+                    input_account_number: None,
                     compound: *compound,
                 })
                 .collect();

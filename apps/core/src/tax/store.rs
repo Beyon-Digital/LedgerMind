@@ -780,22 +780,51 @@ mod tests {
             Some("2026-11-18"),
             Some("2031-01-01"),
         ];
-        for pack in builtin_packs() {
+        // Each bundled pack as shipped, and the same pack with a recoverable
+        // ASSET role named as the input role of every component, so the
+        // input account takes the same trip through stored rows.
+        let mut packs = builtin_packs();
+        let with_input_roles: Vec<PackDescriptor> = packs
+            .iter()
+            .map(|p| {
+                let mut p = p.clone();
+                p.account_roles.push(AccountRole {
+                    role: "RECOVERABLE".into(),
+                    suggested_number: "1400".into(),
+                    suggested_name: "Recoverable tax".into(),
+                    account_type: "ASSET".into(),
+                });
+                for c in p
+                    .jurisdictions
+                    .iter_mut()
+                    .flat_map(|j| &mut j.codes)
+                    .flat_map(|t| &mut t.components)
+                {
+                    c.input_account_role = Some("RECOVERABLE".into());
+                }
+                p
+            })
+            .collect();
+        packs.extend(with_input_roles);
+        let overrides = HashMap::from([("RECOVERABLE".to_string(), "1450".to_string())]);
+        for pack in packs {
             for j in &pack.jurisdictions {
                 let runtime = roundtrip(&pack, &j.id);
-                for d in dates {
-                    let a = crate::tax::pack::materialize(&pack, &j.id, &HashMap::new(), d);
-                    let b = crate::tax::pack::materialize(&runtime, &j.id, &HashMap::new(), d);
-                    match (a, b) {
-                        (Ok(a), Ok(b)) => assert_eq!(
-                            serde_json::to_value(&a).unwrap(),
-                            serde_json::to_value(&b).unwrap(),
-                            "{}/{} on {d:?}",
-                            pack.pack_id,
-                            j.id
-                        ),
-                        (Err(a), Err(b)) => assert_eq!(a.0, b.0),
-                        (a, b) => panic!("diverged: {a:?} vs {b:?}"),
+                for map in [HashMap::new(), overrides.clone()] {
+                    for d in dates {
+                        let a = crate::tax::pack::materialize(&pack, &j.id, &map, d);
+                        let b = crate::tax::pack::materialize(&runtime, &j.id, &map, d);
+                        match (a, b) {
+                            (Ok(a), Ok(b)) => assert_eq!(
+                                serde_json::to_value(&a).unwrap(),
+                                serde_json::to_value(&b).unwrap(),
+                                "{}/{} on {d:?}",
+                                pack.pack_id,
+                                j.id
+                            ),
+                            (Err(a), Err(b)) => assert_eq!(a.0, b.0),
+                            (a, b) => panic!("diverged: {a:?} vs {b:?}"),
+                        }
                     }
                 }
             }
@@ -900,6 +929,7 @@ mod tests {
                         }
                     }),
                     any::<bool>(),
+                    prop::option::of(Just("INP")),
                 ),
                 1..3,
             ),
@@ -918,10 +948,11 @@ mod tests {
                         applies_when,
                         components: comps
                             .into_iter()
-                            .map(|(n, rate, compound)| ComponentTemplate {
+                            .map(|(n, rate, compound, input)| ComponentTemplate {
                                 name: n,
                                 rate,
                                 account_role: "OUT".into(),
+                                input_account_role: input.map(str::to_string),
                                 compound,
                             })
                             .collect(),
@@ -937,12 +968,20 @@ mod tests {
                 registration_hint: None,
                 notes: Some("note".into()),
                 approximate: false,
-                account_roles: vec![AccountRole {
-                    role: "OUT".into(),
-                    suggested_number: "2200".into(),
-                    suggested_name: "VAT payable".into(),
-                    account_type: "LIABILITY".into(),
-                }],
+                account_roles: vec![
+                    AccountRole {
+                        role: "OUT".into(),
+                        suggested_number: "2200".into(),
+                        suggested_name: "VAT payable".into(),
+                        account_type: "LIABILITY".into(),
+                    },
+                    AccountRole {
+                        role: "INP".into(),
+                        suggested_number: "1400".into(),
+                        suggested_name: "VAT recoverable".into(),
+                        account_type: "ASSET".into(),
+                    },
+                ],
                 jurisdictions: vec![JurisdictionSpec {
                     id: "XX".into(),
                     name: "Testland".into(),
@@ -954,6 +993,79 @@ mod tests {
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(128))]
+
+        /// Property 6: Pack round trip with input roles. Validates:
+        /// Requirements 6.1, 6.2, 6.4, 6.6.
+        ///
+        /// A valid descriptor whose components name an input role survives
+        /// export and assembly with every `input_account_role`, materializes
+        /// the input account through the account map (else the role's
+        /// suggested number), and an input role that is undeclared or not an
+        /// `ASSET` is refused with a named reason, in the descriptor and in
+        /// the stored rows. No bundled descriptor declares an input role or
+        /// rate selection yet (the `2026.2.0` revisions are later slices).
+        #[test]
+        fn p6_input_roles_round_trip(pack in arb_pack(), pick in any::<prop::sample::Index>(), mapped in prop::option::of("[0-9]{4}")) {
+            prop_assume!(validate_pack(&pack).is_ok());
+            let manifest = bundled_manifest(&pack, "XX").expect("export");
+            let stored = StoredPack::from_manifest(&parse_manifest(&manifest).unwrap()).unwrap();
+            let assembled = assemble(&stored).unwrap();
+            prop_assert_eq!(&assembled, &pack);
+            let roles = |p: &PackDescriptor| -> Vec<Option<String>> {
+                p.jurisdictions[0].codes.iter()
+                    .flat_map(|c| c.components.iter().map(|k| k.input_account_role.clone()))
+                    .collect()
+            };
+            prop_assert_eq!(roles(&assembled), roles(&pack));
+
+            let mut map = HashMap::new();
+            if let Some(n) = &mapped {
+                map.insert("INP".to_string(), n.clone());
+            }
+            let expected_input = mapped.clone().unwrap_or_else(|| "1400".to_string());
+            let materialized = crate::tax::pack::materialize(&assembled, "XX", &map, None).unwrap();
+            for (spec, template) in materialized.iter().zip(&pack.jurisdictions[0].codes) {
+                for (c, t) in spec.components.iter().zip(&template.components) {
+                    prop_assert_eq!(&c.account_number, "2200");
+                    prop_assert_eq!(
+                        c.input_account_number.clone(),
+                        t.input_account_role.as_ref().map(|_| expected_input.clone())
+                    );
+                }
+            }
+
+            for (bad_role, reason) in [("NOPE", "must be a declared ASSET role"), ("OUT", "must be a declared ASSET role")] {
+                let mut bad = pack.clone();
+                let total: usize = bad.jurisdictions[0].codes.iter().map(|c| c.components.len()).sum();
+                let mut at = pick.index(total);
+                'found: for t in &mut bad.jurisdictions[0].codes {
+                    for c in &mut t.components {
+                        if at == 0 {
+                            c.input_account_role = Some(bad_role.to_string());
+                            break 'found;
+                        }
+                        at -= 1;
+                    }
+                }
+                let err = validate_pack(&bad).unwrap_err().0;
+                prop_assert!(err.contains(reason) && err.contains(bad_role), "{}", err);
+
+                let mut rows = stored.clone();
+                let target = rows.rows.iter_mut().find(|r| r.kind == ConfigRowKind::TaxRate).unwrap();
+                target.payload["components"][0]["input_account_role"] = json!(bad_role);
+                let err = assemble(&rows).unwrap_err().0;
+                prop_assert!(err.contains(reason), "{}", err);
+            }
+
+            for bundled in builtin_packs() {
+                prop_assert!(!crate::tax::pack::declares_rate_selection(&bundled), "{}", bundled.pack_id);
+                let has_input_role = bundled.jurisdictions.iter()
+                    .flat_map(|j| &j.codes)
+                    .flat_map(|t| &t.components)
+                    .any(|c| c.input_account_role.is_some());
+                prop_assert!(!has_input_role, "{}", bundled.pack_id);
+            }
+        }
 
         // P1 + P2: for any valid descriptor, the exported manifest passes the
         // registry's closed-schema validator and assembles back unchanged.

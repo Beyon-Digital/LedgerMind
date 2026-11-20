@@ -25,11 +25,17 @@ use core_lib::finance::commercial::documents::types::*;
 use core_lib::finance::commercial::master_data::service as md;
 use core_lib::finance::commercial::master_data::types::{CatalogItemKind, CatalogItemSpec};
 use core_lib::finance::context::{self, AccountingDate};
+use core_lib::finance::extensions::manifest::parse_manifest;
+use core_lib::finance::extensions::service as ext;
+use core_lib::finance::extensions::types::{
+    ActivateSpec, ActivationScope, ConfigRowRef, RegisterSpec, ReviewConfigSpec,
+};
 use core_lib::finance::fx::service as fx_service;
 use core_lib::finance::fx::types::ManualRateSpec;
 use core_lib::finance::identity;
 use core_lib::tax::commands as tax_cmd;
-use core_lib::tax::pack::builtin_packs;
+use core_lib::tax::pack::{builtin_packs, parse_pack};
+use core_lib::tax::store::{self, ExportOptions};
 use core_lib::tax::EnableRequest;
 use core_lib::workspaces::OWNER_SCOPES;
 use proptest::prelude::*;
@@ -2300,4 +2306,266 @@ pub async fn report_reads_tax_postings_before_activation(reg: &DbRegistry, t: &T
         .await
         .expect("jurisdiction report");
     assert_eq!(gb.keys().collect::<Vec<_>>(), vec!["LEG7"]);
+}
+
+// ---------------------------------------------------------------------------
+// Input tax accounts (slice 3, requirements 6.1 to 6.3, 2.10)
+// ---------------------------------------------------------------------------
+
+/// A pack that declares an `ASSET` input role on its only component: output
+/// tax on `2290`, recoverable input tax on `1490`.
+fn input_role_pack() -> core_lib::tax::PackDescriptor {
+    parse_pack(
+        r#"{"pack_id":"sg-gst","version":"2026.2.0","display_name":"Singapore GST",
+        "registration_label":"GST registration no.",
+        "account_roles":[
+            {"role":"GST_OUTPUT","suggested_number":"2290",
+             "suggested_name":"GST payable","account_type":"LIABILITY"},
+            {"role":"GST_INPUT","suggested_number":"1490",
+             "suggested_name":"GST input credit","account_type":"ASSET"}],
+        "jurisdictions":[{"id":"SG","name":"Singapore","codes":[
+            {"code":"GST-SG-9","name":"GST 9%","components":[
+                {"name":"GST","rate":"9","account_role":"GST_OUTPUT",
+                 "input_account_role":"GST_INPUT"}]}]}]}"#,
+    )
+    .expect("input role pack")
+}
+
+/// Register, review, activate and enable [`input_role_pack`] through the
+/// public commands, as a person with `policy:manage` would.
+async fn enable_input_role_pack(reg: &DbRegistry, t: &Tenant) {
+    let pack = input_role_pack();
+    let manifest = store::export_manifest(
+        &pack,
+        "SG",
+        &ExportOptions {
+            source_ref: "test:input-role-pack",
+            source_label: "Test",
+            accessed_on: "2026-11-20",
+            reviewed: false,
+        },
+    )
+    .expect("export");
+    let parsed = parse_manifest(&manifest).expect("manifest");
+    ext::register_pack(reg, &t.ctx, &key("ir-register"), RegisterSpec { manifest })
+        .await
+        .expect("register");
+    ext::review_config(
+        reg,
+        &t.ctx,
+        &key("ir-review"),
+        ReviewConfigSpec {
+            pack_id: parsed.pack_id.clone(),
+            pack_version: parsed.version.clone(),
+            rows: parsed
+                .config_rows
+                .iter()
+                .map(|r| ConfigRowRef {
+                    row_key: r.row_key.clone(),
+                    effective_from: r.effective_from,
+                })
+                .collect(),
+            reviewed_version: parsed.version.clone(),
+        },
+    )
+    .await
+    .expect("review");
+    committed(
+        ext::activate_pack(
+            reg,
+            &t.ctx,
+            &key("ir-activate"),
+            ActivateSpec {
+                pack_id: parsed.pack_id.clone(),
+                pack_version: parsed.version.clone(),
+                scope: ActivationScope::Production,
+                as_of: chrono::Utc::now().date_naive(),
+                reviewed_version: parsed.version.clone(),
+                evidence_ref: None,
+                provider_review: None,
+            },
+        )
+        .await
+        .expect("activate"),
+        "activate",
+    );
+    committed(
+        tax_cmd::enable(
+            reg,
+            &t.ctx,
+            &key("ir-enable"),
+            EnableRequest {
+                pack_id: "sg-gst".into(),
+                jurisdiction: "SG".into(),
+                registration_number: "M12345678X".into(),
+                account_map: Default::default(),
+            },
+        )
+        .await
+        .expect("enable sg-gst"),
+        "enable sg-gst",
+    );
+}
+
+/// The draft preview's tax total and the account of its first tax component.
+async fn preview_tax(reg: &DbRegistry, t: &Tenant, header_id: Uuid) -> (Decimal, String) {
+    let conn = reg.dedicated_tenant_pool_connection().await.expect("conn");
+    let tx = conn.begin().await.expect("begin");
+    tx.execute_unprepared(&format!(
+        "SET LOCAL search_path TO \"{}\", public",
+        t.schema
+    ))
+    .await
+    .expect("search_path");
+    let calc = core_lib::finance::commercial::documents::drafts::preview(&tx, &t.ctx, &header_id)
+        .await
+        .expect("preview");
+    tx.rollback().await.ok();
+    let account = calc.lines[0].components[0].account_number.clone();
+    (calc.tax_total, account)
+}
+
+/// The tax lines of one journal as `(account, debit, credit, direction)`.
+async fn tax_postings(
+    reg: &DbRegistry,
+    t: &Tenant,
+    header_id: Uuid,
+) -> Vec<(String, Decimal, Decimal, String)> {
+    let journal = header_journal(reg, t, header_id, "journal_id").await;
+    journal_lines(reg, t, &journal)
+        .await
+        .into_iter()
+        .filter_map(|l| {
+            let direction = l.tax.as_ref()?["direction"].as_str()?.to_string();
+            Some((l.account, l.debit, l.credit, direction))
+        })
+        .collect()
+}
+
+/// A bill drafted with a pack code that declares an input role posts its tax
+/// to the input account, a legacy draft bill (no tax source) still posts to
+/// the payable account, an invoice never uses the input account, the
+/// amounts are the same on every path, and the debit note correcting the bill
+/// reverses the tax on the input account. Requirements 6.3, 2.10.
+pub async fn input_tax_posts_to_the_input_account(reg: &DbRegistry, t: &Tenant) {
+    enable_input_role_pack(reg, t).await;
+    let stored = scalar(
+        reg,
+        &t.schema,
+        "SELECT components::text AS v FROM tax_codes WHERE code = 'GST-SG-9'",
+    )
+    .await;
+    let components: Json = serde_json::from_str(&stored).expect("components json");
+    assert_eq!(components[0]["account_number"], "2290");
+    assert_eq!(components[0]["input_account_number"], "1490");
+    assert_eq!(
+        count(
+            reg,
+            &t.schema,
+            "SELECT count(*)::text AS v FROM chart_of_accounts \
+             WHERE account_number = '1490' AND account_type = 'ASSET'",
+        )
+        .await,
+        1,
+        "enabling the registration created the input account"
+    );
+
+    for (quantity, price_cents) in [(3u32, 123_456u32), (1, 1), (17, 99_999)] {
+        let line = LineGen {
+            quantity,
+            price_cents,
+            code: 0,
+            item: None,
+        };
+        let codes = vec!["GST-SG-9".to_string()];
+        let spec = |kind| draft_spec(t, kind, "INR", vec![line_spec(t, &codes, &line)]);
+
+        // A bill: input tax on the input account, the payable credited gross.
+        let (bill, version) = draft(reg, t, spec(DocumentKind::Bill)).await;
+        let source = scalar(
+            reg,
+            &t.schema,
+            &format!("SELECT tax_source AS v FROM commercial_lines_v2 WHERE header_id = '{bill}'"),
+        )
+        .await;
+        assert_eq!(source, "NOT_DETERMINED", "a new line carries a source");
+        let (preview_total, preview_account) = preview_tax(reg, t, bill).await;
+        assert_eq!(
+            preview_account, "1490",
+            "the preview posts where issue will"
+        );
+        issue(reg, t, bill, version, None).await;
+        let posted = tax_postings(reg, t, bill).await;
+        assert_eq!(posted.len(), 1, "{posted:?}");
+        let (account, debit, credit, direction) = &posted[0];
+        assert_eq!(account, "1490");
+        assert_eq!(direction, "INPUT");
+        assert!(credit.is_zero() && *debit > Decimal::ZERO, "{posted:?}");
+        let row_account = scalar(
+            reg,
+            &t.schema,
+            &format!(
+                "SELECT account_number AS v FROM commercial_line_taxes WHERE header_id = '{bill}'"
+            ),
+        )
+        .await;
+        assert_eq!(row_account, "1490", "the line-tax row names the account");
+        assert_eq!(
+            *debit, preview_total,
+            "the preview and the journal agree on the tax"
+        );
+
+        // The same bill saved before the migration (no source): the code's
+        // own account, the same amounts.
+        let (legacy, legacy_version) = draft(reg, t, spec(DocumentKind::Bill)).await;
+        exec(
+            reg,
+            &t.schema,
+            &format!(
+                "UPDATE commercial_lines_v2 SET tax_source = NULL WHERE header_id = '{legacy}'"
+            ),
+        )
+        .await;
+        assert_eq!(preview_tax(reg, t, legacy).await.1, "2290");
+        issue(reg, t, legacy, legacy_version, None).await;
+        let legacy_posted = tax_postings(reg, t, legacy).await;
+        assert_eq!(legacy_posted.len(), 1, "{legacy_posted:?}");
+        assert_eq!(
+            legacy_posted[0].0, "2290",
+            "a legacy line keeps its account"
+        );
+        assert_eq!(legacy_posted[0].1, *debit, "the amount does not change");
+        async fn header_totals(reg: &DbRegistry, t: &Tenant, id: Uuid) -> String {
+            scalar(
+                reg,
+                &t.schema,
+                &format!(
+                    "SELECT (tax_total::text || '/' || gross_total::text) AS v \
+                     FROM commercial_headers_v2 WHERE header_id = '{id}'"
+                ),
+            )
+            .await
+        }
+        assert_eq!(
+            header_totals(reg, t, bill).await,
+            header_totals(reg, t, legacy).await
+        );
+
+        // An invoice never uses the input account.
+        let (invoice, invoice_version) = draft(reg, t, spec(DocumentKind::Invoice)).await;
+        issue(reg, t, invoice, invoice_version, None).await;
+        let out = tax_postings(reg, t, invoice).await;
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].0, "2290");
+        assert_eq!(out[0].2, *debit, "OUTPUT tax is the same amount, credited");
+        assert_eq!(out[0].3, "OUTPUT");
+
+        // The debit note reverses the tax on the account the bill used.
+        let note = correct(reg, t, bill).await;
+        let reversed = tax_postings(reg, t, note).await;
+        assert_eq!(reversed.len(), 1, "{reversed:?}");
+        assert_eq!(reversed[0].0, "1490");
+        assert_eq!(reversed[0].2, *debit);
+        assert!(reversed[0].1.is_zero());
+    }
 }
