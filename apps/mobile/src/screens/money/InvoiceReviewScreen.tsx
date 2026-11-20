@@ -103,7 +103,7 @@ export function InvoiceReviewScreen(): React.JSX.Element {
         accounting_date: todayIsoDate(),
         issue_date: todayIsoDate(),
       }),
-    onSuccess: () => void invalidateMoneyInWrites(queryClient, tenant),
+    onSettled: () => void invalidateMoneyInWrites(queryClient, tenant),
   });
 
   const discard = useMutation({
@@ -114,7 +114,7 @@ export function InvoiceReviewScreen(): React.JSX.Element {
         header?.row_version ?? 0,
         header?.book_id ?? null,
       ),
-    onSuccess: () => void invalidateMoneyInWrites(queryClient, tenant),
+    onSettled: () => void invalidateMoneyInWrites(queryClient, tenant),
   });
 
   const saveChoice = useMutation({

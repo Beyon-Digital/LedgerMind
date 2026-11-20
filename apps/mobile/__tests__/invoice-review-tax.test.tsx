@@ -518,6 +518,40 @@ it("explains a changed determination in words and points at the web", async () =
   expect(screen.queryByText(/tax_determination_changed/)).toBeNull();
 });
 
+it("reads the draft again when an issue attempt throws, so the next tap uses the current version", async () => {
+  api.issueInvoice.mockRejectedValue(
+    new Error("[VERSION_CONFLICT] The draft changed."),
+  );
+  mount();
+  await screen.findByLabelText("Tax for line 1");
+  const headerReads = api.getDocumentHeader.mock.calls.length;
+  const taxReads = api.getDraftTaxPreview.mock.calls.length;
+  fireEvent.press(screen.getByText("Issue invoice"));
+
+  await screen.findByText(/This invoice changed since you opened it\./);
+  await waitFor(() =>
+    expect(api.getDocumentHeader.mock.calls.length).toBeGreaterThan(
+      headerReads,
+    ),
+  );
+  await waitFor(() =>
+    expect(api.getDraftTaxPreview.mock.calls.length).toBeGreaterThan(taxReads),
+  );
+});
+
+it("reads the draft again when an issue attempt is refused in a receipt", async () => {
+  api.issueInvoice.mockResolvedValue(failed("tax_unresolved:2") as never);
+  mount();
+  await screen.findByLabelText("Tax for line 2");
+  const taxReads = api.getDraftTaxPreview.mock.calls.length;
+  fireEvent.press(screen.getByText("Issue invoice"));
+
+  await screen.findByText(/Line 2 needs a tax code/);
+  await waitFor(() =>
+    expect(api.getDraftTaxPreview.mock.calls.length).toBeGreaterThan(taxReads),
+  );
+});
+
 it("shows a failure that is not a tax refusal as the server worded it", async () => {
   api.issueInvoice.mockResolvedValue(failed("The period is closed.") as never);
   mount();

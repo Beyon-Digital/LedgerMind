@@ -261,3 +261,8 @@ Deviations from the design, and findings:
 - **A pick is two taps** (choose, then "Use X for line N"): a manual choice cannot be changed again on the phone, so a stray tap must not save.
 - **`determination_changed` is not fixable on the phone** ("Review tax for <date>" is a tax-date update, web-only), so it names the line and the date and points to the web.
 - **Validation gap:** no screenshots at 375px and 1280px in light and dark. The native screen was exercised through jest (React Native Testing Library) and a Hermes bundle build only; no simulator or device run was done in this lane.
+
+### 2026-11-20: slice 8 review fix, a refused issue refreshes the draft (branch `feat/lane-tax`)
+
+- **Finding verified and fixed.** On the phone's invoice review, the issue and discard mutations refreshed the money queries only in `onSuccess`. A domain refusal reaches the client as a thrown HTTP error (409 `VERSION_CONFLICT`, 403 for a tax refusal), which skips `onSuccess`, so the notice said "It has been reloaded below" while `row_version`, the tax figures and the candidates stayed as they were, and a second tap resent the same payload and idempotency key. Both mutations now refresh in `onSettled`, as the tax-choice save already did.
+- **Tests.** Two jest cases in `apps/mobile/__tests__/invoice-review-tax.test.tsx`: a thrown issue error and a failed receipt each read the header and tax preview again.
