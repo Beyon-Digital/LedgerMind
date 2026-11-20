@@ -43,9 +43,61 @@ pub fn order_number(counter: i64) -> String {
     format!("SO-{counter:06}")
 }
 
+/// `sales_deliveries.delivery_id`: one per delivery or return command.
+pub fn delivery_identity(command_id: &Uuid) -> Uuid {
+    derive_uuid(
+        "ledgermind/finance/sales/delivery/v1",
+        &format!("{command_id}"),
+    )
+}
+
+/// `sales_delivery_lines.delivery_line_id`: per (delivery, line seq).
+pub fn delivery_line_identity(delivery_id: &Uuid, seq: i32) -> Uuid {
+    derive_uuid(
+        "ledgermind/finance/sales/delivery-line/v1",
+        &format!("{delivery_id}:{seq}"),
+    )
+}
+
+/// The reference a delivery carries when the person gives none: the order's
+/// number, `D` or `R` for a delivery or a return, and its place among the
+/// order's documents of that kind (`SO-000001-D1`).
+pub fn default_delivery_ref(
+    order_number: &str,
+    kind: super::types::DeliveryKind,
+    nth: i64,
+) -> String {
+    let letter = match kind {
+        super::types::DeliveryKind::Delivery => 'D',
+        super::types::DeliveryKind::Return => 'R',
+    };
+    format!("{order_number}-{letter}{nth}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delivery_identities_and_default_references() {
+        let command = Uuid::from_u128(9);
+        let delivery = delivery_identity(&command);
+        assert_eq!(delivery, delivery_identity(&command));
+        assert_ne!(delivery, order_identity(&command));
+        assert_ne!(
+            delivery_line_identity(&delivery, 1),
+            delivery_line_identity(&delivery, 2)
+        );
+        use super::super::types::DeliveryKind;
+        assert_eq!(
+            default_delivery_ref("SO-000007", DeliveryKind::Delivery, 3),
+            "SO-000007-D3"
+        );
+        assert_eq!(
+            default_delivery_ref("SO-000007", DeliveryKind::Return, 1),
+            "SO-000007-R1"
+        );
+    }
 
     #[test]
     fn identities_are_stable_and_distinct() {

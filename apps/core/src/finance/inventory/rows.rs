@@ -1170,6 +1170,9 @@ pub async fn get_reservation_for_update(
     entity_id: &Uuid,
     reservation_id: &Uuid,
 ) -> Result<Option<Reservation>, InventoryError> {
+    super::lock_trace::note(super::lock_trace::LockEvent::Reservation {
+        id: *reservation_id,
+    });
     let row = tx
         .query_one(ru::stmt(
             &format!(

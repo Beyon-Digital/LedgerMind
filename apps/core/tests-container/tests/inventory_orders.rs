@@ -1,6 +1,7 @@
 //! Container-suite proofs for inventory and order turnaround (roadmap Phase 6,
 //! `.kiro/specs/inventory-orders/`), slices S1 (stock setup), S4 (receive and
-//! return goods) and S6 (sales orders). The assertions live
+//! return goods), S6 (sales orders) and S7 (deliveries, returns and the invoice
+//! from an order). The assertions live
 //! in `tests/support/inventory_orders_cases.rs` and are shared with
 //! `tests/inventory_orders_db.rs`, so the same checks run here against a
 //! Docker-provisioned PostgreSQL. This crate has no proptest, so each
@@ -493,8 +494,7 @@ async fn sales_order_confirm_numbers_freezes_stock_and_reserves() {
         return;
     };
     let (world, s6) = s6_world(&h, &t).await;
-    cases::sales::s6_confirm_numbers_freezes_stock_and_reserves(&h.registry, &t, &world, &s6)
-        .await;
+    cases::sales::s6_confirm_numbers_freezes_stock_and_reserves(&h.registry, &t, &world, &s6).await;
     h.shutdown().await;
 }
 
@@ -558,5 +558,213 @@ async fn sales_order_migration_is_idempotent() {
     };
     let (world, s6) = s6_world(&h, &t).await;
     cases::sales::s6_migration_is_idempotent(&h.registry, &t, &world, &s6).await;
+    h.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// S7: deliveries, returns and the invoice drafted from an order
+// ---------------------------------------------------------------------------
+
+type S7World = (cases::World, cases::sales::S6, cases::sales::deliveries::S7);
+
+/// A world with a costing policy and opening stock, the customers and items of
+/// S6, and the invoice roles, vendor and purchasing account of S7.
+async fn s7_world(h: &FinanceHarness, t: &Tenant) -> S7World {
+    let world = cases::world(&h.registry, t, true).await;
+    let s6 = cases::sales::s6_setup(&h.registry, t, &world).await;
+    let s7 = cases::sales::deliveries::s7_setup(&h.registry, t, &world, &s6).await;
+    (world, s6, s7)
+}
+
+/// Property 8: delivery conservation, over every pair of line kinds with each
+/// combination of reserving, the other site and releasing, and longer orders.
+#[tokio::test]
+async fn property_8_delivery_conservation() {
+    let Some((h, t)) = boot("inv-p8").await else {
+        return;
+    };
+    let (world, s6, s7) = s7_world(&h, &t).await;
+    for scenario in cases::sales::deliveries::P8Scenario::all() {
+        cases::sales::deliveries::p8_case(&h.registry, &t, &world, &s6, &s7, &scenario).await;
+    }
+    h.shutdown().await;
+}
+
+/// Property 9: returns are forward-only and never over-reverse.
+#[tokio::test]
+async fn property_9_returns_are_forward_only_and_never_over_reverse() {
+    let Some((h, t)) = boot("inv-p9").await else {
+        return;
+    };
+    let (world, s6, s7) = s7_world(&h, &t).await;
+    for scenario in cases::sales::deliveries::P9Scenario::all() {
+        cases::sales::deliveries::p9_case(&h.registry, &t, &world, &s6, &s7, &scenario).await;
+    }
+    h.shutdown().await;
+}
+
+/// Property 10: invoiced quantity is derived and bounded.
+#[tokio::test]
+async fn property_10_invoiced_quantity_is_derived_and_bounded() {
+    let Some((h, t)) = boot("inv-p10").await else {
+        return;
+    };
+    let (world, s6, s7) = s7_world(&h, &t).await;
+    for scenario in cases::sales::deliveries::P10Scenario::all() {
+        cases::sales::deliveries::p10_case(&h.registry, &t, &world, &s6, &s7, &scenario).await;
+    }
+    h.shutdown().await;
+}
+
+/// Property 23: every multi-line command takes its locks in the documented
+/// order, under any order its lines are named in.
+#[tokio::test]
+async fn property_23_lock_order() {
+    let Some((h, t)) = boot("inv-p23").await else {
+        return;
+    };
+    let (world, s6, s7) = s7_world(&h, &t).await;
+    for scenario in cases::sales::deliveries::P23Scenario::all() {
+        cases::sales::deliveries::p23_case(&h.registry, &t, &world, &s6, &s7, &scenario).await;
+    }
+    h.shutdown().await;
+}
+
+/// Property 23, concurrency: sixteen deliveries and receipts over overlapping
+/// items, lines named in opposite orders, complete without a deadlock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn property_23_concurrent_commands_do_not_deadlock() {
+    let Some((h, t)) = boot("inv-p23-race").await else {
+        return;
+    };
+    let (world, s6, s7) = s7_world(&h, &t).await;
+    cases::sales::deliveries::p23_concurrent_commands_do_not_deadlock(
+        &h.registry,
+        &t,
+        &world,
+        &s6,
+        &s7,
+    )
+    .await;
+    h.shutdown().await;
+}
+
+/// Property 25, delivery part, over the extremes and a spread of ids.
+#[tokio::test]
+async fn property_25_deliveries_refuse_another_entitys_ids() {
+    let Some((h, t)) = boot("inv-p25-deliveries").await else {
+        return;
+    };
+    let (world, s6, s7) = s7_world(&h, &t).await;
+    let foreign = cases::sales::s6_foreign_setup(&h.registry, &t, &world).await;
+    let other = cases::sales::deliveries::s7_foreign_setup(&h.registry, &t, &world, &foreign).await;
+    let mut ids = vec![Uuid::nil(), Uuid::from_u128(u128::MAX)];
+    ids.extend(
+        (1u128..=6)
+            .map(|i| Uuid::from_u128(i.wrapping_mul(0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C835))),
+    );
+    for id in ids {
+        cases::sales::deliveries::p25_deliveries_case(
+            &h.registry,
+            &t,
+            &world,
+            &s6,
+            &s7,
+            &foreign,
+            &other,
+            id,
+        )
+        .await;
+    }
+    h.shutdown().await;
+}
+
+/// Delivery refusals leave nothing behind; a plain line moves no stock;
+/// references; the location named; another book; a closed order.
+#[tokio::test]
+async fn deliveries_validate_reference_and_place() {
+    let Some((h, t)) = boot("inv-s7-deliveries").await else {
+        return;
+    };
+    let (world, s6, s7) = s7_world(&h, &t).await;
+    cases::sales::deliveries::s7_deliveries_validate_reference_and_place(
+        &h.registry,
+        &t,
+        &world,
+        &s6,
+        &s7,
+    )
+    .await;
+    h.shutdown().await;
+}
+
+/// Return refusals, plain lines, references, a return of a return, replay.
+#[tokio::test]
+async fn returns_validate_reference_and_replay() {
+    let Some((h, t)) = boot("inv-s7-returns").await else {
+        return;
+    };
+    let (world, s6, s7) = s7_world(&h, &t).await;
+    cases::sales::deliveries::s7_returns_validate_reference_and_replay(
+        &h.registry,
+        &t,
+        &world,
+        &s6,
+        &s7,
+    )
+    .await;
+    h.shutdown().await;
+}
+
+/// The invoice drafted from an order bills what was delivered and not invoiced.
+#[tokio::test]
+async fn invoice_from_an_order_bills_what_was_delivered() {
+    let Some((h, t)) = boot("inv-s7-invoice").await else {
+        return;
+    };
+    let (world, s6, s7) = s7_world(&h, &t).await;
+    cases::sales::deliveries::s7_invoice_from_an_order(&h.registry, &t, &world, &s6, &s7).await;
+    h.shutdown().await;
+}
+
+/// Issue refuses an invoice line that names no order line of the entity.
+#[tokio::test]
+async fn issue_refuses_lines_without_an_order_line() {
+    let Some((h, t)) = boot("inv-s7-issue").await else {
+        return;
+    };
+    let (world, s6, s7) = s7_world(&h, &t).await;
+    let foreign = cases::sales::s6_foreign_setup(&h.registry, &t, &world).await;
+    cases::sales::deliveries::s7_issue_refuses_lines_without_an_order_line(
+        &h.registry,
+        &t,
+        &world,
+        &s6,
+        &s7,
+        &foreign,
+    )
+    .await;
+    h.shutdown().await;
+}
+
+/// The delivery reads are scoped to the entity and report names, value and what
+/// returns took back.
+#[tokio::test]
+async fn delivery_reads_are_entity_scoped_and_report_state() {
+    let Some((h, t)) = boot("inv-s7-reads").await else {
+        return;
+    };
+    let (world, s6, s7) = s7_world(&h, &t).await;
+    let foreign = cases::sales::s6_foreign_setup(&h.registry, &t, &world).await;
+    let other = cases::sales::deliveries::s7_foreign_setup(&h.registry, &t, &world, &foreign).await;
+    cases::sales::deliveries::s7_delivery_reads_are_entity_scoped_and_report_state(
+        &h.registry,
+        &t,
+        &world,
+        &s6,
+        &s7,
+        &other,
+    )
+    .await;
     h.shutdown().await;
 }

@@ -35,7 +35,11 @@
 //! Lock order (contract order preserved): entity profile (posting
 //! commands) → stock balance rows `FOR UPDATE`, sorted by
 //! (item, warehouse, location) → the bridge's own account/head locks.
-//! No raw ledger writes — every journal goes through
+//! A command over several documents or stock rows (a delivery, a receipt
+//! with many lines) first takes the document it processes, its header and
+//! lines by `seq`, then the profile, then every balance sorted before the
+//! first journal, then reservations by id: `lock_trace` records that order in
+//! tests and checks it. No raw ledger writes — every journal goes through
 //! `posting::bridge::run` inside the command transaction.
 //!
 //! Deliberate bounds (recorded in `proposals/O03/contract-impact.md`):
@@ -47,6 +51,7 @@
 pub mod ddl;
 pub mod digest;
 pub mod error;
+pub mod lock_trace;
 pub mod master;
 pub mod movements;
 pub mod posting;

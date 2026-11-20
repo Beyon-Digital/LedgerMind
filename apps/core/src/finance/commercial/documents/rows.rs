@@ -1082,3 +1082,83 @@ pub async fn resolve_party_alias(
         None => Ok(party_id),
     }
 }
+
+/// Whether this tenant has the sales-order tables (a tenant that applied only
+/// the document lane has not).
+pub async fn has_sales_orders(tx: &DatabaseTransaction) -> Result<bool, DocumentError> {
+    Ok(tx
+        .query_one(ru::stmt(
+            "SELECT to_regclass('sales_order_lines') IS NOT NULL AS has",
+            vec![],
+        ))
+        .await?
+        .map(|r| r.try_get::<bool>("", "has").unwrap_or(false))
+        .unwrap_or(false))
+}
+
+/// What the customer holds of each named sales-order line, delivered less
+/// returned, with the lines locked `FOR UPDATE` in id order so two invoices for
+/// one order line issue one after the other. A line of another entity, or an
+/// unknown one, is absent.
+pub async fn lock_sales_lines_held(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    sales_line_ids: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid, Decimal>, DocumentError> {
+    let ids: Vec<String> = sales_line_ids.iter().map(Uuid::to_string).collect();
+    let found = tx
+        .query_all(ru::stmt(
+            "SELECT sales_line_id::text AS id, (delivered_qty - returned_qty)::text AS held \
+             FROM sales_order_lines \
+             WHERE entity_id = $1::uuid AND sales_line_id = ANY($2::uuid[]) \
+             ORDER BY sales_line_id FOR UPDATE",
+            vec![entity_id.to_string().into(), ids.into()],
+        ))
+        .await?;
+    found
+        .iter()
+        .map(|r| {
+            let held = ru::req_str(r, "held")?
+                .parse()
+                .map_err(|_| DocumentError::dependency("held_decode"))?;
+            Ok((ru::req_uuid(r, "id")?, held))
+        })
+        .collect()
+}
+
+/// Per `source_line_ref`, the quantity other ISSUED invoices bill. A draft
+/// commits nothing, so it does not count here; it is checked when it issues.
+pub async fn issued_quantities_by_ref(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    except_header_id: &Uuid,
+    refs: &[String],
+) -> Result<std::collections::HashMap<String, Decimal>, DocumentError> {
+    let found = tx
+        .query_all(ru::stmt(
+            "SELECT l.source_line_ref AS source_line_ref, SUM(l.quantity)::text AS qty \
+             FROM commercial_lines_v2 l \
+             JOIN commercial_headers_v2 h ON h.header_id = l.header_id \
+             WHERE l.entity_id = $1::uuid \
+               AND l.source_line_ref LIKE 'sales-line:%' \
+               AND l.source_line_ref = ANY($2::text[]) \
+               AND h.document_kind = 'INVOICE' AND h.status = 'ISSUED' \
+               AND h.header_id <> $3::uuid \
+             GROUP BY l.source_line_ref",
+            vec![
+                entity_id.to_string().into(),
+                refs.to_vec().into(),
+                except_header_id.to_string().into(),
+            ],
+        ))
+        .await?;
+    found
+        .iter()
+        .map(|r| {
+            let qty = ru::req_str(r, "qty")?
+                .parse()
+                .map_err(|_| DocumentError::dependency("qty_decode"))?;
+            Ok((ru::req_str(r, "source_line_ref")?, qty))
+        })
+        .collect()
+}

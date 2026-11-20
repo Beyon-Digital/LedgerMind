@@ -37,6 +37,7 @@ use crate::finance::context::{self, AccountingDate, Quantity};
 
 use super::digest;
 use super::error::InventoryError;
+use super::lock_trace::{self, LockEvent};
 use super::posting;
 use super::rows;
 use super::types::*;
@@ -230,6 +231,9 @@ pub async fn lock_profile_for_posting(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
 ) -> Result<(), InventoryError> {
+    lock_trace::note(LockEvent::Profile {
+        entity_id: *entity_id,
+    });
     let profile = context::get_entity_profile(tx, *entity_id)
         .await?
         .ok_or_else(|| InventoryError::dependency("entity_profile_missing"))?;
@@ -251,6 +255,11 @@ pub async fn lock_balance(
     warehouse_id: &Uuid,
     location_id: &Uuid,
 ) -> Result<StockBalance, InventoryError> {
+    lock_trace::note(LockEvent::Balance {
+        item_id: *item_id,
+        warehouse_id: *warehouse_id,
+        location_id: *location_id,
+    });
     rows::ensure_balance(tx, entity_id, item_id, warehouse_id, location_id).await?;
     rows::get_balance_for_update(tx, entity_id, item_id, warehouse_id, location_id).await
 }

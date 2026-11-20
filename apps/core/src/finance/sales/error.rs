@@ -155,6 +155,16 @@ impl From<crate::finance::inventory::error::InventoryError> for SalesError {
     }
 }
 
+impl From<crate::finance::commercial::documents::DocumentError> for SalesError {
+    fn from(e: crate::finance::commercial::documents::DocumentError) -> Self {
+        SalesError::new(
+            e.code(),
+            format!("document:{}", e.reason()),
+            e.next_action(),
+        )
+    }
+}
+
 impl From<CommandError> for SalesError {
     fn from(e: CommandError) -> Self {
         SalesError::new(e.code(), format!("command:{}", e.reason()), e.next_action())

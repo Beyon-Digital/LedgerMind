@@ -205,6 +205,69 @@ async fn fiscal_year_key(
     }
 }
 
+/// The prefix of the `source_line_ref` of an invoice line drafted from a sales
+/// order (`sales-line:<order line id>`).
+const SALES_LINE_REF_PREFIX: &str = "sales-line:";
+
+/// Refuse an invoice whose lines, together with the other issued invoices for
+/// the same order line, bill more than the customer holds (delivered less
+/// returned): `invoice_exceeds_delivered:<invoice line ordinal>`. A line that
+/// names no order line of this entity is `sales_line_unknown:<ordinal>`. The
+/// order lines are locked for the rest of the issue, so two invoices for one
+/// order line cannot both pass. A tenant without the sales-order tables, and
+/// an invoice with no `sales-line:` reference, are not checked.
+async fn ensure_within_delivered(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    header_id: &Uuid,
+    lines: &[DocumentLine],
+) -> Result<(), DocumentError> {
+    let referencing: Vec<(&DocumentLine, &str)> = lines
+        .iter()
+        .filter_map(|l| {
+            l.source_line_ref
+                .as_deref()
+                .filter(|r| r.starts_with(SALES_LINE_REF_PREFIX))
+                .map(|r| (l, r))
+        })
+        .collect();
+    if referencing.is_empty() || !rows::has_sales_orders(tx).await? {
+        return Ok(());
+    }
+    let mut named = Vec::with_capacity(referencing.len());
+    for (line, reference) in &referencing {
+        let id = Uuid::parse_str(&reference[SALES_LINE_REF_PREFIX.len()..]).map_err(|_| {
+            DocumentError::forbidden(format!("sales_line_unknown:{}", line.ordinal))
+        })?;
+        named.push(id);
+    }
+    let mut distinct = named.clone();
+    distinct.sort();
+    distinct.dedup();
+    let held = rows::lock_sales_lines_held(tx, entity_id, &distinct).await?;
+    let refs: Vec<String> = referencing.iter().map(|(_, r)| r.to_string()).collect();
+    let issued = rows::issued_quantities_by_ref(tx, entity_id, header_id, &refs).await?;
+    let mut running: std::collections::HashMap<Uuid, Decimal> = std::collections::HashMap::new();
+    for ((line, reference), id) in referencing.iter().zip(&named) {
+        let Some(holds) = held.get(id) else {
+            return Err(DocumentError::forbidden(format!(
+                "sales_line_unknown:{}",
+                line.ordinal
+            )));
+        };
+        let billed = running.entry(*id).or_insert(Decimal::ZERO);
+        *billed += line.quantity;
+        let elsewhere = issued.get(*reference).copied().unwrap_or(Decimal::ZERO);
+        if *billed + elsewhere > *holds {
+            return Err(DocumentError::forbidden(format!(
+                "invoice_exceeds_delivered:{}",
+                line.ordinal
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Issue `spec.header_id` in one transaction. `inv` is the issue command;
 /// `envelope.posting` (set by the service for posting kinds) already made
 /// the UoW take the period `FOR SHARE` guards in lock order.
@@ -234,6 +297,12 @@ pub async fn issue_document(
     let lines = rows::list_lines(tx, &header.header_id).await?;
     if lines.is_empty() {
         return Err(DocumentError::forbidden("issue_requires_lines"));
+    }
+
+    // 2b. An invoice that bills sales-order lines never bills more than was
+    //     delivered.
+    if header.kind == DocumentKind::Invoice {
+        ensure_within_delivered(tx, &entity_id, &header.header_id, &lines).await?;
     }
 
     // 3. Entity/book/currency gates.

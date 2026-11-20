@@ -312,10 +312,13 @@ revenue.contract.position	PLANNED
 revenue.credit.issue	ALWAYS
 revenue.recognition.execute	ALWAYS
 revenue.schedule.scan	EXCLUDE
+sales.delivery.record	ALWAYS
+sales.delivery.return	ALWAYS
 sales.order.cancel	ALWAYS
 sales.order.close	ALWAYS
 sales.order.confirm	ALWAYS
 sales.order.create	PLANNED
+sales.order.invoice	PLANNED
 sales.order.update	PLANNED
 simulation.scenario.apply	EXCLUDE
 simulation.scenario.open	PLANNED

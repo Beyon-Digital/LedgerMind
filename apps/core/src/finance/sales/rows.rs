@@ -12,6 +12,7 @@ use sea_orm::{ConnectionTrait, DatabaseTransaction, QueryResult};
 use uuid::Uuid;
 
 use crate::finance::context::AccountingDate;
+use crate::finance::inventory::lock_trace::{self, LockEvent};
 
 use super::error::SalesError;
 use super::rowutil::{opt_dec, opt_str, opt_uuid, req_dec, req_i64, req_str, req_uuid, stmt, ts};
@@ -106,6 +107,10 @@ pub async fn get_order_for_update(
     entity_id: &Uuid,
     order_id: &Uuid,
 ) -> Result<Option<SalesOrder>, SalesError> {
+    lock_trace::note(LockEvent::Header {
+        table: "sales_orders",
+        id: *order_id,
+    });
     tx.query_one(stmt(
         &format!(
             "SELECT {ORDER_COLS} FROM sales_orders \
@@ -378,17 +383,26 @@ pub async fn list_lines_for_update(
     tx: &DatabaseTransaction,
     order_id: &Uuid,
 ) -> Result<Vec<SalesLine>, SalesError> {
-    tx.query_all(stmt(
-        &format!(
-            "SELECT {LINE_COLS} FROM sales_order_lines WHERE sales_order_id = $1::uuid \
-             ORDER BY seq FOR UPDATE"
-        ),
-        vec![order_id.to_string().into()],
-    ))
-    .await?
-    .iter()
-    .map(line_decode)
-    .collect()
+    let locked: Vec<SalesLine> = tx
+        .query_all(stmt(
+            &format!(
+                "SELECT {LINE_COLS} FROM sales_order_lines WHERE sales_order_id = $1::uuid \
+                 ORDER BY seq FOR UPDATE"
+            ),
+            vec![order_id.to_string().into()],
+        ))
+        .await?
+        .iter()
+        .map(line_decode)
+        .collect::<Result<_, _>>()?;
+    for line in &locked {
+        lock_trace::note(LockEvent::Line {
+            table: "sales_order_lines",
+            id: line.sales_line_id,
+            seq: line.seq,
+        });
+    }
+    Ok(locked)
 }
 
 /// Confirm resolves each stock line once: the item, its unit factor and, when
@@ -617,4 +631,276 @@ pub async fn outstanding_order_value(
         .await?
         .ok_or_else(|| SalesError::dependency("outstanding_orders_missing"))?;
     req_dec(&row, "total")
+}
+
+// ===========================================================================
+// sales_deliveries and sales_delivery_lines (append-only)
+// ===========================================================================
+
+const DELIVERY_COLS: &str = "delivery_id::text, entity_id::text, source_kind, \
+     sales_order_id::text, header_id::text, doc_kind, returns_delivery_id::text, delivery_ref, \
+     delivery_date::text, warehouse_id::text, book_id::text, source_document_id::text, \
+     created_command_id::text";
+
+fn delivery_decode(r: &QueryResult) -> Result<Delivery, SalesError> {
+    Ok(Delivery {
+        delivery_id: req_uuid(r, "delivery_id")?,
+        entity_id: req_uuid(r, "entity_id")?,
+        source_kind: req_str(r, "source_kind")?,
+        sales_order_id: opt_uuid(r, "sales_order_id")?,
+        header_id: opt_uuid(r, "header_id")?,
+        doc_kind: DeliveryKind::parse(&req_str(r, "doc_kind")?)
+            .ok_or_else(|| SalesError::dependency("doc_kind_decode"))?,
+        returns_delivery_id: opt_uuid(r, "returns_delivery_id")?,
+        delivery_ref: req_str(r, "delivery_ref")?,
+        delivery_date: req_date(r, "delivery_date")?,
+        warehouse_id: req_uuid(r, "warehouse_id")?,
+        book_id: req_uuid(r, "book_id")?,
+        source_document_id: opt_uuid(r, "source_document_id")?,
+        created_command_id: req_uuid(r, "created_command_id")?,
+    })
+}
+
+/// A delivery of this entity. One of another entity reads as unknown.
+pub async fn get_delivery(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    delivery_id: &Uuid,
+) -> Result<Option<Delivery>, SalesError> {
+    tx.query_one(stmt(
+        &format!(
+            "SELECT {DELIVERY_COLS} FROM sales_deliveries \
+             WHERE entity_id = $1::uuid AND delivery_id = $2::uuid"
+        ),
+        vec![entity_id.to_string().into(), delivery_id.to_string().into()],
+    ))
+    .await?
+    .map(|r| delivery_decode(&r))
+    .transpose()
+}
+
+pub async fn insert_delivery(tx: &DatabaseTransaction, d: &Delivery) -> Result<(), SalesError> {
+    tx.execute(stmt(
+        "INSERT INTO sales_deliveries (delivery_id, entity_id, source_kind, sales_order_id, \
+         header_id, doc_kind, returns_delivery_id, delivery_ref, delivery_date, warehouse_id, \
+         book_id, source_document_id, created_command_id) \
+         VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5::uuid,$6,$7::uuid,$8,$9::date,$10::uuid,\
+         $11::uuid,$12::uuid,$13::uuid)",
+        vec![
+            d.delivery_id.to_string().into(),
+            d.entity_id.to_string().into(),
+            d.source_kind.clone().into(),
+            opt_v(&d.sales_order_id),
+            opt_v(&d.header_id),
+            d.doc_kind.as_str().into(),
+            opt_v(&d.returns_delivery_id),
+            d.delivery_ref.clone().into(),
+            d.delivery_date.to_db_string().into(),
+            d.warehouse_id.to_string().into(),
+            d.book_id.to_string().into(),
+            opt_v(&d.source_document_id),
+            d.created_command_id.to_string().into(),
+        ],
+    ))
+    .await?;
+    Ok(())
+}
+
+const DELIVERY_LINE_COLS: &str = "delivery_line_id::text, entity_id::text, delivery_id::text, \
+     seq::text, sales_line_id::text, document_line_id::text, inv_item_id::text, \
+     location_id::text, qty::text, base_qty::text, value::text, movement_id::text, \
+     journal_id::text, returns_delivery_line_id::text";
+
+fn delivery_line_decode(r: &QueryResult) -> Result<DeliveryLine, SalesError> {
+    Ok(DeliveryLine {
+        delivery_line_id: req_uuid(r, "delivery_line_id")?,
+        entity_id: req_uuid(r, "entity_id")?,
+        delivery_id: req_uuid(r, "delivery_id")?,
+        seq: i32::try_from(req_i64(r, "seq")?).map_err(|_| SalesError::dependency("seq_decode"))?,
+        sales_line_id: opt_uuid(r, "sales_line_id")?,
+        document_line_id: opt_uuid(r, "document_line_id")?,
+        inv_item_id: opt_uuid(r, "inv_item_id")?,
+        location_id: opt_uuid(r, "location_id")?,
+        qty: req_dec(r, "qty")?,
+        base_qty: opt_dec(r, "base_qty")?,
+        value: opt_dec(r, "value")?,
+        movement_id: opt_uuid(r, "movement_id")?,
+        journal_id: opt_uuid(r, "journal_id")?,
+        returns_delivery_line_id: opt_uuid(r, "returns_delivery_line_id")?,
+    })
+}
+
+pub async fn insert_delivery_line(
+    tx: &DatabaseTransaction,
+    l: &DeliveryLine,
+) -> Result<(), SalesError> {
+    tx.execute(stmt(
+        "INSERT INTO sales_delivery_lines (delivery_line_id, entity_id, delivery_id, seq, \
+         sales_line_id, document_line_id, inv_item_id, location_id, qty, base_qty, value, \
+         movement_id, journal_id, returns_delivery_line_id) \
+         VALUES ($1::uuid,$2::uuid,$3::uuid,$4,$5::uuid,$6::uuid,$7::uuid,$8::uuid,$9::numeric,\
+         $10::numeric,$11::numeric,$12::uuid,$13::uuid,$14::uuid)",
+        vec![
+            l.delivery_line_id.to_string().into(),
+            l.entity_id.to_string().into(),
+            l.delivery_id.to_string().into(),
+            l.seq.into(),
+            opt_v(&l.sales_line_id),
+            opt_v(&l.document_line_id),
+            opt_v(&l.inv_item_id),
+            opt_v(&l.location_id),
+            l.qty.to_string().into(),
+            l.base_qty.map(|d| d.to_string()).into(),
+            l.value.map(|d| d.to_string()).into(),
+            opt_v(&l.movement_id),
+            opt_v(&l.journal_id),
+            opt_v(&l.returns_delivery_line_id),
+        ],
+    ))
+    .await?;
+    Ok(())
+}
+
+pub async fn list_delivery_lines(
+    tx: &DatabaseTransaction,
+    delivery_id: &Uuid,
+) -> Result<Vec<DeliveryLine>, SalesError> {
+    tx.query_all(stmt(
+        &format!(
+            "SELECT {DELIVERY_LINE_COLS} FROM sales_delivery_lines \
+             WHERE delivery_id = $1::uuid ORDER BY seq"
+        ),
+        vec![delivery_id.to_string().into()],
+    ))
+    .await?
+    .iter()
+    .map(delivery_line_decode)
+    .collect()
+}
+
+/// How many documents of `kind` the order already has: the next one's place
+/// in its default reference. The caller holds the order's lock.
+pub async fn count_order_deliveries(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    order_id: &Uuid,
+    kind: DeliveryKind,
+) -> Result<i64, SalesError> {
+    let row = tx
+        .query_one(stmt(
+            "SELECT count(*)::text AS n FROM sales_deliveries \
+             WHERE entity_id = $1::uuid AND sales_order_id = $2::uuid AND doc_kind = $3",
+            vec![
+                entity_id.to_string().into(),
+                order_id.to_string().into(),
+                kind.as_str().into(),
+            ],
+        ))
+        .await?
+        .ok_or_else(|| SalesError::dependency("delivery_count_missing"))?;
+    req_i64(&row, "n")
+}
+
+/// Whether the order already has a document of `kind` under this reference
+/// (compared without case). The caller holds the order's lock, so two
+/// commands cannot both find it free.
+pub async fn delivery_ref_in_use(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    order_id: &Uuid,
+    kind: DeliveryKind,
+    delivery_ref: &str,
+) -> Result<bool, SalesError> {
+    Ok(tx
+        .query_one(stmt(
+            "SELECT 1 AS one FROM sales_deliveries \
+             WHERE entity_id = $1::uuid AND sales_order_id = $2::uuid AND doc_kind = $3 \
+               AND upper(delivery_ref) = upper($4)",
+            vec![
+                entity_id.to_string().into(),
+                order_id.to_string().into(),
+                kind.as_str().into(),
+                delivery_ref.to_string().into(),
+            ],
+        ))
+        .await?
+        .is_some())
+}
+
+/// What earlier returns have taken back of each delivery line: quantity and
+/// value. A line with no return is absent.
+pub async fn returned_totals(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    delivery_line_ids: &[Uuid],
+) -> Result<HashMap<Uuid, (Decimal, Decimal)>, SalesError> {
+    if delivery_line_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids: Vec<String> = delivery_line_ids.iter().map(Uuid::to_string).collect();
+    tx.query_all(stmt(
+        "SELECT returns_delivery_line_id::text AS line_id, SUM(qty)::text AS qty, \
+                COALESCE(SUM(value), 0)::text AS value \
+         FROM sales_delivery_lines \
+         WHERE entity_id = $1::uuid AND returns_delivery_line_id = ANY($2::uuid[]) \
+         GROUP BY returns_delivery_line_id",
+        vec![entity_id.to_string().into(), ids.into()],
+    ))
+    .await?
+    .iter()
+    .map(|r| {
+        Ok((
+            req_uuid(r, "line_id")?,
+            (req_dec(r, "qty")?, req_dec(r, "value")?),
+        ))
+    })
+    .collect()
+}
+
+// ===========================================================================
+// invoiced quantity (derived from the invoices' own lines)
+// ===========================================================================
+
+/// The reference an invoice line carries to name the order line it bills.
+pub fn sales_line_ref(sales_line_id: &Uuid) -> String {
+    format!("{SALES_LINE_REF_PREFIX}{sales_line_id}")
+}
+
+/// `source_line_ref` of an invoice line that bills a sales-order line.
+pub const SALES_LINE_REF_PREFIX: &str = "sales-line:";
+
+/// Per order line, the quantity on live (`DRAFT` and `ISSUED`) invoices that
+/// reference it. A discarded draft no longer counts, and a voided invoice
+/// never does. Lines nothing bills are absent.
+pub async fn invoiced_quantities(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    sales_line_ids: &[Uuid],
+) -> Result<HashMap<Uuid, Decimal>, SalesError> {
+    if sales_line_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let refs: Vec<String> = sales_line_ids.iter().map(sales_line_ref).collect();
+    tx.query_all(stmt(
+        "SELECT l.source_line_ref AS source_line_ref, SUM(l.quantity)::text AS qty \
+         FROM commercial_lines_v2 l \
+         JOIN commercial_headers_v2 h ON h.header_id = l.header_id \
+         WHERE l.entity_id = $1::uuid \
+           AND l.source_line_ref LIKE 'sales-line:%' \
+           AND l.source_line_ref = ANY($2::text[]) \
+           AND h.document_kind = 'INVOICE' AND h.status IN ('DRAFT', 'ISSUED') \
+         GROUP BY l.source_line_ref",
+        vec![entity_id.to_string().into(), refs.into()],
+    ))
+    .await?
+    .iter()
+    .map(|r| {
+        let reference = req_str(r, "source_line_ref")?;
+        let id = reference
+            .strip_prefix(SALES_LINE_REF_PREFIX)
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .ok_or_else(|| SalesError::dependency("source_line_ref_decode"))?;
+        Ok((id, req_dec(r, "qty")?))
+    })
+    .collect()
 }

@@ -821,6 +821,12 @@ pub async fn get_receipt_for_update(
     entity_id: &Uuid,
     receipt_id: &Uuid,
 ) -> Result<Option<ReceiptView>, ProcurementError> {
+    crate::finance::inventory::lock_trace::note(
+        crate::finance::inventory::lock_trace::LockEvent::Header {
+            table: "proc_receipts",
+            id: *receipt_id,
+        },
+    );
     let row = tx
         .query_one(ru::stmt(
             "SELECT receipt_id::text AS receipt_id, entity_id::text AS entity_id, \

@@ -3,9 +3,15 @@
 //! both `tests/inventory_orders_db.rs` (any Postgres, proptest drives the
 //! generated scenarios) and `tests-container/tests/inventory_orders.rs` (Docker
 //! suite, which walks the same scenario space exhaustively). It reuses that
-//! file's tenant, world and plumbing.
+//! file's tenant, world and plumbing. Slice S7 (deliveries, returns and the
+//! invoice from an order) extends it in the child module
+//! `sales_deliveries_cases.rs`.
 
 use super::*;
+
+/// Deliveries, returns and the invoice drafted from an order (slice S7).
+#[path = "sales_deliveries_cases.rs"]
+pub mod deliveries;
 
 use core_lib::finance::sales::digest as sales_digest;
 use core_lib::finance::sales::orders as sales_orders;
@@ -590,6 +596,82 @@ fn p7_specs(s6: &S6, ml: &[Ml]) -> Vec<sty::SalesLineSpec> {
         .collect()
 }
 
+/// Where one line's reservation is in the model.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Rs {
+    Active,
+    Consumed,
+    Released,
+}
+
+impl Rs {
+    fn name(self) -> &'static str {
+        match self {
+            Rs::Active => "ACTIVE",
+            Rs::Consumed => "CONSUMED",
+            Rs::Released => "RELEASED",
+        }
+    }
+}
+
+/// One line's reservation: its state and what it still holds, in base units.
+#[derive(Clone, Copy, Debug)]
+struct Res {
+    state: Rs,
+    outstanding: i64,
+}
+
+/// What a delivery does to the line's reservation, written independently of
+/// the lane: a reservation that covers the quantity is drawn on (and consumed
+/// when it empties); one that holds less is released and the line draws on
+/// unreserved stock; one that is no longer active changes nothing.
+fn res_after_delivery(res: &mut Option<Res>, base: i64) {
+    if let Some(r) = res {
+        if r.state == Rs::Active {
+            if r.outstanding >= base {
+                r.outstanding -= base;
+                if r.outstanding == 0 {
+                    r.state = Rs::Consumed;
+                }
+            } else {
+                *r = Res {
+                    state: Rs::Released,
+                    outstanding: 0,
+                };
+            }
+        }
+    }
+}
+
+/// Cancel and close release what an order still holds in reservations.
+fn res_after_end(res: &mut [Option<Res>]) {
+    for r in res.iter_mut().flatten() {
+        if r.state == Rs::Active {
+            *r = Res {
+                state: Rs::Released,
+                outstanding: 0,
+            };
+        }
+    }
+}
+
+/// One delivery the model has seen: its id and its lines.
+#[derive(Clone)]
+struct Dl {
+    id: Uuid,
+    lines: Vec<DlLine>,
+}
+
+/// One line of a model delivery: the order line index, the delivery line's id,
+/// the quantity and how much of it has come back.
+#[derive(Clone)]
+struct DlLine {
+    idx: usize,
+    id: Uuid,
+    qty: i64,
+    returned: i64,
+}
+
 /// What the database must show for the order after every step.
 #[allow(clippy::too_many_arguments)]
 async fn p7_verify(
@@ -601,7 +683,7 @@ async fn p7_verify(
     life: Life,
     version: i64,
     confirmed: bool,
-    reserving: bool,
+    res: &[Option<Res>],
     what: &str,
 ) {
     let (header, lines) = order_and_lines(reg, t, order).await;
@@ -694,17 +776,14 @@ async fn p7_verify(
     .await;
     let n = header.event_seq;
     assert_eq!(events, format!("{n}:{n}:{n}"), "{what}: event journal");
-    // Reservations: earmarked from confirm to the end, then released.
-    let live_reservation =
-        reserving && confirmed && !matches!(life, Life::Closed | Life::Cancelled);
-    let expected_reserved: i64 = if live_reservation {
-        ml.iter()
-            .filter(|l| l.kind.is_stock())
-            .map(|l| l.ordered * l.kind.per())
-            .sum()
-    } else {
-        0
-    };
+    // Reservations: earmarked at confirm, drawn on by deliveries, released by
+    // cancel and close, as the model says.
+    let expected_reserved: i64 = res
+        .iter()
+        .flatten()
+        .filter(|r| r.state == Rs::Active)
+        .map(|r| r.outstanding)
+        .sum();
     let held = scalar(
         reg,
         t,
@@ -718,32 +797,20 @@ async fn p7_verify(
         dec(expected_reserved),
         "{what}: reserved at the site"
     );
-    for (db, m) in lines.iter().zip(ml) {
-        match (
-            reserving && confirmed && m.kind.is_stock(),
-            db.reservation_id,
-        ) {
-            (true, Some(reservation)) => {
+    for (db, expected) in lines.iter().zip(res) {
+        match (expected, db.reservation_id) {
+            (Some(r), Some(reservation)) => {
                 let state = reservation_state(reg, t, reservation).await;
                 let (name, outstanding) = state.split_once(':').unwrap();
-                if live_reservation {
-                    assert_eq!(name, "ACTIVE", "{what}: reservation");
-                    assert_eq!(
-                        d(outstanding),
-                        dec(m.ordered * m.kind.per()),
-                        "{what}: reserved qty"
-                    );
-                } else {
-                    assert_eq!(name, "RELEASED", "{what}: reservation released");
-                    assert_eq!(
-                        d(outstanding),
-                        Decimal::ZERO,
-                        "{what}: nothing left reserved"
-                    );
-                }
+                assert_eq!(name, r.state.name(), "{what}: reservation state");
+                assert_eq!(
+                    d(outstanding),
+                    dec(r.outstanding),
+                    "{what}: reserved qty outstanding"
+                );
             }
-            (false, None) => {}
-            (expected, found) => panic!("{what}: reservation {found:?} but expected {expected}"),
+            (None, None) => {}
+            (expected, found) => panic!("{what}: reservation {found:?} but expected {expected:?}"),
         }
     }
 }
@@ -773,8 +840,11 @@ pub async fn p7_case(reg: &DbRegistry, t: &Tenant, w: &World, s6: &S6, sc: &P7Sc
     let mut life = Life::Draft;
     let mut version = 1i64;
     let mut confirmed = false;
+    // The model of each line's reservation and of every delivery made.
+    let mut res: Vec<Option<Res>> = vec![None; ml.len()];
+    let mut dels: Vec<Dl> = Vec::new();
     p7_verify(
-        reg, t, order, site, &ml, life, version, confirmed, sc.reserve, "created",
+        reg, t, order, site, &ml, life, version, confirmed, &res, "created",
     )
     .await;
 
@@ -782,6 +852,7 @@ pub async fn p7_case(reg: &DbRegistry, t: &Tenant, w: &World, s6: &S6, sc: &P7Sc
         let tag = format!("p7-{n}-{step}");
         let what = format!("step {step} op {} on {sc:?}", op % 6);
         let before = snapshot(reg, t, order, Some(site)).await;
+        let stock_before = stock_state(reg, t, site).await;
         let idx = usize::from(li) % ml.len();
         let qty = i64::from(q % 6) + 1;
         let expected_version = (q % 3 == 0).then_some(version);
@@ -800,6 +871,17 @@ pub async fn p7_case(reg: &DbRegistry, t: &Tenant, w: &World, s6: &S6, sc: &P7Sc
                     life = Life::Confirmed;
                     version += 1;
                     confirmed = true;
+                    if sc.reserve {
+                        res = ml
+                            .iter()
+                            .map(|l| {
+                                l.kind.is_stock().then(|| Res {
+                                    state: Rs::Active,
+                                    outstanding: l.ordered * l.kind.per(),
+                                })
+                            })
+                            .collect();
+                    }
                 } else {
                     let got = refusal(&r, &what);
                     reason_starts(
@@ -813,23 +895,46 @@ pub async fn p7_case(reg: &DbRegistry, t: &Tenant, w: &World, s6: &S6, sc: &P7Sc
             }
             // deliver
             1 => {
-                let r = apply(
+                // A real delivery: stock leaves, the reservation is drawn on,
+                // the counters advance.
+                let r = sales_service::record_delivery(
                     reg,
-                    t,
-                    order,
-                    CounterKind::Delivery,
-                    &[delta(order, idx + 1, qty)],
+                    &t.ctx,
+                    &tag,
+                    p7_delivery_spec(w, order, site, idx + 1, qty),
                 )
                 .await;
                 let allowed = matches!(life, Life::Confirmed | Life::Partial);
                 if allowed && qty <= ml[idx].outstanding() {
-                    r.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    let result = committed(&r, &what);
                     ml[idx].delivered += qty;
                     life = derive(life, &ml);
                     version += 1;
+                    let base = qty * ml[idx].kind.per();
+                    let reserved_before = reserved_total(&res);
+                    res_after_delivery(&mut res[idx], base);
+                    let reserved_delta = reserved_total(&res) - reserved_before;
+                    dels.push(Dl {
+                        id: json_uuid(&result["delivery"]["delivery_id"]),
+                        lines: vec![DlLine {
+                            idx,
+                            id: json_uuid(&result["lines"][0]["delivery_line_id"]),
+                            qty,
+                            returned: 0,
+                        }],
+                    });
+                    let drop = if ml[idx].kind.is_stock() { base } else { 0 };
+                    assert_stock(
+                        &format!("{what}: the stock that left, at cost"),
+                        &stock_state(reg, t, site).await,
+                        &stock_before,
+                        -drop,
+                        -drop * UNIT_COST,
+                        reserved_delta,
+                        1,
+                    );
                 } else {
-                    let e = r.expect_err(&what);
-                    let got = (e.code().to_string(), e.reason().to_string());
+                    let got = refusal(&r, &what);
                     if allowed {
                         reason_starts(
                             &got,
@@ -846,43 +951,91 @@ pub async fn p7_case(reg: &DbRegistry, t: &Tenant, w: &World, s6: &S6, sc: &P7Sc
                         );
                     }
                     assert_eq!(snapshot(reg, t, order, Some(site)).await, before, "{what}");
+                    assert_eq!(stock_state(reg, t, site).await, stock_before, "{what}");
                 }
             }
             // return
             2 => {
-                let r = apply(
-                    reg,
-                    t,
-                    order,
-                    CounterKind::Return,
-                    &[delta(order, idx + 1, qty)],
-                )
-                .await;
+                // Against the latest delivery of the line; with none, against
+                // a delivery that does not exist.
+                let target = dels
+                    .iter()
+                    .rev()
+                    .find_map(|dl| dl.lines.iter().find(|l| l.idx == idx).map(|l| (dl, l)));
+                let r = match target {
+                    Some((dl, line)) => {
+                        sales_service::return_delivery(
+                            reg,
+                            &t.ctx,
+                            &tag,
+                            p7_return_spec(w, dl.id, line.id, qty),
+                        )
+                        .await
+                    }
+                    None => {
+                        sales_service::return_delivery(
+                            reg,
+                            &t.ctx,
+                            &tag,
+                            p7_return_spec(w, Uuid::new_v4(), Uuid::new_v4(), qty),
+                        )
+                        .await
+                    }
+                };
                 let allowed = life.is_live() || life == Life::Closed;
-                if allowed && qty <= ml[idx].net() {
-                    r.unwrap_or_else(|e| panic!("{what}: {e:?}"));
-                    ml[idx].returned += qty;
-                    life = derive(life, &ml);
-                    version += 1;
-                } else {
-                    let e = r.expect_err(&what);
-                    let got = (e.code().to_string(), e.reason().to_string());
-                    if allowed {
-                        reason_starts(
-                            &got,
-                            "INSUFFICIENT_RESIDUAL",
-                            "return_exceeds_delivered:",
-                            &what,
-                        );
-                    } else {
-                        reason_starts(
-                            &got,
-                            "FORBIDDEN",
-                            &format!("order_not_returnable:{}", life.name()),
-                            &what,
+                match target {
+                    Some((_, line)) if allowed && qty <= line.qty - line.returned => {
+                        let target_id = line.id;
+                        committed(&r, &what);
+                        ml[idx].returned += qty;
+                        life = derive(life, &ml);
+                        version += 1;
+                        for dl in dels.iter_mut() {
+                            for l in dl.lines.iter_mut().filter(|l| l.id == target_id) {
+                                l.returned += qty;
+                            }
+                        }
+                        let back = if ml[idx].kind.is_stock() {
+                            qty * ml[idx].kind.per()
+                        } else {
+                            0
+                        };
+                        assert_stock(
+                            &format!("{what}: the stock that came back, at the value it left with"),
+                            &stock_state(reg, t, site).await,
+                            &stock_before,
+                            back,
+                            back * UNIT_COST,
+                            0,
+                            1,
                         );
                     }
-                    assert_eq!(snapshot(reg, t, order, Some(site)).await, before, "{what}");
+                    None => {
+                        let got = refusal(&r, &what);
+                        assert_eq!(got.0, "RESOURCE_NOT_FOUND", "{what}: {got:?}");
+                        assert_eq!(snapshot(reg, t, order, Some(site)).await, before, "{what}");
+                        assert_eq!(stock_state(reg, t, site).await, stock_before, "{what}");
+                    }
+                    Some(_) => {
+                        let got = refusal(&r, &what);
+                        if allowed {
+                            reason_starts(
+                                &got,
+                                "INSUFFICIENT_RESIDUAL",
+                                "return_exceeds_delivered:",
+                                &what,
+                            );
+                        } else {
+                            reason_starts(
+                                &got,
+                                "FORBIDDEN",
+                                &format!("order_not_returnable:{}", life.name()),
+                                &what,
+                            );
+                        }
+                        assert_eq!(snapshot(reg, t, order, Some(site)).await, before, "{what}");
+                        assert_eq!(stock_state(reg, t, site).await, stock_before, "{what}");
+                    }
                 }
             }
             // cancel
@@ -901,6 +1054,7 @@ pub async fn p7_case(reg: &DbRegistry, t: &Tenant, w: &World, s6: &S6, sc: &P7Sc
                     }
                     life = Life::Cancelled;
                     version += 1;
+                    res_after_end(&mut res);
                 } else {
                     let got = refusal(&r, &what);
                     reason_starts(
@@ -928,6 +1082,7 @@ pub async fn p7_case(reg: &DbRegistry, t: &Tenant, w: &World, s6: &S6, sc: &P7Sc
                     }
                     life = Life::Closed;
                     version += 1;
+                    res_after_end(&mut res);
                 } else {
                     let got = refusal(&r, &what);
                     reason_starts(
@@ -979,10 +1134,100 @@ pub async fn p7_case(reg: &DbRegistry, t: &Tenant, w: &World, s6: &S6, sc: &P7Sc
             }
         }
         p7_verify(
-            reg, t, order, site, &ml, life, version, confirmed, sc.reserve, &what,
+            reg, t, order, site, &ml, life, version, confirmed, &res, &what,
         )
         .await;
     }
+}
+
+/// A one-line delivery spec of the order's line `seq` from `site`.
+fn p7_delivery_spec(
+    w: &World,
+    order: Uuid,
+    site: Uuid,
+    seq: usize,
+    qty: i64,
+) -> sty::DeliveryRecordSpec {
+    sty::DeliveryRecordSpec {
+        sales_order_id: order,
+        book_id: w.book,
+        delivery_ref: None,
+        delivery_date: day(),
+        warehouse_id: site,
+        release_reservations: false,
+        lines: vec![sty::DeliveryLineSpec {
+            sales_line_id: line_id(order, seq),
+            qty: dec(qty),
+            location_id: None,
+        }],
+    }
+}
+
+/// A one-line return spec of a delivery line.
+fn p7_return_spec(
+    w: &World,
+    delivery: Uuid,
+    delivery_line: Uuid,
+    qty: i64,
+) -> sty::DeliveryReturnSpec {
+    sty::DeliveryReturnSpec {
+        delivery_id: delivery,
+        book_id: w.book,
+        delivery_ref: None,
+        return_date: day(),
+        lines: vec![sty::DeliveryReturnLineSpec {
+            delivery_line_id: delivery_line,
+            qty: dec(qty),
+        }],
+    }
+}
+
+/// What a site's stock looks like: movements, physical quantity, value and
+/// reserved quantity, and the journals of the book, as one comparable string.
+async fn stock_state(reg: &DbRegistry, t: &Tenant, site: Uuid) -> String {
+    scalar(
+        reg,
+        t,
+        &format!(
+            "SELECT (SELECT count(*) FROM inv_stock_movements WHERE warehouse_id = '{site}') \
+             || ':' || COALESCE((SELECT sum(qty_physical) FROM inv_stock_balances WHERE warehouse_id = '{site}'), 0) \
+             || ':' || COALESCE((SELECT sum(value) FROM inv_stock_balances WHERE warehouse_id = '{site}'), 0) \
+             || ':' || COALESCE((SELECT sum(qty_reserved) FROM inv_stock_balances WHERE warehouse_id = '{site}'), 0) \
+             || ':' || (SELECT count(*) FROM book_journals)"
+        ),
+    )
+    .await
+}
+
+/// Assert that `stock_state` moved from `before` to `actual` by exactly the
+/// physical quantity, value and reserved quantity given, and by `movements`
+/// movements with one journal each (a step that moves no stock writes neither).
+fn assert_stock(
+    what: &str,
+    actual: &str,
+    before: &str,
+    qty: i64,
+    value: i64,
+    reserved: i64,
+    movements: i64,
+) {
+    let parse = |s: &str| -> Vec<Decimal> { s.split(':').map(d).collect() };
+    let (a, b) = (parse(actual), parse(before));
+    let moved = if qty == 0 && value == 0 { 0 } else { movements };
+    assert_eq!(a[0] - b[0], dec(moved), "{what}: movements written");
+    assert_eq!(a[1] - b[1], dec(qty), "{what}: physical quantity");
+    assert_eq!(a[2] - b[2], dec(value), "{what}: stock value");
+    assert_eq!(a[3] - b[3], dec(reserved), "{what}: reserved quantity");
+    assert_eq!(a[4] - b[4], dec(moved), "{what}: journals written");
+}
+
+/// What the model's reservations hold in all, in base units.
+fn reserved_total(res: &[Option<Res>]) -> i64 {
+    res.iter()
+        .flatten()
+        .filter(|r| r.state == Rs::Active)
+        .map(|r| r.outstanding)
+        .sum()
 }
 
 impl P7Scenario {
@@ -1093,6 +1338,7 @@ pub struct S6Foreign {
     party: Uuid,
     catalog: Uuid,
     order: Uuid,
+    line: Uuid,
     book: Uuid,
 }
 
@@ -1130,6 +1376,7 @@ pub async fn s6_foreign_setup(reg: &DbRegistry, t: &Tenant, w: &World) -> S6Fore
         party,
         catalog,
         order,
+        line,
         book,
     }
 }

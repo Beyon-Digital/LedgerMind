@@ -66,6 +66,7 @@ pub enum OrderEventKind {
     Confirmed,
     Delivered,
     Returned,
+    Invoiced,
     Cancelled,
     Closed,
     ReservationReleased,
@@ -79,6 +80,7 @@ impl OrderEventKind {
             Self::Confirmed => "CONFIRMED",
             Self::Delivered => "DELIVERED",
             Self::Returned => "RETURNED",
+            Self::Invoiced => "INVOICED",
             Self::Cancelled => "CANCELLED",
             Self::Closed => "CLOSED",
             Self::ReservationReleased => "RESERVATION_RELEASED",
@@ -256,4 +258,135 @@ impl CreditWarning {
     pub fn exposure(&self) -> Decimal {
         self.open_receivables + self.open_orders
     }
+}
+
+// ---------------------------------------------------------------------------
+// Deliveries
+// ---------------------------------------------------------------------------
+
+/// What a `sales_deliveries` row is: goods leaving, or a correction bringing
+/// some of them back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryKind {
+    Delivery,
+    Return,
+}
+
+impl DeliveryKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Delivery => "DELIVERY",
+            Self::Return => "RETURN",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "DELIVERY" => Some(Self::Delivery),
+            "RETURN" => Some(Self::Return),
+            _ => None,
+        }
+    }
+}
+
+/// A delivery or a delivery return. Append-only: a wrong delivery is corrected
+/// by a return, never edited.
+#[derive(Debug, Clone)]
+pub struct Delivery {
+    pub delivery_id: Uuid,
+    pub entity_id: Uuid,
+    /// `SALES_ORDER` or `INVOICE`.
+    pub source_kind: String,
+    pub sales_order_id: Option<Uuid>,
+    pub header_id: Option<Uuid>,
+    pub doc_kind: DeliveryKind,
+    /// The delivery a return corrects.
+    pub returns_delivery_id: Option<Uuid>,
+    pub delivery_ref: String,
+    pub delivery_date: AccountingDate,
+    pub warehouse_id: Uuid,
+    pub book_id: Uuid,
+    /// The stock lane's source document for the movements, when any line moved
+    /// stock.
+    pub source_document_id: Option<Uuid>,
+    pub created_command_id: Uuid,
+}
+
+/// One line of a delivery. A stock line names its movement, its journal and
+/// the value that left (or came back); a line whose item is not tracked in
+/// stock is quantity only.
+#[derive(Debug, Clone)]
+pub struct DeliveryLine {
+    pub delivery_line_id: Uuid,
+    pub entity_id: Uuid,
+    pub delivery_id: Uuid,
+    pub seq: i32,
+    pub sales_line_id: Option<Uuid>,
+    pub document_line_id: Option<Uuid>,
+    pub inv_item_id: Option<Uuid>,
+    pub location_id: Option<Uuid>,
+    /// In the order line's unit.
+    pub qty: Decimal,
+    /// In the stock item's base unit.
+    pub base_qty: Option<Decimal>,
+    pub value: Option<Decimal>,
+    pub movement_id: Option<Uuid>,
+    pub journal_id: Option<Uuid>,
+    /// The delivery line a return line corrects.
+    pub returns_delivery_line_id: Option<Uuid>,
+}
+
+/// One order line of a delivery, with the quantity in the line's unit. A stock
+/// line leaves from `location_id`, or from the warehouse's default location.
+#[derive(Debug, Clone)]
+pub struct DeliveryLineSpec {
+    pub sales_line_id: Uuid,
+    pub qty: Decimal,
+    pub location_id: Option<Uuid>,
+}
+
+/// `sales.delivery.record` — deliver part or all of what a confirmed order has
+/// outstanding from one warehouse, in the order's own book.
+#[derive(Debug, Clone)]
+pub struct DeliveryRecordSpec {
+    pub sales_order_id: Uuid,
+    pub book_id: Uuid,
+    /// The person's own reference (a delivery note number). `None` numbers the
+    /// delivery after its order.
+    pub delivery_ref: Option<String>,
+    pub delivery_date: AccountingDate,
+    pub warehouse_id: Uuid,
+    /// A line reserved at another site is refused unless the person chooses
+    /// to release that reservation in this same action.
+    pub release_reservations: bool,
+    pub lines: Vec<DeliveryLineSpec>,
+}
+
+/// One delivery line brought back, in the order line's unit.
+#[derive(Debug, Clone)]
+pub struct DeliveryReturnLineSpec {
+    pub delivery_line_id: Uuid,
+    pub qty: Decimal,
+}
+
+/// `sales.delivery.return` — take part or all of a delivery back into the
+/// warehouse it left, at the value it left with.
+#[derive(Debug, Clone)]
+pub struct DeliveryReturnSpec {
+    pub delivery_id: Uuid,
+    pub book_id: Uuid,
+    pub delivery_ref: Option<String>,
+    pub return_date: AccountingDate,
+    pub lines: Vec<DeliveryReturnLineSpec>,
+}
+
+/// `sales.order.invoice` — draft one invoice for everything delivered and not
+/// yet invoiced.
+#[derive(Debug, Clone)]
+pub struct InvoiceFromOrderSpec {
+    pub sales_order_id: Uuid,
+    pub series_id: Option<Uuid>,
+    pub payment_terms_id: Option<Uuid>,
+    pub due_date: Option<AccountingDate>,
+    pub memo: Option<String>,
 }

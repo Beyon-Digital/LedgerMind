@@ -22,6 +22,7 @@ use crate::finance::posting;
 use crate::render::format_money;
 
 use super::error::InventoryError;
+use super::lock_trace::{self, LockEvent};
 
 fn journal_line(account_number: &str, debit: &Decimal, credit: &Decimal) -> Value {
     serde_json::json!({
@@ -47,6 +48,7 @@ pub async fn commit_journal(
     lines: Vec<Value>,
     journal_key: &str,
 ) -> Result<(Uuid, String), InventoryError> {
+    lock_trace::note(LockEvent::Journal);
     let payload = serde_json::json!({
         "book_id": book_id.to_string(),
         "accounting_date": accounting_date.to_db_string(),

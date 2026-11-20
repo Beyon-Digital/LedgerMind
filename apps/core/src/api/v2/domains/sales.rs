@@ -1,4 +1,5 @@
-//! HC04 typed v2 surface, sales domain: the sales order commands.
+//! HC04 typed v2 surface, sales domain: the sales order commands, deliveries,
+//! delivery returns and the invoice drafted from an order.
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -15,8 +16,9 @@ use crate::api::v2::wire::{
 };
 use crate::finance::sales::service;
 use crate::finance::sales::types::{
-    SalesLineSpec, SalesOrderCancelSpec, SalesOrderCloseSpec, SalesOrderConfirmSpec,
-    SalesOrderCreateSpec, SalesOrderUpdateSpec,
+    DeliveryLineSpec, DeliveryRecordSpec, DeliveryReturnLineSpec, DeliveryReturnSpec,
+    InvoiceFromOrderSpec, SalesLineSpec, SalesOrderCancelSpec, SalesOrderCloseSpec,
+    SalesOrderConfirmSpec, SalesOrderCreateSpec, SalesOrderUpdateSpec,
 };
 use crate::AppState;
 
@@ -145,8 +147,94 @@ async fn c_sales_order_close(
     .await
 }
 
+fn decode_delivery_line(v: &Value) -> Result<DeliveryLineSpec, ApiErr> {
+    Ok(DeliveryLineSpec {
+        sales_line_id: uuid_field(v, "sales_line_id")?,
+        qty: decimal_field(v, "qty")?,
+        location_id: opt_uuid_field(v, "location_id")?,
+    })
+}
+
+fn decode_return_line(v: &Value) -> Result<DeliveryReturnLineSpec, ApiErr> {
+    Ok(DeliveryReturnLineSpec {
+        delivery_line_id: uuid_field(v, "delivery_line_id")?,
+        qty: decimal_field(v, "qty")?,
+    })
+}
+
+async fn c_sales_delivery_record(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, "sales.delivery.record", |c| {
+        Box::pin(async move {
+            let v = c.payload;
+            let spec = DeliveryRecordSpec {
+                sales_order_id: c.uuid("sales_order_id")?,
+                book_id: c.uuid("book_id")?,
+                delivery_ref: c.opt_string("delivery_ref")?,
+                delivery_date: c.date("delivery_date")?,
+                warehouse_id: c.uuid("warehouse_id")?,
+                release_reservations: opt_bool_field(v, "release_reservations")?.unwrap_or(false),
+                lines: list_field(v, "lines", decode_delivery_line)?,
+            };
+            Ok(service::record_delivery(c.registry, c.ctx, c.key(), spec).await?)
+        })
+    })
+    .await
+}
+
+async fn c_sales_delivery_return(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, "sales.delivery.return", |c| {
+        Box::pin(async move {
+            let spec = DeliveryReturnSpec {
+                delivery_id: c.uuid("delivery_id")?,
+                book_id: c.uuid("book_id")?,
+                delivery_ref: c.opt_string("delivery_ref")?,
+                return_date: c.date("return_date")?,
+                lines: list_field(c.payload, "lines", decode_return_line)?,
+            };
+            Ok(service::return_delivery(c.registry, c.ctx, c.key(), spec).await?)
+        })
+    })
+    .await
+}
+
+async fn c_sales_order_invoice(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, "sales.order.invoice", |c| {
+        Box::pin(async move {
+            let spec = InvoiceFromOrderSpec {
+                sales_order_id: c.uuid("sales_order_id")?,
+                series_id: c.opt_uuid("series_id")?,
+                payment_terms_id: c.opt_uuid("payment_terms_id")?,
+                due_date: c.opt_date("due_date")?,
+                memo: c.opt_string("memo")?,
+            };
+            Ok(service::invoice_order(c.registry, c.ctx, c.key(), spec).await?)
+        })
+    })
+    .await
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route(
+            "/api/v2/finance/commands/sales.delivery.record",
+            post(c_sales_delivery_record),
+        )
+        .route(
+            "/api/v2/finance/commands/sales.delivery.return",
+            post(c_sales_delivery_return),
+        )
         .route(
             "/api/v2/finance/commands/sales.order.cancel",
             post(c_sales_order_cancel),
@@ -162,6 +250,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/commands/sales.order.create",
             post(c_sales_order_create),
+        )
+        .route(
+            "/api/v2/finance/commands/sales.order.invoice",
+            post(c_sales_order_invoice),
         )
         .route(
             "/api/v2/finance/commands/sales.order.update",

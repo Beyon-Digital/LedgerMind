@@ -8,6 +8,12 @@
 //! sales orders: quantity invariants over any life of an order (Property 7),
 //! entity isolation of the order commands (Property 25, order part) and the
 //! order commands, guards and reads (`tests/support/sales_orders_cases.rs`).
+//! Slice S7, deliveries, returns and the invoice from an order: the order
+//! invariants again over real deliveries and returns (Property 7), delivery
+//! conservation (Property 8), forward-only returns (Property 9), derived and
+//! bounded invoiced quantity (Property 10), lock order with a no-deadlock run
+//! (Property 23) and entity isolation of the delivery commands (Property 25,
+//! delivery part), in `tests/support/sales_deliveries_cases.rs`.
 //!
 //! Runs against ANY reachable Postgres, like `usable_core_db.rs`:
 //!
@@ -873,5 +879,310 @@ async fn sales_order_migration_is_idempotent() {
     let tenant = setup_tenant(&db).await;
     let (world, s6) = s6_world(&db, &tenant).await;
     cases::sales::s6_migration_is_idempotent(&db.registry, &tenant, &world, &s6).await;
+    db.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// S7: deliveries, returns and the invoice drafted from an order
+// ---------------------------------------------------------------------------
+
+type S7World = (World, cases::sales::S6, cases::sales::deliveries::S7);
+
+/// A world with a costing policy and opening stock, the customers and items of
+/// S6, and the invoice roles, vendor and purchasing account of S7.
+async fn s7_world(db: &TestDb, tenant: &Tenant) -> S7World {
+    let world = cases::world(&db.registry, tenant, true).await;
+    let s6 = cases::sales::s6_setup(&db.registry, tenant, &world).await;
+    let s7 = cases::sales::deliveries::s7_setup(&db.registry, tenant, &world, &s6).await;
+    (world, s6, s7)
+}
+
+/// Property 8: Delivery conservation.
+///
+/// Validates: Requirements 4.3, 4.4, 5.1.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn property_8_delivery_conservation() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6, s7) = s7_world(&db, &tenant).await;
+    let handle = tokio::runtime::Handle::current();
+    let (reg, t, w, s, d) = (&db.registry, &tenant, &world, &s6, &s7);
+    run_generated(
+        (
+            proptest::collection::vec((0u8..3, 0u8..6), 2..=4),
+            any::<bool>(),
+            any::<bool>(),
+            any::<bool>(),
+            proptest::collection::vec(0u8..8, 1..=4),
+        ),
+        &handle,
+        |(lines, reserve, other_site, release, parts)| async move {
+            let scenario = cases::sales::deliveries::P8Scenario {
+                lines,
+                reserve,
+                other_site,
+                release,
+                parts,
+            };
+            cases::sales::deliveries::p8_case(reg, t, w, s, d, &scenario).await
+        },
+    );
+    db.finish().await;
+}
+
+/// Property 9: Returns are forward-only and never over-reverse.
+///
+/// Validates: Requirement 4.5.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn property_9_returns_are_forward_only_and_never_over_reverse() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6, s7) = s7_world(&db, &tenant).await;
+    let handle = tokio::runtime::Handle::current();
+    let (reg, t, w, s, d) = (&db.registry, &tenant, &world, &s6, &s7);
+    run_generated(
+        (
+            any::<bool>(),
+            0u8..7,
+            (0u8..8, 0u8..8),
+            proptest::collection::vec(0u8..9, 0..=5),
+        ),
+        &handle,
+        |(box_kind, qty, costs, returns)| async move {
+            let scenario = cases::sales::deliveries::P9Scenario {
+                box_kind,
+                qty,
+                costs,
+                returns,
+            };
+            cases::sales::deliveries::p9_case(reg, t, w, s, d, &scenario).await
+        },
+    );
+    db.finish().await;
+}
+
+/// Property 10: Invoiced quantity is derived and bounded.
+///
+/// Validates: Requirements 4.6, 4.7.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn property_10_invoiced_quantity_is_derived_and_bounded() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6, s7) = s7_world(&db, &tenant).await;
+    let handle = tokio::runtime::Handle::current();
+    let (reg, t, w, s, d) = (&db.registry, &tenant, &world, &s6, &s7);
+    run_generated(
+        (
+            proptest::collection::vec((0u8..3, 0u8..5), 1..=3),
+            proptest::collection::vec(
+                (
+                    prop_oneof![3 => Just(0u8), 2 => Just(1u8), 3 => Just(2u8), 1 => Just(3u8), 2 => Just(4u8)],
+                    0u8..3,
+                    0u8..5,
+                ),
+                3..=10,
+            ),
+        ),
+        &handle,
+        |(lines, ops)| async move {
+            let scenario = cases::sales::deliveries::P10Scenario { lines, ops };
+            cases::sales::deliveries::p10_case(reg, t, w, s, d, &scenario).await
+        },
+    );
+    db.finish().await;
+}
+
+/// Property 23: Lock order. Every multi-line command takes its locks in the
+/// documented order, under any order its lines are named in.
+///
+/// Validates: Requirements 3.3, 4.4, 10.3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn property_23_lock_order() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6, s7) = s7_world(&db, &tenant).await;
+    let handle = tokio::runtime::Handle::current();
+    let (reg, t, w, s, d) = (&db.registry, &tenant, &world, &s6, &s7);
+    run_generated(
+        (
+            proptest::collection::vec((0u8..3, 0u8..4), 1..=3),
+            any::<bool>(),
+            any::<bool>(),
+            any::<bool>(),
+            proptest::collection::vec(0u8..4, 1..=4),
+        ),
+        &handle,
+        |(lines, reserve, other_site, reversed, receipt)| async move {
+            let scenario = cases::sales::deliveries::P23Scenario {
+                lines,
+                reserve,
+                other_site,
+                reversed,
+                receipt,
+            };
+            cases::sales::deliveries::p23_case(reg, t, w, s, d, &scenario).await
+        },
+    );
+    db.finish().await;
+}
+
+/// Property 23, concurrency: sixteen deliveries and receipts over overlapping
+/// items, lines named in opposite orders, complete without a deadlock.
+///
+/// Validates: Requirements 3.3, 4.4, 10.3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn property_23_concurrent_commands_do_not_deadlock() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6, s7) = s7_world(&db, &tenant).await;
+    cases::sales::deliveries::p23_concurrent_commands_do_not_deadlock(
+        &db.registry,
+        &tenant,
+        &world,
+        &s6,
+        &s7,
+    )
+    .await;
+    db.finish().await;
+}
+
+/// Property 25, delivery part: another entity's order, line, warehouse,
+/// location, book, delivery or delivery line is the same `not_found` as an
+/// unknown one.
+///
+/// Validates: Requirement 10.4.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn property_25_deliveries_refuse_another_entitys_ids() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6, s7) = s7_world(&db, &tenant).await;
+    let foreign = cases::sales::s6_foreign_setup(&db.registry, &tenant, &world).await;
+    let other =
+        cases::sales::deliveries::s7_foreign_setup(&db.registry, &tenant, &world, &foreign).await;
+    let handle = tokio::runtime::Handle::current();
+    let (reg, t, w, s, d, f, o) = (&db.registry, &tenant, &world, &s6, &s7, &foreign, &other);
+    run_generated(any::<u128>(), &handle, |bits| async move {
+        cases::sales::deliveries::p25_deliveries_case(reg, t, w, s, d, f, o, Uuid::from_u128(bits))
+            .await
+    });
+    db.finish().await;
+}
+
+/// Delivery refusals leave nothing behind; a plain line moves no stock;
+/// references; the location named; another book; a closed order.
+///
+/// Validates: Requirements 4.3, 4.4, 10.3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deliveries_validate_reference_and_place() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6, s7) = s7_world(&db, &tenant).await;
+    cases::sales::deliveries::s7_deliveries_validate_reference_and_place(
+        &db.registry,
+        &tenant,
+        &world,
+        &s6,
+        &s7,
+    )
+    .await;
+    db.finish().await;
+}
+
+/// Return refusals, plain lines, references, a return of a return, replay.
+///
+/// Validates: Requirements 4.5, 10.3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn returns_validate_reference_and_replay() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6, s7) = s7_world(&db, &tenant).await;
+    cases::sales::deliveries::s7_returns_validate_reference_and_replay(
+        &db.registry,
+        &tenant,
+        &world,
+        &s6,
+        &s7,
+    )
+    .await;
+    db.finish().await;
+}
+
+/// The invoice drafted from an order bills what was delivered and not invoiced.
+///
+/// Validates: Requirements 4.6, 4.7.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invoice_from_an_order_bills_what_was_delivered() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6, s7) = s7_world(&db, &tenant).await;
+    cases::sales::deliveries::s7_invoice_from_an_order(&db.registry, &tenant, &world, &s6, &s7)
+        .await;
+    db.finish().await;
+}
+
+/// Issue refuses an invoice line that names no order line of the entity.
+///
+/// Validates: Requirements 4.7, 10.4.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn issue_refuses_lines_without_an_order_line() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6, s7) = s7_world(&db, &tenant).await;
+    let foreign = cases::sales::s6_foreign_setup(&db.registry, &tenant, &world).await;
+    cases::sales::deliveries::s7_issue_refuses_lines_without_an_order_line(
+        &db.registry,
+        &tenant,
+        &world,
+        &s6,
+        &s7,
+        &foreign,
+    )
+    .await;
+    db.finish().await;
+}
+
+/// The delivery reads are scoped to the entity and report names, value and
+/// what returns took back.
+///
+/// Validates: Requirements 4.4, 4.5, 10.2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delivery_reads_are_entity_scoped_and_report_state() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6, s7) = s7_world(&db, &tenant).await;
+    let foreign = cases::sales::s6_foreign_setup(&db.registry, &tenant, &world).await;
+    let other =
+        cases::sales::deliveries::s7_foreign_setup(&db.registry, &tenant, &world, &foreign).await;
+    cases::sales::deliveries::s7_delivery_reads_are_entity_scoped_and_report_state(
+        &db.registry,
+        &tenant,
+        &world,
+        &s6,
+        &s7,
+        &other,
+    )
+    .await;
     db.finish().await;
 }

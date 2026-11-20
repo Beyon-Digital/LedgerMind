@@ -973,6 +973,15 @@ export interface RevenueRevenueRecognitionExecuteInput {
 export interface RevenueRevenueScheduleScanInput {
   spec: ScanSpec;
 }
+export interface SalesDeliveryLineSpec {
+  sales_line_id: UuidString;
+  qty: MoneyString;
+  location_id?: UuidString | null;
+}
+export interface SalesDeliveryReturnLineSpec {
+  delivery_line_id: UuidString;
+  qty: MoneyString;
+}
 export interface SalesOrderLineSpec {
   catalog_item_id?: UuidString | null;
   description: string;
@@ -981,6 +990,22 @@ export interface SalesOrderLineSpec {
   unit_price: MoneyString;
   discount_percent?: MoneyString | null;
   tax_code?: string | null;
+}
+export interface SalesSalesDeliveryRecordInput {
+  sales_order_id: UuidString;
+  book_id: UuidString;
+  delivery_ref?: string | null;
+  delivery_date: string /* YYYY-MM-DD */;
+  warehouse_id: UuidString;
+  release_reservations?: boolean;
+  lines: SalesDeliveryLineSpec[];
+}
+export interface SalesSalesDeliveryReturnInput {
+  delivery_id: UuidString;
+  book_id: UuidString;
+  delivery_ref?: string | null;
+  return_date: string /* YYYY-MM-DD */;
+  lines: SalesDeliveryReturnLineSpec[];
 }
 export interface SalesSalesOrderCancelInput {
   sales_order_id: UuidString;
@@ -1007,6 +1032,13 @@ export interface SalesSalesOrderCreateInput {
   reserve_stock?: boolean;
   memo?: string | null;
   lines: SalesOrderLineSpec[];
+}
+export interface SalesSalesOrderInvoiceInput {
+  sales_order_id: UuidString;
+  series_id?: UuidString | null;
+  payment_terms_id?: UuidString | null;
+  due_date?: string | null /* YYYY-MM-DD */;
+  memo?: string | null;
 }
 export interface SalesSalesOrderUpdateInput {
   sales_order_id: UuidString;
@@ -3100,6 +3132,14 @@ export const financeV2 = {
     revenueRevenueScheduleScan: (input: RevenueRevenueScheduleScanInput, idempotencyKey: string, options: CallOptions = {}) =>
       requestJson<ExecutionResult>("/api/v2/finance/commands/revenue.schedule.scan",
         { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/sales.delivery.record */
+    salesSalesDeliveryRecord: (input: SalesSalesDeliveryRecordInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/sales.delivery.record",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/sales.delivery.return */
+    salesSalesDeliveryReturn: (input: SalesSalesDeliveryReturnInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/sales.delivery.return",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
     /** POST /api/v2/finance/commands/sales.order.cancel */
     salesSalesOrderCancel: (input: SalesSalesOrderCancelInput, idempotencyKey: string, options: CallOptions = {}) =>
       requestJson<ExecutionResult>("/api/v2/finance/commands/sales.order.cancel",
@@ -3115,6 +3155,10 @@ export const financeV2 = {
     /** POST /api/v2/finance/commands/sales.order.create */
     salesSalesOrderCreate: (input: SalesSalesOrderCreateInput, idempotencyKey: string, options: CallOptions = {}) =>
       requestJson<ExecutionResult>("/api/v2/finance/commands/sales.order.create",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/sales.order.invoice */
+    salesSalesOrderInvoice: (input: SalesSalesOrderInvoiceInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/sales.order.invoice",
         { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
     /** POST /api/v2/finance/commands/sales.order.update */
     salesSalesOrderUpdate: (input: SalesSalesOrderUpdateInput, idempotencyKey: string, options: CallOptions = {}) =>

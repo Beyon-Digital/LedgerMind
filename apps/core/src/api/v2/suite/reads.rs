@@ -159,6 +159,16 @@ pub static READS: &[(&str, &str, &str)] = &[
         "/api/v2/finance/reads/sales/get_order",
     ),
     (
+        "sales",
+        "list_deliveries",
+        "/api/v2/finance/reads/sales/list_deliveries",
+    ),
+    (
+        "sales",
+        "get_delivery",
+        "/api/v2/finance/reads/sales/get_delivery",
+    ),
+    (
         "projects",
         "list_projects",
         "/api/v2/finance/reads/projects/list_projects",
@@ -850,6 +860,77 @@ LEFT JOIN catalog_items c ON c.catalog_item_id = l.catalog_item_id AND c.entity_
 LEFT JOIN inv_reservations r ON r.reservation_id = l.reservation_id AND r.entity_id = l.entity_id
 WHERE l.entity_id = $1::uuid
   AND l.sales_order_id = $2::uuid
+  AND ($3::text IS NULL OR l.seq > $3::int)
+ORDER BY l.seq
+LIMIT $4
+"#
+    ),
+    order: "seq",
+};
+/// Deliveries and delivery returns of one entity, newest first, each with its
+/// order number, customer and warehouse by name, how many lines it has and the
+/// value it moved. The names are joined within the delivery's own entity, so an
+/// id of another entity shows no name. `delivery_id` narrows to one delivery,
+/// which is how the delivery page gets its header.
+pub const Q_LIST_DELIVERIES: ReadSql = ReadSql {
+    name: "list_deliveries",
+    sql: r#"
+SELECT d.delivery_id::text AS delivery_id, d.doc_kind, d.source_kind,
+       d.sales_order_id::text AS sales_order_id, o.order_number,
+       c.display_name AS customer_name,
+       d.returns_delivery_id::text AS returns_delivery_id, d.delivery_ref,
+       d.delivery_date::text AS delivery_date, d.warehouse_id::text AS warehouse_id,
+       w.name AS warehouse_name, d.book_id::text AS book_id,
+       s.line_count, s.total_value::text AS total_value, d.created_at
+FROM sales_deliveries d
+LEFT JOIN sales_orders o ON o.sales_order_id = d.sales_order_id AND o.entity_id = d.entity_id
+LEFT JOIN parties c ON c.party_id = o.party_id AND c.entity_id = d.entity_id
+LEFT JOIN inv_warehouses w ON w.warehouse_id = d.warehouse_id AND w.entity_id = d.entity_id
+CROSS JOIN LATERAL (
+    SELECT COUNT(*) AS line_count, COALESCE(SUM(x.value), 0) AS total_value
+    FROM sales_delivery_lines x
+    WHERE x.delivery_id = d.delivery_id AND x.entity_id = d.entity_id
+) s
+WHERE d.entity_id = $1::uuid
+  AND ($2::text IS NULL OR d.sales_order_id = $2::uuid)
+  AND ($3::text IS NULL OR d.doc_kind = $3::text)
+  AND ($4::text IS NULL OR d.delivery_id = $4::uuid)
+  AND ($5::text IS NULL OR d.delivery_date >= $5::date)
+  AND ($6::text IS NULL OR d.delivery_date <= $6::date)
+  AND ($7::text IS NULL OR (d.created_at, d.delivery_id) < ($7::timestamptz, $8::uuid))
+ORDER BY d.created_at DESC, d.delivery_id DESC
+LIMIT $9
+"#,
+    order: "created_at DESC, delivery_id DESC",
+};
+/// The lines of one delivery with the item and location by name, exact
+/// quantities, the value that moved and how much of it later returns took back.
+/// A return line names the delivery line it corrects.
+pub const Q_LIST_DELIVERY_LINES: ReadSql = ReadSql {
+    name: "list_delivery_lines",
+    sql: concat!(
+        r#"
+SELECT l.delivery_line_id::text AS delivery_line_id, l.seq,
+       l.sales_line_id::text AS sales_line_id, ol.seq AS order_line_seq,
+       ol.description, ol.uom_code, c.sku AS item_sku, c.label AS item_name,
+       l.inv_item_id::text AS inv_item_id, loc.code AS location_code,
+       l.location_id::text AS location_id,
+       "#,
+        plain_decimal!("l.qty"),
+        " AS qty,\n       ",
+        plain_decimal!("l.base_qty"),
+        " AS base_qty,\n       l.value::text AS value, l.movement_id::text AS movement_id,\n       l.journal_id::text AS journal_id,\n       l.returns_delivery_line_id::text AS returns_delivery_line_id,\n       ",
+        plain_decimal!(
+            "COALESCE((SELECT SUM(r.qty) FROM sales_delivery_lines r WHERE r.entity_id = l.entity_id AND r.returns_delivery_line_id = l.delivery_line_id), 0)"
+        ),
+        " AS returned_qty,\n       COALESCE((SELECT SUM(r.value) FROM sales_delivery_lines r WHERE r.entity_id = l.entity_id AND r.returns_delivery_line_id = l.delivery_line_id), 0)::text AS returned_value",
+        r#"
+FROM sales_delivery_lines l
+LEFT JOIN sales_order_lines ol ON ol.sales_line_id = l.sales_line_id AND ol.entity_id = l.entity_id
+LEFT JOIN catalog_items c ON c.catalog_item_id = ol.catalog_item_id AND c.entity_id = l.entity_id
+LEFT JOIN inv_locations loc ON loc.location_id = l.location_id AND loc.entity_id = l.entity_id
+WHERE l.entity_id = $1::uuid
+  AND l.delivery_id = $2::uuid
   AND ($3::text IS NULL OR l.seq > $3::int)
 ORDER BY l.seq
 LIMIT $4
@@ -2105,6 +2186,98 @@ async fn get_order(
     .await
 }
 
+/// The most lines one delivery carries: an order's own limit.
+const DELIVERY_LINES_PAGE: i64 = crate::finance::sales::orders::MAX_LINES as i64;
+
+/// `sales/list_deliveries` — deliveries and delivery returns, newest first, by
+/// order, kind (`DELIVERY` or `RETURN`) and delivery date range.
+/// `delivery_id` narrows to one.
+async fn list_deliveries(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, SALES_READ)?;
+            let order = uuid_text(r.q_uuid("sales_order_id")?);
+            let kind = one_of(r.q_string("doc_kind")?, "doc_kind", &["DELIVERY", "RETURN"])?;
+            let delivery = uuid_text(r.q_uuid("delivery_id")?);
+            let from = r.q_date("from")?.map(|d| d.to_db_string());
+            let to = r.q_date("to")?.map(|d| d.to_db_string());
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let mut params = vec![
+                s(r.entity().to_string()),
+                opt(order),
+                opt(kind),
+                opt(delivery),
+                opt(from),
+                opt(to),
+            ];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, Q_LIST_DELIVERIES.sql, Q_LIST_DELIVERIES.order, params).await?;
+            Ok(finish(items, limit, &["created_at", "delivery_id"]))
+        })
+    })
+    .await
+}
+
+/// `sales/get_delivery` — one delivery or return (`delivery_id` is required)
+/// with its lines. One of another entity is not found, the same as an unknown
+/// one.
+async fn get_delivery(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, SALES_READ)?;
+            let delivery = r.q_uuid_req("delivery_id")?;
+            let header_params = vec![
+                s(r.entity().to_string()),
+                opt(None),
+                opt(None),
+                opt(Some(delivery.to_string())),
+                opt(None),
+                opt(None),
+                opt(None),
+                opt(None),
+                DbValue::BigInt(Some(1)),
+            ];
+            let found = rows(
+                tx,
+                Q_LIST_DELIVERIES.sql,
+                Q_LIST_DELIVERIES.order,
+                header_params,
+            )
+            .await?;
+            let mut item = found.into_iter().next();
+            if let Some(header) = item.as_mut() {
+                let line_params = vec![
+                    s(r.entity().to_string()),
+                    s(delivery.to_string()),
+                    opt(None),
+                    DbValue::BigInt(Some(DELIVERY_LINES_PAGE)),
+                ];
+                header["lines"] = Value::Array(
+                    rows(
+                        tx,
+                        Q_LIST_DELIVERY_LINES.sql,
+                        Q_LIST_DELIVERY_LINES.order,
+                        line_params,
+                    )
+                    .await?,
+                );
+            }
+            wire::found(item)
+        })
+    })
+    .await
+}
+
 /// `projects/list_projects`. A RESTRICTED project is listed only for callers
 /// holding `audit:read`.
 async fn list_projects(
@@ -2202,6 +2375,8 @@ pub fn all_queries() -> Vec<(String, String, String)> {
         &Q_MATCH_POLICY,
         &Q_LIST_ORDERS,
         &Q_LIST_ORDER_LINES,
+        &Q_LIST_DELIVERIES,
+        &Q_LIST_DELIVERY_LINES,
         &Q_LIST_PROJECTS,
         &Q_SEARCH_ACCOUNTS,
     ]
@@ -2315,6 +2490,14 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v2/finance/reads/sales/list_orders", get(list_orders))
         .route("/api/v2/finance/reads/sales/get_order", get(get_order))
+        .route(
+            "/api/v2/finance/reads/sales/list_deliveries",
+            get(list_deliveries),
+        )
+        .route(
+            "/api/v2/finance/reads/sales/get_delivery",
+            get(get_delivery),
+        )
         .route(
             "/api/v2/finance/reads/projects/list_projects",
             get(list_projects),

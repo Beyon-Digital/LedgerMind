@@ -39,7 +39,7 @@ use super::rows::{self, StateStamps};
 use super::types::*;
 
 const MAX_DESCRIPTION: usize = 512;
-const MAX_REF: usize = 127;
+pub(super) const MAX_REF: usize = 127;
 const MAX_MEMO: usize = 1024;
 const MAX_REASON: usize = 512;
 const MAX_UOM: usize = 32;
@@ -115,7 +115,11 @@ pub fn base_quantity(qty: Decimal, per_uom: Decimal) -> Option<Decimal> {
     (exact.scale() <= 8).then_some(exact)
 }
 
-fn trimmed(raw: &Option<String>, max: usize, what: &str) -> Result<Option<String>, SalesError> {
+pub(super) fn trimmed(
+    raw: &Option<String>,
+    max: usize,
+    what: &str,
+) -> Result<Option<String>, SalesError> {
     match raw.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         None => Ok(None),
         Some(s) if s.chars().count() > max => Err(SalesError::forbidden(format!("{what}_invalid"))),
@@ -144,7 +148,7 @@ async fn resolve_customer(
     Ok(customer)
 }
 
-async fn resolve_book(
+pub(super) async fn resolve_book(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
     book_id: &Uuid,
@@ -287,7 +291,7 @@ fn check_expected(order: &SalesOrder, expected: Option<i64>) -> Result<(), Sales
     }
 }
 
-async fn locked_order(
+pub(super) async fn locked_order(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
     order_id: &Uuid,
@@ -948,6 +952,70 @@ pub struct CounterDelta {
     pub qty: Decimal,
 }
 
+/// Refuse a step the order's lifecycle does not allow: a delivery needs a
+/// confirmed or part-delivered order, a return any live order or a closed one.
+pub fn check_lifecycle(order: &SalesOrder, kind: CounterKind) -> Result<(), SalesError> {
+    let allowed = match kind {
+        CounterKind::Delivery => matches!(
+            order.lifecycle,
+            OrderLifecycle::Confirmed | OrderLifecycle::PartiallyDelivered
+        ),
+        CounterKind::Return => {
+            order.lifecycle.is_live() || order.lifecycle == OrderLifecycle::Closed
+        }
+    };
+    if allowed {
+        return Ok(());
+    }
+    Err(SalesError::forbidden(format!(
+        "order_not_{}:{}",
+        match kind {
+            CounterKind::Delivery => "deliverable",
+            CounterKind::Return => "returnable",
+        },
+        order.lifecycle.as_str()
+    )))
+}
+
+/// Check one quantity against an order line and return the deltas it makes to
+/// the delivered and returned counters. A delivery never exceeds the line's
+/// outstanding quantity and a return never exceeds what the customer holds.
+pub fn check_delta(
+    line: &SalesLine,
+    kind: CounterKind,
+    qty: Decimal,
+) -> Result<(Decimal, Decimal), SalesError> {
+    Quantity::new(qty)?;
+    if qty <= Decimal::ZERO {
+        return Err(SalesError::forbidden(format!(
+            "qty_not_positive:{}",
+            line.seq
+        )));
+    }
+    match kind {
+        CounterKind::Delivery => {
+            let outstanding = line.outstanding();
+            if qty > outstanding {
+                return Err(SalesError::insufficient_residual(format!(
+                    "delivery_exceeds_outstanding:{}:{outstanding}:{qty}",
+                    line.seq
+                )));
+            }
+            Ok((qty, Decimal::ZERO))
+        }
+        CounterKind::Return => {
+            let held = line.net_delivered();
+            if qty > held {
+                return Err(SalesError::insufficient_residual(format!(
+                    "return_exceeds_delivered:{}:{held}:{qty}",
+                    line.seq
+                )));
+            }
+            Ok((Decimal::ZERO, qty))
+        }
+    }
+}
+
 /// Move the delivered (or returned) counters of a locked order and re-derive
 /// its lifecycle: the one writer of those counters, called by the delivery
 /// commands inside their transaction. A delivery never exceeds a line's
@@ -962,25 +1030,7 @@ pub async fn apply_counters(
     deltas: &[CounterDelta],
     command_id: &Uuid,
 ) -> Result<(SalesOrder, Vec<SalesLine>), SalesError> {
-    let allowed = match kind {
-        CounterKind::Delivery => matches!(
-            order.lifecycle,
-            OrderLifecycle::Confirmed | OrderLifecycle::PartiallyDelivered
-        ),
-        CounterKind::Return => {
-            order.lifecycle.is_live() || order.lifecycle == OrderLifecycle::Closed
-        }
-    };
-    if !allowed {
-        return Err(SalesError::forbidden(format!(
-            "order_not_{}:{}",
-            match kind {
-                CounterKind::Delivery => "deliverable",
-                CounterKind::Return => "returnable",
-            },
-            order.lifecycle.as_str()
-        )));
-    }
+    check_lifecycle(order, kind)?;
     if deltas.is_empty() {
         return Err(SalesError::forbidden("lines_required"));
     }
@@ -994,35 +1044,7 @@ pub async fn apply_counters(
         let line = current
             .get(&delta.sales_line_id)
             .ok_or_else(|| SalesError::not_found("sales_order_lines", delta.sales_line_id))?;
-        Quantity::new(delta.qty)?;
-        if delta.qty <= Decimal::ZERO {
-            return Err(SalesError::forbidden(format!(
-                "qty_not_positive:{}",
-                line.seq
-            )));
-        }
-        let (d_delivered, d_returned) = match kind {
-            CounterKind::Delivery => {
-                let outstanding = line.outstanding();
-                if delta.qty > outstanding {
-                    return Err(SalesError::insufficient_residual(format!(
-                        "delivery_exceeds_outstanding:{}:{outstanding}:{}",
-                        line.seq, delta.qty
-                    )));
-                }
-                (delta.qty, Decimal::ZERO)
-            }
-            CounterKind::Return => {
-                let held = line.net_delivered();
-                if delta.qty > held {
-                    return Err(SalesError::insufficient_residual(format!(
-                        "return_exceeds_delivered:{}:{held}:{}",
-                        line.seq, delta.qty
-                    )));
-                }
-                (Decimal::ZERO, delta.qty)
-            }
-        };
+        let (d_delivered, d_returned) = check_delta(line, kind, delta.qty)?;
         let updated = rows::add_line_counters(
             tx,
             &delta.sales_line_id,

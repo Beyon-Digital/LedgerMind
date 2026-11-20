@@ -915,6 +915,22 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["invoice:issue", "journal:adjust"], false, &[]),
     ),
     (
+        "sales.delivery.record",
+        p(
+            &["bill:post", "invoice:issue", "journal:post"],
+            false,
+            &["SALES_DELIVERY", "SALES_ORDER", "INV_MOVEMENT"],
+        ),
+    ),
+    (
+        "sales.delivery.return",
+        p(
+            &["bill:post", "invoice:issue", "journal:post"],
+            false,
+            &["SALES_DELIVERY", "SALES_ORDER", "INV_MOVEMENT"],
+        ),
+    ),
+    (
         "sales.order.cancel",
         p(&["invoice:draft"], false, &["SALES_ORDER"]),
     ),
@@ -929,6 +945,14 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     (
         "sales.order.create",
         p(&["invoice:draft"], false, &["SALES_ORDER"]),
+    ),
+    (
+        "sales.order.invoice",
+        p(
+            &["invoice:draft"],
+            false,
+            &["SALES_ORDER", "COMMERCIAL_DOCUMENT"],
+        ),
     ),
     (
         "sales.order.update",

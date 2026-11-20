@@ -761,6 +761,12 @@ pub async fn get_po_for_update(
     entity_id: &Uuid,
     po_id: &Uuid,
 ) -> Result<Option<PurchaseOrder>, ProcurementError> {
+    crate::finance::inventory::lock_trace::note(
+        crate::finance::inventory::lock_trace::LockEvent::Header {
+            table: "proc_purchase_orders",
+            id: *po_id,
+        },
+    );
     tx.query_one(stmt(
         &format!(
             "SELECT {PO_COLS} FROM proc_purchase_orders \
@@ -979,17 +985,28 @@ pub async fn list_po_lines_for_update(
     tx: &DatabaseTransaction,
     po_id: &Uuid,
 ) -> Result<Vec<PoLine>, ProcurementError> {
-    tx.query_all(stmt(
-        &format!(
-            "SELECT {PO_LINE_COLS} FROM proc_po_lines WHERE po_id = $1::uuid \
+    let locked: Vec<PoLine> = tx
+        .query_all(stmt(
+            &format!(
+                "SELECT {PO_LINE_COLS} FROM proc_po_lines WHERE po_id = $1::uuid \
                   ORDER BY seq FOR UPDATE"
-        ),
-        vec![po_id.to_string().into()],
-    ))
-    .await?
-    .iter()
-    .map(po_line_decode)
-    .collect()
+            ),
+            vec![po_id.to_string().into()],
+        ))
+        .await?
+        .iter()
+        .map(po_line_decode)
+        .collect::<Result<_, _>>()?;
+    for line in &locked {
+        crate::finance::inventory::lock_trace::note(
+            crate::finance::inventory::lock_trace::LockEvent::Line {
+                table: "proc_po_lines",
+                id: line.po_line_id,
+                seq: line.seq,
+            },
+        );
+    }
+    Ok(locked)
 }
 
 /// Counter application — the only writer of quantity/billing counters.
@@ -1196,6 +1213,12 @@ pub async fn get_receipt_for_update(
     entity_id: &Uuid,
     receipt_id: &Uuid,
 ) -> Result<Option<Receipt>, ProcurementError> {
+    crate::finance::inventory::lock_trace::note(
+        crate::finance::inventory::lock_trace::LockEvent::Header {
+            table: "proc_receipts",
+            id: *receipt_id,
+        },
+    );
     tx.query_one(stmt(
         &format!(
             "SELECT {RECEIPT_COLS} FROM proc_receipts \

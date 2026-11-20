@@ -1,24 +1,29 @@
 //! The command surface of `finance::sales`: every write is a typed command
 //! through `uow::execute` (receipt, effects and audit in the same transaction).
-//! No command here declares a `posting` scope: a sales order commits nothing to
-//! the ledger. Stock leaves and cost of goods sold posts through deliveries,
-//! which are a later slice.
+//! The order commands declare no `posting` scope: a sales order commits nothing
+//! to the ledger. Stock leaves and cost of goods sold posts through the
+//! delivery commands, which declare the posting scope of the order's book and
+//! the delivery date.
 //!
-//! Capability mapping: create, update, confirm, cancel and close need
-//! `invoice:draft`. Reads are in `api::v2::suite::reads` (`sales/list_orders`,
-//! `sales/get_order`).
+//! Capability mapping: create, update, confirm, cancel, close and invoice need
+//! `invoice:draft`; recording a delivery or a return needs `journal:post`, as
+//! the inventory issue it is built on does. Reads are in `api::v2::suite::reads`
+//! (`sales/list_orders`, `sales/get_order`, `sales/list_deliveries`,
+//! `sales/get_delivery`).
 
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use crate::db::DbRegistry;
 use crate::finance::authorization::{roles::capability, ResolvedExecutionContext};
-use crate::finance::commands::envelope::CommandEnvelope;
+use crate::finance::commands::envelope::{CommandEnvelope, PostingScope};
 use crate::finance::commands::types::{BusinessId, NewEffect, OutcomeKind};
 use crate::finance::commands::uow;
 use crate::finance::commands::uow::Execution;
 
+use super::deliveries;
 use super::error::SalesError;
+use super::invoicing;
 use super::orders;
 use super::types::*;
 
@@ -27,8 +32,14 @@ pub const OP_ORDER_UPDATE: &str = "sales.order.update";
 pub const OP_ORDER_CONFIRM: &str = "sales.order.confirm";
 pub const OP_ORDER_CANCEL: &str = "sales.order.cancel";
 pub const OP_ORDER_CLOSE: &str = "sales.order.close";
+pub const OP_ORDER_INVOICE: &str = "sales.order.invoice";
+pub const OP_DELIVERY_RECORD: &str = "sales.delivery.record";
+pub const OP_DELIVERY_RETURN: &str = "sales.delivery.return";
 
 const EFFECT_ORDER: &str = "SALES_ORDER";
+const EFFECT_DELIVERY: &str = "SALES_DELIVERY";
+const EFFECT_MOVEMENT: &str = "INV_MOVEMENT";
+const EFFECT_DOCUMENT: &str = "COMMERCIAL_DOCUMENT";
 
 fn require(ctx: &ResolvedExecutionContext, cap: &str) -> Result<(), SalesError> {
     if !ctx.has_capability(cap) {
@@ -405,6 +416,248 @@ pub async fn close_order(
                 end_result(&out),
                 vec![order_id_of(&out.order)],
                 vec![order_effect(&out.order)],
+            ))
+        })
+    })
+    .await
+    .map_err(SalesError::from)
+}
+
+// ---------------------------------------------------------------------------
+// deliveries and invoicing
+// ---------------------------------------------------------------------------
+
+pub fn delivery_json(d: &Delivery) -> serde_json::Value {
+    serde_json::json!({
+        "delivery_id": d.delivery_id.to_string(),
+        "source_kind": d.source_kind,
+        "sales_order_id": opt_u(d.sales_order_id),
+        "header_id": opt_u(d.header_id),
+        "doc_kind": d.doc_kind.as_str(),
+        "returns_delivery_id": opt_u(d.returns_delivery_id),
+        "delivery_ref": d.delivery_ref,
+        "delivery_date": d.delivery_date.to_db_string(),
+        "warehouse_id": d.warehouse_id.to_string(),
+        "book_id": d.book_id.to_string(),
+        "source_document_id": opt_u(d.source_document_id),
+    })
+}
+
+pub fn delivery_line_json(l: &DeliveryLine) -> serde_json::Value {
+    serde_json::json!({
+        "delivery_line_id": l.delivery_line_id.to_string(),
+        "seq": l.seq,
+        "sales_line_id": opt_u(l.sales_line_id),
+        "document_line_id": opt_u(l.document_line_id),
+        "inv_item_id": opt_u(l.inv_item_id),
+        "location_id": opt_u(l.location_id),
+        "qty": l.qty.normalize().to_string(),
+        "base_qty": l.base_qty.map(|q| q.normalize().to_string()),
+        "value": l.value.as_ref().map(money),
+        "movement_id": opt_u(l.movement_id),
+        "journal_id": opt_u(l.journal_id),
+        "returns_delivery_line_id": opt_u(l.returns_delivery_line_id),
+    })
+}
+
+fn delivery_result(out: &deliveries::DeliveryOutcome) -> serde_json::Value {
+    serde_json::json!({
+        "delivery": delivery_json(&out.delivery),
+        "lines": out.lines.iter().map(delivery_line_json).collect::<Vec<_>>(),
+        "order": order_json(&out.order),
+        "order_lines": out.order_lines.iter().map(line_json).collect::<Vec<_>>(),
+        "journals": out.journals.iter().map(|(id, number)| serde_json::json!({
+            "journal_id": id.to_string(),
+            "journal_number": number,
+        })).collect::<Vec<_>>(),
+        "released": out.released.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+        "deduplicated": out.deduplicated,
+    })
+}
+
+fn delivery_effects(out: &deliveries::DeliveryOutcome) -> (Vec<BusinessId>, Vec<NewEffect>) {
+    let book = Some(out.delivery.book_id);
+    let mut bids = vec![
+        BusinessId {
+            kind: EFFECT_DELIVERY.to_string(),
+            id: out.delivery.delivery_id.to_string(),
+        },
+        order_id_of(&out.order),
+    ];
+    let mut effects = vec![
+        NewEffect {
+            effect_kind: EFFECT_DELIVERY.to_string(),
+            effect_key: "delivery:0".into(),
+            target_book_id: book,
+            target: Some(out.delivery.delivery_id.to_string()),
+            request_digest: None,
+            outcome: OutcomeKind::Succeeded,
+            result_ref: Some(out.delivery.delivery_id.to_string()),
+        },
+        order_effect(&out.order),
+    ];
+    for movement in out.lines.iter().filter_map(|l| l.movement_id) {
+        bids.push(BusinessId {
+            kind: EFFECT_MOVEMENT.to_string(),
+            id: movement.to_string(),
+        });
+        effects.push(NewEffect {
+            effect_kind: EFFECT_MOVEMENT.to_string(),
+            effect_key: format!("movement:{movement}"),
+            target_book_id: book,
+            target: Some(movement.to_string()),
+            request_digest: None,
+            outcome: OutcomeKind::Succeeded,
+            result_ref: Some(movement.to_string()),
+        });
+    }
+    (bids, effects)
+}
+
+/// `sales.delivery.record` — deliver part or all of an order's outstanding
+/// quantity: stock leaves at cost, cost of goods sold posts, the reservation is
+/// consumed and the order's counters and lifecycle advance, in one transaction.
+/// `journal:post`, with the posting scope of the order's book and the delivery
+/// date.
+pub async fn record_delivery(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    spec: DeliveryRecordSpec,
+) -> Result<Execution, SalesError> {
+    require(ctx, capability::JOURNAL_POST)?;
+    let mut env = envelope(
+        ctx,
+        OP_DELIVERY_RECORD,
+        idempotency_key,
+        serde_json::json!({
+            "sales_order_id": spec.sales_order_id.to_string(),
+            "book_id": spec.book_id.to_string(),
+            "delivery_ref": spec.delivery_ref,
+            "delivery_date": spec.delivery_date.to_db_string(),
+            "warehouse_id": spec.warehouse_id.to_string(),
+            "release_reservations": spec.release_reservations,
+            "lines": spec.lines.iter().map(|l| serde_json::json!({
+                "sales_line_id": l.sales_line_id.to_string(),
+                "qty": l.qty.to_string(),
+                "location_id": opt_u(l.location_id),
+            })).collect::<Vec<_>>(),
+        }),
+    );
+    env.posting = Some(PostingScope {
+        accounting_date: spec.delivery_date,
+        book_ids: vec![spec.book_id],
+    });
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let out = deliveries::record(tx, &inv.context, &inv, &spec)
+                .await
+                .map_err(SalesError::into_command)?;
+            let (bids, effects) = delivery_effects(&out);
+            Ok(uow::succeeded(delivery_result(&out), bids, effects))
+        })
+    })
+    .await
+    .map_err(SalesError::from)
+}
+
+/// `sales.delivery.return` — take part or all of a delivery back at the value
+/// it left with. `journal:post`, with the posting scope of the order's book and
+/// the return date.
+pub async fn return_delivery(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    spec: DeliveryReturnSpec,
+) -> Result<Execution, SalesError> {
+    require(ctx, capability::JOURNAL_POST)?;
+    let mut env = envelope(
+        ctx,
+        OP_DELIVERY_RETURN,
+        idempotency_key,
+        serde_json::json!({
+            "delivery_id": spec.delivery_id.to_string(),
+            "book_id": spec.book_id.to_string(),
+            "delivery_ref": spec.delivery_ref,
+            "return_date": spec.return_date.to_db_string(),
+            "lines": spec.lines.iter().map(|l| serde_json::json!({
+                "delivery_line_id": l.delivery_line_id.to_string(),
+                "qty": l.qty.to_string(),
+            })).collect::<Vec<_>>(),
+        }),
+    );
+    env.posting = Some(PostingScope {
+        accounting_date: spec.return_date,
+        book_ids: vec![spec.book_id],
+    });
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let out = deliveries::return_goods(tx, &inv.context, &inv, &spec)
+                .await
+                .map_err(SalesError::into_command)?;
+            let (bids, effects) = delivery_effects(&out);
+            Ok(uow::succeeded(delivery_result(&out), bids, effects))
+        })
+    })
+    .await
+    .map_err(SalesError::from)
+}
+
+/// `sales.order.invoice` — draft one invoice for everything delivered and not
+/// yet invoiced, through the existing draft path. `invoice:draft`.
+pub async fn invoice_order(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    spec: InvoiceFromOrderSpec,
+) -> Result<Execution, SalesError> {
+    require(ctx, capability::INVOICE_DRAFT)?;
+    let env = envelope(
+        ctx,
+        OP_ORDER_INVOICE,
+        idempotency_key,
+        serde_json::json!({
+            "sales_order_id": spec.sales_order_id.to_string(),
+            "series_id": opt_u(spec.series_id),
+            "payment_terms_id": opt_u(spec.payment_terms_id),
+            "due_date": spec.due_date.map(|d| d.to_db_string()),
+            "memo": spec.memo,
+        }),
+    );
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let out = invoicing::invoice_order(tx, &inv.context, &inv, &spec)
+                .await
+                .map_err(SalesError::into_command)?;
+            Ok(uow::succeeded(
+                serde_json::json!({
+                    "header_id": out.header_id.to_string(),
+                    "lines": out.billed.iter().map(|(line, qty)| serde_json::json!({
+                        "sales_line_id": line.to_string(),
+                        "qty": qty.normalize().to_string(),
+                    })).collect::<Vec<_>>(),
+                    "order": order_json(&out.order),
+                    "deduplicated": out.deduplicated,
+                }),
+                vec![
+                    order_id_of(&out.order),
+                    BusinessId {
+                        kind: EFFECT_DOCUMENT.to_string(),
+                        id: out.header_id.to_string(),
+                    },
+                ],
+                vec![
+                    order_effect(&out.order),
+                    NewEffect {
+                        effect_kind: EFFECT_DOCUMENT.to_string(),
+                        effect_key: "document:0".into(),
+                        target_book_id: Some(out.order.book_id),
+                        target: Some(out.header_id.to_string()),
+                        request_digest: None,
+                        outcome: OutcomeKind::Succeeded,
+                        result_ref: Some(out.header_id.to_string()),
+                    },
+                ],
             ))
         })
     })
