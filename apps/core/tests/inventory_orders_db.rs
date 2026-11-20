@@ -1161,6 +1161,27 @@ async fn issue_refuses_lines_without_an_order_line() {
     db.finish().await;
 }
 
+/// Issuing an invoice locks each order's header, then the named lines by seq.
+///
+/// Validates: Requirements 4.7, 10.3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn issue_locks_the_order_then_its_lines_by_seq() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6, s7) = s7_world(&db, &tenant).await;
+    cases::sales::deliveries::s7_issue_locks_the_order_then_its_lines_by_seq(
+        &db.registry,
+        &tenant,
+        &world,
+        &s6,
+        &s7,
+    )
+    .await;
+    db.finish().await;
+}
+
 /// The delivery reads are scoped to the entity and report names, value and
 /// what returns took back.
 ///

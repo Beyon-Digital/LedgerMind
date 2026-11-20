@@ -128,7 +128,9 @@ pub fn check_order(events: &[LockEvent]) -> Result<(), String> {
                 }
                 last_reservation = Some(*id);
             }
-            LockEvent::Header { .. } | LockEvent::Profile { .. } | LockEvent::Journal => {}
+            // A document's lines count from 1 again under each header.
+            LockEvent::Header { .. } => last_line = None,
+            LockEvent::Profile { .. } | LockEvent::Journal => {}
         }
         seen.push(event);
         latest = Some(event);
@@ -212,6 +214,19 @@ mod tests {
         ] {
             assert!(check_order(&trace).is_err(), "{trace:?}");
         }
+    }
+
+    #[test]
+    fn lines_count_from_one_again_under_each_header() {
+        let second = LockEvent::Header {
+            table: "sales_orders",
+            id: id(2),
+        };
+        assert_eq!(
+            check_order(&[header(), line(1), line(2), second.clone(), line(1)]),
+            Ok(())
+        );
+        assert!(check_order(&[header(), line(1), second, line(3), line(2)]).is_err());
     }
 
     #[test]

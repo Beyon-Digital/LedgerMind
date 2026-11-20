@@ -177,6 +177,91 @@ async fn confirmed_order(
     order
 }
 
+/// A confirmed order of two or more lines whose second line's id sorts below its
+/// first's, so a lock taken in line-id order and one taken in `seq` order differ.
+async fn order_with_inverted_line_ids(
+    reg: &DbRegistry,
+    t: &Tenant,
+    w: &World,
+    s6: &S6,
+    site: Uuid,
+    lines: &[(Kind, i64)],
+    tag: &str,
+) -> Uuid {
+    for attempt in 0..64 {
+        let order = confirmed_order(
+            reg,
+            t,
+            w,
+            s6,
+            site,
+            false,
+            lines,
+            &format!("{tag}-{attempt}"),
+        )
+        .await;
+        if line_id(order, 2) < line_id(order, 1) {
+            return order;
+        }
+    }
+    panic!("no order with inverted line ids in 64 tries");
+}
+
+/// Draft the invoice for what `order` has delivered, returning its header.
+async fn drafted_invoice(reg: &DbRegistry, t: &Tenant, order: Uuid, key: &str) -> Uuid {
+    let r = sales_service::invoice_order(reg, &t.ctx, key, invoice_spec(order)).await;
+    json_uuid(&committed(&r, "the invoice draft")["header_id"])
+}
+
+/// Issue the draft `header`.
+async fn issue_invoice(
+    reg: &DbRegistry,
+    t: &Tenant,
+    w: &World,
+    header: Uuid,
+    key: &str,
+) -> Result<Execution, DocumentError> {
+    docs::issue_document(
+        reg,
+        &t.ctx,
+        key,
+        IssueSpec {
+            header_id: header,
+            expected_version: 1,
+            series_id: None,
+            book_id: Some(w.book),
+            accounting_date: day(),
+            issue_date: None,
+            approval_id: None,
+            rate_version_id: None,
+        },
+    )
+    .await
+}
+
+/// What an invoice issue's locks must be: the order's header first, then the
+/// order's `lines` lines by `seq`, in the documented order.
+fn assert_issue_trace(what: &str, events: &[LockEvent], order: Uuid, lines: usize) {
+    lock_trace::check_order(events).unwrap_or_else(|e| panic!("{what}: {e}\n{events:#?}"));
+    assert_eq!(
+        events.first(),
+        Some(&LockEvent::Header {
+            table: "sales_orders",
+            id: order
+        }),
+        "{what}: the order's header is the first lock\n{events:#?}"
+    );
+    let seqs: Vec<i32> = events
+        .iter()
+        .filter_map(|e| match e {
+            LockEvent::Line { seq, .. } => Some(*seq),
+            _ => None,
+        })
+        .collect();
+    let expected: Vec<i32> = (1..=i32::try_from(lines).unwrap()).collect();
+    assert_eq!(seqs, expected, "{what}: the lines, by seq");
+}
+
 fn item_of(w: &World, s6: &S6, kind: Kind) -> Option<Uuid> {
     match kind {
         Kind::Stock => Some(w.item),
@@ -1669,6 +1754,15 @@ pub async fn p23_case(reg: &DbRegistry, t: &Tenant, w: &World, s6: &S6, s7: &S7,
     };
     assert_trace(&what, &events, "sales_orders", &keys_here, stock_lines);
 
+    // Issuing the invoice for what was delivered takes the order's header, then
+    // its lines by seq, like the delivery did.
+    let what = format!("invoice issue on {sc:?}");
+    let invoice = drafted_invoice(reg, t, order, &format!("p23-{n}-invoice")).await;
+    let (r, events) =
+        lock_trace::capture(issue_invoice(reg, t, w, invoice, &format!("p23-{n}-issue"))).await;
+    committed(&r, &what);
+    assert_issue_trace(&what, &events, order, kinds.len());
+
     // Take every line back.
     let what = format!("return on {sc:?}");
     // (The delivery's lines are numbered in the order's own line order.)
@@ -1856,7 +1950,9 @@ async fn join_all<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
 }
 
 /// Property 23, concurrency: sixteen deliveries and receipts over overlapping
-/// items, whose lines are named in opposite orders, run together. None is
+/// items, whose lines are named in opposite orders, run together with the issue
+/// of four invoices racing the rest of their orders' deliveries (orders whose
+/// line ids sort against their seq). None is
 /// refused for a deadlock (`40P01`), and the final balances equal what the same
 /// commands give in any order (every unit is received and delivered at one cost,
 /// so quantity and value are order-independent).
@@ -1916,9 +2012,49 @@ pub async fn p23_concurrent_commands_do_not_deadlock(
         receipts.push((po, quantities, widgets, boxes));
     }
 
+    // Four orders whose line ids sort against their seq, each half delivered with
+    // its invoice drafted: the rest of each delivery and the issue of its invoice
+    // then race on the same order.
+    let mut invoiced = Vec::new();
+    for i in 0..4usize {
+        let order = order_with_inverted_line_ids(
+            reg,
+            t,
+            w,
+            s6,
+            site,
+            &[(Kind::Stock, 2), (Kind::Box, 2)],
+            &format!("p23c-{n}-invoiced-{i}"),
+        )
+        .await;
+        committed(
+            &deliver(
+                reg,
+                t,
+                record_spec(w, order, site, &[(1, 1), (2, 1)], false),
+                &format!("p23c-{n}-first-half-{i}"),
+            )
+            .await,
+            "the first half",
+        );
+        let header = drafted_invoice(reg, t, order, &format!("p23c-{n}-draft-{i}")).await;
+        invoiced.push((order, header));
+    }
+
     let widgets_before = physical_at(reg, t, site, w.item).await;
     let gadgets_before = physical_at(reg, t, site, s6.item_b).await;
     let mut futures: Vec<Pin<Box<dyn Future<Output = String> + '_>>> = Vec::new();
+    for (i, (order, header)) in invoiced.iter().enumerate() {
+        let spec = record_spec(w, *order, site, &[(1, 1), (2, 1)], false);
+        futures.push(Box::pin(async move {
+            let r = deliver(reg, t, spec, &format!("p23c-{n}-second-half-{i}")).await;
+            outcome_of(&r)
+        }));
+        futures.push(Box::pin(async move {
+            let r = issue_invoice(reg, t, w, *header, &format!("p23c-{n}-issue-{i}")).await;
+            outcome_of(&r)
+        }));
+    }
     for (i, (order, seqs, _, _)) in orders.iter().enumerate() {
         let spec = record_spec(w, *order, site, seqs, false);
         futures.push(Box::pin(async move {
@@ -1942,10 +2078,14 @@ pub async fn p23_concurrent_commands_do_not_deadlock(
     }
     let outcomes = join_all(futures).await;
     for (i, o) in outcomes.iter().enumerate() {
-        assert_eq!(o, "SUCCEEDED", "command {i} of the sixteen: {o}");
+        assert_eq!(o, "SUCCEEDED", "command {i} of the twenty-four: {o}");
     }
-    let delivered_widgets: i64 = orders.iter().map(|(_, _, widgets, _)| widgets).sum();
-    let delivered_boxes: i64 = orders.iter().map(|(_, _, _, boxes)| boxes).sum();
+    // Each half-delivered order took one more widget and one more box.
+    let second_halves = i64::try_from(invoiced.len()).unwrap();
+    let delivered_widgets: i64 =
+        orders.iter().map(|(_, _, widgets, _)| widgets).sum::<i64>() + second_halves;
+    let delivered_boxes: i64 =
+        orders.iter().map(|(_, _, _, boxes)| boxes).sum::<i64>() + second_halves;
     let received_widgets: i64 = receipts.iter().map(|(_, _, widgets, _)| widgets).sum();
     let received_boxes: i64 = receipts.iter().map(|(_, _, _, boxes)| boxes).sum();
     let widgets = physical_at(reg, t, site, w.item).await;
@@ -1983,6 +2123,20 @@ pub async fn p23_concurrent_commands_do_not_deadlock(
     for (order, _, _, _) in &orders {
         let (header, _) = order_and_lines(reg, t, *order).await;
         assert_eq!(header.lifecycle.as_str(), "DELIVERED");
+    }
+    for (order, invoice) in &invoiced {
+        let (header, _) = order_and_lines(reg, t, *order).await;
+        assert_eq!(header.lifecycle.as_str(), "DELIVERED");
+        assert_eq!(
+            scalar(
+                reg,
+                t,
+                &format!("SELECT status FROM commercial_headers_v2 WHERE header_id = '{invoice}'")
+            )
+            .await,
+            "ISSUED",
+            "the invoice issued while the rest was delivered"
+        );
     }
 }
 
@@ -3199,6 +3353,162 @@ pub async fn s7_issue_refuses_lines_without_an_order_line(
         )
         .await,
         "ISSUED"
+    );
+}
+
+/// Issuing an invoice that names order lines locks, per order in id order, the
+/// order's header and then the named lines by `seq`, never by line id: an order
+/// whose line ids sort against its `seq` still locks line 1 first, and an
+/// invoice naming lines of two orders locks the lower order's rows, then the
+/// other's.
+///
+/// Validates: Requirements 4.7, 10.3.
+pub async fn s7_issue_locks_the_order_then_its_lines_by_seq(
+    reg: &DbRegistry,
+    t: &Tenant,
+    w: &World,
+    s6: &S6,
+    s7: &S7,
+) {
+    let n = s7.next();
+    let tag = format!("s7l-{n}");
+    let site = s6_site(reg, t, w, s6, "s7l", 1000, 1000).await;
+
+    let order = order_with_inverted_line_ids(
+        reg,
+        t,
+        w,
+        s6,
+        site,
+        &[(Kind::Stock, 2), (Kind::Plain, 2), (Kind::Box, 1)],
+        &format!("{tag}-one"),
+    )
+    .await;
+    committed(
+        &deliver(
+            reg,
+            t,
+            record_spec(w, order, site, &[(1, 2), (2, 2), (3, 1)], false),
+            &format!("{tag}-one-deliver"),
+        )
+        .await,
+        "the delivery",
+    );
+    let header = drafted_invoice(reg, t, order, &format!("{tag}-one-draft")).await;
+    let (r, events) = lock_trace::capture(issue_invoice(
+        reg,
+        t,
+        w,
+        header,
+        &format!("{tag}-one-issue"),
+    ))
+    .await;
+    committed(&r, "the issue");
+    assert_issue_trace("one order", &events, order, 3);
+
+    // Two orders, named higher-id first.
+    let mut both = Vec::new();
+    for i in 0..2 {
+        let o = confirmed_order(
+            reg,
+            t,
+            w,
+            s6,
+            site,
+            false,
+            &[(Kind::Plain, 1)],
+            &format!("{tag}-two-{i}"),
+        )
+        .await;
+        committed(
+            &deliver(
+                reg,
+                t,
+                record_spec(w, o, site, &[(1, 1)], false),
+                &format!("{tag}-two-deliver-{i}"),
+            )
+            .await,
+            "the delivery",
+        );
+        both.push(o);
+    }
+    both.sort();
+    let (low, high) = (both[0], both[1]);
+    let draft = committed(
+        &docs::draft_document(
+            reg,
+            &t.ctx,
+            &format!("{tag}-two-draft"),
+            dty::DraftSpec {
+                kind: dty::DocumentKind::Invoice,
+                party_id: s6.customer,
+                book_id: w.book,
+                series_id: None,
+                currency: "EUR".into(),
+                payment_terms_id: None,
+                due_date: None,
+                original_header_id: None,
+                independent_credit_reason: None,
+                doc_discount_percent: None,
+                doc_discount_amount: None,
+                memo: "two orders".into(),
+                source_channel: "API".into(),
+                lines: [high, low]
+                    .iter()
+                    .map(|o| dty::DraftLineSpec {
+                        catalog_item_id: None,
+                        description: "An order line".into(),
+                        quantity: "1.00000000".into(),
+                        unit_price: "5.0000".into(),
+                        uom_code: None,
+                        discount_percent: None,
+                        tax_code: None,
+                        tax_mode: None,
+                        account_id: None,
+                        dimension_set_id: None,
+                        source_line_ref: Some(format!("sales-line:{}", line_id(*o, 1))),
+                    })
+                    .collect(),
+            },
+        )
+        .await,
+        "the two-order draft",
+    );
+    let header = json_uuid(&draft["header_id"]);
+    let (r, events) = lock_trace::capture(issue_invoice(
+        reg,
+        t,
+        w,
+        header,
+        &format!("{tag}-two-issue"),
+    ))
+    .await;
+    committed(&r, "the two-order issue");
+    lock_trace::check_order(&events).unwrap_or_else(|e| panic!("two orders: {e}\n{events:#?}"));
+    let document_locks: Vec<&LockEvent> = events
+        .iter()
+        .filter(|e| matches!(e, LockEvent::Header { .. } | LockEvent::Line { .. }))
+        .collect();
+    let expected: Vec<LockEvent> = [low, high]
+        .iter()
+        .flat_map(|o| {
+            [
+                LockEvent::Header {
+                    table: "sales_orders",
+                    id: *o,
+                },
+                LockEvent::Line {
+                    table: "sales_order_lines",
+                    id: line_id(*o, 1),
+                    seq: 1,
+                },
+            ]
+        })
+        .collect();
+    assert_eq!(
+        document_locks,
+        expected.iter().collect::<Vec<_>>(),
+        "each order's header and line, the lower order first"
     );
 }
 

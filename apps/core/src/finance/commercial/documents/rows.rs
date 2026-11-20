@@ -7,6 +7,7 @@ use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use uuid::Uuid;
 
 use crate::finance::context::AccountingDate;
+use crate::finance::inventory::lock_trace::{self, LockEvent};
 
 use super::error::DocumentError;
 use super::rowutil as ru;
@@ -1097,33 +1098,67 @@ pub async fn has_sales_orders(tx: &DatabaseTransaction) -> Result<bool, Document
 }
 
 /// What the customer holds of each named sales-order line, delivered less
-/// returned, with the lines locked `FOR UPDATE` in id order so two invoices for
-/// one order line issue one after the other. A line of another entity, or an
-/// unknown one, is absent.
+/// returned, with the rows locked in the order every sales command takes them:
+/// per order (in id order) the order header `FOR UPDATE`, then that order's
+/// named lines by `seq`. An invoice issue therefore queues behind a delivery or
+/// return on the same order instead of deadlocking with it, and two invoices
+/// for one order line issue one after the other. A line of another entity, or
+/// an unknown one, is absent.
 pub async fn lock_sales_lines_held(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
     sales_line_ids: &[Uuid],
 ) -> Result<std::collections::HashMap<Uuid, Decimal>, DocumentError> {
     let ids: Vec<String> = sales_line_ids.iter().map(Uuid::to_string).collect();
-    let found = tx
+    let orders = tx
         .query_all(ru::stmt(
-            "SELECT sales_line_id::text AS id, (delivered_qty - returned_qty)::text AS held \
-             FROM sales_order_lines \
-             WHERE entity_id = $1::uuid AND sales_line_id = ANY($2::uuid[]) \
-             ORDER BY sales_line_id FOR UPDATE",
-            vec![entity_id.to_string().into(), ids.into()],
+            "SELECT DISTINCT sales_order_id::text AS id FROM sales_order_lines \
+             WHERE entity_id = $1::uuid AND sales_line_id = ANY($2::uuid[]) ORDER BY id",
+            vec![entity_id.to_string().into(), ids.clone().into()],
         ))
         .await?;
-    found
-        .iter()
-        .map(|r| {
-            let held = ru::req_str(r, "held")?
+    let mut held = std::collections::HashMap::new();
+    for order in &orders {
+        let order_id = ru::req_uuid(order, "id")?;
+        lock_trace::note(LockEvent::Header {
+            table: "sales_orders",
+            id: order_id,
+        });
+        tx.execute(ru::stmt(
+            "SELECT 1 FROM sales_orders \
+             WHERE entity_id = $1::uuid AND sales_order_id = $2::uuid FOR UPDATE",
+            vec![entity_id.to_string().into(), order_id.to_string().into()],
+        ))
+        .await?;
+        let lines = tx
+            .query_all(ru::stmt(
+                "SELECT sales_line_id::text AS id, seq::text AS seq, \
+                        (delivered_qty - returned_qty)::text AS held \
+                 FROM sales_order_lines \
+                 WHERE entity_id = $1::uuid AND sales_order_id = $2::uuid \
+                   AND sales_line_id = ANY($3::uuid[]) \
+                 ORDER BY seq FOR UPDATE",
+                vec![
+                    entity_id.to_string().into(),
+                    order_id.to_string().into(),
+                    ids.clone().into(),
+                ],
+            ))
+            .await?;
+        for line in &lines {
+            let id = ru::req_uuid(line, "id")?;
+            lock_trace::note(LockEvent::Line {
+                table: "sales_order_lines",
+                id,
+                seq: ru::req_i32(line, "seq")?,
+            });
+            let qty = ru::req_str(line, "held")?
                 .parse()
                 .map_err(|_| DocumentError::dependency("held_decode"))?;
-            Ok((ru::req_uuid(r, "id")?, held))
-        })
-        .collect()
+            held.insert(id, qty);
+        }
+    }
+    Ok(held)
 }
 
 /// Per `source_line_ref`, the quantity other ISSUED invoices bill. A draft
