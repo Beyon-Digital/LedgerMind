@@ -101,6 +101,7 @@ function LineRow({
   currency,
   showPlace,
   readOnly,
+  refreshing,
   onChange,
 }: {
   line: DocumentLine;
@@ -108,6 +109,7 @@ function LineRow({
   currency: string;
   showPlace: boolean;
   readOnly: boolean;
+  refreshing: boolean;
   onChange: () => void;
 }): React.JSX.Element {
   const words = ratesInWords(tax.components);
@@ -144,6 +146,7 @@ function LineRow({
                 ? `Choose a tax code for line ${line.ordinal}`
                 : `Change tax for line ${line.ordinal}`
             }
+            disabled={refreshing}
             onClick={onChange}
           >
             {unresolved ? "Choose" : "Change"}
@@ -179,15 +182,18 @@ export function LineTaxSection({
   const [recheckFailure, setRecheckFailure] = useState<string | null>(null);
   const [rechecking, setRechecking] = useState(false);
   const data = query.data;
+  // The previous figures stay up while a saved change is worked out again;
+  // nothing is built from them until the new ones land.
+  const refreshing = query.isPlaceholderData;
 
   useEffect(() => {
-    if (requestedOrdinal === null || !data) return;
+    if (requestedOrdinal === null || !data || refreshing) return;
     const wanted = data.lines.find(
       (t) => lines.find((l) => l.line_id === t.line_key)?.ordinal === requestedOrdinal,
     );
     if (wanted && canChangeLineTax(wanted) && !readOnly) setOrdinal(requestedOrdinal);
     onRequestHandled?.();
-  }, [requestedOrdinal, data, lines, readOnly, onRequestHandled]);
+  }, [requestedOrdinal, data, refreshing, lines, readOnly, onRequestHandled]);
 
   const heading = (
     <h2 id="line-tax-heading" className="text-xl font-semibold text-text">
@@ -283,7 +289,7 @@ export function LineTaxSection({
           <p className="text-sm text-text-2">
             Something the tax depends on changed since the lines were saved.
           </p>
-          <Button size="compact" disabled={rechecking} onClick={() => void recheck()}>
+          <Button size="compact" disabled={rechecking || refreshing} onClick={() => void recheck()}>
             {rechecking ? "Working" : "Work it out again"}
           </Button>
         </div>
@@ -304,6 +310,7 @@ export function LineTaxSection({
                 currency={currency}
                 showPlace={engaged && place.kind === "varies"}
                 readOnly={readOnly}
+                refreshing={refreshing}
                 onChange={() => setOrdinal(line.ordinal)}
               />
             );

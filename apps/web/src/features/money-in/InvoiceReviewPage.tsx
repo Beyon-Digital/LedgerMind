@@ -355,7 +355,7 @@ export function InvoiceReviewPage({
           icon="check"
           onClick={() => void onIssue()}
           loading={issue.isPending}
-          disabled={!previewQuery.isSuccess}
+          disabled={!previewQuery.isSuccess || previewQuery.isPlaceholderData}
         >
           Issue invoice
         </Button>

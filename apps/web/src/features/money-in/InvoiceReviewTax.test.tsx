@@ -64,9 +64,15 @@ let client: QueryClient;
 let preview: ReturnType<typeof draftPreview>;
 let issueReply: () => Response;
 let commands: { op: string; payload: Record<string, unknown> }[];
+let version: number;
+let previewGate: Promise<void> | null;
+let previewReads: number;
 
 beforeEach(() => {
   commands = [];
+  version = 3;
+  previewGate = null;
+  previewReads = 0;
   preview = draftPreview([taxLine({ line_key: "line-1" }), unresolved("line-2")]);
   issueReply = () => receipt("SUCCEEDED", { result: { document_number: "INV-1" } });
   configureClientEnvironment({
@@ -80,13 +86,14 @@ beforeEach(() => {
         const body = JSON.parse(String(init.body ?? "{}")) as { payload: Record<string, unknown> };
         const op = name.slice("commands/".length);
         commands.push({ op, payload: body.payload });
+        if (op === "commercial.document.update") version += 1;
         return op === "commercial.document.issue"
           ? issueReply()
           : receipt("SUCCEEDED", { result: {} });
       }
       switch (name) {
         case "reads/commercial/get_header":
-          return ok(HEADER);
+          return ok({ ...HEADER, row_version: version });
         case "reads/commercial/list_lines":
           return ok({
             items: [
@@ -101,6 +108,8 @@ beforeEach(() => {
             next_cursor: null,
           });
         case "reads/commercial/preview_totals":
+          previewReads += 1;
+          if (previewGate) await previewGate;
           return ok(preview);
         default:
           return json({ error: { message: `unmocked ${name}` } }, 404);
@@ -209,4 +218,33 @@ it("shows any other refusal as the server worded it", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Issue invoice" }));
   expect(await screen.findByText("The period is closed.")).toBeVisible();
   expect(screen.queryByRole("button", { name: "Choose a tax code" })).toBeNull();
+});
+
+it("keeps the tax section and the totals on screen while a saved change is worked out again", async () => {
+  mount();
+  await screen.findByText("Total due");
+  await userEvent.click(screen.getByRole("button", { name: "Choose a tax code for line 2" }));
+  const dialog = await screen.findByRole("dialog", { name: "Choose a tax code for line 2" });
+  await userEvent.click(within(dialog).getByRole("combobox", { name: /Tax code/ }));
+  await userEvent.click(await screen.findByRole("option", { name: /^Suggested: GST18/ }));
+
+  let release = () => {};
+  previewGate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const before = previewReads;
+  await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+  // The save raised the draft's version, so the preview is read afresh and held.
+  await waitFor(() => expect(previewReads).toBeGreaterThan(before));
+
+  expect(screen.queryByRole("status", { name: "Loading tax" })).toBeNull();
+  expect(screen.queryByRole("status", { name: "Calculating totals" })).toBeNull();
+  expect(screen.getByRole("heading", { name: "Tax by line" }).closest("section")).toBeVisible();
+  expect(screen.getByText("Total due")).toBeVisible();
+  // Issue waits for the figures that match the saved lines.
+  expect(screen.getByRole("button", { name: "Issue invoice" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Change tax for line 1" })).toBeDisabled();
+
+  release();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Issue invoice" })).toBeEnabled());
 });

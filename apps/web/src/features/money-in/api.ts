@@ -540,6 +540,10 @@ export async function updateInvoiceDraft(
       unit_price: string;
       catalog_item_id?: string | null;
       uom_code?: string | null;
+      /** What a stored line already carries (discount, tax mode, account,
+       * dimension set, source reference and how its tax was settled), kept
+       * so an edit of the words or amounts never drops it. */
+      carried?: JsonRecord;
     }[];
   },
   bookId: string | null,
@@ -568,6 +572,7 @@ export async function updateInvoiceDraft(
       account_id: null,
       dimension_set_id: null,
       source_line_ref: null,
+      ...line.carried,
     })),
   };
   const key = laneKey(`commercial.document.update:${tenantId}`, payload);

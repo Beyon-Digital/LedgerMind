@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   GST_STATES,
+  carriedLineFields,
   choiceModel,
   choiceValue,
   codeWithRates,
@@ -450,6 +451,35 @@ describe("the update payload", () => {
       }),
     );
     expect(undetermined[0]).toMatchObject({ tax_code: "VAT" });
+  });
+
+  it("carries what a form does not edit, so a saved edit keeps each line's choice", () => {
+    // The same fields, line for line, as the full line set sends.
+    const set = lineSetPayload(lines, preview);
+    [...lines]
+      .sort((a, b) => a.ordinal - b.ordinal)
+      .forEach((line, index) => {
+        const carried = carriedLineFields(line, preview);
+        expect(carried).toMatchObject({
+          discount_percent: set[index]!.discount_percent,
+          tax_mode: set[index]!.tax_mode,
+          account_id: set[index]!.account_id,
+          dimension_set_id: set[index]!.dimension_set_id,
+          source_line_ref: set[index]!.source_line_ref,
+          tax_code: set[index]!.tax_code,
+        });
+        expect(carried).not.toHaveProperty("description");
+        expect(carried).not.toHaveProperty("quantity");
+      });
+    expect(carriedLineFields(lines[3]!, preview)).toMatchObject({
+      tax_code: "IGST18",
+      tax_reason: "Customer in Goa",
+    });
+    expect(carriedLineFields(lines[4]!, preview)).toMatchObject({
+      tax_code: null,
+      tax_choice: "NO_TAX",
+      tax_reason: "Exempt sale",
+    });
   });
 
   it("knows a code's rates in words from everything the preview names", () => {

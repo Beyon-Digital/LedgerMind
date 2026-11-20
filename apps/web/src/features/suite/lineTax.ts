@@ -600,6 +600,26 @@ function chosen(choice: LineChoice, reason: string): JsonRecord {
   }
 }
 
+/** Everything a stored line carries besides what a form edits (description,
+ * quantity, unit price, item, unit): its discount, tax mode, account,
+ * dimension set and source reference, and how its tax was settled. A page that
+ * rewrites a draft's lines spreads this onto each line it keeps, so a reasoned
+ * override or a manual choice survives an edit of something else. */
+export function carriedLineFields(line: DocumentLine, preview: DraftTaxPreview): JsonRecord {
+  const tax = preview.lines.find((l) => l.line_key === line.line_id);
+  return { ...untouched(line), ...stored(line, tax) };
+}
+
+function untouched(line: DocumentLine): JsonRecord {
+  return {
+    discount_percent: ZERO_PERCENT.test(line.discount_percent) ? null : line.discount_percent,
+    tax_mode: line.tax_mode,
+    account_id: line.account_id,
+    dimension_set_id: line.dimension_set_id,
+    source_line_ref: line.source_line_ref,
+  };
+}
+
 /** The full line set for `commercial.document.update`, in line order, each
  * line's `source_line_ref` kept, with `change` applied to one line. */
 export function lineSetPayload(
@@ -616,11 +636,7 @@ export function lineSetPayload(
       quantity: line.quantity,
       unit_price: line.unit_price,
       uom_code: line.uom_code,
-      discount_percent: ZERO_PERCENT.test(line.discount_percent) ? null : line.discount_percent,
-      tax_mode: line.tax_mode,
-      account_id: line.account_id,
-      dimension_set_id: line.dimension_set_id,
-      source_line_ref: line.source_line_ref,
+      ...untouched(line),
       ...(change && change.ordinal === line.ordinal
         ? chosen(change.choice, change.reason)
         : stored(line, taxOf.get(line.line_id))),
