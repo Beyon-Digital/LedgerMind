@@ -7,7 +7,8 @@
  *  - The dark block also answers to :root[data-theme="dark"], the attribute the
  *    existing theme switch already sets, so there is ONE toggle point.
  *
- * Web only. Native tokens stay in src/themes.ts until roadmap Phase 3. */
+ * Native reads the same values from src/palette.ts; a test in apps/mobile
+ * compares the two. */
 
 :root {
   --bg: #faf9f7; /* page */

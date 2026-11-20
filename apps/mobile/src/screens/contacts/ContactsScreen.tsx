@@ -143,6 +143,7 @@ export function ContactsScreen({
   plural: string;
   description: string;
 }): React.JSX.Element {
+  const { colors } = useTheme();
   const tenant = useActiveTenant();
   const [editor, setEditor] = useState<EditorState>({
     contact: null,
@@ -221,7 +222,7 @@ export function ContactsScreen({
                 <NText
                   variant="caption"
                   onPress={() => confirmDeactivate(contact)}
-                  style={{ color: "#b00020", marginTop: 4 }}
+                  style={{ color: colors.dangerDefault, marginTop: 4 }}
                 >
                   Deactivate
                 </NText>

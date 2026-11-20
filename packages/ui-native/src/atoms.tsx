@@ -571,7 +571,7 @@ export function Card({
       style={[
         {
           padding: 16,
-          shadowColor: "#0d1118",
+          shadowColor: "#000000",
           shadowOpacity: 0.05,
           shadowRadius: 10,
           shadowOffset: { width: 0, height: 2 },

@@ -5,19 +5,21 @@ import { useTheme } from "@finops/ui-native";
 /** v2 bottom navigation — platform-native tab bar (UITabBarController on
  * iOS, Material bottom navigation on Android) so system insets, touch
  * feedback, badges and accessibility come free. The four v2 destinations
- * match the web shell; expert surfaces stay behind the More screen. */
+ * match the web shell; expert surfaces stay behind the More screen. The
+ * selected tab is the one accent (the shared specification's terracotta) on
+ * the surface; the rest are the quiet `text-3`. */
 export default function TabsLayout(): React.JSX.Element {
   const { colors } = useTheme();
   return (
     <NativeTabs
-      tintColor={colors.accentStrong}
+      tintColor={colors.accentDefault}
       iconColor={{
         default: colors.textTertiary,
-        selected: colors.accentStrong,
+        selected: colors.accentDefault,
       }}
       labelStyle={{
         default: { color: colors.textTertiary },
-        selected: { color: colors.accentStrong },
+        selected: { color: colors.accentDefault },
       }}
       backgroundColor={colors.surfacePrimary}
       shadowColor={colors.borderDefault}

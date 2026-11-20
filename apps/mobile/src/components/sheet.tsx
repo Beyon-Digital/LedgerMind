@@ -45,7 +45,9 @@ export function Sheet({
             },
           ]}
         >
-          <View style={styles.grabber} />
+          <View
+            style={[styles.grabber, { backgroundColor: colors.borderStrong }]}
+          />
           <NText variant="heading" color={colors.textPrimary}>
             {title}
           </NText>
@@ -66,7 +68,7 @@ export function Sheet({
 
 const styles = StyleSheet.create({
   kav: { flex: 1, justifyContent: "flex-end" },
-  scrim: { ...{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }, backgroundColor: "rgba(15,23,42,0.4)" },
+  scrim: { ...{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }, backgroundColor: "rgba(0,0,0,0.4)" },
   sheet: {
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
@@ -78,7 +80,6 @@ const styles = StyleSheet.create({
     width: 36,
     height: 4,
     borderRadius: 2,
-    backgroundColor: "rgba(120,130,150,0.4)",
     alignSelf: "center",
     marginBottom: 12,
   },

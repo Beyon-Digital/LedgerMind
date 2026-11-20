@@ -1,8 +1,10 @@
 /**
- * LedgerMind semantic tokens — generated from Figma variables
- * (file ow2pqKhjHANUgc2VLe4C7g, collections `LM / Color` + `LM / Layout`,
- * design_version 2.0.1). Do not edit values by hand; mirror
- * @finops/design-tokens src/*.ts.
+ * Legacy web custom properties (`--lm-*`), generated from the Figma variables
+ * (file ow2pqKhjHANUgc2VLe4C7g, design_version 2.0.1) while the web app
+ * migrates to spec.css. They no longer mirror @finops/design-tokens
+ * src/themes.ts: native moved to the shared specification's palette
+ * (src/palette.ts, ADR-0012) and this file keeps the old values until the
+ * last legacy web screen is gone.
  */
 
 :root {

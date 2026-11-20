@@ -11,7 +11,7 @@ import { Avatar, IconButton, NIcon, NText, useTheme } from "@finops/ui-native";
 
 import { readAccessToken } from "../lib/auth";
 
-/** LM mark — violet tile + ledger bar glyph, mirroring the web LogoMark. */
+/** LM mark — accent tile + ledger bar glyph, mirroring the web LogoMark. */
 export function LogoMark({ size = 22 }: { size?: number }): React.JSX.Element {
   const { colors } = useTheme();
   return (
