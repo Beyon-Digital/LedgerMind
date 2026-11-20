@@ -355,6 +355,34 @@ async fn a_vendor_return_is_bounded_by_the_stock_on_hand() {
     h.shutdown().await;
 }
 
+/// A return waits until every receipt of the order is in stock.
+#[tokio::test]
+async fn a_return_waits_until_every_receipt_is_in_stock() {
+    let Some((h, t)) = boot("inv-s4-wait").await else {
+        return;
+    };
+    let (world, s4) = s4_world(&h, &t).await;
+    cases::s4_a_return_waits_until_every_receipt_is_in_stock(&h.registry, &t, &world, &s4).await;
+    h.shutdown().await;
+}
+
+/// Goods post in the order's own book and the functional currency.
+#[tokio::test]
+async fn goods_post_in_the_orders_book_and_the_functional_currency() {
+    let Some((h, t)) = boot("inv-s4-book").await else {
+        return;
+    };
+    let (world, s4) = s4_world(&h, &t).await;
+    cases::s4_goods_post_in_the_orders_book_and_the_functional_currency(
+        &h.registry,
+        &t,
+        &world,
+        &s4,
+    )
+    .await;
+    h.shutdown().await;
+}
+
 /// Single-line movements keep their identities; multi-line receives get one each.
 #[tokio::test]
 async fn single_line_movements_keep_their_identities() {

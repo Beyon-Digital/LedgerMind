@@ -572,6 +572,41 @@ async fn a_vendor_return_is_bounded_by_the_stock_on_hand() {
     db.finish().await;
 }
 
+/// A return waits until every receipt of the order is in stock.
+///
+/// Validates: Requirements 3.3, 3.5.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_return_waits_until_every_receipt_is_in_stock() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s4) = s4_world(&db, &tenant).await;
+    cases::s4_a_return_waits_until_every_receipt_is_in_stock(&db.registry, &tenant, &world, &s4)
+        .await;
+    db.finish().await;
+}
+
+/// Goods post in the order's own book and the functional currency.
+///
+/// Validates: Requirements 3.3, 3.5.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn goods_post_in_the_orders_book_and_the_functional_currency() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s4) = s4_world(&db, &tenant).await;
+    cases::s4_goods_post_in_the_orders_book_and_the_functional_currency(
+        &db.registry,
+        &tenant,
+        &world,
+        &s4,
+    )
+    .await;
+    db.finish().await;
+}
+
 /// Single-line movements keep their identities; multi-line receives get one each.
 ///
 /// Validates: Requirement 10.3.

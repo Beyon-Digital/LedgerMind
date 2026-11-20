@@ -240,7 +240,16 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
   const actionError = submit.error ?? approve.error;
   const rows = lines.data ?? [];
   const canReceive = actions.receive && receivableLines(rows).length > 0;
-  const canReturn = actions.returnGoods && returnableLines(rows).length > 0;
+  // A receipt that is not in stock yet has put nothing into stock or the books,
+  // so there is nothing to take back until it is processed. Wait for the
+  // receipts to load before offering a return.
+  const waitingForStock = (receipts.data ?? []).some(isPutIntoStockCandidate);
+  const canReturn =
+    actions.returnGoods &&
+    returnableLines(rows).length > 0 &&
+    receipts.data !== undefined &&
+    !waitingForStock;
+  const returnBlocked = actions.returnGoods && returnableLines(rows).length > 0 && waitingForStock;
 
   return (
     <div className="lm-page">
@@ -294,6 +303,11 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
           </dl>
           <p className="m-0 max-w-prose-spec text-sm text-text-2">{view.summary}</p>
           {notice ? <MovementNotice message={notice} onDismiss={() => setNotice(null)} /> : null}
+          {returnBlocked ? (
+            <p className="m-0 max-w-prose-spec text-sm text-text-2">
+              A receipt below is not in stock yet. Put it into stock before returning goods.
+            </p>
+          ) : null}
           {actions.submit || actions.decide || actions.cancel || canReceive || canReturn ? (
             <div className="flex flex-wrap items-center gap-2">
               {actions.submit ? (

@@ -1622,3 +1622,28 @@ pub async fn received_stock_movement(
     })
     .transpose()
 }
+
+/// The oldest posted goods receipt of `po_id` that has not been processed: no
+/// `PURCHASE_RECEIPT` source document is registered for it, so its goods are
+/// neither in stock nor accrued to GRNI (an approved tolerance receipt waits
+/// here until it is put into stock). A return against the order is refused
+/// while one exists, because the books hold nothing yet for it to take back.
+pub async fn unprocessed_receipt(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    po_id: &Uuid,
+) -> Result<Option<Uuid>, ProcurementError> {
+    let row = tx
+        .query_one(stmt(
+            "SELECT r.receipt_id::text AS receipt_id FROM proc_receipts r \
+             WHERE r.entity_id = $1::uuid AND r.po_id = $2::uuid \
+               AND r.doc_kind = 'RECEIPT' AND r.lifecycle = 'POSTED' \
+               AND NOT EXISTS (SELECT 1 FROM inv_source_documents d \
+                    WHERE d.entity_id = r.entity_id AND d.kind = 'PURCHASE_RECEIPT' \
+                      AND d.external_ref = 'proc-receipt:' || r.receipt_id::text) \
+             ORDER BY r.doc_date, r.receipt_id LIMIT 1",
+            vec![entity_id.to_string().into(), po_id.to_string().into()],
+        ))
+        .await?;
+    row.map(|r| req_uuid(&r, "receipt_id")).transpose()
+}

@@ -458,9 +458,25 @@ describe("what a person can do to an order", () => {
     ["CANCELLED", []],
   ] as const)("offers the right actions for a %s order", async (lifecycle, expected) => {
     header = () => page([order(lifecycle)]);
+    receipts = [receipt({})];
     mount();
     await screen.findByRole("heading", { name: "Order PO-A" });
+    await screen.findByRole("list", { name: "Receipts" });
     expect(buttons()).toEqual(expected);
+  });
+
+  it("offers no return while a posted receipt is not in stock, and says why", async () => {
+    header = () => page([order("PARTIALLY_RECEIVED")]);
+    // The default receipts hold GRN-2, which was posted but never put into stock.
+    mount();
+    await screen.findByRole("heading", { name: "Order PO-A" });
+    await screen.findByRole("list", { name: "Receipts" });
+    expect(buttons()).toEqual(["Receive goods", "Cancel order"]);
+    expect(
+      screen.getByText(
+        "A receipt below is not in stock yet. Put it into stock before returning goods.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("submits a draft for approval and shows its new status", async () => {
@@ -597,6 +613,7 @@ describe("receiving, returning and putting goods into stock", () => {
 
   it("returns goods only after the confirm step, and says what was recorded", async () => {
     header = () => page([order("PARTIALLY_RECEIVED")]);
+    receipts = [receipt({})];
     commandReply = () =>
       json({
         receipt: {

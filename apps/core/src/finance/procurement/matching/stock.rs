@@ -27,6 +27,7 @@ use uuid::Uuid;
 
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::commands::uow::Invocation;
+use crate::finance::context;
 use crate::finance::inventory::{
     digest as inv_digest, master, movements, rows as inv_rows, stock, types as inv_types,
 };
@@ -83,6 +84,35 @@ struct ReceivePlan<'a> {
     po_id: Uuid,
     stock: Vec<StockLine<'a>>,
     accrue: Vec<&'a ReceiptLineView>,
+}
+
+/// A purchase order's goods post to the order's own book and in the entity's
+/// functional currency: the inventory lane carries no exchange rate, and the
+/// GRNI tie-out counts a receipt under the order's book. Refused before any
+/// write otherwise.
+async fn ensure_postable(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    po_id: &Uuid,
+    book_id: &Uuid,
+) -> Result<(), ProcurementError> {
+    let po = po_rows::get_po(tx, entity_id, po_id)
+        .await?
+        .ok_or_else(|| ProcurementError::not_found("proc_purchase_orders", po_id))?;
+    if po.book_id.is_some_and(|own| own != *book_id) {
+        return Err(ProcurementError::forbidden("book_mismatch"));
+    }
+    let profile = context::get_entity_profile(tx, *entity_id)
+        .await?
+        .ok_or_else(|| ProcurementError::dependency("entity_profile_missing"))?;
+    if po.currency != profile.functional_currency.as_str() {
+        return Err(ProcurementError::forbidden(format!(
+            "po_currency_not_functional:{}:{}",
+            po.currency,
+            profile.functional_currency.as_str()
+        )));
+    }
+    Ok(())
 }
 
 fn account_required(seq: i32) -> ProcurementError {
@@ -247,6 +277,7 @@ pub async fn receive_and_accrue(
         "receipt_not_stockable",
     )
     .await?;
+    ensure_postable(tx, &entity_id, &receipt.po_id, &spec.book_id).await?;
     let plan = plan_receive(spec, &receipt, &receipt_lines)?;
     // Accounts are resolved before the first write so a missing one refuses
     // the whole command.
@@ -429,7 +460,8 @@ struct ReturnLine<'a> {
 /// cost, GRNI is debited at the line's order value and the difference posts to
 /// the stock-adjustment account, in one journal. Every other returned goods
 /// line reverses its accrual (DR GRNI / CR the purchase-order line's account),
-/// all in one more journal. Posted once per return: an earlier command that
+/// all in one more journal. Refused while a posted receipt of the order is
+/// still unprocessed (`receipt_not_processed:<id>`). Posted once per return: an earlier command that
 /// already registered the return's source document has done it.
 pub async fn return_goods(
     tx: &DatabaseTransaction,
@@ -446,6 +478,14 @@ pub async fn return_goods(
         "receipt_not_a_return",
     )
     .await?;
+    ensure_postable(tx, &entity_id, &receipt.po_id, &spec.book_id).await?;
+    // A receipt that is posted but not processed has put nothing into stock
+    // and accrued nothing, so there is nothing yet for a return to take back.
+    if let Some(waiting) = po_rows::unprocessed_receipt(tx, &entity_id, &receipt.po_id).await? {
+        return Err(ProcurementError::forbidden(format!(
+            "receipt_not_processed:{waiting}"
+        )));
+    }
     let po_lines = po_lines_of(tx, &receipt.po_id).await?;
     let catalog_ids: Vec<Uuid> = po_lines
         .values()

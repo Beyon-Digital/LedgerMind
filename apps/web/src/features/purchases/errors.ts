@@ -102,6 +102,19 @@ const RECEIPT_RULES: ReadonlyArray<readonly [RegExp, Sentence]> = [
   [/service_not_returnable/, "A service cannot be returned."],
   [/receipt_ref_invalid/, "Enter the reference, up to 127 characters."],
   [
+    /receipt_not_processed:/,
+    "A receipt on this order is not in stock yet, so there is nothing to take back. Put it into stock first, then return the goods.",
+  ],
+  [
+    /po_currency_not_functional:([A-Z]{3}):([A-Z]{3})/,
+    (m) =>
+      `This order is in ${m[1]} but the books are kept in ${m[2]}, and goods can only be booked in ${m[2]}. Receiving and returning are not available for it.`,
+  ],
+  [
+    /book_mismatch/,
+    "This order belongs to a different accounting book. Reload the page and try again.",
+  ],
+  [
     /receipt_line_unbound|receipt_line_foreign|receipt_line_duplicated|receipt_not_posted|receipt_not_stockable|receipt_not_a_return/,
     "This document can no longer be put into stock. Reload the page to see where it stands.",
   ],

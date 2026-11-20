@@ -2809,6 +2809,18 @@ async fn s4_seed_po(
     s4: &S4,
     lines: &[(LineMix, i64, i64)],
 ) -> SeededPo {
+    s4_seed_po_in(reg, t, w, s4, "EUR", lines).await
+}
+
+/// `s4_seed_po` for an order in the given currency (the entity's is EUR).
+async fn s4_seed_po_in(
+    reg: &DbRegistry,
+    t: &Tenant,
+    w: &World,
+    s4: &S4,
+    currency: &str,
+    lines: &[(LineMix, i64, i64)],
+) -> SeededPo {
     let po = Uuid::new_v4();
     let n = s4.next();
     let cmd = Uuid::new_v4();
@@ -2863,7 +2875,7 @@ async fn s4_seed_po(
             "INSERT INTO proc_purchase_orders \
                (po_id, entity_id, book_id, party_id, po_ref, po_ref_norm, currency, committed_total, committed_amount, \
                 lifecycle, created_command_id) \
-             VALUES ('{po}', '{}', '{}', '{}', 'PO-S4-{n}', 'PO-S4-{n}', 'EUR', {total}, {total}, 'APPROVED', '{cmd}'); \
+             VALUES ('{po}', '{}', '{}', '{}', 'PO-S4-{n}', 'PO-S4-{n}', '{currency}', {total}, {total}, 'APPROVED', '{cmd}'); \
              INSERT INTO proc_po_lines \
                (po_line_id, entity_id, po_id, seq, line_kind, description, catalog_item_id, uom_code, ordered_qty, unit_price, \
                 extended_amount, receivable_ceiling, account_id) VALUES {values}",
@@ -3487,6 +3499,29 @@ pub async fn p5_case(reg: &DbRegistry, t: &Tenant, w: &World, s4: &S4, sc: &P5Sc
                     "the tolerance decision",
                 );
                 if approve {
+                    // Approved but not in stock: a return has nothing to take
+                    // back yet and is refused without a trace.
+                    let waiting = s4_counts(reg, t).await;
+                    let refused = s4_receive(
+                        reg,
+                        t,
+                        &s4_spec(
+                            w,
+                            &po,
+                            Some(w.base),
+                            &format!("RET-{doc}-early"),
+                            "RETURN",
+                            // The approval raised line 0's received quantity, so
+                            // the document itself is valid and only the books
+                            // have nothing to take back.
+                            &[(0, 1)],
+                        ),
+                        &format!("p5-early-{doc}"),
+                    )
+                    .await;
+                    let (_, reason) = refusal(&refused, "a return before the receipt is in stock");
+                    assert_eq!(reason, format!("receipt_not_processed:{receipt_id}"));
+                    s4_check_unchanged("a refused return", &s4_counts(reg, t).await, &waiting);
                     let ids = s4_line_ids(&r);
                     committed(
                         &match_service::receive_stock(
@@ -3847,6 +3882,306 @@ pub async fn s4_a_vendor_return_is_bounded_by_the_stock_on_hand(
         (Decimal::ZERO, Decimal::ZERO),
         "returning the last unit takes the whole remaining value"
     );
+}
+
+/// An over-tolerance receipt that was approved but not put into stock has
+/// moved nothing, so a return against the order is refused
+/// `receipt_not_processed:<id>` and writes nothing, for a stock line with no
+/// account and for a plain line with one. Once the receipt is put into stock
+/// the same return goes through and takes the stock back out.
+///
+/// Validates: Requirements 3.3, 3.5.
+pub async fn s4_a_return_waits_until_every_receipt_is_in_stock(
+    reg: &DbRegistry,
+    t: &Tenant,
+    w: &World,
+    s4: &S4,
+) {
+    let n = s4.next();
+    let po = s4_seed_po(
+        reg,
+        t,
+        w,
+        s4,
+        &[(LineMix::StockA, 12, 4), (LineMix::Plain, 12, 3)],
+    )
+    .await;
+    let wh = new_warehouse(reg, t, w, "wait").await;
+    let r = committed(
+        &s4_receive(
+            reg,
+            t,
+            &s4_spec(
+                w,
+                &po,
+                Some(wh),
+                &format!("GRN-{n}"),
+                "RECEIPT",
+                &[(0, 15), (1, 13)],
+            ),
+            &format!("s4-wait-{n}-1"),
+        )
+        .await,
+        "an over-tolerance receipt",
+    );
+    assert_eq!(r["receipt"]["lifecycle"], "PENDING_TOLERANCE");
+    let receipt_id = s4_receipt_id(&r);
+    let ids = s4_line_ids(&r);
+    committed(
+        &po_service::decide_receipt_tolerance(
+            reg,
+            &t.ctx,
+            &format!("s4-wait-{n}-2"),
+            ReceiptToleranceDecideSpec {
+                receipt_id,
+                decision: "APPROVE".into(),
+                reason: None,
+            },
+        )
+        .await,
+        "the tolerance approval",
+    );
+    let before = s4_counts(reg, t).await;
+    let stock_before = balance_state(reg, t, w.item, wh).await;
+    for (which, line) in [("stock", 0usize), ("plain", 1)] {
+        let refused = s4_receive(
+            reg,
+            t,
+            &s4_spec(
+                w,
+                &po,
+                Some(wh),
+                &format!("RET-{n}-{which}"),
+                "RETURN",
+                &[(line, 3)],
+            ),
+            &format!("s4-wait-{n}-ret-{which}"),
+        )
+        .await;
+        let (code, reason) = refusal(&refused, "a return before the receipt is in stock");
+        assert_eq!(code, "FORBIDDEN", "{which}");
+        assert_eq!(reason, format!("receipt_not_processed:{receipt_id}"));
+        s4_check_unchanged("a refused return", &s4_counts(reg, t).await, &before);
+        assert_eq!(balance_state(reg, t, w.item, wh).await, stock_before);
+    }
+    committed(
+        &match_service::receive_stock(
+            reg,
+            &t.ctx,
+            &format!("s4-wait-{n}-3"),
+            StockReceiveSpec {
+                receipt_id,
+                warehouse_id: Some(wh),
+                book_id: w.book,
+                accounting_date: day(),
+                offset_account_number: "2999".into(),
+                lines: vec![StockReceiveLineSpec {
+                    receipt_line_id: ids[0],
+                    item_id: w.item,
+                    location_id: None,
+                    uom: None,
+                    unit_cost: None,
+                }],
+                accrue_only: vec![ids[1]],
+            },
+        )
+        .await,
+        "the receipt put into stock",
+    );
+    let held = |state: &str| -> Decimal { state.split(':').next().unwrap().parse().unwrap() };
+    assert_eq!(held(&balance_state(reg, t, w.item, wh).await), dec(15));
+    let r = committed(
+        &s4_receive(
+            reg,
+            t,
+            &s4_spec(
+                w,
+                &po,
+                Some(wh),
+                &format!("RET-{n}-after"),
+                "RETURN",
+                &[(0, 3), (1, 2)],
+            ),
+            &format!("s4-wait-{n}-ret-after"),
+        )
+        .await,
+        "the same return once the receipt is in stock",
+    );
+    assert_eq!(r["stocked"], true);
+    assert_eq!(held(&balance_state(reg, t, w.item, wh).await), dec(12));
+    s4_assert_ties_out(reg, t, w).await;
+}
+
+/// A purchase order's goods post to its own book and in the entity's
+/// functional currency. A receipt, a return or a put-into-stock sent with
+/// another book of the entity, or for an order in another currency, is
+/// refused before anything is written.
+///
+/// Validates: Requirements 3.3, 3.5.
+pub async fn s4_goods_post_in_the_orders_book_and_the_functional_currency(
+    reg: &DbRegistry,
+    t: &Tenant,
+    w: &World,
+    s4: &S4,
+) {
+    let n = s4.next();
+    let other_book = Uuid::new_v4();
+    exec(
+        reg,
+        t,
+        &format!(
+            "INSERT INTO books (id, entity_id, code, name, kind, lifecycle) \
+             VALUES ('{other_book}', '{}', 'ALT{n}', 'Second book', 'SECONDARY', 'DRAFT')",
+            w.entity
+        ),
+    )
+    .await;
+    let po = s4_seed_po(
+        reg,
+        t,
+        w,
+        s4,
+        &[(LineMix::StockA, 12, 4), (LineMix::Plain, 12, 3)],
+    )
+    .await;
+    // Goods in hand in the order's own book, so a return is valid in itself.
+    committed(
+        &s4_receive(
+            reg,
+            t,
+            &s4_spec(
+                w,
+                &po,
+                Some(w.base),
+                &format!("GRN-{n}-own"),
+                "RECEIPT",
+                &[(0, 4), (1, 4)],
+            ),
+            &format!("s4-book-{n}-own"),
+        )
+        .await,
+        "goods received in the order's book",
+    );
+    let before = s4_counts(reg, t).await;
+
+    // A receipt and a return in the wrong book.
+    for (kind, quantities) in [
+        ("RECEIPT", [(0usize, 2i64), (1, 2)]),
+        ("RETURN", [(0, 1), (1, 1)]),
+    ] {
+        let mut spec = s4_spec(
+            w,
+            &po,
+            Some(w.base),
+            &format!("{kind}-{n}-book"),
+            kind,
+            &quantities,
+        );
+        spec.book_id = other_book;
+        let refused = s4_receive(reg, t, &spec, &format!("s4-book-{n}-{kind}")).await;
+        let (code, reason) = refusal(&refused, "a document for another book");
+        assert_eq!(
+            (code.as_str(), reason.as_str()),
+            ("FORBIDDEN", "book_mismatch")
+        );
+        s4_check_unchanged("a refused document", &s4_counts(reg, t).await, &before);
+    }
+
+    // An approved over-tolerance receipt put into stock in the wrong book.
+    let r = committed(
+        &s4_receive(
+            reg,
+            t,
+            &s4_spec(
+                w,
+                &po,
+                Some(w.base),
+                &format!("GRN-{n}-over"),
+                "RECEIPT",
+                &[(0, 13)],
+            ),
+            &format!("s4-book-{n}-over"),
+        )
+        .await,
+        "an over-tolerance receipt",
+    );
+    let receipt_id = s4_receipt_id(&r);
+    let ids = s4_line_ids(&r);
+    committed(
+        &po_service::decide_receipt_tolerance(
+            reg,
+            &t.ctx,
+            &format!("s4-book-{n}-decide"),
+            ReceiptToleranceDecideSpec {
+                receipt_id,
+                decision: "APPROVE".into(),
+                reason: None,
+            },
+        )
+        .await,
+        "the tolerance approval",
+    );
+    let before = s4_counts(reg, t).await;
+    let refused = match_service::receive_stock(
+        reg,
+        &t.ctx,
+        &format!("s4-book-{n}-put"),
+        StockReceiveSpec {
+            receipt_id,
+            warehouse_id: Some(w.base),
+            book_id: other_book,
+            accounting_date: day(),
+            offset_account_number: "2999".into(),
+            lines: vec![StockReceiveLineSpec {
+                receipt_line_id: ids[0],
+                item_id: w.item,
+                location_id: None,
+                uom: None,
+                unit_cost: None,
+            }],
+            accrue_only: vec![],
+        },
+    )
+    .await;
+    let (code, reason) = refusal(&refused, "a put into stock in another book");
+    assert_eq!(
+        (code.as_str(), reason.as_str()),
+        ("FORBIDDEN", "book_mismatch")
+    );
+    s4_check_unchanged(
+        "a refused put into stock",
+        &s4_counts(reg, t).await,
+        &before,
+    );
+
+    // An order in a currency that is not the entity's.
+    let foreign = s4_seed_po_in(reg, t, w, s4, "USD", &[(LineMix::StockA, 12, 4)]).await;
+    let functional = scalar(
+        reg,
+        t,
+        "SELECT functional_currency FROM legal_entity_profile LIMIT 1",
+    )
+    .await;
+    assert_eq!(functional, "EUR");
+    let before = s4_counts(reg, t).await;
+    let refused = s4_receive(
+        reg,
+        t,
+        &s4_spec(
+            w,
+            &foreign,
+            Some(w.base),
+            &format!("GRN-{n}-usd"),
+            "RECEIPT",
+            &[(0, 2)],
+        ),
+        &format!("s4-book-{n}-usd"),
+    )
+    .await;
+    let (code, reason) = refusal(&refused, "a receipt for an order in another currency");
+    assert_eq!(code, "FORBIDDEN");
+    assert_eq!(reason, "po_currency_not_functional:USD:EUR");
+    s4_check_unchanged("a refused receipt", &s4_counts(reg, t).await, &before);
 }
 
 /// A single-line movement keeps the identities it had before lines could be
