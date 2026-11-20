@@ -4,7 +4,10 @@
 //! migration (Property 2), and entity isolation of the new command
 //! (Property 25, deactivate part). Slice S4, receive and return goods:
 //! atomic receipts (Property 4), GRNI that ties out (Property 5) and entity
-//! isolation of the receive command (Property 25, receive part).
+//! isolation of the receive command (Property 25, receive part). Slice S6,
+//! sales orders: quantity invariants over any life of an order (Property 7),
+//! entity isolation of the order commands (Property 25, order part) and the
+//! order commands, guards and reads (`tests/support/sales_orders_cases.rs`).
 //!
 //! Runs against ANY reachable Postgres, like `usable_core_db.rs`:
 //!
@@ -678,5 +681,197 @@ async fn match_reads_are_entity_scoped_and_report_state() {
     let (world, s4) = s4_world(&db, &tenant).await;
     cases::s5_match_reads_are_entity_scoped_and_report_state(&db.registry, &tenant, &world, &s4)
         .await;
+    db.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// S6: sales orders
+// ---------------------------------------------------------------------------
+
+/// A world with a costing policy and opening stock, with the S6 additions.
+async fn s6_world(db: &TestDb, tenant: &Tenant) -> (World, cases::sales::S6) {
+    let world = cases::world(&db.registry, tenant, true).await;
+    let s6 = cases::sales::s6_setup(&db.registry, tenant, &world).await;
+    (world, s6)
+}
+
+/// One step of a generated order life: mostly deliveries and returns, with
+/// every operation (confirm, deliver, return, cancel, close, update) possible.
+fn p7_step() -> impl Strategy<Value = (u8, u8, u8)> {
+    (
+        prop_oneof![
+            4 => Just(1u8),
+            2 => Just(2u8),
+            1 => 0u8..6,
+        ],
+        0u8..3,
+        0u8..6,
+    )
+}
+
+/// Property 7: Sales-order quantity invariants.
+///
+/// Validates: Requirements 4.1, 4.2, 4.4.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn property_7_sales_order_quantity_invariants() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6) = s6_world(&db, &tenant).await;
+    let handle = tokio::runtime::Handle::current();
+    let (reg, t, w, s) = (&db.registry, &tenant, &world, &s6);
+    run_generated(
+        (
+            proptest::collection::vec((0u8..3, 0u8..6), 1..=3),
+            any::<bool>(),
+            any::<bool>(),
+            proptest::collection::vec(p7_step(), 2..=9),
+        ),
+        &handle,
+        |(lines, reserve, confirm_first, steps)| async move {
+            let mut ops = Vec::new();
+            if confirm_first {
+                ops.push((0u8, 0u8, 1u8));
+            }
+            ops.extend(steps);
+            let scenario = cases::sales::P7Scenario {
+                lines,
+                reserve,
+                ops,
+            };
+            cases::sales::p7_case(reg, t, w, s, &scenario).await
+        },
+    );
+    db.finish().await;
+}
+
+/// Property 25, order part: another entity's customer, warehouse, catalog item,
+/// book or order is the same `not_found` as an unknown one.
+///
+/// Validates: Requirement 10.4.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn property_25_orders_refuse_another_entitys_ids() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6) = s6_world(&db, &tenant).await;
+    let foreign = cases::sales::s6_foreign_setup(&db.registry, &tenant, &world).await;
+    let handle = tokio::runtime::Handle::current();
+    let (reg, t, w, s, f) = (&db.registry, &tenant, &world, &s6, &foreign);
+    run_generated(any::<u128>(), &handle, |bits| async move {
+        cases::sales::p25_orders_case(reg, t, w, s, f, Uuid::from_u128(bits)).await
+    });
+    db.finish().await;
+}
+
+/// Create and update: refusals, exact money, the version check.
+///
+/// Validates: Requirements 4.1, 4.2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sales_order_create_and_update_validate_and_version() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6) = s6_world(&db, &tenant).await;
+    cases::sales::s6_create_and_update_validate_and_version(&db.registry, &tenant, &world, &s6)
+        .await;
+    db.finish().await;
+}
+
+/// Confirm: numbers, frozen stock links, opt-in reservations, rollback.
+///
+/// Validates: Requirements 4.1, 4.3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sales_order_confirm_numbers_freezes_stock_and_reserves() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6) = s6_world(&db, &tenant).await;
+    cases::sales::s6_confirm_numbers_freezes_stock_and_reserves(&db.registry, &tenant, &world, &s6)
+        .await;
+    db.finish().await;
+}
+
+/// Confirm warns when credit is stretched and never refuses.
+///
+/// Validates: Requirement 4.3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sales_order_credit_warning_warns_and_never_refuses() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6) = s6_world(&db, &tenant).await;
+    cases::sales::s6_credit_warning_warns_and_never_refuses(&db.registry, &tenant, &world, &s6)
+        .await;
+    db.finish().await;
+}
+
+/// Cancel and close release what they hold and cancel what is outstanding.
+///
+/// Validates: Requirements 4.1, 4.2, 4.4.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sales_order_cancel_and_close_release_what_they_hold() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6) = s6_world(&db, &tenant).await;
+    cases::sales::s6_cancel_and_close_release_what_they_hold(&db.registry, &tenant, &world, &s6)
+        .await;
+    db.finish().await;
+}
+
+/// The database holds the order rules against any other writer.
+///
+/// Validates: Requirements 4.1, 4.2, 10.3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sales_order_guards_hold_in_the_database() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6) = s6_world(&db, &tenant).await;
+    cases::sales::s6_guards_hold_in_the_database(&db.registry, &tenant, &world, &s6).await;
+    db.finish().await;
+}
+
+/// The order reads are scoped to the entity, exact, filtered and paged.
+///
+/// Validates: Requirements 4.1, 10.2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sales_order_reads_are_entity_scoped_and_report_state() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6) = s6_world(&db, &tenant).await;
+    let foreign = cases::sales::s6_foreign_setup(&db.registry, &tenant, &world).await;
+    cases::sales::s6_reads_are_entity_scoped_and_report_state(
+        &db.registry,
+        &tenant,
+        &world,
+        &s6,
+        &foreign,
+    )
+    .await;
+    db.finish().await;
+}
+
+/// The sales order migration can be run twice.
+///
+/// Validates: Requirement 10.3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sales_order_migration_is_idempotent() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6) = s6_world(&db, &tenant).await;
+    cases::sales::s6_migration_is_idempotent(&db.registry, &tenant, &world, &s6).await;
     db.finish().await;
 }

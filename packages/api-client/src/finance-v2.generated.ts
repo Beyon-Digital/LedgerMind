@@ -973,6 +973,53 @@ export interface RevenueRevenueRecognitionExecuteInput {
 export interface RevenueRevenueScheduleScanInput {
   spec: ScanSpec;
 }
+export interface SalesOrderLineSpec {
+  catalog_item_id?: UuidString | null;
+  description: string;
+  uom_code?: string | null;
+  ordered_qty: MoneyString;
+  unit_price: MoneyString;
+  discount_percent?: MoneyString | null;
+  tax_code?: string | null;
+}
+export interface SalesSalesOrderCancelInput {
+  sales_order_id: UuidString;
+  expected_version?: number | null;
+  reason?: string | null;
+}
+export interface SalesSalesOrderCloseInput {
+  sales_order_id: UuidString;
+  expected_version?: number | null;
+  reason?: string | null;
+}
+export interface SalesSalesOrderConfirmInput {
+  sales_order_id: UuidString;
+  expected_version?: number | null;
+}
+export interface SalesSalesOrderCreateInput {
+  book_id?: UuidString | null;
+  party_id: UuidString;
+  order_ref?: string | null;
+  order_date: string /* YYYY-MM-DD */;
+  requested_date?: string | null /* YYYY-MM-DD */;
+  currency?: string | null;
+  warehouse_id?: UuidString | null;
+  reserve_stock?: boolean;
+  memo?: string | null;
+  lines: SalesOrderLineSpec[];
+}
+export interface SalesSalesOrderUpdateInput {
+  sales_order_id: UuidString;
+  expected_version: number;
+  party_id: UuidString;
+  order_ref?: string | null;
+  order_date: string /* YYYY-MM-DD */;
+  requested_date?: string | null /* YYYY-MM-DD */;
+  warehouse_id?: UuidString | null;
+  reserve_stock?: boolean;
+  memo?: string | null;
+  lines: SalesOrderLineSpec[];
+}
 export interface SimulationSimulationScenarioApplyInput {
   spec: TypesApplySpec;
 }
@@ -3052,6 +3099,26 @@ export const financeV2 = {
     /** POST /api/v2/finance/commands/revenue.schedule.scan */
     revenueRevenueScheduleScan: (input: RevenueRevenueScheduleScanInput, idempotencyKey: string, options: CallOptions = {}) =>
       requestJson<ExecutionResult>("/api/v2/finance/commands/revenue.schedule.scan",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/sales.order.cancel */
+    salesSalesOrderCancel: (input: SalesSalesOrderCancelInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/sales.order.cancel",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/sales.order.close */
+    salesSalesOrderClose: (input: SalesSalesOrderCloseInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/sales.order.close",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/sales.order.confirm */
+    salesSalesOrderConfirm: (input: SalesSalesOrderConfirmInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/sales.order.confirm",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/sales.order.create */
+    salesSalesOrderCreate: (input: SalesSalesOrderCreateInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/sales.order.create",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/sales.order.update */
+    salesSalesOrderUpdate: (input: SalesSalesOrderUpdateInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/sales.order.update",
         { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
     /** POST /api/v2/finance/commands/simulation.scenario.apply */
     simulationSimulationScenarioApply: (input: SimulationSimulationScenarioApplyInput, idempotencyKey: string, options: CallOptions = {}) =>

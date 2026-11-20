@@ -1,6 +1,6 @@
 //! Container-suite proofs for inventory and order turnaround (roadmap Phase 6,
-//! `.kiro/specs/inventory-orders/`), slices S1 (stock setup) and S4 (receive and
-//! return goods). The assertions live
+//! `.kiro/specs/inventory-orders/`), slices S1 (stock setup), S4 (receive and
+//! return goods) and S6 (sales orders). The assertions live
 //! in `tests/support/inventory_orders_cases.rs` and are shared with
 //! `tests/inventory_orders_db.rs`, so the same checks run here against a
 //! Docker-provisioned PostgreSQL. This crate has no proptest, so each
@@ -427,5 +427,136 @@ async fn match_reads_are_entity_scoped_and_report_state() {
     };
     let (world, s4) = s4_world(&h, &t).await;
     cases::s5_match_reads_are_entity_scoped_and_report_state(&h.registry, &t, &world, &s4).await;
+    h.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// S6: sales orders
+// ---------------------------------------------------------------------------
+
+/// A world with a costing policy and opening stock, with the S6 additions.
+async fn s6_world(h: &FinanceHarness, t: &Tenant) -> (cases::World, cases::sales::S6) {
+    let world = cases::world(&h.registry, t, true).await;
+    let s6 = cases::sales::s6_setup(&h.registry, t, &world).await;
+    (world, s6)
+}
+
+/// Property 7: sales-order quantity invariants, over every pair of steps from a
+/// draft, every sequence of three order-moving steps from a confirmed order, and
+/// a spread of longer lives, with one, two and three lines.
+#[tokio::test]
+async fn property_7_sales_order_quantity_invariants() {
+    let Some((h, t)) = boot("inv-p7").await else {
+        return;
+    };
+    let (world, s6) = s6_world(&h, &t).await;
+    for scenario in cases::sales::P7Scenario::all() {
+        cases::sales::p7_case(&h.registry, &t, &world, &s6, &scenario).await;
+    }
+    h.shutdown().await;
+}
+
+/// Property 25, order part, over the extremes and a spread of ids.
+#[tokio::test]
+async fn property_25_orders_refuse_another_entitys_ids() {
+    let Some((h, t)) = boot("inv-p25-orders").await else {
+        return;
+    };
+    let (world, s6) = s6_world(&h, &t).await;
+    let foreign = cases::sales::s6_foreign_setup(&h.registry, &t, &world).await;
+    let mut ids = vec![Uuid::nil(), Uuid::from_u128(u128::MAX)];
+    ids.extend(
+        (1u128..=6)
+            .map(|i| Uuid::from_u128(i.wrapping_mul(0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C835))),
+    );
+    for id in ids {
+        cases::sales::p25_orders_case(&h.registry, &t, &world, &s6, &foreign, id).await;
+    }
+    h.shutdown().await;
+}
+
+/// Create and update: refusals, exact money, the version check.
+#[tokio::test]
+async fn sales_order_create_and_update_validate_and_version() {
+    let Some((h, t)) = boot("inv-s6-create").await else {
+        return;
+    };
+    let (world, s6) = s6_world(&h, &t).await;
+    cases::sales::s6_create_and_update_validate_and_version(&h.registry, &t, &world, &s6).await;
+    h.shutdown().await;
+}
+
+/// Confirm: numbers, frozen stock links, opt-in reservations, rollback.
+#[tokio::test]
+async fn sales_order_confirm_numbers_freezes_stock_and_reserves() {
+    let Some((h, t)) = boot("inv-s6-confirm").await else {
+        return;
+    };
+    let (world, s6) = s6_world(&h, &t).await;
+    cases::sales::s6_confirm_numbers_freezes_stock_and_reserves(&h.registry, &t, &world, &s6)
+        .await;
+    h.shutdown().await;
+}
+
+/// Confirm warns when credit is stretched and never refuses.
+#[tokio::test]
+async fn sales_order_credit_warning_warns_and_never_refuses() {
+    let Some((h, t)) = boot("inv-s6-credit").await else {
+        return;
+    };
+    let (world, s6) = s6_world(&h, &t).await;
+    cases::sales::s6_credit_warning_warns_and_never_refuses(&h.registry, &t, &world, &s6).await;
+    h.shutdown().await;
+}
+
+/// Cancel and close release what they hold and cancel what is outstanding.
+#[tokio::test]
+async fn sales_order_cancel_and_close_release_what_they_hold() {
+    let Some((h, t)) = boot("inv-s6-end").await else {
+        return;
+    };
+    let (world, s6) = s6_world(&h, &t).await;
+    cases::sales::s6_cancel_and_close_release_what_they_hold(&h.registry, &t, &world, &s6).await;
+    h.shutdown().await;
+}
+
+/// The database holds the order rules against any other writer.
+#[tokio::test]
+async fn sales_order_guards_hold_in_the_database() {
+    let Some((h, t)) = boot("inv-s6-guards").await else {
+        return;
+    };
+    let (world, s6) = s6_world(&h, &t).await;
+    cases::sales::s6_guards_hold_in_the_database(&h.registry, &t, &world, &s6).await;
+    h.shutdown().await;
+}
+
+/// The order reads are scoped to the entity, exact, filtered and paged.
+#[tokio::test]
+async fn sales_order_reads_are_entity_scoped_and_report_state() {
+    let Some((h, t)) = boot("inv-s6-reads").await else {
+        return;
+    };
+    let (world, s6) = s6_world(&h, &t).await;
+    let foreign = cases::sales::s6_foreign_setup(&h.registry, &t, &world).await;
+    cases::sales::s6_reads_are_entity_scoped_and_report_state(
+        &h.registry,
+        &t,
+        &world,
+        &s6,
+        &foreign,
+    )
+    .await;
+    h.shutdown().await;
+}
+
+/// The sales order migration can be run twice.
+#[tokio::test]
+async fn sales_order_migration_is_idempotent() {
+    let Some((h, t)) = boot("inv-s6-migration").await else {
+        return;
+    };
+    let (world, s6) = s6_world(&h, &t).await;
+    cases::sales::s6_migration_is_idempotent(&h.registry, &t, &world, &s6).await;
     h.shutdown().await;
 }

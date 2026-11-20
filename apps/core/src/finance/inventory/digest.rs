@@ -106,6 +106,13 @@ pub fn reservation_event_slot(slot: Option<u32>) -> String {
     format!("reservation-event:{}", slot.unwrap_or(0))
 }
 
+/// The slot string a reservation derives its id from. Slot 0 is the
+/// single-reservation command's `reservation:0`; a command that earmarks stock
+/// for several lines gives line `n` the slot `reservation:{n}`.
+pub fn reservation_slot(slot: u32) -> String {
+    format!("reservation:{slot}")
+}
+
 /// `inv_valuation_layers.layer_id` — one layer row per movement.
 pub fn layer_identity(movement_id: &Uuid) -> Uuid {
     derive_uuid(
@@ -164,6 +171,25 @@ mod tests {
             reservation_event_identity(&command, &reservation_event_slot(Some(0))),
             reservation_event_identity(&command, "reservation-event:0")
         );
+        assert_eq!(
+            reservation_identity(&command, &reservation_slot(0)),
+            reservation_identity(&command, "reservation:0")
+        );
+    }
+
+    #[test]
+    fn later_reservations_get_their_own_identities() {
+        let command = Uuid::from_u128(11);
+        let mut ids = std::collections::BTreeSet::new();
+        let mut events = std::collections::BTreeSet::new();
+        for n in 0..6u32 {
+            assert!(ids.insert(reservation_identity(&command, &reservation_slot(n))));
+            assert!(events.insert(reservation_event_identity(
+                &command,
+                &reservation_event_slot(Some(n))
+            )));
+        }
+        assert_eq!(reservation_slot(3), "reservation:3");
     }
 
     #[test]

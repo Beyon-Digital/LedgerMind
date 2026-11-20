@@ -48,6 +48,11 @@ use sea_orm::{
 use serde_json::Value as Json;
 use uuid::Uuid;
 
+/// Sales orders (slice S6): its cases build on this file's tenant, world and
+/// plumbing.
+#[path = "sales_orders_cases.rs"]
+pub mod sales;
+
 /// The migration under test, byte for byte.
 const M1_SQL: &str = include_str!(
     "../../migrations/tenant_template/src/m20261120_000400_inventory_account_roles.sql"

@@ -149,6 +149,16 @@ pub static READS: &[(&str, &str, &str)] = &[
         "/api/v2/finance/reads/procurement/match_policy",
     ),
     (
+        "sales",
+        "list_orders",
+        "/api/v2/finance/reads/sales/list_orders",
+    ),
+    (
+        "sales",
+        "get_order",
+        "/api/v2/finance/reads/sales/get_order",
+    ),
+    (
         "projects",
         "list_projects",
         "/api/v2/finance/reads/projects/list_projects",
@@ -759,6 +769,93 @@ LIMIT 1
 "#
     ),
     order: "revision DESC",
+};
+/// Sales orders of one entity, newest first, each with its customer's and
+/// warehouse's name and how many lines are fully delivered. A line is delivered
+/// when the customer holds something net of returns and nothing is left to wait
+/// for (cancelled quantity counts as settled). The customer and warehouse names
+/// are joined within the order's own entity, so an id of another entity shows no
+/// name. `sales_order_id` narrows to one order, which is how the order page gets
+/// its header.
+pub const Q_LIST_ORDERS: ReadSql = ReadSql {
+    name: "list_orders",
+    sql: r#"
+SELECT o.sales_order_id::text AS sales_order_id, o.order_number, o.order_ref,
+       o.party_id::text AS party_id, c.display_name AS customer_name, o.currency,
+       o.order_date::text AS order_date, o.requested_date::text AS requested_date,
+       o.lifecycle, o.reserve_stock, o.warehouse_id::text AS warehouse_id,
+       w.name AS warehouse_name, o.book_id::text AS book_id,
+       o.ordered_total::text AS ordered_total, o.memo,
+       s.line_count, s.lines_delivered,
+       o.confirmed_at, o.closed_at, o.row_version, o.created_at
+FROM sales_orders o
+LEFT JOIN parties c ON c.party_id = o.party_id AND c.entity_id = o.entity_id
+LEFT JOIN inv_warehouses w ON w.warehouse_id = o.warehouse_id AND w.entity_id = o.entity_id
+CROSS JOIN LATERAL (
+    SELECT COUNT(*) AS line_count,
+           COUNT(*) FILTER (
+               WHERE x.delivered_qty - x.returned_qty > 0
+                 AND x.ordered_qty - x.cancelled_qty - (x.delivered_qty - x.returned_qty) <= 0
+           ) AS lines_delivered
+    FROM sales_order_lines x
+    WHERE x.sales_order_id = o.sales_order_id AND x.entity_id = o.entity_id
+) s
+WHERE o.entity_id = $1::uuid
+  AND ($2::text IS NULL OR o.lifecycle = $2::text)
+  AND ($3::text IS NULL OR o.party_id = $3::uuid)
+  AND ($4::text IS NULL OR o.sales_order_id = $4::uuid)
+  AND ($5::text IS NULL OR o.order_number ILIKE $5::text OR o.order_ref ILIKE $5::text
+       OR c.display_name ILIKE $5::text)
+  AND ($6::text IS NULL OR (o.created_at, o.sales_order_id) < ($6::timestamptz, $7::uuid))
+ORDER BY o.created_at DESC, o.sales_order_id DESC
+LIMIT $8
+"#,
+    order: "created_at DESC, sales_order_id DESC",
+};
+/// The lines of one sales order with exact quantities and unit prices, the item
+/// by name, whether its catalog item is tracked in stock, and what is still
+/// reserved for the line. Quantities are plain decimal text with no trailing
+/// zeros; money is four places.
+pub const Q_LIST_ORDER_LINES: ReadSql = ReadSql {
+    name: "list_order_lines",
+    sql: concat!(
+        r#"
+SELECT l.sales_line_id::text AS sales_line_id, l.seq,
+       l.catalog_item_id::text AS catalog_item_id, c.sku AS item_sku, c.label AS item_name,
+       COALESCE(c.inv_item_id IS NOT NULL, false) AS stock_linked,
+       l.inv_item_id::text AS inv_item_id, l.description, l.uom_code,
+       "#,
+        plain_decimal!("l.ordered_qty"),
+        " AS ordered_qty,\n       ",
+        plain_decimal!("l.base_qty_per_uom"),
+        " AS base_qty_per_uom,\n       ",
+        plain_decimal!("l.unit_price"),
+        " AS unit_price,\n       ",
+        plain_decimal!("l.discount_percent"),
+        " AS discount_percent,\n       l.tax_code, l.extended_amount::text AS extended_amount,\n       ",
+        plain_decimal!("l.delivered_qty"),
+        " AS delivered_qty,\n       ",
+        plain_decimal!("l.returned_qty"),
+        " AS returned_qty,\n       ",
+        plain_decimal!("l.cancelled_qty"),
+        " AS cancelled_qty,\n       ",
+        plain_decimal!("l.delivered_qty - l.returned_qty"),
+        " AS net_delivered,\n       ",
+        plain_decimal!("l.ordered_qty - l.cancelled_qty - (l.delivered_qty - l.returned_qty)"),
+        " AS outstanding,\n       l.reservation_id::text AS reservation_id, r.state AS reservation_state,\n       ",
+        plain_decimal!("COALESCE(r.qty_outstanding, 0)"),
+        r#" AS reserved_qty
+FROM sales_order_lines l
+LEFT JOIN catalog_items c ON c.catalog_item_id = l.catalog_item_id AND c.entity_id = l.entity_id
+LEFT JOIN inv_reservations r ON r.reservation_id = l.reservation_id AND r.entity_id = l.entity_id
+WHERE l.entity_id = $1::uuid
+  AND l.sales_order_id = $2::uuid
+  AND ($3::text IS NULL OR l.seq > $3::int)
+ORDER BY l.seq
+LIMIT $4
+"#
+    ),
+    order: "seq",
 };
 pub const Q_LIST_PROJECTS: ReadSql = ReadSql {
     name: "list_projects",
@@ -1908,6 +2005,106 @@ async fn match_policy(
     .await
 }
 
+// ---------------------------------------------------------------------------
+// sales
+// ---------------------------------------------------------------------------
+
+/// Capabilities that may read sales orders: the people who draft and issue
+/// invoices, and anyone who can read parties.
+const SALES_READ: &[&str] = &[cap::PARTY_READ, cap::INVOICE_DRAFT, cap::INVOICE_ISSUE];
+
+/// The most lines an order can carry, read in one page.
+const ORDER_LINES_PAGE: i64 = crate::finance::sales::orders::MAX_LINES as i64;
+
+/// `sales/list_orders` — sales orders by lifecycle, customer or text (number,
+/// reference or customer name), newest first. `sales_order_id` narrows to one.
+async fn list_orders(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, SALES_READ)?;
+            let lifecycle = one_of(
+                r.q_string("lifecycle")?,
+                "lifecycle",
+                &[
+                    "DRAFT",
+                    "CONFIRMED",
+                    "PARTIALLY_DELIVERED",
+                    "DELIVERED",
+                    "CLOSED",
+                    "CANCELLED",
+                ],
+            )?;
+            let party = uuid_text(r.q_uuid("party_id")?);
+            let order = uuid_text(r.q_uuid("sales_order_id")?);
+            let pattern = like(r.q_string("q")?);
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let mut params = vec![
+                s(r.entity().to_string()),
+                opt(lifecycle),
+                opt(party),
+                opt(order),
+                opt(pattern),
+            ];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, Q_LIST_ORDERS.sql, Q_LIST_ORDERS.order, params).await?;
+            Ok(finish(items, limit, &["created_at", "sales_order_id"]))
+        })
+    })
+    .await
+}
+
+/// `sales/get_order` — one order (`sales_order_id` is required) with its lines.
+/// An order of another entity is not found, the same as an unknown one.
+async fn get_order(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, SALES_READ)?;
+            let order = r.q_uuid_req("sales_order_id")?;
+            let header_params = vec![
+                s(r.entity().to_string()),
+                opt(None),
+                opt(None),
+                opt(Some(order.to_string())),
+                opt(None),
+                opt(None),
+                opt(None),
+                DbValue::BigInt(Some(1)),
+            ];
+            let found = rows(tx, Q_LIST_ORDERS.sql, Q_LIST_ORDERS.order, header_params).await?;
+            let mut item = found.into_iter().next();
+            if let Some(header) = item.as_mut() {
+                let line_params = vec![
+                    s(r.entity().to_string()),
+                    s(order.to_string()),
+                    opt(None),
+                    DbValue::BigInt(Some(ORDER_LINES_PAGE)),
+                ];
+                header["lines"] = Value::Array(
+                    rows(
+                        tx,
+                        Q_LIST_ORDER_LINES.sql,
+                        Q_LIST_ORDER_LINES.order,
+                        line_params,
+                    )
+                    .await?,
+                );
+            }
+            wire::found(item)
+        })
+    })
+    .await
+}
+
 /// `projects/list_projects`. A RESTRICTED project is listed only for callers
 /// holding `audit:read`.
 async fn list_projects(
@@ -2003,6 +2200,8 @@ pub fn all_queries() -> Vec<(String, String, String)> {
         &Q_LIST_MATCHES,
         &Q_LIST_MATCH_LINES,
         &Q_MATCH_POLICY,
+        &Q_LIST_ORDERS,
+        &Q_LIST_ORDER_LINES,
         &Q_LIST_PROJECTS,
         &Q_SEARCH_ACCOUNTS,
     ]
@@ -2114,6 +2313,8 @@ pub fn router() -> Router<AppState> {
             "/api/v2/finance/reads/procurement/match_policy",
             get(match_policy),
         )
+        .route("/api/v2/finance/reads/sales/list_orders", get(list_orders))
+        .route("/api/v2/finance/reads/sales/get_order", get(get_order))
         .route(
             "/api/v2/finance/reads/projects/list_projects",
             get(list_projects),

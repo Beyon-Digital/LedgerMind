@@ -35,6 +35,19 @@ pub async fn reserve(
     inv: &Invocation,
     spec: &ReserveSpec,
 ) -> Result<ReserveOutcome, InventoryError> {
+    reserve_at(tx, ctx, inv, spec, 0).await
+}
+
+/// `reserve` for line `slot` of a command that earmarks stock for several
+/// lines (a sales order confirm). Slot 0 derives the ids `reserve` always did;
+/// each further slot gets its own reservation and event identity.
+pub async fn reserve_at(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    inv: &Invocation,
+    spec: &ReserveSpec,
+    slot: u32,
+) -> Result<ReserveOutcome, InventoryError> {
     let entity_id = ctx.entity_id();
     let item = stock::resolve_item(tx, &entity_id, &spec.item_id).await?;
     let (_warehouse, location) = stock::resolve_stock_site(
@@ -75,7 +88,10 @@ pub async fn reserve(
     }
 
     let reservation = Reservation {
-        reservation_id: digest::reservation_identity(&inv.command_id, "reservation:0"),
+        reservation_id: digest::reservation_identity(
+            &inv.command_id,
+            &digest::reservation_slot(slot),
+        ),
         entity_id,
         item_id: item.item_id,
         warehouse_id: spec.warehouse_id,
@@ -92,7 +108,10 @@ pub async fn reserve(
     rows::insert_reservation(tx, &reservation, &inv.command_id).await?;
     rows::insert_reservation_event(
         tx,
-        &digest::reservation_event_identity(&inv.command_id, "reservation-event:0"),
+        &digest::reservation_event_identity(
+            &inv.command_id,
+            &digest::reservation_event_slot(Some(slot)),
+        ),
         &entity_id,
         &reservation.reservation_id,
         ReservationEventKind::Created,
@@ -126,6 +145,19 @@ pub async fn release(
     ctx: &ResolvedExecutionContext,
     inv: &Invocation,
     spec: &ReleaseReservationSpec,
+) -> Result<ReleaseOutcome, InventoryError> {
+    release_at(tx, ctx, inv, spec, 0).await
+}
+
+/// `release` for the `slot`-th release of a command that frees several
+/// reservations (a sales order cancel or close). Slot 0 derives the event id
+/// `release` always did.
+pub async fn release_at(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    inv: &Invocation,
+    spec: &ReleaseReservationSpec,
+    slot: u32,
 ) -> Result<ReleaseOutcome, InventoryError> {
     let entity_id = ctx.entity_id();
     // Learn the resource, lock the balance first, then re-read the
@@ -181,7 +213,10 @@ pub async fn release(
     }
     rows::insert_reservation_event(
         tx,
-        &digest::reservation_event_identity(&inv.command_id, "reservation-event:0"),
+        &digest::reservation_event_identity(
+            &inv.command_id,
+            &digest::reservation_event_slot(Some(slot)),
+        ),
         &entity_id,
         &next_r.reservation_id,
         ReservationEventKind::Released,

@@ -915,6 +915,26 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["invoice:issue", "journal:adjust"], false, &[]),
     ),
     (
+        "sales.order.cancel",
+        p(&["invoice:draft"], false, &["SALES_ORDER"]),
+    ),
+    (
+        "sales.order.close",
+        p(&["invoice:draft"], false, &["SALES_ORDER"]),
+    ),
+    (
+        "sales.order.confirm",
+        p(&["invoice:draft"], false, &["SALES_ORDER"]),
+    ),
+    (
+        "sales.order.create",
+        p(&["invoice:draft"], false, &["SALES_ORDER"]),
+    ),
+    (
+        "sales.order.update",
+        p(&["invoice:draft"], false, &["SALES_ORDER"]),
+    ),
+    (
         "simulation.scenario.apply",
         p(&["journal:post"], false, &[]),
     ),
