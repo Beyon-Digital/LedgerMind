@@ -62,7 +62,7 @@ pub const EFFECT_APPROVAL_STEP: &str = "APPROVAL_STEP";
 pub const EFFECT_WORK_ITEM: &str = "WORK_ITEM";
 pub const EFFECT_ACTION_PREVIEW: &str = "ACTION_PREVIEW";
 
-fn envelope(
+pub(super) fn envelope(
     ctx: &ResolvedExecutionContext,
     operation: &str,
     idempotency_key: &str,
@@ -89,7 +89,12 @@ fn envelope(
     }
 }
 
-fn effect(kind: &str, key: String, book: Option<Uuid>, result_ref: Option<String>) -> NewEffect {
+pub(super) fn effect(
+    kind: &str,
+    key: String,
+    book: Option<Uuid>,
+    result_ref: Option<String>,
+) -> NewEffect {
     NewEffect {
         effect_kind: kind.to_string(),
         effect_key: key,
@@ -101,7 +106,7 @@ fn effect(kind: &str, key: String, book: Option<Uuid>, result_ref: Option<String
     }
 }
 
-fn bid(kind: &str, id: impl std::fmt::Display) -> BusinessId {
+pub(super) fn bid(kind: &str, id: impl std::fmt::Display) -> BusinessId {
     BusinessId {
         kind: kind.to_string(),
         id: id.to_string(),

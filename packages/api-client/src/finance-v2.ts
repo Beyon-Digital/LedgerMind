@@ -20,6 +20,7 @@ import type {
   AiActivityParams,
   DoneForYouPage,
 } from "./activity";
+import type { ApplyPresetInput, Autonomy, ComingUpPage } from "./autonomy";
 import type { AgentSuggestionRejectInput, NeedsYouPage } from "./needs-you";
 import type {
   ExecutionResult,
@@ -293,6 +294,28 @@ export const financeV2Api = {
       options,
     ),
 
+  /** POST /commands/workflow.policy.apply_preset — person-only, needs
+   * `policy:manage`: activates "Review everything" or "Routine on its own" (with
+   * a cap as text in the base currency) as the workspace's default policy. The
+   * revision the person was looking at is required; a stale or missing one is a
+   * 409 and nothing changes. */
+  workflowPolicyApplyPreset: (
+    input: ApplyPresetInput,
+    idempotencyKey: string,
+    options: CallOptions = {},
+  ) =>
+    requestJson<ExecutionResult>(
+      "/api/v2/finance/commands/workflow.policy.apply_preset",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          idempotency_key: idempotencyKey,
+          payload: input,
+        }),
+      },
+      options,
+    ),
+
   // ---- meta ----
   capabilities: (options: CallOptions = {}) =>
     requestJson<JsonValue>("/api/v2/finance/capabilities", {}, options),
@@ -384,6 +407,31 @@ export const financeV2Api = {
       unwrapV2Read<NeedsYouPage>(
         await requestJson<JsonValue>(
           `/api/v2/finance/reads/workflow/needs_you${q(params)}`,
+          {},
+          options,
+        ),
+      ),
+    /** Which preset is active and what it lets the AI do on its own, in words:
+     * what always needs a person, what the AI can never do, who set it and
+     * whether the caller may change it. */
+    autonomy: async (options: CallOptions = {}) =>
+      unwrapV2Read<Autonomy>(
+        await requestJson<JsonValue>(
+          "/api/v2/finance/reads/workflow/autonomy",
+          {},
+          options,
+        ),
+      ),
+    /** Dated things ahead (default 14 days, at most 90) and anything overdue:
+     * invoices and bills falling due, approvals and proposals about to lapse,
+     * the end of the open period, and documents the books expect. */
+    comingUp: async (
+      params: { days?: number } = {},
+      options: CallOptions = {},
+    ) =>
+      unwrapV2Read<ComingUpPage>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/reporting/coming_up${q(params)}`,
           {},
           options,
         ),

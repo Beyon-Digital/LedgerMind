@@ -245,21 +245,71 @@ mod tests {
             summary in "[a-z ]{0,60}",
         ) {
             use crate::copilot::conversations::context::{autonomy_line, ProfileBlock};
-            use crate::finance::copilot::presets::RULE_ROUTINE_JOURNAL;
-            use crate::finance::workflow::types::PolicyEffect;
+            use crate::finance::copilot::presets::routine_on_its_own;
+            use crate::finance::workflow::types::{
+                NewPolicyRule, PolicyEffect, PolicyRuleRow, PolicySetRow, PolicySetStatus,
+            };
             use crate::render::format_money;
 
             let mut keys: Vec<String> = ids.iter().map(|n| format!("zqkey{n}-rule")).collect();
             let names: Vec<String> = ids.iter().map(|n| format!("ZQ Rule Name {n} for Acme")).collect();
-            if routine {
-                keys.push(RULE_ROUTINE_JOURNAL.to_string());
-            }
             let cap = rust_decimal::Decimal::new(cap.0, cap.1);
             let cap_texts = [format_money(&cap), cap.to_string()];
+            let row = |key: &str, name: &str, ordinal: i32, effect: PolicyEffect, condition: serde_json::Value| PolicyRuleRow {
+                rule_id: uuid::Uuid::nil(),
+                policy_set_id: uuid::Uuid::nil(),
+                ordinal,
+                effect,
+                rule_key: key.to_string(),
+                name: name.to_string(),
+                condition,
+                approval_spec: None,
+                created_at: None,
+            };
+            let mut rules: Vec<PolicyRuleRow> = keys
+                .iter()
+                .zip(&names)
+                .enumerate()
+                .map(|(i, (key, name))| row(key, name, 10 + i as i32, PolicyEffect::RequireApproval, serde_json::json!([])))
+                .collect();
+            if routine {
+                // The real preset: its rule keys and its cap are exactly what
+                // must stay out of the model, whether or not the set is Routine.
+                let built = routine_on_its_own(&format_money(&cap), "INR").expect("preset");
+                for rule in built.rules {
+                    keys.push(rule.rule_key.clone());
+                    rules.push(row(&rule.rule_key, &rule.name, rule.ordinal, rule.effect, rule.condition));
+                }
+            }
+            rules.sort_by_key(|r| (r.ordinal, r.rule_key.clone()));
+            let stored: Vec<NewPolicyRule> = rules
+                .iter()
+                .map(|r| NewPolicyRule {
+                    rule_key: r.rule_key.clone(),
+                    name: r.name.clone(),
+                    ordinal: r.ordinal,
+                    effect: r.effect,
+                    condition: r.condition.clone(),
+                    approval_spec: None,
+                })
+                .collect();
+            let set = PolicySetRow {
+                policy_set_id: uuid::Uuid::nil(),
+                entity_id: uuid::Uuid::nil(),
+                name: "default".into(),
+                revision,
+                status: PolicySetStatus::Active,
+                description: None,
+                default_effect: PolicyEffect::RequireApproval,
+                rules_digest: crate::finance::workflow::policy::rules_digest(&stored),
+                created_by: serde_json::Value::Null,
+                created_at: None,
+                row_version: 1,
+            };
 
             let profile = ProfileBlock {
                 workspace_name: Some("Acme".into()),
-                autonomy: Some(autonomy_line(PolicyEffect::RequireApproval, revision, &keys)),
+                autonomy: Some(autonomy_line(&set, &rules)),
                 ..ProfileBlock::default()
             }
             .render();

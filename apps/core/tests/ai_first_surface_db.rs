@@ -2,7 +2,8 @@
 //! phase 3d, requirements 1.1 to 1.8) and for Needs you, the held-approval guard
 //! and the suggestion lifecycle (phase 3e, requirements 2.1 to 2.10), under
 //! `.kiro/specs/ai-first-surface/`, and for the AI activity log (phase 3f,
-//! requirements 6.1 to 6.6).
+//! requirements 6.1 to 6.6), and for Coming up and the autonomy settings (phase 3g,
+//! requirements 4.1 to 4.5 and 5.1 to 5.6).
 //!
 //! Runs against ANY reachable Postgres, like `usable_core_db.rs`:
 //!
@@ -15,15 +16,16 @@
 //! With the host unset every test prints a notice and passes. The assertions
 //! live in `tests/support/ai_first_surface_cases.rs`, shared with the container
 //! suite (`tests-container/tests/ai_first_surface.rs`). Properties 6, 9, 10, 11, 13,
-//! 15, 18 and 19 are driven here by proptest over one shared database each.
+//! 15, 17, 18, 19, 22 and 23 are driven here by proptest over one shared database each.
 
 #[path = "support/ai_first_surface_cases.rs"]
 mod cases;
 
 use cases::{
-    AckCall, AckCase, Attempt, Call, Channel, Expected, FilterSpec, Held, HeldCase, IsolationCase,
-    LogCase, MembershipCase, Outcome, Proposal, ProposalStep, SuggestionCall, SuggestionCase,
-    UndoCase, VisibilityCase, When, Who, World, CAP_UNITS,
+    AckCall, AckCase, Applier, Attempt, Call, Channel, ComingCase, Expected, FilterSpec, Held,
+    HeldCase, IsolationCase, LogCase, MembershipCase, Outcome, PresetCase, PresetStep, Proposal,
+    ProposalStep, ProspectiveCase, Rev, SuggestionCall, SuggestionCase, UndoCase, VisibilityCase,
+    When, Who, World, CAP_UNITS,
 };
 use core_lib::config::{DbTarget, Settings};
 use core_lib::db::{provision_startup_pool_tenant, DbRegistry};
@@ -147,6 +149,8 @@ async fn the_examples_hold_against_real_postgres() {
     cases::a_refused_accept_leaves_the_suggestion_for_the_next_person_who_can(reg, &world).await;
     cases::an_accept_settles_the_suggestion_only_when_the_journal_posted(reg, &world).await;
     cases::reading_needs_you_writes_nothing(reg, &world).await;
+    cases::the_autonomy_settings_read_writes_nothing(reg, &world).await;
+    cases::the_routine_scenario_on_the_journal_path(reg, &world).await;
     db.finish().await;
 }
 
@@ -182,6 +186,15 @@ async fn the_corpus_holds() {
     }
     for case in cases::corpus_visibility() {
         cases::p19_visibility(&db.registry, &world, &case).await;
+    }
+    for case in cases::corpus_presets() {
+        cases::p22_preset_application(&db.registry, &world, &case).await;
+    }
+    for case in cases::corpus_prospective() {
+        cases::p23_a_preset_change_is_prospective(&db.registry, &world, &case).await;
+    }
+    for case in cases::corpus_coming() {
+        cases::p17_coming_up_over_the_database(&db.registry, &world, &case).await;
     }
     db.finish().await;
 }
@@ -515,5 +528,118 @@ fn p19_activity_visibility() {
                 media,
             }),
         |rt, reg, world, case| rt.block_on(cases::p19_visibility(reg, world, &case)),
+    );
+}
+
+fn applier() -> impl Strategy<Value = Applier> {
+    prop_oneof![
+        5 => Just(Applier::Owner),
+        1 => Just(Applier::Manager),
+        1 => Just(Applier::Clerk),
+        1 => Just(Applier::Worker),
+    ]
+}
+
+fn preset_step() -> impl Strategy<Value = PresetStep> {
+    (
+        applier(),
+        prop::sample::select(cases::PRESETS.to_vec()),
+        prop::option::weighted(0.8, prop::sample::select(cases::CAPS.to_vec())),
+        prop::option::weighted(0.8, prop::sample::select(cases::CURRENCIES.to_vec())),
+        prop_oneof![
+            6 => Just(Rev::Current),
+            2 => Just(Rev::Stale),
+            1 => Just(Rev::Missing),
+        ],
+    )
+        .prop_map(|(who, preset, cap, currency, rev)| PresetStep {
+            who,
+            preset,
+            cap,
+            currency,
+            rev,
+        })
+}
+
+/// Property 22: preset application. For generated presets, caps (valid, zero,
+/// negative, five decimals, not numbers), currencies (base and not), revisions
+/// (current, stale, missing) and principals, `apply_preset` either activates
+/// exactly the builder's set with the canonical cap, or changes nothing.
+/// Validates: Requirements 5.2, 5.3, 5.4.
+#[test]
+fn p22_preset_application() {
+    drive(
+        120,
+        prop::collection::vec(preset_step(), 1..=4).prop_map(|steps| PresetCase { steps }),
+        |rt, reg, world, case| rt.block_on(cases::p22_preset_application(reg, world, &case)),
+    );
+}
+
+/// Property 23: a preset change is prospective. For generated held approvals
+/// and recorded decisions made before a generated preset change, their rows are
+/// byte-identical after it, and evaluations after it cite the new revision.
+/// Validates: Requirements 5.6.
+#[test]
+fn p23_a_preset_change_is_prospective() {
+    drive(
+        100,
+        (
+            prop::collection::vec((any::<bool>(), 1u64..=25_000_000), 0..=3),
+            prop::collection::vec((any::<bool>(), 1u64..=50_000_000), 0..=3),
+            1u64..=60_000_000,
+        )
+            .prop_map(|(before, changes, after_units)| ProspectiveCase {
+                before,
+                changes,
+                after_units,
+            }),
+        |rt, reg, world, case| {
+            rt.block_on(cases::p23_a_preset_change_is_prospective(reg, world, &case))
+        },
+    );
+}
+
+/// Property 17: Coming up over the database. For generated books and a fixed
+/// date, `coming_up` returns the same list on repeated calls and equals the pure
+/// source functions applied to the rows written.
+/// Validates: Requirements 4.4.
+#[test]
+fn p17_coming_up_over_the_database() {
+    let supplier_bill = (0usize..4, -110i64..20, 0usize..7);
+    let account = (
+        any::<bool>(),
+        prop::collection::vec((0i64..70, 0usize..4), 0..=3),
+    );
+    drive(
+        100,
+        (
+            (5u32..=7, 1u32..=28, 1i64..=60),
+            prop::collection::vec((-60i64..80, 1u64..=2_000_000_000, any::<bool>()), 0..=5),
+            prop::collection::vec(
+                (
+                    -60i64..80,
+                    1u64..=2_000_000_000,
+                    any::<bool>(),
+                    any::<bool>(),
+                ),
+                0..=5,
+            ),
+            prop::collection::vec(supplier_bill, 0..=12),
+            prop::collection::vec(account, 0..=3),
+        )
+            .prop_map(
+                |((month, day, days), receivables, payables, bills, accounts)| ComingCase {
+                    month,
+                    day,
+                    days,
+                    receivables,
+                    payables,
+                    bills,
+                    accounts,
+                },
+            ),
+        |rt, reg, world, case| {
+            rt.block_on(cases::p17_coming_up_over_the_database(reg, world, &case))
+        },
     );
 }

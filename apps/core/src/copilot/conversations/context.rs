@@ -79,13 +79,13 @@ impl ProfileBlock {
 /// revision. It names the preset only, never a rule name, key or cap, because
 /// rule text is for people and never reaches a model.
 pub fn autonomy_line(
-    default_effect: crate::finance::workflow::types::PolicyEffect,
-    revision: i32,
-    rule_keys: &[String],
+    set: &crate::finance::workflow::types::PolicySetRow,
+    rules: &[crate::finance::workflow::types::PolicyRuleRow],
 ) -> String {
     format!(
-        "{} (revision {revision})",
-        presets::label_for_keys(default_effect, rule_keys)
+        "{} (revision {})",
+        presets::label_for(set, rules),
+        set.revision
     )
 }
 
@@ -188,11 +188,10 @@ pub async fn business_profile(registry: &DbRegistry, ctx: &TenantContext) -> Pro
                     let autonomy =
                         match policy::active_set(tx, entity, policy::DEFAULT_SET_NAME).await {
                             Ok(Some(set)) => {
-                                let keys: Vec<String> = policy::rules_for(tx, &set.policy_set_id)
+                                let rules = policy::rules_for(tx, &set.policy_set_id)
                                     .await
-                                    .map(|rules| rules.into_iter().map(|r| r.rule_key).collect())
                                     .unwrap_or_default();
-                                Some(autonomy_line(set.default_effect, set.revision, &keys))
+                                Some(autonomy_line(&set, &rules))
                             }
                             // No set yet: the gate creates "Review everything" on first use.
                             Ok(None) => Some("Review everything".to_string()),

@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 pub mod activity;
 pub mod approval_words;
+pub mod autonomy;
 pub mod domains;
 mod errs;
 mod extraction;
@@ -33,5 +34,6 @@ pub fn v2_router() -> Router<AppState> {
         .merge(tax::router())
         .merge(activity::router())
         .merge(needs_you::router())
+        .merge(autonomy::router())
         .merge(suite::router())
 }

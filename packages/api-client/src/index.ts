@@ -140,6 +140,18 @@ export type {
   DoneForYouState,
   DoneForYouUndo,
 } from "./activity";
+export { COMING_UP_KINDS } from "./autonomy";
+export type {
+  AppliablePreset,
+  ApplyPresetInput,
+  ApplyPresetResult,
+  Autonomy,
+  AutonomyPreset,
+  AutonomyRule,
+  ComingUpItem,
+  ComingUpKind,
+  ComingUpPage,
+} from "./autonomy";
 export type {
   AgentSuggestionRejectInput,
   AgentSuggestionRejectResult,

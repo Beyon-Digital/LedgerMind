@@ -617,7 +617,27 @@ fn rule_row(key: &str, name: &str, effect: PolicyEffect, condition: Value) -> Po
     }
 }
 
+/// The refusing rule exactly as the preset builder writes it.
+fn closed_rule() -> PolicyRuleRow {
+    PolicyRuleRow {
+        ordinal: 1,
+        ..rule_row(
+            RULE_CLOSED_PERIOD,
+            "Refuse writes into a period that is not open",
+            PolicyEffect::Deny,
+            json!([{"op": "fact_eq", "path": "period_open", "value": false}]),
+        )
+    }
+}
+
 fn routine_rule(raw_cap: &str, currency: &str) -> PolicyRuleRow {
+    PolicyRuleRow {
+        ordinal: 2,
+        ..routine_rule_row(raw_cap, currency)
+    }
+}
+
+fn routine_rule_row(raw_cap: &str, currency: &str) -> PolicyRuleRow {
     rule_row(
         RULE_ROUTINE_JOURNAL,
         // A stored name that predates canonicalisation: it must never be shown.
@@ -679,7 +699,7 @@ proptest! {
         let mut rules = Vec::new();
         let mut fired: Vec<(&str, PolicyEffect)> = Vec::new();
         if with_closed {
-            rules.push(rule_row(RULE_CLOSED_PERIOD, "Refuse writes into a period that is not open", PolicyEffect::Deny, json!([])));
+            rules.push(closed_rule());
             if fire_closed { fired.push((RULE_CLOSED_PERIOD, PolicyEffect::Deny)); }
         }
         if with_routine {
@@ -730,9 +750,18 @@ proptest! {
             && !always
             && !unverifiable
             && !rule_requires_approval
-            && !with_routine
         {
-            if with_closed || with_custom {
+            // The set is named by what it is: exactly the Routine preset's two
+            // rules read as Routine, any other combination is not a claim
+            // about a preset.
+            let cap = format_money(&Decimal::from_str_exact(&raw_cap).unwrap());
+            if with_routine && with_closed && !with_custom {
+                let expected = format!(
+                    "Held: outside what Routine on its own does without a person \
+                     (it only covers journals up to {cap} INR in an open period)"
+                );
+                prop_assert_eq!(sentence.as_str(), expected.as_str());
+            } else if with_closed || with_custom || with_routine {
                 prop_assert_eq!(
                     sentence.as_str(),
                     "Held: outside the rules that let a change through without a person"
@@ -780,7 +809,9 @@ fn the_documented_sentences_read_as_written() {
         "Held: every action waits for a person (Review everything)"
     );
 
-    let routine = [routine_rule("5000", "INR")];
+    // The whole Routine preset, as stored: a set is called Routine only when it
+    // is exactly what the builder produces.
+    let routine = [closed_rule(), routine_rule("5000", "INR")];
     let policy_spec =
         json!({"kind": "any_member", "quorum": 1, "sod": "none", "decider": "policy"});
     let done = rule_words(

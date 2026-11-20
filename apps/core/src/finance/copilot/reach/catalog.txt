@@ -338,6 +338,7 @@ workflow.approvals.expire_overdue	EXCLUDE
 workflow.dead_letter.resolve	EXCLUDE
 workflow.execute	EXCLUDE
 workflow.policy.activate	EXCLUDE
+workflow.policy.apply_preset	EXCLUDE
 workflow.policy.evaluate	EXCLUDE
 workflow.policy.upsert_set	EXCLUDE
 workflow.preview.create	EXCLUDE

@@ -988,6 +988,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["policy:manage"], false, &[]),
     ),
     (
+        "workflow.policy.apply_preset",
+        p(&["policy:manage"], false, &[]),
+    ),
+    (
         "workflow.policy.evaluate",
         p(&["policy:manage"], false, &["POLICY_DECISION"]),
     ),

@@ -153,6 +153,24 @@ fn json_bound(v: &serde_json::Value, what: &str) -> Result<String, WorkflowError
 // Policy set management
 // ---------------------------------------------------------------------------
 
+/// The digest that binds a set's rules: SHA-256 over the canonical JSON of each
+/// rule's key, ordinal, effect, condition and approval spec, in the order given.
+/// `upsert_set` stores it on the set and every decision cites it; the preset
+/// classifier recomputes it to prove a set is exactly what a preset builds.
+pub fn rules_digest(rules: &[NewPolicyRule]) -> String {
+    let material = serde_json::json!(rules
+        .iter()
+        .map(|r| serde_json::json!({
+            "rule_key": r.rule_key,
+            "ordinal": r.ordinal,
+            "effect": r.effect.as_str(),
+            "condition": r.condition,
+            "approval_spec": r.approval_spec,
+        }))
+        .collect::<Vec<_>>());
+    digest::content_digest(&material)
+}
+
 /// Create a new revision of `(entity, name)` with its rules. When
 /// `input.activate`, the previous ACTIVE revision retires in the same tx —
 /// at most one ACTIVE revision per (entity, name), enforced by the unique
@@ -184,18 +202,7 @@ pub async fn upsert_set(
 
     // The rules digest binds the set's content — the decision row cites
     // it so an evaluator can prove which rule bytes produced an outcome.
-    let rules_material = serde_json::json!(input
-        .rules
-        .iter()
-        .map(|r| serde_json::json!({
-            "rule_key": r.rule_key,
-            "ordinal": r.ordinal,
-            "effect": r.effect.as_str(),
-            "condition": r.condition,
-            "approval_spec": r.approval_spec,
-        }))
-        .collect::<Vec<_>>());
-    let rules_digest = digest::content_digest(&rules_material);
+    let rules_digest = rules_digest(&input.rules);
 
     let set_id = digest::policy_set_identity(&ctx.entity_id(), &name, revision);
     let status = if input.activate {

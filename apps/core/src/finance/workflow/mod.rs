@@ -25,6 +25,7 @@
 //! is in `docs/finance-os/proposals/P10/registration.md`).
 
 pub mod approval;
+pub mod autonomy;
 pub mod ddl;
 pub mod digest;
 pub mod error;

@@ -1392,7 +1392,7 @@ pub async fn acknowledge(
 }
 
 mod log;
-pub use log::{ai_activity, Filter, Outcome, Position, Scan, CHANNELS};
+pub use log::{ai_activity, operation_words, Filter, Outcome, Position, Scan, CHANNELS};
 
 #[cfg(test)]
 mod tests;

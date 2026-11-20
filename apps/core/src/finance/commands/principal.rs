@@ -19,6 +19,7 @@ pub const PERSON_ONLY_OPS: &[&str] = &[
     "agent.activity.undo",
     "agent.suggestion.reject",
     "journal.reverse",
+    "workflow.policy.apply_preset",
 ];
 
 /// Refuse a service principal with `FORBIDDEN person_required`. A person passes.

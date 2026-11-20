@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AI_ACTIVITY_CHANNELS, AI_ACTIVITY_OUTCOMES } from "./activity";
+import { COMING_UP_KINDS } from "./autonomy";
 import { configureClientEnvironment, resetClientEnvironment } from "./env";
 import { ApiError } from "./errors";
 import { financeV2Api, financeV2 } from "./finance-v2";
@@ -226,6 +227,89 @@ describe("finance-v2 typed client", () => {
     );
   });
 
+  it("posts workflow.policy.apply_preset with the caller's key and the cap as text, and reads autonomy and coming_up unwrapped", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(200, EXECUTION))
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          ok: true,
+          data: { preset: "review_everything", revision: 3 },
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          ok: true,
+          data: {
+            today: "2026-11-20",
+            days: 30,
+            timezone: "Asia/Kolkata",
+            count: 0,
+            items: [],
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          ok: true,
+          data: {
+            today: "2026-11-20",
+            days: 14,
+            timezone: "UTC",
+            count: 0,
+            items: [],
+          },
+        }),
+      );
+    wire(fetchMock as unknown as typeof fetch);
+
+    await financeV2Api.workflowPolicyApplyPreset(
+      {
+        preset: "routine_on_its_own",
+        cap: "5000.5",
+        currency: "INR",
+        expected_policy_revision: 3,
+      },
+      "preset-1",
+    );
+    const autonomy = await financeV2Api.reads.autonomy();
+    expect(autonomy).toEqual({ preset: "review_everything", revision: 3 });
+    const page = await financeV2Api.reads.comingUp({ days: 30 });
+    expect(page.days).toBe(30);
+    expect(page.items).toEqual([]);
+    await financeV2Api.reads.comingUp();
+
+    const calls = fetchMock.mock.calls as unknown as [
+      [string, RequestInit],
+      [string, RequestInit],
+      [string, RequestInit],
+      [string, RequestInit],
+    ];
+    expect(calls[0][0]).toBe(
+      `${BASE}/api/v2/finance/commands/workflow.policy.apply_preset`,
+    );
+    const sent = JSON.parse(calls[0][1].body as string);
+    expect(sent).toEqual({
+      idempotency_key: "preset-1",
+      payload: {
+        preset: "routine_on_its_own",
+        cap: "5000.5",
+        currency: "INR",
+        expected_policy_revision: 3,
+      },
+    });
+    expect(typeof sent.payload.cap).toBe("string");
+    expect(calls[1][0]).toBe(`${BASE}/api/v2/finance/reads/workflow/autonomy`);
+    expect(calls[2][0]).toBe(
+      `${BASE}/api/v2/finance/reads/reporting/coming_up?days=30`,
+    );
+    expect(calls[3][0]).toBe(
+      `${BASE}/api/v2/finance/reads/reporting/coming_up`,
+    );
+    expect(COMING_UP_KINDS).toHaveLength(7);
+    expect(new Set(COMING_UP_KINDS).size).toBe(7);
+  });
+
   it("covers the mounted command surface mechanically (one method per op)", () => {
     // 298 mounted generated ops + the hand-written journal.post and
     // journal.reverse claim-mint handlers and the person-only agent.activity
@@ -236,6 +320,7 @@ describe("finance-v2 typed client", () => {
     expect(typeof financeV2Api.agentActivityUndo).toBe("function");
     expect(typeof financeV2Api.agentActivityAcknowledge).toBe("function");
     expect(typeof financeV2Api.agentSuggestionReject).toBe("function");
+    expect(typeof financeV2Api.workflowPolicyApplyPreset).toBe("function");
     expect(Object.keys(financeV2.reads).length).toBeGreaterThanOrEqual(200);
   });
 

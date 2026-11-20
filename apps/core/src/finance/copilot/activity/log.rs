@@ -278,7 +278,7 @@ fn tool_words(tool: &str) -> String {
 }
 
 /// A governed operation in words, for entries that have no readable headline.
-fn operation_words(op: &str) -> String {
+pub fn operation_words(op: &str) -> String {
     match op {
         JOURNAL_OPERATION => "Post a journal entry".to_string(),
         documents::OP_DRAFT => "Draft an invoice or bill".to_string(),

@@ -105,29 +105,94 @@ impl Origin {
     }
 }
 
+/// Which operations a row of [`EXCLUDED_IN_WORDS`] covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Covers {
+    /// This one operation.
+    Exactly(&'static str),
+    /// Every operation whose name starts with this.
+    Prefix(&'static str),
+}
+
+impl Covers {
+    fn includes(self, operation: &str) -> bool {
+        match self {
+            Covers::Exactly(name) => operation == name,
+            Covers::Prefix(prefix) => operation.starts_with(prefix),
+        }
+    }
+}
+
+/// One kind of operation an AI-originated call may never perform.
+#[derive(Debug, Clone, Copy)]
+pub struct Excluded {
+    pub covers: Covers,
+    /// Why the gate refuses it (a reason class for the gate's own answer).
+    pub reason: &'static str,
+    /// What the AI can never do, as the Autonomy screen says it to a person.
+    pub in_words: &'static str,
+}
+
+/// Everything an AI-originated call may never do, whatever any policy set says
+/// (ADR-0011 section 5: no self-escalation). The one list: [`excluded_reason`]
+/// reads it, and the autonomy read shows each `in_words` sentence, so what the
+/// gate refuses and what a person is told it refuses cannot drift. Order is the
+/// order rows are tried.
+pub const EXCLUDED_IN_WORDS: &[Excluded] = &[
+    Excluded {
+        covers: Covers::Prefix("workflow.policy."),
+        reason: "policy sets and autonomy settings need a person",
+        in_words: "Change these autonomy settings or any other policy",
+    },
+    Excluded {
+        covers: Covers::Exactly("workflow.approval.decide"),
+        reason: "an approval can only be decided by a person or by a policy decision",
+        in_words: "Approve or reject something that is waiting for a person",
+    },
+    Excluded {
+        covers: Covers::Prefix("agent.automation."),
+        reason: "registering or activating an automation needs a person",
+        in_words: "Set up, turn on or change an automation",
+    },
+    Excluded {
+        covers: Covers::Exactly("agent.memory.forget"),
+        reason: "forgetting memory needs a person",
+        in_words: "Forget what has been saved to memory",
+    },
+    Excluded {
+        covers: Covers::Prefix("evidence.inbound."),
+        reason: "email-in senders and addresses are set by a person",
+        in_words: "Change who may email documents in, or the address they are sent to",
+    },
+    Excluded {
+        covers: Covers::Prefix("agent.activity."),
+        reason: "reviewing or undoing AI work needs a person",
+        in_words: "Undo its own work, or mark it as reviewed",
+    },
+    Excluded {
+        covers: Covers::Prefix("agent.suggestion."),
+        reason: "deciding an AI suggestion needs a person",
+        in_words: "Accept or pass on its own suggestions",
+    },
+    Excluded {
+        covers: Covers::Exactly("journal.reverse"),
+        reason: "reversing a journal is a person's undo",
+        in_words: "Reverse a journal",
+    },
+];
+
 /// Operations an AI-originated call may never perform, whatever any policy set
 /// says (ADR-0011 §5: no self-escalation). A person is required.
 pub fn excluded_reason(operation: &str) -> Option<&'static str> {
-    if operation.starts_with("workflow.policy.") {
-        Some("policy sets and autonomy settings need a person")
-    } else if operation == "workflow.approval.decide" {
-        Some("an approval can only be decided by a person or by a policy decision")
-    } else if operation.starts_with("agent.automation.") {
-        Some("registering or activating an automation needs a person")
-    } else if operation == "agent.memory.forget" {
-        Some("forgetting memory needs a person")
-    } else if operation.starts_with("evidence.inbound.") {
-        Some("email-in senders and addresses are set by a person")
-    } else if operation.starts_with("agent.activity.") {
-        Some("reviewing or undoing AI work needs a person")
-    } else if operation.starts_with("agent.suggestion.") {
-        Some("deciding an AI suggestion needs a person")
-    } else if operation == "journal.reverse" {
-        Some("reversing a journal is a person's undo")
-    } else {
-        None
-    }
+    EXCLUDED_IN_WORDS
+        .iter()
+        .find(|row| row.covers.includes(operation))
+        .map(|row| row.reason)
 }
+
+/// One operation of each kind [`is_floor_operation`] names, for the sentences
+/// that say what always needs a person.
+pub const FLOOR_EXAMPLES: &[&str] = &["payments.release", "tax.return.gst.mark_filed"];
 
 /// Operations whose outcome can never be ALLOW (ADR-0011 floor rules):
 /// releasing a payment and marking a tax return as filed.
@@ -1830,6 +1895,51 @@ mod tests {
         assert!(excluded_reason("agent.suggestion.reject").is_some());
         assert!(excluded_reason("agent.suggestion.anything_later").is_some());
         assert!(excluded_reason("workflow.approval.request").is_none());
+    }
+
+    /// The words a person reads and the refusal the gate gives come from one
+    /// list, so every row of it is refused for an AI call, says something, and
+    /// names no operation the others do not; the function holds no arm of its own.
+    #[test]
+    fn what_the_ai_can_never_do_in_words_is_what_the_gate_refuses() {
+        let mut sentences = std::collections::BTreeSet::new();
+        for row in EXCLUDED_IN_WORDS {
+            let probe = match row.covers {
+                Covers::Exactly(name) => name.to_string(),
+                Covers::Prefix(prefix) => format!("{prefix}anything_later"),
+            };
+            assert_eq!(excluded_reason(&probe), Some(row.reason), "{probe}");
+            assert!(!row.reason.is_empty());
+            assert!(
+                row.in_words.len() > 8 && !row.in_words.ends_with('.'),
+                "{}",
+                row.in_words
+            );
+            assert!(sentences.insert(row.in_words), "{}", row.in_words);
+        }
+        for op in crate::finance::commands::principal::PERSON_ONLY_OPS {
+            assert!(
+                EXCLUDED_IN_WORDS.iter().any(|row| row.covers.includes(op)),
+                "{op} is person-only but no row says the AI can never do it"
+            );
+        }
+        let source = include_str!("act_gate.rs");
+        let start = source.find("pub fn excluded_reason(").unwrap();
+        let body = &source[start..source[start..].find("\n}\n").unwrap() + start];
+        assert!(
+            !body.contains("starts_with(") && !body.contains("== \""),
+            "excluded_reason must read EXCLUDED_IN_WORDS and hold no arm of its own"
+        );
+    }
+
+    #[test]
+    fn the_floor_examples_are_floor_operations_with_their_own_sentence() {
+        let mut sentences = std::collections::BTreeSet::new();
+        for op in FLOOR_EXAMPLES {
+            assert!(is_floor_operation(op), "{op}");
+            assert!(sentences.insert(readable::floor_words(op).expect("a sentence")));
+        }
+        assert_eq!(sentences.len(), 2);
     }
 
     #[test]

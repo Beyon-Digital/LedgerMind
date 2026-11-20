@@ -121,11 +121,13 @@ fn every_person_only_entrypoint_guards_first() {
     let activity = include_str!("../copilot/activity.rs");
     let reverse = include_str!("../posting/reverse.rs");
     let suggestions = include_str!("../../copilot/suggestions.rs");
+    let autonomy = include_str!("../workflow/autonomy.rs");
     for (source, name) in [
         (activity, "undo"),
         (activity, "acknowledge"),
         (reverse, "reverse_journal"),
         (suggestions, "reject"),
+        (autonomy, "apply_preset"),
     ] {
         let body = function_body(source, name);
         let open = body.find("{\n").expect("body opens") + 2;
@@ -141,14 +143,15 @@ fn every_person_only_entrypoint_guards_first() {
 /// The entrypoints above are the whole list: a new person-only operation is a
 /// new row here and a new guard test.
 #[test]
-fn the_person_only_list_names_the_four_guarded_commands() {
+fn the_person_only_list_names_the_five_guarded_commands() {
     assert_eq!(
         PERSON_ONLY_OPS,
         &[
             "agent.activity.acknowledge",
             "agent.activity.undo",
             "agent.suggestion.reject",
-            "journal.reverse"
+            "journal.reverse",
+            "workflow.policy.apply_preset"
         ]
     );
     let mut sorted = PERSON_ONLY_OPS.to_vec();

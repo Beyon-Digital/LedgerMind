@@ -2,13 +2,14 @@
 //! phase 3d, requirements 1.1 to 1.8) and for Needs you, the held-approval guard
 //! and the suggestion lifecycle (phase 3e, requirements 2.1 to 2.10), under
 //! `.kiro/specs/ai-first-surface/`, and for the AI activity log (phase 3f,
-//! requirements 6.1 to 6.6).
+//! requirements 6.1 to 6.6), and for Coming up and the autonomy settings (phase 3g,
+//! requirements 4.1 to 4.5 and 5.1 to 5.6).
 //!
 //! The assertions for the journal path live in
 //! `tests/support/ai_first_surface_cases.rs` and are shared with
 //! `tests/ai_first_surface_db.rs`, so the same checks run here against a
 //! Docker-provisioned PostgreSQL. This suite runs Properties 6, 9, 10, 11, 13,
-//! 15, 18 and 19 over the fixed corpus (the container crate has no generator; the
+//! 15, 17, 18, 19, 22 and 23 over the fixed corpus (the container crate has no generator; the
 //! proptests run in the local twin). The draft and dispute compensators run here
 //! on the full SME fixture, with the real reach tools staged and submitted
 //! through the gate under a policy that lets them through on their own.
@@ -54,7 +55,7 @@ async fn boot(label: &str) -> Option<(FinanceHarness, World)> {
     Some((harness, world))
 }
 
-/// Properties 6, 9, 10, 11, 13, 15, 18 and 19 over the fixed corpus: every cell the
+/// Properties 6, 9, 10, 11, 13, 15, 17, 18, 19, 22 and 23 over the fixed corpus: every cell the
 /// generators are built around, once.
 #[tokio::test]
 async fn p11_p13_p15_the_corpus_holds_against_real_postgres() {
@@ -89,6 +90,15 @@ async fn p11_p13_p15_the_corpus_holds_against_real_postgres() {
     for case in cases::corpus_visibility() {
         cases::p19_visibility(reg, &world, &case).await;
     }
+    for case in cases::corpus_presets() {
+        cases::p22_preset_application(reg, &world, &case).await;
+    }
+    for case in cases::corpus_prospective() {
+        cases::p23_a_preset_change_is_prospective(reg, &world, &case).await;
+    }
+    for case in cases::corpus_coming() {
+        cases::p17_coming_up_over_the_database(reg, &world, &case).await;
+    }
     harness.shutdown().await;
 }
 
@@ -113,6 +123,21 @@ async fn surface_examples_hold_against_real_postgres() {
     cases::a_refused_accept_leaves_the_suggestion_for_the_next_person_who_can(reg, &world).await;
     cases::an_accept_settles_the_suggestion_only_when_the_journal_posted(reg, &world).await;
     cases::reading_needs_you_writes_nothing(reg, &world).await;
+    cases::the_autonomy_settings_read_writes_nothing(reg, &world).await;
+    harness.shutdown().await;
+}
+
+/// The roadmap scenario on the journal path (requirement 10.5, interim): a person
+/// switches to Routine on its own with a cap; a REST-invoked journal under the cap
+/// is allowed on its own and appears in Done for you; one over it is held and
+/// appears in Needs you as Reject only, and approving it is refused; Undo
+/// reverses the one that posted.
+#[tokio::test]
+async fn the_routine_scenario_runs_on_the_journal_path() {
+    let Some((harness, world)) = boot("surface-routine-scenario").await else {
+        return;
+    };
+    cases::the_routine_scenario_on_the_journal_path(&harness.registry, &world).await;
     harness.shutdown().await;
 }
 
@@ -125,6 +150,7 @@ async fn an_ai_call_cannot_undo_or_acknowledge() {
         "agent.activity.undo",
         "agent.activity.acknowledge",
         "agent.suggestion.reject",
+        "workflow.policy.apply_preset",
     ] {
         assert!(act_gate::excluded_reason(op).is_some(), "{op}");
         assert!(reach_gate::offered_reason(op).is_some(), "{op}");

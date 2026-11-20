@@ -1,6 +1,8 @@
 //! Shared proofs for Done for you, undo and "Looks right" (roadmap phase 3d,
 //! requirements 1.1 to 1.8), for Needs you (3e) and for the AI activity log
-//! (3f, requirements 6.1 to 6.6), `.kiro/specs/ai-first-surface/`. Included by BOTH
+//! (3f, requirements 6.1 to 6.6) and for Coming up and the autonomy settings
+//! (3g, requirements 4.1 to 4.5 and 5.1 to 5.6), `.kiro/specs/ai-first-surface/`.
+//! Included by BOTH
 //! `tests/ai_first_surface_db.rs` (any Postgres, no Docker; it runs Properties
 //! 11, 13 and 15 as proptests) and `tests-container/tests/ai_first_surface.rs`
 //! (Docker suite; it runs the same case functions over a fixed corpus, and the
@@ -36,6 +38,8 @@ use core_lib::finance::copilot::activity::{
     self, Cursor, Filter, Position as LogPosition, Scan, CHANNELS,
 };
 use core_lib::finance::copilot::presets;
+use core_lib::finance::reporting::coming_up::{self, Clock};
+use core_lib::finance::workflow::autonomy::{self, ApplyPreset};
 use core_lib::finance::workflow::needs_you::{self, Position};
 use core_lib::finance::workflow::service as workflow_service;
 use core_lib::finance::workflow::types::{
@@ -81,6 +85,8 @@ pub struct World {
     pub blind: Member,
     /// Approvals the AI gate let through on its own, in the order written.
     pub done: Mutex<Vec<Uuid>>,
+    /// A service principal of the workspace, registered on first use.
+    pub worker: tokio::sync::OnceCell<ResolvedExecutionContext>,
 }
 
 impl World {
@@ -199,6 +205,7 @@ pub async fn provision(reg: &DbRegistry, tenant_id: Uuid, schema: &str) -> World
         clerk,
         blind,
         done: Mutex::new(Vec::new()),
+        worker: tokio::sync::OnceCell::new(),
     };
     install_policy(
         reg,
@@ -3794,4 +3801,1290 @@ pub fn corpus_visibility() -> Vec<VisibilityCase> {
         }
     }
     cases
+}
+
+// ===========================================================================
+// Coming up and autonomy (roadmap phase 3g, requirements 4.1 to 4.5 and 5.1 to
+// 5.6)
+// ===========================================================================
+
+/// The autonomy read for `who`, in a read transaction.
+pub async fn autonomy_read(reg: &DbRegistry, world: &World, who: Who) -> Json {
+    let conn = reg.dedicated_tenant_pool_connection().await.expect("conn");
+    let tx = conn.begin().await.expect("begin");
+    tx.execute_unprepared(&format!(
+        "SET LOCAL search_path TO \"{}\", public",
+        world.env.schema
+    ))
+    .await
+    .expect("search_path");
+    let out = autonomy::autonomy(&tx, reg, &world.member(who).ctx)
+        .await
+        .expect("autonomy reads");
+    tx.commit().await.expect("commit");
+    out
+}
+
+async fn current_revision(reg: &DbRegistry, world: &World) -> i64 {
+    autonomy_read(reg, world, Who::Owner).await["revision"]
+        .as_i64()
+        .expect("a revision")
+}
+
+/// `workflow.policy.apply_preset` as `ctx`, under a fresh key. Returns the
+/// receipt's result.
+pub async fn apply_as(
+    reg: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    preset: &str,
+    cap: Option<&str>,
+    currency: Option<&str>,
+    revision: Option<i64>,
+) -> Result<Json, CommandError> {
+    let exec = autonomy::apply_preset(
+        reg,
+        ctx,
+        &format!("preset-{}", Uuid::new_v4()),
+        ApplyPreset {
+            preset: preset.to_string(),
+            cap: cap.map(str::to_string),
+            currency: currency.map(str::to_string),
+            expected_policy_revision: revision,
+        },
+    )
+    .await?;
+    let (Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. }) = exec;
+    assert_eq!(receipt.state.as_str(), "SUCCEEDED", "{receipt:?}");
+    Ok(receipt.result.expect("a result"))
+}
+
+/// Every revision of the workspace's `default` set with its rules, as stored.
+async fn policy_state(reg: &DbRegistry, world: &World) -> Vec<Json> {
+    let s = &world.env.schema;
+    json_rows(
+        reg,
+        &format!(
+            "SELECT s.revision, s.status::text AS status, s.default_effect::text AS default_effect, \
+                    s.rules_digest, \
+                    (SELECT COALESCE(jsonb_agg(jsonb_build_object('rule_key', r.rule_key, \
+                            'ordinal', r.ordinal, 'effect', r.effect::text, 'condition', r.condition) \
+                            ORDER BY r.ordinal, r.rule_key), '[]'::jsonb) \
+                     FROM \"{s}\".policy_rules r WHERE r.policy_set_id = s.policy_set_id) AS rules \
+             FROM \"{s}\".policy_sets s WHERE s.name = 'default' ORDER BY s.revision"
+        ),
+    )
+    .await
+}
+
+/// The service principal of the workspace, as the worker lane resolves it.
+async fn worker<'a>(reg: &DbRegistry, world: &'a World) -> &'a ResolvedExecutionContext {
+    world
+        .worker
+        .get_or_init(|| async {
+            let principal = core_lib::finance::identity::register_service_principal(
+                reg,
+                world.owner.user,
+                world.env.entity_id,
+                "autonomy-worker",
+                &["ledger:read".into(), "ledger:write".into()],
+                "vault://kv/test/autonomy-worker",
+                None,
+            )
+            .await
+            .expect("service principal");
+            authorization::adapters::resolve_worker(
+                reg,
+                principal.id,
+                world.owner.ctx.tenant_id(),
+                &authorization::RequestSelection {
+                    entity_id: Some(world.env.entity_id),
+                    book_id: Some(world.env.book_id),
+                    correlation_id: None,
+                    causation_id: None,
+                },
+            )
+            .await
+            .expect("worker resolves")
+        })
+        .await
+}
+
+// ---------------------------------------------------------------------------
+// Property 22: preset application
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Applier {
+    Owner,
+    Manager,
+    Clerk,
+    Worker,
+}
+
+/// Which revision the caller says they were looking at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rev {
+    Current,
+    Stale,
+    Missing,
+}
+
+#[derive(Debug, Clone)]
+pub struct PresetStep {
+    pub who: Applier,
+    pub preset: &'static str,
+    pub cap: Option<&'static str>,
+    pub currency: Option<&'static str>,
+    pub rev: Rev,
+}
+
+#[derive(Debug, Clone)]
+pub struct PresetCase {
+    pub steps: Vec<PresetStep>,
+}
+
+pub const PRESETS: [&str; 3] = ["review_everything", "routine_on_its_own", "custom"];
+pub const CAPS: [&str; 8] = [
+    "2500",
+    "2500.5000",
+    "0.0001",
+    "0",
+    "-1",
+    "1.00001",
+    "abc",
+    "",
+];
+pub const CURRENCIES: [&str; 3] = ["USD", "EUR", "usd"];
+
+/// What the rules say one step does, from the step alone: `Ok(Some((cap,
+/// currency)))` for a Routine set, `Ok(None)` for Review everything, or the
+/// refusal `(code, reason)` (`reason` `None` when only the code is stated).
+type Verdict = Result<Option<(String, String)>, (&'static str, Option<&'static str>)>;
+
+fn oracle(step: &PresetStep, stale_revision_is_current: bool) -> Verdict {
+    let refused = |code, reason| Err((code, Some(reason)));
+    if step.who == Applier::Worker {
+        return refused("FORBIDDEN", "person_required");
+    }
+    let canonical = match step.preset {
+        "review_everything" => {
+            if step.cap.is_some() || step.currency.is_some() {
+                return refused("FORBIDDEN", "preset_takes_no_cap");
+            }
+            None
+        }
+        "routine_on_its_own" => {
+            let Some(cap) = step.cap else {
+                return refused("FORBIDDEN", "cap_required");
+            };
+            let Some(currency) = step.currency else {
+                return refused("FORBIDDEN", "currency_required");
+            };
+            if currency.len() != 3 || !currency.chars().all(|c| c.is_ascii_uppercase()) {
+                return refused("FORBIDDEN", "currency_invalid");
+            }
+            match cap {
+                "0" | "-1" => return refused("FORBIDDEN", "cap_not_positive"),
+                "1.00001" => return refused("FORBIDDEN", "cap_too_precise"),
+                "abc" | "" => return refused("FORBIDDEN", "cap_invalid"),
+                "2500" => Some(("2500.0000".to_string(), currency.to_string())),
+                "2500.5000" => Some(("2500.5000".to_string(), currency.to_string())),
+                "0.0001" => Some(("0.0001".to_string(), currency.to_string())),
+                other => panic!("no oracle for the cap {other}"),
+            }
+        }
+        _ => return refused("FORBIDDEN", "preset_unknown"),
+    };
+    if step.rev == Rev::Missing {
+        return refused("VERSION_CONFLICT", "policy_revision_required");
+    }
+    if step.who != Applier::Owner {
+        return Err(("FORBIDDEN", None));
+    }
+    if canonical
+        .as_ref()
+        .is_some_and(|(_, currency)| currency != "USD")
+    {
+        return refused("FORBIDDEN", "currency_not_base");
+    }
+    if step.rev == Rev::Stale && !stale_revision_is_current {
+        return refused("VERSION_CONFLICT", "stale_policy_revision");
+    }
+    Ok(canonical)
+}
+
+/// Property 22: for generated sequences of apply calls (people with and without
+/// `policy:manage`, a worker, presets valid and unknown, caps valid, zero,
+/// negative, too precise and not numbers, the base currency and others, and the
+/// revision current, stale and missing), `apply_preset` either activates
+/// exactly the preset builder's set with the canonical cap, as the next revision
+/// and with the previous one retired, or changes nothing at all; and the
+/// autonomy read says exactly which preset is active.
+pub async fn p22_preset_application(reg: &DbRegistry, world: &World, case: &PresetCase) {
+    for step in &case.steps {
+        let before = policy_state(reg, world).await;
+        let current = current_revision(reg, world).await;
+        let revision = match step.rev {
+            Rev::Current => Some(current),
+            Rev::Stale => Some(if current > 0 {
+                current - 1
+            } else {
+                current + 1
+            }),
+            Rev::Missing => None,
+        };
+        let ctx = match step.who {
+            Applier::Owner => &world.owner.ctx,
+            Applier::Manager => &world.manager.ctx,
+            Applier::Clerk => &world.clerk.ctx,
+            Applier::Worker => worker(reg, world).await,
+        };
+        let outcome = apply_as(reg, ctx, step.preset, step.cap, step.currency, revision).await;
+        let verdict = oracle(step, revision == Some(current));
+        match (verdict, outcome) {
+            (Err((code, reason)), Err(err)) => {
+                assert_eq!(err.code(), code, "{step:?}: {err}");
+                if let Some(reason) = reason {
+                    assert_eq!(err.reason(), reason, "{step:?}");
+                }
+                assert_eq!(
+                    policy_state(reg, world).await,
+                    before,
+                    "{step:?}: a refused apply changed the policy"
+                );
+                assert_eq!(current_revision(reg, world).await, current);
+            }
+            (Ok(applied), Ok(result)) => {
+                let builder = match &applied {
+                    Some((cap, currency)) => presets::routine_on_its_own(cap, currency).unwrap(),
+                    None => presets::review_everything(),
+                };
+                let next = before
+                    .iter()
+                    .map(|r| r["revision"].as_i64().unwrap())
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+                assert_eq!(result["revision"], json!(next), "{step:?}");
+                let after = policy_state(reg, world).await;
+                assert_eq!(after.len(), before.len() + 1, "{step:?}: one new revision");
+                let active: Vec<&Json> = after
+                    .iter()
+                    .filter(|r| r["status"] == json!("ACTIVE"))
+                    .collect();
+                assert_eq!(active.len(), 1, "{step:?}: exactly one revision is active");
+                let new = after.last().unwrap();
+                assert_eq!(
+                    active[0], new,
+                    "{step:?}: the new revision is the active one"
+                );
+                assert_eq!(new["revision"], json!(next));
+                assert_eq!(
+                    new["default_effect"],
+                    json!(builder.default_effect.as_str())
+                );
+                assert_eq!(
+                    new["rules_digest"],
+                    json!(core_lib::finance::workflow::policy::rules_digest(
+                        &builder.rules
+                    )),
+                    "{step:?}: the digest is the builder's"
+                );
+                let rules: Vec<Json> = builder
+                    .rules
+                    .iter()
+                    .map(|r| {
+                        json!({
+                            "rule_key": r.rule_key,
+                            "ordinal": r.ordinal,
+                            "effect": r.effect.as_str(),
+                            "condition": r.condition,
+                        })
+                    })
+                    .collect();
+                assert_eq!(
+                    new["rules"],
+                    json!(rules),
+                    "{step:?}: the rules are the builder's"
+                );
+                for earlier in &after[..after.len() - 1] {
+                    assert_ne!(earlier["status"], json!("ACTIVE"), "{step:?}");
+                }
+                for (a, b) in before.iter().zip(&after) {
+                    assert_eq!(
+                        a["rules"], b["rules"],
+                        "{step:?}: an earlier revision's rules"
+                    );
+                    assert_eq!(a["rules_digest"], b["rules_digest"]);
+                }
+
+                let read = autonomy_read(reg, world, Who::Owner).await;
+                assert_eq!(read["revision"], json!(next));
+                match &applied {
+                    Some((cap, currency)) => {
+                        assert_eq!(read["preset"], json!("routine_on_its_own"), "{step:?}");
+                        assert_eq!(read["label"], json!("Routine on its own"));
+                        assert_eq!(read["cap"], json!(cap));
+                        assert_eq!(read["currency"], json!(currency));
+                        assert_eq!(result["cap"], json!(cap));
+                    }
+                    None => {
+                        assert_eq!(read["preset"], json!("review_everything"), "{step:?}");
+                        assert_eq!(read["cap"], Json::Null);
+                        assert_eq!(read["currency"], Json::Null);
+                    }
+                }
+            }
+            (verdict, outcome) => {
+                panic!("{step:?}: the rules say {verdict:?}, the call did {outcome:?}")
+            }
+        }
+    }
+}
+
+pub fn corpus_presets() -> Vec<PresetCase> {
+    let step = |who, preset, cap, currency, rev| PresetStep {
+        who,
+        preset,
+        cap,
+        currency,
+        rev,
+    };
+    let mut cases = vec![PresetCase {
+        steps: vec![
+            step(
+                Applier::Owner,
+                "routine_on_its_own",
+                Some("2500"),
+                Some("USD"),
+                Rev::Current,
+            ),
+            step(
+                Applier::Owner,
+                "routine_on_its_own",
+                Some("2500.5000"),
+                Some("USD"),
+                Rev::Stale,
+            ),
+            step(
+                Applier::Owner,
+                "review_everything",
+                None,
+                None,
+                Rev::Current,
+            ),
+            step(
+                Applier::Owner,
+                "routine_on_its_own",
+                Some("0.0001"),
+                Some("USD"),
+                Rev::Current,
+            ),
+        ],
+    }];
+    for cap in CAPS {
+        cases.push(PresetCase {
+            steps: vec![step(
+                Applier::Owner,
+                "routine_on_its_own",
+                Some(cap),
+                Some("USD"),
+                Rev::Current,
+            )],
+        });
+    }
+    for currency in CURRENCIES {
+        cases.push(PresetCase {
+            steps: vec![step(
+                Applier::Owner,
+                "routine_on_its_own",
+                Some("2500"),
+                Some(currency),
+                Rev::Current,
+            )],
+        });
+    }
+    for who in [Applier::Manager, Applier::Clerk, Applier::Worker] {
+        for preset in ["review_everything", "routine_on_its_own"] {
+            let routine = preset == "routine_on_its_own";
+            cases.push(PresetCase {
+                steps: vec![step(
+                    who,
+                    preset,
+                    routine.then_some("2500"),
+                    routine.then_some("USD"),
+                    Rev::Current,
+                )],
+            });
+        }
+    }
+    for rev in [Rev::Stale, Rev::Missing] {
+        cases.push(PresetCase {
+            steps: vec![step(Applier::Owner, "review_everything", None, None, rev)],
+        });
+    }
+    cases.push(PresetCase {
+        steps: vec![
+            step(Applier::Owner, "custom", None, None, Rev::Current),
+            step(
+                Applier::Owner,
+                "review_everything",
+                Some("1"),
+                None,
+                Rev::Current,
+            ),
+            step(
+                Applier::Owner,
+                "review_everything",
+                None,
+                Some("USD"),
+                Rev::Current,
+            ),
+            step(
+                Applier::Owner,
+                "routine_on_its_own",
+                None,
+                Some("USD"),
+                Rev::Current,
+            ),
+            step(
+                Applier::Owner,
+                "routine_on_its_own",
+                Some("2500"),
+                None,
+                Rev::Current,
+            ),
+        ],
+    });
+    cases
+}
+
+// ---------------------------------------------------------------------------
+// Property 23: a preset change is prospective
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct ProspectiveCase {
+    /// Writes before the change: `(held, units)`. A held one is over the cap.
+    pub before: Vec<(bool, u64)>,
+    /// Presets applied in turn: `(routine, cap units)`.
+    pub changes: Vec<(bool, u64)>,
+    /// A write evaluated after the changes.
+    pub after_units: u64,
+}
+
+/// Every row an evaluation or an approval leaves behind, as stored.
+async fn judged_rows(reg: &DbRegistry, world: &World) -> Json {
+    let s = &world.env.schema;
+    let mut out = serde_json::Map::new();
+    for (name, order) in [
+        ("approvals", "approval_id"),
+        ("approval_steps", "approval_id, seq"),
+        ("policy_decisions", "decision_id"),
+    ] {
+        out.insert(
+            name.to_string(),
+            Json::Array(
+                json_rows(
+                    reg,
+                    &format!("SELECT * FROM \"{s}\".{name} ORDER BY {order}"),
+                )
+                .await,
+            ),
+        );
+    }
+    Json::Object(out)
+}
+
+async fn ai_journal(reg: &DbRegistry, world: &World, units: u64) -> act_gate::ActGateResult {
+    let_unused_claims_lapse(reg).await;
+    act_gate::submit_journal(
+        reg,
+        &world.owner.tctx,
+        "submit_journal_entry",
+        &payload(units, OPEN_A, "1000", "4000"),
+        None,
+        Origin::Rest,
+    )
+    .await
+    .expect("the gate runs")
+}
+
+/// Property 23: for generated held approvals and recorded decisions made before
+/// a generated sequence of preset changes, every approval, approval step and
+/// policy decision is byte-identical after it (each keeps the revision it was
+/// judged by), and a write evaluated after it cites the new revision and is
+/// judged by the new preset: held under Review everything, allowed only up to
+/// the new cap under Routine.
+pub async fn p23_a_preset_change_is_prospective(
+    reg: &DbRegistry,
+    world: &World,
+    case: &ProspectiveCase,
+) {
+    let start = current_revision(reg, world).await;
+    apply_as(
+        reg,
+        &world.owner.ctx,
+        "routine_on_its_own",
+        Some(CAP),
+        Some("USD"),
+        Some(start),
+    )
+    .await
+    .expect("the case starts on Routine");
+    let started_at = current_revision(reg, world).await;
+
+    let mut before_approvals = Vec::new();
+    for (held, units) in &case.before {
+        let out = if *held {
+            ai_journal(reg, world, CAP_UNITS + 1 + units % 1_000).await
+        } else {
+            ai_journal(reg, world, (*units).clamp(1, CAP_UNITS)).await
+        };
+        assert_eq!(
+            out.verdict,
+            if *held {
+                ActVerdict::Held
+            } else {
+                ActVerdict::Committed
+            },
+            "{out:?}"
+        );
+        before_approvals.push(out.approval_id.expect("an approval"));
+    }
+    let judged_before = judged_rows(reg, world).await;
+
+    let mut active = (false, CAP_UNITS);
+    for (routine, cap_units) in &case.changes {
+        let revision = current_revision(reg, world).await;
+        let cap = format_money(&Decimal::new(*cap_units as i64, 4));
+        if *routine {
+            apply_as(
+                reg,
+                &world.owner.ctx,
+                "routine_on_its_own",
+                Some(&cap),
+                Some("USD"),
+                Some(revision),
+            )
+            .await
+            .expect("routine applies");
+        } else {
+            apply_as(
+                reg,
+                &world.owner.ctx,
+                "review_everything",
+                None,
+                None,
+                Some(revision),
+            )
+            .await
+            .expect("review everything applies");
+        }
+        active = (!*routine, *cap_units);
+    }
+    assert_eq!(
+        judged_rows(reg, world).await,
+        judged_before,
+        "a preset change rewrote an approval, a step or a decision"
+    );
+    let now_revision = current_revision(reg, world).await;
+    assert_eq!(now_revision, started_at + case.changes.len() as i64);
+
+    let out = ai_journal(reg, world, case.after_units).await;
+    let (review_everything, cap_units) = active;
+    let expect_held = review_everything || case.after_units > cap_units;
+    assert_eq!(
+        out.verdict,
+        if expect_held {
+            ActVerdict::Held
+        } else {
+            ActVerdict::Committed
+        },
+        "after {:?}: {out:?}",
+        case.changes
+    );
+    let cited = json_rows(
+        reg,
+        &format!(
+            "SELECT policy_versions->>'policy_revision' AS revision FROM \"{}\".approvals \
+             WHERE approval_id = '{}'",
+            world.env.schema,
+            out.approval_id.expect("an approval")
+        ),
+    )
+    .await;
+    assert_eq!(
+        cited[0]["revision"],
+        json!(format!("default@{now_revision}")),
+        "a write after the change is judged by the new revision"
+    );
+    if !case.changes.is_empty() {
+        for id in &before_approvals {
+            let earlier = json_rows(
+                reg,
+                &format!(
+                    "SELECT policy_versions->>'policy_revision' AS revision FROM \"{}\".approvals \
+                     WHERE approval_id = '{id}'",
+                    world.env.schema
+                ),
+            )
+            .await;
+            assert_eq!(
+                earlier[0]["revision"],
+                json!(format!("default@{started_at}")),
+                "an earlier approval keeps the revision it was judged by"
+            );
+        }
+    }
+}
+
+pub fn corpus_prospective() -> Vec<ProspectiveCase> {
+    vec![
+        ProspectiveCase {
+            before: vec![(true, 5), (false, 120_000)],
+            changes: vec![(false, 0)],
+            after_units: 10,
+        },
+        ProspectiveCase {
+            before: vec![(true, 1), (true, 2), (false, 3)],
+            changes: vec![(true, 50_000_000)],
+            after_units: 30_000_000,
+        },
+        ProspectiveCase {
+            before: vec![(false, 777)],
+            changes: vec![(true, 100), (false, 0), (true, 9_999_999)],
+            after_units: 9_999_999,
+        },
+        ProspectiveCase {
+            before: vec![],
+            changes: vec![],
+            after_units: 5,
+        },
+        ProspectiveCase {
+            before: vec![(true, 9)],
+            changes: vec![(true, 1)],
+            after_units: 2,
+        },
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// Property 17: Coming up over the database
+// ---------------------------------------------------------------------------
+
+/// A generated set of books and a fixed date.
+#[derive(Debug, Clone)]
+pub struct ComingCase {
+    /// The workspace's today: a day in May, June or July 2020, the months whose
+    /// periods the fixture holds open.
+    pub month: u32,
+    pub day: u32,
+    pub days: i64,
+    /// Customer invoices: due offset from today, units, whether still open.
+    pub receivables: Vec<(i64, u64, bool)>,
+    /// Supplier bills: due offset, units, whether still open, whether a
+    /// registered bill drove it.
+    pub payables: Vec<(i64, u64, bool, bool)>,
+    /// Registered bills: supplier (0 to 3), invoice date offset, lifecycle.
+    pub bills: Vec<(usize, i64, usize)>,
+    /// Bank accounts: whether active, and their imports (days before today, status).
+    pub accounts: Vec<(bool, Vec<(i64, usize)>)>,
+}
+
+const BILL_LIFECYCLES: [&str; 7] = [
+    "RECEIVED",
+    "SUBMITTED",
+    "APPROVED",
+    "REJECTED",
+    "POSTED",
+    "CANCELLED",
+    "DUPLICATE",
+];
+const IMPORT_STATUSES: [&str; 4] = ["STAGED", "PARSED", "COMMITTED", "FAILED"];
+
+fn p17_id(table: u128, n: usize) -> Uuid {
+    Uuid::from_u128((0x17u128 << 100) | (table << 32) | n as u128)
+}
+
+/// Property 17: for generated books and a fixed date, `coming_up` returns the
+/// same list on repeated calls, and for the row-backed sources it equals the pure
+/// source functions applied to the rows the case wrote (the fetch neither drops,
+/// invents nor misdates anything); the list is ordered by (date, kind, id) with
+/// unique keys; and a member without `ledger:read` is refused.
+pub async fn p17_coming_up_over_the_database(reg: &DbRegistry, world: &World, case: &ComingCase) {
+    use chrono::{Duration, NaiveDate};
+    use core_lib::finance::reporting::coming_up::{
+        assemble, BankAccountRow, BillRow, DueRow, PeriodRow, Window,
+    };
+    let today = NaiveDate::from_ymd_opt(2020, case.month, case.day).unwrap();
+    let entity = world.env.entity_id;
+    let book = world.env.book_id;
+    let s = &world.env.schema;
+
+    // The books of this case, replacing the last one's. Row-level triggers and
+    // foreign keys are off for this transaction only, so each table can be filled
+    // with just the facts the read looks at.
+    let conn = reg.dedicated_tenant_pool_connection().await.expect("conn");
+    let tx = conn.begin().await.expect("begin");
+    tx.execute_unprepared(&format!("SET LOCAL search_path TO \"{s}\", public"))
+        .await
+        .expect("search_path");
+    tx.execute_unprepared("SET LOCAL session_replication_role = replica")
+        .await
+        .expect("replica role");
+    for sql in [
+        "DELETE FROM ar_open_items WHERE document_number LIKE 'p17-%'",
+        "DELETE FROM ap_open_items WHERE document_number LIKE 'p17-%'",
+        "DELETE FROM ap_bills WHERE vendor_reference LIKE 'p17-%'",
+        "DELETE FROM bank_imports WHERE source_name LIKE 'p17-%'",
+        "DELETE FROM bank_accounts WHERE account_key LIKE 'p17-%'",
+        "DELETE FROM parties WHERE external_ref LIKE 'p17-%'",
+    ] {
+        tx.execute_unprepared(sql)
+            .await
+            .expect("clear the last case");
+    }
+    let command = Uuid::new_v4();
+    for i in 0..4 {
+        tx.execute_unprepared(&format!(
+            "INSERT INTO parties (party_id, entity_id, display_name, party_kind, external_ref, \
+             status, created_command_id, created_by_kind, created_by_id) \
+             VALUES ('{}','{entity}','P17 Party {i}','ORGANIZATION','p17-party-{i}','ACTIVE', \
+             '{command}','USER','{}')",
+            p17_id(1, i),
+            world.owner.user
+        ))
+        .await
+        .expect("party");
+    }
+    let day = |offset: i64| today + Duration::days(offset);
+    let amount = |units: u64| format_money(&Decimal::new(units as i64, 4));
+
+    let mut receivables = Vec::new();
+    for (n, (offset, units, open)) in case.receivables.iter().enumerate() {
+        let (lifecycle, allocated, open_amount) = if *open {
+            ("OPEN", "0.0000".to_string(), amount(*units))
+        } else {
+            ("SETTLED", amount(*units), "0.0000".to_string())
+        };
+        tx.execute_unprepared(&format!(
+            "INSERT INTO ar_open_items (open_item_id, entity_id, origin_header_id, party_id, \
+             book_id, document_number, currency, original_amount, posted_date, due_date, \
+             control_account_id, control_account_number, issue_journal_id, snapshot_digest, \
+             lifecycle, allocated_total, open_amount, created_command_id) \
+             VALUES ('{}','{entity}','{}','{}','{book}','p17-ar-{n}','USD','{}','{}','{}', \
+             '{}','1100','{}','digest','{lifecycle}','{allocated}','{open_amount}','{command}')",
+            p17_id(2, n),
+            p17_id(3, n),
+            p17_id(1, n % 4),
+            amount(*units),
+            day(offset - 30),
+            day(*offset),
+            p17_id(4, n),
+            p17_id(5, n)
+        ))
+        .await
+        .expect("receivable");
+        if *open {
+            receivables.push(DueRow {
+                open_item_id: p17_id(2, n),
+                header_id: p17_id(3, n),
+                bill_id: None,
+                party: format!("P17 Party {}", n % 4),
+                number: format!("p17-ar-{n}"),
+                currency: "USD".into(),
+                open_amount: Decimal::new(*units as i64, 4),
+                due_date: day(*offset),
+            });
+        }
+    }
+    let mut payables = Vec::new();
+    for (n, (offset, units, open, has_bill)) in case.payables.iter().enumerate() {
+        let (lifecycle, allocated, open_amount) = if *open {
+            ("OPEN", "0.0000".to_string(), amount(*units))
+        } else {
+            ("SETTLED", amount(*units), "0.0000".to_string())
+        };
+        let bill = has_bill
+            .then(|| format!("'{}'", p17_id(6, n)))
+            .unwrap_or_else(|| "NULL".to_string());
+        tx.execute_unprepared(&format!(
+            "INSERT INTO ap_open_items (open_item_id, entity_id, origin_header_id, bill_id, \
+             party_id, book_id, document_number, currency, original_amount, posted_date, \
+             due_date, control_account_id, control_account_number, issue_journal_id, \
+             snapshot_digest, lifecycle, allocated_total, open_amount, created_command_id) \
+             VALUES ('{}','{entity}','{}',{bill},'{}','{book}','p17-ap-{n}','USD','{}','{}','{}', \
+             '{}','2000','{}','digest','{lifecycle}','{allocated}','{open_amount}','{command}')",
+            p17_id(7, n),
+            p17_id(8, n),
+            p17_id(1, n % 4),
+            amount(*units),
+            day(offset - 30),
+            day(*offset),
+            p17_id(4, n),
+            p17_id(5, n)
+        ))
+        .await
+        .expect("payable");
+        if *open {
+            payables.push(DueRow {
+                open_item_id: p17_id(7, n),
+                header_id: p17_id(8, n),
+                bill_id: has_bill.then(|| p17_id(6, n)),
+                party: format!("P17 Party {}", n % 4),
+                number: format!("p17-ap-{n}"),
+                currency: "USD".into(),
+                open_amount: Decimal::new(*units as i64, 4),
+                due_date: day(*offset),
+            });
+        }
+    }
+    let mut bills = Vec::new();
+    for (n, (party, offset, lifecycle)) in case.bills.iter().enumerate() {
+        let lifecycle = BILL_LIFECYCLES[*lifecycle];
+        tx.execute_unprepared(&format!(
+            "INSERT INTO ap_bills (bill_id, entity_id, header_id, party_id, vendor_reference, \
+             vendor_ref_norm, vendor_invoice_date, received_channel, currency, declared_total, \
+             lifecycle, created_command_id) \
+             VALUES ('{}','{entity}','{}','{}','p17-bill-{n}','P17-BILL-{n}','{}','API','USD', \
+             '1.0000','{lifecycle}','{command}')",
+            p17_id(9, n),
+            p17_id(10, n),
+            p17_id(1, *party),
+            day(*offset)
+        ))
+        .await
+        .expect("bill");
+        bills.push(BillRow {
+            party_id: p17_id(1, *party),
+            party: format!("P17 Party {party}"),
+            vendor_invoice_date: day(*offset),
+            lifecycle: lifecycle.to_string(),
+        });
+    }
+    let mut accounts = Vec::new();
+    for (n, (active, imports)) in case.accounts.iter().enumerate() {
+        let status = if *active { "ACTIVE" } else { "CLOSED" };
+        let closed_at = if *active {
+            "NULL"
+        } else {
+            "NOW() + INTERVAL '1 day'"
+        };
+        tx.execute_unprepared(&format!(
+            "INSERT INTO bank_accounts (bank_account_id, entity_id, account_key, display_name, \
+             currency, external_ref_masked, connector, posting_role, status, opened_command_id, \
+             opened_by_kind, opened_by_id, closed_at) \
+             VALUES ('{}','{entity}','p17-acct-{n}','P17 Account {n}','USD','xxxx','MANUAL', \
+             'LEDGER','{status}','{command}','USER','{}',{closed_at})",
+            p17_id(11, n),
+            world.owner.user
+        ))
+        .await
+        .expect("bank account");
+        let mut last: Option<NaiveDate> = None;
+        for (k, (ago, status)) in imports.iter().enumerate() {
+            let status = IMPORT_STATUSES[*status];
+            let committed = day(-ago);
+            let committed_at = if status == "COMMITTED" {
+                format!("'{committed} 12:00:00+00'")
+            } else {
+                "NULL".to_string()
+            };
+            tx.execute_unprepared(&format!(
+                "INSERT INTO bank_imports (import_id, entity_id, bank_account_id, source_kind, \
+                 source_name, source_sha256, content, content_bytes, parser_name, parser_version, \
+                 mapping, status, staged_command_id, staged_by_kind, staged_by_id, committed_at) \
+                 VALUES ('{}','{entity}','{}','CSV','p17-import-{n}-{k}','{:064x}','\\x00',1, \
+                 'csv',1,'{{}}','{status}','{command}','USER','{}',{committed_at})",
+                p17_id(12, n * 100 + k),
+                p17_id(11, n),
+                (n * 100 + k) as u64,
+                world.owner.user
+            ))
+            .await
+            .expect("bank import");
+            if status == "COMMITTED" {
+                last = last.max(Some(committed));
+            }
+        }
+        if *active {
+            accounts.push(BankAccountRow {
+                bank_account_id: p17_id(11, n),
+                name: format!("P17 Account {n}"),
+                last_committed_on: last,
+            });
+        }
+    }
+    tx.commit().await.expect("the books commit");
+
+    // The open periods of the primary book, read apart from the module's own SQL.
+    let periods: Vec<PeriodRow> = json_rows(
+        reg,
+        &format!(
+            "SELECT p.id::text AS id, p.name, p.start_date::text AS start_date, \
+                    p.end_date::text AS end_date \
+             FROM \"{s}\".fiscal_periods p JOIN \"{s}\".books b ON b.id = p.book_id \
+             WHERE b.kind = 'PRIMARY' AND b.lifecycle = 'ACTIVE' AND p.state = 'OPEN'"
+        ),
+    )
+    .await
+    .iter()
+    .map(|r| PeriodRow {
+        period_id: Uuid::parse_str(r["id"].as_str().unwrap()).unwrap(),
+        name: r["name"].as_str().unwrap().to_string(),
+        start_date: r["start_date"].as_str().unwrap().parse().unwrap(),
+        end_date: r["end_date"].as_str().unwrap().parse().unwrap(),
+    })
+    .collect();
+
+    let window = Window {
+        today,
+        days: case.days,
+    };
+    let mut expected = coming_up::receivables_due(&receivables, &window);
+    expected.extend(coming_up::payables_due(&payables, &window));
+    expected.extend(coming_up::period_end(&periods, &window));
+    expected.extend(coming_up::expected_supplier_bills(&bills, &window));
+    expected.extend(coming_up::expected_bank_statements(&accounts, &window));
+    let expected = assemble(expected);
+
+    let clock = Clock {
+        timezone: "UTC".into(),
+        today,
+        now: chrono::Utc::now(),
+    };
+    let first = coming_up_read(reg, world, Who::Owner, &clock, case.days)
+        .await
+        .expect("coming up reads");
+    let second = coming_up_read(reg, world, Who::Owner, &clock, case.days)
+        .await
+        .expect("coming up reads again");
+    assert_eq!(first, second, "the same books and date give the same list");
+    assert_eq!(first["today"], json!(today.to_string()));
+    assert_eq!(first["days"], json!(case.days));
+
+    let row_kinds = [
+        coming_up::KIND_RECEIVABLE_DUE,
+        coming_up::KIND_PAYABLE_DUE,
+        coming_up::KIND_PERIOD_END,
+        coming_up::KIND_EXPECTED_SUPPLIER_BILL,
+        coming_up::KIND_EXPECTED_BANK_STATEMENT,
+    ];
+    let items = first["items"].as_array().expect("items");
+    let from_rows: Vec<Json> = items
+        .iter()
+        .filter(|i| row_kinds.iter().any(|k| i["kind"] == json!(k)))
+        .cloned()
+        .collect();
+    assert_eq!(
+        Json::Array(from_rows),
+        serde_json::to_value(&expected).unwrap(),
+        "the read equals the pure sources over the rows written ({case:?})"
+    );
+    assert_eq!(first["count"], json!(items.len()));
+    let keys: BTreeSet<&str> = items.iter().map(|i| i["key"].as_str().unwrap()).collect();
+    assert_eq!(keys.len(), items.len(), "keys are unique");
+    let order: Vec<(String, String, String)> = items
+        .iter()
+        .map(|i| {
+            (
+                i["date"].as_str().unwrap().to_string(),
+                i["kind"].as_str().unwrap().to_string(),
+                i["id"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    let mut sorted = order.clone();
+    sorted.sort();
+    assert_eq!(order, sorted, "ordered by (date, kind, id)");
+
+    // No read scope, no list.
+    let err = coming_up_read(reg, world, Who::Blind, &clock, case.days)
+        .await
+        .expect_err("a member without ledger:read is refused");
+    assert_eq!(
+        (err.code(), err.reason()),
+        ("FORBIDDEN", "scope:ledger:read")
+    );
+}
+
+/// The Coming-up read for `who` on a given clock.
+pub async fn coming_up_read(
+    reg: &DbRegistry,
+    world: &World,
+    who: Who,
+    clock: &Clock,
+    days: i64,
+) -> Result<Json, CommandError> {
+    let conn = reg.dedicated_tenant_pool_connection().await.expect("conn");
+    let tx = conn.begin().await.expect("begin");
+    tx.execute_unprepared(&format!(
+        "SET LOCAL search_path TO \"{}\", public",
+        world.env.schema
+    ))
+    .await
+    .expect("search_path");
+    let out = coming_up::coming_up_on(&tx, reg, &world.member(who).ctx, clock, days).await;
+    tx.commit().await.expect("commit");
+    out
+}
+
+pub fn corpus_coming() -> Vec<ComingCase> {
+    vec![
+        // Everything at once, mid-June.
+        ComingCase {
+            month: 6,
+            day: 20,
+            days: 14,
+            receivables: vec![
+                (-40, 1_250_000, true),
+                (3, 5, true),
+                (14, 7, true),
+                (15, 9, true),
+                (2, 11, false),
+            ],
+            payables: vec![
+                (-1, 100, true, true),
+                (0, 200, true, false),
+                (30, 300, true, true),
+                (5, 400, false, true),
+            ],
+            bills: vec![
+                (0, -45, 4),
+                (0, -75, 4),
+                (0, -105, 0),
+                (1, -45, 4),
+                (1, -75, 4),
+                (1, -105, 4),
+                (1, 2, 0),
+                (2, -45, 5),
+                (2, -75, 4),
+                (2, -105, 4),
+            ],
+            accounts: vec![
+                (true, vec![]),
+                (true, vec![(10, 2)]),
+                (true, vec![(36, 2), (3, 0), (1, 3)]),
+                (false, vec![]),
+                (true, vec![(35, 2)]),
+            ],
+        },
+        // Empty books: only the period end can appear.
+        ComingCase {
+            month: 7,
+            day: 25,
+            days: 14,
+            receivables: vec![],
+            payables: vec![],
+            bills: vec![],
+            accounts: vec![],
+        },
+        // A short window and a long one over the same dates.
+        ComingCase {
+            month: 5,
+            day: 2,
+            days: 1,
+            receivables: vec![(1, 10, true), (2, 20, true), (-200, 30, true)],
+            payables: vec![(1, 10, true, false), (2, 20, true, true)],
+            bills: vec![],
+            accounts: vec![(true, vec![(40, 2)])],
+        },
+        ComingCase {
+            month: 5,
+            day: 2,
+            days: 90,
+            receivables: vec![(1, 10, true), (89, 20, true), (92, 30, true)],
+            payables: vec![(88, 10, true, false)],
+            bills: vec![(0, -20, 4), (0, -50, 4), (0, -80, 4)],
+            accounts: vec![(true, vec![])],
+        },
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// The journal-path scenario (requirement 10.5, interim)
+// ---------------------------------------------------------------------------
+
+/// The roadmap scenario on the journal path, end to end: a person switches to
+/// Routine on its own with a cap; a REST-invoked journal under the cap posts on
+/// its own and appears in Done for you; one over it is held and appears in Needs
+/// you as Reject only, and approving it is refused; Undo reverses the one that
+/// posted, once.
+pub async fn the_routine_scenario_on_the_journal_path(reg: &DbRegistry, world: &World) {
+    // A person puts the workspace on Review everything, then on Routine with a cap.
+    let revision = current_revision(reg, world).await;
+    apply_as(
+        reg,
+        &world.owner.ctx,
+        "review_everything",
+        None,
+        None,
+        Some(revision),
+    )
+    .await
+    .expect("Review everything applies");
+    let read = autonomy_read(reg, world, Who::Owner).await;
+    assert_eq!(read["preset"], json!("review_everything"));
+    assert_eq!(read["can_change"], json!(true));
+    for who in [Who::Manager, Who::Clerk] {
+        assert_eq!(
+            autonomy_read(reg, world, who).await["can_change"],
+            json!(false),
+            "{who:?} cannot change it"
+        );
+    }
+    // Nothing runs on its own yet: the same journal is held.
+    let held_first = ai_journal(reg, world, 250_000).await;
+    assert_eq!(held_first.verdict, ActVerdict::Held, "{held_first:?}");
+
+    let revision = current_revision(reg, world).await;
+    let applied = apply_as(
+        reg,
+        &world.owner.ctx,
+        "routine_on_its_own",
+        Some("1000"),
+        Some("USD"),
+        Some(revision),
+    )
+    .await
+    .expect("Routine applies");
+    assert_eq!(applied["cap"], json!("1000.0000"), "the cap is canonical");
+    let read = autonomy_read(reg, world, Who::Owner).await;
+    assert_eq!(read["preset"], json!("routine_on_its_own"));
+    assert_eq!(read["cap"], json!("1000.0000"));
+    assert_eq!(read["currency"], json!("USD"));
+    assert_eq!(read["revision"], applied["revision"]);
+    assert!(
+        read["summary"]
+            .as_str()
+            .unwrap()
+            .starts_with("Journals up to 1000.0000 USD"),
+        "{read}"
+    );
+    assert!(read["rules"].as_array().unwrap().iter().any(|r| r["words"]
+        == json!("Done on its own: Post journals up to 1000.0000 USD in an open period")));
+    assert!(read["always_person"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("Releasing a payment always needs a person")));
+    assert!(read["never"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("Change these autonomy settings or any other policy")));
+
+    // Under the cap, over REST: posted on its own, listed in Done for you.
+    let under = ai_journal(reg, world, 250_000).await;
+    assert_eq!(under.verdict, ActVerdict::Committed, "{under:?}");
+    let under_id = under.approval_id.expect("an approval");
+    let journal_id =
+        core_lib::finance::posting::journal_identity(&under.command_id.expect("a command"));
+    let (done, _) = list_all(reg, world, Who::Owner, 50).await;
+    let entry = done
+        .iter()
+        .find(|i| i["approval_id"] == json!(under_id.to_string()))
+        .expect("the journal is done for you");
+    assert_eq!(entry["state"], json!("done"));
+    assert_eq!(
+        entry["rule"]["text"],
+        json!("Done on its own: Post journals up to 1000.0000 USD in an open period"),
+        "{entry}"
+    );
+    assert_eq!(entry["channel"], json!("REST"));
+
+    // Over the cap: held, Reject only in Needs you, and not approvable there.
+    let over = ai_journal(reg, world, CAP_UNITS + 1).await;
+    assert_eq!(over.verdict, ActVerdict::Held, "{over:?}");
+    let over_id = over.approval_id.expect("an approval");
+    let (items, _) = needs_you_all(reg, world, Who::Owner, 50).await;
+    let row = item_for(&items, &format!("approval:{over_id}")).expect("held, so it waits for you");
+    assert_eq!(row["decide"]["kind"], json!("reject_only"), "{row}");
+    assert_eq!(row["decide"]["why"], json!(needs_you::HELD_AI_WHY));
+    assert_eq!(
+        row["decide"]["ask_copilot"],
+        json!({"kind": "ai_action", "id": over_id.to_string()})
+    );
+    assert_eq!(row["waiting_reason"]["code"], json!("policy_hold"));
+    assert!(
+        row["rule"]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Held: outside what Routine on its own does without a person"),
+        "{row}"
+    );
+    assert!(item_for(&items, &format!("approval:{under_id}")).is_none());
+    let before = approval_facts(reg, world, over_id).await;
+    let err = workflow_service::decide_approval_command(
+        reg,
+        &world.manager.ctx,
+        &decide_key("scenario-approve"),
+        over_id,
+        ApprovalStepDecision::Approve,
+        None,
+    )
+    .await
+    .expect_err("approving a held AI write is refused");
+    assert_eq!(
+        (err.code(), err.reason()),
+        ("FORBIDDEN", "ai_write_has_no_executor")
+    );
+    assert_eq!(approval_facts(reg, world, over_id).await, before);
+    let (done, _) = list_all(reg, world, Who::Owner, 50).await;
+    assert!(
+        done.iter()
+            .all(|i| i["approval_id"] != json!(over_id.to_string())),
+        "a held write is not done for you"
+    );
+
+    // Undo reverses the one that posted, once.
+    let (replayed, result) = undo_call(
+        reg,
+        world,
+        Who::Owner,
+        &format!("scenario-undo-{}", Uuid::new_v4()),
+        under_id,
+        When::Default,
+    )
+    .await
+    .expect("the owner undoes it");
+    assert!(!replayed);
+    assert_eq!(result["already"], json!(false), "{result}");
+    assert_eq!(reversals_of(reg, world, journal_id).await.len(), 1);
+    let (done, _) = list_all(reg, world, Who::Owner, 50).await;
+    let entry = done
+        .iter()
+        .find(|i| i["approval_id"] == json!(under_id.to_string()))
+        .expect("still listed, now as undone");
+    assert_eq!(entry["state"], json!("undone"), "{entry}");
+    let (_, again) = undo_call(
+        reg,
+        world,
+        Who::Manager,
+        &format!("scenario-undo-{}", Uuid::new_v4()),
+        under_id,
+        When::Default,
+    )
+    .await
+    .expect("a second undo answers");
+    assert_eq!(again["already"], json!(true));
+    assert_eq!(reversals_of(reg, world, journal_id).await.len(), 1);
+}
+
+/// The autonomy read is a pure read, a worker and a clerk cannot change the
+/// preset, and an unmapped read of the settings by a non-owner still says who
+/// can change them.
+pub async fn the_autonomy_settings_read_writes_nothing(reg: &DbRegistry, world: &World) {
+    let before = policy_state(reg, world).await;
+    let receipts = count(reg, world, "command_receipts").await;
+    for who in [Who::Owner, Who::Manager, Who::Clerk, Who::Blind] {
+        let read = autonomy_read(reg, world, who).await;
+        assert!(read["revision"].as_i64().unwrap() >= 1);
+        assert_eq!(
+            read["who_can_change"],
+            json!("Only the company owner can change this")
+        );
+        assert_eq!(read["base_currency"], json!("USD"));
+    }
+    assert_eq!(policy_state(reg, world).await, before);
+    assert_eq!(count(reg, world, "command_receipts").await, receipts);
 }

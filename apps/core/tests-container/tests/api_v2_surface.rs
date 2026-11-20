@@ -1189,6 +1189,322 @@ async fn v2_needs_you_reject_only_held_ai_and_suggestion_reject_are_typed() {
     assert_eq!(body["error"]["code"], "SUGGESTION_NOT_PENDING", "{body}");
 }
 
+/// Phase 3g over HTTP: the autonomy settings and Coming up are advertised and
+/// typed. A person with `policy:manage` applies a preset with a canonical cap
+/// under the revision they were looking at; a stale or missing revision, a bad
+/// cap, a currency that is not the workspace's, a number where the cap is text
+/// and a member without `policy:manage` are refused and change nothing; the
+/// same key replays. Coming up lists an overdue invoice from the books, takes a
+/// bounded `days`, and is refused without `ledger:read`.
+#[tokio::test]
+async fn v2_autonomy_and_coming_up_are_mounted_typed_and_person_only() {
+    use axum::http::StatusCode;
+
+    let Some(fx) = fixture("v2autonomy").await else {
+        return;
+    };
+    let pool = fx.harness.pool_conn().await;
+    pool.execute_unprepared(&format!(
+        "UPDATE {} SET migration_state = 'ACTIVE'",
+        fx.tenant.table("legal_entity_profile")
+    ))
+    .await
+    .expect("activate the canonical lane");
+    let clerk = Uuid::new_v4();
+    fx.harness
+        .registry
+        .catalog
+        .execute_unprepared(&format!(
+            "INSERT INTO global_catalog.users (id,email,password_hash,first_name,last_name) \
+             VALUES ('{clerk}','{clerk}@v2.test','!external-auth','','')"
+        ))
+        .await
+        .expect("catalog user");
+    fx.harness
+        .registry
+        .catalog
+        .execute_unprepared(&format!(
+            "INSERT INTO global_catalog.tenant_assignments \
+             (user_id,tenant_id,assigned_role,granted_scopes) \
+             VALUES ('{clerk}','{}','DATA_ENTRY',ARRAY[{}]::text[])",
+            fx.tenant.tenant_id,
+            OWNER_PLUS
+                .iter()
+                .map(|s| format!("'{s}'"))
+                .collect::<Vec<_>>()
+                .join(",")
+        ))
+        .await
+        .expect("catalog assign");
+    fx.harness
+        .registry
+        .catalog
+        .execute_unprepared(&format!(
+            "INSERT INTO global_catalog.entity_memberships \
+             (entity_id,user_id,role,granted_scopes,tenant_assignment_id) \
+             SELECT '{}','{clerk}','DATA_ENTRY',ARRAY[{}]::text[],ta.id \
+             FROM global_catalog.tenant_assignments ta \
+             WHERE ta.user_id='{clerk}' AND ta.tenant_id='{}'",
+            fx.entity_id,
+            OWNER_PLUS
+                .iter()
+                .map(|s| format!("'{s}'"))
+                .collect::<Vec<_>>()
+                .join(","),
+            fx.tenant.tenant_id
+        ))
+        .await
+        .expect("entity membership");
+    let clerk_token = mint(clerk, &fx.tenant, OWNER_PLUS);
+    let blind_token = mint(fx.owner, &fx.tenant, &["copilot:write"]);
+    let as_token = |token: String, method: &'static str, uri: String, body: Option<Value>| {
+        let router = fx.router.clone();
+        let (entity, book) = (fx.entity_id, fx.book_id);
+        async move { request(&router, method, &uri, Some(&token), Some(entity), Some(book), body).await }
+    };
+
+    // Advertised and typed.
+    let (status, caps) = get(&fx, "/api/v2/finance/capabilities").await;
+    assert_eq!(status, StatusCode::OK, "{caps}");
+    let advertised = caps["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["operation"] == "workflow.policy.apply_preset")
+        .expect("workflow.policy.apply_preset advertised");
+    assert_eq!(advertised["available"], true, "{advertised}");
+    assert_eq!(advertised["claim_required"], false, "{advertised}");
+    let inventory = caps["inventory"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["operation"] == "workflow.policy.apply_preset")
+        .expect("in the inventory");
+    assert_eq!(inventory["domain"], "workflow", "{inventory}");
+    assert_eq!(
+        inventory["route"],
+        "/api/v2/finance/commands/workflow.policy.apply_preset"
+    );
+    for route in [
+        "/api/v2/finance/reads/workflow/autonomy",
+        "/api/v2/finance/reads/reporting/coming_up",
+    ] {
+        assert!(
+            caps["reads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["route"] == route),
+            "{route} advertised"
+        );
+    }
+
+    // A workspace that never chose is on Review everything, at revision 0.
+    let (status, read) = get(&fx, "/api/v2/finance/reads/workflow/autonomy").await;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    let settings = &read["data"];
+    assert_eq!(settings["preset"], "review_everything", "{read}");
+    assert_eq!(settings["label"], "Review everything");
+    assert_eq!(settings["revision"], 0);
+    assert_eq!(settings["can_change"], true);
+    assert_eq!(settings["base_currency"], "USD");
+    assert_eq!(settings["cap"], Value::Null);
+    assert!(settings["rules"].as_array().unwrap().is_empty());
+    assert!(settings["always_person"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("Marking a return filed always needs a person")));
+    let (_, clerk_read) = as_token(
+        clerk_token.clone(),
+        "GET",
+        "/api/v2/finance/reads/workflow/autonomy".into(),
+        None,
+    )
+    .await;
+    assert_eq!(clerk_read["data"]["can_change"], false, "{clerk_read}");
+    assert_eq!(
+        clerk_read["data"]["who_can_change"],
+        "Only the company owner can change this"
+    );
+
+    // Apply Routine with a cap as text: the cap is canonical, the revision moves.
+    let routine = json!({
+        "preset": "routine_on_its_own",
+        "cap": "2500",
+        "currency": "USD",
+        "expected_policy_revision": 0
+    });
+    let (status, body) = cmd(&fx, "workflow.policy.apply_preset", "preset-1", routine.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["receipt"]["operation"], "workflow.policy.apply_preset");
+    assert_eq!(body["receipt"]["result"]["cap"], "2500.0000", "{body}");
+    assert_eq!(body["receipt"]["result"]["revision"], 1, "{body}");
+    assert_eq!(body["receipt"]["result"]["preset"], "routine_on_its_own");
+    let (status, replay) = cmd(&fx, "workflow.policy.apply_preset", "preset-1", routine.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(replay["replayed"], true, "{replay}");
+    let (_, read) = get(&fx, "/api/v2/finance/reads/workflow/autonomy").await;
+    let settings = &read["data"];
+    assert_eq!(settings["preset"], "routine_on_its_own", "{read}");
+    assert_eq!(settings["cap"], "2500.0000");
+    assert_eq!(settings["currency"], "USD");
+    assert_eq!(settings["revision"], 1);
+    assert!(settings["changed_at"].is_string(), "{read}");
+    assert_eq!(
+        settings["rules"][1]["words"],
+        "Done on its own: Post journals up to 2500.0000 USD in an open period"
+    );
+
+    // Refused, and nothing changes: stale and missing revisions, a bad cap, a
+    // currency that is not the workspace's, a number for the cap, a member
+    // without policy:manage, an AI-excluded preset name.
+    let refused = |status: StatusCode, body: &Value, code: &str, reason: &str| {
+        assert_eq!(body["error"]["code"], code, "{body}");
+        assert_eq!(body["error"]["reason"], reason, "{body}");
+        assert!(status.is_client_error(), "{status}");
+    };
+    let attempt = |key: &'static str, payload: Value| cmd(&fx, "workflow.policy.apply_preset", key, payload);
+    let (status, body) = attempt(
+        "preset-stale",
+        json!({"preset": "review_everything", "expected_policy_revision": 0}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    refused(status, &body, "VERSION_CONFLICT", "stale_policy_revision");
+    let (status, body) = attempt("preset-missing", json!({"preset": "review_everything"})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    refused(status, &body, "VERSION_CONFLICT", "policy_revision_required");
+    for (key, cap, reason) in [
+        ("preset-zero", "0", "cap_not_positive"),
+        ("preset-long", "1.23456", "cap_too_precise"),
+        ("preset-text", "abc", "cap_invalid"),
+    ] {
+        let (status, body) = attempt(
+            key,
+            json!({"preset": "routine_on_its_own", "cap": cap, "currency": "USD", "expected_policy_revision": 1}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{cap}: {body}");
+        refused(status, &body, "FORBIDDEN", reason);
+    }
+    let (status, body) = attempt(
+        "preset-eur",
+        json!({"preset": "routine_on_its_own", "cap": "10", "currency": "EUR", "expected_policy_revision": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    refused(status, &body, "FORBIDDEN", "currency_not_base");
+    let (status, body) = attempt(
+        "preset-number",
+        json!({"preset": "routine_on_its_own", "cap": 5000, "currency": "USD", "expected_policy_revision": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["field"], "cap", "{body}");
+    let (status, body) = attempt(
+        "preset-custom",
+        json!({"preset": "custom", "expected_policy_revision": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    refused(status, &body, "FORBIDDEN", "preset_unknown");
+    let (status, body) = as_token(
+        clerk_token.clone(),
+        "POST",
+        "/api/v2/finance/commands/workflow.policy.apply_preset".into(),
+        Some(json!({
+            "idempotency_key": "preset-clerk",
+            "payload": {"preset": "review_everything", "expected_policy_revision": 1}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (_, read) = get(&fx, "/api/v2/finance/reads/workflow/autonomy").await;
+    assert_eq!(read["data"]["preset"], "routine_on_its_own", "nothing changed: {read}");
+    assert_eq!(read["data"]["revision"], 1);
+
+    // Review everything again, at the current revision.
+    let (status, body) = attempt(
+        "preset-review",
+        json!({"preset": "review_everything", "expected_policy_revision": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["receipt"]["result"]["revision"], 2, "{body}");
+    let (_, read) = get(&fx, "/api/v2/finance/reads/workflow/autonomy").await;
+    assert_eq!(read["data"]["preset"], "review_everything", "{read}");
+
+    // Coming up: an invoice overdue in the books is listed, typed and exact.
+    let party = Uuid::new_v4();
+    let command = Uuid::new_v4();
+    let (header, item) = (Uuid::new_v4(), Uuid::new_v4());
+    pool.execute_unprepared(&format!(
+        "BEGIN; SET LOCAL session_replication_role = replica; \
+         INSERT INTO {parties} (party_id, entity_id, display_name, party_kind, external_ref, status, \
+           created_command_id, created_by_kind, created_by_id) \
+         VALUES ('{party}','{entity}','Acme Traders','ORGANIZATION','acme','ACTIVE','{command}','USER','{owner}'); \
+         INSERT INTO {ar} (open_item_id, entity_id, origin_header_id, party_id, book_id, document_number, \
+           currency, original_amount, posted_date, due_date, control_account_id, control_account_number, \
+           issue_journal_id, snapshot_digest, lifecycle, allocated_total, open_amount, created_command_id) \
+         VALUES ('{item}','{entity}','{header}','{party}','{book}','INV-77','USD','1250.0000', \
+           CURRENT_DATE - 33, CURRENT_DATE - 3, '{command}','1200','{command}','digest','OPEN','0.0000', \
+           '1250.0000','{command}'); \
+         COMMIT;",
+        parties = fx.tenant.table("parties"),
+        ar = fx.tenant.table("ar_open_items"),
+        entity = fx.entity_id,
+        book = fx.book_id,
+        owner = fx.owner,
+    ))
+    .await
+    .expect("an overdue invoice");
+    let (status, page) = get(&fx, "/api/v2/finance/reads/reporting/coming_up").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let data = &page["data"];
+    assert_eq!(data["days"], 14, "{page}");
+    assert!(data["timezone"].is_string() && data["today"].is_string(), "{page}");
+    let items = data["items"].as_array().expect("items");
+    assert_eq!(data["count"], items.len(), "{page}");
+    let invoice = items
+        .iter()
+        .find(|i| i["key"] == format!("receivable_due:{item}"))
+        .unwrap_or_else(|| panic!("the overdue invoice is listed: {page}"));
+    assert_eq!(invoice["kind"], "receivable_due");
+    assert_eq!(invoice["overdue"], true, "{invoice}");
+    assert!(invoice["when_words"].as_str().unwrap().starts_with("Overdue by "), "{invoice}");
+    assert_eq!(invoice["amount"], "1250.0000");
+    assert_eq!(invoice["currency"], "USD");
+    assert_eq!(invoice["title"], "Invoice INV-77 to Acme Traders");
+    assert_eq!(invoice["open"], json!({"href_kind": "invoice", "id": header.to_string()}));
+    assert_eq!(invoice["record"], json!({"kind": "invoice", "id": header.to_string()}));
+    let dates: Vec<&str> = items.iter().map(|i| i["date"].as_str().unwrap()).collect();
+    let mut sorted = dates.clone();
+    sorted.sort_unstable();
+    assert_eq!(dates, sorted, "ordered by date");
+
+    // `days` is bounded and typed; a read without `ledger:read` is refused.
+    let (status, page) = get(&fx, "/api/v2/finance/reads/reporting/coming_up?days=30").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["data"]["days"], 30);
+    for bad in ["0", "91", "-3"] {
+        let (status, body) =
+            get(&fx, &format!("/api/v2/finance/reads/reporting/coming_up?days={bad}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+        assert_eq!(body["error"]["field"], "days", "{body}");
+    }
+    let (status, body) = get(&fx, "/api/v2/finance/reads/reporting/coming_up?days=x").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = as_token(
+        blind_token,
+        "GET",
+        "/api/v2/finance/reads/reporting/coming_up".into(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["reason"], "scope:ledger:read", "{body}");
+}
+
 #[tokio::test]
 async fn v2_typed_contracts_recovery_and_isolation() {
     let Some(fx) = fixture("v2contracts").await else {

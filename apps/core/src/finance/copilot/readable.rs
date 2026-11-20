@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use crate::finance::copilot::act_gate::is_floor_operation;
 use crate::finance::copilot::grounding::GroundingError;
-use crate::finance::copilot::presets::{self, RULE_CLOSED_PERIOD, RULE_ROUTINE_JOURNAL};
+use crate::finance::copilot::presets::{self, Preset, RULE_CLOSED_PERIOD, RULE_ROUTINE_JOURNAL};
 use crate::finance::copilot::reach::registry;
 use crate::finance::copilot::reach::{Review, Undo};
 use crate::finance::workflow::types::{
@@ -737,6 +737,22 @@ fn rule_phrase(key: &str, rules: &[PolicyRuleRow]) -> String {
     }
 }
 
+/// A stored rule as one sentence for the Autonomy screen: how it ends and why,
+/// in the words of [`rule_words`] ("Done on its own: Post journals up to
+/// 5000.0000 INR in an open period"). The preset rules are rebuilt from their
+/// conditions; any other rule reads as its stored name.
+pub fn rule_sentence(rule: &PolicyRuleRow) -> String {
+    let outcome = match rule.effect {
+        PolicyEffect::Allow => "Done on its own",
+        PolicyEffect::Deny => "Refused",
+        PolicyEffect::RequireApproval => "Held",
+    };
+    format!(
+        "{outcome}: {}",
+        rule_phrase(&rule.rule_key, std::slice::from_ref(rule))
+    )
+}
+
 /// The keys of the rules that fired in the decision, with their effect.
 fn fired(decision: &PolicyDecisionRow) -> Vec<(String, PolicyEffect)> {
     decision
@@ -823,27 +839,22 @@ pub fn rule_words(
                     "part of this change could not be checked, so a person decides",
                 );
             }
-            let keys: Vec<String> = rules.iter().map(|r| r.rule_key.clone()).collect();
-            match presets::label_for_keys(PolicyEffect::RequireApproval, &keys) {
-                "Routine on its own" => {
-                    let cap = rules
-                        .iter()
-                        .find(|r| r.rule_key == RULE_ROUTINE_JOURNAL)
-                        .and_then(routine_cap)
-                        .map(|cap| {
-                            format!(" (it only covers journals up to {cap} in an open period)")
-                        })
-                        .unwrap_or_default();
-                    words(
-                        "Held",
-                        format!("outside what Routine on its own does without a person{cap}"),
-                    )
-                }
-                "Review everything" => words(
+            // A hold no rule explains is the set's default effect. The set is
+            // named by what it is, not by one rule's key: only a set exactly
+            // equal to a preset's output reads as that preset.
+            match presets::classify_rules(PolicyEffect::RequireApproval, rules) {
+                Preset::RoutineOnItsOwn { cap, currency } => words(
+                    "Held",
+                    format!(
+                        "outside what Routine on its own does without a person \
+                         (it only covers journals up to {cap} {currency} in an open period)"
+                    ),
+                ),
+                Preset::ReviewEverything => words(
                     "Held",
                     "every action waits for a person (Review everything)",
                 ),
-                _ => words(
+                Preset::Custom => words(
                     "Held",
                     "outside the rules that let a change through without a person",
                 ),

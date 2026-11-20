@@ -1101,22 +1101,16 @@ async fn approvals(
         .collect())
 }
 
-/// The whole list for the caller, before it is paged.
-async fn candidates(
+/// What waits for the caller and can lapse: approvals they see, their own chat
+/// proposals and their own automatic runs. The one place those three are read,
+/// shared by the whole list and by Coming up's expiry sources.
+async fn lapsing(
     tx: &DatabaseTransaction,
     registry: &DbRegistry,
     ctx: &ResolvedExecutionContext,
     now: DateTime<Utc>,
 ) -> Result<Vec<Candidate>, CommandError> {
     let mut out = approvals(tx, registry, ctx).await?;
-
-    out.extend(
-        workitem::list_unlinked_open(tx, ctx.entity_id(), SOURCE_CAP)
-            .await?
-            .into_iter()
-            .filter(|item| actable(ctx, item, now))
-            .map(work_item_candidate),
-    );
 
     // The sources a chat or a trigger owns answer only for their owner, so a
     // service principal, which owns none, reads none.
@@ -1156,6 +1150,25 @@ async fn candidates(
             }
         }
     }
+    Ok(out)
+}
+
+/// The whole list for the caller, before it is paged.
+async fn candidates(
+    tx: &DatabaseTransaction,
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    now: DateTime<Utc>,
+) -> Result<Vec<Candidate>, CommandError> {
+    let mut out = lapsing(tx, registry, ctx, now).await?;
+
+    out.extend(
+        workitem::list_unlinked_open(tx, ctx.entity_id(), SOURCE_CAP)
+            .await?
+            .into_iter()
+            .filter(|item| actable(ctx, item, now))
+            .map(work_item_candidate),
+    );
 
     let suggestions = copilot_store::pending_suggestions_in(tx, SOURCE_CAP as u32)
         .await
@@ -1169,6 +1182,23 @@ async fn candidates(
         );
     }
     Ok(out)
+}
+
+/// The rows of Needs you that will lapse on their own and have not yet: the
+/// caller's approvals, chat proposals and automatic runs with an expiry still
+/// ahead of `now`, each underlying thing once (a proposal absorbs the held
+/// approval it produced), as they read in Needs you. Coming up's two expiry
+/// sources start here, so what is about to lapse and what waits are one list.
+pub async fn expiring_items(
+    tx: &DatabaseTransaction,
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    now: DateTime<Utc>,
+) -> Result<Vec<NeedItem>, CommandError> {
+    Ok(fold(lapsing(tx, registry, ctx, now).await?)
+        .into_iter()
+        .filter(|item| item.expires_at.is_some_and(|at| at > now))
+        .collect())
 }
 
 /// `reads/workflow/needs_you`: one page of what waits for the caller, with the
