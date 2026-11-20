@@ -1,5 +1,6 @@
 //! Shared proofs for Done for you, undo and "Looks right" (roadmap phase 3d,
-//! requirements 1.1 to 1.8, `.kiro/specs/ai-first-surface/`). Included by BOTH
+//! requirements 1.1 to 1.8), for Needs you (3e) and for the AI activity log
+//! (3f, requirements 6.1 to 6.6), `.kiro/specs/ai-first-surface/`. Included by BOTH
 //! `tests/ai_first_surface_db.rs` (any Postgres, no Docker; it runs Properties
 //! 11, 13 and 15 as proptests) and `tests-container/tests/ai_first_surface.rs`
 //! (Docker suite; it runs the same case functions over a fixed corpus, and the
@@ -31,7 +32,9 @@ use core_lib::finance::authorization::{self, ResolvedExecutionContext};
 use core_lib::finance::commands::error::CommandError;
 use core_lib::finance::commands::uow::Execution;
 use core_lib::finance::copilot::act_gate::{self, ActVerdict, Origin};
-use core_lib::finance::copilot::activity::{self, Cursor};
+use core_lib::finance::copilot::activity::{
+    self, Cursor, Filter, Position as LogPosition, Scan, CHANNELS,
+};
 use core_lib::finance::copilot::presets;
 use core_lib::finance::workflow::needs_you::{self, Position};
 use core_lib::finance::workflow::service as workflow_service;
@@ -2836,4 +2839,903 @@ pub async fn reading_needs_you_writes_nothing(reg: &DbRegistry, world: &World) {
     assert_eq!(count(reg, world, "approvals").await, approvals);
     assert_eq!(count(reg, world, "approval_steps").await, steps);
     assert_eq!(count(reg, world, "command_receipts").await, receipts);
+}
+
+// ---------------------------------------------------------------------------
+// The AI activity log (3f, requirements 6.1 to 6.6)
+// ---------------------------------------------------------------------------
+
+/// One page of the log as `ctx` reads it.
+pub async fn log_page(
+    reg: &DbRegistry,
+    world: &World,
+    ctx: &ResolvedExecutionContext,
+    filter: &Filter,
+    limit: usize,
+    cursor: Option<LogPosition>,
+    scan: Scan,
+) -> Json {
+    let conn = reg.dedicated_tenant_pool_connection().await.expect("conn");
+    let tx = conn.begin().await.expect("begin");
+    tx.execute_unprepared(&format!(
+        "SET LOCAL search_path TO \"{}\", public",
+        world.env.schema
+    ))
+    .await
+    .expect("search_path");
+    let out = activity::ai_activity(&tx, reg, ctx, filter, limit, cursor, scan)
+        .await
+        .expect("ai_activity reads");
+    tx.commit().await.expect("commit");
+    out
+}
+
+/// Every entry the log lists for `ctx`, following cursors until there is none.
+/// Each page holds at most `limit` entries; a page may hold fewer while the scan
+/// is still under way.
+pub async fn log_all(
+    reg: &DbRegistry,
+    world: &World,
+    ctx: &ResolvedExecutionContext,
+    filter: &Filter,
+    limit: usize,
+    scan: Scan,
+) -> Vec<Json> {
+    let mut items = Vec::new();
+    let mut cursor = None;
+    for _ in 0..100_000 {
+        let out = log_page(reg, world, ctx, filter, limit, cursor, scan).await;
+        let page = out["items"].as_array().unwrap();
+        assert!(page.len() <= limit, "a page holds at most the limit");
+        items.extend(page.iter().cloned());
+        match out["next_cursor"].as_str() {
+            Some(raw) => cursor = Some(LogPosition::parse(raw).expect("a cursor the read wrote")),
+            None => return items,
+        }
+    }
+    panic!("the log never ended");
+}
+
+fn keys_of(items: &[Json]) -> Vec<String> {
+    items
+        .iter()
+        .map(|i| i["key"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The widest scan: the default, which one chunk satisfies at these sizes.
+fn wide() -> Scan {
+    Scan::DEFAULT
+}
+
+/// How one generated attempt to change the books ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Attempt {
+    /// Under the cap: the policy lets it through.
+    Allowed(Channel),
+    /// Allowed, then a person undoes it.
+    Undone,
+    /// Allowed, then a person reverses the journal by hand.
+    ReversedByHand,
+    /// A person's click decided it (a chat proposal).
+    ApprovedByPerson,
+    /// Over the cap, waiting. Variants with the same number are identical
+    /// attempts.
+    Held(u8),
+    /// Held, then a person rejects it.
+    Rejected,
+    /// Held, then the request expires.
+    Expired,
+    /// Held, then the requester withdraws it.
+    Withdrawn,
+    /// Held, then approved by the service-level decision that predates the
+    /// executor guard: nothing runs it.
+    ApprovedBeforeGuard,
+    /// Dated in a closed period: refused. Variants with the same number are
+    /// identical attempts.
+    Refused(u8),
+    /// An account that does not exist: the write fails.
+    Failed,
+}
+
+/// What the log must say about one entry an attempt left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogExpect {
+    pub key: String,
+    pub outcome: &'static str,
+    pub kind: &'static str,
+    /// What the words of the outcome start with.
+    pub words: &'static str,
+}
+
+/// A journal payload identical for every call with the same `label`.
+fn fixed_payload(tag: &str, label: &str, units: u64, on: &str) -> Json {
+    let mut body = payload(units, on, "1000", "4000");
+    body["description"] = json!(format!("p18 {tag} {label}"));
+    body
+}
+
+fn expire_sql(world: &World, id: Uuid, state: &str) -> String {
+    format!(
+        "UPDATE \"{}\".approvals SET state = '{state}', decided_at = now(), \
+         row_version = row_version + 1 WHERE approval_id = '{id}'",
+        world.env.schema
+    )
+}
+
+/// Run one attempt through the real gate (and, where it says so, the person who
+/// acts on it afterwards), and say what the log must show for it.
+pub async fn run_attempt(
+    reg: &DbRegistry,
+    world: &World,
+    tag: &str,
+    attempt: Attempt,
+) -> Vec<LogExpect> {
+    let owner = &world.owner.tctx;
+    let_unused_claims_lapse(reg).await;
+    let approval = |id: Uuid, outcome, words| LogExpect {
+        key: format!("approval:{id}"),
+        outcome,
+        kind: "approval",
+        words,
+    };
+    match attempt {
+        Attempt::Allowed(channel) => {
+            let w = write(reg, world, 21_000, channel, OPEN_A).await;
+            vec![approval(
+                w.approval_id,
+                "done_on_its_own",
+                "Done on its own",
+            )]
+        }
+        Attempt::Undone => {
+            let w = write(reg, world, 31_000, Channel::Mcp, OPEN_A).await;
+            undo_call(
+                reg,
+                world,
+                Who::Owner,
+                &format!("log-undo-{}", Uuid::new_v4()),
+                w.approval_id,
+                When::Default,
+            )
+            .await
+            .expect("the owner undoes it");
+            vec![approval(w.approval_id, "undone", "Undone")]
+        }
+        Attempt::ReversedByHand => {
+            let w = write(reg, world, 41_000, Channel::Rest, OPEN_A).await;
+            jr::reverse(
+                reg,
+                &world.owner.ctx,
+                &format!("log-manual-{}", Uuid::new_v4()),
+                w.journal_id,
+                None,
+                None,
+            )
+            .await
+            .expect("a person reverses the journal themselves");
+            vec![approval(
+                w.approval_id,
+                "reversed_separately",
+                "Reversed separately",
+            )]
+        }
+        Attempt::ApprovedByPerson => {
+            let out = act_gate::submit_journal(
+                reg,
+                owner,
+                "submit_journal_entry",
+                &payload(51_000, OPEN_A, "1000", "4000"),
+                Some(Uuid::new_v4()),
+                Origin::Human,
+            )
+            .await
+            .expect("the gate runs");
+            assert_eq!(out.verdict, ActVerdict::Committed, "{out:?}");
+            vec![approval(
+                out.approval_id.expect("an approval"),
+                "approved",
+                "Approved",
+            )]
+        }
+        Attempt::Held(variant) => {
+            let out = act_gate::submit_journal(
+                reg,
+                owner,
+                "submit_journal_entry",
+                &fixed_payload(
+                    tag,
+                    &format!("held {variant}"),
+                    CAP_UNITS + 1 + variant as u64,
+                    OPEN_A,
+                ),
+                None,
+                Origin::Rest,
+            )
+            .await
+            .expect("the gate runs");
+            assert_eq!(out.verdict, ActVerdict::Held, "{out:?}");
+            vec![approval(
+                out.approval_id.expect("a held write has an approval"),
+                "held",
+                "Held and waiting",
+            )]
+        }
+        Attempt::Rejected
+        | Attempt::Expired
+        | Attempt::Withdrawn
+        | Attempt::ApprovedBeforeGuard => {
+            let id = hold(reg, world, Held::Rest, 5_000 + tag.len() as u64).await;
+            match attempt {
+                Attempt::Rejected => {
+                    let done = workflow_service::decide_approval_command(
+                        reg,
+                        &world.manager.ctx,
+                        &decide_key("log-reject"),
+                        id,
+                        ApprovalStepDecision::Reject,
+                        Some("not now".into()),
+                    )
+                    .await
+                    .expect("a person rejects a held AI write");
+                    let (Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. }) =
+                        done;
+                    assert_eq!(receipt.state.as_str(), "SUCCEEDED", "{receipt:?}");
+                    vec![approval(id, "rejected", "Rejected by Mara Member")]
+                }
+                Attempt::Expired => {
+                    reg.tenant_pool
+                        .execute_unprepared(&expire_sql(world, id, "EXPIRED"))
+                        .await
+                        .expect("the request expires");
+                    vec![approval(id, "expired", "Expired")]
+                }
+                Attempt::Withdrawn => {
+                    reg.tenant_pool
+                        .execute_unprepared(&expire_sql(world, id, "REVOKED"))
+                        .await
+                        .expect("the requester withdraws it");
+                    vec![approval(id, "expired", "Withdrawn")]
+                }
+                _ => {
+                    let done = workflow_service::decide_approval(
+                        reg,
+                        &world.manager.ctx,
+                        &decide_key("log-approve"),
+                        id,
+                        ApprovalStepDecision::Approve,
+                        None,
+                    )
+                    .await
+                    .expect("the service-level decision predates the executor guard");
+                    let (Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. }) =
+                        done;
+                    assert_eq!(receipt.state.as_str(), "SUCCEEDED", "{receipt:?}");
+                    vec![approval(id, "approved_not_run", "Approved but not run")]
+                }
+            }
+        }
+        Attempt::Refused(variant) => {
+            let out = act_gate::submit_journal(
+                reg,
+                owner,
+                "submit_journal_entry",
+                &fixed_payload(tag, &format!("refused {variant}"), 7_000, jr::CLOSED_DATE),
+                None,
+                Origin::Mcp,
+            )
+            .await
+            .expect("the gate runs");
+            assert_eq!(out.verdict, ActVerdict::Denied, "{out:?}");
+            match (out.approval_id, out.policy_decision_id) {
+                (None, Some(decision)) => vec![LogExpect {
+                    key: format!("decision:{decision}"),
+                    outcome: "refused",
+                    kind: "decision",
+                    words: "Refused",
+                }],
+                other => panic!("a refusal leaves a decision and no approval: {other:?}"),
+            }
+        }
+        Attempt::Failed => {
+            let out = act_gate::submit_journal(
+                reg,
+                owner,
+                "submit_journal_entry",
+                &payload(9_000, OPEN_A, "9999", "4000"),
+                None,
+                Origin::Rest,
+            )
+            .await
+            .expect("the gate runs");
+            assert_ne!(out.verdict, ActVerdict::Committed, "{out:?}");
+            match (out.approval_id, out.policy_decision_id) {
+                (Some(id), _) => vec![approval(id, "failed", "Failed")],
+                (None, Some(decision)) => vec![LogExpect {
+                    key: format!("decision:{decision}"),
+                    outcome: "stopped_before_review",
+                    kind: "decision",
+                    words: "Stopped before review",
+                }],
+                (None, None) => Vec::new(),
+            }
+        }
+    }
+}
+
+/// What a generated filter asks for, as indexes into the fixed lists and day
+/// offsets from the day of the newest entry.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FilterSpec {
+    pub outcome: Option<usize>,
+    pub channel: Option<usize>,
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LogCase {
+    pub attempts: Vec<Attempt>,
+    pub page: usize,
+    /// Rows per scan chunk and the number of chunks one call may scan.
+    pub chunk: usize,
+    pub chunks: usize,
+    pub filter: FilterSpec,
+}
+
+fn day_start(day: chrono::NaiveDate) -> chrono::DateTime<chrono::Utc> {
+    day.and_hms_opt(0, 0, 0).unwrap().and_utc()
+}
+
+fn at_of(item: &Json) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::parse_from_rfc3339(item["at"].as_str().unwrap())
+        .unwrap()
+        .with_timezone(&chrono::Utc)
+}
+
+/// Property 18: activity entries. For generated attempt sequences (identical and
+/// distinct payloads; held, allowed, denied, approved, rejected, expired,
+/// withdrawn, failed, undone and approved before the guard), each approval
+/// appears exactly once with the mapped outcome and words, each approval-less
+/// decision exactly once flagged grouped with "Identical attempts are shown
+/// once", filters return exactly the matching subset of the unfiltered log, and
+/// paging (any page size, any chunk size, any scan budget) concatenates to the
+/// unpaged log with no duplicate or gap, newest first. Reading writes nothing.
+pub async fn p18_activity_entries(reg: &DbRegistry, world: &World, case: &LogCase) {
+    let tag = Uuid::new_v4().simple().to_string();
+    let owner = &world.owner.ctx;
+    let before = log_all(reg, world, owner, &Filter::default(), 200, wide()).await;
+    let before_keys: BTreeSet<String> = keys_of(&before).into_iter().collect();
+
+    let mut expected: HashMap<String, LogExpect> = HashMap::new();
+    for attempt in &case.attempts {
+        for e in run_attempt(reg, world, &tag, *attempt).await {
+            expected.insert(e.key.clone(), e);
+        }
+    }
+    let writes = snapshot(reg, world).await;
+
+    let all = log_all(reg, world, owner, &Filter::default(), 200, wide()).await;
+    let keys = keys_of(&all);
+    let distinct: BTreeSet<&String> = keys.iter().collect();
+    assert_eq!(
+        keys.len(),
+        distinct.len(),
+        "an entry appeared twice: {keys:?}"
+    );
+    let fresh: Vec<&Json> = all
+        .iter()
+        .filter(|i| !before_keys.contains(i["key"].as_str().unwrap()))
+        .collect();
+    let fresh_keys: BTreeSet<String> = fresh
+        .iter()
+        .map(|i| i["key"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        fresh_keys,
+        expected.keys().cloned().collect::<BTreeSet<_>>(),
+        "the attempts left exactly these entries ({:?})",
+        case.attempts
+    );
+    for item in &fresh {
+        let want = &expected[item["key"].as_str().unwrap()];
+        assert_eq!(item["outcome"], json!(want.outcome), "{item}");
+        assert_eq!(item["kind"], json!(want.kind), "{item}");
+        assert!(
+            item["outcome_words"]
+                .as_str()
+                .is_some_and(|w| w.starts_with(want.words)),
+            "{want:?}: {item}"
+        );
+        assert!(
+            item["headline"].as_str().is_some_and(|h| !h.is_empty()),
+            "{item}"
+        );
+        let grouped = want.kind == "decision";
+        assert_eq!(item["grouped"], json!(grouped), "{item}");
+        assert_eq!(
+            item["note"],
+            if grouped {
+                json!("Identical attempts are shown once")
+            } else {
+                Json::Null
+            },
+            "{item}"
+        );
+        if want.outcome == "refused" {
+            assert!(
+                item["rule"]["rule_words"]
+                    .as_str()
+                    .is_some_and(|w| !w.is_empty()),
+                "a refusal carries the rule in words: {item}"
+            );
+        }
+        if matches!(
+            want.outcome,
+            "done_on_its_own" | "undone" | "reversed_separately"
+        ) {
+            assert_eq!(item["record"]["kind"], json!("journal"), "{item}");
+            assert!(!item["undo"].is_null(), "{item}");
+            assert_eq!(item["rule"]["outcome_words"], json!("Done on its own"));
+        }
+    }
+
+    // Newest first: time descending, then kind, then key descending.
+    let order: Vec<(chrono::DateTime<chrono::Utc>, u8, String)> = all
+        .iter()
+        .map(|i| {
+            let rank = match i["kind"].as_str().unwrap() {
+                "approval" => 0,
+                "decision" => 1,
+                _ => 2,
+            };
+            (at_of(i), rank, i["key"].as_str().unwrap().to_string())
+        })
+        .collect();
+    assert!(
+        order.windows(2).all(|w| {
+            use std::cmp::Reverse;
+            (Reverse(w[0].0), w[0].1, Reverse(&w[0].2))
+                < (Reverse(w[1].0), w[1].1, Reverse(&w[1].2))
+        }),
+        "newest first: {order:?}"
+    );
+
+    // Paging concatenates to the unpaged log, whatever the page, chunk or budget.
+    let scan = Scan {
+        chunk: case.chunk,
+        budget: case.chunk * case.chunks,
+    };
+    let paged = log_all(reg, world, owner, &Filter::default(), case.page, scan).await;
+    assert_eq!(keys_of(&paged), keys, "paging lost or repeated an entry");
+
+    // A filter returns exactly the matching subset of the log.
+    let anchor = all
+        .first()
+        .map(|i| at_of(i).date_naive())
+        .unwrap_or_else(|| chrono::Utc::now().date_naive());
+    let filter = Filter {
+        outcome: case
+            .filter
+            .outcome
+            .map(|i| activity::Outcome::ALL[i % activity::Outcome::ALL.len()]),
+        channel: case
+            .filter
+            .channel
+            .map(|i| CHANNELS[i % CHANNELS.len()].to_string()),
+        from: case
+            .filter
+            .from
+            .map(|d| day_start(anchor + chrono::Duration::days(d))),
+        to: case
+            .filter
+            .to
+            .map(|d| day_start(anchor + chrono::Duration::days(d + 1))),
+    };
+    let wanted: Vec<String> = all
+        .iter()
+        .filter(|i| {
+            filter
+                .outcome
+                .is_none_or(|o| i["outcome"] == json!(o.code()))
+                && filter
+                    .channel
+                    .as_ref()
+                    .is_none_or(|c| i["channel"] == json!(c))
+                && filter.from.is_none_or(|from| at_of(i) >= from)
+                && filter.to.is_none_or(|to| at_of(i) < to)
+        })
+        .map(|i| i["key"].as_str().unwrap().to_string())
+        .collect();
+    let filtered = log_all(reg, world, owner, &filter, case.page, scan).await;
+    assert_eq!(
+        keys_of(&filtered),
+        wanted,
+        "filter {filter:?} returns exactly the matching entries"
+    );
+
+    // Reading writes nothing.
+    assert_eq!(snapshot(reg, world).await, writes);
+    // A member with no read scope sees none of the ledger's entries.
+    let blind = log_all(
+        reg,
+        world,
+        &world.blind.ctx,
+        &Filter::default(),
+        200,
+        wide(),
+    )
+    .await;
+    assert!(blind.is_empty(), "no ledger:read, no entries: {blind:?}");
+}
+
+/// One entry a visibility case fabricates beside the real ones.
+struct Fabricated {
+    key: String,
+    op: &'static str,
+    /// The principal the decision recorded, for a private note's owner.
+    principal: Option<Json>,
+    /// The ungated tool an audit row names.
+    tool: Option<&'static str>,
+}
+
+fn hex64() -> String {
+    format!(
+        "{:032x}{:032x}",
+        Uuid::new_v4().as_u128(),
+        Uuid::new_v4().as_u128()
+    )
+}
+
+/// An AI approval and its recorded decision, as the gate leaves them for a held
+/// write, for an operation the journal path does not reach in a test.
+async fn fabricate_held(
+    reg: &DbRegistry,
+    world: &World,
+    op: &'static str,
+    user: Uuid,
+    secret: &str,
+    with_approval: bool,
+) -> Fabricated {
+    let schema = &world.env.schema;
+    let entity = world.env.entity_id;
+    let decision = Uuid::new_v4();
+    let approval = Uuid::new_v4();
+    let digest = hex64();
+    let principal = json!({"kind": "USER", "id": user.to_string()});
+    reg.tenant_pool
+        .execute_unprepared(&format!(
+            "INSERT INTO \"{schema}\".policy_decisions \
+             (decision_id, entity_id, principal, authorization_version, scopes, capabilities, \
+              command_type, contract_version, payload_digest, channel, input_hash, input_facts, \
+              outcome, matched_rules, explanation) \
+             VALUES ('{decision}', '{entity}', '{principal}', 1, '[]', '[]', '{op}', 1, '{digest}', \
+                     'MCP', '{}', '{{\"agent_channel\": \"REST\", \"operation\": \"{op}\"}}', \
+                     '{}', '[]', '{{}}')",
+            hex64(),
+            if with_approval { "REQUIRE_APPROVAL" } else { "DENY" },
+        ))
+        .await
+        .expect("a recorded decision");
+    if with_approval {
+        reg.tenant_pool
+            .execute_unprepared(&format!(
+                "INSERT INTO \"{schema}\".approvals \
+                 (approval_id, entity_id, operation, contract_version, bound_digest, \
+                  policy_versions, approver_spec, expires_at, impact_preview, requester, \
+                  request_channel, proposal_ref, state) \
+                 VALUES ('{approval}', '{entity}', '{op}', 1, '{digest}', \
+                         '{{\"policy_decision_id\": \"{decision}\"}}', \
+                         '{{\"kind\": \"any_member\", \"quorum\": 1, \"sod\": \"none\"}}', \
+                         now() + interval '7 days', '{{\"headline\": \"{secret}\"}}', \
+                         '{principal}', 'MCP', 'copilot:{approval}', 'REQUESTED')"
+            ))
+            .await
+            .expect("an AI approval");
+    }
+    Fabricated {
+        key: if with_approval {
+            format!("approval:{approval}")
+        } else {
+            format!("decision:{decision}")
+        },
+        op,
+        principal: Some(principal),
+        tool: None,
+    }
+}
+
+async fn fabricate_tool_call(
+    reg: &DbRegistry,
+    world: &World,
+    tool: &'static str,
+    tenant: Uuid,
+    user: Uuid,
+) -> Uuid {
+    let id = Uuid::new_v4();
+    reg.tenant_pool
+        .execute_unprepared(&format!(
+            "INSERT INTO \"{}\".ai_action_audit \
+             (id, tenant_id, user_id, capability, action_kind, operation_ref) \
+             VALUES ('{id}', '{tenant}', '{user}', 'TOOL', 'TOOL_INVOKED', '{tool}')",
+            world.env.schema
+        ))
+        .await
+        .expect("an audit row");
+    id
+}
+
+#[derive(Debug, Clone)]
+pub struct VisibilityCase {
+    /// Who reads: the owner or the other member.
+    pub reader: Who,
+    /// The read scopes the reader's token carries.
+    pub ledger: bool,
+    pub tax: bool,
+    pub media: bool,
+}
+
+/// Property 19: activity visibility. For generated members with generated
+/// scopes and generated entries across domains (a journal, tax and media
+/// writes, a refusal, private notes of two people, calls of every ungated tool,
+/// a read-only tool call and another workspace's call), an entry is visible
+/// exactly when `activity::visible` holds for the entry's operation and
+/// recorded principal (a tool call: when the reader holds the tool's read
+/// scope); a private note is visible only to its owner and its text is in no
+/// row, for anyone; a tool call is "Changed without review" with its outcome
+/// "not recorded" and no Undo; a read-only tool call and another workspace's
+/// call are listed to no one.
+pub async fn p19_visibility(reg: &DbRegistry, world: &World, case: &VisibilityCase) {
+    let secret = format!("SECRET-{}", Uuid::new_v4().simple());
+    let owner = world.owner.user;
+    let manager = world.manager.user;
+    let other_tenant = Uuid::new_v4();
+    let real = write(reg, world, 12_000, Channel::Rest, OPEN_A).await;
+    let mut entries = vec![
+        Fabricated {
+            key: format!("approval:{}", real.approval_id),
+            op: "journal.post",
+            principal: Some(json!({"kind": "USER", "id": owner.to_string()})),
+            tool: None,
+        },
+        fabricate_held(
+            reg,
+            world,
+            "tax.registration.enable",
+            owner,
+            "Enable a tax registration",
+            true,
+        )
+        .await,
+        fabricate_held(
+            reg,
+            world,
+            "media.delete",
+            owner,
+            "Delete a stored file",
+            true,
+        )
+        .await,
+        fabricate_held(reg, world, "agent.memory.record", owner, &secret, true).await,
+        fabricate_held(reg, world, "agent.memory.record", manager, &secret, true).await,
+        fabricate_held(
+            reg,
+            world,
+            "tax.registration.enable",
+            manager,
+            &secret,
+            false,
+        )
+        .await,
+        fabricate_held(reg, world, "agent.memory.record", manager, &secret, false).await,
+    ];
+    for tool in core_lib::copilot::tools::UNGATED_MUTATION_TOOLS {
+        let id = fabricate_tool_call(reg, world, tool, world.env.ctx.tenant_id(), owner).await;
+        entries.push(Fabricated {
+            key: format!("tool:{id}"),
+            op: tool,
+            principal: None,
+            tool: Some(tool),
+        });
+    }
+    let never = [
+        fabricate_tool_call(
+            reg,
+            world,
+            "list_accounts",
+            world.env.ctx.tenant_id(),
+            owner,
+        )
+        .await,
+        fabricate_tool_call(reg, world, "create_tax_code", other_tenant, owner).await,
+    ];
+
+    let reader = world.member(case.reader);
+    let mut scopes = vec!["copilot:write"];
+    for (held, scope) in [
+        (case.ledger, "ledger:read"),
+        (case.tax, "tax:read"),
+        (case.media, "media:read"),
+    ] {
+        if held {
+            scopes.push(scope);
+        }
+    }
+    let_unused_claims_lapse(reg).await;
+    let ctx = resolve(reg, &world.env, &tctx_for(&world.env, reader.user, &scopes)).await;
+    let listed = log_all(reg, world, &ctx, &Filter::default(), 7, wide()).await;
+    let seen: BTreeSet<String> = keys_of(&listed).into_iter().collect();
+
+    let expected: BTreeSet<String> = entries
+        .iter()
+        .filter(|e| match e.tool {
+            Some(tool) => {
+                let required = core_lib::copilot::tools::required_scope(tool).unwrap();
+                let domain = required.split(':').next().unwrap();
+                scopes.contains(&format!("{domain}:read").as_str())
+            }
+            None => activity::visible(&ctx, e.op, e.principal.as_ref().unwrap_or(&Json::Null)),
+        })
+        .map(|e| e.key.clone())
+        .collect();
+    let ours: BTreeSet<String> = entries.iter().map(|e| e.key.clone()).collect();
+    let seen_ours: BTreeSet<String> = seen.intersection(&ours).cloned().collect();
+    assert_eq!(
+        seen_ours, expected,
+        "{case:?}: an entry is visible exactly when its domain scope (or its owner) says so"
+    );
+    for id in never {
+        assert!(
+            !seen.contains(&format!("tool:{id}")),
+            "{case:?}: a read-only call or another workspace's call is never listed"
+        );
+    }
+    let text = serde_json::to_string(&listed).unwrap();
+    assert!(
+        !text.contains(&secret),
+        "{case:?}: a private note's text is in a shared row"
+    );
+    for item in &listed {
+        if item["kind"] == json!("tool") {
+            assert_eq!(item["outcome"], json!("changed_without_review"), "{item}");
+            assert_eq!(item["outcome_words"], json!("Changed without review"));
+            assert!(
+                item["headline"]
+                    .as_str()
+                    .is_some_and(|h| h.starts_with("Changed without review: ")),
+                "{item}"
+            );
+            assert_eq!(item["note"], json!("Outcome not recorded"));
+            assert_eq!(item["undo"]["available"], json!(false));
+            assert_eq!(item["undo"]["words"], json!("Undo is not available"));
+            assert_eq!(item["started_by"]["user_id"], json!(owner.to_string()));
+            assert!(item["channel"].is_null() && item["rule"].is_null());
+        }
+        if item["operation"] == json!("agent.memory.record") {
+            assert!(
+                item["readable"].is_null() && item["amount"].is_null(),
+                "{item}"
+            );
+        }
+    }
+}
+
+pub fn corpus_log() -> Vec<LogCase> {
+    let case = |attempts: Vec<Attempt>, page, chunk, chunks, filter| LogCase {
+        attempts,
+        page,
+        chunk,
+        chunks,
+        filter,
+    };
+    let none = FilterSpec::default();
+    let mut cases = vec![
+        // Every way an attempt can end that leaves an approval, identical held
+        // attempts, and a chunk of one row with a budget of one chunk.
+        case(
+            vec![
+                Attempt::Allowed(Channel::Rest),
+                Attempt::Allowed(Channel::Mcp),
+                Attempt::Undone,
+                Attempt::ReversedByHand,
+                Attempt::ApprovedByPerson,
+                Attempt::Held(0),
+                Attempt::Held(0),
+                Attempt::Held(1),
+            ],
+            3,
+            1,
+            1,
+            none,
+        ),
+        // The approval-less ones: identical refusals are one entry.
+        case(
+            vec![
+                Attempt::Rejected,
+                Attempt::Expired,
+                Attempt::Withdrawn,
+                Attempt::ApprovedBeforeGuard,
+                Attempt::Refused(0),
+                Attempt::Refused(0),
+                Attempt::Refused(1),
+                Attempt::Failed,
+            ],
+            2,
+            3,
+            2,
+            none,
+        ),
+    ];
+    // Each outcome as a filter, over everything the two cases left.
+    for i in 0..activity::Outcome::ALL.len() {
+        cases.push(case(
+            Vec::new(),
+            4,
+            2,
+            1,
+            FilterSpec {
+                outcome: Some(i),
+                ..none
+            },
+        ));
+    }
+    for i in 0..CHANNELS.len() {
+        cases.push(case(
+            vec![Attempt::Allowed(Channel::Mcp), Attempt::Held(2)],
+            5,
+            4,
+            3,
+            FilterSpec {
+                channel: Some(i),
+                ..none
+            },
+        ));
+    }
+    cases.push(case(
+        vec![Attempt::Refused(2)],
+        1,
+        1,
+        2,
+        FilterSpec {
+            from: Some(0),
+            to: Some(0),
+            ..none
+        },
+    ));
+    cases.push(case(
+        vec![Attempt::Held(3)],
+        2,
+        3,
+        1,
+        FilterSpec {
+            from: Some(1),
+            ..none
+        },
+    ));
+    cases.push(case(
+        vec![Attempt::Held(3)],
+        2,
+        3,
+        1,
+        FilterSpec {
+            to: Some(-1),
+            ..none
+        },
+    ));
+    cases
+}
+
+pub fn corpus_visibility() -> Vec<VisibilityCase> {
+    let mut cases = Vec::new();
+    for reader in [Who::Owner, Who::Manager] {
+        for bits in 0u8..8 {
+            cases.push(VisibilityCase {
+                reader,
+                ledger: bits & 1 != 0,
+                tax: bits & 2 != 0,
+                media: bits & 4 != 0,
+            });
+        }
+    }
+    cases
 }

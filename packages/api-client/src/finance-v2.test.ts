@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { AI_ACTIVITY_CHANNELS, AI_ACTIVITY_OUTCOMES } from "./activity";
 import { configureClientEnvironment, resetClientEnvironment } from "./env";
 import { ApiError } from "./errors";
 import { financeV2Api, financeV2 } from "./finance-v2";
@@ -157,6 +158,33 @@ describe("finance-v2 typed client", () => {
     expect(calls[2][0]).toBe(
       `${BASE}/api/v2/finance/reads/copilot/done_for_you?limit=20&cursor=abc`,
     );
+  });
+
+  it("reads ai_activity unwrapped with its filters on the query string", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      jsonResponse(200, {
+        ok: true,
+        data: { items: [], next_cursor: "next" },
+      }),
+    );
+    wire(fetchMock as unknown as typeof fetch);
+
+    const page = await financeV2Api.reads.aiActivity({
+      outcome: "held",
+      channel: "MCP",
+      from: "2026-11-01",
+      to: "2026-11-19",
+      limit: 25,
+      cursor: "abc",
+    });
+    expect(page).toEqual({ items: [], next_cursor: "next" });
+    const calls = fetchMock.mock.calls as unknown as [[string, RequestInit]];
+    expect(calls[0][0]).toBe(
+      `${BASE}/api/v2/finance/reads/copilot/ai_activity?outcome=held&channel=MCP&from=2026-11-01&to=2026-11-19&limit=25&cursor=abc`,
+    );
+    expect(AI_ACTIVITY_OUTCOMES).toHaveLength(12);
+    expect(new Set(AI_ACTIVITY_OUTCOMES).size).toBe(12);
+    expect(AI_ACTIVITY_CHANNELS).toEqual(["CHAT", "REST", "MCP", "TRIGGER"]);
   });
 
   it("posts agent.suggestion.reject with the caller's key and reads needs_you unwrapped", async () => {

@@ -120,11 +120,18 @@ export type {
   RuleWords,
   ApprovalWords,
 } from "./readable";
+export { AI_ACTIVITY_CHANNELS, AI_ACTIVITY_OUTCOMES } from "./activity";
 export type {
   AgentActivityAcknowledgeInput,
   AgentActivityAcknowledgeResult,
   AgentActivityUndoInput,
   AgentActivityUndoResult,
+  AiActivityChannel,
+  AiActivityEntry,
+  AiActivityKind,
+  AiActivityOutcome,
+  AiActivityPage,
+  AiActivityParams,
   DoneForYouAction,
   DoneForYouItem,
   DoneForYouPage,

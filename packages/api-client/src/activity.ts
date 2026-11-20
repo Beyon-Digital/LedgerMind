@@ -1,9 +1,10 @@
 //! Done for you, undo and "Looks right" (AI-first surface, requirements 1.1 to
 //! 1.8): the types of `reads/copilot/done_for_you` and of the two person-only
-//! commands `agent.activity.undo` and `agent.activity.acknowledge`. The calls
-//! themselves are on `financeV2Api` (`agentActivityUndo`,
-//! `agentActivityAcknowledge`, `reads.doneForYou`). Money is a decimal string
-//! with four digits, never a number.
+//! commands `agent.activity.undo` and `agent.activity.acknowledge`; and the AI
+//! activity log (6.1 to 6.6), the types of `reads/copilot/ai_activity`. The
+//! calls themselves are on `financeV2Api` (`agentActivityUndo`,
+//! `agentActivityAcknowledge`, `reads.doneForYou`, `reads.aiActivity`). Money is
+//! a decimal string with four digits, never a number.
 
 import type {
   JsonValue,
@@ -117,3 +118,115 @@ export interface AgentActivityAcknowledgeResult {
   by: UuidString;
   at: string;
 }
+
+/** How an AI write attempt ended. `reversed_separately` also covers a draft
+ * that was discarded and a dispute that was resolved outside Undo (the entry's
+ * `outcome_words` says which); `expired` also covers a request its requester
+ * withdrew ("Withdrawn"). */
+export type AiActivityOutcome =
+  | "done_on_its_own"
+  | "undone"
+  | "reversed_separately"
+  | "approved"
+  | "approved_not_run"
+  | "held"
+  | "rejected"
+  | "expired"
+  | "failed"
+  | "refused"
+  | "stopped_before_review"
+  | "changed_without_review";
+
+/** The `outcome` filter values, in the order a filter lists them. */
+export const AI_ACTIVITY_OUTCOMES: readonly AiActivityOutcome[] = [
+  "done_on_its_own",
+  "undone",
+  "reversed_separately",
+  "approved",
+  "approved_not_run",
+  "held",
+  "rejected",
+  "expired",
+  "failed",
+  "refused",
+  "stopped_before_review",
+  "changed_without_review",
+];
+
+/** How an AI write reached the gate. */
+export type AiActivityChannel = "CHAT" | "REST" | "MCP" | "TRIGGER";
+
+/** The `channel` filter values. */
+export const AI_ACTIVITY_CHANNELS: readonly AiActivityChannel[] = [
+  "CHAT",
+  "REST",
+  "MCP",
+  "TRIGGER",
+];
+
+/** `approval`: one governed AI write (the unit is the approval). `decision`:
+ * a recorded refusal or stop that never produced an approval; identical
+ * attempts share one decision, so `grouped` is true. `tool`: a mutation tool
+ * that does not pass the gate, "Changed without review". */
+export type AiActivityKind = "approval" | "decision" | "tool";
+
+export interface AiActivityEntry {
+  /** `approval:{id}`, `decision:{id}` or `tool:{id}`: stable across pages. */
+  key: string;
+  kind: AiActivityKind;
+  at: string;
+  approval_id: UuidString | null;
+  decision_id: UuidString | null;
+  audit_id: UuidString | null;
+  operation: string;
+  operation_words: string;
+  /** The readable headline, or the operation in words; never raw JSON. A
+   * private memory note never carries its text here. */
+  headline: string;
+  amount: MoneyString | null;
+  currency: string | null;
+  /** `null` for a tool call, which records no channel. */
+  channel: AiActivityChannel | null;
+  channel_words: string;
+  outcome: AiActivityOutcome;
+  /** "Approved by Mara Member", "Done on its own", "Held and waiting". */
+  outcome_words: string;
+  started_by: DoneForYouPerson | null;
+  /** The person who approved or rejected it, and when. */
+  decided: DoneForYouAction | null;
+  /** The stored readable change; parse it with `readableView`. */
+  readable: JsonValue | null;
+  rule: RuleWords | null;
+  grouped: boolean;
+  /** "Identical attempts are shown once" or "Outcome not recorded". */
+  note: string | null;
+  /** The record the write produced, for the link. */
+  record: DoneForYouRecord | null;
+  ran_at: string | null;
+  /** The same fields Done for you carries, for a write that ran on its own;
+   * `null` on every other entry. A tool entry's `undo` says why Undo is not
+   * available. */
+  reviewed: DoneForYouAction | null;
+  undone: (DoneForYouAction & { record: DoneForYouRecord }) | null;
+  compensated: (DoneForYouAction & { record: DoneForYouRecord }) | null;
+  undo: DoneForYouUndo | null;
+}
+
+export interface AiActivityPage {
+  items: AiActivityEntry[];
+  /** Present whenever more may follow. A page can be short while it is: a
+   * filter that matches rarely scans a stretch of history per call. Follow it
+   * until it is `null`. */
+  next_cursor: string | null;
+}
+
+/** Filters of `reads.aiActivity`; `from` and `to` are `YYYY-MM-DD` days, both
+ * inclusive. */
+export type AiActivityParams = {
+  outcome?: AiActivityOutcome;
+  channel?: AiActivityChannel;
+  from?: string;
+  to?: string;
+  limit?: number;
+  cursor?: string;
+};

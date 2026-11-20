@@ -16,6 +16,8 @@ import { financeV2 } from "./finance-v2.generated";
 import type {
   AgentActivityAcknowledgeInput,
   AgentActivityUndoInput,
+  AiActivityPage,
+  AiActivityParams,
   DoneForYouPage,
 } from "./activity";
 import type { AgentSuggestionRejectInput, NeedsYouPage } from "./needs-you";
@@ -395,6 +397,21 @@ export const financeV2Api = {
       unwrapV2Read<DoneForYouPage>(
         await requestJson<JsonValue>(
           `/api/v2/finance/reads/copilot/done_for_you${q(params)}`,
+          {},
+          options,
+        ),
+      ),
+    /** What the AI tried to change in this workspace, newest first, for what
+     * the caller may see: governed writes, refused or stopped attempts and
+     * ungated tool calls. Filter by outcome, channel and day range; follow
+     * `next_cursor` until it is `null`. */
+    aiActivity: async (
+      params: AiActivityParams = {},
+      options: CallOptions = {},
+    ) =>
+      unwrapV2Read<AiActivityPage>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/copilot/ai_activity${q(params)}`,
           {},
           options,
         ),

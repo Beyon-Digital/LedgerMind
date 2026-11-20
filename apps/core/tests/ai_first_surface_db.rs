@@ -1,7 +1,8 @@
 //! Database-backed proofs for Done for you, undo and "Looks right" (roadmap
 //! phase 3d, requirements 1.1 to 1.8) and for Needs you, the held-approval guard
 //! and the suggestion lifecycle (phase 3e, requirements 2.1 to 2.10), under
-//! `.kiro/specs/ai-first-surface/`.
+//! `.kiro/specs/ai-first-surface/`, and for the AI activity log (phase 3f,
+//! requirements 6.1 to 6.6).
 //!
 //! Runs against ANY reachable Postgres, like `usable_core_db.rs`:
 //!
@@ -13,16 +14,16 @@
 //!
 //! With the host unset every test prints a notice and passes. The assertions
 //! live in `tests/support/ai_first_surface_cases.rs`, shared with the container
-//! suite (`tests-container/tests/ai_first_surface.rs`). Properties 6, 9, 10, 11, 13
-//! and 15 are driven here by proptest over one shared database each.
+//! suite (`tests-container/tests/ai_first_surface.rs`). Properties 6, 9, 10, 11, 13,
+//! 15, 18 and 19 are driven here by proptest over one shared database each.
 
 #[path = "support/ai_first_surface_cases.rs"]
 mod cases;
 
 use cases::{
-    AckCall, AckCase, Call, Channel, Expected, Held, HeldCase, IsolationCase, MembershipCase,
-    Outcome, Proposal, ProposalStep, SuggestionCall, SuggestionCase, UndoCase, When, Who, World,
-    CAP_UNITS,
+    AckCall, AckCase, Attempt, Call, Channel, Expected, FilterSpec, Held, HeldCase, IsolationCase,
+    LogCase, MembershipCase, Outcome, Proposal, ProposalStep, SuggestionCall, SuggestionCase,
+    UndoCase, VisibilityCase, When, Who, World, CAP_UNITS,
 };
 use core_lib::config::{DbTarget, Settings};
 use core_lib::db::{provision_startup_pool_tenant, DbRegistry};
@@ -175,6 +176,12 @@ async fn the_corpus_holds() {
     let expected = Expected::default();
     for case in cases::corpus_isolation() {
         cases::p6_needs_you_isolation(&db.registry, [&world, &other], &expected, &case).await;
+    }
+    for case in cases::corpus_log() {
+        cases::p18_activity_entries(&db.registry, &world, &case).await;
+    }
+    for case in cases::corpus_visibility() {
+        cases::p19_visibility(&db.registry, &world, &case).await;
     }
     db.finish().await;
 }
@@ -421,5 +428,90 @@ fn p10_suggestion_lifecycle() {
         (1usize..=3, prop::collection::vec(call, 1..=5))
             .prop_map(|(suggestions, calls)| SuggestionCase { suggestions, calls }),
         |rt, reg, world, case| rt.block_on(cases::p10_suggestion_lifecycle(reg, world, &case)),
+    );
+}
+
+fn attempt() -> impl Strategy<Value = Attempt> {
+    prop_oneof![
+        3 => Just(Attempt::Allowed(Channel::Rest)),
+        3 => Just(Attempt::Allowed(Channel::Mcp)),
+        1 => Just(Attempt::Undone),
+        1 => Just(Attempt::ReversedByHand),
+        2 => Just(Attempt::ApprovedByPerson),
+        2 => (0u8..2).prop_map(Attempt::Held),
+        1 => Just(Attempt::Rejected),
+        1 => Just(Attempt::Expired),
+        1 => Just(Attempt::Withdrawn),
+        1 => Just(Attempt::ApprovedBeforeGuard),
+        3 => (0u8..2).prop_map(Attempt::Refused),
+        1 => Just(Attempt::Failed),
+    ]
+}
+
+/// Property 18: activity entries. For generated attempt sequences (identical and
+/// distinct payloads; held, allowed, denied, approved, rejected, expired,
+/// withdrawn, failed, undone and approved before the guard), each approval
+/// appears exactly once with the mapped outcome, each approval-less decision
+/// exactly once flagged grouped, filters return exactly the matching subset, and
+/// paging under any page size, chunk size and scan budget concatenates without
+/// duplicate or gap.
+/// Validates: Requirements 6.1, 6.2, 6.3.
+#[test]
+fn p18_activity_entries() {
+    let spec = (
+        prop::option::of(0usize..12),
+        prop::option::of(0usize..4),
+        prop::option::of(-1i64..=1),
+        prop::option::of(-1i64..=1),
+    )
+        .prop_map(|(outcome, channel, from, to)| FilterSpec {
+            outcome,
+            channel,
+            from,
+            to,
+        });
+    drive(
+        100,
+        (
+            prop::collection::vec(attempt(), 1..=5),
+            1usize..=5,
+            1usize..=4,
+            1usize..=3,
+            spec,
+        )
+            .prop_map(|(attempts, page, chunk, chunks, filter)| LogCase {
+                attempts,
+                page,
+                chunk,
+                chunks,
+                filter,
+            }),
+        |rt, reg, world, case| rt.block_on(cases::p18_activity_entries(reg, world, &case)),
+    );
+}
+
+/// Property 19: activity visibility. For generated members with generated scopes
+/// and generated entries across domains and private notes, an entry is visible
+/// iff `activity::visible` holds, a private note is visible only to its owner
+/// and never carries its text, and an ungated tool call is listed only to a
+/// member who holds the tool's read scope.
+/// Validates: Requirements 6.4, 6.6.
+#[test]
+fn p19_activity_visibility() {
+    drive(
+        100,
+        (
+            prop_oneof![Just(Who::Owner), Just(Who::Manager)],
+            any::<bool>(),
+            any::<bool>(),
+            any::<bool>(),
+        )
+            .prop_map(|(reader, ledger, tax, media)| VisibilityCase {
+                reader,
+                ledger,
+                tax,
+                media,
+            }),
+        |rt, reg, world, case| rt.block_on(cases::p19_visibility(reg, world, &case)),
     );
 }

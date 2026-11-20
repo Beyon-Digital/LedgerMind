@@ -709,6 +709,206 @@ async fn v2_done_for_you_undo_and_acknowledge_are_mounted_typed_and_person_only(
     );
 }
 
+/// Phase 3f over HTTP: the AI activity log is advertised and typed. A journal the
+/// policy let through, one held for a person and one that failed each appear
+/// once with their outcome in words; the filters (outcome, channel, day range)
+/// return exactly the matching entries; a limit pages by cursor; and malformed
+/// filters and cursors are typed 400s on the field.
+#[tokio::test]
+async fn v2_ai_activity_is_mounted_typed_and_filterable() {
+    use axum::http::StatusCode;
+    use core_lib::auth::TenantContext;
+    use core_lib::finance::copilot::act_gate::{self, ActVerdict, Origin};
+    use core_lib::finance::copilot::presets;
+
+    let Some(fx) = fixture("v2aiactivity").await else {
+        return;
+    };
+    fx.harness
+        .pool_conn()
+        .await
+        .execute_unprepared(&format!(
+            "UPDATE {} SET migration_state = 'ACTIVE'",
+            fx.tenant.table("legal_entity_profile")
+        ))
+        .await
+        .expect("activate the canonical lane");
+    let tctx = TenantContext {
+        user_id: fx.owner.to_string(),
+        tenant_id: fx.tenant.tenant_id.to_string(),
+        schema_name: fx.tenant.schema.clone(),
+        scopes: OWNER_PLUS.iter().map(|s| s.to_string()).collect(),
+    };
+    let owner_ctx = authorization::resolve_rest(
+        &fx.harness.registry,
+        &tctx,
+        &authorization::RequestSelection {
+            entity_id: Some(fx.entity_id),
+            book_id: Some(fx.book_id),
+            correlation_id: None,
+            causation_id: None,
+        },
+    )
+    .await
+    .expect("owner context");
+    core_lib::finance::workflow::service::upsert_policy_set(
+        &fx.harness.registry,
+        &owner_ctx,
+        "policy-routine",
+        presets::routine_on_its_own("1000.0000", "USD").unwrap(),
+    )
+    .await
+    .expect("routine preset installs");
+    let write = |amount: &'static str, debit: &'static str, origin: Origin, verdict: Option<ActVerdict>| {
+        let registry = fx.harness.registry.clone();
+        let tctx = tctx.clone();
+        async move {
+            let out = act_gate::submit_journal(
+                &registry,
+                &tctx,
+                "submit_journal_entry",
+                &json!({
+                    "description": format!("copilot gate journal {amount} {debit}"),
+                    "value_date": "2026-06-15",
+                    "lines": [
+                        {"account_number": debit, "debit": amount, "credit": "0.0000"},
+                        {"account_number": "4000", "debit": "0.0000", "credit": amount}
+                    ]
+                }),
+                None,
+                origin,
+            )
+            .await
+            .expect("the gate runs");
+            match verdict {
+                Some(verdict) => assert_eq!(out.verdict, verdict, "{out:?}"),
+                None => assert_ne!(out.verdict, ActVerdict::Committed, "{out:?}"),
+            }
+            out
+        }
+    };
+    let done = write("25.0000", "1000", Origin::Rest, Some(ActVerdict::Committed))
+        .await
+        .approval_id
+        .expect("approval")
+        .to_string();
+    let held = write("5000.0000", "1000", Origin::Mcp, Some(ActVerdict::Held))
+        .await
+        .approval_id
+        .expect("approval")
+        .to_string();
+    let failed = write("30.0000", "9999", Origin::Rest, None).await;
+
+    let (status, caps) = get(&fx, "/api/v2/finance/capabilities").await;
+    assert_eq!(status, StatusCode::OK, "{caps}");
+    assert!(
+        caps["reads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["route"] == "/api/v2/finance/reads/copilot/ai_activity"),
+        "{caps}"
+    );
+
+    let base = "/api/v2/finance/reads/copilot/ai_activity";
+    let (status, page) = get(&fx, base).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(page["data"]["next_cursor"].is_null(), "{page}");
+    let items = page["data"]["items"].as_array().unwrap();
+    let by_key = |key: String| {
+        items
+            .iter()
+            .find(|i| i["key"] == key.as_str())
+            .unwrap_or_else(|| panic!("{key} is listed: {page}"))
+    };
+    let entry = by_key(format!("approval:{done}"));
+    assert_eq!(entry["outcome"], "done_on_its_own", "{entry}");
+    assert_eq!(entry["outcome_words"], "Done on its own");
+    assert_eq!(entry["channel"], "REST");
+    assert_eq!(entry["amount"], "25.0000");
+    assert_eq!(entry["rule"]["outcome_words"], "Done on its own");
+    assert_eq!(entry["record"]["kind"], "journal");
+    assert_eq!(entry["undo"]["available"], true);
+    let entry = by_key(format!("approval:{held}"));
+    assert_eq!(entry["outcome"], "held", "{entry}");
+    assert_eq!(entry["outcome_words"], "Held and waiting");
+    assert_eq!(entry["channel"], "MCP");
+    assert_eq!(entry["amount"], "5000.0000");
+    assert!(entry["undo"].is_null(), "{entry}");
+    assert!(
+        items
+            .iter()
+            .all(|i| i["headline"].as_str().is_some_and(|h| !h.is_empty())),
+        "{page}"
+    );
+    let failed_key = match (failed.approval_id, failed.policy_decision_id) {
+        (Some(id), _) => format!("approval:{id}"),
+        (None, Some(id)) => format!("decision:{id}"),
+        (None, None) => panic!("a failed write leaves a record: {failed:?}"),
+    };
+    let entry = by_key(failed_key);
+    assert!(
+        matches!(entry["outcome"].as_str(), Some("failed" | "stopped_before_review")),
+        "{entry}"
+    );
+
+    // Filters.
+    let (_, only) = get(&fx, &format!("{base}?outcome=held")).await;
+    let keys: Vec<&Value> = only["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| &i["key"])
+        .collect();
+    assert_eq!(keys, vec![&json!(format!("approval:{held}"))], "{only}");
+    let (_, mcp) = get(&fx, &format!("{base}?channel=MCP")).await;
+    assert!(
+        mcp["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["channel"] == "MCP"),
+        "{mcp}"
+    );
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let (_, in_range) = get(&fx, &format!("{base}?from={today}&to={today}")).await;
+    assert_eq!(
+        in_range["data"]["items"].as_array().unwrap().len(),
+        items.len(),
+        "{in_range}"
+    );
+    let (_, before_today) = get(&fx, &format!("{base}?to=2000-01-01")).await;
+    assert!(
+        before_today["data"]["items"].as_array().unwrap().is_empty(),
+        "{before_today}"
+    );
+
+    // Paging by cursor.
+    let (_, first) = get(&fx, &format!("{base}?limit=1")).await;
+    assert_eq!(first["data"]["items"].as_array().unwrap().len(), 1, "{first}");
+    let cursor = first["data"]["next_cursor"].as_str().expect("more").to_string();
+    let (_, second) = get(&fx, &format!("{base}?limit=1&cursor={cursor}")).await;
+    assert_eq!(second["data"]["items"].as_array().unwrap().len(), 1, "{second}");
+    assert_ne!(
+        first["data"]["items"][0]["key"], second["data"]["items"][0]["key"],
+        "{first} {second}"
+    );
+
+    // Typed refusals on the field.
+    for (query, field) in [
+        ("outcome=maybe", "outcome"),
+        ("channel=SMOKE", "channel"),
+        ("from=yesterday", "from"),
+        ("to=2026-13-40", "to"),
+        ("cursor=not-a-cursor", "cursor"),
+        ("from=2026-11-10&to=2026-11-01", "to"),
+    ] {
+        let (status, body) = get(&fx, &format!("{base}?{query}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
+        assert_eq!(body["error"]["field"], field, "{query}: {body}");
+    }
+}
+
 /// Phase 3e over HTTP: Needs you is advertised and typed; a held AI approval is
 /// listed as Reject only, its APPROVE is refused `ai_write_has_no_executor` and
 /// writes nothing while its REJECT works; a pending suggestion is listed, is

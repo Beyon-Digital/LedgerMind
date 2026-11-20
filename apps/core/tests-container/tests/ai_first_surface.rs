@@ -1,13 +1,14 @@
 //! Container-suite proofs for Done for you, undo and "Looks right" (roadmap
 //! phase 3d, requirements 1.1 to 1.8) and for Needs you, the held-approval guard
 //! and the suggestion lifecycle (phase 3e, requirements 2.1 to 2.10), under
-//! `.kiro/specs/ai-first-surface/`.
+//! `.kiro/specs/ai-first-surface/`, and for the AI activity log (phase 3f,
+//! requirements 6.1 to 6.6).
 //!
 //! The assertions for the journal path live in
 //! `tests/support/ai_first_surface_cases.rs` and are shared with
 //! `tests/ai_first_surface_db.rs`, so the same checks run here against a
-//! Docker-provisioned PostgreSQL. This suite runs Properties 6, 9, 10, 11, 13 and
-//! 15 over the fixed corpus (the container crate has no generator; the
+//! Docker-provisioned PostgreSQL. This suite runs Properties 6, 9, 10, 11, 13,
+//! 15, 18 and 19 over the fixed corpus (the container crate has no generator; the
 //! proptests run in the local twin). The draft and dispute compensators run here
 //! on the full SME fixture, with the real reach tools staged and submitted
 //! through the gate under a policy that lets them through on their own.
@@ -53,7 +54,7 @@ async fn boot(label: &str) -> Option<(FinanceHarness, World)> {
     Some((harness, world))
 }
 
-/// Properties 6, 9, 10, 11, 13 and 15 over the fixed corpus: every cell the
+/// Properties 6, 9, 10, 11, 13, 15, 18 and 19 over the fixed corpus: every cell the
 /// generators are built around, once.
 #[tokio::test]
 async fn p11_p13_p15_the_corpus_holds_against_real_postgres() {
@@ -81,6 +82,12 @@ async fn p11_p13_p15_the_corpus_holds_against_real_postgres() {
     let expected = cases::Expected::default();
     for case in cases::corpus_isolation() {
         cases::p6_needs_you_isolation(reg, [&world, &other], &expected, &case).await;
+    }
+    for case in cases::corpus_log() {
+        cases::p18_activity_entries(reg, &world, &case).await;
+    }
+    for case in cases::corpus_visibility() {
+        cases::p19_visibility(reg, &world, &case).await;
     }
     harness.shutdown().await;
 }

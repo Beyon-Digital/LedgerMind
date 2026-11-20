@@ -315,19 +315,27 @@ fn business_id(business_ids: &Value, kind: &str) -> Option<Uuid> {
         .and_then(|s| Uuid::parse_str(s).ok())
 }
 
+/// The compensator and the record it works on for a write of kind `op` whose
+/// approval names `source_id` and whose receipt recorded `business_ids`, when
+/// there is one.
+fn target_of(op: &str, source_id: Option<&str>, business_ids: &Value) -> Option<(Kind, Uuid)> {
+    let kind = Kind::of(op)?;
+    let record = match kind {
+        Kind::Journal => business_id(business_ids, "journal"),
+        Kind::Draft => business_id(business_ids, "COMMERCIAL_DOCUMENT"),
+        Kind::Dispute => source_id.and_then(|s| Uuid::parse_str(s).ok()),
+    }?;
+    Some((kind, record))
+}
+
 impl Eligible {
     /// The compensator and the record it works on, when there is one.
     fn target(&self) -> Option<(Kind, Uuid)> {
-        let kind = Kind::of(&self.operation)?;
-        let record = match kind {
-            Kind::Journal => business_id(&self.business_ids, "journal"),
-            Kind::Draft => business_id(&self.business_ids, "COMMERCIAL_DOCUMENT"),
-            Kind::Dispute => self
-                .source_id
-                .as_deref()
-                .and_then(|s| Uuid::parse_str(s).ok()),
-        }?;
-        Some((kind, record))
+        target_of(
+            &self.operation,
+            self.source_id.as_deref(),
+            &self.business_ids,
+        )
     }
 }
 
@@ -402,6 +410,15 @@ struct Facts {
     carries_tax: HashSet<Uuid>,
     /// Draft documents that still exist: status and version.
     documents: HashMap<Uuid, (String, i64)>,
+}
+
+impl Facts {
+    /// Take in what another read found, for a scan that reads in chunks.
+    fn merge(&mut self, other: Facts) {
+        self.compensated.extend(other.compensated);
+        self.carries_tax.extend(other.carries_tax);
+        self.documents.extend(other.documents);
+    }
 }
 
 /// The compensation one row describes: the compensating record and, from the
@@ -773,19 +790,20 @@ pub async fn done_for_you(
             .and_then(|d| d.input_facts.get("agent_channel"))
             .and_then(Value::as_str)
             .unwrap_or("");
-        let target = e.target();
-        let compensation = target.and_then(|(_, record)| facts.compensated.get(&record));
-        let mine = followups.get(&e.approval_id);
-        let undone = mine.and_then(|list| list.iter().find(|(kind, _, _)| kind == "UNDONE"));
-        let reviewed = mine.and_then(|list| list.iter().find(|(kind, _, _)| kind == "REVIEWED"));
-        let (state, state_words) = match (target, compensation) {
-            (Some(_), Some(_)) if undone.is_some() => ("undone", "Undone"),
-            (Some((kind, _)), Some(_)) => kind.separately(),
-            _ if reviewed.is_some() => ("reviewed", "Reviewed"),
-            _ => ("done", "Done"),
-        };
-        let undo = undo_offer(ctx, target, compensation.is_some(), &facts);
         let mut item = Map::new();
+        let compensated = standing(
+            &mut item,
+            ctx,
+            e.target(),
+            &facts,
+            followups.get(&e.approval_id),
+            &names,
+        );
+        let (state, state_words) = compensated.unwrap_or(if item["reviewed"].is_null() {
+            ("done", "Done")
+        } else {
+            ("reviewed", "Reviewed")
+        });
         item.insert("approval_id".into(), json!(e.approval_id.to_string()));
         item.insert("operation".into(), json!(e.operation));
         item.insert(
@@ -808,46 +826,6 @@ pub async fn done_for_you(
         item.insert("rule".into(), rule);
         item.insert("state".into(), json!(state));
         item.insert("state_words".into(), json!(state_words));
-        item.insert(
-            "reviewed".into(),
-            reviewed.map_or(
-                Value::Null,
-                |(_, who, at)| json!({"by": person(Some(*who), &names), "at": iso(Some(*at))}),
-            ),
-        );
-        item.insert(
-            "undone".into(),
-            match (undone, compensation) {
-                (Some((_, who, at)), Some(c)) => json!({
-                    "by": person(Some(*who), &names),
-                    "at": iso(Some(*at)),
-                    "record": {"kind": target.map(|(k, _)| k.compensating_record()), "id": c.record_id.to_string()},
-                }),
-                _ => Value::Null,
-            },
-        );
-        item.insert(
-            "compensated".into(),
-            match (target, compensation) {
-                (Some((kind, _)), Some(c)) => json!({
-                    "by": person(c.by(), &names),
-                    "at": iso(c.at),
-                    "record": {"kind": kind.compensating_record(), "id": c.record_id.to_string()},
-                }),
-                _ => Value::Null,
-            },
-        );
-        item.insert("undo".into(), undo);
-        item.insert(
-            "record".into(),
-            target.map_or(Value::Null, |(kind, id)| {
-                json!({"kind": match kind {
-                    Kind::Journal => "journal",
-                    Kind::Draft => "document",
-                    Kind::Dispute => "open_item",
-                }, "id": id.to_string()})
-            }),
-        );
         items.push(Value::Object(item));
     }
     Ok(json!({
@@ -856,6 +834,81 @@ pub async fn done_for_you(
         "unreviewed": unreviewed,
         "window_days": WINDOW_DAYS,
     }))
+}
+
+/// What the records and the follow-ups say about one write that executed on
+/// its own, as the five fields every Done for you item and every such activity
+/// entry carries: `reviewed`, `undone`, `compensated`, `undo` and `record`.
+/// Returns the compensated state when the record is compensated, `None` while
+/// it stands.
+fn standing(
+    item: &mut Map<String, Value>,
+    ctx: &ResolvedExecutionContext,
+    target: Option<(Kind, Uuid)>,
+    facts: &Facts,
+    followups: Option<&Vec<(String, Uuid, DateTime<Utc>)>>,
+    names: &HashMap<Uuid, String>,
+) -> Option<(&'static str, &'static str)> {
+    let compensation = target.and_then(|(_, record)| facts.compensated.get(&record));
+    let undone = followups.and_then(|list| list.iter().find(|(kind, _, _)| kind == "UNDONE"));
+    let reviewed = followups.and_then(|list| list.iter().find(|(kind, _, _)| kind == "REVIEWED"));
+    item.insert(
+        "reviewed".into(),
+        reviewed.map_or(
+            Value::Null,
+            |(_, who, at)| json!({"by": person(Some(*who), names), "at": iso(Some(*at))}),
+        ),
+    );
+    item.insert(
+        "undone".into(),
+        match (undone, compensation) {
+            (Some((_, who, at)), Some(c)) => json!({
+                "by": person(Some(*who), names),
+                "at": iso(Some(*at)),
+                "record": {"kind": target.map(|(k, _)| k.compensating_record()), "id": c.record_id.to_string()},
+            }),
+            _ => Value::Null,
+        },
+    );
+    item.insert(
+        "compensated".into(),
+        match (target, compensation) {
+            (Some((kind, _)), Some(c)) => json!({
+                "by": person(c.by(), names),
+                "at": iso(c.at),
+                "record": {"kind": kind.compensating_record(), "id": c.record_id.to_string()},
+            }),
+            _ => Value::Null,
+        },
+    );
+    item.insert(
+        "undo".into(),
+        undo_offer(ctx, target, compensation.is_some(), facts),
+    );
+    item.insert(
+        "record".into(),
+        target.map_or(
+            Value::Null,
+            |(kind, id)| json!({"kind": kind.compensating_record(), "id": id.to_string()}),
+        ),
+    );
+    compensated_state(target, compensation, undone.is_some())
+}
+
+/// The state the records give a write that executed on its own, once its
+/// record is compensated: "undone" when a person's Undo produced the
+/// compensation, else the compensator's "separately" words. `None` while the
+/// record stands. One definition for Done for you and the activity log.
+fn compensated_state(
+    target: Option<(Kind, Uuid)>,
+    compensation: Option<&Compensation>,
+    undone: bool,
+) -> Option<(&'static str, &'static str)> {
+    match (target, compensation) {
+        (Some(_), Some(_)) if undone => Some(("undone", "Undone")),
+        (Some((kind, _)), Some(_)) => Some(kind.separately()),
+        _ => None,
+    }
 }
 
 /// The follow-ups of a set of approvals: kind, the person, when.
@@ -1337,6 +1390,9 @@ pub async fn acknowledge(
     })
     .await
 }
+
+mod log;
+pub use log::{ai_activity, Filter, Outcome, Position, Scan, CHANNELS};
 
 #[cfg(test)]
 mod tests;
