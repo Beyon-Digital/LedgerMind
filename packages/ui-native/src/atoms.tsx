@@ -387,6 +387,11 @@ export function NSwitch({
   onValueChange: (next: boolean) => void;
 }): React.JSX.Element {
   const { colors } = useTheme();
+  /** The off track is outlined in the tertiary text colour and the thumb takes
+   * it too, so both clear 3:1 against the page in either theme; the specification's
+   * border tones are decorative and do not. The thumb's side carries the state
+   * as well as the colours. */
+  const track = value ? colors.accentDefault : colors.textTertiary;
   return (
     <Pressable
       accessibilityRole="switch"
@@ -396,17 +401,19 @@ export function NSwitch({
         width: 44,
         height: 26,
         borderRadius: 13,
-        backgroundColor: value ? colors.accentDefault : colors.borderStrong,
-        padding: 3,
+        borderWidth: 2,
+        borderColor: track,
+        backgroundColor: value ? colors.accentDefault : colors.surfaceSecondary,
+        padding: 1,
         justifyContent: "center",
       }}
     >
       <View
         style={{
-          width: 20,
-          height: 20,
-          borderRadius: 10,
-          backgroundColor: "#ffffff",
+          width: 18,
+          height: 18,
+          borderRadius: 9,
+          backgroundColor: value ? colors.textInverse : colors.textTertiary,
           alignSelf: value ? "flex-end" : "flex-start",
         }}
       />

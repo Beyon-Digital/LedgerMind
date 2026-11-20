@@ -489,10 +489,12 @@ exports[`dark theme renders the shared components in the specification's palette
     style={
       {
         "backgroundColor": "#de7e56",
+        "borderColor": "#de7e56",
         "borderRadius": 13,
+        "borderWidth": 2,
         "height": 26,
         "justifyContent": "center",
-        "padding": 3,
+        "padding": 1,
         "width": 44,
       }
     }
@@ -501,10 +503,10 @@ exports[`dark theme renders the shared components in the specification's palette
       style={
         {
           "alignSelf": "flex-end",
-          "backgroundColor": "#ffffff",
-          "borderRadius": 10,
-          "height": 20,
-          "width": 20,
+          "backgroundColor": "#1a1917",
+          "borderRadius": 9,
+          "height": 18,
+          "width": 18,
         }
       }
     />
@@ -1162,10 +1164,12 @@ exports[`light theme renders the shared components in the specification's palett
     style={
       {
         "backgroundColor": "#b0502d",
+        "borderColor": "#b0502d",
         "borderRadius": 13,
+        "borderWidth": 2,
         "height": 26,
         "justifyContent": "center",
-        "padding": 3,
+        "padding": 1,
         "width": 44,
       }
     }
@@ -1175,9 +1179,9 @@ exports[`light theme renders the shared components in the specification's palett
         {
           "alignSelf": "flex-end",
           "backgroundColor": "#ffffff",
-          "borderRadius": 10,
-          "height": 20,
-          "width": 20,
+          "borderRadius": 9,
+          "height": 18,
+          "width": 18,
         }
       }
     />
