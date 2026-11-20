@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::*;
+use crate::finance::copilot::presets::RULE_CLOSED_PERIOD;
 use crate::finance::copilot::reach::registry::all_tools;
 use crate::finance::copilot::reach::ToolFacts;
 use crate::finance::workflow::types::{ApprovalState, PolicyDecisionRow, PolicyRuleRow};
@@ -841,12 +842,7 @@ fn the_documented_sentences_read_as_written() {
         .starts_with("Held: outside what Routine on its own"));
     assert!(over_cap.sentence().contains("5000.0000 INR"));
 
-    let closed = [rule_row(
-        RULE_CLOSED_PERIOD,
-        "Refuse writes into a period that is not open",
-        PolicyEffect::Deny,
-        json!([]),
-    )];
+    let closed = [closed_rule()];
     let refused = rule_words(
         "journal.post",
         Review::Policy,
@@ -1086,4 +1082,69 @@ fn nothing_on_the_model_path_calls_the_rule_words() {
             );
         }
     }
+}
+
+/// A rule that only shares a preset rule's key is never worded as that preset
+/// rule: the Autonomy screen would otherwise understate what runs on its own.
+#[test]
+fn a_rule_that_shares_a_preset_key_reads_from_its_own_data() {
+    let broad = rule_row(
+        RULE_ROUTINE_JOURNAL,
+        "Routine journals",
+        PolicyEffect::Allow,
+        json!([
+            {"op": "command_in", "values": ["journal.post", "journal.reverse", "payments.release"]},
+            {"op": "amount_lte", "currency": "INR", "value": "5000"}
+        ]),
+    );
+    let sentence = rule_sentence(&broad);
+    assert!(
+        sentence.starts_with("Done on its own: Routine journals."),
+        "{sentence}"
+    );
+    assert!(
+        sentence.contains("the amount is at most 5000.0000 INR"),
+        "{sentence}"
+    );
+    assert!(
+        sentence.contains(&lower_first(&operation_words("payments.release"))),
+        "{sentence}"
+    );
+    assert!(!sentence.contains("in an open period"), "{sentence}");
+
+    let allowed_closed = rule_row(
+        RULE_CLOSED_PERIOD,
+        "Closed periods are fine",
+        PolicyEffect::Allow,
+        json!([]),
+    );
+    let sentence = rule_sentence(&allowed_closed);
+    assert_eq!(
+        sentence,
+        "Done on its own: Closed periods are fine. No conditions are stated."
+    );
+
+    // The same keys with exactly the preset's rule read as the preset.
+    assert_eq!(
+        rule_sentence(&closed_rule()),
+        "Refused: writes into a period that is not open"
+    );
+    assert_eq!(
+        rule_sentence(&routine_rule("5000", "INR")),
+        "Done on its own: Post journals up to 5000.0000 INR in an open period"
+    );
+
+    // The activity log's wording follows the same rule.
+    let spec = json!({"decider": "policy"});
+    let words = rule_words(
+        "journal.post",
+        Review::Policy,
+        &decision_row(
+            PolicyEffect::Allow,
+            &[(RULE_ROUTINE_JOURNAL, PolicyEffect::Allow)],
+        ),
+        &spec,
+        &[broad],
+    );
+    assert_eq!(words.sentence(), "Done on its own: Routine journals");
 }

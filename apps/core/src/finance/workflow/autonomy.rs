@@ -22,6 +22,7 @@
 
 use std::collections::HashSet;
 
+use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, DatabaseTransaction, DbBackend, Statement};
 use serde_json::{json, Value};
@@ -40,7 +41,9 @@ use crate::finance::copilot::reach::registry::all_tools;
 use crate::finance::copilot::reach::Review;
 use crate::finance::copilot::readable;
 use crate::finance::workflow::policy::{self, DEFAULT_SET_NAME};
-use crate::finance::workflow::service::{bid, effect, envelope, EFFECT_POLICY_SET};
+use crate::finance::workflow::service::{
+    bid, effect, envelope, EFFECT_POLICY_SET, OP_POLICY_ACTIVATE, OP_POLICY_UPSERT,
+};
 use crate::finance::workflow::types::{PolicyEffect, PolicySetRow};
 use crate::render::{format_money, format_utc_isoformat, FOUR_PLACES};
 
@@ -166,6 +169,46 @@ fn author(set: &PolicySetRow) -> Option<Uuid> {
         .and_then(|id| Uuid::parse_str(id).ok())
 }
 
+/// Who made the active revision active, and when: the person and completion time
+/// of the latest succeeded command that activated it (`apply_preset`,
+/// `upsert_set` with `activate`, or `activate` on a draft), which is not the
+/// author and creation time of a draft activated later. A revision no such
+/// command activated (the gate's first-use default, a seeded set) falls back to
+/// its own author and creation time. The person is `None` when no person did it.
+async fn last_change(
+    tx: &DatabaseTransaction,
+    set: &PolicySetRow,
+) -> Result<(Option<Uuid>, Option<DateTime<Utc>>), CommandError> {
+    let row = tx
+        .query_one(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            format!(
+                "SELECT principal_kind, principal_id::text AS principal_id, completed_at \
+                 FROM command_receipts \
+                 WHERE state = 'SUCCEEDED' \
+                   AND operation IN ('{OP_APPLY_PRESET}', '{OP_POLICY_UPSERT}', '{OP_POLICY_ACTIVATE}') \
+                   AND result->>'policy_set_id' = $1 \
+                   AND COALESCE(result->>'status', 'ACTIVE') = 'ACTIVE' \
+                 ORDER BY completed_at DESC NULLS LAST, created_at DESC \
+                 LIMIT 1"
+            ),
+            [set.policy_set_id.to_string().into()],
+        ))
+        .await?;
+    let Some(row) = row else {
+        return Ok((author(set), set.created_at));
+    };
+    let kind = row.try_get::<String>("", "principal_kind")?;
+    let by = (kind == "USER")
+        .then(|| row.try_get::<String>("", "principal_id").ok())
+        .flatten()
+        .and_then(|id| Uuid::parse_str(&id).ok());
+    let at = row
+        .try_get::<Option<DateTime<Utc>>>("", "completed_at")?
+        .or(set.created_at);
+    Ok((by, at))
+}
+
 /// `reads/workflow/autonomy`: the active preset in words.
 ///
 /// `{preset, label, summary, revision, policy_set_id, changed_by_name,
@@ -174,9 +217,9 @@ fn author(set: &PolicySetRow) -> Option<Uuid> {
 /// active set's revision (0 when none is active) and is what
 /// [`apply_preset`] needs as `expected_policy_revision`. `cap` and `currency`
 /// are present only for "Routine on its own", the cap as a `format_money`
-/// string. `changed_by_name` and `changed_at` are the author and creation time
-/// of the active revision, which is when it was activated for every set a
-/// person applied or upserted active.
+/// string. `changed_by_name` and `changed_at` are the person who made the active
+/// revision active and when ([`last_change`]), so a draft activated later is
+/// attributed to the person who activated it, on that day.
 pub async fn autonomy(
     tx: &DatabaseTransaction,
     registry: &DbRegistry,
@@ -229,11 +272,12 @@ pub async fn autonomy(
         .await
         .map_err(|e| dependency("rules", e))?;
     let preset = presets::classify(&set, &rules);
-    let names = match author(&set) {
+    let (changed_by_user, changed_at) = last_change(tx, &set).await?;
+    let names = match changed_by_user {
         Some(user) => activity::names(registry, ctx.entity_id(), &HashSet::from([user])).await?,
         None => Default::default(),
     };
-    let changed_by = author(&set).and_then(|user| names.get(&user).cloned());
+    let changed_by = changed_by_user.and_then(|user| names.get(&user).cloned());
     let (cap, currency) = match &preset {
         Preset::RoutineOnItsOwn { cap, currency } => (json!(cap), json!(currency)),
         _ => (Value::Null, Value::Null),
@@ -245,7 +289,7 @@ pub async fn autonomy(
         "revision": set.revision,
         "policy_set_id": set.policy_set_id.to_string(),
         "changed_by_name": changed_by,
-        "changed_at": set.created_at.map(format_utc_isoformat),
+        "changed_at": changed_at.map(format_utc_isoformat),
         "cap": cap,
         "currency": currency,
         "base_currency": base,
@@ -365,8 +409,10 @@ fn stale() -> CommandError {
 /// its cap, a currency that is not the workspace's, and a missing or stale
 /// `expected_policy_revision`. Otherwise the preset's own builder makes the set
 /// (the cap already canonical) and [`policy::upsert_set`] activates it as the next
-/// revision. Two people applying at once serialise on the workspace's policy
-/// lock, so the second sees the first's revision and is refused as stale.
+/// revision. Every writer of the `default` set (this command, `upsert_set`,
+/// `activate`, the gate's first-use creation) takes [`policy::lock_set_name`], so
+/// two people applying at once serialise, and the second sees the first's
+/// revision and is refused as stale.
 pub async fn apply_preset(
     registry: &DbRegistry,
     ctx: &ResolvedExecutionContext,
@@ -399,13 +445,9 @@ pub async fn apply_preset(
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
             let ctx = &inv.context;
-            let lock = format!("policy-set:{}:{DEFAULT_SET_NAME}", ctx.entity_id());
-            tx.query_one(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))::text AS locked",
-                [lock.into()],
-            ))
-            .await?;
+            policy::lock_set_name(tx, ctx.entity_id(), DEFAULT_SET_NAME)
+                .await
+                .map_err(CommandError::from)?;
             let new_set = match &plan {
                 Plan::ReviewEverything => presets::review_everything(),
                 Plan::Routine { cap, currency } => {

@@ -124,6 +124,12 @@ async fn surface_examples_hold_against_real_postgres() {
     cases::an_accept_settles_the_suggestion_only_when_the_journal_posted(reg, &world).await;
     cases::reading_needs_you_writes_nothing(reg, &world).await;
     cases::the_autonomy_settings_read_writes_nothing(reg, &world).await;
+    cases::a_draft_activated_later_is_attributed_to_who_activated_it(reg, &world).await;
+    cases::writers_of_the_default_set_serialise(reg, &world).await;
+    cases::coming_up_dates_in_the_workspace_zone(reg, &world).await;
+    let fixture = harness.pool_tenant("surface-fresh").await;
+    let fresh = cases::provision(reg, fixture.tenant_id, &fixture.schema).await;
+    cases::a_first_ai_write_and_a_first_preset_do_not_graft(reg, &fresh).await;
     harness.shutdown().await;
 }
 

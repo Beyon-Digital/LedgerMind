@@ -171,6 +171,28 @@ pub fn rules_digest(rules: &[NewPolicyRule]) -> String {
     digest::content_digest(&material)
 }
 
+/// Serialise every writer of one `(entity, name)` policy set for the rest of the
+/// transaction: a transaction-scoped advisory lock keyed on the pair.
+///
+/// `upsert_set` derives the next revision from the highest stored one, so two
+/// writers that both read the same highest revision would pick the same set
+/// identity, and the loser would graft its rules onto the winner's row. Every
+/// path that creates, activates or first-creates a revision of a set takes this
+/// lock before it reads, so the second writer sees the first one's revision.
+/// The lock is re-entrant within one transaction.
+pub async fn lock_set_name(
+    tx: &DatabaseTransaction,
+    entity_id: Uuid,
+    name: &str,
+) -> Result<(), WorkflowError> {
+    tx.query_one(stmt(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))::text AS locked",
+        vec![format!("policy-set:{entity_id}:{name}").into()],
+    ))
+    .await?;
+    Ok(())
+}
+
 /// Create a new revision of `(entity, name)` with its rules. When
 /// `input.activate`, the previous ACTIVE revision retires in the same tx —
 /// at most one ACTIVE revision per (entity, name), enforced by the unique
@@ -181,6 +203,7 @@ pub async fn upsert_set(
     input: &NewPolicySet,
 ) -> Result<PolicySetRow, WorkflowError> {
     let name = check_token(&input.name, "policy_set_name", MAX_NAME_LEN)?;
+    lock_set_name(tx, ctx.entity_id(), &name).await?;
     let revision: i32 = {
         let row = tx
             .query_one(stmt(
@@ -347,6 +370,7 @@ async fn ensure_default_set(
     tx: &DatabaseTransaction,
     ctx: &ResolvedExecutionContext,
 ) -> Result<Option<PolicySetRow>, WorkflowError> {
+    lock_set_name(tx, ctx.entity_id(), DEFAULT_SET_NAME).await?;
     let ever = tx
         .query_one(stmt(
             "SELECT 1 AS one FROM policy_sets WHERE entity_id = $1::uuid AND name = $2 LIMIT 1",
@@ -418,6 +442,7 @@ pub async fn activate(
     name: &str,
     revision: i32,
 ) -> Result<PolicySetRow, WorkflowError> {
+    lock_set_name(tx, ctx.entity_id(), name).await?;
     let target = get_set(tx, ctx.entity_id(), name, revision)
         .await?
         .ok_or_else(|| WorkflowError::not_found("policy_sets", format!("{name}@{revision}")))?;

@@ -2016,6 +2016,21 @@ async fn automation(reg: &DbRegistry, world: &World) -> Uuid {
 }
 
 async fn park_proposal(reg: &DbRegistry, tctx: &TenantContext, run: Uuid) -> Uuid {
+    park_proposal_until(
+        reg,
+        tctx,
+        run,
+        chrono::Utc::now() + chrono::Duration::hours(1),
+    )
+    .await
+}
+
+async fn park_proposal_until(
+    reg: &DbRegistry,
+    tctx: &TenantContext,
+    run: Uuid,
+    expires_at: chrono::DateTime<chrono::Utc>,
+) -> Uuid {
     let call = conv_store::create_tool_call(reg, tctx, run, "journal.post", None, json!({}))
         .await
         .expect("a tool call");
@@ -2032,7 +2047,7 @@ async fn park_proposal(reg: &DbRegistry, tctx: &TenantContext, run: Uuid) -> Uui
                 "amount": "5.0000",
                 "currency": "USD",
             }})),
-            expires_at: Some(chrono::Utc::now() + chrono::Duration::hours(1)),
+            expires_at: Some(expires_at),
         },
     )
     .await
@@ -5087,4 +5102,601 @@ pub async fn the_autonomy_settings_read_writes_nothing(reg: &DbRegistry, world: 
     }
     assert_eq!(policy_state(reg, world).await, before);
     assert_eq!(count(reg, world, "command_receipts").await, receipts);
+}
+
+// ---------------------------------------------------------------------------
+// 3g review: who activated a set, custom rules in their own words, writers of
+// the default set serialising, and Coming up in the workspace's time zone
+// ---------------------------------------------------------------------------
+
+/// Run statements in one transaction with row-level triggers and foreign keys
+/// off, so a fixture can set exactly the facts a read looks at.
+async fn as_replica(reg: &DbRegistry, world: &World, statements: Vec<String>) {
+    let conn = reg.dedicated_tenant_pool_connection().await.expect("conn");
+    let tx = conn.begin().await.expect("begin");
+    tx.execute_unprepared(&format!(
+        "SET LOCAL search_path TO \"{}\", public",
+        world.env.schema
+    ))
+    .await
+    .expect("search_path");
+    tx.execute_unprepared("SET LOCAL session_replication_role = replica")
+        .await
+        .expect("replica role");
+    for sql in statements {
+        tx.execute_unprepared(&sql)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    tx.commit().await.expect("commit");
+}
+
+fn one_rule(key: &str, effect: PolicyEffect, condition: Json) -> NewPolicyRule {
+    NewPolicyRule {
+        rule_key: key.into(),
+        name: format!("Rule {key}"),
+        ordinal: 1,
+        effect,
+        condition,
+        approval_spec: None,
+    }
+}
+
+/// Revisions of the `default` set whose stored digest is not the digest of the
+/// rules stored under it: a set another writer's rules were grafted onto.
+async fn grafted_revisions(reg: &DbRegistry, world: &World) -> Vec<i64> {
+    use core_lib::finance::workflow::policy;
+    let sets = json_rows(
+        reg,
+        &format!(
+            "SELECT policy_set_id::text AS id, revision, rules_digest \
+             FROM \"{}\".policy_sets WHERE name = 'default' ORDER BY revision",
+            world.env.schema
+        ),
+    )
+    .await;
+    let conn = reg.dedicated_tenant_pool_connection().await.expect("conn");
+    let tx = conn.begin().await.expect("begin");
+    tx.execute_unprepared(&format!(
+        "SET LOCAL search_path TO \"{}\", public",
+        world.env.schema
+    ))
+    .await
+    .expect("search_path");
+    let mut grafted = Vec::new();
+    for set in &sets {
+        let id = Uuid::parse_str(set["id"].as_str().unwrap()).unwrap();
+        let rules: Vec<NewPolicyRule> = policy::rules_for(&tx, &id)
+            .await
+            .expect("rules")
+            .into_iter()
+            .map(|r| NewPolicyRule {
+                rule_key: r.rule_key,
+                name: r.name,
+                ordinal: r.ordinal,
+                effect: r.effect,
+                condition: r.condition,
+                approval_spec: r.approval_spec,
+            })
+            .collect();
+        if set["rules_digest"].as_str() != Some(policy::rules_digest(&rules).as_str()) {
+            grafted.push(set["revision"].as_i64().unwrap());
+        }
+    }
+    tx.rollback().await.expect("rollback");
+    grafted
+}
+
+/// A draft activated later is attributed to the person who activated it, on the
+/// day they did (requirement 5.1), and a Custom set's rules read from their own
+/// conditions: a rule that shares a preset rule's key is never worded as that
+/// preset rule (requirement 5.5).
+pub async fn a_draft_activated_later_is_attributed_to_who_activated_it(
+    reg: &DbRegistry,
+    world: &World,
+) {
+    use chrono::{DateTime, Utc};
+    let before = autonomy_read(reg, world, Who::Owner).await;
+    let custom = NewPolicySet {
+        name: presets::review_everything().name,
+        description: None,
+        default_effect: PolicyEffect::RequireApproval,
+        rules: vec![
+            NewPolicyRule {
+                ordinal: 1,
+                ..one_rule(presets::RULE_CLOSED_PERIOD, PolicyEffect::Allow, json!([]))
+            },
+            NewPolicyRule {
+                ordinal: 2,
+                ..one_rule(
+                    presets::RULE_ROUTINE_JOURNAL,
+                    PolicyEffect::Allow,
+                    json!([
+                        {"op": "command_in",
+                         "values": ["journal.post", "journal.reverse", "payments.release"]},
+                        {"op": "amount_lte", "currency": "USD", "value": "5000"}
+                    ]),
+                )
+            },
+        ],
+        activate: false,
+    };
+    let exec = workflow_service::upsert_policy_set(
+        reg,
+        &world.owner.ctx,
+        &format!("draft-{}", Uuid::new_v4()),
+        custom,
+    )
+    .await
+    .expect("the draft is stored");
+    let (Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. }) = exec;
+    assert_eq!(receipt.state.as_str(), "SUCCEEDED", "{receipt:?}");
+    let revision = receipt.result.expect("a result")["revision"]
+        .as_i64()
+        .expect("a revision");
+
+    // A draft changes nothing the read shows.
+    let drafted = autonomy_read(reg, world, Who::Owner).await;
+    assert_eq!(drafted["revision"], before["revision"]);
+    assert_eq!(drafted["changed_at"], before["changed_at"]);
+    assert_eq!(drafted["changed_by_name"], before["changed_by_name"]);
+
+    // A second owner activates it later.
+    let second = Uuid::new_v4();
+    let scopes = OWNER_SCOPES
+        .iter()
+        .map(|s| format!("'{s}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    reg.catalog
+        .execute_unprepared(&format!(
+            "INSERT INTO global_catalog.users (id,email,password_hash,first_name,last_name) \
+             VALUES ('{second}','{second}@surface.test','!external-auth','Olive','Owner')"
+        ))
+        .await
+        .expect("second owner user");
+    reg.catalog
+        .execute_unprepared(&format!(
+            "INSERT INTO global_catalog.entity_memberships (entity_id,user_id,role,granted_scopes) \
+             VALUES ('{}','{second}','COMPANY_OWNER',ARRAY[{scopes}]::text[])",
+            world.env.entity_id
+        ))
+        .await
+        .expect("second owner membership");
+    let second = member(reg, &world.env, second, OWNER_SCOPES).await;
+    assert!(second.ctx.has_capability("policy:manage"));
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    let exec = workflow_service::activate_policy_set(
+        reg,
+        &second.ctx,
+        &format!("activate-{}", Uuid::new_v4()),
+        "default",
+        revision as i32,
+    )
+    .await
+    .expect("the draft activates");
+    let (Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. }) = exec;
+    assert_eq!(receipt.state.as_str(), "SUCCEEDED", "{receipt:?}");
+
+    let read = autonomy_read(reg, world, Who::Owner).await;
+    assert_eq!(read["revision"], json!(revision));
+    assert_eq!(read["preset"], json!("custom"));
+    assert_eq!(
+        read["changed_by_name"],
+        json!("Olive Owner"),
+        "the person who activated it, not the one who drafted it"
+    );
+    let changed_at: DateTime<Utc> = read["changed_at"]
+        .as_str()
+        .expect("a time")
+        .parse()
+        .expect("an instant");
+    let drafted_at: DateTime<Utc> = json_rows(
+        reg,
+        &format!(
+            "SELECT created_at FROM \"{}\".policy_sets WHERE name = 'default' AND revision = {revision}",
+            world.env.schema
+        ),
+    )
+    .await[0]["created_at"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .expect("an instant");
+    assert!(
+        changed_at > drafted_at,
+        "changed_at {changed_at} is the activation, after the draft {drafted_at}"
+    );
+
+    let rules = read["rules"].as_array().expect("rules");
+    assert_eq!(rules.len(), 2);
+    assert_eq!(
+        rules[0]["words"],
+        json!("Done on its own: Rule closed-period. No conditions are stated.")
+    );
+    let routine = rules[1]["words"].as_str().expect("words");
+    assert!(
+        routine.starts_with("Done on its own: Rule routine-journal. Applies when "),
+        "{routine}"
+    );
+    assert!(
+        routine.contains("the amount is at most 5000.0000 USD"),
+        "{routine}"
+    );
+    assert!(!routine.contains("in an open period"), "{routine}");
+    assert!(!routine.contains("not open"), "{routine}");
+
+    // Leave the workspace on the owner's preset again.
+    apply_as(
+        reg,
+        &world.owner.ctx,
+        "review_everything",
+        None,
+        None,
+        Some(revision),
+    )
+    .await
+    .expect("the owner restores a preset");
+    let restored = autonomy_read(reg, world, Who::Owner).await;
+    assert_eq!(restored["preset"], json!("review_everything"));
+    assert_ne!(restored["changed_by_name"], json!("Olive Owner"));
+}
+
+/// Every writer of the `default` set takes the same lock before it reads the
+/// highest revision, so racing writers never pick one revision and graft rules
+/// onto each other's row: revisions stay contiguous, each set's digest is the
+/// digest of its own rules, and exactly the newest is active.
+pub async fn writers_of_the_default_set_serialise(reg: &DbRegistry, world: &World) {
+    for round in 0..6 {
+        let current = current_revision(reg, world).await;
+        let custom = NewPolicySet {
+            name: presets::review_everything().name,
+            description: None,
+            default_effect: PolicyEffect::RequireApproval,
+            rules: vec![one_rule(
+                "race-custom",
+                PolicyEffect::RequireApproval,
+                json!([{"op": "command_in", "values": ["journal.post"]}]),
+            )],
+            activate: true,
+        };
+        let upsert_key = format!("race-{round}-{}", Uuid::new_v4());
+        let (applied, upserted) = tokio::join!(
+            apply_as(
+                reg,
+                &world.owner.ctx,
+                "routine_on_its_own",
+                Some("2000.0000"),
+                Some("USD"),
+                Some(current)
+            ),
+            workflow_service::upsert_policy_set(reg, &world.owner.ctx, &upsert_key, custom)
+        );
+        upserted.expect("the upsert commits");
+        if let Err(refused) = applied {
+            assert_eq!(
+                (refused.code(), refused.reason()),
+                ("VERSION_CONFLICT", autonomy::STALE_POLICY_REVISION),
+                "a preset that lost the race is refused as stale"
+            );
+        }
+    }
+    let state = policy_state(reg, world).await;
+    let revisions: Vec<i64> = state
+        .iter()
+        .map(|r| r["revision"].as_i64().unwrap())
+        .collect();
+    assert_eq!(
+        revisions,
+        (1..=revisions.len() as i64).collect::<Vec<_>>(),
+        "revisions are contiguous"
+    );
+    let active: Vec<i64> = state
+        .iter()
+        .filter(|r| r["status"] == json!("ACTIVE"))
+        .map(|r| r["revision"].as_i64().unwrap())
+        .collect();
+    assert_eq!(active, vec![*revisions.last().unwrap()]);
+    assert_eq!(grafted_revisions(reg, world).await, Vec::<i64>::new());
+}
+
+/// A first AI write (the gate creates "Review everything") racing a first
+/// "Routine on its own" on a workspace with no set: one revision results, the
+/// rules in it are the winner's own, and the loser is refused as stale or reads
+/// the winner's set. Takes a workspace of its own, since it clears the policy
+/// tables between rounds.
+pub async fn a_first_ai_write_and_a_first_preset_do_not_graft(reg: &DbRegistry, world: &World) {
+    for round in 0..4 {
+        as_replica(
+            reg,
+            world,
+            vec![
+                "DELETE FROM policy_decisions".into(),
+                "DELETE FROM policy_rules".into(),
+                "DELETE FROM policy_sets".into(),
+            ],
+        )
+        .await;
+        let (gate, applied) = tokio::join!(
+            ai_journal(reg, world, 40_000_000),
+            apply_as(
+                reg,
+                &world.owner.ctx,
+                "routine_on_its_own",
+                Some("3000.0000"),
+                Some("USD"),
+                Some(0)
+            )
+        );
+        assert_eq!(gate.verdict, ActVerdict::Held, "round {round}: {gate:?}");
+        if let Err(refused) = applied {
+            assert_eq!(
+                (refused.code(), refused.reason()),
+                ("VERSION_CONFLICT", autonomy::STALE_POLICY_REVISION),
+                "round {round}"
+            );
+        }
+        let state = policy_state(reg, world).await;
+        assert_eq!(
+            state.len(),
+            1,
+            "round {round}: one first revision: {state:?}"
+        );
+        assert_eq!(
+            grafted_revisions(reg, world).await,
+            Vec::<i64>::new(),
+            "round {round}: no rules grafted onto another writer's set: {state:?}"
+        );
+        let read = autonomy_read(reg, world, Who::Owner).await;
+        assert_ne!(read["preset"], json!("custom"), "round {round}: {read}");
+    }
+}
+
+/// The workspace clock reads the entity profile's time zone and falls back to
+/// UTC for one Postgres does not know; the two expiry sources and the statement
+/// source then date their rows in that zone, across midnight UTC.
+pub async fn coming_up_dates_in_the_workspace_zone(reg: &DbRegistry, world: &World) {
+    use chrono::{NaiveDate, TimeZone, Utc};
+    let s = &world.env.schema;
+    let entity = world.env.entity_id;
+    let set_zone = |zone: &'static str| async move {
+        reg.tenant_pool
+            .execute_unprepared(&format!(
+                "UPDATE \"{s}\".legal_entity_profile SET accounting_timezone = '{zone}'"
+            ))
+            .await
+            .expect("the zone is set");
+    };
+    let read_clock = || async {
+        let conn = reg.dedicated_tenant_pool_connection().await.expect("conn");
+        let tx = conn.begin().await.expect("begin");
+        tx.execute_unprepared(&format!("SET LOCAL search_path TO \"{s}\", public"))
+            .await
+            .expect("search_path");
+        let clock = coming_up::clock(&tx, &world.owner.ctx)
+            .await
+            .expect("the clock reads");
+        tx.commit().await.expect("commit");
+        clock
+    };
+    let local_today = |zone: &'static str| async move {
+        json_rows(
+            reg,
+            &format!("SELECT (NOW() AT TIME ZONE '{zone}')::date::text AS d"),
+        )
+        .await[0]["d"]
+            .as_str()
+            .unwrap()
+            .parse::<NaiveDate>()
+            .unwrap()
+    };
+
+    set_zone("Asia/Kolkata").await;
+    let (early, clock, late) = (
+        local_today("Asia/Kolkata").await,
+        read_clock().await,
+        local_today("Asia/Kolkata").await,
+    );
+    assert_eq!(clock.timezone, "Asia/Kolkata");
+    assert!(
+        clock.today == early || clock.today == late,
+        "today {} is Kolkata's date",
+        clock.today
+    );
+    set_zone("Not/AZone").await;
+    let clock = read_clock().await;
+    assert_eq!(
+        clock.timezone, "UTC",
+        "a zone Postgres does not know reads as UTC"
+    );
+    set_zone("Asia/Kolkata").await;
+
+    // Rows that fall either side of midnight UTC and of midnight in Kolkata.
+    let tctx = &world.owner.tctx;
+    let approval = fabricate_held(reg, world, "journal.post", world.owner.user, "zone", true)
+        .await
+        .key
+        .trim_start_matches("approval:")
+        .to_string();
+    let convo = conv_store::create_conversation(reg, tctx, Some("zone"))
+        .await
+        .expect("a conversation");
+    let run = conv_store::create_run(
+        reg,
+        tctx,
+        convo.id,
+        conv_store::NewRun {
+            mode: RunMode::Act,
+            provider_id: None,
+            model_id: None,
+            step_budget: 4,
+            tool_call_budget: 4,
+            token_budget: None,
+            deadline: None,
+            idempotency_key: None,
+            profile: None,
+        },
+    )
+    .await
+    .expect("a run");
+    // Dates are relative to the real day, since the approval and proposal reads
+    // drop what has already lapsed by the database's own clock. `d` is a UTC
+    // day a few days out: 20:30 UTC is 02:00 the next day in Kolkata, 19:00 UTC
+    // is 00:30 the next day.
+    let today = Utc::now().date_naive();
+    let d = today + chrono::Duration::days(3);
+    let approval_expires = format!("{d} 20:30:00+00");
+    let proposal_expires = Utc.from_utc_datetime(
+        &(d + chrono::Duration::days(1))
+            .and_hms_opt(19, 0, 0)
+            .unwrap(),
+    );
+    let proposal = park_proposal_until(reg, tctx, run.id, proposal_expires).await;
+    // A statement committed at 20:00 UTC the day before the stale line is one
+    // day inside the 35 days in Kolkata (local date: the stale line itself) and
+    // one day outside in UTC.
+    let stale_line = today - chrono::Duration::days(coming_up::STALE_STATEMENT_DAYS);
+    let committed_at = format!("{} 20:00:00+00", stale_line - chrono::Duration::days(1));
+    reg.tenant_pool
+        .execute_unprepared(&format!(
+            "UPDATE \"{s}\".ai_runs SET status = 'awaiting_approval', updated_at = NOW() \
+             WHERE id = '{}'",
+            run.id
+        ))
+        .await
+        .expect("the run parks awaiting approval");
+    let account = Uuid::new_v4();
+    let command = Uuid::new_v4();
+    as_replica(
+        reg,
+        world,
+        vec![
+            format!(
+                "UPDATE approvals SET expires_at = '{approval_expires}' \
+                 WHERE approval_id = '{approval}'"
+            ),
+            format!(
+                "INSERT INTO bank_accounts (bank_account_id, entity_id, account_key, display_name, \
+                 currency, external_ref_masked, connector, posting_role, status, opened_command_id, \
+                 opened_by_kind, opened_by_id) \
+                 VALUES ('{account}','{entity}','zone-acct','Zone Account','USD','xxxx','MANUAL', \
+                 'LEDGER','ACTIVE','{command}','USER','{}')",
+                world.owner.user
+            ),
+            format!(
+                "INSERT INTO bank_imports (import_id, entity_id, bank_account_id, source_kind, \
+                 source_name, source_sha256, content, content_bytes, parser_name, parser_version, \
+                 mapping, status, staged_command_id, staged_by_kind, staged_by_id, committed_at) \
+                 VALUES ('{}','{entity}','{account}','CSV','zone-import','{:064x}','\\x00',1, \
+                 'csv',1,'{{}}','COMMITTED','{command}','USER','{}','{committed_at}')",
+                Uuid::new_v4(),
+                1u64,
+                world.owner.user
+            ),
+        ],
+    )
+    .await;
+
+    let on = |zone: &str| Clock {
+        timezone: zone.into(),
+        today,
+        now: Utc::now(),
+    };
+    let dated = |read: &Json| -> BTreeSet<(String, String, String)> {
+        read["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| {
+                [
+                    coming_up::KIND_APPROVAL_EXPIRING,
+                    coming_up::KIND_PROPOSAL_EXPIRING,
+                    coming_up::KIND_EXPECTED_BANK_STATEMENT,
+                ]
+                .iter()
+                .any(|k| i["kind"] == json!(k))
+                    && [
+                        approval.as_str(),
+                        &proposal.to_string(),
+                        &account.to_string(),
+                    ]
+                    .contains(&i["id"].as_str().unwrap())
+            })
+            .map(|i| {
+                (
+                    i["kind"].as_str().unwrap().to_string(),
+                    i["id"].as_str().unwrap().to_string(),
+                    i["date"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    };
+    let day = |offset: i64| (d + chrono::Duration::days(offset)).to_string();
+    let expect = |approval_on: String, proposal_on: String, statement_on: Option<String>| {
+        let mut rows = BTreeSet::from([
+            (
+                coming_up::KIND_APPROVAL_EXPIRING.to_string(),
+                approval.clone(),
+                approval_on,
+            ),
+            (
+                coming_up::KIND_PROPOSAL_EXPIRING.to_string(),
+                proposal.to_string(),
+                proposal_on,
+            ),
+        ]);
+        if let Some(on) = statement_on {
+            rows.insert((
+                coming_up::KIND_EXPECTED_BANK_STATEMENT.to_string(),
+                account.to_string(),
+                on,
+            ));
+        }
+        rows
+    };
+
+    let kolkata = coming_up_read(reg, world, Who::Owner, &on("Asia/Kolkata"), 14)
+        .await
+        .expect("coming up reads in Kolkata");
+    assert_eq!(
+        dated(&kolkata),
+        expect(day(1), day(2), None),
+        "dated in Kolkata, where the statement is still fresh: {kolkata}"
+    );
+    let utc = coming_up_read(reg, world, Who::Owner, &on("UTC"), 14)
+        .await
+        .expect("coming up reads in UTC");
+    assert_eq!(
+        dated(&utc),
+        expect(day(0), day(1), Some(today.to_string())),
+        "the same rows dated in UTC, where the statement is stale: {utc}"
+    );
+
+    // A chat proposal is its owner's alone; the statement is the workspace's.
+    let other = coming_up_read(reg, world, Who::Manager, &on("UTC"), 14)
+        .await
+        .expect("coming up reads for another member");
+    let seen = dated(&other);
+    assert!(
+        seen.iter()
+            .all(|(kind, _, _)| kind != coming_up::KIND_PROPOSAL_EXPIRING),
+        "a chat proposal is its owner's alone: {other}"
+    );
+    assert!(seen.contains(&(
+        coming_up::KIND_EXPECTED_BANK_STATEMENT.to_string(),
+        account.to_string(),
+        today.to_string()
+    )));
+
+    set_zone("UTC").await;
+    as_replica(
+        reg,
+        world,
+        vec![
+            "DELETE FROM bank_imports WHERE source_name = 'zone-import'".into(),
+            "DELETE FROM bank_accounts WHERE account_key = 'zone-acct'".into(),
+            format!("DELETE FROM approvals WHERE approval_id = '{approval}'"),
+        ],
+    )
+    .await;
 }

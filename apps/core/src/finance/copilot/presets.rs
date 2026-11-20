@@ -203,6 +203,37 @@ pub fn classify_rules(default_effect: PolicyEffect, rules: &[PolicyRuleRow]) -> 
     }
 }
 
+/// Is this stored rule exactly the rule a preset's builder writes under its key
+/// (same effect, condition and approval spec; the name and position are the
+/// set's business, and [`classify`] judges the set as a whole)? A rule that only
+/// shares a preset rule's key is not, so it must not be worded as one.
+pub fn is_preset_rule(rule: &PolicyRuleRow) -> bool {
+    let built = match rule.rule_key.as_str() {
+        RULE_CLOSED_PERIOD => routine_on_its_own("1", "XXX"),
+        RULE_ROUTINE_JOURNAL => {
+            let Some((cap, currency)) = routine_terms(std::slice::from_ref(rule)) else {
+                return false;
+            };
+            let Ok(amount) = Decimal::from_str_exact(&cap) else {
+                return false;
+            };
+            if amount.round_dp(FOUR_PLACES) != amount {
+                return false;
+            }
+            routine_on_its_own(&cap, &currency)
+        }
+        _ => return false,
+    };
+    built.is_ok_and(|set| {
+        set.rules.iter().any(|b| {
+            b.rule_key == rule.rule_key
+                && b.effect == rule.effect
+                && b.condition == rule.condition
+                && b.approval_spec == rule.approval_spec
+        })
+    })
+}
+
 /// Judge a stored policy set: [`classify_rules`] over its default effect and
 /// rules, and only when the digest the set stored is the digest of those rules,
 /// so a set whose recorded digest does not match its rules is Custom.
@@ -264,6 +295,57 @@ mod tests {
                 PresetError::InvalidCurrency
             );
         }
+    }
+
+    #[test]
+    fn only_the_exact_preset_rule_is_a_preset_rule() {
+        use serde_json::json;
+        let rows = |cap: &str| {
+            let set = routine_on_its_own(cap, "INR").unwrap();
+            set.rules
+                .into_iter()
+                .map(|r| PolicyRuleRow {
+                    rule_id: uuid::Uuid::nil(),
+                    policy_set_id: uuid::Uuid::nil(),
+                    ordinal: r.ordinal,
+                    effect: r.effect,
+                    rule_key: r.rule_key,
+                    name: r.name,
+                    condition: r.condition,
+                    approval_spec: r.approval_spec,
+                    created_at: None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for rule in rows("5000.0000") {
+            assert!(is_preset_rule(&rule), "{rule:?}");
+        }
+        let mut broader = rows("5000.0000")[1].clone();
+        broader.condition = json!([
+            {"op": "command_in", "values": ["journal.post", "payments.release"]},
+            {"op": "amount_lte", "currency": "INR", "value": "5000.0000"},
+            {"op": "fact_eq", "path": "period_open", "value": true}
+        ]);
+        assert!(!is_preset_rule(&broader));
+        let mut no_period = rows("5000.0000")[1].clone();
+        no_period.condition = json!([
+            {"op": "command_in", "values": ["journal.post"]},
+            {"op": "amount_lte", "currency": "INR", "value": "5000.0000"}
+        ]);
+        assert!(!is_preset_rule(&no_period));
+        let mut allowed = rows("5000.0000")[0].clone();
+        allowed.effect = PolicyEffect::Allow;
+        assert!(!is_preset_rule(&allowed));
+        let mut precise = rows("5000.0000")[1].clone();
+        precise.condition = json!([
+            {"op": "command_in", "values": ["journal.post"]},
+            {"op": "amount_lte", "currency": "INR", "value": "5000.00001"},
+            {"op": "fact_eq", "path": "period_open", "value": true}
+        ]);
+        assert!(!is_preset_rule(&precise));
+        let mut other = rows("5000.0000")[1].clone();
+        other.rule_key = "something-else".into();
+        assert!(!is_preset_rule(&other));
     }
 
     // ---- Property 21 ------------------------------------------------------

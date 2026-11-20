@@ -24,8 +24,9 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::finance::copilot::act_gate::is_floor_operation;
+use crate::finance::copilot::activity::operation_words;
 use crate::finance::copilot::grounding::GroundingError;
-use crate::finance::copilot::presets::{self, Preset, RULE_CLOSED_PERIOD, RULE_ROUTINE_JOURNAL};
+use crate::finance::copilot::presets::{self, Preset, RULE_ROUTINE_JOURNAL};
 use crate::finance::copilot::reach::registry;
 use crate::finance::copilot::reach::{Review, Undo};
 use crate::finance::workflow::types::{
@@ -724,33 +725,158 @@ fn routine_phrase(rule: &PolicyRuleRow) -> String {
     }
 }
 
-/// How a fired rule reads. The preset rules are rebuilt from their conditions,
-/// so a set written before caps were canonicalised still reads correctly; any
-/// other rule reads as its stored name.
+/// How a fired rule reads. A rule is worded as a preset rule only when it is
+/// exactly what the preset's builder writes under its key, rebuilt from its
+/// condition so a set written before caps were canonicalised still reads
+/// correctly. A rule that merely shares the key reads as its stored name, and a
+/// key with no stored rule reads as "a workspace rule".
 fn rule_phrase(key: &str, rules: &[PolicyRuleRow]) -> String {
-    let rule = rules.iter().find(|r| r.rule_key == key);
-    match (key, rule) {
-        (RULE_ROUTINE_JOURNAL, Some(rule)) => routine_phrase(rule),
-        (RULE_CLOSED_PERIOD, _) => "writes into a period that is not open".to_string(),
-        (_, Some(rule)) => rule.name.clone(),
-        (_, None) => "a workspace rule".to_string(),
+    let Some(rule) = rules.iter().find(|r| r.rule_key == key) else {
+        return "a workspace rule".to_string();
+    };
+    if !presets::is_preset_rule(rule) {
+        return rule.name.clone();
     }
+    match key {
+        RULE_ROUTINE_JOURNAL => routine_phrase(rule),
+        _ => "writes into a period that is not open".to_string(),
+    }
+}
+
+/// A comparison's phrase, from the condition's own operator.
+fn comparison_words(op: &str) -> &'static str {
+    match op {
+        "amount_gte" => "at least",
+        "amount_gt" => "more than",
+        "amount_lte" => "at most",
+        _ => "less than",
+    }
+}
+
+fn strings(cond: &Value, key: &str) -> String {
+    cond.get(key)
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default()
+}
+
+fn text(cond: &Value, key: &str) -> String {
+    cond.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn fact_value(cond: &Value) -> String {
+    match cond.get("value") {
+        Some(Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+        None => String::new(),
+    }
+}
+
+/// One stored condition in words, from the condition's own operator and data.
+fn condition_words(cond: &Value) -> String {
+    let op = cond.get("op").and_then(Value::as_str).unwrap_or_default();
+    match op {
+        "command_in" => {
+            let ops: Vec<String> = cond
+                .get("values")
+                .and_then(Value::as_array)
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|op| lower_first(&operation_words(op)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            format!("the change is one of: {}", ops.join(", "))
+        }
+        "channel_in" => format!("it arrives through {}", strings(cond, "values")),
+        "principal_kind_in" => format!("it is made by {}", strings(cond, "values")),
+        "capability" => format!("the caller holds {}", text(cond, "value")),
+        "scope" => format!("the workspace holds {}", text(cond, "value")),
+        "target_kind_in" => format!("it changes {}", strings(cond, "values")),
+        "book_scoped" => {
+            if cond.get("value").and_then(Value::as_bool) == Some(true) {
+                "it belongs to one book".to_string()
+            } else {
+                "it belongs to no one book".to_string()
+            }
+        }
+        "amount_gte" | "amount_gt" | "amount_lte" | "amount_lt" => {
+            let amount = dec(cond, "value")
+                .map(|v| format_money(&v))
+                .unwrap_or_else(|| text(cond, "value"));
+            format!(
+                "the amount is {} {amount} {}",
+                comparison_words(op),
+                text(cond, "currency")
+            )
+        }
+        "fact_eq" => match (text(cond, "path").as_str(), cond.get("value")) {
+            ("period_open", Some(Value::Bool(true))) => "the period is open".to_string(),
+            ("period_open", Some(Value::Bool(false))) => "the period is not open".to_string(),
+            (path, _) => format!("{path} is {}", fact_value(cond)),
+        },
+        "fact_gte" => format!("{} is at least {}", text(cond, "path"), fact_value(cond)),
+        "fact_lte" => format!("{} is at most {}", text(cond, "path"), fact_value(cond)),
+        "fact_in" => format!(
+            "{} is one of: {}",
+            text(cond, "path"),
+            strings(cond, "values")
+        ),
+        other => format!("a condition this screen cannot word ({other})"),
+    }
+}
+
+fn lower_first(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_lowercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 /// A stored rule as one sentence for the Autonomy screen: how it ends and why,
 /// in the words of [`rule_words`] ("Done on its own: Post journals up to
-/// 5000.0000 INR in an open period"). The preset rules are rebuilt from their
-/// conditions; any other rule reads as its stored name.
+/// 5000.0000 INR in an open period"). A rule that is exactly a preset rule reads
+/// as the preset's wording, rebuilt from its conditions. Any other rule reads as
+/// its stored name followed by each of its conditions in words, so a rule that
+/// shares a preset rule's key but matches more or less is never worded as it.
 pub fn rule_sentence(rule: &PolicyRuleRow) -> String {
     let outcome = match rule.effect {
         PolicyEffect::Allow => "Done on its own",
         PolicyEffect::Deny => "Refused",
         PolicyEffect::RequireApproval => "Held",
     };
-    format!(
-        "{outcome}: {}",
-        rule_phrase(&rule.rule_key, std::slice::from_ref(rule))
-    )
+    if presets::is_preset_rule(rule) {
+        return format!(
+            "{outcome}: {}",
+            rule_phrase(&rule.rule_key, std::slice::from_ref(rule))
+        );
+    }
+    let conditions: Vec<String> = rule
+        .condition
+        .as_array()
+        .map(|all| all.iter().map(condition_words).collect())
+        .unwrap_or_default();
+    if conditions.is_empty() {
+        format!("{outcome}: {}. No conditions are stated.", rule.name)
+    } else {
+        format!(
+            "{outcome}: {}. Applies when {}.",
+            rule.name,
+            conditions.join("; ")
+        )
+    }
 }
 
 /// The keys of the rules that fired in the decision, with their effect.
