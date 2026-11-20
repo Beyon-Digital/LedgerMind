@@ -144,3 +144,4 @@ db_case!(void_mirror_negates_the_marker);
 db_case!(copilot_tax_report_tool_nets_credit_notes);
 db_case!(report_reads_tax_postings_before_activation);
 db_case!(input_tax_posts_to_the_input_account);
+db_case!(resolve_read_and_tool_keep_their_shape);

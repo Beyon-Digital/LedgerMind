@@ -203,6 +203,14 @@ pub trait TaxProvider: Send + Sync {
         }
     }
 
+    /// A reason token when the supply described by `ctx` is outside the
+    /// document tax of `jurisdiction` altogether (the tax is settled some
+    /// other way), so no code of this pack applies. Default: every supply is
+    /// inside the tax.
+    fn outside_scope(&self, _jurisdiction: &str, _ctx: &ResolveContext) -> Option<&'static str> {
+        None
+    }
+
     /// Suggest code templates for `jurisdiction` under `ctx`.
     fn resolve(&self, jurisdiction: &str, ctx: &ResolveContext) -> Vec<ResolvedCode> {
         let Some(spec) = self.descriptor().jurisdiction(jurisdiction) else {
@@ -291,6 +299,14 @@ impl TaxProvider for IndiaGstProvider {
             .as_deref()
             .map(str::trim)
             .unwrap_or("");
+        // A sale to a unit in a special economic zone is zero-rated under
+        // LUT like an export, whatever state the unit is in. Purchases from
+        // such a unit are not classified here (see `outside_scope`).
+        if ctx.direction == Some(TaxDirection::Output)
+            && ctx.party_treatment.as_deref() == Some("sez")
+        {
+            return Supply::Export;
+        }
         // GST is India-only: a known foreign counterparty is an export under
         // LUT regardless of the home state.
         if !counter.is_empty() && counter != jurisdiction {
@@ -310,6 +326,31 @@ impl TaxProvider for IndiaGstProvider {
             _ if counter == jurisdiction => Supply::Unknown,
             _ => Supply::Unknown,
         }
+    }
+
+    /// Purchases only. A supplier that is unregistered or under the
+    /// composition scheme does not charge GST (`supplier_not_charging_gst`).
+    /// Goods and services from abroad, and supplies from a special economic
+    /// zone unit, carry IGST that is paid on the bill of entry or under
+    /// reverse charge, not on the supplier's document
+    /// (`import_outside_document_tax`).
+    fn outside_scope(&self, jurisdiction: &str, ctx: &ResolveContext) -> Option<&'static str> {
+        if ctx.direction != Some(TaxDirection::Input) {
+            return None;
+        }
+        let treatment = ctx.party_treatment.as_deref();
+        if matches!(treatment, Some("unregistered" | "composition")) {
+            return Some("supplier_not_charging_gst");
+        }
+        let foreign = ctx
+            .counterparty_country
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|c| !c.is_empty() && c != jurisdiction);
+        if foreign || matches!(treatment, Some("sez" | "overseas")) {
+            return Some("import_outside_document_tax");
+        }
+        None
     }
 
     fn home_region_from_registration(&self, registration_number: &str) -> Option<String> {
@@ -638,6 +679,119 @@ mod tests {
         assert_eq!(codes(&ctx), ["RED"]);
         ctx.item_category = Some("books".into());
         assert_eq!(codes(&ctx), ["STD"]);
+    }
+
+    fn party_ctx(
+        direction: TaxDirection,
+        treatment: Option<&str>,
+        country: Option<&str>,
+        regions: (Option<&str>, Option<&str>),
+    ) -> ResolveContext {
+        ResolveContext {
+            direction: Some(direction),
+            party_treatment: treatment.map(str::to_string),
+            ..ctx(regions.0, country, regions.1)
+        }
+    }
+
+    #[test]
+    fn india_sale_to_an_sez_unit_is_an_export_in_any_state() {
+        let gst = gst();
+        for region in [Some("GJ"), Some("MH"), None] {
+            let c = party_ctx(
+                TaxDirection::Output,
+                Some("sez"),
+                Some("IN"),
+                (Some("GJ"), region),
+            );
+            assert_eq!(gst.classify("IN", &c), Supply::Export);
+            let out = gst.resolve("IN", &c);
+            assert_eq!(
+                out.iter().map(|r| r.code.as_str()).collect::<Vec<_>>(),
+                ["EXP0"]
+            );
+        }
+        // Without the treatment, or on a purchase, the state decides as before.
+        let registered = party_ctx(
+            TaxDirection::Output,
+            Some("registered"),
+            Some("IN"),
+            (Some("GJ"), Some("GJ")),
+        );
+        assert_eq!(gst.classify("IN", &registered), Supply::IntraState);
+        let purchase = party_ctx(
+            TaxDirection::Input,
+            Some("sez"),
+            Some("IN"),
+            (Some("GJ"), Some("GJ")),
+        );
+        assert_eq!(gst.classify("IN", &purchase), Supply::IntraState);
+        let undirected = ResolveContext {
+            party_treatment: Some("sez".into()),
+            ..ctx(Some("GJ"), Some("IN"), Some("GJ"))
+        };
+        assert_eq!(gst.classify("IN", &undirected), Supply::IntraState);
+    }
+
+    #[test]
+    fn india_purchases_outside_the_document_tax_say_why() {
+        let gst = gst();
+        let reason = |direction, treatment, country| {
+            gst.outside_scope(
+                "IN",
+                &party_ctx(direction, treatment, country, (Some("GJ"), Some("GJ"))),
+            )
+        };
+        let input = TaxDirection::Input;
+        assert_eq!(
+            reason(input, Some("unregistered"), Some("IN")),
+            Some("supplier_not_charging_gst")
+        );
+        assert_eq!(
+            reason(input, Some("composition"), None),
+            Some("supplier_not_charging_gst")
+        );
+        // The treatment is the more specific fact when both apply.
+        assert_eq!(
+            reason(input, Some("unregistered"), Some("US")),
+            Some("supplier_not_charging_gst")
+        );
+        for (treatment, country) in [
+            (Some("sez"), Some("IN")),
+            (Some("overseas"), None),
+            (Some("registered"), Some("US")),
+            (None, Some("DE")),
+        ] {
+            assert_eq!(
+                reason(input, treatment, country),
+                Some("import_outside_document_tax"),
+                "{treatment:?} {country:?}"
+            );
+        }
+        for (treatment, country) in [
+            (Some("registered"), Some("IN")),
+            (None, Some("IN")),
+            (None, None),
+            (Some("registered"), Some(" ")),
+        ] {
+            assert_eq!(reason(input, treatment, country), None);
+        }
+        // Sales are never outside the tax, and neither are undirected supplies.
+        for treatment in ["unregistered", "composition", "sez", "overseas"] {
+            assert_eq!(
+                reason(TaxDirection::Output, Some(treatment), Some("US")),
+                None
+            );
+        }
+        let undirected = ResolveContext {
+            party_treatment: Some("unregistered".into()),
+            ..Default::default()
+        };
+        assert_eq!(gst.outside_scope("IN", &undirected), None);
+        // Other packs state no such scope.
+        let uk = provider("uk-vat").unwrap();
+        let ctx = party_ctx(input, Some("unregistered"), Some("FR"), (None, None));
+        assert_eq!(uk.outside_scope("GB", &ctx), None);
     }
 
     use proptest::prelude::*;

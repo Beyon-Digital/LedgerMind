@@ -58,3 +58,4 @@ container_case!(void_mirror_negates_the_marker, "taxdet-void");
 container_case!(copilot_tax_report_tool_nets_credit_notes, "taxdet-tool");
 container_case!(report_reads_tax_postings_before_activation, "taxdet-legacy");
 container_case!(input_tax_posts_to_the_input_account, "taxdet-input");
+container_case!(resolve_read_and_tool_keep_their_shape, "taxdet-resolve");

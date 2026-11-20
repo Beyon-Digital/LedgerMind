@@ -16,6 +16,7 @@
 pub mod calc;
 pub mod corrections;
 pub mod ddl;
+pub mod determine;
 pub mod digest;
 pub mod drafts;
 pub mod error;

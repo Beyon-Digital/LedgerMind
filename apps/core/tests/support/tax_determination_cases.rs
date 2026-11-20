@@ -2569,3 +2569,157 @@ pub async fn input_tax_posts_to_the_input_account(reg: &DbRegistry, t: &Tenant) 
         assert!(reversed[0].1.is_zero());
     }
 }
+
+fn suggestion_shape(row: &Json) -> Vec<String> {
+    let mut keys: Vec<String> = row
+        .as_object()
+        .unwrap_or_else(|| panic!("a suggestion is an object: {row}"))
+        .keys()
+        .cloned()
+        .collect();
+    keys.sort();
+    keys
+}
+
+/// The resolver split keeps what `tax/resolve` and the Copilot `resolve_tax`
+/// tool answer: the same suggestion rows (registration, pack, code, name,
+/// jurisdiction, supply, reason, availability), one shared context across
+/// registrations, a home region derived from the registration number, and
+/// bad input refused. The one change of this slice is visible too: a sale to
+/// an SEZ unit now classifies as an export, a purchase from one does not.
+///
+/// Validates: Requirements 2.1, 2.8, 1.7.
+pub async fn resolve_read_and_tool_keep_their_shape(reg: &DbRegistry, t: &Tenant) {
+    use core_lib::tax::{resolve_tax, ResolveRequest};
+
+    let india = p4_enable(reg, t, "in-gst", "IN", "27AAPFU0939F1ZV").await;
+    let britain = p4_enable(reg, t, "uk-vat", "GB", "GB123456789").await;
+    let by_registration = |rows: &[core_lib::tax::ResolveRow], id: &str| -> Vec<String> {
+        rows.iter()
+            .filter(|r| r.registration_id == id)
+            .map(|r| r.code.code.clone())
+            .collect()
+    };
+
+    // One shared context for every registration: France is abroad for both.
+    let both = resolve_tax(
+        reg,
+        &t.tctx,
+        &ResolveRequest {
+            counterparty_country: Some("FR".into()),
+            direction: Some("OUTPUT".into()),
+            document_date: Some("2026-11-19".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("resolve across registrations");
+    assert_eq!(by_registration(&both, &india), ["EXP0"]);
+    assert!(!by_registration(&both, &britain).is_empty());
+    assert!(both.iter().all(|r| r.code.available));
+    let wire = serde_json::to_value(&both[0]).unwrap();
+    assert_eq!(
+        suggestion_shape(&wire),
+        [
+            "available",
+            "code",
+            "jurisdiction",
+            "name",
+            "pack_id",
+            "reason",
+            "registration_id",
+            "supply"
+        ]
+    );
+
+    // The home region comes from the registration number (Maharashtra) in
+    // the provider's own representation; the request selects the
+    // registration.
+    let same_state = ResolveRequest {
+        registration_id: Some(india.clone()),
+        counterparty_country: Some("IN".into()),
+        counterparty_region: Some("MH".into()),
+        document_date: Some("2026-11-19".into()),
+        ..Default::default()
+    };
+    let intra = resolve_tax(reg, &t.tctx, &same_state)
+        .await
+        .expect("resolve");
+    assert!(intra.iter().all(|r| r.registration_id == india));
+    assert!(intra.iter().all(|r| r.code.supply == "intra_state"));
+    assert!(intra.iter().any(|r| r.code.code == "GST18"));
+    let other_state = ResolveRequest {
+        counterparty_region: Some("GJ".into()),
+        ..same_state.clone()
+    };
+    let inter = resolve_tax(reg, &t.tctx, &other_state)
+        .await
+        .expect("resolve");
+    assert!(inter.iter().all(|r| r.code.supply == "inter_state"));
+    assert!(inter.iter().any(|r| r.code.code == "IGST18"));
+
+    // An SEZ sale is zero-rated like an export in any state; the same unit
+    // as a supplier is classified by state, as before.
+    let zone = |direction: &str| ResolveRequest {
+        direction: Some(direction.into()),
+        party_treatment: Some("sez".into()),
+        ..same_state.clone()
+    };
+    let sale = resolve_tax(reg, &t.tctx, &zone("OUTPUT"))
+        .await
+        .expect("resolve");
+    assert_eq!(
+        sale.iter()
+            .map(|r| r.code.code.as_str())
+            .collect::<Vec<_>>(),
+        ["EXP0"]
+    );
+    let purchase = resolve_tax(reg, &t.tctx, &zone("INPUT"))
+        .await
+        .expect("resolve");
+    assert!(purchase.iter().all(|r| r.code.supply == "intra_state"));
+
+    // Unknown registrations, directions and dates are refused.
+    for bad in [
+        ResolveRequest {
+            registration_id: Some(Uuid::new_v4().to_string()),
+            ..Default::default()
+        },
+        ResolveRequest {
+            direction: Some("SIDEWAYS".into()),
+            ..Default::default()
+        },
+        ResolveRequest {
+            document_date: Some("2026-13-40".into()),
+            ..Default::default()
+        },
+    ] {
+        assert!(resolve_tax(reg, &t.tctx, &bad).await.is_err(), "{bad:?}");
+    }
+
+    // The Copilot tool answers with the same rows under `suggestions`.
+    let tool = core_lib::copilot::tools::invoke(
+        reg,
+        &t.tctx,
+        "resolve_tax",
+        serde_json::json!({
+            "registration_id": india,
+            "counterparty_country": "IN",
+            "counterparty_region": "GJ",
+            "document_date": "2026-11-19",
+            "direction": "OUTPUT",
+        }),
+        None,
+        None,
+    )
+    .await
+    .expect("resolve_tax tool");
+    assert!(tool.invoked, "{tool:?}");
+    let result = tool.result.expect("result");
+    let suggestions = result["suggestions"].as_array().expect("suggestions");
+    assert!(!suggestions.is_empty());
+    assert!(suggestions.iter().all(|s| s["supply"] == "inter_state"
+        && s["registration_id"] == india
+        && s["available"] == true));
+    assert_eq!(suggestion_shape(&suggestions[0]), suggestion_shape(&wire));
+}
