@@ -1,6 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import {
   Keyboard,
   KeyboardAvoidingView,
@@ -273,14 +279,20 @@ export function CopilotScreen(): React.JSX.Element {
     label?: string;
   }>();
   // The record in context: the one the route names until the person removes it.
-  // A removal is remembered for that record only, so opening it again offers it
-  // again.
+  // A removal is remembered for that record only, and only until the tab is
+  // opened again: opening the same record a second time carries the same route
+  // params, so the tab gaining focus is what offers the chip again.
   const routedRecord = useMemo(
     () =>
       askRecordFromParams({ context: requestedContext, label: requestedLabel }),
     [requestedContext, requestedLabel],
   );
   const [removedContext, setRemovedContext] = useState<string | null>(null);
+  useFocusEffect(
+    useCallback(() => {
+      setRemovedContext(null);
+    }, []),
+  );
   const contextRecord: RecordRef | null =
     routedRecord && removedContext !== `${routedRecord.kind}:${routedRecord.id}`
       ? routedRecord

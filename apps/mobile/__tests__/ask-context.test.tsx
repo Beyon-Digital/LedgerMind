@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, screen, waitFor } from "@testing-library/react-native";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react-native";
 
 import { askRecordFromParams, askRoute } from "../src/lib/ask-context";
 import { CopilotScreen } from "../src/screens/copilot/CopilotScreen";
@@ -7,10 +7,23 @@ import { mountScreen, stopQueries } from "../test-support/mount";
 
 const mockPush = jest.fn();
 let mockParams: Record<string, string> = {};
-jest.mock("expo-router", () => ({
-  useRouter: () => ({ push: mockPush, canGoBack: () => false }),
-  useLocalSearchParams: () => mockParams,
-}));
+// The tab's focus callbacks, so a test can focus the tab again the way a
+// navigation back to it does.
+const mockFocusCallbacks: (() => void)[] = [];
+jest.mock("expo-router", () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { useEffect } = require("react");
+  return {
+    useRouter: () => ({ push: mockPush, canGoBack: () => false }),
+    useLocalSearchParams: () => mockParams,
+    useFocusEffect: (callback: () => void) => {
+      useEffect(() => {
+        mockFocusCallbacks.push(callback);
+        callback();
+      }, [callback]);
+    },
+  };
+});
 jest.mock("../src/components/shell", () => ({
   ScreenShell: ({
     children,
@@ -76,6 +89,7 @@ afterEach(() => {
   stopQueries();
   jest.clearAllMocks();
   mockParams = {};
+  mockFocusCallbacks.length = 0;
 });
 
 describe("the Ask route's record context", () => {
@@ -162,6 +176,31 @@ describe("Ask with a record as context (requirement 9.4)", () => {
     expect(mockSendMode.mock.calls[0]?.[2]).toEqual({
       attachment_ids: [],
       context_refs: [],
+    });
+  });
+
+  it("offers the chip again when the same record is opened a second time", async () => {
+    mockParams = { context: "invoice:A", label: "INV-A" };
+    mountScreen(<CopilotScreen />);
+    fireEvent.press(
+      await screen.findByLabelText("Remove INV-A from this question"),
+    );
+    expect(screen.queryByText("Invoice: INV-A")).toBeNull();
+    // Opening the record again carries the very same route params, so the
+    // screen is not re-routed; the tab gaining focus is the only signal.
+    act(() => {
+      mockFocusCallbacks.forEach((callback) => callback());
+    });
+    await screen.findByText("Invoice: INV-A");
+    fireEvent.changeText(
+      screen.getByPlaceholderText("Ask LedgerMind…"),
+      "Is it paid?",
+    );
+    fireEvent.press(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(mockSendMode).toHaveBeenCalledTimes(1));
+    expect(mockSendMode.mock.calls[0]?.[2]).toEqual({
+      attachment_ids: [],
+      context_refs: [{ kind: "invoice", id: "A", label: "INV-A" }],
     });
   });
 

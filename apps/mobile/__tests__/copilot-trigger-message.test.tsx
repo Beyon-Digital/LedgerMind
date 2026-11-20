@@ -9,6 +9,7 @@ const mockParams: { conversation?: string } = {};
 jest.mock("expo-router", () => ({
   useRouter: () => ({ push: jest.fn(), canGoBack: () => false }),
   useLocalSearchParams: () => mockParams,
+  useFocusEffect: jest.fn(),
 }));
 jest.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
