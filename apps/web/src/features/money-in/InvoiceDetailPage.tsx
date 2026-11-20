@@ -10,6 +10,7 @@ import { Button, DataCard, ErrorState, PageHeader, Text } from "@finops/ui";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate } from "../../lib/ui-hooks";
+import { InvoiceDeliveryPanel } from "../sales/InvoiceDelivery";
 import {
   getDocumentHeader,
   getOpenItemDetailByHeader,
@@ -289,6 +290,12 @@ export function InvoiceDetailPage({
           </tbody>
         </table>
       </DataCard>
+
+      {isIssued ? (
+        <div className="lm-no-print">
+          <InvoiceDeliveryPanel headerId={headerId} />
+        </div>
+      ) : null}
 
       <div className="lm-no-print">
         <Button variant="ghost" icon="chevron-down" onClick={() => navigate("/app/money/incoming")}>

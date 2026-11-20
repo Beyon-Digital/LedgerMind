@@ -169,6 +169,11 @@ pub static READS: &[(&str, &str, &str)] = &[
         "/api/v2/finance/reads/sales/get_delivery",
     ),
     (
+        "sales",
+        "invoice_fulfilment",
+        "/api/v2/finance/reads/sales/invoice_fulfilment",
+    ),
+    (
         "projects",
         "list_projects",
         "/api/v2/finance/reads/projects/list_projects",
@@ -824,8 +829,9 @@ LIMIT $8
 };
 /// The lines of one sales order with exact quantities and unit prices, the item
 /// by name, whether its catalog item is tracked in stock, and what is still
-/// reserved for the line. Quantities are plain decimal text with no trailing
-/// zeros; money is four places.
+/// reserved for the line, how much live (`DRAFT` and `ISSUED`) invoices already
+/// bill and how much of what the customer holds is not billed yet. Quantities
+/// are plain decimal text with no trailing zeros; money is four places.
 pub const Q_LIST_ORDER_LINES: ReadSql = ReadSql {
     name: "list_order_lines",
     sql: concat!(
@@ -854,10 +860,22 @@ SELECT l.sales_line_id::text AS sales_line_id, l.seq,
         plain_decimal!("l.ordered_qty - l.cancelled_qty - (l.delivered_qty - l.returned_qty)"),
         " AS outstanding,\n       l.reservation_id::text AS reservation_id, r.state AS reservation_state,\n       ",
         plain_decimal!("COALESCE(r.qty_outstanding, 0)"),
-        r#" AS reserved_qty
+        " AS reserved_qty,\n       ",
+        plain_decimal!("inv.qty"),
+        " AS invoiced_qty,\n       ",
+        plain_decimal!("GREATEST(l.delivered_qty - l.returned_qty - inv.qty, 0)"),
+        r#" AS invoiceable_qty
 FROM sales_order_lines l
 LEFT JOIN catalog_items c ON c.catalog_item_id = l.catalog_item_id AND c.entity_id = l.entity_id
 LEFT JOIN inv_reservations r ON r.reservation_id = l.reservation_id AND r.entity_id = l.entity_id
+CROSS JOIN LATERAL (
+    SELECT COALESCE(SUM(il.quantity), 0) AS qty
+    FROM commercial_lines_v2 il
+    JOIN commercial_headers_v2 ih ON ih.header_id = il.header_id
+    WHERE il.entity_id = l.entity_id
+      AND il.source_line_ref = 'sales-line:' || l.sales_line_id::text
+      AND ih.document_kind = 'INVOICE' AND ih.status IN ('DRAFT', 'ISSUED')
+) inv
 WHERE l.entity_id = $1::uuid
   AND l.sales_order_id = $2::uuid
   AND ($3::text IS NULL OR l.seq > $3::int)
@@ -870,13 +888,17 @@ LIMIT $4
 /// Deliveries and delivery returns of one entity, newest first, each with its
 /// order number, customer and warehouse by name, how many lines it has and the
 /// value it moved. The names are joined within the delivery's own entity, so an
-/// id of another entity shows no name. `delivery_id` narrows to one delivery,
-/// which is how the delivery page gets its header.
+/// id of another entity shows no name. A delivery of an invoice names the invoice
+/// and its customer instead of an order. `$2` is the owner: a sales order or an
+/// invoice's header. `delivery_id` narrows to one delivery, which is how the
+/// delivery page gets its header.
 pub const Q_LIST_DELIVERIES: ReadSql = ReadSql {
     name: "list_deliveries",
     sql: r#"
 SELECT d.delivery_id::text AS delivery_id, d.doc_kind, d.source_kind,
        d.sales_order_id::text AS sales_order_id, o.order_number,
+       d.header_id::text AS header_id,
+       COALESCE(ih.document_number, ih.temporary_ref) AS invoice_number,
        c.display_name AS customer_name,
        d.returns_delivery_id::text AS returns_delivery_id, d.delivery_ref,
        d.delivery_date::text AS delivery_date, d.warehouse_id::text AS warehouse_id,
@@ -884,7 +906,8 @@ SELECT d.delivery_id::text AS delivery_id, d.doc_kind, d.source_kind,
        s.line_count, s.total_value::text AS total_value, d.created_at
 FROM sales_deliveries d
 LEFT JOIN sales_orders o ON o.sales_order_id = d.sales_order_id AND o.entity_id = d.entity_id
-LEFT JOIN parties c ON c.party_id = o.party_id AND c.entity_id = d.entity_id
+LEFT JOIN commercial_headers_v2 ih ON ih.header_id = d.header_id AND ih.entity_id = d.entity_id
+LEFT JOIN parties c ON c.party_id = COALESCE(o.party_id, ih.party_id) AND c.entity_id = d.entity_id
 LEFT JOIN inv_warehouses w ON w.warehouse_id = d.warehouse_id AND w.entity_id = d.entity_id
 CROSS JOIN LATERAL (
     SELECT COUNT(*) AS line_count, COALESCE(SUM(x.value), 0) AS total_value
@@ -892,7 +915,7 @@ CROSS JOIN LATERAL (
     WHERE x.delivery_id = d.delivery_id AND x.entity_id = d.entity_id
 ) s
 WHERE d.entity_id = $1::uuid
-  AND ($2::text IS NULL OR d.sales_order_id = $2::uuid)
+  AND ($2::text IS NULL OR d.sales_order_id = $2::uuid OR d.header_id = $2::uuid)
   AND ($3::text IS NULL OR d.doc_kind = $3::text)
   AND ($4::text IS NULL OR d.delivery_id = $4::uuid)
   AND ($5::text IS NULL OR d.delivery_date >= $5::date)
@@ -905,14 +928,16 @@ LIMIT $9
 };
 /// The lines of one delivery with the item and location by name, exact
 /// quantities, the value that moved and how much of it later returns took back.
-/// A return line names the delivery line it corrects.
+/// A return line names the delivery line it corrects. A line of an invoice's
+/// delivery takes its description, unit and item from the invoice line.
 pub const Q_LIST_DELIVERY_LINES: ReadSql = ReadSql {
     name: "list_delivery_lines",
     sql: concat!(
         r#"
 SELECT l.delivery_line_id::text AS delivery_line_id, l.seq,
-       l.sales_line_id::text AS sales_line_id, ol.seq AS order_line_seq,
-       ol.description, ol.uom_code, c.sku AS item_sku, c.label AS item_name,
+       l.sales_line_id::text AS sales_line_id, COALESCE(ol.seq, il.ordinal) AS order_line_seq,
+       COALESCE(ol.description, il.description) AS description,
+       COALESCE(ol.uom_code, il.uom_code) AS uom_code, c.sku AS item_sku, c.label AS item_name,
        l.inv_item_id::text AS inv_item_id, loc.code AS location_code,
        l.location_id::text AS location_id,
        "#,
@@ -927,7 +952,9 @@ SELECT l.delivery_line_id::text AS delivery_line_id, l.seq,
         r#"
 FROM sales_delivery_lines l
 LEFT JOIN sales_order_lines ol ON ol.sales_line_id = l.sales_line_id AND ol.entity_id = l.entity_id
-LEFT JOIN catalog_items c ON c.catalog_item_id = ol.catalog_item_id AND c.entity_id = l.entity_id
+LEFT JOIN commercial_lines_v2 il ON il.line_id = l.document_line_id AND il.entity_id = l.entity_id
+LEFT JOIN catalog_items c ON c.catalog_item_id = COALESCE(ol.catalog_item_id, il.catalog_item_id)
+                         AND c.entity_id = l.entity_id
 LEFT JOIN inv_locations loc ON loc.location_id = l.location_id AND loc.entity_id = l.entity_id
 WHERE l.entity_id = $1::uuid
   AND l.delivery_id = $2::uuid
@@ -937,6 +964,73 @@ LIMIT $4
 "#
     ),
     order: "seq",
+};
+/// The fulfilment row of one issued invoice: its state, the version a fulfil
+/// call must carry, and the quantities it counts. An invoice that is not the
+/// entity's, or has no fulfilment row, has none.
+pub const Q_INVOICE_FULFILMENT: ReadSql = ReadSql {
+    name: "invoice_fulfilment",
+    sql: concat!(
+        r#"
+SELECT f.header_id::text AS header_id, f.state, f.row_version AS fulfillment_version,
+       "#,
+        plain_decimal!("f.quantity_ordered"),
+        " AS quantity_ordered,\n       ",
+        plain_decimal!("f.quantity_fulfilled"),
+        r#" AS quantity_fulfilled,
+       h.status AS invoice_status, h.book_id::text AS book_id,
+       COALESCE(h.document_number, h.temporary_ref) AS invoice_number
+FROM commercial_document_fulfillments f
+JOIN commercial_headers_v2 h ON h.header_id = f.header_id AND h.entity_id = f.entity_id
+WHERE f.entity_id = $1::uuid AND f.header_id = $2::uuid AND h.document_kind = 'INVOICE'
+"#
+    ),
+    order: "header_id",
+};
+/// The stock-linked lines of one invoice that no sales order sourced, the lines
+/// a fulfil call delivers from stock: what was invoiced, what has been delivered
+/// gross of returns, what returns took back and what is still to deliver. The
+/// selection is the one `sales::rows::invoice_stock_lines` makes, so a line is
+/// listed here exactly when a fulfil call can name it. Quantities are plain
+/// decimal text with no trailing zeros.
+pub const Q_INVOICE_FULFILMENT_LINES: ReadSql = ReadSql {
+    name: "invoice_fulfilment_lines",
+    sql: concat!(
+        r#"
+SELECT l.line_id::text AS line_id, l.ordinal, l.description, l.uom_code,
+       c.sku AS item_sku, c.label AS item_name,
+       "#,
+        plain_decimal!("l.quantity"),
+        " AS quantity,\n       ",
+        plain_decimal!("g.delivered"),
+        " AS delivered_qty,\n       ",
+        plain_decimal!("g.returned"),
+        " AS returned_qty,\n       ",
+        plain_decimal!("GREATEST(l.quantity - g.delivered, 0)"),
+        r#" AS to_deliver
+FROM commercial_lines_v2 l
+JOIN catalog_items c ON c.catalog_item_id = l.catalog_item_id AND c.entity_id = l.entity_id
+CROSS JOIN LATERAL (
+    SELECT COALESCE(SUM(dl.qty) FILTER (WHERE d.doc_kind = 'DELIVERY'), 0) AS delivered,
+           COALESCE((
+               SELECT SUM(rl.qty)
+               FROM sales_delivery_lines rl
+               WHERE rl.entity_id = l.entity_id AND rl.returns_delivery_line_id IN (
+                   SELECT x.delivery_line_id FROM sales_delivery_lines x
+                   WHERE x.entity_id = l.entity_id AND x.document_line_id = l.line_id
+               )
+           ), 0) AS returned
+    FROM sales_delivery_lines dl
+    JOIN sales_deliveries d ON d.delivery_id = dl.delivery_id AND d.entity_id = dl.entity_id
+    WHERE dl.entity_id = l.entity_id AND dl.document_line_id = l.line_id
+) g
+WHERE l.entity_id = $1::uuid AND l.header_id = $2::uuid
+  AND c.inv_item_id IS NOT NULL
+  AND (l.source_line_ref IS NULL OR l.source_line_ref NOT LIKE 'sales-line:%')
+ORDER BY l.ordinal
+"#
+    ),
+    order: "ordinal",
 };
 pub const Q_LIST_PROJECTS: ReadSql = ReadSql {
     name: "list_projects",
@@ -2190,7 +2284,7 @@ async fn get_order(
 const DELIVERY_LINES_PAGE: i64 = crate::finance::sales::orders::MAX_LINES as i64;
 
 /// `sales/list_deliveries` — deliveries and delivery returns, newest first, by
-/// order, kind (`DELIVERY` or `RETURN`) and delivery date range.
+/// order or invoice (`header_id`), kind (`DELIVERY` or `RETURN`) and delivery date range.
 /// `delivery_id` narrows to one.
 async fn list_deliveries(
     State(state): State<AppState>,
@@ -2200,7 +2294,15 @@ async fn list_deliveries(
     wire::read_tx(state, headers, query, |r, tx| {
         Box::pin(async move {
             need_any(r, SALES_READ)?;
-            let order = uuid_text(r.q_uuid("sales_order_id")?);
+            let order = r.q_uuid("sales_order_id")?;
+            let invoice = r.q_uuid("header_id")?;
+            if order.is_some() && invoice.is_some() {
+                return Err(ApiErr::invalid_field(
+                    "header_id",
+                    "exclusive_with_sales_order_id",
+                ));
+            }
+            let owner = uuid_text(order.or(invoice));
             let kind = one_of(r.q_string("doc_kind")?, "doc_kind", &["DELIVERY", "RETURN"])?;
             let delivery = uuid_text(r.q_uuid("delivery_id")?);
             let from = r.q_date("from")?.map(|d| d.to_db_string());
@@ -2209,7 +2311,7 @@ async fn list_deliveries(
             let after = decode_cursor(r.cursor()?, 2)?;
             let mut params = vec![
                 s(r.entity().to_string()),
-                opt(order),
+                opt(owner),
                 opt(kind),
                 opt(delivery),
                 opt(from),
@@ -2268,6 +2370,46 @@ async fn get_delivery(
                         Q_LIST_DELIVERY_LINES.sql,
                         Q_LIST_DELIVERY_LINES.order,
                         line_params,
+                    )
+                    .await?,
+                );
+            }
+            wire::found(item)
+        })
+    })
+    .await
+}
+
+/// `sales/invoice_fulfilment` — where delivering one issued invoice stands
+/// (`header_id` is required): its fulfilment state and version and the
+/// stock-linked lines a fulfil call can deliver, each with what was invoiced,
+/// delivered, returned and is still to deliver. An invoice of another entity,
+/// a draft and an unknown id are all not found.
+async fn invoice_fulfilment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, SALES_READ)?;
+            let header_id = r.q_uuid_req("header_id")?;
+            let params = vec![s(r.entity().to_string()), s(header_id.to_string())];
+            let found = rows(
+                tx,
+                Q_INVOICE_FULFILMENT.sql,
+                Q_INVOICE_FULFILMENT.order,
+                params.clone(),
+            )
+            .await?;
+            let mut item = found.into_iter().next();
+            if let Some(header) = item.as_mut() {
+                header["lines"] = Value::Array(
+                    rows(
+                        tx,
+                        Q_INVOICE_FULFILMENT_LINES.sql,
+                        Q_INVOICE_FULFILMENT_LINES.order,
+                        params,
                     )
                     .await?,
                 );
@@ -2377,6 +2519,8 @@ pub fn all_queries() -> Vec<(String, String, String)> {
         &Q_LIST_ORDER_LINES,
         &Q_LIST_DELIVERIES,
         &Q_LIST_DELIVERY_LINES,
+        &Q_INVOICE_FULFILMENT,
+        &Q_INVOICE_FULFILMENT_LINES,
         &Q_LIST_PROJECTS,
         &Q_SEARCH_ACCOUNTS,
     ]
@@ -2497,6 +2641,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/reads/sales/get_delivery",
             get(get_delivery),
+        )
+        .route(
+            "/api/v2/finance/reads/sales/invoice_fulfilment",
+            get(invoice_fulfilment),
         )
         .route(
             "/api/v2/finance/reads/projects/list_projects",

@@ -3134,6 +3134,39 @@ pub async fn s7_invoice_from_an_order(reg: &DbRegistry, t: &Tenant, w: &World, s
     );
     assert_eq!(s7_counts(reg, t).await, mid, "a replay writes nothing");
 
+    // The order's lines report what live invoices bill and what is left to bill.
+    let billed_lines = read(
+        reg,
+        t,
+        "list_order_lines",
+        vec![
+            text(&w.entity.to_string()),
+            text(&order.to_string()),
+            none(),
+            limit(500),
+        ],
+    )
+    .await;
+    let invoiced = |rows: &[Json]| -> Vec<(String, String)> {
+        rows.iter()
+            .map(|l| {
+                (
+                    l["invoiced_qty"].as_str().unwrap().to_string(),
+                    l["invoiceable_qty"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        invoiced(&billed_lines),
+        vec![
+            ("2".to_string(), "0".to_string()),
+            ("1".to_string(), "0".to_string()),
+            ("0".to_string(), "0".to_string()),
+        ],
+        "what the draft bills is not billable again, and nothing is left to bill"
+    );
+
     // More delivered, more to invoice: only the new quantity, and the plain line
     // joins.
     committed(
@@ -3201,6 +3234,22 @@ pub async fn s7_invoice_from_an_order(reg: &DbRegistry, t: &Tenant, w: &World, s
         )
         .await,
         "discard the first draft",
+    );
+    let after_discard = read(
+        reg,
+        t,
+        "list_order_lines",
+        vec![
+            text(&w.entity.to_string()),
+            text(&order.to_string()),
+            none(),
+            limit(500),
+        ],
+    )
+    .await;
+    assert_eq!(
+        after_discard[0]["invoiceable_qty"], "2",
+        "a discarded draft bills nothing, so its quantity can be billed again"
     );
     let third = committed(
         &invoice(order, format!("{tag}-third")).await,

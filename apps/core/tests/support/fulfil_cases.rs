@@ -1601,6 +1601,239 @@ pub async fn s8_concurrent_fulfils_deliver_once(
 }
 
 // ---------------------------------------------------------------------------
+// reads for the invoice page (slice S9)
+// ---------------------------------------------------------------------------
+
+fn invoice_params(entity: Uuid, header: Uuid) -> Vec<Value> {
+    vec![text(&entity.to_string()), text(&header.to_string())]
+}
+
+/// The invoice page's reads report the fulfilment state and version, the
+/// stock lines a fulfil call can name with what was invoiced, delivered (gross),
+/// returned and is still to deliver, and the invoice's deliveries with the
+/// invoice and customer in place of an order. Another entity's invoice, and an
+/// invoice that is not issued, are not found.
+///
+/// Validates: Requirements 5.3, 10.2.
+pub async fn s9_invoice_reads_report_state(
+    reg: &DbRegistry,
+    t: &Tenant,
+    w: &World,
+    s6: &S6,
+    s7: &S7,
+    foreign: &S8Foreign,
+) {
+    let n = s7.next();
+    let tag = format!("s9a-{n}");
+    let site = s6_site(reg, t, w, s6, "s9a", 1000, 1000).await;
+    let invoice = issued_invoice(
+        reg,
+        t,
+        w,
+        s6,
+        &[(Kind::Stock, 5), (Kind::Box, 2), (Kind::Plain, 1)],
+        &tag,
+    )
+    .await;
+    let entity = w.entity;
+    let header = || async {
+        let rows = read(
+            reg,
+            t,
+            "invoice_fulfilment",
+            invoice_params(entity, invoice.header),
+        )
+        .await;
+        assert_eq!(rows.len(), 1, "the invoice has one fulfilment row");
+        let lines = read(
+            reg,
+            t,
+            "invoice_fulfilment_lines",
+            invoice_params(entity, invoice.header),
+        )
+        .await;
+        (rows[0].clone(), lines)
+    };
+
+    // Nothing delivered: only the two stock lines are offered, none of the plain
+    // line, and the version is the one a fulfil call must carry.
+    let start = fulfilment(reg, t, invoice.header).await;
+    let (row, lines) = header().await;
+    assert_eq!(row["state"], "NOT_STARTED");
+    assert_eq!(row["fulfillment_version"], start.version);
+    assert_eq!(row["invoice_status"], "ISSUED");
+    assert_eq!(row["invoice_number"], invoice.number.as_str());
+    assert_eq!(row["book_id"], w.book.to_string().as_str());
+    assert_eq!(lines.len(), 2, "the plain line is not delivered from stock");
+    assert_eq!(lines[0]["ordinal"], 1);
+    assert_eq!(lines[0]["description"], "Widget line 1");
+    assert_eq!(lines[0]["item_name"], "Widget");
+    assert_eq!(lines[0]["quantity"], "5");
+    assert_eq!(lines[0]["delivered_qty"], "0");
+    assert_eq!(lines[0]["to_deliver"], "5");
+    assert_eq!(lines[1]["uom_code"], "BOX");
+    assert_eq!(lines[1]["to_deliver"], "2");
+
+    // Part delivered, then part of that taken back: delivered stays gross.
+    let first = committed(
+        &fulfil(
+            reg,
+            t,
+            fulfil_spec(
+                w,
+                &invoice,
+                start.version,
+                "PARTIAL",
+                &[(0, 3), (1, 1)],
+                Some(site),
+            ),
+            &format!("{tag}-first"),
+        )
+        .await,
+        "the first delivery",
+    );
+    let widgets = json_uuid(&first["lines"][0]["delivery_line_id"]);
+    committed(
+        &give_back(
+            reg,
+            t,
+            return_spec(w, delivery_of(&first), &[(widgets, 2)]),
+            &format!("{tag}-return"),
+        )
+        .await,
+        "a return",
+    );
+    let (row, lines) = header().await;
+    assert_eq!(row["state"], "PARTIAL");
+    assert_eq!(row["quantity_fulfilled"], "4");
+    assert_eq!(
+        row["fulfillment_version"],
+        fulfilment(reg, t, invoice.header).await.version
+    );
+    let seen: Vec<(String, String, String)> = lines
+        .iter()
+        .map(|l| {
+            (
+                l["delivered_qty"].as_str().unwrap().to_string(),
+                l["returned_qty"].as_str().unwrap().to_string(),
+                l["to_deliver"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            ("3".to_string(), "2".to_string(), "2".to_string()),
+            ("1".to_string(), "0".to_string(), "1".to_string()),
+        ],
+        "gross delivered, returned apart, and what is left to deliver"
+    );
+
+    // The deliveries of the invoice, by its header: the delivery and its return,
+    // named by invoice and customer, their lines named from the invoice lines.
+    let deliveries = read(
+        reg,
+        t,
+        "list_deliveries",
+        vec![
+            text(&entity.to_string()),
+            text(&invoice.header.to_string()),
+            none(),
+            none(),
+            none(),
+            none(),
+            none(),
+            none(),
+            limit(50),
+        ],
+    )
+    .await;
+    assert_eq!(deliveries.len(), 2, "the delivery and the return");
+    for d in &deliveries {
+        assert_eq!(d["header_id"], invoice.header.to_string().as_str());
+        assert_eq!(d["invoice_number"], invoice.number.as_str());
+        assert_eq!(d["customer_name"], "Northwind Retail");
+        assert!(d["sales_order_id"].is_null() && d["order_number"].is_null());
+    }
+    let delivery_lines = read(
+        reg,
+        t,
+        "list_delivery_lines",
+        delivery_lines_params(entity, delivery_of(&first)),
+    )
+    .await;
+    assert_eq!(delivery_lines[0]["description"], "Widget line 1");
+    assert_eq!(delivery_lines[0]["item_name"], "Widget");
+    assert_eq!(delivery_lines[0]["order_line_seq"], 1);
+    assert_eq!(delivery_lines[0]["returned_qty"], "2");
+    assert_eq!(delivery_lines[1]["uom_code"], "BOX");
+
+    // Another entity's invoice, an unknown id and a draft are all not found, and
+    // its deliveries are not listed under that header either.
+    for id in [foreign.header, Uuid::new_v4()] {
+        assert!(
+            read(reg, t, "invoice_fulfilment", invoice_params(entity, id))
+                .await
+                .is_empty(),
+            "an invoice that is not this entity's has no fulfilment"
+        );
+        assert!(read(
+            reg,
+            t,
+            "invoice_fulfilment_lines",
+            invoice_params(entity, id)
+        )
+        .await
+        .is_empty());
+    }
+    let draft = json_uuid(
+        &committed(
+            &docs::draft_document(
+                reg,
+                &t.ctx,
+                &format!("{tag}-draft-only"),
+                dty::DraftSpec {
+                    kind: dty::DocumentKind::Invoice,
+                    party_id: s6.customer,
+                    book_id: w.book,
+                    series_id: None,
+                    currency: "EUR".into(),
+                    payment_terms_id: None,
+                    due_date: None,
+                    original_header_id: None,
+                    independent_credit_reason: None,
+                    doc_discount_percent: None,
+                    doc_discount_amount: None,
+                    memo: "draft".into(),
+                    source_channel: "API".into(),
+                    lines: vec![dty::DraftLineSpec {
+                        catalog_item_id: Some(s6.cat_stock),
+                        description: "Widget".into(),
+                        quantity: dec(1).to_string(),
+                        unit_price: price_of(0),
+                        uom_code: None,
+                        discount_percent: None,
+                        tax_code: None,
+                        tax_mode: None,
+                        account_id: None,
+                        dimension_set_id: None,
+                        source_line_ref: None,
+                    }],
+                },
+            )
+            .await,
+            "a draft",
+        )["header_id"],
+    );
+    assert!(
+        read(reg, t, "invoice_fulfilment", invoice_params(entity, draft))
+            .await
+            .is_empty(),
+        "a draft has no fulfilment row yet"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Property 25, fulfil part: another entity's ids
 // ---------------------------------------------------------------------------
 

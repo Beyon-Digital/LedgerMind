@@ -872,6 +872,27 @@ async fn returns_of_invoice_deliveries_leave_fulfilment_alone() {
     h.shutdown().await;
 }
 
+/// The invoice page's reads report the fulfilment state, the stock lines and
+/// the invoice's deliveries, scoped to the entity.
+#[tokio::test]
+async fn invoice_reads_report_what_was_delivered_and_returned() {
+    let Some((h, t)) = boot("inv-s9-reads").await else {
+        return;
+    };
+    let (world, s6, s7) = s7_world(&h, &t).await;
+    let foreign = cases::sales::deliveries::fulfil::s8_foreign_setup(&h.registry, &t, &world).await;
+    cases::sales::deliveries::fulfil::s9_invoice_reads_report_state(
+        &h.registry,
+        &t,
+        &world,
+        &s6,
+        &s7,
+        &foreign,
+    )
+    .await;
+    h.shutdown().await;
+}
+
 /// Lines a sales order sourced keep the old fulfil.
 #[tokio::test]
 async fn order_sourced_invoice_lines_keep_the_old_fulfil() {

@@ -243,6 +243,61 @@ it("shows neither void, credit nor print on a voided invoice", async () => {
   expect(screen.queryByRole("button", { name: "Print or save as PDF" })).toBeNull();
 });
 
+const FULFILMENT = {
+  header_id: HEADER_ID,
+  state: "NOT_STARTED",
+  fulfillment_version: 1,
+  quantity_ordered: "2",
+  quantity_fulfilled: "0",
+  invoice_status: "ISSUED",
+  book_id: BOOK_ID,
+  invoice_number: "INV-0042",
+  lines: [
+    {
+      line_id: LINE_ID,
+      ordinal: 1,
+      description: "Design work",
+      uom_code: null,
+      item_sku: "DES-1",
+      item_name: "Design",
+      quantity: "2",
+      delivered_qty: "0",
+      returned_qty: "0",
+      to_deliver: "2",
+    },
+  ],
+};
+
+it("shows delivery on an issued invoice with goods tracked in stock, beside its one primary action", async () => {
+  overrides["reads/sales/invoice_fulfilment"] = () => ok(FULFILMENT);
+  overrides["reads/sales/list_deliveries"] = () => ok({ items: [], next_cursor: null });
+  wrap(<InvoiceDetailPage tenant={TENANT} headerId={HEADER_ID} />);
+  expect(await screen.findByText("Nothing delivered yet")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Delivery" })).toBeInTheDocument();
+  const deliver = screen.getByRole("button", { name: "Deliver goods" });
+  // Record payment stays the page's one filled action.
+  expect(deliver.className).not.toContain("bg-accent");
+  expect(seen.some((s) => s.path.endsWith("/reads/sales/invoice_fulfilment"))).toBe(true);
+});
+
+it("shows no delivery section on an invoice with no stock lines, a draft or a voided one", async () => {
+  wrap(<InvoiceDetailPage tenant={TENANT} headerId={HEADER_ID} />);
+  await screen.findByRole("button", { name: "Change this invoice" });
+  await waitFor(() =>
+    expect(seen.some((s) => s.path.endsWith("/reads/sales/invoice_fulfilment"))).toBe(true),
+  );
+  expect(screen.queryByRole("heading", { name: "Delivery" })).toBeNull();
+  cleanup();
+  client.clear();
+  seen = [];
+  headerData = { ...HEADER, status: "VOID" };
+  overrides["reads/sales/invoice_fulfilment"] = () => ok(FULFILMENT);
+  wrap(<InvoiceDetailPage tenant={TENANT} headerId={HEADER_ID} />);
+  await screen.findByText("Voided");
+  expect(screen.queryByRole("heading", { name: "Delivery" })).toBeNull();
+  expect(seen.some((s) => s.path.endsWith("/reads/sales/invoice_fulfilment"))).toBe(false);
+});
+
 it("calls window.print from the print button", async () => {
   const print = vi.spyOn(window, "print").mockImplementation(() => {});
   wrap(<InvoiceDetailPage tenant={TENANT} headerId={HEADER_ID} />);

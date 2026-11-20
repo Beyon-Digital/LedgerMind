@@ -110,6 +110,15 @@ export const TOOL_ENTRIES: ToolEntry[] = [
     group: "records",
   },
   {
+    id: "sales",
+    label: "Sales",
+    href: "/app/tools/sales",
+    icon: "receipt",
+    blurb: "Sales orders, deliveries and invoices from orders",
+    roles: ["preparer"],
+    group: "records",
+  },
+  {
     id: "purchases",
     label: "Purchases",
     href: "/app/tools/purchases",
