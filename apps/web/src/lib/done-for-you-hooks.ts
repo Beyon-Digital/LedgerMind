@@ -105,7 +105,7 @@ export class CommandRefused extends Error {
 }
 
 /** The receipt's own verdict: a command can answer HTTP 200 with a refusal. */
-function resultOf<T>(result: ExecutionResult): T {
+export function resultOf<T>(result: ExecutionResult): T {
   const receipt = result.receipt;
   if (receipt?.state !== "SUCCEEDED") {
     throw new CommandRefused(receipt?.error_reason ?? receipt?.error_code ?? "");
@@ -147,6 +147,7 @@ export function useUndo() {
     },
     onSuccess: (result) => {
       void client.invalidateQueries({ queryKey: workspaceKeys.doneForYou(tenant) });
+      void client.invalidateQueries({ queryKey: workspaceKeys.aiActivity(tenant) });
       // A reversal is a posted journal; a discard or a resolved dispute moves
       // the documents and open items.
       if (!result.already) {
@@ -173,6 +174,7 @@ export function useAcknowledge() {
     },
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: workspaceKeys.doneForYou(tenant) });
+      void client.invalidateQueries({ queryKey: workspaceKeys.aiActivity(tenant) });
     },
   });
 }

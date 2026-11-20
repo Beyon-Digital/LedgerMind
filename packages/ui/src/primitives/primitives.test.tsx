@@ -13,6 +13,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "./popover";
 import { EntityPicker, type PickerItem } from "./entity-picker";
 import { Field, Input } from "./field";
+import { RadioGroup, RadioOption } from "./radio-group";
 import { Select } from "./select";
 import { Button } from "./button";
 
@@ -240,5 +241,52 @@ describe("Popover", () => {
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(trigger).toHaveFocus();
+  });
+});
+
+describe("RadioGroup", () => {
+  function Choice({ onChange }: { onChange: (value: string) => void }) {
+    return (
+      <fieldset>
+        <legend>Autonomy</legend>
+        <RadioGroup defaultValue="review" onValueChange={onChange}>
+          <RadioOption
+            value="review"
+            title="Review everything"
+            description="A person approves each change."
+          />
+          <RadioOption
+            value="routine"
+            title="Routine on its own"
+            description="Small journals post by themselves."
+          />
+          <RadioOption value="off" title="Off" disabled />
+        </RadioGroup>
+      </fieldset>
+    );
+  }
+
+  it("names each option by its title and description and marks the chosen one", () => {
+    render(<Choice onChange={vi.fn()} />);
+    expect(screen.getByRole("radio", { name: /Review everything/ })).toBeChecked();
+    expect(screen.getByRole("radio", { name: /Routine on its own/ })).not.toBeChecked();
+    expect(screen.getByRole("radiogroup")).toBeInTheDocument();
+  });
+
+  it("chooses by click and by arrow key, and a disabled option stays disabled", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<Choice onChange={onChange} />);
+    await user.click(screen.getByRole("radio", { name: /Routine on its own/ }));
+    expect(onChange).toHaveBeenLastCalledWith("routine");
+    expect(screen.getByRole("radio", { name: /Routine on its own/ })).toBeChecked();
+    // Radix moves focus a tick after keydown and checks it only while the key is
+    // still down, so hold the key until the choice shows.
+    await user.keyboard("{ArrowUp>}");
+    await waitFor(() =>
+      expect(screen.getByRole("radio", { name: /Review everything/ })).toBeChecked(),
+    );
+    await user.keyboard("{/ArrowUp}");
+    expect(screen.getByRole("radio", { name: /Off/ })).toBeDisabled();
   });
 });

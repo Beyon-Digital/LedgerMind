@@ -5,6 +5,8 @@
 import { vi } from "vitest";
 import {
   configureClientEnvironment,
+  type AiActivityEntry,
+  type Autonomy,
   type ComingUpItem,
   type DoneForYouItem,
   type NeedItem,
@@ -108,6 +110,99 @@ export function comingItem(over: Partial<ComingUpItem> = {}): ComingUpItem {
   };
 }
 
+/** The autonomy read under "Review everything", for an owner who may change it. */
+export function autonomyRead(over: Partial<Autonomy> = {}): Autonomy {
+  return {
+    preset: "review_everything",
+    label: "Review everything",
+    summary: "Nothing is done on its own: every change Copilot proposes waits for a person.",
+    revision: 3,
+    policy_set_id: "set-1",
+    changed_by_name: "Asha Rao",
+    changed_at: hoursFromNow(-48),
+    cap: null,
+    currency: null,
+    base_currency: "INR",
+    default_words: "Anything no rule covers waits for a person",
+    rules: [],
+    always_person: [
+      "Releasing a payment always needs a person",
+      "Marking a return filed always needs a person",
+    ],
+    never: ["Copilot can never change these settings", "Copilot can never decide an approval"],
+    can_change: true,
+    who_can_change: "Only the company owner can change this",
+    ...over,
+  };
+}
+
+/** The autonomy read under "Routine on its own" with a cap. */
+export function routineRead(cap = "5000.0000", over: Partial<Autonomy> = {}): Autonomy {
+  return autonomyRead({
+    preset: "routine_on_its_own",
+    label: "Routine on its own",
+    summary: `Journals up to ${cap} INR dated in an open period are posted on their own. Writes into a period that is not open are refused. Everything else waits for a person.`,
+    cap,
+    currency: "INR",
+    rules: [
+      {
+        rule_key: "routine_journal",
+        effect: "ALLOW",
+        words: `Post journals up to ${cap} INR in an open period`,
+      },
+    ],
+    ...over,
+  });
+}
+
+let entrySeq = 0;
+
+/** One entry of the AI activity log: a governed write the policy let through. */
+export function activityEntry(over: Partial<AiActivityEntry> = {}): AiActivityEntry {
+  entrySeq += 1;
+  const id = `ent-${entrySeq}`;
+  return {
+    key: `approval:${id}`,
+    kind: "approval",
+    at: hoursFromNow(-entrySeq),
+    approval_id: id,
+    decision_id: null,
+    audit_id: null,
+    operation: "journal.post",
+    operation_words: "Post a journal",
+    headline: `Post a journal of 1200.0000 INR dated 2026-11-18 (${id})`,
+    amount: "1200.0000",
+    currency: "INR",
+    channel: "REST",
+    channel_words: "a tool call over REST",
+    outcome: "done_on_its_own",
+    outcome_words: "Done on its own",
+    started_by: null,
+    decided: null,
+    readable: null,
+    rule: {
+      outcome_words: "Done on its own",
+      rule_words: "Post journals up to 5000.0000 INR in an open period",
+      text: "Done on its own: Post journals up to 5000.0000 INR in an open period",
+    },
+    grouped: false,
+    note: null,
+    record: { kind: "journal", id: `j-${id}` },
+    ran_at: hoursFromNow(-entrySeq),
+    reviewed: null,
+    undone: null,
+    compensated: null,
+    undo: {
+      available: true,
+      reason: null,
+      words: "Undo",
+      compensator: "journal.reverse",
+      date_choice: true,
+    },
+    ...over,
+  };
+}
+
 type Receipt = Record<string, unknown>;
 
 export interface World {
@@ -115,6 +210,14 @@ export interface World {
   done: DoneForYouItem[];
   unreviewed: number;
   coming: ComingUpItem[];
+  autonomy: Autonomy;
+  /** The AI activity log, newest first; the stand-in applies the filters. */
+  activity: AiActivityEntry[];
+  /** Rows the stand-in examines per activity call; a filter that matches rarely
+   * then answers an empty page with a cursor, as the server does. `null` is all. */
+  activityScan: number | null;
+  /** The query of every activity read, in order. */
+  activityReads: URLSearchParams[];
   periods: unknown[];
   members: unknown[];
   /** The pending suggestions the accept dialog reads. */
@@ -122,7 +225,7 @@ export interface World {
   /** Rows per Needs-you page when a test pages; `null` honours the limit asked. */
   pageSize: number | null;
   /** Reads that fail: `needs`, `needs_next` (the second page), `done`,
-   * `done_next`, `coming`, `members`. */
+   * `done_next`, `coming`, `members`, `autonomy`, `activity`, `activity_next`. */
   fail: Set<string>;
   /** The receipt a command answers, by operation. Unset answers success. */
   commands: Record<string, (payload: Record<string, unknown>, key: string) => Receipt | Response>;
@@ -139,6 +242,10 @@ export function makeWorld(over: Partial<World> = {}): World {
     done: [],
     unreviewed: 0,
     coming: [],
+    autonomy: autonomyRead(),
+    activity: [],
+    activityScan: null,
+    activityReads: [],
     periods: [],
     members: [
       { membership_id: "m-me", user_id: ME, label: "Me", is_you: true, role: "OWNER" },
@@ -223,6 +330,38 @@ export function install(world: World): void {
             count: world.coming.length,
             items: world.coming,
           },
+        });
+      }
+      if (path.endsWith("/reads/workflow/autonomy")) {
+        if (world.fail.has("autonomy")) return json({ error: "down" }, 500);
+        return json({ ok: true, data: world.autonomy });
+      }
+      if (path.endsWith("/reads/copilot/ai_activity")) {
+        const cursor = url.searchParams.get("cursor");
+        world.activityReads.push(url.searchParams);
+        if (world.fail.has(cursor ? "activity_next" : "activity")) {
+          return json({ error: "down" }, 500);
+        }
+        const param = (name: string) => url.searchParams.get(name);
+        const day = (entry: AiActivityEntry) => entry.at.slice(0, 10);
+        const matches = (entry: AiActivityEntry) =>
+          (!param("outcome") || entry.outcome === param("outcome")) &&
+          (!param("channel") || entry.channel === param("channel")) &&
+          (!param("from") || day(entry) >= (param("from") as string)) &&
+          (!param("to") || day(entry) <= (param("to") as string));
+        const limit = Number(param("limit") ?? 25);
+        const start = cursor ? Number(cursor) : 0;
+        const scan = world.activityScan ?? world.activity.length;
+        const items: AiActivityEntry[] = [];
+        let at = start;
+        while (at < world.activity.length && at - start < scan && items.length < limit) {
+          const entry = world.activity[at] as AiActivityEntry;
+          if (matches(entry)) items.push(entry);
+          at += 1;
+        }
+        return json({
+          ok: true,
+          data: { items, next_cursor: at < world.activity.length ? String(at) : null },
         });
       }
       if (path === "/api/v2/finance/identity/members") {

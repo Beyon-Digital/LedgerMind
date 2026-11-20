@@ -11,6 +11,7 @@ import { PartyRecordPage } from "../features/contacts/PartyRecordPage";
 import { ItemsPage } from "../features/items/ItemsPage";
 import { GroupPage } from "../features/group/GroupPage";
 import { AskPage } from "../features/ask/AskPage";
+import { AiActivityPage } from "../features/ask/AiActivityPage";
 import { AiSettingsPage } from "../features/ask/AiSettingsPage";
 import { ChatHistoryPage } from "../features/ask/ChatHistoryPage";
 import { AskCancelledPage, AskProposalPage, AskResultPage } from "../features/ask/AskProposalPages";
@@ -152,6 +153,8 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
       return <ChatHistoryPage />;
     case "/app/ask/settings":
       return <AiSettingsPage />;
+    case "/app/ask/activity":
+      return <AiActivityPage />;
     // ── Ask proposals — staged writes waiting on a decision ──
     case "/app/ask/proposal":
       return <AskProposalPage />;

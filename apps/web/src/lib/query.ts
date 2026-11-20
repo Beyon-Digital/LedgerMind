@@ -92,6 +92,10 @@ export const workspaceKeys = {
   doneForYou: (t: string = tenant()) => [...workspaceKeys.tenant(t), "done-for-you"] as const,
   /** Dated things ahead: dues, expiries, period end, expected documents. */
   comingUp: (t: string = tenant()) => [...workspaceKeys.tenant(t), "coming-up"] as const,
+  /** What the workspace policy lets Copilot do on its own, in words. */
+  autonomy: (t: string = tenant()) => [...workspaceKeys.tenant(t), "autonomy"] as const,
+  /** The AI activity log: every page of every filter. */
+  aiActivity: (t: string = tenant()) => [...workspaceKeys.tenant(t), "ai-activity"] as const,
   copilotConversations: (t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "copilot", "conversations"] as const,
   copilotConversation: (conversationId: string, t: string = tenant()) =>

@@ -129,6 +129,12 @@ export interface UndoRefusal {
   retry: boolean;
 }
 
+/** Whether a refusal's reason says the person lacks the permission: a missing
+ * capability or scope, or a plain "forbidden". */
+export function lacksPermission(reason: string): boolean {
+  return /^(capability|scope):|forbidden|permission|scope/i.test(reason);
+}
+
 const PERIOD = /^period:[^:]*:state=([A-Z_]+):name=(.+)$/;
 
 /** A refused Undo in words. The server names the period for a date outside an
@@ -159,7 +165,7 @@ export function undoRefusal(reason: string): UndoRefusal {
         retry: false,
       };
   }
-  if (/^(capability|scope):|forbidden|permission/i.test(reason)) {
+  if (lacksPermission(reason)) {
     return {
       words:
         "You don’t have permission to undo this. Ask a workspace owner to undo it or to change your access.",

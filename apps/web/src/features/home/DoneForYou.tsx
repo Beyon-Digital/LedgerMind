@@ -29,6 +29,7 @@ import { formatAmount, relativeWords } from "../tasks/decisions";
 import {
   compensationLink,
   itemTitle,
+  lacksPermission,
   orderForReview,
   recordHref,
   standing,
@@ -138,7 +139,7 @@ export function DoneRow({
       {acknowledge.isError ? (
         <InlineError
           message={
-            /permission|forbidden|scope/i.test(refusalReason(acknowledge.error))
+            lacksPermission(refusalReason(acknowledge.error))
               ? "You don’t have permission to mark this as reviewed. Ask a workspace owner to change your access."
               : "That did not go through. Nothing was changed."
           }

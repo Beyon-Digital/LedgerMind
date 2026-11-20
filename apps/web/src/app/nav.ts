@@ -182,6 +182,15 @@ export const TOOL_ENTRIES: ToolEntry[] = [
     group: "control",
   },
   {
+    id: "ai-activity",
+    label: "AI activity",
+    href: "/app/ask/activity",
+    icon: "audit",
+    blurb: "What Copilot tried to change, and how each change ended",
+    roles: ["owner", "auditor"],
+    group: "control",
+  },
+  {
     id: "audit",
     label: "Audit",
     href: "/app/tools/audit",
