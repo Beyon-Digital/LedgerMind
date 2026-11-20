@@ -1367,6 +1367,86 @@ pub async fn a_failure_between_the_compensator_and_the_follow_up_is_completed_by
     assert_eq!(again, done);
 }
 
+/// "Looks right" is a permanent write, so seeing an item is not enough: a
+/// member whose token holds `ledger:read` but not `ledger:write` (an external
+/// auditor, a narrowed token) is refused with the scope named and nothing is
+/// written, while the same person with the write scope can review it, and the
+/// refused attempt did not use up the item's one review.
+pub async fn looks_right_needs_write_authority(reg: &DbRegistry, world: &World) {
+    let w = write(reg, world, 777, Channel::Mcp, OPEN_A).await;
+    let reader = member(reg, &world.env, world.manager.user, &["ledger:read"]).await;
+    assert!(reader.ctx.has_scope("ledger:read") && !reader.ctx.has_scope("ledger:write"));
+    let before = snapshot(reg, world).await;
+    let err = activity::acknowledge(reg, &reader.ctx, "reader-ack", w.approval_id)
+        .await
+        .expect_err("a read-only member cannot review");
+    assert_eq!(
+        (err.code(), err.reason()),
+        ("FORBIDDEN", "scope:ledger:write")
+    );
+    assert_eq!(snapshot(reg, world).await, before);
+    assert!(followups_of(reg, world, w.approval_id).await.is_empty());
+    let (_, reviewed) = ack_call(reg, world, Who::Manager, "writer-ack", w.approval_id)
+        .await
+        .expect("the same person with write authority reviews it");
+    assert_eq!(reviewed["already"], json!(false), "{reviewed}");
+    assert_eq!(
+        followups_of(reg, world, w.approval_id).await,
+        vec![("REVIEWED".to_string(), world.manager.user)]
+    );
+}
+
+/// Undo takes effect once however many people click at the same moment. Several
+/// members undo the same item at once, each under their own key, round after
+/// round: every call succeeds (the losers of the race to the reversal-once
+/// index are told it is already undone, never refused), exactly one answers
+/// "done" and that is the one the `UNDONE` follow-up names, there is one
+/// reversing journal, and the original's rows are untouched.
+pub async fn concurrent_undo_takes_effect_once(reg: &DbRegistry, world: &World) {
+    for round in 0..8 {
+        let w = write(reg, world, 2_000 + round, Channel::Mcp, OPEN_A).await;
+        let before = stored(reg, world, w.journal_id).await;
+        let tag = Uuid::new_v4().simple().to_string();
+        // Claims lapse before the clicks, not during them: a lapse mid-flight
+        // would expire another caller's claim and make the race about claims.
+        let_unused_claims_lapse(reg).await;
+        let click = |who: Who, i: usize| {
+            let key = format!("race-{tag}-{i}");
+            async move {
+                let got = activity::undo(reg, &world.member(who).ctx, &key, w.approval_id, None)
+                    .await
+                    .map(|execution| match execution {
+                        Execution::Committed { receipt, .. }
+                        | Execution::Replay { receipt, .. } => receipt.result.expect("a result"),
+                    });
+                (who, got)
+            }
+        };
+        let (a, b, c, d) = tokio::join!(
+            click(Who::Owner, 0),
+            click(Who::Manager, 1),
+            click(Who::Owner, 2),
+            click(Who::Manager, 3)
+        );
+        let results = [a, b, c, d];
+        let mut done = Vec::new();
+        for (who, got) in results {
+            let result = got.unwrap_or_else(|e| panic!("round {round}: {who:?}: {e}"));
+            if result["already"] == json!(false) {
+                done.push(who);
+            }
+        }
+        assert_eq!(done.len(), 1, "round {round}: {done:?}");
+        assert_eq!(reversals_of(reg, world, w.journal_id).await.len(), 1);
+        assert_eq!(
+            followups_of(reg, world, w.approval_id).await,
+            vec![("UNDONE".to_string(), world.member(done[0]).user)],
+            "round {round}"
+        );
+        assert_eq!(stored(reg, world, w.journal_id).await, before);
+    }
+}
+
 /// What is not done for you cannot be undone or acknowledged: an unknown id, a
 /// held write, a person's own approval and a forged one are all "not found",
 /// and nothing is written.

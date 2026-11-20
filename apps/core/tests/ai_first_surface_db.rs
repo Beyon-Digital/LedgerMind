@@ -127,6 +127,8 @@ async fn the_examples_hold_against_real_postgres() {
     let reg = &db.registry;
     cases::a_service_principal_cannot_undo_or_acknowledge(reg, &world).await;
     cases::a_borrowed_key_changes_nothing(reg, &world).await;
+    cases::looks_right_needs_write_authority(reg, &world).await;
+    cases::concurrent_undo_takes_effect_once(reg, &world).await;
     cases::what_is_not_done_for_you_is_not_found(reg, &world).await;
     cases::a_failure_between_the_compensator_and_the_follow_up_is_completed_by_a_retry(reg, &world)
         .await;

@@ -1259,9 +1259,19 @@ async fn record_undo(
     .await
 }
 
+/// The scope a person needs to record "Looks right". Seeing an item takes only
+/// `ledger:read`, but the review is a permanent write that every later reader
+/// sees as someone's attestation, so a read-only member or token (an external
+/// auditor, a narrowed token) cannot make it. It is a scope, not a compensator
+/// capability, because an item with no compensator still offers "Looks right"
+/// (requirement 1.8).
+const REVIEW_SCOPE: &str = "ledger:write";
+
 /// `agent.activity.acknowledge`: "Looks right". Records, append-only and at
 /// most once per item, that a person looked at something Copilot did on its
-/// own. A later call by anyone, with any key, changes nothing and reports who
+/// own. It needs the person to see the item (else not found) and to hold
+/// `ledger:write` (else `FORBIDDEN scope:ledger:write`, nothing written). A
+/// later call by anyone, with any key, changes nothing and reports who
 /// reviewed it and when.
 pub async fn acknowledge(
     registry: &DbRegistry,
@@ -1281,6 +1291,9 @@ pub async fn acknowledge(
         Box::pin(async move {
             let ctx = &inv.context;
             load_eligible(tx, ctx, approval_id).await?;
+            if !ctx.has_scope(REVIEW_SCOPE) {
+                return Err(CommandError::forbidden(format!("scope:{REVIEW_SCOPE}")));
+            }
             let inserted = tx
                 .execute(statement(
                     "INSERT INTO ai_activity_followups \

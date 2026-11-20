@@ -78,7 +78,7 @@ Each objection from the adversarial review was checked against the code. Accepte
 | read | `reads/workflow/inbox_state` | `finance/workflow/inbox.rs` | membership | any | n/a |
 | command | `journal.reverse` | `finance/posting/reverse.rs`, route in `api/v2/domains/posting.rs` | `journal:adjust`, claim minted like `journal.post` (posting.rs:53-75) | any (as `journal.post`) | Exclude (a person undoes; not offered this phase) |
 | command | `agent.activity.undo` | `finance/copilot/activity.rs` | membership here; the compensator's own capability enforced by the compensator command | User only | Exclude (new `excluded_reason` prefix `agent.activity.`) |
-| command | `agent.activity.acknowledge` | same | `ledger:read` (or the entry's read scope) | User only | Exclude (same prefix) |
+| command | `agent.activity.acknowledge` | same | seeing the item (`ledger:read`, else not found) plus `ledger:write`, else `FORBIDDEN scope:ledger:write` (review fix: "Looks right" is a permanent attestation, so a read-only member or token cannot make it) | User only | Exclude (same prefix) |
 | command | `agent.suggestion.reject` | `copilot/suggestions.rs` (new, beside `copilot/store.rs`) | `copilot:write`, as accept | User only | Exclude (new prefix `agent.suggestion.`) |
 | command | `workflow.policy.apply_preset` | `finance/workflow/service.rs` beside `upsert_policy_set` (service.rs:212) | `policy:manage` | User only | Exclude (existing `workflow.policy.` prefix, act_gate.rs:105) |
 | command | `workflow.inbox.mark_seen` | `finance/workflow/inbox.rs` | membership | User only | NotForModel |
