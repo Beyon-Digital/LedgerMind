@@ -21,6 +21,7 @@ use crate::copilot::grounding::{build_grounding, GroundingOptions};
 use crate::copilot::models::*;
 use crate::copilot::modules::{self, ChatModule, ReconciliationModule, SuggestionModule};
 use crate::copilot::store;
+use crate::copilot::suggestions;
 use crate::db::DbRegistry;
 use crate::finance::copilot::act_gate::Origin;
 
@@ -169,18 +170,32 @@ impl CopilotEngine {
 
     /// Enact acceptance of a JOURNAL_ENTRY suggestion via the gate — the ONLY
     /// path from a suggestion to the ledger (Requirement 11.3).
+    ///
+    /// A suggestion is accepted once (AI-first surface, requirement 2.6). The
+    /// suggestion's row is locked for the whole call ([`store::SuggestionLock`]),
+    /// so a second accept, from any person, waits and then finds it decided, and
+    /// a reject waits and then finds it accepted. One that is not `PENDING` is
+    /// refused before anything is submitted. The gate runs under
+    /// [`suggestions::execution_id`], so a retry after a crash replays the first
+    /// gate run rather than posting again; only then does the suggestion move
+    /// `PENDING` to `ACCEPTED`, on a result that posted the journal or put it in
+    /// front of a person. A denied, failed or unconfirmed result leaves it
+    /// `PENDING`, so a retry replays the recorded outcome and settles the status.
     pub async fn accept_suggestion(
         &self,
         ctx: &TenantContext,
         suggestion_id: Uuid,
     ) -> Result<GateResult, CopilotFailure> {
-        let suggestions = store::read_suggestions(&self.registry, ctx).await?;
-        let suggestion = suggestions
-            .into_iter()
-            .find(|s| s.id == Some(suggestion_id))
+        let lock = store::lock_suggestion(&self.registry, ctx, suggestion_id)
+            .await
+            .map_err(CopilotFailure::Store)?
             .ok_or_else(|| CopilotStoreError::NotFound(suggestion_id.to_string()))
             .map_err(CopilotFailure::Store)?;
+        let suggestion = lock.suggestion().clone();
 
+        if suggestion.status != STATUS_PENDING {
+            return Err(CopilotFailure::SuggestionNotPending(suggestion.status));
+        }
         if suggestion.suggestion_type != SUGGESTION_TYPE_JOURNAL_ENTRY {
             return Err(CopilotFailure::Validation(format!(
                 "Only a JOURNAL_ENTRY suggestion can be accepted through the \
@@ -190,17 +205,22 @@ impl CopilotEngine {
         }
 
         let action = build_journal_entry_action(&suggestion);
-        command_gate::submit(
+        let result = command_gate::submit(
             &self.registry,
             ctx,
             action,
             CAPABILITY_SUGGESTION,
             None,
-            None,
+            Some(suggestions::execution_id(&ctx.tenant_id, suggestion_id)),
             Origin::Human,
         )
         .await
-        .map_err(CopilotFailure::from_gate_error)
+        .map_err(CopilotFailure::from_gate_error)?;
+
+        if result.settles_suggestion() {
+            lock.accepted().await.map_err(CopilotFailure::Store)?;
+        }
+        Ok(result)
     }
 
     /// Every suggestion resident in the acting tenant's scope.
@@ -473,6 +493,8 @@ pub enum CopilotFailure {
     ModelOutput(String),
     Store(CopilotStoreError),
     Validation(String),
+    /// The suggestion was already accepted or rejected; carries its status.
+    SuggestionNotPending(String),
 }
 
 impl CopilotFailure {
@@ -495,6 +517,10 @@ impl std::fmt::Display for CopilotFailure {
             CopilotFailure::ModelOutput(e) => write!(f, "model output rejected: {e}"),
             CopilotFailure::Store(e) => write!(f, "{e}"),
             CopilotFailure::Validation(msg) => write!(f, "{msg}"),
+            CopilotFailure::SuggestionNotPending(status) => write!(
+                f,
+                "SUGGESTION_NOT_PENDING: the suggestion was already decided ({status})"
+            ),
         }
     }
 }

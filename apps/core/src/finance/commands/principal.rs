@@ -17,6 +17,7 @@ use super::error::CommandError;
 pub const PERSON_ONLY_OPS: &[&str] = &[
     "agent.activity.acknowledge",
     "agent.activity.undo",
+    "agent.suggestion.reject",
     "journal.reverse",
 ];
 

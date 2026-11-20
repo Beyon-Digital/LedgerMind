@@ -159,6 +159,17 @@ impl ForwardOutcome {
 }
 
 impl GateResult {
+    /// Did this submission post the write or put it in front of a person? That
+    /// is what settles an accepted suggestion: a scope refusal, a policy or
+    /// authority denial, a failure and a committed-but-unconfirmed result all
+    /// leave it open, so a retry under the same execution replays the recorded
+    /// outcome.
+    pub fn settles_suggestion(&self) -> bool {
+        self.submitted
+            && !self.authorization_denied
+            && (self.held.is_some() || self.status.as_ref().is_some_and(|s| s.success))
+    }
+
     fn denied() -> Self {
         Self {
             submitted: false,

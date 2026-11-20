@@ -691,6 +691,19 @@ fn floor_sentence(op: &str) -> &'static str {
     }
 }
 
+/// The floor sentence of a floor operation as a client shows it, capitalised:
+/// "Releasing a payment always needs a person". `None` for any other operation.
+pub fn floor_words(op: &str) -> Option<String> {
+    if !is_floor_operation(op) {
+        return None;
+    }
+    let sentence = floor_sentence(op);
+    let mut chars = sentence.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+}
+
 /// A routine rule's cap as its condition states it, through `format_money`:
 /// "5000.0000 INR".
 fn routine_cap(rule: &PolicyRuleRow) -> Option<String> {

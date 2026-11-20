@@ -1,14 +1,16 @@
 //! Container-suite proofs for Done for you, undo and "Looks right" (roadmap
-//! phase 3d, requirements 1.1 to 1.8, `.kiro/specs/ai-first-surface/`).
+//! phase 3d, requirements 1.1 to 1.8) and for Needs you, the held-approval guard
+//! and the suggestion lifecycle (phase 3e, requirements 2.1 to 2.10), under
+//! `.kiro/specs/ai-first-surface/`.
 //!
 //! The assertions for the journal path live in
 //! `tests/support/ai_first_surface_cases.rs` and are shared with
 //! `tests/ai_first_surface_db.rs`, so the same checks run here against a
-//! Docker-provisioned PostgreSQL. This suite runs Properties 11, 13 and 15 over
-//! the fixed corpus (the container crate has no generator; the proptests run in
-//! the local twin). The draft and dispute compensators run here on the full SME
-//! fixture, with the real reach tools staged and submitted through the gate
-//! under a policy that lets them through on their own.
+//! Docker-provisioned PostgreSQL. This suite runs Properties 6, 9, 10, 11, 13 and
+//! 15 over the fixed corpus (the container crate has no generator; the
+//! proptests run in the local twin). The draft and dispute compensators run here
+//! on the full SME fixture, with the real reach tools staged and submitted
+//! through the gate under a policy that lets them through on their own.
 
 mod common;
 mod finance_harness;
@@ -51,8 +53,8 @@ async fn boot(label: &str) -> Option<(FinanceHarness, World)> {
     Some((harness, world))
 }
 
-/// Properties 11, 13 and 15 over the fixed corpus: every cell the generators
-/// are built around, once.
+/// Properties 6, 9, 10, 11, 13 and 15 over the fixed corpus: every cell the
+/// generators are built around, once.
 #[tokio::test]
 async fn p11_p13_p15_the_corpus_holds_against_real_postgres() {
     let Some((harness, world)) = boot("surface-corpus").await else {
@@ -67,6 +69,18 @@ async fn p11_p13_p15_the_corpus_holds_against_real_postgres() {
     }
     for case in cases::corpus_ack() {
         cases::p15_acknowledge_once(reg, &world, &case).await;
+    }
+    for case in cases::corpus_held() {
+        cases::p9_held_ai_approvals_are_not_approvable(reg, &world, &case).await;
+    }
+    for case in cases::corpus_suggestions() {
+        cases::p10_suggestion_lifecycle(reg, &world, &case).await;
+    }
+    let fixture = harness.pool_tenant("surface-corpus-other").await;
+    let other = cases::provision(reg, fixture.tenant_id, &fixture.schema).await;
+    let expected = cases::Expected::default();
+    for case in cases::corpus_isolation() {
+        cases::p6_needs_you_isolation(reg, [&world, &other], &expected, &case).await;
     }
     harness.shutdown().await;
 }
@@ -85,6 +99,11 @@ async fn surface_examples_hold_against_real_postgres() {
     cases::what_is_not_done_for_you_is_not_found(reg, &world).await;
     cases::a_failure_between_the_compensator_and_the_follow_up_is_completed_by_a_retry(reg, &world)
         .await;
+    cases::the_guard_leaves_ordinary_approvals_alone(reg, &world).await;
+    cases::only_a_person_with_copilot_write_can_reject(reg, &world).await;
+    cases::a_reject_replays_under_its_key(reg, &world).await;
+    cases::racing_accepts_and_rejects_never_split(reg, &world).await;
+    cases::reading_needs_you_writes_nothing(reg, &world).await;
     harness.shutdown().await;
 }
 
@@ -93,7 +112,11 @@ async fn surface_examples_hold_against_real_postgres() {
 /// evaluation.
 #[tokio::test]
 async fn an_ai_call_cannot_undo_or_acknowledge() {
-    for op in ["agent.activity.undo", "agent.activity.acknowledge"] {
+    for op in [
+        "agent.activity.undo",
+        "agent.activity.acknowledge",
+        "agent.suggestion.reject",
+    ] {
         assert!(act_gate::excluded_reason(op).is_some(), "{op}");
         assert!(reach_gate::offered_reason(op).is_some(), "{op}");
     }

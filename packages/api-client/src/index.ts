@@ -133,6 +133,18 @@ export type {
   DoneForYouState,
   DoneForYouUndo,
 } from "./activity";
+export type {
+  AgentSuggestionRejectInput,
+  AgentSuggestionRejectResult,
+  NeedAction,
+  NeedDecide,
+  NeedItem,
+  NeedKind,
+  NeedOpen,
+  NeedRecordRef,
+  NeedWaiting,
+  NeedsYouPage,
+} from "./needs-you";
 export * from "./gst";
 export * from "./gmail";
 

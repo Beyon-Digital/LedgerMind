@@ -52,6 +52,9 @@ pub const OP_PREVIEW_CREATE: &str = "workflow.preview.create";
 pub const OP_PREVIEWS_EXPIRE: &str = "workflow.previews.expire_overdue";
 pub const OP_EXECUTE: &str = "workflow.execute";
 
+/// The refusal reason for approving a held AI approval over the API.
+pub const AI_WRITE_HAS_NO_EXECUTOR: &str = "ai_write_has_no_executor";
+
 pub const EFFECT_POLICY_SET: &str = "POLICY_SET";
 pub const EFFECT_POLICY_DECISION: &str = "POLICY_DECISION";
 pub const EFFECT_APPROVAL: &str = "APPROVAL";
@@ -541,6 +544,41 @@ pub async fn decide_approval(
             }
         })
     })
+    .await
+}
+
+/// `workflow.approval.decide` as a person's command over the API (AI-first
+/// surface, requirement 2.9). It is [`decide_approval`] behind one guard: an
+/// APPROVE of a held AI approval is refused `FORBIDDEN ai_write_has_no_executor`
+/// before anything is read for the decision or written, because approving it
+/// would record a decision that nothing then runs (the executor that releases a
+/// held AI write does not exist yet). REJECT is unaffected. The gate's own
+/// decide calls go through [`decide_approval`] and never through this entry, so
+/// a chat click that the gate decides is unchanged.
+pub async fn decide_approval_command(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    approval_id: Uuid,
+    decision: ApprovalStepDecision,
+    reason: Option<String>,
+) -> Result<Execution, CommandError> {
+    if decision == ApprovalStepDecision::Approve {
+        let held_ai = get_approval(registry, ctx, approval_id)
+            .await?
+            .is_some_and(|row| row.entity_id == ctx.entity_id() && approval::is_held_ai(&row));
+        if held_ai {
+            return Err(CommandError::forbidden(AI_WRITE_HAS_NO_EXECUTOR));
+        }
+    }
+    decide_approval(
+        registry,
+        ctx,
+        idempotency_key,
+        approval_id,
+        decision,
+        reason,
+    )
     .await
 }
 

@@ -17,9 +17,15 @@
 pub mod jr;
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use core_lib::auth::TenantContext;
+use core_lib::copilot::conversations::store as conv_store;
+use core_lib::copilot::conversations::types::{RunMode, TriggerKind};
+use core_lib::copilot::engine::{CopilotFailure, SUGGESTION_TYPE_JOURNAL_ENTRY};
+use core_lib::copilot::models::Suggestion;
+use core_lib::copilot::store as copilot_store;
+use core_lib::copilot::suggestions;
 use core_lib::db::DbRegistry;
 use core_lib::finance::authorization::{self, ResolvedExecutionContext};
 use core_lib::finance::commands::error::CommandError;
@@ -27,7 +33,11 @@ use core_lib::finance::commands::uow::Execution;
 use core_lib::finance::copilot::act_gate::{self, ActVerdict, Origin};
 use core_lib::finance::copilot::activity::{self, Cursor};
 use core_lib::finance::copilot::presets;
+use core_lib::finance::workflow::needs_you::{self, Position};
 use core_lib::finance::workflow::service as workflow_service;
+use core_lib::finance::workflow::types::{
+    ApprovalStepDecision, NewApproval, NewPolicyRule, NewPolicySet, PolicyEffect,
+};
 use core_lib::render::format_money;
 use core_lib::workspaces::OWNER_SCOPES;
 use rust_decimal::Decimal;
@@ -1477,4 +1487,1109 @@ pub async fn what_is_not_done_for_you_is_not_found(reg: &DbRegistry, world: &Wor
     }
     assert_eq!(snapshot(reg, world).await, after_writes);
     assert!(after_writes.journals >= before.journals);
+}
+
+// ===========================================================================
+// Needs you, the held-approval guard and the suggestion lifecycle (roadmap
+// phase 3e, requirements 2.1 to 2.10)
+// ===========================================================================
+
+/// One page of Needs you for `who`, read as that member in a read transaction.
+pub async fn needs_you_page(
+    reg: &DbRegistry,
+    world: &World,
+    who: Who,
+    limit: usize,
+    cursor: Option<Position>,
+) -> Json {
+    let conn = reg.dedicated_tenant_pool_connection().await.expect("conn");
+    let tx = conn.begin().await.expect("begin");
+    tx.execute_unprepared(&format!(
+        "SET LOCAL search_path TO \"{}\", public",
+        world.env.schema
+    ))
+    .await
+    .expect("search_path");
+    let out = needs_you::needs_you(&tx, reg, &world.member(who).ctx, limit, cursor)
+        .await
+        .expect("needs_you reads");
+    tx.commit().await.expect("commit");
+    out
+}
+
+/// Every item Needs you lists for `who`, paging with `limit`, and the count.
+pub async fn needs_you_all(
+    reg: &DbRegistry,
+    world: &World,
+    who: Who,
+    limit: usize,
+) -> (Vec<Json>, i64) {
+    let mut items = Vec::new();
+    let mut cursor = None;
+    loop {
+        let out = needs_you_page(reg, world, who, limit, cursor).await;
+        items.extend(out["items"].as_array().unwrap().iter().cloned());
+        match out["next_cursor"].as_str() {
+            Some(raw) => cursor = Some(Position::parse(raw).expect("a cursor the read wrote")),
+            None => return (items, out["count"].as_i64().unwrap()),
+        }
+    }
+}
+
+fn item_for<'a>(items: &'a [Json], key: &str) -> Option<&'a Json> {
+    items.iter().find(|i| i["key"] == json!(key))
+}
+
+// ---------------------------------------------------------------------------
+// Property 9: held AI approvals are not approvable
+// ---------------------------------------------------------------------------
+
+/// How an AI write came to be held for a person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    /// Over the Routine cap, over REST.
+    Rest,
+    /// Over the Routine cap, over MCP.
+    Mcp,
+    /// A person's own chat click under a separation-of-duties rule: the
+    /// requester cannot decide it, so it is held for someone else.
+    ChatSod,
+}
+
+#[derive(Debug, Clone)]
+pub struct HeldCase {
+    pub holds: Vec<(Held, u64)>,
+    pub deciders: Vec<Who>,
+}
+
+/// A set under which a journal needs a person other than the requester.
+fn separation_of_duties_policy() -> NewPolicySet {
+    NewPolicySet {
+        name: presets::review_everything().name,
+        description: None,
+        default_effect: PolicyEffect::RequireApproval,
+        rules: vec![NewPolicyRule {
+            rule_key: "journals-need-another-person".into(),
+            name: "A journal needs a person other than the requester".into(),
+            ordinal: 1,
+            effect: PolicyEffect::RequireApproval,
+            condition: json!([{"op": "command_in", "values": ["journal.post"]}]),
+            approval_spec: Some(json!({"quorum": 1, "sod": "requester_neq_approver"})),
+        }],
+        activate: true,
+    }
+}
+
+async fn restore_routine(reg: &DbRegistry, world: &World) {
+    install_policy(
+        reg,
+        world,
+        presets::routine_on_its_own(CAP, "USD").expect("preset"),
+    )
+    .await;
+}
+
+/// One held AI approval, through the real gate.
+async fn hold(reg: &DbRegistry, world: &World, kind: Held, units: u64) -> Uuid {
+    let owner = &world.owner.tctx;
+    let_unused_claims_lapse(reg).await;
+    let out = match kind {
+        Held::Rest | Held::Mcp => act_gate::submit_journal(
+            reg,
+            owner,
+            "submit_journal_entry",
+            &payload(CAP_UNITS + 1 + units % 1_000, OPEN_A, "1000", "4000"),
+            None,
+            if kind == Held::Rest {
+                Origin::Rest
+            } else {
+                Origin::Mcp
+            },
+        )
+        .await
+        .expect("the gate runs"),
+        Held::ChatSod => {
+            install_policy(reg, world, separation_of_duties_policy()).await;
+            let out = act_gate::submit_journal(
+                reg,
+                owner,
+                "submit_journal_entry",
+                &payload(units.clamp(1, CAP_UNITS), OPEN_A, "1000", "4000"),
+                Some(Uuid::new_v4()),
+                Origin::Human,
+            )
+            .await
+            .expect("the gate runs");
+            restore_routine(reg, world).await;
+            out
+        }
+    };
+    assert_eq!(out.verdict, ActVerdict::Held, "{kind:?}: {out:?}");
+    out.approval_id.expect("a held write has an approval")
+}
+
+/// What a refused APPROVE must leave untouched: the approval's state and
+/// version, its steps, and every command receipt.
+async fn approval_facts(reg: &DbRegistry, world: &World, id: Uuid) -> Json {
+    let s = &world.env.schema;
+    json_rows(
+        reg,
+        &format!(
+            "SELECT a.state::text AS state, a.row_version, a.decided_at, \
+                    (SELECT COUNT(*) FROM \"{s}\".approval_steps x WHERE x.approval_id = a.approval_id) AS steps, \
+                    (SELECT COUNT(*) FROM \"{s}\".command_receipts) AS receipts, \
+                    (SELECT COUNT(*) FROM \"{s}\".events) AS events \
+             FROM \"{s}\".approvals a WHERE a.approval_id = '{id}'"
+        ),
+    )
+    .await
+    .remove(0)
+}
+
+fn decide_key(tag: &str) -> String {
+    format!("p9-{tag}-{}", Uuid::new_v4())
+}
+
+/// Property 9: for generated held AI approvals (REST, MCP, and a chat click held
+/// by separation of duties) and generated deciders, `workflow.approval.decide`
+/// with APPROVE is refused `FORBIDDEN ai_write_has_no_executor` and the
+/// approval, its steps, the receipts and the ledger are unchanged; Needs you
+/// lists the approval once, as Reject only (or, for the requester under a
+/// separation-of-duties rule, with nothing to decide), never with an Approve;
+/// and REJECT by a person who may decide it succeeds.
+pub async fn p9_held_ai_approvals_are_not_approvable(
+    reg: &DbRegistry,
+    world: &World,
+    case: &HeldCase,
+) {
+    let mut held = Vec::new();
+    for (kind, units) in &case.holds {
+        held.push((*kind, hold(reg, world, *kind, *units).await));
+    }
+    for (kind, id) in &held {
+        let row = approval_facts(reg, world, *id).await;
+        assert_eq!(row["state"], json!("REQUESTED"), "{kind:?}");
+        let facts = &json_rows(
+            reg,
+            &format!(
+                "SELECT approver_spec, proposal_ref, work_item_id FROM \"{}\".approvals WHERE approval_id = '{id}'",
+                world.env.schema
+            ),
+        )
+        .await[0];
+        assert!(
+            facts["proposal_ref"]
+                .as_str()
+                .is_some_and(|r| r.starts_with("copilot:")),
+            "{facts}"
+        );
+        if *kind == Held::ChatSod {
+            assert_eq!(
+                facts["approver_spec"]["sod"],
+                json!("requester_neq_approver"),
+                "the chat hold is a separation-of-duties hold: {facts}"
+            );
+        }
+        let work_item = facts["work_item_id"]
+            .as_str()
+            .expect("a held write has a work item");
+
+        for who in &case.deciders {
+            let member = world.member(*who);
+            let before = approval_facts(reg, world, *id).await;
+            let err = workflow_service::decide_approval_command(
+                reg,
+                &member.ctx,
+                &decide_key("approve"),
+                *id,
+                ApprovalStepDecision::Approve,
+                None,
+            )
+            .await
+            .expect_err("a held AI approval cannot be approved");
+            assert_eq!(
+                (err.code(), err.reason()),
+                ("FORBIDDEN", "ai_write_has_no_executor"),
+                "{kind:?} by {who:?}"
+            );
+            assert_eq!(
+                approval_facts(reg, world, *id).await,
+                before,
+                "{kind:?} by {who:?}: a refused APPROVE wrote something"
+            );
+
+            let (items, _) = needs_you_all(reg, world, *who, 7).await;
+            let key = format!("approval:{id}");
+            let rows: Vec<&Json> = items.iter().filter(|i| i["key"] == json!(key)).collect();
+            assert_eq!(rows.len(), 1, "{kind:?} by {who:?}: listed once");
+            let decide = &rows[0]["decide"];
+            let requester_under_sod = *kind == Held::ChatSod && *who == Who::Owner;
+            if requester_under_sod {
+                assert_eq!(decide["kind"], json!("none"), "{decide}");
+                assert_eq!(decide["why"], json!(needs_you::SOD_WHY));
+            } else {
+                assert_eq!(decide["kind"], json!("reject_only"), "{decide}");
+                assert_eq!(decide["why"], json!(needs_you::HELD_AI_WHY));
+                assert_eq!(decide["reject"]["via"], json!("workflow.approval.decide"));
+                assert_eq!(decide["reject"]["id"], json!(id.to_string()));
+                // Ask Copilot is offered to a member who may read the ledger.
+                if *who == Who::Blind {
+                    assert!(decide["ask_copilot"].is_null(), "{decide}");
+                } else {
+                    assert_eq!(
+                        decide["ask_copilot"],
+                        json!({"kind": "ai_action", "id": id.to_string()}),
+                        "{decide}"
+                    );
+                }
+            }
+            assert!(
+                item_for(&items, &format!("work_item:{work_item}")).is_none(),
+                "the work item is the approval's row, not a second one"
+            );
+            assert_eq!(rows[0]["waiting_reason"]["code"], json!("policy_hold"));
+        }
+    }
+    // REJECT keeps working for a person who may decide it, and the item leaves.
+    for (kind, id) in &held {
+        let done = workflow_service::decide_approval_command(
+            reg,
+            &world.manager.ctx,
+            &decide_key("reject"),
+            *id,
+            ApprovalStepDecision::Reject,
+            Some("not now".into()),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{kind:?}: a person can reject a held AI write: {e}"));
+        let (Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. }) = done;
+        assert_eq!(receipt.state.as_str(), "SUCCEEDED", "{kind:?}: {receipt:?}");
+        assert_eq!(
+            approval_facts(reg, world, *id).await["state"],
+            json!("REJECTED")
+        );
+        for who in &case.deciders {
+            let (items, _) = needs_you_all(reg, world, *who, 50).await;
+            assert!(
+                item_for(&items, &format!("approval:{id}")).is_none(),
+                "a rejected approval leaves Needs you"
+            );
+        }
+    }
+}
+
+pub fn corpus_held() -> Vec<HeldCase> {
+    vec![
+        HeldCase {
+            holds: vec![(Held::Rest, 10), (Held::Mcp, 20)],
+            deciders: vec![Who::Owner, Who::Manager, Who::Clerk, Who::Blind],
+        },
+        HeldCase {
+            holds: vec![(Held::ChatSod, 5_000)],
+            deciders: vec![Who::Owner, Who::Manager, Who::Clerk, Who::Blind],
+        },
+        HeldCase {
+            holds: vec![(Held::Mcp, 999), (Held::ChatSod, 1), (Held::Rest, 3)],
+            deciders: vec![Who::Manager, Who::Owner],
+        },
+    ]
+}
+
+/// An approval that is not an AI write is still approved and rejected over the
+/// command exactly as before, and one that only borrows the AI reference is made
+/// un-approvable, never approvable: the guard only ever refuses.
+pub async fn the_guard_leaves_ordinary_approvals_alone(reg: &DbRegistry, world: &World) {
+    let request = |proposal_ref: Option<String>| NewApproval {
+        operation: "journal.post".into(),
+        contract_version: 1,
+        bound_digest: format!("{:064x}", Uuid::new_v4().as_u128()),
+        source_kind: None,
+        source_id: None,
+        source_version: None,
+        amount: Some("1.0000".into()),
+        currency: Some("USD".into()),
+        beneficiary_id: None,
+        beneficiary_revision: None,
+        policy_versions: json!({}),
+        approver_spec: json!({"kind": "any_member", "quorum": 1, "sod": "none"}),
+        ttl_secs: Some(600),
+        impact_preview: json!({}),
+        proposal_ref,
+        request_nonce: (Uuid::new_v4().as_u128() as i64 & 0x7fff_ffff_ffff).max(1),
+        create_work_item: false,
+        book_id: Some(world.env.book_id),
+    };
+    let made = |exec: Execution| {
+        let (Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. }) = exec;
+        Uuid::parse_str(
+            receipt.result.as_ref().unwrap()["approval_id"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let ordinary = made(
+        workflow_service::request_approval(
+            reg,
+            &world.owner.ctx,
+            &format!("ord-{}", Uuid::new_v4()),
+            request(None),
+        )
+        .await
+        .expect("an ordinary approval request"),
+    );
+    let done = workflow_service::decide_approval_command(
+        reg,
+        &world.manager.ctx,
+        &decide_key("ordinary"),
+        ordinary,
+        ApprovalStepDecision::Approve,
+        None,
+    )
+    .await
+    .expect("an ordinary approval can be approved");
+    let (Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. }) = done;
+    assert_eq!(receipt.state.as_str(), "SUCCEEDED");
+    assert_eq!(
+        approval_facts(reg, world, ordinary).await["state"],
+        json!("APPROVED")
+    );
+
+    let borrowed = made(
+        workflow_service::request_approval(
+            reg,
+            &world.owner.ctx,
+            &format!("borrowed-{}", Uuid::new_v4()),
+            request(Some(format!("copilot:{}", Uuid::new_v4()))),
+        )
+        .await
+        .expect("a request that borrows the AI reference"),
+    );
+    let before = approval_facts(reg, world, borrowed).await;
+    let err = workflow_service::decide_approval_command(
+        reg,
+        &world.manager.ctx,
+        &decide_key("borrowed"),
+        borrowed,
+        ApprovalStepDecision::Approve,
+        None,
+    )
+    .await
+    .expect_err("the borrowed reference makes it un-approvable");
+    assert_eq!(
+        (err.code(), err.reason()),
+        ("FORBIDDEN", "ai_write_has_no_executor")
+    );
+    assert_eq!(approval_facts(reg, world, borrowed).await, before);
+    workflow_service::decide_approval_command(
+        reg,
+        &world.manager.ctx,
+        &decide_key("borrowed-reject"),
+        borrowed,
+        ApprovalStepDecision::Reject,
+        None,
+    )
+    .await
+    .expect("and it can still be rejected");
+    // The gate's own decide, which never goes through the command, is not
+    // guarded: an approval carrying the AI reference is decided by it as before.
+    let gate_path = made(
+        workflow_service::request_approval(
+            reg,
+            &world.owner.ctx,
+            &format!("gate-{}", Uuid::new_v4()),
+            request(Some(format!("copilot:{}", Uuid::new_v4()))),
+        )
+        .await
+        .expect("an AI-referenced request"),
+    );
+    workflow_service::decide_approval(
+        reg,
+        &world.manager.ctx,
+        &decide_key("gate"),
+        gate_path,
+        ApprovalStepDecision::Approve,
+        None,
+    )
+    .await
+    .expect("the gate's own decide is unchanged");
+    assert_eq!(
+        approval_facts(reg, world, gate_path).await["state"],
+        json!("APPROVED")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Property 6: Needs you isolation
+// ---------------------------------------------------------------------------
+
+/// What a person left waiting in a conversation or an automatic run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Proposal {
+    /// A chat proposal still waiting.
+    ChatPending,
+    /// A chat proposal its owner already rejected.
+    ChatResolved,
+    /// An automatic run that drafted a change and waits for review.
+    TriggerAwaiting,
+    /// An automatic run that failed.
+    TriggerFailed,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ProposalStep {
+    /// Which of the two workspaces.
+    pub workspace: usize,
+    pub owner: Who,
+    pub shape: Proposal,
+}
+
+#[derive(Debug, Clone)]
+pub struct IsolationCase {
+    pub steps: Vec<ProposalStep>,
+}
+
+/// The keys each member of each workspace must see among the proposal and
+/// automatic-run rows, accumulated across cases (the worlds are shared).
+#[derive(Default)]
+pub struct Expected(pub Mutex<HashMap<(usize, usize), BTreeSet<String>>>);
+
+fn who_index(who: Who) -> usize {
+    match who {
+        Who::Owner => 0,
+        Who::Manager => 1,
+        Who::Clerk => 2,
+        Who::Blind => 3,
+    }
+}
+
+async fn automation(reg: &DbRegistry, world: &World) -> Uuid {
+    let id = Uuid::new_v4();
+    reg.tenant_pool
+        .execute_unprepared(&format!(
+            "INSERT INTO \"{s}\".agent_automations \
+             (automation_id, tenant_id, entity_id, name, profile_id, worker_principal_id, \
+              schedule_kind, action_kind, max_runs, created_by_kind, created_by_id) \
+             VALUES ('{id}', '{tenant}', '{entity}', 'p6-{id}', 'agent.ap_specialist', \
+                     '{id}', 'NONE', 'NONE', 100, 'USER', '{owner}')",
+            s = world.env.schema,
+            tenant = world.owner.ctx.tenant_id(),
+            entity = world.env.entity_id,
+            owner = world.owner.user,
+        ))
+        .await
+        .expect("an automation row");
+    id
+}
+
+async fn park_proposal(reg: &DbRegistry, tctx: &TenantContext, run: Uuid) -> Uuid {
+    let call = conv_store::create_tool_call(reg, tctx, run, "journal.post", None, json!({}))
+        .await
+        .expect("a tool call");
+    conv_store::create_write_proposal(
+        reg,
+        tctx,
+        run,
+        conv_store::NewProposal {
+            tool_call_id: call.id,
+            tool: "journal.post".into(),
+            payload: json!({}),
+            target: Some(json!({"preview": {
+                "headline": "Post a journal",
+                "amount": "5.0000",
+                "currency": "USD",
+            }})),
+            expires_at: Some(chrono::Utc::now() + chrono::Duration::hours(1)),
+        },
+    )
+    .await
+    .expect("a proposal")
+    .id
+}
+
+/// Create one proposal-ish thing for `step`'s owner and return the key Needs you
+/// must list for them, if any.
+async fn leave_waiting(reg: &DbRegistry, world: &World, step: &ProposalStep) -> Option<String> {
+    let tctx = &world.member(step.owner).tctx;
+    match step.shape {
+        Proposal::ChatPending | Proposal::ChatResolved => {
+            let convo = conv_store::create_conversation(reg, tctx, Some("needs you"))
+                .await
+                .expect("a conversation");
+            let run = conv_store::create_run(
+                reg,
+                tctx,
+                convo.id,
+                conv_store::NewRun {
+                    mode: RunMode::Act,
+                    provider_id: None,
+                    model_id: None,
+                    step_budget: 4,
+                    tool_call_budget: 4,
+                    token_budget: None,
+                    deadline: None,
+                    idempotency_key: None,
+                    profile: None,
+                },
+            )
+            .await
+            .expect("a run");
+            let proposal = park_proposal(reg, tctx, run.id).await;
+            reg.tenant_pool
+                .execute_unprepared(&format!(
+                    "UPDATE \"{}\".ai_runs SET status = 'awaiting_approval', updated_at = NOW() \
+                     WHERE id = '{}'",
+                    world.env.schema, run.id
+                ))
+                .await
+                .expect("the run parks awaiting approval");
+            if step.shape == Proposal::ChatResolved {
+                conv_store::resolve_proposal(reg, tctx, proposal, false)
+                    .await
+                    .expect("the proposal resolves");
+                None
+            } else {
+                Some(format!("proposal:{proposal}"))
+            }
+        }
+        Proposal::TriggerAwaiting | Proposal::TriggerFailed => {
+            let (run, _) = conv_store::create_trigger_run(
+                reg,
+                tctx,
+                conv_store::NewTriggerRun {
+                    automation_id: automation(reg, world).await,
+                    kind: TriggerKind::DocumentRegistered,
+                    entity_id: world.env.entity_id,
+                    subject: json!({}),
+                    dedupe_key: format!("p6-{}", Uuid::new_v4()),
+                },
+            )
+            .await
+            .expect("a trigger run");
+            let status = if step.shape == Proposal::TriggerAwaiting {
+                park_proposal(reg, tctx, run.id).await;
+                "awaiting_approval"
+            } else {
+                "failed"
+            };
+            reg.tenant_pool
+                .execute_unprepared(&format!(
+                    "UPDATE \"{}\".ai_runs SET status = '{status}', updated_at = NOW() \
+                     WHERE id = '{}'",
+                    world.env.schema, run.id
+                ))
+                .await
+                .expect("the run state");
+            Some(format!("trigger:{}", run.id))
+        }
+    }
+}
+
+/// Property 6: for generated workspaces, members, conversations and proposals,
+/// no chat or trigger proposal of user A appears for user B, and nothing appears
+/// across workspaces. Each member of each workspace reads exactly the proposal
+/// and automatic-run rows they own (a chat proposal still waiting, an automatic
+/// run waiting for review or failed), as one row each: a trigger run's own
+/// proposal is its run's row, not a second chat row.
+pub async fn p6_needs_you_isolation(
+    reg: &DbRegistry,
+    worlds: [&World; 2],
+    expected: &Expected,
+    case: &IsolationCase,
+) {
+    for step in &case.steps {
+        let world = worlds[step.workspace];
+        let_unused_claims_lapse(reg).await;
+        if let Some(key) = leave_waiting(reg, world, step).await {
+            expected
+                .0
+                .lock()
+                .unwrap()
+                .entry((step.workspace, who_index(step.owner)))
+                .or_default()
+                .insert(key);
+        }
+    }
+    let want = expected.0.lock().unwrap().clone();
+    for (w, world) in worlds.iter().enumerate() {
+        for who in [Who::Owner, Who::Manager, Who::Clerk, Who::Blind] {
+            let (items, count) = needs_you_all(reg, world, who, 3).await;
+            assert_eq!(count as usize, {
+                let (all, _) = needs_you_all(reg, world, who, 200).await;
+                all.len()
+            });
+            let seen: BTreeSet<String> = items
+                .iter()
+                .filter(|i| matches!(i["kind"].as_str(), Some("chat_proposal" | "trigger_run")))
+                .map(|i| i["key"].as_str().unwrap().to_string())
+                .collect();
+            let own = want.get(&(w, who_index(who))).cloned().unwrap_or_default();
+            assert_eq!(
+                seen, own,
+                "workspace {w}, {who:?}: exactly their own proposals and automatic runs"
+            );
+            let keys: Vec<&str> = items.iter().map(|i| i["key"].as_str().unwrap()).collect();
+            let distinct: BTreeSet<&&str> = keys.iter().collect();
+            assert_eq!(keys.len(), distinct.len(), "a row twice: {keys:?}");
+        }
+    }
+}
+
+pub fn corpus_isolation() -> Vec<IsolationCase> {
+    let step = |workspace, owner, shape| ProposalStep {
+        workspace,
+        owner,
+        shape,
+    };
+    vec![
+        IsolationCase {
+            steps: vec![
+                step(0, Who::Owner, Proposal::ChatPending),
+                step(0, Who::Manager, Proposal::ChatPending),
+                step(1, Who::Owner, Proposal::ChatPending),
+            ],
+        },
+        IsolationCase {
+            steps: vec![
+                step(0, Who::Owner, Proposal::TriggerAwaiting),
+                step(0, Who::Clerk, Proposal::TriggerFailed),
+                step(1, Who::Manager, Proposal::TriggerAwaiting),
+                step(0, Who::Manager, Proposal::ChatResolved),
+            ],
+        },
+        IsolationCase {
+            steps: vec![
+                step(1, Who::Blind, Proposal::ChatPending),
+                step(0, Who::Blind, Proposal::TriggerFailed),
+            ],
+        },
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// Property 10: suggestion lifecycle
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy)]
+pub struct SuggestionCall {
+    pub who: Who,
+    pub accept: bool,
+    pub target: usize,
+    /// Calls that share a slot (and a person and a suggestion) share a key.
+    pub slot: usize,
+    /// Run this call at the same time as the next one.
+    pub with_next: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct SuggestionCase {
+    pub suggestions: usize,
+    pub calls: Vec<SuggestionCall>,
+}
+
+struct Pending {
+    id: Uuid,
+    tag: String,
+}
+
+async fn suggest(reg: &DbRegistry, world: &World, units: u64) -> Pending {
+    let body = payload(units.clamp(1, CAP_UNITS), OPEN_A, "1000", "4000");
+    let tag = body["description"].as_str().unwrap().to_string();
+    let saved = copilot_store::save_suggestion(
+        reg,
+        &world.owner.tctx,
+        Suggestion::pending(SUGGESTION_TYPE_JOURNAL_ENTRY, body, None),
+    )
+    .await
+    .expect("a pending suggestion");
+    Pending {
+        id: saved.id.expect("an id"),
+        tag,
+    }
+}
+
+async fn suggestion_status(reg: &DbRegistry, world: &World, id: Uuid) -> String {
+    json_rows(
+        reg,
+        &format!(
+            "SELECT status FROM \"{}\".ai_suggestions WHERE id = '{id}'",
+            world.env.schema
+        ),
+    )
+    .await[0]["status"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+async fn journals_for(reg: &DbRegistry, world: &World, tag: &str) -> i64 {
+    count(
+        reg,
+        world,
+        &format!("book_journals WHERE description = '{tag}'"),
+    )
+    .await
+}
+
+/// A held approval or a posted journal exists for this suggestion's gate run.
+async fn gate_ran(reg: &DbRegistry, world: &World, p: &Pending) -> bool {
+    let exec = suggestions::execution_id(&world.owner.ctx.tenant_id().to_string(), p.id);
+    journals_for(reg, world, &p.tag).await > 0
+        || count(
+            reg,
+            world,
+            &format!("approvals WHERE proposal_ref = 'copilot:{exec}'"),
+        )
+        .await
+            > 0
+}
+
+/// One accept or reject, as a person. Returns what the call answered.
+async fn suggestion_call(
+    reg: &Arc<DbRegistry>,
+    world: &World,
+    call: SuggestionCall,
+    id: Uuid,
+    tag: &str,
+) -> Result<Json, String> {
+    let member = world.member(call.who);
+    if call.accept {
+        let engine = core_lib::copilot::engine_for(reg.clone());
+        match engine.accept_suggestion(&member.tctx, id).await {
+            Ok(result) => Ok(json!({
+                "submitted": result.submitted,
+                "settles": result.settles_suggestion(),
+            })),
+            Err(CopilotFailure::SuggestionNotPending(status)) => {
+                Err(format!("SUGGESTION_NOT_PENDING:{status}"))
+            }
+            Err(other) => Err(format!("{other}")),
+        }
+    } else {
+        let key = format!("rej-{tag}-{}-{}-{:?}", call.slot, id, call.who);
+        suggestions::reject(reg, &member.ctx, &key, id)
+            .await
+            .map(|execution| {
+                let (Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. }) =
+                    execution;
+                receipt.result.expect("a result")
+            })
+            .map_err(|e| format!("{}:{}", e.code(), e.reason()))
+    }
+}
+
+/// Property 10: for generated sequences of accept and reject calls by generated
+/// members with generated keys (including concurrent pairs), a suggestion ends
+/// in exactly one of `PENDING`, `ACCEPTED`, `REJECTED`; at most one journal is
+/// posted per suggestion; once it is not `PENDING` it is out of Needs you and
+/// never changes again; an accept after a reject and a reject after an accept
+/// are refused and change nothing; and a posted journal and a rejected
+/// suggestion never coexist, even when the accept and the reject race.
+pub async fn p10_suggestion_lifecycle(reg: &Arc<DbRegistry>, world: &World, case: &SuggestionCase) {
+    let mut subjects = Vec::new();
+    for i in 0..case.suggestions {
+        subjects.push(suggest(reg, world, 500 + i as u64).await);
+    }
+    let mut seen: Vec<String> = vec!["PENDING".into(); subjects.len()];
+
+    let mut i = 0;
+    while i < case.calls.len() {
+        let first = case.calls[i];
+        let pair = first.with_next && i + 1 < case.calls.len();
+        let group: Vec<SuggestionCall> = if pair {
+            vec![first, case.calls[i + 1]]
+        } else {
+            vec![first]
+        };
+        i += group.len();
+        let_unused_claims_lapse(reg).await;
+        let pre: Vec<String> = {
+            let mut v = Vec::new();
+            for s in &subjects {
+                v.push(suggestion_status(reg, world, s.id).await);
+            }
+            v
+        };
+        let before = snapshot(reg, world).await;
+        let results = if pair {
+            let (a, b) = {
+                let ca = group[0];
+                let cb = group[1];
+                let (sa, sb) = (
+                    &subjects[ca.target % subjects.len()],
+                    &subjects[cb.target % subjects.len()],
+                );
+                tokio::join!(
+                    suggestion_call(reg, world, ca, sa.id, &sa.tag),
+                    suggestion_call(reg, world, cb, sb.id, &sb.tag)
+                )
+            };
+            vec![a, b]
+        } else {
+            let c = group[0];
+            let s = &subjects[c.target % subjects.len()];
+            vec![suggestion_call(reg, world, c, s.id, &s.tag).await]
+        };
+
+        for (call, result) in group.iter().zip(&results) {
+            let t = call.target % subjects.len();
+            let was = &pre[t];
+            if !pair {
+                // A call on its own follows the rules exactly.
+                match (call.accept, was.as_str()) {
+                    (true, "ACCEPTED" | "REJECTED") => {
+                        assert_eq!(
+                            result.as_ref().expect_err("accepting a decided suggestion"),
+                            &format!("SUGGESTION_NOT_PENDING:{was}")
+                        );
+                        assert_eq!(snapshot(reg, world).await, before, "a refused accept wrote");
+                    }
+                    (true, _) if call.who == Who::Blind => {
+                        let r = result.as_ref().expect("a scope refusal is an answer");
+                        assert_eq!(
+                            r["submitted"],
+                            json!(false),
+                            "no ledger scope, nothing submitted"
+                        );
+                        assert_eq!(snapshot(reg, world).await, before);
+                    }
+                    (true, _) => {
+                        assert!(result.is_ok(), "{call:?}: {result:?}");
+                    }
+                    (false, "ACCEPTED") => {
+                        assert_eq!(
+                            result
+                                .as_ref()
+                                .expect_err("rejecting an accepted suggestion"),
+                            "VERSION_CONFLICT:suggestion_not_pending"
+                        );
+                        assert_eq!(snapshot(reg, world).await, before, "a refused reject wrote");
+                    }
+                    (false, _) => {
+                        let r = result.as_ref().unwrap_or_else(|e| panic!("{call:?}: {e}"));
+                        assert_eq!(r["status"], json!("REJECTED"));
+                    }
+                }
+            }
+        }
+
+        // What must hold after every step, whatever raced.
+        for (t, s) in subjects.iter().enumerate() {
+            let now = suggestion_status(reg, world, s.id).await;
+            let journals = journals_for(reg, world, &s.tag).await;
+            assert!(
+                matches!(now.as_str(), "PENDING" | "ACCEPTED" | "REJECTED"),
+                "{now}"
+            );
+            assert!(
+                journals <= 1,
+                "{} journals posted for one suggestion",
+                journals
+            );
+            if seen[t] != "PENDING" {
+                assert_eq!(now, seen[t], "a decided suggestion changed");
+            }
+            if journals > 0 {
+                assert_eq!(now, "ACCEPTED", "a posted journal beside {now}");
+            }
+            if now == "REJECTED" {
+                assert_eq!(journals, 0, "a rejected suggestion posted a journal");
+                assert!(
+                    !gate_ran(reg, world, s).await,
+                    "a rejected suggestion ran the gate"
+                );
+            }
+            if now == "ACCEPTED" {
+                assert!(gate_ran(reg, world, s).await, "accepted without a gate run");
+            }
+            seen[t] = now.clone();
+
+            // Needs you lists a suggestion exactly while it is pending.
+            let (items, _) = needs_you_all(reg, world, Who::Manager, 50).await;
+            let listed = item_for(&items, &format!("suggestion:{}", s.id)).is_some();
+            assert_eq!(listed, now == "PENDING", "{} listed={listed}", now);
+        }
+    }
+}
+
+pub fn corpus_suggestions() -> Vec<SuggestionCase> {
+    let call = |who, accept, target, slot, with_next| SuggestionCall {
+        who,
+        accept,
+        target,
+        slot,
+        with_next,
+    };
+    vec![
+        // Accept, then everything after it is refused.
+        SuggestionCase {
+            suggestions: 1,
+            calls: vec![
+                call(Who::Owner, true, 0, 0, false),
+                call(Who::Owner, true, 0, 0, false),
+                call(Who::Manager, true, 0, 1, false),
+                call(Who::Manager, false, 0, 1, false),
+            ],
+        },
+        // Reject, then an accept is refused and a reject is idempotent.
+        SuggestionCase {
+            suggestions: 1,
+            calls: vec![
+                call(Who::Manager, false, 0, 0, false),
+                call(Who::Owner, true, 0, 0, false),
+                call(Who::Clerk, false, 0, 1, false),
+                call(Who::Manager, false, 0, 0, false),
+            ],
+        },
+        // A person with no ledger scope cannot accept, and can still reject.
+        SuggestionCase {
+            suggestions: 1,
+            calls: vec![
+                call(Who::Blind, true, 0, 0, false),
+                call(Who::Blind, false, 0, 0, false),
+                call(Who::Owner, true, 0, 0, false),
+            ],
+        },
+        // Races: two accepts, two rejects, an accept against a reject.
+        SuggestionCase {
+            suggestions: 2,
+            calls: vec![
+                call(Who::Owner, true, 0, 0, true),
+                call(Who::Manager, true, 0, 0, false),
+                call(Who::Owner, true, 1, 1, true),
+                call(Who::Manager, false, 1, 1, false),
+                call(Who::Owner, false, 0, 2, false),
+            ],
+        },
+    ]
+}
+
+/// Many racing accepts and rejects of fresh suggestions, round after round: a
+/// posted journal and a rejected suggestion never coexist, and exactly one
+/// journal is ever posted for an accepted one.
+pub async fn racing_accepts_and_rejects_never_split(reg: &Arc<DbRegistry>, world: &World) {
+    for round in 0..6 {
+        let s = suggest(reg, world, 700 + round).await;
+        let_unused_claims_lapse(reg).await;
+        let call = |who, accept, slot| SuggestionCall {
+            who,
+            accept,
+            target: 0,
+            slot,
+            with_next: false,
+        };
+        let (a, b, c, d) = tokio::join!(
+            suggestion_call(reg, world, call(Who::Owner, true, 0), s.id, &s.tag),
+            suggestion_call(reg, world, call(Who::Manager, true, 1), s.id, &s.tag),
+            suggestion_call(reg, world, call(Who::Clerk, false, 2), s.id, &s.tag),
+            suggestion_call(reg, world, call(Who::Manager, false, 3), s.id, &s.tag),
+        );
+        let _ = (a, b, c, d);
+        let status = suggestion_status(reg, world, s.id).await;
+        let journals = journals_for(reg, world, &s.tag).await;
+        match status.as_str() {
+            "ACCEPTED" => assert_eq!(journals, 1, "round {round}: one journal"),
+            "REJECTED" => assert_eq!(journals, 0, "round {round}: no journal beside a reject"),
+            other => panic!("round {round}: left {other} with {journals} journals"),
+        }
+    }
+}
+
+/// A person without `copilot:write`, and a service principal, cannot reject: both
+/// are refused before anything is read, and the suggestion stays pending.
+pub async fn only_a_person_with_copilot_write_can_reject(reg: &Arc<DbRegistry>, world: &World) {
+    let s = suggest(reg, world, 900).await;
+    let reader = member(reg, &world.env, world.manager.user, &["ledger:read"]).await;
+    let before = snapshot(reg, world).await;
+    let err = suggestions::reject(reg, &reader.ctx, "no-scope", s.id)
+        .await
+        .expect_err("no copilot:write");
+    assert_eq!(
+        (err.code(), err.reason()),
+        ("FORBIDDEN", "scope:copilot:write")
+    );
+
+    let principal = core_lib::finance::identity::register_service_principal(
+        reg,
+        world.owner.user,
+        world.env.entity_id,
+        "surface-reject-worker",
+        &["copilot:write".into(), "ledger:read".into()],
+        "vault://kv/test/surface-reject-worker",
+        None,
+    )
+    .await
+    .expect("service principal");
+    let worker = authorization::adapters::resolve_worker(
+        reg,
+        principal.id,
+        world.owner.ctx.tenant_id(),
+        &authorization::RequestSelection {
+            entity_id: Some(world.env.entity_id),
+            book_id: Some(world.env.book_id),
+            correlation_id: None,
+            causation_id: None,
+        },
+    )
+    .await
+    .expect("worker resolves");
+    let err = suggestions::reject(reg, &worker, "worker-reject", s.id)
+        .await
+        .expect_err("a service principal cannot reject");
+    assert_eq!((err.code(), err.reason()), ("FORBIDDEN", "person_required"));
+    assert_eq!(snapshot(reg, world).await, before);
+    assert_eq!(suggestion_status(reg, world, s.id).await, "PENDING");
+
+    // An unknown suggestion is not found, not a silent success.
+    let err = suggestions::reject(reg, &world.manager.ctx, "unknown", Uuid::new_v4())
+        .await
+        .expect_err("unknown suggestion");
+    assert_eq!(err.code(), "RESOURCE_NOT_FOUND");
+}
+
+/// Replaying a reject with its own key answers the first answer, and the same
+/// key for another suggestion is refused as a different request.
+pub async fn a_reject_replays_under_its_key(reg: &Arc<DbRegistry>, world: &World) {
+    let first = suggest(reg, world, 910).await;
+    let other = suggest(reg, world, 911).await;
+    let key = format!("rej-replay-{}", Uuid::new_v4());
+    let go = |id| suggestions::reject(reg, &world.manager.ctx, &key, id);
+    let (Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. }) =
+        go(first.id).await.expect("the first reject");
+    assert_eq!(receipt.result.as_ref().unwrap()["already"], json!(false));
+    let replay = go(first.id).await.expect("the same key replays");
+    assert!(matches!(replay, Execution::Replay { .. }));
+    let err = go(other.id)
+        .await
+        .expect_err("the same key for another suggestion");
+    assert_eq!(err.code(), "IDEMPOTENCY_CONFLICT", "{err:?}");
+    assert_eq!(suggestion_status(reg, world, other.id).await, "PENDING");
+    // A new key on an already rejected suggestion is a success that says so.
+    let (Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. }) =
+        suggestions::reject(
+            reg,
+            &world.owner.ctx,
+            &format!("again-{}", Uuid::new_v4()),
+            first.id,
+        )
+        .await
+        .expect("rejecting again is safe");
+    assert_eq!(receipt.result.as_ref().unwrap()["already"], json!(true));
+}
+
+/// Needs you for a member who sees nothing of the ledger still lists the
+/// suggestions and held approvals the workspace shows every member, and reading
+/// it writes nothing.
+pub async fn reading_needs_you_writes_nothing(reg: &DbRegistry, world: &World) {
+    let before = snapshot(reg, world).await;
+    let approvals = count(reg, world, "approvals").await;
+    let steps = count(reg, world, "approval_steps").await;
+    let receipts = count(reg, world, "command_receipts").await;
+    for who in [Who::Owner, Who::Manager, Who::Clerk, Who::Blind] {
+        let _ = needs_you_all(reg, world, who, 5).await;
+    }
+    assert_eq!(snapshot(reg, world).await, before);
+    assert_eq!(count(reg, world, "approvals").await, approvals);
+    assert_eq!(count(reg, world, "approval_steps").await, steps);
+    assert_eq!(count(reg, world, "command_receipts").await, receipts);
 }

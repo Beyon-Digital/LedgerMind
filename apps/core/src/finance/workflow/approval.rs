@@ -229,6 +229,37 @@ pub async fn list(
     rows.iter().map(decode).collect()
 }
 
+/// The `REQUESTED` approvals a member could still decide: not past their expiry
+/// and not already decided by this membership (a quorum approval waits for
+/// others after one's own step). Newest first, `limit` capped at 1000. Whether
+/// the member is actually eligible is [`eligibility`], applied by the caller.
+pub async fn list_open_for_member(
+    tx: &DatabaseTransaction,
+    entity_id: Uuid,
+    membership_id: Uuid,
+    limit: i64,
+) -> Result<Vec<ApprovalRow>, WorkflowError> {
+    let rows = tx
+        .query_all(stmt(
+            &format!(
+                "SELECT {COLUMNS} FROM approvals a \
+                 WHERE a.entity_id = $1::uuid AND a.state = 'REQUESTED'::approval_state \
+                   AND (a.expires_at IS NULL OR a.expires_at > NOW()) \
+                   AND NOT EXISTS (SELECT 1 FROM approval_steps s \
+                                   WHERE s.approval_id = a.approval_id \
+                                     AND s.actor_membership_id = $2::uuid) \
+                 ORDER BY a.created_at DESC, a.approval_id LIMIT $3"
+            ),
+            vec![
+                entity_id.to_string().into(),
+                membership_id.to_string().into(),
+                limit.clamp(1, 1000).into(),
+            ],
+        ))
+        .await?;
+    rows.iter().map(decode).collect()
+}
+
 pub async fn steps_for(
     tx: &DatabaseTransaction,
     approval_id: &Uuid,
@@ -927,7 +958,7 @@ pub fn eligible_user_ids(spec: &serde_json::Value, members: &[EntityMember]) -> 
 /// Read the entity's ACTIVE memberships from the catalog in ONE statement
 /// (a single consistent snapshot). Platform-deactivated users hold no
 /// authority, mirroring the context resolver's gate.
-async fn load_entity_members(
+pub async fn load_entity_members(
     catalog: &sea_orm::DatabaseConnection,
     entity_id: Uuid,
 ) -> Result<Vec<EntityMember>, WorkflowError> {
@@ -958,23 +989,117 @@ async fn load_entity_members(
         .collect()
 }
 
-/// Eligibility + separation of duties. `kind`: "memberships" (explicit
-/// membership set), "capability" (a capability token any holder satisfies),
-/// or "any_member" (any ACTIVE membership). SoD `requester_neq_approver`
-/// rejects a requester deciding their own request, except for the narrow
-/// sole-approver waiver (see [`sod_verdict`]); a waived decision returns
-/// the audit marker the caller records.
-async fn check_eligibility(
+/// The reference prefix the governed AI gate writes on every approval it
+/// requests (`copilot:{anchor}`).
+pub const AI_PROPOSAL_REF_PREFIX: &str = "copilot:";
+
+/// Is this a held AI approval: an AI write the policy (or a floor, or a
+/// separation-of-duties rule) put in front of a person, still `REQUESTED`?
+/// Nothing runs the write when such an approval is approved (the executor of
+/// `design-2b.md` T16 does not exist), so it is never offered for approval:
+/// `workflow.approval.decide` refuses an APPROVE of it, and Needs you shows it
+/// with Reject only. The reference alone decides, not the channel: a requester
+/// can write any reference, and a request that borrows the AI prefix is only
+/// ever made un-approvable, never approvable.
+pub fn is_held_ai(approval: &ApprovalRow) -> bool {
+    approval.state == ApprovalState::Requested
+        && approval
+            .proposal_ref
+            .as_deref()
+            .is_some_and(|r| r.starts_with(AI_PROPOSAL_REF_PREFIX))
+}
+
+/// Whether a caller may decide an approval, by the one rule the decision
+/// command and the Needs you read share.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Eligibility {
+    /// The `approver_spec` admits the caller and separation of duties does not
+    /// bar them. `waiver` carries the audit marker when the sole-approver
+    /// waiver is what let a requester decide their own request.
+    Eligible { waiver: Option<serde_json::Value> },
+    /// The caller is an eligible approver but is the requester under a
+    /// separation-of-duties rule with no waiver: another person must decide.
+    SodBlocked,
+    /// The `approver_spec` does not admit the caller.
+    NotEligible,
+}
+
+/// Does `eligibility` need the workspace's active members to answer? Only the
+/// narrow sole-approver waiver does: the caller is the requester under
+/// `requester_neq_approver`, the waiver is on, they are a user, and quorum is
+/// at most one. Every other answer is read from the approval and the caller.
+pub fn waiver_needs_members(ctx: &ResolvedExecutionContext, approval: &ApprovalRow) -> bool {
+    waiver_needs_members_with(ctx, approval, crate::config::solo_sod_waiver_enabled())
+}
+
+fn requester_of(approval: &ApprovalRow) -> Option<Uuid> {
+    approval
+        .requester
+        .get("id")
+        .and_then(|v| v.as_str())
+        .and_then(|s| Uuid::parse_str(s).ok())
+}
+
+fn quorum_of(spec: &serde_json::Value) -> i64 {
+    spec.get("quorum")
+        .and_then(|q| q.as_i64())
+        .unwrap_or(1)
+        .max(1)
+}
+
+fn sod_of(spec: &serde_json::Value) -> &str {
+    spec.get("sod").and_then(|s| s.as_str()).unwrap_or("none")
+}
+
+/// [`waiver_needs_members`] with the waiver switch passed in.
+pub fn waiver_needs_members_with(
     ctx: &ResolvedExecutionContext,
     approval: &ApprovalRow,
-) -> Result<Option<serde_json::Value>, WorkflowError> {
+    waiver_enabled: bool,
+) -> bool {
+    let spec = &approval.approver_spec;
+    sod_of(spec) == SOD_REQUESTER_NEQ_APPROVER
+        && requester_of(approval) == Some(ctx.principal().id())
+        && waiver_enabled
+        && matches!(ctx.principal(), Principal::User(_))
+        && quorum_of(spec) <= 1
+}
+
+/// Eligibility + separation of duties, as a pure function of the caller, the
+/// approval and (only for the waiver, see [`waiver_needs_members`]) the
+/// workspace's active members. `kind`: "memberships" (explicit membership
+/// set), "capability" (a capability token any holder satisfies), or
+/// "any_member" (any ACTIVE membership). SoD `requester_neq_approver` bars a
+/// requester from deciding their own request, except for the narrow
+/// sole-approver waiver (see [`sod_verdict`]).
+pub fn eligibility(
+    ctx: &ResolvedExecutionContext,
+    approval: &ApprovalRow,
+    members: &[EntityMember],
+) -> Eligibility {
+    eligibility_with(
+        ctx,
+        approval,
+        members,
+        crate::config::solo_sod_waiver_enabled(),
+    )
+}
+
+/// [`eligibility`] with the waiver switch passed in, so tests need not depend
+/// on the process environment.
+pub fn eligibility_with(
+    ctx: &ResolvedExecutionContext,
+    approval: &ApprovalRow,
+    members: &[EntityMember],
+    waiver_enabled: bool,
+) -> Eligibility {
     let spec = &approval.approver_spec;
     let kind = spec
         .get("kind")
         .and_then(|k| k.as_str())
         .unwrap_or("any_member");
 
-    let eligible = match kind {
+    let admitted = match kind {
         "memberships" => spec
             .get("membership_ids")
             .and_then(|v| v.as_array())
@@ -991,38 +1116,44 @@ async fn check_eligibility(
         "any_member" => true,
         _ => false,
     };
-    if !eligible {
-        return Err(WorkflowError::forbidden("not_an_approver"));
+    if !admitted {
+        return Eligibility::NotEligible;
     }
 
-    let sod = spec.get("sod").and_then(|s| s.as_str()).unwrap_or("none");
-    let requester_id = approval
-        .requester
-        .get("id")
-        .and_then(|v| v.as_str())
-        .and_then(|s| Uuid::parse_str(s).ok());
-    let decider_id = ctx.principal().id();
-    let decider_is_user = matches!(ctx.principal(), Principal::User(_));
-    let quorum = spec
-        .get("quorum")
-        .and_then(|q| q.as_i64())
-        .unwrap_or(1)
-        .max(1);
-    let waiver_enabled = crate::config::solo_sod_waiver_enabled();
+    let eligible_users = if waiver_needs_members_with(ctx, approval, waiver_enabled) {
+        eligible_user_ids(spec, members)
+    } else {
+        Vec::new()
+    };
+    match sod_verdict(
+        sod_of(spec),
+        requester_of(approval),
+        ctx.principal().id(),
+        matches!(ctx.principal(), Principal::User(_)),
+        &eligible_users,
+        quorum_of(spec),
+        waiver_enabled,
+    ) {
+        SodVerdict::Allowed => Eligibility::Eligible { waiver: None },
+        SodVerdict::Waived { eligible_count } => Eligibility::Eligible {
+            waiver: Some(sod_waiver_marker(eligible_count)),
+        },
+        SodVerdict::SelfApproval => Eligibility::SodBlocked,
+    }
+}
 
+/// The decision command's eligibility check: [`eligibility`] over the members
+/// the waiver needs, refused as `not_an_approver` or `self_approval`. A waived
+/// decision returns the audit marker the caller records.
+async fn check_eligibility(
+    ctx: &ResolvedExecutionContext,
+    approval: &ApprovalRow,
+) -> Result<Option<serde_json::Value>, WorkflowError> {
     // The membership snapshot is only read when a waiver is actually
     // possible; every other decision never touches the catalog.
-    let waiver_possible = sod == SOD_REQUESTER_NEQ_APPROVER
-        && requester_id == Some(decider_id)
-        && waiver_enabled
-        && decider_is_user
-        && quorum <= 1;
-    let eligible_users = if waiver_possible {
+    let members = if waiver_needs_members(ctx, approval) {
         match crate::finance::commands::uow::ambient_catalog() {
-            Some(catalog) => {
-                let members = load_entity_members(&catalog, ctx.entity_id()).await?;
-                eligible_user_ids(spec, &members)
-            }
+            Some(catalog) => load_entity_members(&catalog, ctx.entity_id()).await?,
             // No catalog handle (called outside a unit of work): the waiver
             // cannot be proven, so the strict rule applies.
             None => Vec::new(),
@@ -1030,19 +1161,10 @@ async fn check_eligibility(
     } else {
         Vec::new()
     };
-
-    match sod_verdict(
-        sod,
-        requester_id,
-        decider_id,
-        decider_is_user,
-        &eligible_users,
-        quorum,
-        waiver_enabled,
-    ) {
-        SodVerdict::Allowed => Ok(None),
-        SodVerdict::Waived { eligible_count } => Ok(Some(sod_waiver_marker(eligible_count))),
-        SodVerdict::SelfApproval => Err(WorkflowError::self_approval()),
+    match eligibility(ctx, approval, &members) {
+        Eligibility::Eligible { waiver } => Ok(waiver),
+        Eligibility::SodBlocked => Err(WorkflowError::self_approval()),
+        Eligibility::NotEligible => Err(WorkflowError::forbidden("not_an_approver")),
     }
 }
 

@@ -1,5 +1,7 @@
 //! Database-backed proofs for Done for you, undo and "Looks right" (roadmap
-//! phase 3d, requirements 1.1 to 1.8, `.kiro/specs/ai-first-surface/`).
+//! phase 3d, requirements 1.1 to 1.8) and for Needs you, the held-approval guard
+//! and the suggestion lifecycle (phase 3e, requirements 2.1 to 2.10), under
+//! `.kiro/specs/ai-first-surface/`.
 //!
 //! Runs against ANY reachable Postgres, like `usable_core_db.rs`:
 //!
@@ -11,14 +13,16 @@
 //!
 //! With the host unset every test prints a notice and passes. The assertions
 //! live in `tests/support/ai_first_surface_cases.rs`, shared with the container
-//! suite (`tests-container/tests/ai_first_surface.rs`). Properties 11, 13 and 15
-//! are driven here by proptest over one shared database each.
+//! suite (`tests-container/tests/ai_first_surface.rs`). Properties 6, 9, 10, 11, 13
+//! and 15 are driven here by proptest over one shared database each.
 
 #[path = "support/ai_first_surface_cases.rs"]
 mod cases;
 
 use cases::{
-    AckCall, AckCase, Call, Channel, MembershipCase, Outcome, UndoCase, When, Who, World, CAP_UNITS,
+    AckCall, AckCase, Call, Channel, Expected, Held, HeldCase, IsolationCase, MembershipCase,
+    Outcome, Proposal, ProposalStep, SuggestionCall, SuggestionCase, UndoCase, When, Who, World,
+    CAP_UNITS,
 };
 use core_lib::config::{DbTarget, Settings};
 use core_lib::db::{provision_startup_pool_tenant, DbRegistry};
@@ -27,12 +31,13 @@ use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 use sea_orm::{ConnectionTrait, Database, DatabaseConnection};
 use sea_orm_migration::MigratorTrait;
+use std::sync::Arc;
 use uuid::Uuid;
 
 struct TestDb {
     admin: DatabaseConnection,
     name: String,
-    registry: DbRegistry,
+    registry: Arc<DbRegistry>,
 }
 
 impl TestDb {
@@ -60,9 +65,11 @@ impl TestDb {
             global_catalog: target(&name),
             tenant_pool: target(&name),
         };
-        let registry = DbRegistry::from_settings(&settings)
-            .await
-            .expect("registry");
+        let registry = Arc::new(
+            DbRegistry::from_settings(&settings)
+                .await
+                .expect("registry"),
+        );
         registry
             .catalog
             .execute_unprepared(
@@ -132,6 +139,11 @@ async fn the_examples_hold_against_real_postgres() {
     cases::what_is_not_done_for_you_is_not_found(reg, &world).await;
     cases::a_failure_between_the_compensator_and_the_follow_up_is_completed_by_a_retry(reg, &world)
         .await;
+    cases::the_guard_leaves_ordinary_approvals_alone(reg, &world).await;
+    cases::only_a_person_with_copilot_write_can_reject(reg, &world).await;
+    cases::a_reject_replays_under_its_key(reg, &world).await;
+    cases::racing_accepts_and_rejects_never_split(reg, &world).await;
+    cases::reading_needs_you_writes_nothing(reg, &world).await;
     db.finish().await;
 }
 
@@ -150,6 +162,17 @@ async fn the_corpus_holds() {
     }
     for case in cases::corpus_ack() {
         cases::p15_acknowledge_once(&db.registry, &world, &case).await;
+    }
+    for case in cases::corpus_held() {
+        cases::p9_held_ai_approvals_are_not_approvable(&db.registry, &world, &case).await;
+    }
+    for case in cases::corpus_suggestions() {
+        cases::p10_suggestion_lifecycle(&db.registry, &world, &case).await;
+    }
+    let other = setup_world(&db).await;
+    let expected = Expected::default();
+    for case in cases::corpus_isolation() {
+        cases::p6_needs_you_isolation(&db.registry, [&world, &other], &expected, &case).await;
     }
     db.finish().await;
 }
@@ -179,7 +202,7 @@ fn outcome() -> impl Strategy<Value = Outcome> {
 fn drive<T: std::fmt::Debug>(
     cases: u32,
     strategy: impl Strategy<Value = T>,
-    body: impl Fn(&tokio::runtime::Runtime, &DbRegistry, &World, T),
+    body: impl Fn(&tokio::runtime::Runtime, &Arc<DbRegistry>, &World, T),
 ) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -287,5 +310,114 @@ fn p15_acknowledge_is_append_only_and_once() {
         )
             .prop_map(|(writes, calls)| AckCase { writes, calls }),
         |rt, reg, world, case| rt.block_on(cases::p15_acknowledge_once(reg, world, &case)),
+    );
+}
+
+fn held() -> impl Strategy<Value = Held> {
+    prop_oneof![Just(Held::Rest), Just(Held::Mcp), Just(Held::ChatSod),]
+}
+
+/// Property 9: held AI approvals are not approvable. For generated held AI
+/// approvals (REST, MCP, and a chat click held by separation of duties) and
+/// generated deciders, `workflow.approval.decide` APPROVE is refused with
+/// `ai_write_has_no_executor` and the approval, its steps and the receipts are
+/// unchanged; REJECT succeeds; the Needs you item's `decide` is `reject_only`.
+/// Validates: Requirements 2.9, 2.5.
+#[test]
+fn p9_held_ai_approvals_are_not_approvable() {
+    drive(
+        100,
+        (
+            prop::collection::vec((held(), 1u64..=20_000_000), 1..=2),
+            prop::collection::vec(who(), 1..=3),
+        )
+            .prop_map(|(holds, deciders)| HeldCase { holds, deciders }),
+        |rt, reg, world, case| {
+            rt.block_on(cases::p9_held_ai_approvals_are_not_approvable(
+                reg, world, &case,
+            ))
+        },
+    );
+}
+
+fn proposal() -> impl Strategy<Value = Proposal> {
+    prop_oneof![
+        3 => Just(Proposal::ChatPending),
+        1 => Just(Proposal::ChatResolved),
+        2 => Just(Proposal::TriggerAwaiting),
+        2 => Just(Proposal::TriggerFailed),
+    ]
+}
+
+/// Property 6: Needs you isolation. For generated workspaces, members,
+/// conversations and proposals, no chat or trigger proposal of user A appears
+/// for user B, and nothing appears across workspaces.
+/// Validates: Requirements 2.3.
+#[test]
+fn p6_needs_you_isolation() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let Some(db) = runtime.block_on(TestDb::create()) else {
+        return;
+    };
+    let worlds = [
+        runtime.block_on(setup_world(&db)),
+        runtime.block_on(setup_world(&db)),
+    ];
+    let expected = Expected::default();
+    let step = (0usize..2, who(), proposal()).prop_map(|(workspace, owner, shape)| ProposalStep {
+        workspace,
+        owner,
+        shape,
+    });
+    let mut runner = TestRunner::new(Config {
+        cases: 100,
+        max_shrink_iters: 8,
+        failure_persistence: None,
+        ..Config::default()
+    });
+    let outcome = runner.run(
+        &prop::collection::vec(step, 1..=4).prop_map(|steps| IsolationCase { steps }),
+        |case| {
+            runtime.block_on(cases::p6_needs_you_isolation(
+                &db.registry,
+                [&worlds[0], &worlds[1]],
+                &expected,
+                &case,
+            ));
+            Ok(())
+        },
+    );
+    runtime.block_on(db.finish());
+    if let Err(failure) = outcome {
+        panic!("{failure}");
+    }
+}
+
+/// Property 10: suggestion lifecycle. For generated sequences of accept and
+/// reject calls by generated members with generated keys (including concurrent
+/// pairs), a suggestion ends in exactly one of PENDING, ACCEPTED, REJECTED; at
+/// most one journal is posted per suggestion; once it is not PENDING it never
+/// changes again; an accept after a reject and a reject after an accept are
+/// refused and change nothing.
+/// Validates: Requirements 2.6.
+#[test]
+fn p10_suggestion_lifecycle() {
+    let call = (who(), any::<bool>(), 0usize..3, 0usize..3, any::<bool>()).prop_map(
+        |(who, accept, target, slot, with_next)| SuggestionCall {
+            who,
+            accept,
+            target,
+            slot,
+            with_next,
+        },
+    );
+    drive(
+        100,
+        (1usize..=3, prop::collection::vec(call, 1..=5))
+            .prop_map(|(suggestions, calls)| SuggestionCase { suggestions, calls }),
+        |rt, reg, world, case| rt.block_on(cases::p10_suggestion_lifecycle(reg, world, &case)),
     );
 }

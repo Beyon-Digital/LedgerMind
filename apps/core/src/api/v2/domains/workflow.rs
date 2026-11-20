@@ -1,9 +1,11 @@
 //! AUTO-GENERATED — HC04 typed v2 surface (generator output; do not edit by hand).
 //!
-//! Two handlers are hand-wired after generation and must be kept when this file
+//! Three handlers are hand-wired after generation and must be kept when this file
 //! is regenerated: `r_workflow_get_approval` and `r_workflow_list_approvals` pass
 //! their rows through `api::v2::approval_words::annotate`, which adds `readable`
-//! and `rule`. `approval_words::tests` fails if either call is lost.
+//! and `rule`; `c_workflow_approval_decide` calls `decide_approval_command`, which
+//! refuses an APPROVE of a held AI approval (`ai_write_has_no_executor`).
+//! `approval_words::tests` fails if any of the three calls is lost.
 #![allow(clippy::all)]
 #![allow(unused_imports)]
 #![allow(dead_code)]
@@ -32,7 +34,7 @@ async fn c_workflow_approval_decide(
             let decision_v: crate::finance::workflow::types::ApprovalStepDecision =
                 c.parse_enum("decision")?;
             let reason_v = c.opt_string("reason")?;
-            Ok(crate::finance::workflow::service::decide_approval(
+            Ok(crate::finance::workflow::service::decide_approval_command(
                 c.registry,
                 c.ctx,
                 c.key(),

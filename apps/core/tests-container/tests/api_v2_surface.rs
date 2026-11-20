@@ -709,6 +709,286 @@ async fn v2_done_for_you_undo_and_acknowledge_are_mounted_typed_and_person_only(
     );
 }
 
+/// Phase 3e over HTTP: Needs you is advertised and typed; a held AI approval is
+/// listed as Reject only, its APPROVE is refused `ai_write_has_no_executor` and
+/// writes nothing while its REJECT works; a pending suggestion is listed, is
+/// rejected once through `agent.suggestion.reject` (a replay answers from the
+/// receipt, another key says "already"), leaves the list, and an accept after
+/// the reject is a 409 `SUGGESTION_NOT_PENDING`.
+#[tokio::test]
+async fn v2_needs_you_reject_only_held_ai_and_suggestion_reject_are_typed() {
+    use axum::http::StatusCode;
+    use core_lib::auth::TenantContext;
+    use core_lib::copilot::models::Suggestion;
+    use core_lib::finance::copilot::act_gate::{self, ActVerdict, Origin};
+    use core_lib::finance::copilot::presets;
+
+    let Some(fx) = fixture("v2needsyou").await else {
+        return;
+    };
+    fx.harness
+        .pool_conn()
+        .await
+        .execute_unprepared(&format!(
+            "UPDATE {} SET migration_state = 'ACTIVE'",
+            fx.tenant.table("legal_entity_profile")
+        ))
+        .await
+        .expect("activate the canonical lane");
+    let tctx = TenantContext {
+        user_id: fx.owner.to_string(),
+        tenant_id: fx.tenant.tenant_id.to_string(),
+        schema_name: fx.tenant.schema.clone(),
+        scopes: OWNER_PLUS.iter().map(|s| s.to_string()).collect(),
+    };
+    let owner_ctx = authorization::resolve_rest(
+        &fx.harness.registry,
+        &tctx,
+        &authorization::RequestSelection {
+            entity_id: Some(fx.entity_id),
+            book_id: Some(fx.book_id),
+            correlation_id: None,
+            causation_id: None,
+        },
+    )
+    .await
+    .expect("owner context");
+    core_lib::finance::workflow::service::upsert_policy_set(
+        &fx.harness.registry,
+        &owner_ctx,
+        "policy-routine",
+        presets::routine_on_its_own("1000.0000", "USD").unwrap(),
+    )
+    .await
+    .expect("routine preset installs");
+    let journal = |amount: &str| {
+        json!({
+            "description": "needs you journal",
+            "value_date": "2026-06-15",
+            "lines": [
+                {"account_number": "1000", "debit": amount, "credit": "0.0000"},
+                {"account_number": "4000", "debit": "0.0000", "credit": amount}
+            ]
+        })
+    };
+    let held = act_gate::submit_journal(
+        &fx.harness.registry,
+        &tctx,
+        "submit_journal_entry",
+        &journal("2500.0000"),
+        None,
+        Origin::Rest,
+    )
+    .await
+    .expect("the gate runs");
+    assert_eq!(held.verdict, ActVerdict::Held, "{held:?}");
+    let approval = held.approval_id.expect("a held write has an approval");
+    let suggestion = core_lib::copilot::store::save_suggestion(
+        &fx.harness.registry,
+        &tctx,
+        Suggestion::pending(
+            core_lib::copilot::engine::SUGGESTION_TYPE_JOURNAL_ENTRY,
+            journal("75.0000"),
+            None,
+        ),
+    )
+    .await
+    .expect("a pending suggestion")
+    .id
+    .expect("an id");
+
+    // Advertised and typed.
+    let (status, caps) = get(&fx, "/api/v2/finance/capabilities").await;
+    assert_eq!(status, StatusCode::OK, "{caps}");
+    let advertised = caps["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["operation"] == "agent.suggestion.reject")
+        .expect("agent.suggestion.reject advertised");
+    assert_eq!(advertised["available"], true, "{advertised}");
+    assert_eq!(advertised["claim_required"], false, "{advertised}");
+    assert!(
+        caps["reads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["route"] == "/api/v2/finance/reads/workflow/needs_you"),
+        "{caps}"
+    );
+
+    // Needs you lists the held AI approval as Reject only and the suggestion.
+    let (status, page) = get(&fx, "/api/v2/finance/reads/workflow/needs_you").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let items = page["data"]["items"].as_array().expect("items");
+    assert_eq!(page["data"]["count"], 2, "{page}");
+    let row = |key: &str| {
+        items
+            .iter()
+            .find(|i| i["key"] == key)
+            .unwrap_or_else(|| panic!("{key} listed: {page}"))
+    };
+    let held_row = row(&format!("approval:{approval}"));
+    assert_eq!(held_row["kind"], "approval");
+    assert_eq!(held_row["amount"], "2500.0000");
+    assert_eq!(held_row["currency"], "USD");
+    assert_eq!(held_row["decide"]["kind"], "reject_only", "{held_row}");
+    assert_eq!(
+        held_row["decide"]["why"], "Approving here would not run it",
+        "{held_row}"
+    );
+    assert_eq!(
+        held_row["decide"]["ask_copilot"],
+        json!({"kind": "ai_action", "id": approval.to_string()})
+    );
+    assert_eq!(held_row["readable"]["version"], 2, "{held_row}");
+    assert_eq!(held_row["waiting_reason"]["code"], "policy_hold");
+    let suggestion_row = row(&format!("suggestion:{suggestion}"));
+    assert_eq!(
+        suggestion_row["decide"]["kind"], "inline",
+        "{suggestion_row}"
+    );
+    assert_eq!(
+        suggestion_row["decide"]["reject"]["via"], "agent.suggestion.reject",
+        "{suggestion_row}"
+    );
+
+    // Paging: one at a time concatenates to the whole, and a bad cursor is typed.
+    let (_, first) = get(&fx, "/api/v2/finance/reads/workflow/needs_you?limit=1").await;
+    assert_eq!(
+        first["data"]["items"].as_array().unwrap().len(),
+        1,
+        "{first}"
+    );
+    let cursor = first["data"]["next_cursor"].as_str().expect("a next page");
+    let (_, second) = get(
+        &fx,
+        &format!("/api/v2/finance/reads/workflow/needs_you?limit=1&cursor={cursor}"),
+    )
+    .await;
+    assert_ne!(
+        first["data"]["items"][0]["key"], second["data"]["items"][0]["key"],
+        "{first} {second}"
+    );
+    assert!(second["data"]["next_cursor"].is_null(), "{second}");
+    let (status, body) = get(
+        &fx,
+        "/api/v2/finance/reads/workflow/needs_you?cursor=not-a-cursor",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["field"], "cursor");
+
+    // APPROVE of the held AI approval is refused and writes nothing.
+    let state = |id: Uuid| {
+        let reg = fx.harness.registry.clone();
+        let schema = fx.tenant.schema.clone();
+        async move {
+            use sea_orm::{DbBackend, Statement};
+            reg.tenant_pool
+                .query_one(Statement::from_string(
+                    DbBackend::Postgres,
+                    format!(
+                        "SELECT a.state::text AS state, \
+                                (SELECT COUNT(*) FROM \"{schema}\".approval_steps s \
+                                 WHERE s.approval_id = a.approval_id) AS steps \
+                         FROM \"{schema}\".approvals a WHERE a.approval_id = '{id}'"
+                    ),
+                ))
+                .await
+                .expect("reads")
+                .map(|r| {
+                    (
+                        r.try_get::<String>("", "state").unwrap(),
+                        r.try_get::<i64>("", "steps").unwrap(),
+                    )
+                })
+                .expect("the approval exists")
+        }
+    };
+    let before = state(approval).await;
+    let (status, body) = cmd(
+        &fx,
+        "workflow.approval.decide",
+        "approve-held",
+        json!({"approval_id": approval, "decision": "APPROVE"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(
+        body["error"]["reason"], "ai_write_has_no_executor",
+        "{body}"
+    );
+    assert_eq!(state(approval).await, before);
+    // REJECT keeps working, and the row leaves Needs you.
+    let (status, body) = cmd(
+        &fx,
+        "workflow.approval.decide",
+        "reject-held",
+        json!({"approval_id": approval, "decision": "REJECT", "reason": "not now"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(state(approval).await.0, "REJECTED");
+
+    // Suggestion reject: typed errors, once, replay, "already".
+    let (status, body) = cmd(
+        &fx,
+        "agent.suggestion.reject",
+        "reject-bad",
+        json!({"suggestion_id": "x"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["field"], "suggestion_id");
+    let (status, body) = cmd(
+        &fx,
+        "agent.suggestion.reject",
+        "reject-unknown",
+        json!({"suggestion_id": Uuid::new_v4()}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let payload = json!({"suggestion_id": suggestion});
+    let (status, body) = cmd(&fx, "agent.suggestion.reject", "reject-1", payload.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["receipt"]["operation"], "agent.suggestion.reject");
+    assert_eq!(body["receipt"]["result"]["status"], "REJECTED", "{body}");
+    assert_eq!(body["receipt"]["result"]["already"], false, "{body}");
+    let (status, replay) = cmd(&fx, "agent.suggestion.reject", "reject-1", payload.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(replay["replayed"], true, "{replay}");
+    let (status, again) = cmd(&fx, "agent.suggestion.reject", "reject-2", payload).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["receipt"]["result"]["already"], true, "{again}");
+    let (_, page) = get(&fx, "/api/v2/finance/reads/workflow/needs_you").await;
+    assert_eq!(page["data"]["count"], 0, "{page}");
+
+    // An accept after the reject is a 409 and posts nothing.
+    let v1 = axum::Router::new()
+        .merge(core_lib::api::api_router(1 << 20))
+        .with_state(core_lib::AppState {
+            schema: Arc::new(core_lib::graphql::build_schema()),
+            registry: Some(fx.harness.registry.clone()),
+            auth_verifier: None,
+            media_backend: None,
+            runner: None,
+            local: None,
+        });
+    let (status, body) = request(
+        &v1,
+        "POST",
+        &format!("/api/v1/copilot/suggestions/{suggestion}/accept"),
+        Some(&fx.token),
+        Some(fx.entity_id),
+        Some(fx.book_id),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "SUGGESTION_NOT_PENDING", "{body}");
+}
+
 #[tokio::test]
 async fn v2_typed_contracts_recovery_and_isolation() {
     let Some(fx) = fixture("v2contracts").await else {

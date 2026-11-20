@@ -303,6 +303,12 @@ fn copilot_failure(e: copilot::CopilotFailure) -> Response {
             error(StatusCode::SERVICE_UNAVAILABLE, m.to_string())
         }
         CopilotFailure::Store(s) => copilot_store_error(s),
+        refused @ CopilotFailure::SuggestionNotPending(_) => error_with_field(
+            StatusCode::CONFLICT,
+            "SUGGESTION_NOT_PENDING",
+            refused.to_string(),
+            None,
+        ),
         other => error(StatusCode::INTERNAL_SERVER_ERROR, other.to_string()),
     }
 }

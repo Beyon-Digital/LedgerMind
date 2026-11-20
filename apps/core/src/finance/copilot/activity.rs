@@ -630,7 +630,7 @@ fn iso(at: Option<DateTime<Utc>>) -> Value {
 
 /// Display names of the members of an entity, for "who" in words. A name is the
 /// person's first and last name; nobody else's details are read.
-async fn names(
+pub(crate) async fn names(
     registry: &DbRegistry,
     entity_id: Uuid,
     users: &HashSet<Uuid>,

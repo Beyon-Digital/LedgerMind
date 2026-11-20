@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::api::v2::wire::ApiErr;
-use crate::api::v2::{activity, ops, specs, suite, tax, wire};
+use crate::api::v2::{activity, needs_you, ops, specs, suite, tax, wire};
 use crate::errors::AuthError;
 use crate::finance::authorization;
 use crate::finance::commands::{authority, uow};
@@ -96,6 +96,7 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
         .iter()
         .chain(tax::OPS.iter())
         .chain(activity::OPS.iter())
+        .chain(needs_you::OPS.iter())
         .chain(suite::OPS.iter())
         .map(|op| capability_row(op, &ctx, false, vault))
         .collect();
@@ -108,6 +109,7 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
         .iter()
         .chain(tax::READS.iter())
         .chain(activity::READS.iter())
+        .chain(needs_you::READS.iter())
         .chain(suite::READS.iter())
         .chain(suite::members::READS.iter())
         .map(|(dom, name, route)| {
@@ -155,7 +157,7 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
         }));
     }
     inventory.push(json!({"operation":crate::tax::gst::SAVE_OPERATION,"domain":"tax","state":"draft_working_papers","mounted":true,"route":"/api/v2/finance/commands/tax.gst.draft.save","unavailable_reason":Value::Null}));
-    for op in activity::OPS {
+    for op in activity::OPS.iter().chain(needs_you::OPS.iter()) {
         inventory.push(json!({
             "operation": op,
             "domain": "copilot",

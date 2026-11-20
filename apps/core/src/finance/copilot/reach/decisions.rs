@@ -26,6 +26,7 @@ pub static DECISIONS: &[Row] = &[
     Row { op: "agent.eval.run.queue", decision: Decision::Exclude, reason: "It spends model budget. Every cap is mandatory and bounded (types.rs:69-71), but starting paid runs is not a model de..." },
     Row { op: "agent.memory.forget", decision: Decision::Exclude, reason: "Forgetting is the person's control; a model never removes memory." },
     Row { op: "agent.memory.record", decision: Decision::Offer, reason: "tool memory.remember: a private note, always held for a person" },
+    Row { op: "agent.suggestion.reject", decision: Decision::Exclude, reason: "A person's decision to pass on an AI suggestion; the model never rejects its own suggestion. Excluded by prefix." },
     Row { op: "app.simulation_run", decision: Decision::NotForModel, reason: "internal worker or event op" },
     Row { op: "assets.asset.capitalize", decision: Decision::Always, reason: "Posts the full asset cost to the ledger across books. No uncapitalize command; the only unwind is dispose. The journa..." },
     Row { op: "assets.asset.dispose", decision: Decision::Exclude, reason: "Terminal status change plus multi-line journal with gain or loss at a caller-supplied proceeds and accounts. No rever..." },

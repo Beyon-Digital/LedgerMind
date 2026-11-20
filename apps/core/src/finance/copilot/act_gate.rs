@@ -120,6 +120,8 @@ pub fn excluded_reason(operation: &str) -> Option<&'static str> {
         Some("email-in senders and addresses are set by a person")
     } else if operation.starts_with("agent.activity.") {
         Some("reviewing or undoing AI work needs a person")
+    } else if operation.starts_with("agent.suggestion.") {
+        Some("deciding an AI suggestion needs a person")
     } else if operation == "journal.reverse" {
         Some("reversing a journal is a person's undo")
     } else {
@@ -1752,6 +1754,8 @@ mod tests {
         assert!(excluded_reason("agent.activity.undo").is_some());
         assert!(excluded_reason("agent.activity.acknowledge").is_some());
         assert!(excluded_reason("agent.activity.anything_later").is_some());
+        assert!(excluded_reason("agent.suggestion.reject").is_some());
+        assert!(excluded_reason("agent.suggestion.anything_later").is_some());
         assert!(excluded_reason("workflow.approval.request").is_none());
     }
 

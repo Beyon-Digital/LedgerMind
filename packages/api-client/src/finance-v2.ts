@@ -18,6 +18,7 @@ import type {
   AgentActivityUndoInput,
   DoneForYouPage,
 } from "./activity";
+import type { AgentSuggestionRejectInput, NeedsYouPage } from "./needs-you";
 import type {
   ExecutionResult,
   JsonRecord,
@@ -270,6 +271,26 @@ export const financeV2Api = {
       options,
     ),
 
+  /** POST /commands/agent.suggestion.reject — person-only: passes on a pending
+   * AI suggestion, once. A suggestion already rejected answers success with
+   * `already: true`; one already accepted is refused `suggestion_not_pending`. */
+  agentSuggestionReject: (
+    input: AgentSuggestionRejectInput,
+    idempotencyKey: string,
+    options: CallOptions = {},
+  ) =>
+    requestJson<ExecutionResult>(
+      "/api/v2/finance/commands/agent.suggestion.reject",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          idempotency_key: idempotencyKey,
+          payload: input,
+        }),
+      },
+      options,
+    ),
+
   // ---- meta ----
   capabilities: (options: CallOptions = {}) =>
     requestJson<JsonValue>("/api/v2/finance/capabilities", {}, options),
@@ -351,6 +372,20 @@ export const financeV2Api = {
   // ---- canonical core read models (committed state + watermark) ----
   // Every /reads/* handler responds via `wrap_read` → `{ok:true,data:…}`.
   reads: {
+    /** Everything waiting for the caller: approvals they may decide, work they
+     * can act on, their own chat and automatic-run proposals and pending AI
+     * suggestions, newest first. */
+    needsYou: async (
+      params: { limit?: number; cursor?: string } = {},
+      options: CallOptions = {},
+    ) =>
+      unwrapV2Read<NeedsYouPage>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/workflow/needs_you${q(params)}`,
+          {},
+          options,
+        ),
+      ),
     /** The last 30 days of AI writes the workspace policy let through on
      * their own, newest first, for what the caller may see. */
     doneForYou: async (

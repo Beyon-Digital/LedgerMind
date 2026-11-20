@@ -8,6 +8,7 @@ pub mod domains;
 mod errs;
 mod extraction;
 pub mod meta;
+pub mod needs_you;
 mod ops;
 #[cfg(test)]
 mod reach_coverage;
@@ -31,5 +32,6 @@ pub fn v2_router() -> Router<AppState> {
         .merge(extraction::router())
         .merge(tax::router())
         .merge(activity::router())
+        .merge(needs_you::router())
         .merge(suite::router())
 }

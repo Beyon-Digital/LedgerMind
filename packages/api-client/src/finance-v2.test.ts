@@ -6,7 +6,7 @@ import { financeV2Api, financeV2 } from "./finance-v2";
 
 const BASE = "http://test.local";
 
-function wire(fetchImpl: (typeof fetch) | undefined) {
+function wire(fetchImpl: typeof fetch | undefined) {
   configureClientEnvironment({
     apiBaseUrl: BASE,
     getAccessToken: () => "t",
@@ -63,7 +63,10 @@ describe("finance-v2 typed client", () => {
     const res = await financeV2Api.journalPost(input as never, "idem-42");
 
     expect(res.receipt.operation).toBe("journal.post");
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
     expect(url).toBe(`${BASE}/api/v2/finance/commands/journal.post`);
     expect(init.method).toBe("POST");
     expect(JSON.parse(init.body as string)).toEqual({
@@ -156,27 +159,71 @@ describe("finance-v2 typed client", () => {
     );
   });
 
+  it("posts agent.suggestion.reject with the caller's key and reads needs_you unwrapped", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(200, EXECUTION))
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          ok: true,
+          data: { items: [], next_cursor: null, count: 0 },
+        }),
+      );
+    wire(fetchMock as unknown as typeof fetch);
+
+    const suggestion = "77777777-7777-4777-8777-777777777777";
+    await financeV2Api.agentSuggestionReject(
+      { suggestion_id: suggestion },
+      "reject-1",
+    );
+    const page = await financeV2Api.reads.needsYou({
+      limit: 5,
+      cursor: "abc",
+    });
+    expect(page).toEqual({ items: [], next_cursor: null, count: 0 });
+
+    const calls = fetchMock.mock.calls as unknown as [
+      [string, RequestInit],
+      [string, RequestInit],
+    ];
+    expect(calls[0][0]).toBe(
+      `${BASE}/api/v2/finance/commands/agent.suggestion.reject`,
+    );
+    expect(JSON.parse(calls[0][1].body as string)).toEqual({
+      idempotency_key: "reject-1",
+      payload: { suggestion_id: suggestion },
+    });
+    expect(calls[1][0]).toBe(
+      `${BASE}/api/v2/finance/reads/workflow/needs_you?limit=5&cursor=abc`,
+    );
+  });
+
   it("covers the mounted command surface mechanically (one method per op)", () => {
     // 298 mounted generated ops + the hand-written journal.post and
-    // journal.reverse claim-mint handlers and the two person-only
-    // agent.activity commands.
+    // journal.reverse claim-mint handlers and the person-only agent.activity
+    // and agent.suggestion commands.
     expect(Object.keys(financeV2.commands).length).toBe(298);
     expect(typeof financeV2Api.journalPost).toBe("function");
     expect(typeof financeV2Api.journalReverse).toBe("function");
     expect(typeof financeV2Api.agentActivityUndo).toBe("function");
     expect(typeof financeV2Api.agentActivityAcknowledge).toBe("function");
+    expect(typeof financeV2Api.agentSuggestionReject).toBe("function");
     expect(Object.keys(financeV2.reads).length).toBeGreaterThanOrEqual(200);
   });
 
   it("reads encode query params deterministically", async () => {
     const fetchMock = vi
       .fn()
-      .mockImplementation(() => Promise.resolve(jsonResponse(200, { items: [], next_cursor: null })));
+      .mockImplementation(() =>
+        Promise.resolve(jsonResponse(200, { items: [], next_cursor: null })),
+      );
     wire(fetchMock as unknown as typeof fetch);
 
     await financeV2.reads.readCloseListDefinitions({ book_id: "b1" });
     const [url] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe(`${BASE}/api/v2/finance/reads/close/list_definitions?book_id=b1`);
+    expect(url).toBe(
+      `${BASE}/api/v2/finance/reads/close/list_definitions?book_id=b1`,
+    );
   });
 
   it("commandWithRecovery retries with the SAME key, then resolves the recorded outcome", async () => {
@@ -188,11 +235,20 @@ describe("finance-v2 typed client", () => {
       .mockRejectedValueOnce(new ApiError(0, "network", "timeout"))
       // outcome lookup: the command had in fact committed
       .mockResolvedValueOnce(
-        jsonResponse(200, { found: true, status: "committed", receipt: RECEIPT, effects: [] }),
+        jsonResponse(200, {
+          found: true,
+          status: "committed",
+          receipt: RECEIPT,
+          effects: [],
+        }),
       );
     wire(fetchMock as unknown as typeof fetch);
 
-    const res = await financeV2Api.commandWithRecovery("journal.post", {}, "key-stable");
+    const res = await financeV2Api.commandWithRecovery(
+      "journal.post",
+      {},
+      "key-stable",
+    );
     expect(res.recovered).toBe(true);
     expect(res.receipt.command_id).toBe(RECEIPT.command_id);
 
@@ -200,7 +256,9 @@ describe("finance-v2 typed client", () => {
     expect(calls).toHaveLength(3);
     for (const [url, init] of calls.slice(0, 2)) {
       expect(url).toBe(`${BASE}/api/v2/finance/commands/journal.post`);
-      expect(JSON.parse(init.body as string).idempotency_key).toBe("key-stable");
+      expect(JSON.parse(init.body as string).idempotency_key).toBe(
+        "key-stable",
+      );
     }
     expect(calls[2]?.[0]).toBe(
       `${BASE}/api/v2/finance/outcomes/journal.post/key-stable`,
@@ -212,7 +270,9 @@ describe("finance-v2 typed client", () => {
       .fn()
       .mockRejectedValueOnce(new ApiError(0, "network", "reset"))
       .mockRejectedValueOnce(new ApiError(0, "network", "reset"))
-      .mockResolvedValueOnce(jsonResponse(200, { found: false, status: "unknown_or_ambiguous" }));
+      .mockResolvedValueOnce(
+        jsonResponse(200, { found: false, status: "unknown_or_ambiguous" }),
+      );
     wire(fetchMock as unknown as typeof fetch);
 
     await expect(
@@ -221,7 +281,9 @@ describe("finance-v2 typed client", () => {
   });
 
   it("outcome + capabilities + provisioning paths are stable", async () => {
-    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse(200, {})));
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(() => Promise.resolve(jsonResponse(200, {})));
     wire(fetchMock as unknown as typeof fetch);
 
     await financeV2Api.outcome("ar.apply_payment", "k");
@@ -229,7 +291,9 @@ describe("finance-v2 typed client", () => {
     await financeV2Api.capabilities();
     await financeV2Api.entities();
     await financeV2Api.reads.bookHead("b-1");
-    const urls = (fetchMock.mock.calls as [string, RequestInit][]).map(([u]) => u);
+    const urls = (fetchMock.mock.calls as [string, RequestInit][]).map(
+      ([u]) => u,
+    );
     expect(urls).toEqual([
       `${BASE}/api/v2/finance/outcomes/ar.apply_payment/k`,
       `${BASE}/api/v2/finance/outcomes/by-id/cmd-1`,

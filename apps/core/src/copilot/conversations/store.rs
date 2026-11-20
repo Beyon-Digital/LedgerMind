@@ -1467,49 +1467,121 @@ pub async fn list_trigger_runs(
     limit: i64,
 ) -> Result<Vec<TriggerRunItem>> {
     let owner = owner_uuid(ctx)?;
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move { list_trigger_runs_in(tx, owner, filter, limit).await })
+    })
+    .await
+}
+
+/// [`list_trigger_runs`] inside a transaction the caller already holds, for
+/// `owner`. The Needs you read runs it beside its other sources in one tenant
+/// read transaction; the owner is the caller's own user id, never a parameter a
+/// client supplies.
+pub async fn list_trigger_runs_in(
+    tx: &sea_orm::DatabaseTransaction,
+    owner: Uuid,
+    filter: TriggerRunFilter,
+    limit: i64,
+) -> Result<Vec<TriggerRunItem>> {
     let limit = limit.clamp(1, 100);
     let status: Option<String> = filter.status.map(|s| s.as_str().to_string());
     let proposal_status: Option<String> = filter.proposal_status.map(|s| s.as_str().to_string());
     let since: Option<String> = filter.since.map(|t| t.to_rfc3339());
-    scoped(registry, ctx, move |tx| {
-        Box::pin(async move {
-            let rows = crate::db::observe::query_all(
-                tx,
-                Statement::from_sql_and_values(
-                    DbBackend::Postgres,
-                    "SELECT r.id::text AS id, r.conversation_id::text AS conversation_id, \
-                            r.status, r.trigger_kind, r.trigger_subject, r.error, \
-                            r.started_at, r.updated_at, \
-                            p.id::text AS proposal_id, p.status AS proposal_status, \
-                            p.target #>> '{preview,headline}' AS headline, \
-                            p.expires_at AS proposal_expires_at \
-                     FROM ai_runs r \
-                     JOIN ai_conversations c ON c.id = r.conversation_id \
-                     LEFT JOIN LATERAL ( \
-                         SELECT lp.id, lp.status, lp.target, lp.expires_at \
-                         FROM ai_write_proposals lp WHERE lp.run_id = r.id \
-                         ORDER BY lp.created_at DESC, lp.id DESC LIMIT 1) p ON TRUE \
-                     WHERE c.owner_user_id = $1::uuid AND r.origin = 'trigger' \
-                       AND ($2::text IS NULL OR r.status = $2::text) \
-                       AND ($3::text IS NULL OR p.status = $3::text) \
-                       AND ($4::timestamptz IS NULL OR r.updated_at >= $4::timestamptz) \
-                     ORDER BY r.started_at DESC, r.id DESC LIMIT $5::int"
-                        .to_string(),
-                    [
-                        owner.to_string().into(),
-                        status.into(),
-                        proposal_status.into(),
-                        since.into(),
-                        limit.into(),
-                    ],
-                ),
-            )
-            .await
-            .map_err(db_err)?;
-            rows.iter().map(trigger_run_item_from).collect()
-        })
-    })
+    let rows = crate::db::observe::query_all(
+        tx,
+        Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT r.id::text AS id, r.conversation_id::text AS conversation_id, \
+                    r.status, r.trigger_kind, r.trigger_subject, r.error, \
+                    r.started_at, r.updated_at, \
+                    p.id::text AS proposal_id, p.status AS proposal_status, \
+                    p.target #>> '{preview,headline}' AS headline, \
+                    p.expires_at AS proposal_expires_at \
+             FROM ai_runs r \
+             JOIN ai_conversations c ON c.id = r.conversation_id \
+             LEFT JOIN LATERAL ( \
+                 SELECT lp.id, lp.status, lp.target, lp.expires_at \
+                 FROM ai_write_proposals lp WHERE lp.run_id = r.id \
+                 ORDER BY lp.created_at DESC, lp.id DESC LIMIT 1) p ON TRUE \
+             WHERE c.owner_user_id = $1::uuid AND r.origin = 'trigger' \
+               AND ($2::text IS NULL OR r.status = $2::text) \
+               AND ($3::text IS NULL OR p.status = $3::text) \
+               AND ($4::timestamptz IS NULL OR r.updated_at >= $4::timestamptz) \
+             ORDER BY r.started_at DESC, r.id DESC LIMIT $5::int"
+                .to_string(),
+            [
+                owner.to_string().into(),
+                status.into(),
+                proposal_status.into(),
+                since.into(),
+                limit.into(),
+            ],
+        ),
+    )
     .await
+    .map_err(db_err)?;
+    rows.iter().map(trigger_run_item_from).collect()
+}
+
+/// A chat proposal that waits for its owner: what the Needs you read lists.
+#[derive(Debug, Clone)]
+pub struct PendingProposal {
+    pub id: Uuid,
+    pub conversation_id: Uuid,
+    pub tool: String,
+    /// The readable change the proposal carries (`target.preview`), as stored.
+    pub preview: Option<Value>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// The caller's own proposals from their chats that still wait for them,
+/// newest first: `pending`, not past their expiry, and with their run parked
+/// `awaiting_approval`, which is the predicate [`resolve_proposal`] needs to
+/// decide one (a row it could not decide is not offered). A trigger run's proposal
+/// is not listed here (the trigger-run source lists it with its run), and
+/// another member's proposal is indistinguishable from absent, because the
+/// owner predicate is the one every conversation read uses.
+pub async fn pending_proposals_for_owner_in(
+    tx: &sea_orm::DatabaseTransaction,
+    owner: Uuid,
+    limit: i64,
+) -> Result<Vec<PendingProposal>> {
+    let rows = crate::db::observe::query_all(
+        tx,
+        Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT p.id::text AS id, r.conversation_id::text AS conversation_id, p.tool, \
+                    p.target -> 'preview' AS preview, p.expires_at, p.created_at \
+             FROM ai_write_proposals p \
+             JOIN ai_runs r ON r.id = p.run_id \
+             JOIN ai_conversations c ON c.id = r.conversation_id \
+             WHERE c.owner_user_id = $1::uuid AND r.origin <> 'trigger' \
+               AND r.status = 'awaiting_approval' AND p.status = 'pending' \
+               AND (p.expires_at IS NULL OR p.expires_at > NOW()) \
+             ORDER BY p.created_at DESC, p.id DESC LIMIT $2::int"
+                .to_string(),
+            [owner.to_string().into(), limit.clamp(1, 500).into()],
+        ),
+    )
+    .await
+    .map_err(db_err)?;
+    rows.iter()
+        .map(|row| {
+            let uuid = |key: &str| -> Result<Uuid> {
+                Uuid::parse_str(&row.try_get::<String>("", key).map_err(db_err)?)
+                    .map_err(|e| storage_err(e.to_string()))
+            };
+            Ok(PendingProposal {
+                id: uuid("id")?,
+                conversation_id: uuid("conversation_id")?,
+                tool: row.try_get("", "tool").map_err(db_err)?,
+                preview: opt_json(row, "preview")?,
+                expires_at: opt_ts_col(row, "expires_at")?,
+                created_at: ts(row, "created_at")?,
+            })
+        })
+        .collect()
 }
 
 /// Transition a run's status under a state guard — the WHERE clause admits

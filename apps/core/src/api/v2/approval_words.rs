@@ -74,4 +74,20 @@ mod tests {
             );
         }
     }
+
+    /// The decide command is a generated handler with one hand-wired call: a
+    /// regeneration that restored `decide_approval` would let a held AI approval
+    /// be approved with nothing to run it (requirement 2.9).
+    #[test]
+    fn the_decide_command_goes_through_the_held_ai_guard() {
+        let source = include_str!("domains/workflow.rs");
+        let start = source
+            .find("async fn c_workflow_approval_decide(")
+            .expect("c_workflow_approval_decide is missing");
+        let body = &source[start..];
+        let end = body[1..].find("\nasync fn ").map_or(body.len(), |i| i + 1);
+        let body = &body[..end];
+        assert!(body.contains("service::decide_approval_command("));
+        assert!(!body.contains("service::decide_approval("));
+    }
 }
