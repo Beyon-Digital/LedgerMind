@@ -55,6 +55,37 @@ The pane's screenshots are 800 by 500 for the 1280px captures (scaled) and
 native size for the 375px captures. Not captured: Tasks at 375px, AI settings
 and AI activity in dark, and every native screen (see below).
 
+## DESIGN.md checklist review
+
+Requirement 10.4 asks for the captures to be reviewed against the checklist in
+`/Users/jai/.agents/DESIGN.md`. This slice rebuilt no screen; it ran the screens
+of 3k to 3m in a browser and changed two hooks. The review of those captures:
+
+| Item                     | Result                                                                                                                                                                                         |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tokens only              | The two hook files this slice changed contain no hex or arbitrary values. The repo-wide check still lists legacy hits (UUID regexes, `aiux.ts` `#fff` fallback) that this slice did not touch. |
+| One primary action       | Holds on Home (one filled action, row actions secondary) and in the Undo dialog (one filled button).                                                                                           |
+| Hierarchy                | Holds in the captures: size, weight and space carry it.                                                                                                                                        |
+| All states               | Held, done, undone, rejected and empty are captured. Not captured: Tasks at 375px, AI settings and AI activity in dark.                                                                        |
+| Keyboard and focus       | Not exercised in this run; covered by the component tests of 3k to 3m only.                                                                                                                    |
+| Contrast                 | Not measured in this run.                                                                                                                                                                      |
+| Nothing from banned list | **Fails on web: a second, violet accent.** See below.                                                                                                                                          |
+| Copy                     | Sentence case and specific in the captures.                                                                                                                                                    |
+
+**Known gap, not fixed here: two accents on the web shell.** Screenshots 04, 07
+and 12 show a violet logo tile, active nav item, Send button and a lavender page
+tint from the web shell's legacy `--lm-accent-*` and `--lm-action-*` tokens
+(`apps/web/src/styles.css`, introduced in commit `785afcc7`, values `#6c63f0`
+and `#5d54db`, `#b9b1ff` in dark), while the `@finops/ui` primitives use the
+terracotta accent: in 07 the Undo dialog's primary button is terracotta beside a
+violet shell. The shared design specification allows one accent and no purple
+or indigo palette. The behaviour in this write-up is proven; web palette
+compliance is not. Recolouring the shell is an app-wide change to legacy CSS and
+needs its own slice, so it is recorded as a gap in `docs/ux-v2/design-map.json`
+(`implementation_extensions`, `known_gaps`) and in the spec's Progress Log
+rather than changed here. Native uses the shared palette and has no such gap, but
+has no simulator captures.
+
 ## Defects found and fixed
 
 1. **Undo from the web (and the same code on native) was refused with

@@ -6195,6 +6195,9 @@
           "the supplier-bill upload scenario (needs ai-operator 2c-5, 2c-11, design-2b T16 and an owner-approved preset that can allow a draft; task 48 of the spec)",
           "a chat run against a real model (the local stack used the mock provider)"
         ]
+      },
+      "known_gaps": {
+        "web_second_accent": "The web shell (apps/web/src/styles.css, --lm-accent-* and --lm-action-*, from commit 785afcc7) paints a violet accent on the logo tile, the active nav item, the Send button and the page tint, while the @finops/ui primitives (the Undo dialog's primary button) use the terracotta accent. Two accents on one screen breaks the one-accent rule of the shared design specification. The statuses above mean the behaviour is built and checked, not that web palette compliance is met. Not fixed here: recolouring the legacy shell is an app-wide change that needs its own slice. Native uses the shared palette."
       }
     }
   ]
