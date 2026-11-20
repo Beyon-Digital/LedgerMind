@@ -151,6 +151,33 @@ describe("approvalDecision", () => {
     expect(decision.rule).toBeNull();
     expect(approvalDecision(base, [], NOW).readable).toBeNull();
   });
+  it("sends a purchase order's approval to that order, where it is decided", () => {
+    const decision = approvalDecision(
+      {
+        ...base,
+        operation: "procurement.po.decide",
+        source_kind: "proc_purchase_orders",
+        source_id: "po-1",
+      },
+      [],
+      NOW,
+    );
+    expect(decision.title).toBe("Approve a purchase");
+    expect(decision.openHref).toBe("/app/tools/purchases/po-1");
+  });
+  it("sends any other procurement approval to the purchases list", () => {
+    const decision = approvalDecision(
+      {
+        ...base,
+        operation: "procurement.receipt.decide_tolerance",
+        source_kind: "proc_receipts",
+        source_id: "r-1",
+      },
+      [],
+      NOW,
+    );
+    expect(decision.openHref).toBe("/app/tools/purchases");
+  });
   it("never shows an operation identifier", () => {
     const decision = approvalDecision({ ...base, operation: "projects.wip.recognize" }, [], NOW);
     expect(decision.title).toBe("Approve a change");

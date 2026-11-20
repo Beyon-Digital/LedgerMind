@@ -393,3 +393,23 @@ async fn adjustment_reason_is_written_to_the_journal() {
     cases::s2_adjustment_reason_is_written_to_the_journal(&db.registry, &tenant, &world).await;
     db.finish().await;
 }
+
+/// The purchase order reads (S3) return only the caller's entity, keep exact
+/// quantities, count progress in lines and flag a stocked receipt.
+///
+/// Validates: Requirements 3.1, 3.8, 10.2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn purchase_order_reads_are_entity_scoped_and_report_progress() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let world = cases::world(&db.registry, &tenant, true).await;
+    cases::s3_purchase_order_reads_are_entity_scoped_and_report_progress(
+        &db.registry,
+        &tenant,
+        &world,
+    )
+    .await;
+    db.finish().await;
+}

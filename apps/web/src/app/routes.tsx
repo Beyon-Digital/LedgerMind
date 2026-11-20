@@ -52,8 +52,9 @@ import { WarehousesPage } from "../features/inventory/WarehousesPage";
 import { JournalDetailPage } from "../features/journal/JournalDetailPage";
 import { JournalPage } from "../features/journal/JournalPage";
 import { MoneyPage } from "../features/money/MoneyPage";
-import { ProcurementPage } from "../features/procurement/ProcurementPage";
 import { ProjectsPage } from "../features/projects/ProjectsPage";
+import { PurchaseOrderPage } from "../features/purchases/PurchaseOrderPage";
+import { PurchasesPage } from "../features/purchases/PurchasesPage";
 
 import { ReportsPage } from "../features/reports/ReportsPage";
 import { SettingsPage } from "../features/settings/SettingsPage";
@@ -88,6 +89,8 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
   if (journalDetail) return <JournalDetailPage id={journalDetail[1] ?? ""} />;
   const itemDetail = path.match(/^\/app\/tools\/inventory\/items\/([^/]+)$/);
   if (itemDetail) return <InventoryItemPage id={itemDetail[1] ?? ""} />;
+  const orderDetail = path.match(/^\/app\/tools\/purchases\/([^/]+)$/);
+  if (orderDetail) return <PurchaseOrderPage id={decodeURIComponent(orderDetail[1] ?? "")} />;
   // UX v2 money-in lane — parameterized subroutes resolve before the switch.
   const invoice = path.match(
     /^\/app\/money\/invoices\/(?!new(?:\/|$))([^/]+)(?:\/(review|issued|edit))?$/,
@@ -249,8 +252,8 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
       return <ClaimsListPage />;
     case "/app/tools/close":
       return <ClosePage />;
-    case "/app/tools/procurement":
-      return <ProcurementPage />;
+    case "/app/tools/purchases":
+      return <PurchasesPage />;
     case "/app/tools/journal":
       return <JournalPage />;
     case "/app/tools/projects":

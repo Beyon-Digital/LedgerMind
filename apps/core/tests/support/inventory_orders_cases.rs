@@ -1848,3 +1848,511 @@ pub async fn s2_adjustment_reason_is_written_to_the_journal(
     }
     assert_eq!(balance_state(reg, t, w.item, wh).await, before);
 }
+
+// ---------------------------------------------------------------------------
+// S3: purchase order reads (procurement/list_pos, list_po_lines, list_receipts)
+// ---------------------------------------------------------------------------
+
+fn limit(n: i64) -> Value {
+    Value::BigInt(Some(n))
+}
+
+fn ids_of(rows: &[Json], key: &str) -> Vec<String> {
+    rows.iter()
+        .map(|r| r[key].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// `list_pos` parameters: entity, lifecycle, vendor, order, text, cursor
+/// (created_at, po_id), limit.
+fn pos_params(
+    entity: Uuid,
+    filters: [Option<&str>; 4],
+    cursor: Option<(&str, &str)>,
+) -> Vec<Value> {
+    let opt = |s: Option<&str>| s.map_or_else(none, text);
+    let mut params = vec![text(&entity.to_string())];
+    params.extend(filters.iter().map(|f| opt(*f)));
+    params.push(cursor.map_or_else(none, |c| text(c.0)));
+    params.push(cursor.map_or_else(none, |c| text(c.1)));
+    params.push(limit(50));
+    params
+}
+
+/// `list_receipts` parameters: entity, order, from, to, kind, cursor
+/// (doc_date, receipt_id), limit.
+fn receipts_params(
+    entity: Uuid,
+    filters: [Option<&str>; 4],
+    cursor: Option<(&str, &str)>,
+) -> Vec<Value> {
+    pos_params(entity, filters, cursor)
+}
+
+/// Seed rows for the purchase order reads. Everything is inserted directly so
+/// each state the reads describe (part received, returned, cancelled, stocked)
+/// exists without driving the commands that S4 adds.
+struct PoSeed {
+    vendor: Uuid,
+    foreign_vendor: Uuid,
+    po_a: Uuid,
+    po_b: Uuid,
+    po_x: Uuid,
+    po_foreign: Uuid,
+    receipt_stocked: Uuid,
+    receipt_unstocked: Uuid,
+    receipt_return: Uuid,
+    receipt_foreign: Uuid,
+    line_goods_stock: Uuid,
+}
+
+async fn seed_purchase_orders(reg: &DbRegistry, t: &Tenant, w: &World) -> PoSeed {
+    let id = Uuid::new_v4;
+    let (vendor, foreign_vendor, other) = (id(), id(), id());
+    let (po_a, po_b, po_x, po_foreign) = (id(), id(), id(), id());
+    let (r1, r2, r3, r_foreign) = (id(), id(), id(), id());
+    let (cat_stock, cat_plain, cat_foreign) = (id(), id(), id());
+    let (l1, l2, l3, l4, l5, lb, lx, lf) = (id(), id(), id(), id(), id(), id(), id(), id());
+    let cmd = id();
+    let entity = w.entity;
+    let freight = w.accts["5999"];
+    exec(
+        reg,
+        t,
+        &format!(
+            "INSERT INTO legal_entity_profile (entity_id, display_name, legal_name, functional_currency) \
+             VALUES ('{other}', 'Other', 'Other Ltd', 'EUR'); \
+             INSERT INTO parties (party_id, entity_id, display_name, party_kind, created_command_id, created_by_kind, created_by_id) VALUES \
+             ('{vendor}', '{entity}', 'Acme Supplies', 'ORGANIZATION', '{cmd}', 'USER', '{cmd}'), \
+             ('{foreign_vendor}', '{other}', 'Their Vendor', 'ORGANIZATION', '{cmd}', 'USER', '{cmd}'); \
+             INSERT INTO party_roles (party_role_id, entity_id, party_id, role, opened_command_id) VALUES \
+             ('{}', '{entity}', '{vendor}', 'VENDOR', '{cmd}'), \
+             ('{}', '{other}', '{foreign_vendor}', 'VENDOR', '{cmd}'); \
+             INSERT INTO catalog_items (catalog_item_id, entity_id, sku, label, inv_item_id) VALUES \
+             ('{cat_stock}', '{entity}', 'WID-1', 'Widget', '{}'), \
+             ('{cat_plain}', '{entity}', 'CBL-1', 'Cable', NULL), \
+             ('{cat_foreign}', '{other}', 'FOR-1', 'Their item', NULL)",
+            id(),
+            id(),
+            w.item
+        ),
+    )
+    .await;
+    exec(
+        reg,
+        t,
+        &format!(
+            "INSERT INTO proc_purchase_orders \
+               (po_id, entity_id, party_id, po_ref, po_ref_norm, currency, committed_total, lifecycle, created_command_id, created_at) VALUES \
+             ('{po_a}', '{entity}', '{vendor}', 'PO-A', 'PO-A', 'EUR', 239.4568, 'PARTIALLY_RECEIVED', '{cmd}', '2026-06-10T10:00:00Z'), \
+             ('{po_b}', '{entity}', '{vendor}', 'PO-B', 'PO-B', 'EUR', 1.0000, 'DRAFT', '{cmd}', '2026-06-12T10:00:00Z'), \
+             ('{po_x}', '{entity}', '{foreign_vendor}', NULL, NULL, 'EUR', 5.0000, 'SUBMITTED', '{cmd}', '2026-06-11T10:00:00Z'), \
+             ('{po_foreign}', '{other}', '{foreign_vendor}', 'PO-F', 'PO-F', 'EUR', 9.0000, 'APPROVED', '{cmd}', '2026-06-13T10:00:00Z'); \
+             INSERT INTO proc_po_lines \
+               (po_line_id, entity_id, po_id, seq, line_kind, description, catalog_item_id, uom_code, ordered_qty, unit_price, \
+                extended_amount, received_qty, returned_qty, billed_qty, billed_value, cancelled_qty, receivable_ceiling, account_id) VALUES \
+             ('{l1}', '{entity}', '{po_a}', 1, 'GOODS', 'Widgets', '{cat_stock}', 'EA', 10, 12.34567891, 123.4568, 10, 0, 0, 0, 0, 10, NULL), \
+             ('{l2}', '{entity}', '{po_a}', 2, 'GOODS', 'Cable', '{cat_plain}', 'M', 5.5, 2, 11.0000, 2, 0, 0, 0, 0, 5.5, '{freight}'), \
+             ('{l3}', '{entity}', '{po_a}', 3, 'SERVICE', 'Installation', NULL, NULL, 1, 100, 100.0000, 1, 0, 1, 100.0000, 0, 1, '{freight}'), \
+             ('{l4}', '{entity}', '{po_a}', 4, 'GOODS', 'Returned goods', NULL, NULL, 3, 1, 3.0000, 3, 3, 0, 0, 0, 3, NULL), \
+             ('{l5}', '{entity}', '{po_a}', 5, 'GOODS', 'Cancelled goods', NULL, NULL, 2, 1, 2.0000, 0, 0, 0, 0, 2, 2, NULL), \
+             ('{lb}', '{entity}', '{po_b}', 1, 'GOODS', 'Draft line', NULL, NULL, 1, 1, 1.0000, 0, 0, 0, 0, 0, 1, NULL), \
+             ('{lx}', '{entity}', '{po_x}', 1, 'GOODS', 'Foreign item line', '{cat_foreign}', NULL, 1, 5, 5.0000, 0, 0, 0, 0, 0, 1, NULL), \
+             ('{lf}', '{other}', '{po_foreign}', 1, 'GOODS', 'Their line', '{cat_foreign}', NULL, 9, 1, 9.0000, 0, 0, 0, 0, 0, 9, NULL)"
+        ),
+    )
+    .await;
+    exec(
+        reg,
+        t,
+        &format!(
+            "INSERT INTO proc_receipts \
+               (receipt_id, entity_id, po_id, doc_kind, receipt_ref, ref_norm, doc_date, recorded_by_id, recorded_by_kind, lifecycle, created_command_id) VALUES \
+             ('{r1}', '{entity}', '{po_a}', 'RECEIPT', 'GRN-1', 'GRN-1', '2026-06-15', '{cmd}', 'USER', 'POSTED', '{cmd}'), \
+             ('{r2}', '{entity}', '{po_a}', 'RECEIPT', 'GRN-2', 'GRN-2', '2026-06-20', '{cmd}', 'USER', 'POSTED', '{cmd}'), \
+             ('{r3}', '{entity}', '{po_a}', 'RETURN', 'RET-1', 'RET-1', '2026-06-25', '{cmd}', 'USER', 'POSTED', '{cmd}'), \
+             ('{r_foreign}', '{other}', '{po_foreign}', 'RECEIPT', 'GRN-F', 'GRN-F', '2026-06-16', '{cmd}', 'USER', 'POSTED', '{cmd}'); \
+             INSERT INTO proc_receipt_lines \
+               (receipt_line_id, entity_id, receipt_id, po_line_id, seq, kind, quantity, unit_price, value_amount) VALUES \
+             ('{}', '{entity}', '{r1}', '{l1}', 1, 'GOODS_RECEIPT', 10, 12.34567891, 123.4568), \
+             ('{}', '{entity}', '{r2}', '{l2}', 1, 'GOODS_RECEIPT', 2, 2, 4.0000), \
+             ('{}', '{entity}', '{r2}', '{l3}', 2, 'SERVICE_ACCEPTANCE', 1, 100, 100.0000), \
+             ('{}', '{entity}', '{r3}', '{l4}', 1, 'GOODS_RETURN', 3, 1, 3.0000), \
+             ('{}', '{other}', '{r_foreign}', '{lf}', 1, 'GOODS_RECEIPT', 9, 1, 9.0000); \
+             INSERT INTO inv_source_documents (source_document_id, entity_id, kind, external_ref, created_command_id) VALUES \
+             ('{}', '{entity}', 'PURCHASE_RECEIPT', 'proc-receipt:{r1}', '{cmd}'), \
+             ('{}', '{other}', 'PURCHASE_RECEIPT', 'proc-receipt:{r2}', '{cmd}')",
+            id(),
+            id(),
+            id(),
+            id(),
+            id(),
+            id(),
+            id()
+        ),
+    )
+    .await;
+    PoSeed {
+        vendor,
+        foreign_vendor,
+        po_a,
+        po_b,
+        po_x,
+        po_foreign,
+        receipt_stocked: r1,
+        receipt_unstocked: r2,
+        receipt_return: r3,
+        receipt_foreign: r_foreign,
+        line_goods_stock: l1,
+    }
+}
+
+/// The three purchase order reads return only the caller's entity, name the
+/// vendor and the item, count progress in lines, keep exact quantities, and say
+/// whether a receipt has been put into stock.
+pub async fn s3_purchase_order_reads_are_entity_scoped_and_report_progress(
+    reg: &DbRegistry,
+    t: &Tenant,
+    w: &World,
+) {
+    let s = seed_purchase_orders(reg, t, w).await;
+    let entity = w.entity;
+    let (a, b, x) = (s.po_a.to_string(), s.po_b.to_string(), s.po_x.to_string());
+
+    // list_pos: newest first, only this entity's orders.
+    let all = read(reg, t, "list_pos", pos_params(entity, [None; 4], None)).await;
+    assert_eq!(ids_of(&all, "po_id"), [b.clone(), x.clone(), a.clone()]);
+    assert!(
+        !ids_of(&all, "po_id").contains(&s.po_foreign.to_string()),
+        "another entity's order is never listed"
+    );
+    let row = |po: &str| all.iter().find(|r| r["po_id"] == po).unwrap().clone();
+    let (ra, rb, rx) = (row(&a), row(&b), row(&x));
+    assert_eq!(ra["vendor_name"], "Acme Supplies");
+    assert_eq!(ra["committed_total"], "239.4568");
+    assert_eq!(ra["lifecycle"], "PARTIALLY_RECEIVED");
+    assert_eq!(ra["po_ref"], "PO-A");
+    assert_eq!(ra["currency"], "EUR");
+    // Progress is in lines: 5 lines, 2 received (a goods line and a service
+    // line), 1 billed. The fully returned line and the fully cancelled line
+    // count as neither received nor billed.
+    assert_eq!(ra["line_count"], 5);
+    assert_eq!(ra["lines_received"], 2);
+    assert_eq!(ra["lines_billed"], 1);
+    assert_eq!(
+        (rb["line_count"].as_i64(), rb["lines_received"].as_i64()),
+        (Some(1), Some(0))
+    );
+    assert!(
+        rx["vendor_name"].is_null(),
+        "a vendor of another entity shows no name"
+    );
+
+    // Filters.
+    let draft = read(
+        reg,
+        t,
+        "list_pos",
+        pos_params(entity, [Some("DRAFT"), None, None, None], None),
+    )
+    .await;
+    assert_eq!(ids_of(&draft, "po_id"), vec![b.clone()]);
+    let by_vendor = read(
+        reg,
+        t,
+        "list_pos",
+        pos_params(
+            entity,
+            [None, Some(&s.vendor.to_string()), None, None],
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(ids_of(&by_vendor, "po_id"), [b.clone(), a.clone()]);
+    let one = read(
+        reg,
+        t,
+        "list_pos",
+        pos_params(entity, [None, None, Some(&a), None], None),
+    )
+    .await;
+    assert_eq!(ids_of(&one, "po_id"), vec![a.clone()]);
+    for needle in ["%po-b%", "%acme%"] {
+        let found = read(
+            reg,
+            t,
+            "list_pos",
+            pos_params(entity, [None, None, None, Some(needle)], None),
+        )
+        .await;
+        assert!(
+            ids_of(&found, "po_id").contains(&b),
+            "text search finds the order by reference or vendor: {needle}"
+        );
+    }
+    let foreign_by_id = read(
+        reg,
+        t,
+        "list_pos",
+        pos_params(
+            entity,
+            [None, None, Some(&s.po_foreign.to_string()), None],
+            None,
+        ),
+    )
+    .await;
+    assert!(
+        foreign_by_id.is_empty(),
+        "asking for another entity's order by id finds nothing"
+    );
+    let foreign_vendor = read(
+        reg,
+        t,
+        "list_pos",
+        pos_params(
+            entity,
+            [None, Some(&s.foreign_vendor.to_string()), None, None],
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        ids_of(&foreign_vendor, "po_id"),
+        vec![x.clone()],
+        "the order's own entity decides, not the vendor's"
+    );
+
+    // Keyset: the cursor is the last row's (created_at, po_id).
+    let first = &all[0];
+    let after_first = read(
+        reg,
+        t,
+        "list_pos",
+        pos_params(
+            entity,
+            [None; 4],
+            Some((
+                first["created_at"].as_str().unwrap(),
+                first["po_id"].as_str().unwrap(),
+            )),
+        ),
+    )
+    .await;
+    assert_eq!(ids_of(&after_first, "po_id"), [x.clone(), a.clone()]);
+
+    // list_po_lines: exact quantities and prices, names, stock link.
+    let lines_of = |po: Uuid| {
+        vec![
+            text(&entity.to_string()),
+            text(&po.to_string()),
+            none(),
+            limit(200),
+        ]
+    };
+    let lines = read(reg, t, "list_po_lines", lines_of(s.po_a)).await;
+    assert_eq!(
+        lines
+            .iter()
+            .map(|l| l["seq"].as_i64().unwrap())
+            .collect::<Vec<_>>(),
+        [1, 2, 3, 4, 5]
+    );
+    let l1 = &lines[0];
+    assert_eq!(l1["po_line_id"], s.line_goods_stock.to_string());
+    assert_eq!(l1["item_name"], "Widget");
+    assert_eq!(l1["item_sku"], "WID-1");
+    assert_eq!(l1["stock_linked"], true);
+    assert_eq!(l1["ordered_qty"], "10");
+    assert_eq!(
+        l1["unit_price"], "12.34567891",
+        "a unit price keeps all eight places"
+    );
+    assert_eq!(l1["extended_amount"], "123.4568");
+    assert_eq!(l1["received_qty"], "10");
+    assert_eq!(l1["outstanding"], "0");
+    assert!(l1["account_id"].is_null());
+    let l2 = &lines[1];
+    assert_eq!(l2["stock_linked"], false);
+    assert_eq!(l2["ordered_qty"], "5.5");
+    assert_eq!(l2["outstanding"], "3.5");
+    assert_eq!(l2["account_number"], "5999");
+    assert_eq!(l2["account_name"], "Stock adjustments");
+    let l3 = &lines[2];
+    assert_eq!(l3["line_kind"], "SERVICE");
+    assert_eq!(l3["billed_qty"], "1");
+    assert_eq!(l3["billed_value"], "100.0000");
+    assert!(l3["item_name"].is_null() && l3["stock_linked"] == false);
+    let l4 = &lines[3];
+    assert_eq!(l4["net_received"], "0");
+    assert_eq!(l4["returned_qty"], "3");
+    assert_eq!(l4["outstanding"], "3");
+    let l5 = &lines[4];
+    assert_eq!(l5["cancelled_qty"], "2");
+    assert_eq!(l5["outstanding"], "0");
+    let item_of_other_entity = read(reg, t, "list_po_lines", lines_of(s.po_x)).await;
+    assert!(
+        item_of_other_entity[0]["item_name"].is_null(),
+        "an item of another entity is not named"
+    );
+    assert!(
+        read(reg, t, "list_po_lines", lines_of(s.po_foreign))
+            .await
+            .is_empty(),
+        "another entity's order has no lines here, like an unknown one"
+    );
+    assert!(read(reg, t, "list_po_lines", lines_of(Uuid::new_v4()))
+        .await
+        .is_empty());
+
+    // list_receipts: newest document first, stocked only where a
+    // PURCHASE_RECEIPT source document exists in this entity.
+    let receipts = read(
+        reg,
+        t,
+        "list_receipts",
+        receipts_params(entity, [None; 4], None),
+    )
+    .await;
+    assert_eq!(
+        ids_of(&receipts, "receipt_id"),
+        [
+            s.receipt_return.to_string(),
+            s.receipt_unstocked.to_string(),
+            s.receipt_stocked.to_string()
+        ]
+    );
+    assert!(
+        !ids_of(&receipts, "receipt_id").contains(&s.receipt_foreign.to_string()),
+        "another entity's receipt is never listed"
+    );
+    let rec = |id: Uuid| {
+        receipts
+            .iter()
+            .find(|r| r["receipt_id"] == id.to_string())
+            .unwrap()
+            .clone()
+    };
+    let stocked = rec(s.receipt_stocked);
+    assert_eq!(stocked["stocked"], true);
+    assert_eq!(stocked["total_value"], "123.4568");
+    assert_eq!(stocked["line_count"], 1);
+    assert_eq!(stocked["receipt_ref"], "GRN-1");
+    assert_eq!(stocked["doc_kind"], "RECEIPT");
+    assert_eq!(stocked["vendor_name"], "Acme Supplies");
+    assert_eq!(stocked["po_ref"], "PO-A");
+    let unstocked = rec(s.receipt_unstocked);
+    assert_eq!(
+        unstocked["stocked"], false,
+        "another entity's source document with the same reference does not count"
+    );
+    assert_eq!(unstocked["total_value"], "104.0000");
+    assert_eq!(unstocked["line_count"], 2);
+    assert_eq!(
+        (
+            stocked["goods_line_count"].as_i64(),
+            unstocked["goods_line_count"].as_i64()
+        ),
+        (Some(1), Some(1)),
+        "one goods line each; the service acceptance line is not goods"
+    );
+    assert_eq!(rec(s.receipt_return)["doc_kind"], "RETURN");
+    assert_eq!(rec(s.receipt_return)["stocked"], false);
+    assert_eq!(
+        rec(s.receipt_return)["goods_line_count"],
+        0,
+        "a return is not a receipt of goods"
+    );
+
+    // Filters: one order, a date range, a document kind, and the keyset.
+    let by_po = read(
+        reg,
+        t,
+        "list_receipts",
+        receipts_params(entity, [Some(&a), None, None, None], None),
+    )
+    .await;
+    assert_eq!(by_po.len(), 3);
+    let none_for_b = read(
+        reg,
+        t,
+        "list_receipts",
+        receipts_params(entity, [Some(&b), None, None, None], None),
+    )
+    .await;
+    assert!(none_for_b.is_empty());
+    let june_20_on = read(
+        reg,
+        t,
+        "list_receipts",
+        receipts_params(entity, [None, Some("2026-06-20"), None, None], None),
+    )
+    .await;
+    assert_eq!(june_20_on.len(), 2);
+    let up_to_15 = read(
+        reg,
+        t,
+        "list_receipts",
+        receipts_params(entity, [None, None, Some("2026-06-15"), None], None),
+    )
+    .await;
+    assert_eq!(
+        ids_of(&up_to_15, "receipt_id"),
+        [s.receipt_stocked.to_string()]
+    );
+    let returns = read(
+        reg,
+        t,
+        "list_receipts",
+        receipts_params(entity, [None, None, None, Some("RETURN")], None),
+    )
+    .await;
+    assert_eq!(
+        ids_of(&returns, "receipt_id"),
+        [s.receipt_return.to_string()]
+    );
+    let after = read(
+        reg,
+        t,
+        "list_receipts",
+        receipts_params(
+            entity,
+            [None; 4],
+            Some((
+                receipts[0]["doc_date"].as_str().unwrap(),
+                receipts[0]["receipt_id"].as_str().unwrap(),
+            )),
+        ),
+    )
+    .await;
+    assert_eq!(
+        ids_of(&after, "receipt_id"),
+        [
+            s.receipt_unstocked.to_string(),
+            s.receipt_stocked.to_string()
+        ]
+    );
+
+    // Nothing leaks the other way: the foreign entity sees only its own.
+    let theirs = read(
+        reg,
+        t,
+        "list_pos",
+        pos_params(other_entity_of(reg, t, &s).await, [None; 4], None),
+    )
+    .await;
+    assert_eq!(ids_of(&theirs, "po_id"), [s.po_foreign.to_string()]);
+}
+
+async fn other_entity_of(reg: &DbRegistry, t: &Tenant, s: &PoSeed) -> Uuid {
+    scalar(
+        reg,
+        t,
+        &format!(
+            "SELECT entity_id FROM proc_purchase_orders WHERE po_id = '{}'",
+            s.po_foreign
+        ),
+    )
+    .await
+    .parse()
+    .unwrap()
+}

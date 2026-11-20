@@ -1,0 +1,281 @@
+//! Purchases: the orders placed with vendors, filtered by status and vendor, and
+//! the purchase requests that come before them (the Requests tab). An order row
+//! shows its vendor, status, how much has arrived and been billed, and its
+//! total. Below 768px each row stacks into one block. Nothing here shows an id.
+
+import { useState } from "react";
+import { useInfiniteQuery } from "@tanstack/react-query";
+import { PageHeader } from "@finops/ui";
+import {
+  Button,
+  EmptyState,
+  EntityPicker,
+  Field,
+  InlineError,
+  Select,
+  Skeleton,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+  type PickerItem,
+} from "@finops/ui/primitives";
+
+import { displayMoney } from "../../lib/finance";
+import { stale } from "../../lib/query";
+import { Link, navigate } from "../../lib/router";
+import { queryError } from "../../lib/ui-hooks";
+import { searchVendors } from "../money-out/billEntry";
+import { fmtDate } from "../workbench/helpers";
+import { LIFECYCLE_ORDER, billingProgress, lifecycleView, receiptProgress } from "./orderModel";
+import { PurchaseOrderDialog } from "./PurchaseOrderDialog";
+import { StatusBadge } from "./PurchaseParts";
+import { orderPath } from "./purchasePaths";
+import { RequisitionsPanel } from "./RequisitionsPanel";
+import {
+  listPurchaseOrders,
+  purchaseKeys,
+  type PoLifecycle,
+  type PurchaseOrderRow,
+} from "./purchasesApi";
+
+type Tab = "orders" | "requests";
+
+const ALL = "ALL";
+const PAGE_SIZE = 50;
+
+const STATUS_OPTIONS = [
+  { value: ALL, label: "All statuses" },
+  ...LIFECYCLE_ORDER.map((lifecycle) => ({
+    value: lifecycle,
+    label: lifecycleView(lifecycle).label,
+  })),
+];
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+function OrderRow({ order }: { order: PurchaseOrderRow }): React.JSX.Element {
+  const vendor = order.vendor_name ?? "Vendor";
+  return (
+    <li className="border-b border-border">
+      <Link
+        href={orderPath(order.po_id)}
+        className="grid grid-cols-1 gap-2 py-3 text-text no-underline hover:bg-surface-2 md:grid-cols-12 md:items-center md:gap-3 md:px-2"
+      >
+        <div className="flex min-w-0 flex-col gap-1 md:col-span-4">
+          <span className="text-sm font-medium text-text">{vendor}</span>
+          <span className="text-xs text-text-3">
+            {[order.po_ref, fmtDate(order.created_at), plural(order.line_count, "line", "lines")]
+              .filter(Boolean)
+              .join(" · ")}
+          </span>
+        </div>
+        <div className="md:col-span-2">
+          <StatusBadge lifecycle={order.lifecycle} />
+        </div>
+        <div className="flex flex-col gap-1 md:col-span-3">
+          <span className="text-sm text-text-2">{receiptProgress(order)}</span>
+          <span className="text-xs text-text-3">{billingProgress(order.billing_state)}</span>
+        </div>
+        <div className="text-sm text-text md:col-span-3 md:text-right">
+          <span className="font-medium tabular-nums">{displayMoney(order.committed_total)}</span>{" "}
+          <span className="text-text-2">{order.currency}</span>
+        </div>
+      </Link>
+    </li>
+  );
+}
+
+/** What the list needs of the paged query. */
+interface OrdersState {
+  isPending: boolean;
+  error: Error | null;
+  hasNextPage: boolean;
+  isFetchingNextPage: boolean;
+  refetch: () => unknown;
+  fetchNextPage: () => unknown;
+}
+
+interface OrdersProps {
+  query: OrdersState;
+  rows: PurchaseOrderRow[];
+  filtered: boolean;
+  onClearFilters: () => void;
+  onNew: () => void;
+}
+
+function OrdersList({
+  query,
+  rows,
+  filtered,
+  onClearFilters,
+  onNew,
+}: OrdersProps): React.JSX.Element {
+  if (query.isPending) {
+    return (
+      <div role="status" aria-label="Loading orders" className="flex flex-col gap-2">
+        <Skeleton className="h-11 w-full" />
+        <Skeleton className="h-11 w-full" />
+        <Skeleton className="h-11 w-full" />
+      </div>
+    );
+  }
+  if (query.error) {
+    return (
+      <InlineError
+        message={queryError(query.error)}
+        action={
+          <Button size="compact" onClick={() => void query.refetch()}>
+            Try again
+          </Button>
+        }
+      />
+    );
+  }
+  if (rows.length === 0) {
+    return filtered ? (
+      <EmptyState
+        message="No orders match these filters."
+        action={
+          <Button variant="secondary" onClick={onClearFilters}>
+            Clear filters
+          </Button>
+        }
+      />
+    ) : (
+      <EmptyState
+        message="No purchase orders yet. Create one to order from a vendor."
+        action={
+          <Button variant="primary" onClick={onNew}>
+            New purchase order
+          </Button>
+        }
+      />
+    );
+  }
+  return (
+    <div className="flex flex-col">
+      <div
+        aria-hidden="true"
+        className="hidden grid-cols-12 gap-3 border-b border-border px-2 pb-2 text-xs text-text-3 md:grid"
+      >
+        <span className="col-span-4">Vendor</span>
+        <span className="col-span-2">Status</span>
+        <span className="col-span-3">Received and billed</span>
+        <span className="col-span-3 text-right">Total</span>
+      </div>
+      <ul aria-label="Purchase orders" className="m-0 flex list-none flex-col p-0">
+        {rows.map((order) => (
+          <OrderRow key={order.po_id} order={order} />
+        ))}
+      </ul>
+      {query.hasNextPage ? (
+        <div className="pt-3">
+          <Button
+            variant="secondary"
+            disabled={query.isFetchingNextPage}
+            onClick={() => void query.fetchNextPage()}
+          >
+            {query.isFetchingNextPage ? "Loading…" : "Show more orders"}
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function PurchasesPage(): React.JSX.Element {
+  const [tab, setTab] = useState<Tab>("orders");
+  const [creating, setCreating] = useState(false);
+  const [status, setStatus] = useState<string>(ALL);
+  const [vendor, setVendor] = useState<PickerItem | null>(null);
+  const lifecycle = status === ALL ? undefined : (status as PoLifecycle);
+  const orders = useInfiniteQuery({
+    queryKey: purchaseKeys.orders({ lifecycle: status, vendorId: vendor?.id ?? "" }),
+    staleTime: stale.accounts,
+    enabled: tab === "orders",
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ signal, pageParam }) =>
+      listPurchaseOrders(
+        { lifecycle, party_id: vendor?.id, limit: PAGE_SIZE, cursor: pageParam },
+        { signal },
+      ),
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+  });
+  const rows = orders.data?.pages.flatMap((page) => page.items) ?? [];
+  const filtered = status !== ALL || vendor !== null;
+  // With no orders at all, the empty state carries the one primary action.
+  const knownEmpty = orders.isSuccess && rows.length === 0 && !filtered;
+
+  return (
+    <div className="lm-page">
+      <PageHeader
+        title="Purchases"
+        subtitle="Orders to your vendors, and requests to buy."
+        actions={
+          tab === "orders" && !knownEmpty ? (
+            <Button variant="primary" onClick={() => setCreating(true)}>
+              New purchase order
+            </Button>
+          ) : null
+        }
+      />
+      <div className="mt-4 flex max-w-app flex-col gap-6 px-2">
+        <Tabs value={tab} onValueChange={(next) => setTab(next as Tab)}>
+          <TabsList aria-label="Purchases">
+            <TabsTrigger value="orders">Orders</TabsTrigger>
+            <TabsTrigger value="requests">Requests</TabsTrigger>
+          </TabsList>
+          <TabsContent value="orders" className="mt-6">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field label="Status">
+                {(c) => (
+                  <Select
+                    {...c}
+                    value={status}
+                    onValueChange={setStatus}
+                    options={STATUS_OPTIONS}
+                  />
+                )}
+              </Field>
+              <Field label="Vendor">
+                {(c) => (
+                  <EntityPicker<PickerItem>
+                    {...c}
+                    value={vendor}
+                    onChange={setVendor}
+                    search={(query, signal) => searchVendors(query, { signal })}
+                    placeholder="All vendors"
+                    searchPlaceholder="Search vendors"
+                    emptyText="No vendors found"
+                    clearable
+                  />
+                )}
+              </Field>
+            </div>
+            <OrdersList
+              query={orders}
+              rows={rows}
+              filtered={filtered}
+              onClearFilters={() => {
+                setStatus(ALL);
+                setVendor(null);
+              }}
+              onNew={() => setCreating(true)}
+            />
+          </TabsContent>
+          <TabsContent value="requests" className="mt-6">
+            <RequisitionsPanel />
+          </TabsContent>
+        </Tabs>
+      </div>
+      {creating ? (
+        <PurchaseOrderDialog
+          open
+          onOpenChange={(open) => !open && setCreating(false)}
+          onCreated={(poId) => navigate(orderPath(poId))}
+        />
+      ) : null}
+    </div>
+  );
+}

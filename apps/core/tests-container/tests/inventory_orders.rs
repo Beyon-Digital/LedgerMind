@@ -228,3 +228,16 @@ async fn adjustment_reason_is_written_to_the_journal() {
     cases::s2_adjustment_reason_is_written_to_the_journal(&h.registry, &t, &world).await;
     h.shutdown().await;
 }
+
+/// The purchase order reads (S3) return only the caller's entity, keep exact
+/// quantities, count progress in lines and flag a stocked receipt.
+#[tokio::test]
+async fn purchase_order_reads_are_entity_scoped_and_report_progress() {
+    let Some((h, t)) = boot("inv-s3-reads").await else {
+        return;
+    };
+    let world = cases::world(&h.registry, &t, true).await;
+    cases::s3_purchase_order_reads_are_entity_scoped_and_report_progress(&h.registry, &t, &world)
+        .await;
+    h.shutdown().await;
+}

@@ -114,6 +114,21 @@ pub static READS: &[(&str, &str, &str)] = &[
         "/api/v2/finance/reads/inventory/stock_defaults",
     ),
     (
+        "procurement",
+        "list_pos",
+        "/api/v2/finance/reads/procurement/list_pos",
+    ),
+    (
+        "procurement",
+        "list_po_lines",
+        "/api/v2/finance/reads/procurement/list_po_lines",
+    ),
+    (
+        "procurement",
+        "list_receipts",
+        "/api/v2/finance/reads/procurement/list_receipts",
+    ),
+    (
         "projects",
         "list_projects",
         "/api/v2/finance/reads/projects/list_projects",
@@ -419,6 +434,143 @@ FROM chart_of_accounts a
 WHERE a.id = $1::uuid
 "#,
     order: "account_id",
+};
+/// Purchase orders of one entity, newest first, each with its vendor's name and
+/// how far receipt and billing have got. The progress counts are lines, not
+/// quantities, so orders that mix units still read honestly: a line is received
+/// when something net of returns has arrived and nothing is left to wait for
+/// (cancelled quantity counts as settled), and billed when what was billed
+/// covers what is held. The vendor name is joined within the order's own
+/// entity, so a party id that belongs to another entity shows no name.
+pub const Q_LIST_POS: ReadSql = ReadSql {
+    name: "list_pos",
+    sql: r#"
+SELECT p.po_id::text AS po_id, p.po_ref, p.party_id::text AS party_id,
+       v.display_name AS vendor_name, p.currency,
+       p.committed_total::text AS committed_total, p.lifecycle, p.billing_state,
+       p.approval_id::text AS approval_id, p.book_id::text AS book_id,
+       s.line_count, s.lines_received, s.lines_billed,
+       p.row_version, p.created_at
+FROM proc_purchase_orders p
+LEFT JOIN parties v ON v.party_id = p.party_id AND v.entity_id = p.entity_id
+CROSS JOIN LATERAL (
+    SELECT COUNT(*) AS line_count,
+           COUNT(*) FILTER (
+               WHERE x.received_qty - x.returned_qty > 0
+                 AND x.ordered_qty - (x.received_qty - x.returned_qty) - x.cancelled_qty <= 0
+           ) AS lines_received,
+           COUNT(*) FILTER (
+               WHERE x.received_qty - x.returned_qty > 0
+                 AND x.billed_qty >= x.received_qty - x.returned_qty
+           ) AS lines_billed
+    FROM proc_po_lines x
+    WHERE x.po_id = p.po_id AND x.entity_id = p.entity_id
+) s
+WHERE p.entity_id = $1::uuid
+  AND ($2::text IS NULL OR p.lifecycle = $2::text)
+  AND ($3::text IS NULL OR p.party_id = $3::uuid)
+  AND ($4::text IS NULL OR p.po_id = $4::uuid)
+  AND ($5::text IS NULL OR p.po_ref ILIKE $5::text OR v.display_name ILIKE $5::text)
+  AND ($6::text IS NULL OR (p.created_at, p.po_id) < ($6::timestamptz, $7::uuid))
+LIMIT $8
+"#,
+    order: "created_at DESC, po_id DESC",
+};
+/// A NUMERIC as plain decimal text with no trailing zeros ("10", "5.5", "0"),
+/// which `trim_scale` does on PostgreSQL 13 and later; the container suite runs
+/// an older server, so the two trailing-zero rules are spelled out.
+macro_rules! plain_decimal {
+    ($expr:literal) => {
+        concat!(
+            "regexp_replace(regexp_replace((",
+            $expr,
+            ")::text, '(\\.[0-9]*[1-9])0+$', '\\1'), '\\.0+$', '')"
+        )
+    };
+}
+
+/// The lines of one purchase order with exact quantities and unit prices (the
+/// generated `get_po` rounds a unit price to money's four places), the item and
+/// account by name, and whether the item is tracked in stock. Quantities are
+/// plain decimal text with no trailing zeros; money is four places.
+pub const Q_LIST_PO_LINES: ReadSql = ReadSql {
+    name: "list_po_lines",
+    sql: concat!(
+        r#"
+SELECT l.po_line_id::text AS po_line_id, l.seq, l.line_kind, l.description,
+       l.catalog_item_id::text AS catalog_item_id, c.sku AS item_sku, c.label AS item_name,
+       COALESCE(c.inv_item_id IS NOT NULL, false) AS stock_linked,
+       l.uom_code,
+       "#,
+        plain_decimal!("l.ordered_qty"),
+        " AS ordered_qty,\n       ",
+        plain_decimal!("l.unit_price"),
+        " AS unit_price,\n       l.extended_amount::text AS extended_amount,\n       ",
+        plain_decimal!("l.received_qty"),
+        " AS received_qty,\n       ",
+        plain_decimal!("l.returned_qty"),
+        " AS returned_qty,\n       ",
+        plain_decimal!("l.received_qty - l.returned_qty"),
+        " AS net_received,\n       ",
+        plain_decimal!(
+            "GREATEST(l.ordered_qty - (l.received_qty - l.returned_qty) - l.cancelled_qty, 0)"
+        ),
+        " AS outstanding,\n       ",
+        plain_decimal!("l.billed_qty"),
+        " AS billed_qty,\n       l.billed_value::text AS billed_value,\n       ",
+        plain_decimal!("l.cancelled_qty"),
+        " AS cancelled_qty,\n       ",
+        plain_decimal!("l.over_tolerance_pct"),
+        r#" AS over_tolerance_pct,
+       l.account_id::text AS account_id, a.account_number, a.account_name
+FROM proc_po_lines l
+LEFT JOIN catalog_items c ON c.catalog_item_id = l.catalog_item_id AND c.entity_id = l.entity_id
+LEFT JOIN chart_of_accounts a ON a.id = l.account_id
+WHERE l.entity_id = $1::uuid
+  AND l.po_id = $2::uuid
+  AND ($3::text IS NULL OR l.seq > $3::int)
+LIMIT $4
+"#
+    ),
+    order: "seq",
+};
+/// Receipt, service-acceptance and return documents of one entity, newest
+/// first, with their order, vendor, value and whether the receipt's stock lines
+/// have been put into stock (a `PURCHASE_RECEIPT` source document exists for
+/// `proc-receipt:<receipt_id>`, the reference `matching::stock::receive` binds).
+/// `goods_line_count` tells a screen whether `stocked` means anything: a receipt
+/// of services only has no stock to put away.
+pub const Q_LIST_RECEIPTS: ReadSql = ReadSql {
+    name: "list_receipts",
+    sql: r#"
+SELECT r.receipt_id::text AS receipt_id, r.po_id::text AS po_id, p.po_ref,
+       p.party_id::text AS party_id, v.display_name AS vendor_name,
+       r.doc_kind, r.receipt_ref, r.doc_date::text AS doc_date, r.lifecycle,
+       (SELECT COUNT(*) FROM proc_receipt_lines l
+         WHERE l.receipt_id = r.receipt_id AND l.entity_id = r.entity_id) AS line_count,
+       (SELECT COUNT(*) FROM proc_receipt_lines l
+         WHERE l.receipt_id = r.receipt_id AND l.entity_id = r.entity_id
+           AND l.kind = 'GOODS_RECEIPT') AS goods_line_count,
+       COALESCE((SELECT SUM(l.value_amount) FROM proc_receipt_lines l
+                  WHERE l.receipt_id = r.receipt_id AND l.entity_id = r.entity_id), 0)
+         ::numeric(28,4)::text AS total_value,
+       p.currency,
+       EXISTS (SELECT 1 FROM inv_source_documents d
+                WHERE d.entity_id = r.entity_id AND d.kind = 'PURCHASE_RECEIPT'
+                  AND d.external_ref = 'proc-receipt:' || r.receipt_id::text) AS stocked,
+       r.created_at
+FROM proc_receipts r
+JOIN proc_purchase_orders p ON p.po_id = r.po_id AND p.entity_id = r.entity_id
+LEFT JOIN parties v ON v.party_id = p.party_id AND v.entity_id = p.entity_id
+WHERE r.entity_id = $1::uuid
+  AND ($2::text IS NULL OR r.po_id = $2::uuid)
+  AND ($3::text IS NULL OR r.doc_date >= $3::date)
+  AND ($4::text IS NULL OR r.doc_date <= $4::date)
+  AND ($5::text IS NULL OR r.doc_kind = $5::text)
+  AND ($6::text IS NULL OR (r.doc_date, r.receipt_id) < ($6::date, $7::uuid))
+LIMIT $8
+"#,
+    order: "doc_date DESC, receipt_id DESC",
 };
 pub const Q_LIST_PROJECTS: ReadSql = ReadSql {
     name: "list_projects",
@@ -1353,6 +1505,119 @@ pub async fn stock_defaults_value(
     }))
 }
 
+// ---------------------------------------------------------------------------
+// procurement
+// ---------------------------------------------------------------------------
+
+/// Capabilities that may read purchase orders and their receipts: the generated
+/// `procurement/get_po` needs `party:read`, and the people who draft and approve
+/// orders may read them too (the same set as `expenses/list_claims`).
+const PURCHASING_READ: &[&str] = &[cap::PARTY_READ, cap::BILL_DRAFT, cap::BILL_APPROVE];
+
+/// `procurement/list_pos` — purchase orders by lifecycle, vendor or text
+/// (reference or vendor name), newest first. `po_id` narrows to one order, which
+/// is how the order page gets its header with the vendor's name and progress.
+async fn list_pos(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PURCHASING_READ)?;
+            let lifecycle = one_of(
+                r.q_string("lifecycle")?,
+                "lifecycle",
+                &[
+                    "DRAFT",
+                    "SUBMITTED",
+                    "APPROVED",
+                    "REJECTED",
+                    "PARTIALLY_RECEIVED",
+                    "RECEIVED",
+                    "CLOSED",
+                    "CANCELLED",
+                ],
+            )?;
+            let party = uuid_text(r.q_uuid("party_id")?);
+            let po = uuid_text(r.q_uuid("po_id")?);
+            let pattern = like(r.q_string("q")?);
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let mut params = vec![
+                s(r.entity().to_string()),
+                opt(lifecycle),
+                opt(party),
+                opt(po),
+                opt(pattern),
+            ];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, Q_LIST_POS.sql, Q_LIST_POS.order, params).await?;
+            Ok(finish(items, limit, &["created_at", "po_id"]))
+        })
+    })
+    .await
+}
+
+/// `procurement/list_po_lines` — the lines of one purchase order (`po_id` is
+/// required), in line order, with exact quantities and prices. An order of
+/// another entity has no lines here, the same as an unknown one.
+async fn list_po_lines(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PURCHASING_READ)?;
+            let po = r.q_uuid_req("po_id")?;
+            let limit = r.limit(200)?;
+            let after = decode_cursor(r.cursor()?, 1)?;
+            let mut params = vec![s(r.entity().to_string()), s(po.to_string())];
+            params.extend(cursor_values(&after, 1));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, Q_LIST_PO_LINES.sql, Q_LIST_PO_LINES.order, params).await?;
+            Ok(finish(items, limit, &["seq"]))
+        })
+    })
+    .await
+}
+
+/// `procurement/list_receipts` — receipt, acceptance and return documents of
+/// one order (`po_id`) or of a date range (`from`, `to` on the document date),
+/// optionally one `doc_kind`, newest first. `stocked` says whether the receipt's
+/// stock lines have been put into stock.
+async fn list_receipts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PURCHASING_READ)?;
+            let po = uuid_text(r.q_uuid("po_id")?);
+            let from = r.q_naive_date("from")?.map(|d| d.to_string());
+            let to = r.q_naive_date("to")?.map(|d| d.to_string());
+            let kind = one_of(r.q_string("doc_kind")?, "doc_kind", &["RECEIPT", "RETURN"])?;
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let mut params = vec![
+                s(r.entity().to_string()),
+                opt(po),
+                opt(from),
+                opt(to),
+                opt(kind),
+            ];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, Q_LIST_RECEIPTS.sql, Q_LIST_RECEIPTS.order, params).await?;
+            Ok(finish(items, limit, &["doc_date", "receipt_id"]))
+        })
+    })
+    .await
+}
+
 /// `projects/list_projects`. A RESTRICTED project is listed only for callers
 /// holding `audit:read`.
 async fn list_projects(
@@ -1441,6 +1706,9 @@ pub fn all_queries() -> Vec<(String, String, String)> {
         &Q_LIST_LOCATIONS,
         &Q_STOCK_COSTING_POLICY,
         &Q_STOCK_ACCOUNT,
+        &Q_LIST_POS,
+        &Q_LIST_PO_LINES,
+        &Q_LIST_RECEIPTS,
         &Q_LIST_PROJECTS,
         &Q_SEARCH_ACCOUNTS,
     ]
@@ -1526,6 +1794,15 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/reads/inventory/stock_defaults",
             get(stock_defaults),
+        )
+        .route("/api/v2/finance/reads/procurement/list_pos", get(list_pos))
+        .route(
+            "/api/v2/finance/reads/procurement/list_po_lines",
+            get(list_po_lines),
+        )
+        .route(
+            "/api/v2/finance/reads/procurement/list_receipts",
+            get(list_receipts),
         )
         .route(
             "/api/v2/finance/reads/projects/list_projects",

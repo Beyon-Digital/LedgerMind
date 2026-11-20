@@ -217,7 +217,13 @@ function approvalHref(a: ApprovalRow, decider: ApprovalDecider): string | null {
   if (a.operation.startsWith("expenses.") || a.source_kind === "expense_claim") {
     return "/app/tools/expense";
   }
-  if (a.operation.startsWith("procurement.")) return "/app/tools/procurement";
+  if (a.operation.startsWith("procurement.")) {
+    // A purchase order's approval opens that order, where it is decided; any
+    // other procurement approval opens the purchases list.
+    return a.source_kind === "proc_purchase_orders" && a.source_id
+      ? `/app/tools/purchases/${encodeURIComponent(a.source_id)}`
+      : "/app/tools/purchases";
+  }
   if (a.operation === "close.period.reopen") return "/app/tools/close";
   return null;
 }

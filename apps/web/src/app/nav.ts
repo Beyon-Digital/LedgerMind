@@ -110,11 +110,11 @@ export const TOOL_ENTRIES: ToolEntry[] = [
     group: "records",
   },
   {
-    id: "procurement",
-    label: "Procurement",
-    href: "/app/tools/procurement",
+    id: "purchases",
+    label: "Purchases",
+    href: "/app/tools/purchases",
     icon: "procurement",
-    blurb: "Purchase requests and order flow",
+    blurb: "Purchase orders and requests to buy",
     roles: ["preparer"],
     group: "records",
   },
@@ -254,6 +254,7 @@ export const LEGACY_REDIRECTS: Record<string, string> = {
   "/app/automations": "/app/tools/automations",
   "/app/sales/customers": "/app/tools/customers",
   "/app/purchases/vendors": "/app/tools/vendors",
+  "/app/tools/procurement": "/app/tools/purchases",
 };
 
 const ALL_ENTRIES = [...DESTINATIONS, ...SECONDARY_ENTRIES, ...TOOL_ENTRIES];

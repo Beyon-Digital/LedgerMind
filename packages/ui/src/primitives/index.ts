@@ -24,3 +24,4 @@ export {
 } from "./field";
 export { Badge, EmptyState, InlineError, Skeleton } from "./feedback";
 export { Select, type SelectOption, type SelectProps } from "./select";
+export { Tabs, TabsContent, TabsList, TabsTrigger } from "./tabs";
