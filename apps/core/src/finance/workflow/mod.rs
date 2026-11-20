@@ -29,6 +29,7 @@ pub mod autonomy;
 pub mod ddl;
 pub mod digest;
 pub mod error;
+pub mod inbox;
 pub mod needs_you;
 pub mod policy;
 pub mod preview;

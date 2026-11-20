@@ -983,6 +983,7 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ("workflow.approvals.expire_overdue", p(&[], false, &[])),
     ("workflow.dead_letter.resolve", p(&[], false, &[])),
     ("workflow.execute", p(&[], false, &[])),
+    ("workflow.inbox.mark_seen", p(&[], false, &[])),
     (
         "workflow.policy.activate",
         p(&["policy:manage"], false, &[]),

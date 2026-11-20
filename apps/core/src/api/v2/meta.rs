@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::api::v2::wire::ApiErr;
-use crate::api::v2::{activity, autonomy, needs_you, ops, specs, suite, tax, wire};
+use crate::api::v2::{activity, autonomy, inbox, needs_you, ops, specs, suite, tax, wire};
 use crate::errors::AuthError;
 use crate::finance::authorization;
 use crate::finance::commands::{authority, uow};
@@ -98,6 +98,7 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
         .chain(activity::OPS.iter())
         .chain(needs_you::OPS.iter())
         .chain(autonomy::OPS.iter())
+        .chain(inbox::OPS.iter())
         .chain(suite::OPS.iter())
         .map(|op| capability_row(op, &ctx, false, vault))
         .collect();
@@ -112,6 +113,7 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
         .chain(activity::READS.iter())
         .chain(needs_you::READS.iter())
         .chain(autonomy::READS.iter())
+        .chain(inbox::READS.iter())
         .chain(suite::READS.iter())
         .chain(suite::members::READS.iter())
         .map(|(dom, name, route)| {
@@ -163,6 +165,7 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
         .iter()
         .chain(needs_you::OPS.iter())
         .chain(autonomy::OPS.iter())
+        .chain(inbox::OPS.iter())
     {
         // The agent commands belong to the copilot domain; the rest to their own.
         let domain = match op.split('.').next() {

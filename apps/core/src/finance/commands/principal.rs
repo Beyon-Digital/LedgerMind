@@ -19,6 +19,7 @@ pub const PERSON_ONLY_OPS: &[&str] = &[
     "agent.activity.undo",
     "agent.suggestion.reject",
     "journal.reverse",
+    "workflow.inbox.mark_seen",
     "workflow.policy.apply_preset",
 ];
 

@@ -1,6 +1,16 @@
 import { useLayoutEffect, useRef, type RefObject } from "react";
+import { ArrowUpRight, FilePlus, Paperclip, Plus } from "lucide-react";
 import { Icon, IconButton } from "@finops/ui";
+import {
+  Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@finops/ui/primitives";
 import type { CopilotModel, RunMode } from "../../lib/copilot-api";
+import { navigate } from "../../lib/router";
 
 export interface CopilotComposerProps {
   text: string;
@@ -22,6 +32,9 @@ export interface CopilotComposerProps {
   stopPending: boolean;
   attachments: { id: string; name: string }[];
   onAttach: (files: File[]) => void;
+  /** A document chosen from the add menu: stored and registered as the manual
+   * upload does, then attached for Copilot. */
+  onAddDocument: (files: File[]) => void;
   onRemoveAttachment: (id: string) => void;
   onSubmit: () => void;
   onStop: () => void;
@@ -52,11 +65,13 @@ export function CopilotComposer({
   stopPending,
   attachments,
   onAttach,
+  onAddDocument,
   onRemoveAttachment,
   onSubmit,
   onStop,
 }: CopilotComposerProps): React.JSX.Element {
   const fileInput = useRef<HTMLInputElement>(null);
+  const documentInput = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => {
     const input = inputRef.current;
     if (!input) return;
@@ -146,17 +161,52 @@ export function CopilotComposer({
           {MODE_HINTS[mode]} Enter, Command+Enter or Control+Enter sends. Shift+Enter adds a new
           line. You can also drop files into the conversation.
         </p>
-        <IconButton
-          icon="upload"
-          variant="ghost"
-          aria-label="Attach files"
-          disabled={locked || uploading}
-          onClick={() => fileInput.current?.click()}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Add to message"
+              disabled={locked || uploading}
+            >
+              <Plus />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent aria-label="Add to message">
+            <DropdownMenuItem icon={<FilePlus />} onSelect={() => documentInput.current?.click()}>
+              Add a document
+            </DropdownMenuItem>
+            <DropdownMenuItem icon={<Paperclip />} onSelect={() => fileInput.current?.click()}>
+              Attach a file
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              icon={<ArrowUpRight />}
+              onSelect={() => navigate("/app/money/documents/new")}
+            >
+              Review it myself
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <input
+          ref={documentInput}
+          type="file"
+          aria-label="Choose a document to add"
+          accept=".pdf,image/*,.csv,.ofx,.qfx,.txt"
+          className="lm-sr-only"
+          tabIndex={-1}
+          aria-hidden
+          onChange={(event) => {
+            const files = Array.from(event.target.files ?? []);
+            event.target.value = "";
+            if (files.length) onAddDocument(files);
+          }}
         />
         <input
           ref={fileInput}
           type="file"
           multiple
+          aria-label="Choose files to attach"
           className="lm-sr-only"
           tabIndex={-1}
           aria-hidden

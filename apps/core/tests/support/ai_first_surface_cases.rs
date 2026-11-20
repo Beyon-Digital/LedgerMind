@@ -1,7 +1,8 @@
 //! Shared proofs for Done for you, undo and "Looks right" (roadmap phase 3d,
 //! requirements 1.1 to 1.8), for Needs you (3e) and for the AI activity log
 //! (3f, requirements 6.1 to 6.6) and for Coming up and the autonomy settings
-//! (3g, requirements 4.1 to 4.5 and 5.1 to 5.6), `.kiro/specs/ai-first-surface/`.
+//! (3g, requirements 4.1 to 4.5 and 5.1 to 5.6) and for in-app notifications
+//! (3h, requirements 8.1 to 8.5), `.kiro/specs/ai-first-surface/`.
 //! Included by BOTH
 //! `tests/ai_first_surface_db.rs` (any Postgres, no Docker; it runs Properties
 //! 11, 13 and 15 as proptests) and `tests-container/tests/ai_first_surface.rs`
@@ -40,6 +41,7 @@ use core_lib::finance::copilot::activity::{
 use core_lib::finance::copilot::presets;
 use core_lib::finance::reporting::coming_up::{self, Clock};
 use core_lib::finance::workflow::autonomy::{self, ApplyPreset};
+use core_lib::finance::workflow::inbox;
 use core_lib::finance::workflow::needs_you::{self, Position};
 use core_lib::finance::workflow::service as workflow_service;
 use core_lib::finance::workflow::types::{
@@ -5699,4 +5701,221 @@ pub async fn coming_up_dates_in_the_workspace_zone(reg: &DbRegistry, world: &Wor
         ],
     )
     .await;
+}
+
+// ---------------------------------------------------------------------------
+// In-app notifications (3h, requirements 8.1 to 8.5)
+// ---------------------------------------------------------------------------
+
+/// `reads/workflow/inbox_state` as `who` reads it.
+pub async fn inbox_state_read(reg: &DbRegistry, world: &World, who: Who) -> Json {
+    let conn = reg.dedicated_tenant_pool_connection().await.expect("conn");
+    let tx = conn.begin().await.expect("begin");
+    tx.execute_unprepared(&format!(
+        "SET LOCAL search_path TO \"{}\", public",
+        world.env.schema
+    ))
+    .await
+    .expect("search_path");
+    let out = inbox::inbox_state(&tx, reg, &world.member(who).ctx)
+        .await
+        .expect("the inbox reads");
+    tx.commit().await.expect("commit");
+    out
+}
+
+/// `workflow.inbox.mark_seen` as `ctx` under `key`: the receipt's result.
+async fn mark_seen_as(
+    reg: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    key: &str,
+    seen_through: chrono::DateTime<chrono::Utc>,
+) -> Result<Json, CommandError> {
+    let exec = inbox::mark_seen(reg, ctx, key, seen_through).await?;
+    let (Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. }) = exec;
+    assert_eq!(receipt.state.as_str(), "SUCCEEDED", "{receipt:?}");
+    Ok(receipt.result.expect("a result"))
+}
+
+fn instant(raw: &Json) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::parse_from_rfc3339(raw.as_str().expect("a timestamp"))
+        .expect("an RFC 3339 timestamp")
+        .with_timezone(&chrono::Utc)
+}
+
+async fn cursor_row(reg: &DbRegistry, world: &World, who: Who) -> Option<Json> {
+    json_rows(
+        reg,
+        &format!(
+            "SELECT seen_through::text AS seen_through, row_version, entity_id::text AS entity_id, \
+                    user_id::text AS user_id \
+             FROM \"{}\".notification_cursors WHERE membership_id = '{}'",
+            world.env.schema,
+            world.member(who).ctx.membership_id()
+        ),
+    )
+    .await
+    .into_iter()
+    .next()
+}
+
+/// The seen cursor over the database (Property 27's storage half, requirements
+/// 8.1 to 8.5): a person who never looked has no cursor and everything is new;
+/// marking the newest listed item seen leaves nothing new until a later item
+/// arrives; the cursor never moves back, never passes the server's time, is
+/// per person, replays under its key, is refused to a service principal with
+/// nothing written, and resolves or hides no item.
+pub async fn the_seen_cursor_over_the_database(reg: &DbRegistry, world: &World) {
+    // No cursor yet: everything that waits is new, and nothing is stored.
+    let first = suggest(reg, world, 1).await;
+    let second = suggest(reg, world, 2).await;
+    let before = inbox_state_read(reg, world, Who::Owner).await;
+    assert_eq!(before["seen_through"], Json::Null);
+    let waiting = before["count"].as_i64().unwrap();
+    assert!(waiting >= 2, "the two suggestions wait for the owner");
+    assert_eq!(before["unseen_count"], json!(waiting));
+    let listed = before["newest"].as_array().unwrap();
+    assert!(listed.len() <= inbox::NEWEST);
+    assert!(
+        listed
+            .windows(2)
+            .all(|w| instant(&w[0]["created_at"]) >= instant(&w[1]["created_at"])),
+        "newest first"
+    );
+    assert!(item_for(listed, &format!("suggestion:{}", second.id)).is_some());
+    assert!(cursor_row(reg, world, Who::Owner).await.is_none());
+    let (needs_before, count_before) = needs_you_all(reg, world, Who::Owner, 50).await;
+
+    // The client sends the newest listed item's time; the person's cursor
+    // moves there and everything listed is seen.
+    let newest = instant(&listed[0]["created_at"]);
+    let key = format!("seen-{}", Uuid::new_v4());
+    let result = mark_seen_as(reg, &world.owner.ctx, &key, newest)
+        .await
+        .expect("marked");
+    assert_eq!(result["advanced"], json!(true));
+    assert_eq!(instant(&result["seen_through"]), newest);
+    let row = cursor_row(reg, world, Who::Owner).await.expect("a cursor");
+    assert_eq!(row["row_version"], json!(1));
+    assert_eq!(row["entity_id"], json!(world.env.entity_id.to_string()));
+    assert_eq!(row["user_id"], json!(world.owner.user.to_string()));
+    let after = inbox_state_read(reg, world, Who::Owner).await;
+    assert_eq!(instant(&after["seen_through"]), newest);
+    assert_eq!(after["unseen_count"], json!(0));
+    assert_eq!(after["count"], json!(waiting), "seen hides nothing");
+
+    // Seen state resolves and hides nothing (8.4): Needs you is unchanged.
+    let (needs_after, count_after) = needs_you_all(reg, world, Who::Owner, 50).await;
+    assert_eq!(needs_after, needs_before);
+    assert_eq!(count_after, count_before);
+    assert_eq!(suggestion_status(reg, world, first.id).await, "PENDING");
+
+    // Another person's cursor is their own (per person per workspace).
+    let manager = inbox_state_read(reg, world, Who::Manager).await;
+    assert_eq!(manager["seen_through"], Json::Null);
+    assert_eq!(manager["unseen_count"], manager["count"]);
+    assert!(cursor_row(reg, world, Who::Manager).await.is_none());
+
+    // The same key and time replay the first receipt without writing again.
+    let replay = mark_seen_as(reg, &world.owner.ctx, &key, newest)
+        .await
+        .expect("replays");
+    assert_eq!(replay, result);
+    assert_eq!(
+        cursor_row(reg, world, Who::Owner).await.unwrap()["row_version"],
+        json!(1)
+    );
+
+    // An earlier time, or the same one under a new key, moves nothing.
+    for earlier in [newest - chrono::Duration::days(3), newest] {
+        let again = mark_seen_as(
+            reg,
+            &world.owner.ctx,
+            &format!("seen-{}", Uuid::new_v4()),
+            earlier,
+        )
+        .await
+        .expect("accepted and ignored");
+        assert_eq!(again["advanced"], json!(false));
+        assert_eq!(instant(&again["seen_through"]), newest);
+    }
+    assert_eq!(
+        cursor_row(reg, world, Who::Owner).await.unwrap()["row_version"],
+        json!(1),
+        "a call that does not advance writes no new version"
+    );
+
+    // A time far in the future stops at the server's time, so an item that
+    // arrives afterwards still reads as new.
+    let far = chrono::Utc::now() + chrono::Duration::days(30);
+    let clamped = mark_seen_as(
+        reg,
+        &world.owner.ctx,
+        &format!("seen-{}", Uuid::new_v4()),
+        far,
+    )
+    .await
+    .expect("clamped");
+    assert_eq!(clamped["advanced"], json!(true));
+    let stored = instant(&clamped["seen_through"]);
+    assert!(stored >= newest);
+    assert!(
+        stored <= chrono::Utc::now(),
+        "the cursor never passes the server's time: {stored}"
+    );
+    assert_eq!(
+        cursor_row(reg, world, Who::Owner).await.unwrap()["row_version"],
+        json!(2)
+    );
+    let third = suggest(reg, world, 3).await;
+    let later = inbox_state_read(reg, world, Who::Owner).await;
+    assert_eq!(later["unseen_count"], json!(1));
+    assert_eq!(later["count"], json!(waiting + 1));
+    assert!(item_for(
+        later["newest"].as_array().unwrap(),
+        &format!("suggestion:{}", third.id)
+    )
+    .is_some());
+
+    // A service principal is refused before anything is written (8.5).
+    let receipts = count(
+        reg,
+        world,
+        "command_receipts WHERE operation = 'workflow.inbox.mark_seen'",
+    )
+    .await;
+    let cursors = count(reg, world, "notification_cursors").await;
+    let refused = inbox::mark_seen(
+        reg,
+        worker(reg, world).await,
+        &format!("seen-{}", Uuid::new_v4()),
+        chrono::Utc::now(),
+    )
+    .await
+    .expect_err("a service principal cannot mark anything seen");
+    assert_eq!(refused.code(), "FORBIDDEN");
+    assert_eq!(refused.reason(), "person_required");
+    assert_eq!(
+        count(
+            reg,
+            world,
+            "command_receipts WHERE operation = 'workflow.inbox.mark_seen'"
+        )
+        .await,
+        receipts
+    );
+    assert_eq!(count(reg, world, "notification_cursors").await, cursors);
+}
+
+/// Reading the inbox writes nothing.
+pub async fn reading_the_inbox_writes_nothing(reg: &DbRegistry, world: &World) {
+    let cursors = count(reg, world, "notification_cursors").await;
+    let receipts = count(reg, world, "command_receipts").await;
+    let approvals = count(reg, world, "approvals").await;
+    for who in [Who::Owner, Who::Manager, Who::Clerk, Who::Blind] {
+        let _ = inbox_state_read(reg, world, who).await;
+    }
+    assert_eq!(count(reg, world, "notification_cursors").await, cursors);
+    assert_eq!(count(reg, world, "command_receipts").await, receipts);
+    assert_eq!(count(reg, world, "approvals").await, approvals);
 }

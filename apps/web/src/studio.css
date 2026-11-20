@@ -723,9 +723,6 @@ textarea {
   .lm-context-workspace {
     max-width: 160px;
   }
-  .lm-global-create {
-    display: none;
-  }
   .lm-invitation-cta {
     max-width: 100px;
   }
@@ -752,9 +749,6 @@ textarea {
   }
   .lm-context-actions {
     gap: 0;
-  }
-  .lm-context-actions > .lm-global-create {
-    display: none;
   }
   .lm-context-actions > .fu-btn {
     font-size: 0;

@@ -359,6 +359,7 @@ pub static DECISIONS: &[Row] = &[
     Row { op: "workflow.approvals.expire_overdue", decision: Decision::Exclude, reason: "System housekeeping with no user intent for a model to serve. It is a tenant-wide UPDATE and nothing in the code call..." },
     Row { op: "workflow.dead_letter.resolve", decision: Decision::Exclude, reason: "No capability gate at all (A:939). It marks a failed external effect resolved without redriving it, which suppresses ..." },
     Row { op: "workflow.execute", decision: Decision::Exclude, reason: "It consumes approvals and evaluates policy from facts embedded in the caller's intent JSON (service.rs:1196-1214). Th..." },
+    Row { op: "workflow.inbox.mark_seen", decision: Decision::NotForModel, reason: "A person's own seen cursor; person-only, and an AI-originated call is refused by prefix." },
     Row { op: "workflow.policy.activate", decision: Decision::Exclude, reason: "Excluded by prefix: policy sets and autonomy settings need a person (act_gate.rs:99-100). Changing the active set cha..." },
     Row { op: "workflow.policy.apply_preset", decision: Decision::Exclude, reason: "The model never edits its own autonomy; applying a preset is a person's decision. Excluded by prefix." },
     Row { op: "workflow.policy.evaluate", decision: Decision::Exclude, reason: "Excluded by prefix (act_gate.rs:99). Caller-supplied facts would let a model probe thresholds. The gate evaluates thr..." },

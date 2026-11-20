@@ -1505,6 +1505,187 @@ async fn v2_autonomy_and_coming_up_are_mounted_typed_and_person_only() {
     assert_eq!(body["error"]["reason"], "scope:ledger:read", "{body}");
 }
 
+/// Phase 3h over HTTP: the notifications read and `workflow.inbox.mark_seen` are
+/// advertised and typed. A suggestion that waits for the owner reads as new until
+/// the owner marks the newest listed item seen; the cursor is clamped to the
+/// server's time (a far-future time cannot hide what arrives next), never moves
+/// back, replays under its key, and a bad or non-text time is a typed 400 that
+/// writes nothing.
+#[tokio::test]
+async fn v2_inbox_state_and_mark_seen_are_typed_clamped_and_never_move_back() {
+    use axum::http::StatusCode;
+    use core_lib::auth::TenantContext;
+    use core_lib::copilot::models::Suggestion;
+
+    let Some(fx) = fixture("v2inbox").await else {
+        return;
+    };
+    fx.harness
+        .pool_conn()
+        .await
+        .execute_unprepared(&format!(
+            "UPDATE {} SET migration_state = 'ACTIVE'",
+            fx.tenant.table("legal_entity_profile")
+        ))
+        .await
+        .expect("activate the canonical lane");
+    let tctx = TenantContext {
+        user_id: fx.owner.to_string(),
+        tenant_id: fx.tenant.tenant_id.to_string(),
+        schema_name: fx.tenant.schema.clone(),
+        scopes: OWNER_PLUS.iter().map(|s| s.to_string()).collect(),
+    };
+    let suggest = |amount: &'static str| {
+        let (registry, tctx) = (fx.harness.registry.clone(), tctx.clone());
+        async move {
+            core_lib::copilot::store::save_suggestion(
+                &registry,
+                &tctx,
+                Suggestion::pending(
+                    core_lib::copilot::engine::SUGGESTION_TYPE_JOURNAL_ENTRY,
+                    json!({
+                        "description": "inbox journal",
+                        "value_date": "2026-06-15",
+                        "lines": [
+                            {"account_number": "1000", "debit": amount, "credit": "0.0000"},
+                            {"account_number": "4000", "debit": "0.0000", "credit": amount}
+                        ]
+                    }),
+                    None,
+                ),
+            )
+            .await
+            .expect("a pending suggestion")
+        }
+    };
+    suggest("75.0000").await;
+
+    // Advertised and typed.
+    let (status, caps) = get(&fx, "/api/v2/finance/capabilities").await;
+    assert_eq!(status, StatusCode::OK, "{caps}");
+    let advertised = caps["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["operation"] == "workflow.inbox.mark_seen")
+        .expect("workflow.inbox.mark_seen advertised");
+    assert_eq!(advertised["available"], true, "{advertised}");
+    assert_eq!(advertised["claim_required"], false, "{advertised}");
+    let inventory = caps["inventory"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["operation"] == "workflow.inbox.mark_seen")
+        .expect("in the inventory");
+    assert_eq!(inventory["domain"], "workflow", "{inventory}");
+    assert!(
+        caps["reads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["route"] == "/api/v2/finance/reads/workflow/inbox_state"),
+        "{caps}"
+    );
+
+    // Nothing looked at yet: one item waits and it is new.
+    let (status, state) = get(&fx, "/api/v2/finance/reads/workflow/inbox_state").await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    let data = &state["data"];
+    assert_eq!(data["seen_through"], Value::Null, "{state}");
+    assert_eq!(data["unseen_count"], 1, "{state}");
+    assert_eq!(data["count"], 1, "{state}");
+    let newest = data["newest"].as_array().expect("newest");
+    assert_eq!(newest.len(), 1, "{state}");
+    assert_eq!(newest[0]["kind"], "suggestion", "{state}");
+    let created = newest[0]["created_at"]
+        .as_str()
+        .expect("created_at")
+        .to_string();
+
+    // Mark the newest listed item seen: nothing is new, nothing is hidden.
+    let (status, body) = cmd(
+        &fx,
+        "workflow.inbox.mark_seen",
+        "seen-1",
+        json!({"seen_through": created}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["receipt"]["operation"], "workflow.inbox.mark_seen");
+    assert_eq!(body["receipt"]["result"]["advanced"], true, "{body}");
+    assert_eq!(body["receipt"]["result"]["seen_through"], created, "{body}");
+    let (status, replay) = cmd(
+        &fx,
+        "workflow.inbox.mark_seen",
+        "seen-1",
+        json!({"seen_through": created}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(replay["replayed"], true, "{replay}");
+    let (_, state) = get(&fx, "/api/v2/finance/reads/workflow/inbox_state").await;
+    assert_eq!(state["data"]["seen_through"], created, "{state}");
+    assert_eq!(state["data"]["unseen_count"], 0, "{state}");
+    assert_eq!(state["data"]["count"], 1, "seen hides nothing: {state}");
+
+    // An earlier time moves nothing; a far-future time stops at the server's
+    // time, so what arrives next still reads as new.
+    let (status, body) = cmd(
+        &fx,
+        "workflow.inbox.mark_seen",
+        "seen-earlier",
+        json!({"seen_through": "2020-01-01T00:00:00+00:00"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["receipt"]["result"]["advanced"], false, "{body}");
+    assert_eq!(body["receipt"]["result"]["seen_through"], created, "{body}");
+    let (status, body) = cmd(
+        &fx,
+        "workflow.inbox.mark_seen",
+        "seen-future",
+        json!({"seen_through": "2999-01-01T00:00:00+00:00"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["receipt"]["result"]["advanced"], true, "{body}");
+    let stored = chrono::DateTime::parse_from_rfc3339(
+        body["receipt"]["result"]["seen_through"].as_str().unwrap(),
+    )
+    .expect("a timestamp");
+    assert!(
+        stored <= chrono::Utc::now(),
+        "clamped to the server time: {body}"
+    );
+    suggest("80.0000").await;
+    let (_, state) = get(&fx, "/api/v2/finance/reads/workflow/inbox_state").await;
+    assert_eq!(state["data"]["unseen_count"], 1, "{state}");
+    assert_eq!(state["data"]["count"], 2, "{state}");
+
+    // A time that is not a time, or is a number, is a typed 400 and writes nothing.
+    for (key, value) in [
+        ("seen-text", json!("yesterday")),
+        ("seen-number", json!(1795000000)),
+    ] {
+        let (status, body) = cmd(
+            &fx,
+            "workflow.inbox.mark_seen",
+            key,
+            json!({"seen_through": value}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{key}: {body}");
+        assert_eq!(body["error"]["field"], "seen_through", "{body}");
+    }
+    let (status, body) = cmd(&fx, "workflow.inbox.mark_seen", "seen-missing", json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (_, after) = get(&fx, "/api/v2/finance/reads/workflow/inbox_state").await;
+    assert_eq!(
+        after["data"]["seen_through"], state["data"]["seen_through"],
+        "refused calls leave the cursor alone"
+    );
+}
+
 #[tokio::test]
 async fn v2_typed_contracts_recovery_and_isolation() {
     let Some(fx) = fixture("v2contracts").await else {

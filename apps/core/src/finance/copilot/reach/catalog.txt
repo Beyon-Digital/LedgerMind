@@ -337,6 +337,7 @@ workflow.approval.revoke	EXCLUDE
 workflow.approvals.expire_overdue	EXCLUDE
 workflow.dead_letter.resolve	EXCLUDE
 workflow.execute	EXCLUDE
+workflow.inbox.mark_seen	NOT_FOR_MODEL
 workflow.policy.activate	EXCLUDE
 workflow.policy.apply_preset	EXCLUDE
 workflow.policy.evaluate	EXCLUDE

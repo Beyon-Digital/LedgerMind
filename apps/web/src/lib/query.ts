@@ -81,6 +81,8 @@ export const workspaceKeys = {
   automations: (t: string = tenant()) => [...workspaceKeys.tenant(t), "automations"] as const,
   /** Email-in: the workspace's address and verified senders. */
   inboundEmail: (t: string = tenant()) => [...workspaceKeys.tenant(t), "inbound-email"] as const,
+  /** The notifications control: unseen Needs-you count and the newest items. */
+  inboxState: (t: string = tenant()) => [...workspaceKeys.tenant(t), "inbox-state"] as const,
   copilotConversations: (t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "copilot", "conversations"] as const,
   copilotConversation: (conversationId: string, t: string = tenant()) =>

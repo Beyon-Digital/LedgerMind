@@ -12,6 +12,17 @@ export {
   DialogTrigger,
   type DialogContentProps,
 } from "./dialog";
+export {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  type DropdownMenuContentProps,
+  type DropdownMenuItemProps,
+} from "./dropdown-menu";
 export { EntityPicker, type EntityPickerProps, type PickerItem } from "./entity-picker";
 export {
   Field,
@@ -23,4 +34,12 @@ export {
   type TextareaProps,
 } from "./field";
 export { Badge, EmptyState, InlineError, Skeleton } from "./feedback";
+export {
+  Popover,
+  PopoverAnchor,
+  PopoverClose,
+  PopoverContent,
+  PopoverTrigger,
+  type PopoverContentProps,
+} from "./popover";
 export { Select, type SelectOption, type SelectProps } from "./select";

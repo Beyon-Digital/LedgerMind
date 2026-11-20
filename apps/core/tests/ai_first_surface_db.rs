@@ -154,6 +154,8 @@ async fn the_examples_hold_against_real_postgres() {
     cases::a_draft_activated_later_is_attributed_to_who_activated_it(reg, &world).await;
     cases::writers_of_the_default_set_serialise(reg, &world).await;
     cases::coming_up_dates_in_the_workspace_zone(reg, &world).await;
+    cases::reading_the_inbox_writes_nothing(reg, &world).await;
+    cases::the_seen_cursor_over_the_database(reg, &world).await;
     let fresh = setup_world(&db).await;
     cases::a_first_ai_write_and_a_first_preset_do_not_graft(reg, &fresh).await;
     db.finish().await;

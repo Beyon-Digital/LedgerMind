@@ -9,7 +9,7 @@ export interface NavEntry {
 
 /** Copilot is the starting point; accounting workspaces stay one click away. */
 export const DESTINATIONS: NavEntry[] = [
-  { id: "home", label: "Overview", href: "/app/home", icon: "home" },
+  { id: "home", label: "Home", href: "/app/home", icon: "home" },
   { id: "ask", label: "Copilot", href: "/app/ask", icon: "ask" },
   { id: "tasks", label: "Tasks", href: "/app/tasks", icon: "tasks" },
   { id: "money", label: "Money", href: "/app/money", icon: "money" },

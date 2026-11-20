@@ -179,6 +179,11 @@ pub const EXCLUDED_IN_WORDS: &[Excluded] = &[
         reason: "reversing a journal is a person's undo",
         in_words: "Reverse a journal",
     },
+    Excluded {
+        covers: Covers::Prefix("workflow.inbox."),
+        reason: "what a person has seen is that person's own",
+        in_words: "Mark your notifications as seen",
+    },
 ];
 
 /// Operations an AI-originated call may never perform, whatever any policy set

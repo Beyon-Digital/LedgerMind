@@ -3,6 +3,14 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { Dialog, DialogContent, DialogTrigger } from "./dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "./dropdown-menu";
+import { Popover, PopoverContent, PopoverTrigger } from "./popover";
 import { EntityPicker, type PickerItem } from "./entity-picker";
 import { Field, Input } from "./field";
 import { Select } from "./select";
@@ -139,5 +147,98 @@ describe("EntityPicker", () => {
     await user.click(screen.getByRole("combobox", { name: "Vendor" }));
     await user.click(await screen.findByText("Clear selection"));
     expect(onChange).toHaveBeenCalledWith(null);
+  });
+});
+
+describe("DropdownMenu", () => {
+  function Menu({ onChoose }: { onChoose: (what: string) => void }) {
+    return (
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button aria-label="Add to message">Add</Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent aria-label="Add to message">
+          <DropdownMenuItem icon={<svg />} shortcut="Ctrl U" onSelect={() => onChoose("upload")}>
+            Upload a file
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem disabled onSelect={() => onChoose("never")}>
+            Not available
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => onChoose("review")}>Review it myself</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+  }
+
+  it("opens from the keyboard, moves by arrow keys past a disabled row, and chooses with Enter", async () => {
+    const user = userEvent.setup();
+    const onChoose = vi.fn();
+    render(<Menu onChoose={onChoose} />);
+    const trigger = screen.getByRole("button", { name: "Add to message" });
+    expect(trigger).toHaveAttribute("aria-haspopup", "menu");
+    trigger.focus();
+    await user.keyboard("{Enter}");
+    const menu = await screen.findByRole("menu", { name: "Add to message" });
+    expect(menu).toBeInTheDocument();
+    expect(screen.getAllByRole("menuitem").map((row) => row.textContent)).toEqual([
+      "Upload a file" + "Ctrl U",
+      "Not available",
+      "Review it myself",
+    ]);
+    expect(screen.getByRole("separator")).toBeInTheDocument();
+    // The first row has focus; the arrow skips the disabled row.
+    await user.keyboard("{ArrowDown}");
+    await user.keyboard("{Enter}");
+    expect(onChoose).toHaveBeenCalledWith("review");
+    expect(onChoose).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+    expect(trigger).toHaveFocus();
+  });
+
+  it("closes on Escape and returns focus to the trigger without choosing anything", async () => {
+    const user = userEvent.setup();
+    const onChoose = vi.fn();
+    render(<Menu onChoose={onChoose} />);
+    const trigger = screen.getByRole("button", { name: "Add to message" });
+    await user.click(trigger);
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+    expect(trigger).toHaveFocus();
+    expect(onChoose).not.toHaveBeenCalled();
+  });
+
+  it("does not run a disabled row", async () => {
+    const user = userEvent.setup();
+    const onChoose = vi.fn();
+    render(<Menu onChoose={onChoose} />);
+    await user.click(screen.getByRole("button", { name: "Add to message" }));
+    const row = await screen.findByRole("menuitem", { name: "Not available" });
+    expect(row).toHaveAttribute("aria-disabled", "true");
+    await user.click(row);
+    expect(onChoose).not.toHaveBeenCalled();
+  });
+});
+
+describe("Popover", () => {
+  it("opens on click with its own name, closes on Escape and returns focus to the trigger", async () => {
+    const user = userEvent.setup();
+    render(
+      <Popover>
+        <PopoverTrigger asChild>
+          <Button>Notifications</Button>
+        </PopoverTrigger>
+        <PopoverContent aria-label="Needs you">
+          <a href="/app/tasks">Open Tasks</a>
+        </PopoverContent>
+      </Popover>,
+    );
+    const trigger = screen.getByRole("button", { name: "Notifications" });
+    await user.click(trigger);
+    expect(await screen.findByRole("dialog", { name: "Needs you" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(trigger).toHaveFocus();
   });
 });

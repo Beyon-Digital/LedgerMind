@@ -1154,7 +1154,7 @@ async fn lapsing(
 }
 
 /// The whole list for the caller, before it is paged.
-async fn candidates(
+pub(super) async fn candidates(
     tx: &DatabaseTransaction,
     registry: &DbRegistry,
     ctx: &ResolvedExecutionContext,

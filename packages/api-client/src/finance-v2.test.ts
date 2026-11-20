@@ -310,6 +310,41 @@ describe("finance-v2 typed client", () => {
     expect(new Set(COMING_UP_KINDS).size).toBe(7);
   });
 
+  it("posts workflow.inbox.mark_seen with the caller's key and reads inbox_state unwrapped", async () => {
+    const state = {
+      seen_through: null,
+      unseen_count: 2,
+      count: 2,
+      newest: [],
+    };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(200, EXECUTION))
+      .mockResolvedValueOnce(jsonResponse(200, { ok: true, data: state }));
+    wire(fetchMock as unknown as typeof fetch);
+
+    await financeV2Api.workflowInboxMarkSeen(
+      { seen_through: "2026-11-20T06:30:00.123456+00:00" },
+      "seen-1",
+    );
+    expect(await financeV2Api.reads.inboxState()).toEqual(state);
+
+    const calls = fetchMock.mock.calls as unknown as [
+      [string, RequestInit],
+      [string, RequestInit],
+    ];
+    expect(calls[0][0]).toBe(
+      `${BASE}/api/v2/finance/commands/workflow.inbox.mark_seen`,
+    );
+    expect(JSON.parse(calls[0][1].body as string)).toEqual({
+      idempotency_key: "seen-1",
+      payload: { seen_through: "2026-11-20T06:30:00.123456+00:00" },
+    });
+    expect(calls[1][0]).toBe(
+      `${BASE}/api/v2/finance/reads/workflow/inbox_state`,
+    );
+  });
+
   it("covers the mounted command surface mechanically (one method per op)", () => {
     // 298 mounted generated ops + the hand-written journal.post and
     // journal.reverse claim-mint handlers and the person-only agent.activity

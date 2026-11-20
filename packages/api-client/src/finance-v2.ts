@@ -21,6 +21,7 @@ import type {
   DoneForYouPage,
 } from "./activity";
 import type { ApplyPresetInput, Autonomy, ComingUpPage } from "./autonomy";
+import type { InboxState, MarkSeenInput } from "./inbox";
 import type { AgentSuggestionRejectInput, NeedsYouPage } from "./needs-you";
 import type {
   ExecutionResult,
@@ -294,6 +295,26 @@ export const financeV2Api = {
       options,
     ),
 
+  /** POST /commands/workflow.inbox.mark_seen — person-only: moves the caller's
+   * notification cursor to the newest listed item's time. The server clamps it
+   * to its own time and never moves it back; it resolves and hides no item. */
+  workflowInboxMarkSeen: (
+    input: MarkSeenInput,
+    idempotencyKey: string,
+    options: CallOptions = {},
+  ) =>
+    requestJson<ExecutionResult>(
+      "/api/v2/finance/commands/workflow.inbox.mark_seen",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          idempotency_key: idempotencyKey,
+          payload: input,
+        }),
+      },
+      options,
+    ),
+
   /** POST /commands/workflow.policy.apply_preset — person-only, needs
    * `policy:manage`: activates "Review everything" or "Routine on its own" (with
    * a cap as text in the base currency) as the workspace's default policy. The
@@ -407,6 +428,16 @@ export const financeV2Api = {
       unwrapV2Read<NeedsYouPage>(
         await requestJson<JsonValue>(
           `/api/v2/finance/reads/workflow/needs_you${q(params)}`,
+          {},
+          options,
+        ),
+      ),
+    /** How many Needs-you items arrived since the caller last looked, and the
+     * newest ten. Polled on focus and at most once a minute. */
+    inboxState: async (options: CallOptions = {}) =>
+      unwrapV2Read<InboxState>(
+        await requestJson<JsonValue>(
+          "/api/v2/finance/reads/workflow/inbox_state",
           {},
           options,
         ),

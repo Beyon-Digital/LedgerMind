@@ -308,6 +308,7 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "migration_preflight_reports",
             "migration_quiesced_work",
             "migration_recovery_sets",
+            "notification_cursors",
             "outbox_deliveries",
             "outbox_events",
             "parties",

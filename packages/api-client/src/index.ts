@@ -152,6 +152,7 @@ export type {
   ComingUpKind,
   ComingUpPage,
 } from "./autonomy";
+export type { InboxState, MarkSeenInput, MarkSeenResult } from "./inbox";
 export type {
   AgentSuggestionRejectInput,
   AgentSuggestionRejectResult,

@@ -8,6 +8,7 @@ pub mod autonomy;
 pub mod domains;
 mod errs;
 mod extraction;
+pub mod inbox;
 pub mod meta;
 pub mod needs_you;
 mod ops;
@@ -35,5 +36,6 @@ pub fn v2_router() -> Router<AppState> {
         .merge(activity::router())
         .merge(needs_you::router())
         .merge(autonomy::router())
+        .merge(inbox::router())
         .merge(suite::router())
 }
