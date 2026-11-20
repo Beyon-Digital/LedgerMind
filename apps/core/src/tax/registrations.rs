@@ -1630,20 +1630,36 @@ mod tests {
 
     #[test]
     fn only_registrations_that_choose_rates_are_determining() {
-        let resolver = two_registrations();
-        assert!(resolver.determining().is_empty());
-
-        let candidate = crate::tax::pack::parse_pack(include_str!(concat!(
+        // The revision before the rate-selection one, as shipped.
+        let previous = crate::tax::pack::parse_pack(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/in-gst-2026.2.0.json"
+            "/tests/fixtures/in-gst-2026.1.0.json"
         )))
         .unwrap();
+        assert_eq!(previous.version, "2026.1.0");
         let germany = descriptor("eu-vat");
         let resolver = Resolver::new(
             vec![
                 (
-                    registration(IN_REG, &candidate, "IN", "27AAACM5586C1Z6"),
-                    candidate,
+                    registration(IN_REG, &previous, "IN", "27AAACM5586C1Z6"),
+                    previous,
+                ),
+                (
+                    registration(DE_REG, &germany, "DE", "DE123456789"),
+                    germany.clone(),
+                ),
+            ],
+            HashMap::new(),
+        );
+        assert!(resolver.determining().is_empty());
+
+        let bundled = descriptor("in-gst");
+        assert_eq!(bundled.version, "2026.2.0");
+        let resolver = Resolver::new(
+            vec![
+                (
+                    registration(IN_REG, &bundled, "IN", "27AAACM5586C1Z6"),
+                    bundled,
                 ),
                 (registration(DE_REG, &germany, "DE", "DE123456789"), germany),
             ],

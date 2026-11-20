@@ -114,6 +114,7 @@ export type {
   TaxProfile,
   TaxPreviewQuery,
   TaxPreviewResult,
+  TaxAccountRole,
   TaxPack,
   TaxRegistration,
   EnableTaxRegistrationInput,

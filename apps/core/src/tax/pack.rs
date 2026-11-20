@@ -518,6 +518,16 @@ pub fn into_code_with_provenance(
 mod tests {
     use super::*;
 
+    /// `in-gst 2026.1.0`, the revision before rate selection and input
+    /// accounts, as it shipped.
+    fn previous_india() -> PackDescriptor {
+        parse_pack(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/in-gst-2026.1.0.json"
+        )))
+        .unwrap()
+    }
+
     #[test]
     fn every_bundled_pack_parses_and_validates() {
         let packs = builtin_packs();
@@ -558,12 +568,7 @@ mod tests {
 
     #[test]
     fn input_roles_are_validated_and_materialized_to_their_accounts() {
-        let packs = builtin_packs();
-        let mut pk = packs
-            .iter()
-            .find(|p| p.pack_id == "in-gst")
-            .unwrap()
-            .clone();
+        let mut pk = previous_india();
         pk.account_roles.push(AccountRole {
             role: "CGST_INPUT".into(),
             suggested_number: "1410".into(),
@@ -623,22 +628,68 @@ mod tests {
 
     #[test]
     fn rate_selection_is_declared_by_item_category_rules_only() {
-        let mut packs = builtin_packs();
-        assert!(packs.iter().all(|p| !declares_rate_selection(p)));
-        let pk = packs.iter_mut().find(|p| p.pack_id == "in-gst").unwrap();
+        let packs = builtin_packs();
+        for p in &packs {
+            assert_eq!(
+                declares_rate_selection(p),
+                p.pack_id == "in-gst",
+                "{}",
+                p.pack_id
+            );
+        }
+        let bundled = packs.iter().find(|p| p.pack_id == "in-gst").unwrap();
+        assert_eq!(bundled.version, "2026.2.0");
+        assert!(!declares_rate_selection(&previous_india()));
+
+        let mut pk = previous_india();
         pk.jurisdictions[0].codes[0].applies_when = Some(AppliesWhen {
             not_item_category: Some(vec!["gst-0".into()]),
             ..AppliesWhen::default()
         });
         assert!(
-            !declares_rate_selection(pk),
+            !declares_rate_selection(&pk),
             "a negative rule selects no rate"
         );
         pk.jurisdictions[0].codes[0].applies_when = Some(AppliesWhen {
             item_category: Some(vec!["gst-18".into()]),
             ..AppliesWhen::default()
         });
-        assert!(declares_rate_selection(pk));
+        assert!(declares_rate_selection(&pk));
+    }
+
+    #[test]
+    fn the_bundled_india_notes_name_both_changes_and_the_input_accounts() {
+        let packs = builtin_packs();
+        let india = packs.iter().find(|p| p.pack_id == "in-gst").unwrap();
+        let notes = india.notes.as_deref().unwrap();
+        // The registrations screen shows these words before an update
+        // (requirement 6.5): the rate from the item's category, and input tax
+        // on separate credit accounts.
+        assert!(notes.contains("chooses the rate from each item's tax category"));
+        assert!(notes.contains("posts input tax on new bills to separate credit accounts"));
+        let inputs: Vec<(&str, &str, &str)> = india
+            .account_roles
+            .iter()
+            .filter(|r| r.role.ends_with("_INPUT"))
+            .map(|r| {
+                (
+                    r.role.as_str(),
+                    r.suggested_number.as_str(),
+                    r.account_type.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            inputs,
+            [
+                ("CGST_INPUT", "1410", "ASSET"),
+                ("SGST_INPUT", "1420", "ASSET"),
+                ("IGST_INPUT", "1430", "ASSET"),
+            ]
+        );
+        // The previous revision is not replaced in place: it chose no rate.
+        assert_eq!(previous_india().version, "2026.1.0");
+        assert_ne!(previous_india().notes, india.notes);
     }
 
     #[test]

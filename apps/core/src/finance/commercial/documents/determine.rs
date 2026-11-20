@@ -892,20 +892,19 @@ mod tests {
 
     use super::*;
     use crate::finance::commercial::master_data::validate::GST_STATES;
-    use crate::tax::pack::{parse_pack, validate_pack, PackDescriptor};
+    use crate::tax::pack::{validate_pack, PackDescriptor};
     use crate::tax::registrations::CodeOwner;
 
     const REG_ID: &str = "11111111-1111-1111-1111-111111111111";
     const OTHER_REG_ID: &str = "22222222-2222-2222-2222-222222222222";
 
-    /// The candidate `in-gst 2026.2.0` descriptor (input roles and slab
-    /// category rules), which the slices before its bundling test against.
-    fn fixture() -> PackDescriptor {
-        parse_pack(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/in-gst-2026.2.0.json"
-        )))
-        .expect("the fixture descriptor is valid")
+    /// The bundled `in-gst 2026.2.0` descriptor (input roles and slab
+    /// category rules).
+    fn bundled_india() -> PackDescriptor {
+        crate::tax::pack::builtin_packs()
+            .into_iter()
+            .find(|p| p.pack_id == "in-gst")
+            .expect("in-gst is bundled")
     }
 
     /// A GSTIN for `state` with a correct check digit.
@@ -966,7 +965,7 @@ mod tests {
     }
 
     fn resolver_in(state: &str) -> Resolver {
-        resolver_with(fixture(), &gstin_for(state))
+        resolver_with(bundled_india(), &gstin_for(state))
     }
 
     fn address(kind: AddressKind, country: &str, region: Option<&str>) -> AddressFacts {
@@ -1245,7 +1244,7 @@ mod tests {
             date in arb_date(),
             category in prop::option::of(prop::sample::select(CATEGORIES.to_vec())),
         ) {
-            let pack = fixture();
+            let pack = bundled_india();
             let templates = &pack.jurisdictions[0].codes;
             let resolver = resolver_in(home);
 
@@ -1667,8 +1666,8 @@ mod tests {
     // ------------------------------------------------------------------
 
     #[test]
-    fn the_fixture_is_a_determining_descriptor_with_input_roles() {
-        let pack = fixture();
+    fn the_bundled_india_pack_is_a_determining_descriptor_with_input_roles() {
+        let pack = bundled_india();
         validate_pack(&pack).unwrap();
         assert!(crate::tax::pack::declares_rate_selection(&pack));
         assert_eq!(pack.version, "2026.2.0");
@@ -1676,10 +1675,8 @@ mod tests {
         assert!(["CGST_INPUT", "SGST_INPUT", "IGST_INPUT"]
             .iter()
             .all(|r| roles.contains(r)));
-        let bundled = crate::tax::provider::provider("in-gst").unwrap();
-        assert!(!crate::tax::pack::declares_rate_selection(
-            bundled.descriptor()
-        ));
+        let served = crate::tax::provider::provider("in-gst").unwrap();
+        assert_eq!(served.descriptor(), &pack);
     }
 
     #[test]
@@ -1716,7 +1713,7 @@ mod tests {
 
     #[test]
     fn home_is_the_gstin_state_of_the_registration() {
-        let pack = fixture();
+        let pack = bundled_india();
         let home = |number: &str| Home::of_registration(&registration(REG_ID, &pack, number));
         assert_eq!(home(&gstin_for("29")).region.as_deref(), Some("29"));
         assert_eq!(
@@ -2055,11 +2052,15 @@ mod tests {
 
     #[test]
     fn a_registration_that_does_not_choose_rates_is_not_engaged() {
-        let bundled = crate::tax::provider::provider("in-gst")
-            .unwrap()
-            .descriptor()
-            .clone();
-        let resolver = resolver_with(bundled, &gstin_for("27"));
+        // `in-gst 2026.1.0`, which every workspace registered before the
+        // bundle holds until a person upgrades it.
+        let previous = crate::tax::pack::parse_pack(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/in-gst-2026.1.0.json"
+        )))
+        .unwrap();
+        assert_eq!(previous.version, "2026.1.0");
+        let resolver = resolver_with(previous, &gstin_for("27"));
         assert!(resolver.determining().is_empty());
         let customer = party(Some("registered"), Some("29"), vec![]);
         let consulting = item(CatalogItemKind::Service, Some("gst-18"));
@@ -2087,7 +2088,7 @@ mod tests {
 
     #[test]
     fn two_determining_registrations_leave_every_line_unresolved() {
-        let pack = fixture();
+        let pack = bundled_india();
         let mut owners = owners(&pack, REG_ID);
         owners.extend(self::owners(&pack, OTHER_REG_ID));
         let resolver = Resolver::new(
@@ -2115,7 +2116,7 @@ mod tests {
 
     #[test]
     fn codes_that_are_not_materialized_are_not_candidates() {
-        let pack = fixture();
+        let pack = bundled_india();
         let resolver = Resolver::new(
             vec![(registration(REG_ID, &pack, &gstin_for("27")), pack)],
             HashMap::new(),

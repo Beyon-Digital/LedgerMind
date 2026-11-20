@@ -9,7 +9,7 @@ import {
   type TaxRegistration,
 } from "@finops/api-client";
 
-import { TaxRegistrations, enableOptions } from "./TaxRegistrations";
+import { TaxRegistrations, accountsAdded, enableOptions } from "./TaxRegistrations";
 
 const GST: TaxRegistration = {
   id: "reg-1",
@@ -17,6 +17,7 @@ const GST: TaxRegistration = {
   pack_version: "2026.1.0",
   jurisdiction: "IN",
   registration_number: "27AAAPL1234C1ZV",
+  account_map: { CGST_PAYABLE: "2110", SGST_PAYABLE: "2120", IGST_PAYABLE: "2130" },
   is_active: true,
   display_name: "India GST",
   registration_label: "GSTIN",
@@ -35,6 +36,7 @@ const PACKS: TaxPack[] = [
     registration_hint: null,
     notes: null,
     approximate: false,
+    account_roles: [],
     jurisdictions: [{ id: "IN", name: "India", code_count: 14, codes: [] }],
   },
   {
@@ -45,9 +47,55 @@ const PACKS: TaxPack[] = [
     registration_hint: null,
     notes: null,
     approximate: false,
+    account_roles: [],
     jurisdictions: [{ id: "SG", name: "Singapore", code_count: 2, codes: ["GST-SG-9"] }],
   },
 ];
+/** The bundled revision that chooses the rate from the item and adds input accounts. */
+const NEWER_GST: TaxPack = {
+  ...PACKS[0]!,
+  version: "2026.2.0",
+  notes:
+    "2026.2.0 chooses the rate from each item's tax category and posts input tax on new bills to separate credit accounts. Lines whose item has no GST category will need a tax code before you issue.",
+  account_roles: [
+    {
+      role: "CGST_PAYABLE",
+      suggested_number: "2110",
+      suggested_name: "CGST payable",
+      account_type: "LIABILITY",
+    },
+    {
+      role: "SGST_PAYABLE",
+      suggested_number: "2120",
+      suggested_name: "SGST payable",
+      account_type: "LIABILITY",
+    },
+    {
+      role: "IGST_PAYABLE",
+      suggested_number: "2130",
+      suggested_name: "IGST payable",
+      account_type: "LIABILITY",
+    },
+    {
+      role: "CGST_INPUT",
+      suggested_number: "1410",
+      suggested_name: "Input CGST credit",
+      account_type: "ASSET",
+    },
+    {
+      role: "SGST_INPUT",
+      suggested_number: "1420",
+      suggested_name: "Input SGST/UTGST credit",
+      account_type: "ASSET",
+    },
+    {
+      role: "IGST_INPUT",
+      suggested_number: "1430",
+      suggested_name: "Input IGST credit",
+      account_type: "ASSET",
+    },
+  ],
+};
 const OK = { receipt: { state: "SUCCEEDED" }, effects: [] } as unknown as ExecutionResult;
 
 function mount(country = "IN", notice?: string) {
@@ -58,12 +106,12 @@ function mount(country = "IN", notice?: string) {
     </QueryClientProvider>,
   );
 }
-function reads(registrations: TaxRegistration[], canConfigure = true) {
+function reads(registrations: TaxRegistration[], canConfigure = true, packs: TaxPack[] = PACKS) {
   vi.spyOn(taxV2Api, "registrations").mockResolvedValue({
     registrations,
     can_configure: canConfigure,
   });
-  vi.spyOn(taxV2Api, "packs").mockResolvedValue({ packs: PACKS, can_configure: canConfigure });
+  vi.spyOn(taxV2Api, "packs").mockResolvedValue({ packs, can_configure: canConfigure });
 }
 
 beforeEach(() => vi.restoreAllMocks());
@@ -76,6 +124,23 @@ describe("enableOptions", () => {
     expect(enableOptions(PACKS, [{ ...GST, is_active: false }], "IN")).toHaveLength(1);
     expect(enableOptions(PACKS, [], "SG").map((o) => o.label)).toEqual([
       "Singapore GST · Singapore",
+    ]);
+  });
+});
+
+describe("accountsAdded", () => {
+  it("lists the roles the registration was never given an account for, in the pack's order", () => {
+    expect(accountsAdded(NEWER_GST, GST).map((a) => a.suggested_number)).toEqual([
+      "1410",
+      "1420",
+      "1430",
+    ]);
+    expect(accountsAdded(PACKS[0], GST)).toEqual([]);
+    expect(accountsAdded(undefined, GST)).toEqual([]);
+    const mapped = { ...GST, account_map: { ...GST.account_map, CGST_INPUT: "1415" } };
+    expect(accountsAdded(NEWER_GST, mapped).map((a) => a.role)).toEqual([
+      "SGST_INPUT",
+      "IGST_INPUT",
     ]);
   });
 });
@@ -148,8 +213,36 @@ describe("TaxRegistrations", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Update" }));
     const dialog = await screen.findByRole("dialog", { name: "Update India GST" });
     expect(within(dialog).getByText(/from version 2026.1.0/)).toBeInTheDocument();
+    expect(within(dialog).queryByRole("list", { name: "Accounts added" })).not.toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: "Update" }));
     await waitFor(() => expect(upgrade).toHaveBeenCalledWith("reg-1", expect.any(String)));
+  });
+
+  it("says both things the India update changes and names the accounts it adds before it runs", async () => {
+    reads([{ ...GST, update_available: true }], true, [NEWER_GST, PACKS[1]!]);
+    const upgrade = vi.spyOn(taxV2Api, "upgradeRegistration").mockResolvedValue(OK);
+    mount();
+    await userEvent.click(await screen.findByRole("button", { name: "Update" }));
+    const dialog = await screen.findByRole("dialog", { name: "Update India GST" });
+    expect(
+      within(dialog).getByText(/from version 2026.1.0 to version 2026.2.0/),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/chooses the rate from each item's tax category/),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/posts input tax on new bills to separate credit accounts/),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText(/Posted entries are unchanged/)).toBeInTheDocument();
+    const accounts = within(dialog).getByRole("list", { name: "Accounts added" });
+    expect(
+      within(accounts)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["1410 Input CGST credit", "1420 Input SGST/UTGST credit", "1430 Input IGST credit"]);
+    expect(upgrade).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Update" }));
+    await waitFor(() => expect(upgrade).toHaveBeenCalledTimes(1));
   });
 
   it("enables a registration for the country with an optional number", async () => {

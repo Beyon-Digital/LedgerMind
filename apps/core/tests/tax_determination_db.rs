@@ -158,7 +158,8 @@ db_case!(draft_preview_reads_back_what_was_settled);
 db_case!(p12_issue_recheck_is_fail_closed_leaves_nothing_and_converges);
 db_case!(p13_unresolved_never_posts_or_registers);
 db_case!(issue_stamps_freezes_and_checks_choices);
-db_case!(acceptance_against_the_fixture_pack);
+db_case!(acceptance_against_the_bundled_pack);
+db_case!(an_upgrade_turns_determination_on_and_leaves_history);
 db_case!(p17_ai_tax_choices_are_visible_and_gated);
 db_case!(ai_draft_tools_say_what_the_books_settled);
 

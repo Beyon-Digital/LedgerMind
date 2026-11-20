@@ -1002,8 +1002,10 @@ mod tests {
         /// the input account through the account map (else the role's
         /// suggested number), and an input role that is undeclared or not an
         /// `ASSET` is refused with a named reason, in the descriptor and in
-        /// the stored rows. No bundled descriptor declares an input role or
-        /// rate selection yet (the `2026.2.0` revisions are later slices).
+        /// the stored rows. Of the bundled descriptors only `in-gst 2026.2.0`
+        /// declares rate selection (and it declares input roles), and every
+        /// bundled descriptor validates and materializes identically from its
+        /// compiled form and from the registry's stored rows.
         #[test]
         fn p6_input_roles_round_trip(pack in arb_pack(), pick in any::<prop::sample::Index>(), mapped in prop::option::of("[0-9]{4}")) {
             prop_assume!(validate_pack(&pack).is_ok());
@@ -1058,12 +1060,38 @@ mod tests {
             }
 
             for bundled in builtin_packs() {
-                prop_assert!(!crate::tax::pack::declares_rate_selection(&bundled), "{}", bundled.pack_id);
+                let determining = bundled.pack_id == "in-gst" && bundled.version == "2026.2.0";
+                prop_assert_eq!(
+                    crate::tax::pack::declares_rate_selection(&bundled),
+                    determining,
+                    "{}",
+                    bundled.pack_id
+                );
                 let has_input_role = bundled.jurisdictions.iter()
                     .flat_map(|j| &j.codes)
                     .flat_map(|t| &t.components)
                     .any(|c| c.input_account_role.is_some());
-                prop_assert!(!has_input_role, "{}", bundled.pack_id);
+                prop_assert!(has_input_role || !determining, "{}", bundled.pack_id);
+                prop_assert!(validate_pack(&bundled).is_ok(), "{}", bundled.pack_id);
+                for j in &bundled.jurisdictions {
+                    // A registry install carries one jurisdiction of the pack.
+                    let mut compiled = bundled.clone();
+                    compiled.jurisdictions.retain(|k| k.id == j.id);
+                    let stored = StoredPack::from_manifest(
+                        &parse_manifest(&bundled_manifest(&bundled, &j.id).unwrap()).unwrap(),
+                    )
+                    .unwrap();
+                    let runtime = assemble(&stored).unwrap();
+                    prop_assert_eq!(&runtime, &compiled);
+                    for on in [None, Some("2024-01-01"), Some("2026-01-01")] {
+                        let from_runtime = crate::tax::pack::materialize(&runtime, &j.id, &HashMap::new(), on).unwrap();
+                        let from_compiled = crate::tax::pack::materialize(&bundled, &j.id, &HashMap::new(), on).unwrap();
+                        prop_assert_eq!(
+                            serde_json::to_value(&from_runtime).unwrap(),
+                            serde_json::to_value(&from_compiled).unwrap()
+                        );
+                    }
+                }
             }
         }
 

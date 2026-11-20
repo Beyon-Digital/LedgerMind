@@ -772,22 +772,7 @@ async fn assert_stamped(
 pub async fn p1_stamp_fidelity(reg: &DbRegistry, t: &Tenant) {
     // A real India registration: its codes carry pack, version and
     // registration, so the check sees both kinds of code.
-    committed(
-        tax_cmd::enable(
-            reg,
-            &t.ctx,
-            "p1-enable-in-gst",
-            EnableRequest {
-                pack_id: "in-gst".into(),
-                jurisdiction: "IN".into(),
-                registration_number: "27AAPFU0939F1ZV".into(),
-                account_map: Default::default(),
-            },
-        )
-        .await
-        .expect("enable in-gst"),
-        "enable in-gst",
-    );
+    enable_previous_india(reg, t).await;
     let codes: Vec<String> = ["HA18", "HA7", "HAINC", "GST18", "IGST18", "EXP0"]
         .iter()
         .map(|c| c.to_string())
@@ -1515,22 +1500,7 @@ async fn assert_void_mirror(
 /// mix a registered code, which carries pack and registration, and a
 /// hand-made one, which carries neither.
 pub async fn void_mirror_negates_the_marker(reg: &DbRegistry, t: &Tenant) {
-    committed(
-        tax_cmd::enable(
-            reg,
-            &t.ctx,
-            "void-enable-in-gst",
-            EnableRequest {
-                pack_id: "in-gst".into(),
-                jurisdiction: "IN".into(),
-                registration_number: "27AAPFU0939F1ZV".into(),
-                account_map: Default::default(),
-            },
-        )
-        .await
-        .expect("enable in-gst"),
-        "enable in-gst",
-    );
+    enable_previous_india(reg, t).await;
     let codes: Vec<String> = ["GST18", "HA18"].iter().map(|c| c.to_string()).collect();
     let lines = || {
         [(0, Some(true)), (1, Some(false)), (0, None)]
@@ -1970,7 +1940,7 @@ async fn p4_enable(
 /// registration, and the jurisdiction filter partitions the unfiltered rows.
 pub async fn p4_report_reconciles_with_document_tax(reg: &DbRegistry, t: &Tenant) {
     activate_canonical_lane(reg, t).await;
-    let r1 = p4_enable(reg, t, "in-gst", "IN", "27AAPFU0939F1ZV").await;
+    let r1 = enable_previous_india(reg, t).await;
     let r2 = p4_enable(reg, t, "uk-vat", "GB", "GB123456789").await;
     // Hand-made codes under each registration, so the documents are in force
     // on every generated date.
@@ -2749,33 +2719,37 @@ const HOME_GSTIN: &str = "27AAPFU0939F1ZV";
 /// case depends on the clock.
 const TAX_DATE: &str = "2026-06-15";
 
-fn fixture_descriptor() -> core_lib::tax::PackDescriptor {
-    parse_pack(include_str!("../fixtures/in-gst-2026.2.0.json")).expect("fixture pack")
-}
-
-/// Install the candidate `in-gst 2026.2.0` descriptor (the fixture) through
-/// the reviewed-install gate and enable the India registration on it: from
-/// then on the entity has a determining registration (home state `27`).
+/// Enable the India registration on the bundled `in-gst 2026.2.0`: from then
+/// on the entity has a determining registration (home state `27`).
 pub async fn enable_determining_india(reg: &DbRegistry, t: &Tenant) -> String {
-    install_fixture_pack(reg, t).await;
     p4_enable(reg, t, "in-gst", "IN", HOME_GSTIN).await
 }
 
-/// Install the candidate `in-gst 2026.2.0` descriptor (the fixture) through the
-/// reviewed-install gate, so a registration enabled or upgraded from then on
-/// pins it.
-async fn install_fixture_pack(reg: &DbRegistry, t: &Tenant) {
+/// The revision the bundle replaced, as every existing workspace holds it
+/// until a person upgrades: it chooses no rate from the item.
+fn previous_india_descriptor() -> core_lib::tax::PackDescriptor {
+    parse_pack(include_str!("../fixtures/in-gst-2026.1.0.json")).expect("previous pack")
+}
+
+/// Enable the India registration on `in-gst 2026.1.0`, the way a workspace
+/// that registered before `2026.2.0` was bundled holds it. The registry gets
+/// the old revision first, and the registration is enabled before any tax
+/// command or read seeds the bundle into the entity (document drafting never
+/// does), so it pins `2026.1.0`; the bundled `2026.2.0` is installed by the
+/// next tax command or read, after which the registration only has an upgrade
+/// available.
+pub async fn enable_previous_india(reg: &DbRegistry, t: &Tenant) -> String {
     let manifest = store::export_manifest(
-        &fixture_descriptor(),
+        &previous_india_descriptor(),
         "IN",
         &ExportOptions {
-            source_ref: "test:in-gst-2026.2.0",
-            source_label: "Fixture",
+            source_ref: "test:in-gst-2026.1.0",
+            source_label: "Previous revision",
             accessed_on: "2026-11-20",
             reviewed: true,
         },
     )
-    .expect("export fixture");
+    .expect("export previous revision");
     let conn = reg.dedicated_tenant_pool_connection().await.expect("conn");
     let tx = conn.begin().await.expect("begin");
     tx.execute_unprepared(&format!(
@@ -2792,8 +2766,27 @@ async fn install_fixture_pack(reg: &DbRegistry, t: &Tenant) {
         chrono::Utc::now().date_naive(),
     )
     .await
-    .expect("install fixture pack");
+    .expect("install previous revision");
+    let change = core_lib::tax::registrations::enable_tx(
+        &tx,
+        &t.tctx.tenant_id,
+        Some(t.ctx.entity_id()),
+        &EnableRequest {
+            pack_id: "in-gst".into(),
+            jurisdiction: "IN".into(),
+            registration_number: HOME_GSTIN.into(),
+            account_map: Default::default(),
+        },
+        core_lib::tax::registrations::EnableMode::Explicit,
+    )
+    .await
+    .expect("enable on the previous revision");
+    assert_eq!(
+        change.registration.pack_version, "2026.1.0",
+        "the registration must pin the revision before the bundle"
+    );
     tx.commit().await.expect("commit");
+    change.registration.id
 }
 
 /// A valid GSTIN in `state` (two digits): the check character is found by
@@ -3949,8 +3942,8 @@ async fn oracle(
 /// Validates: Requirements 1.2, 6.4, 6.6.
 ///
 /// For a tenant with no registration, and for the same tenant once it only
-/// holds registrations that choose no rate from the item (the bundled
-/// `in-gst 2026.1.0` and `uk-vat`), and any invoice or bill with or without
+/// holds registrations that choose no rate from the item (`in-gst 2026.1.0`,
+/// which it has not upgraded, and `uk-vat`), and any invoice or bill with or without
 /// explicit codes, every line is `NOT_DETERMINED` with the caller's own code
 /// and the record `no_determining_registration`; its computed columns, the
 /// issued tax rows and the header's tax equal what the calculator gives for
@@ -3974,7 +3967,7 @@ pub async fn p20_non_determining_tenants_are_unchanged(reg: &DbRegistry, t: &Ten
             // From the middle of the run on, the tenant also holds
             // registrations that are not determining.
             if seen.fetch_add(1, Ordering::SeqCst) == 50 {
-                p4_enable(reg, t, "in-gst", "IN", HOME_GSTIN).await;
+                enable_previous_india(reg, t).await;
                 p4_enable(reg, t, "uk-vat", "GB", "GB123456789").await;
             }
             let kind = if bill {
@@ -6280,10 +6273,10 @@ pub async fn issue_stamps_freezes_and_checks_choices(reg: &DbRegistry, t: &Tenan
         .expect("a mirrored note issues whatever the window of its code");
 }
 
-/// Requirements 4.1 to 4.7 and 5.1 to 5.4 end to end against the fixture pack
-/// (the `in-gst 2026.2.0` candidate), the acceptance scenario of the slice: a
-/// Maharashtra registration is upgraded after a bill was posted under
-/// `2026.1.0`; sales to a Maharashtra and a Karnataka customer settle to
+/// Requirements 4.1 to 4.7, 5.1 to 5.4, 6.4 and 6.5 end to end against the
+/// bundled `in-gst 2026.2.0`, the acceptance scenario of the slices: a
+/// Maharashtra registration pinned to `2026.1.0` is upgraded after a bill was
+/// posted under it; sales to a Maharashtra and a Karnataka customer settle to
 /// CGST + SGST and IGST with no code chosen, stamped with the registration,
 /// pack version, supply and place of supply on rows and journal lines; a USD
 /// export is zero-rated and its book amounts are in INR; a bill from a
@@ -6292,9 +6285,9 @@ pub async fn issue_stamps_freezes_and_checks_choices(reg: &DbRegistry, t: &Tenan
 /// the bill posted before the upgrade reverses on the payable accounts that bill
 /// used; a credit note mirrors its invoice; a void nets its invoice; and the tax
 /// report per registration equals the line-tax book sums to the paisa.
-pub async fn acceptance_against_the_fixture_pack(reg: &DbRegistry, t: &Tenant) {
+pub async fn acceptance_against_the_bundled_pack(reg: &DbRegistry, t: &Tenant) {
     activate_canonical_lane(reg, t).await;
-    let registration = p4_enable(reg, t, "in-gst", "IN", HOME_GSTIN).await;
+    let registration = enable_previous_india(reg, t).await;
     let mut entries: Vec<P4Entry> = Vec::new();
     let day = 14u32; // POST_DATE
 
@@ -6319,9 +6312,8 @@ pub async fn acceptance_against_the_fixture_pack(reg: &DbRegistry, t: &Tenant) {
     );
     entries.extend(p4_entries(reg, t, old_bill, 1, day, true, None).await);
 
-    // The upgrade moves the registration to the determining version and
-    // creates the three input accounts.
-    install_fixture_pack(reg, t).await;
+    // The upgrade moves the registration to the bundled determining version
+    // and creates the three input accounts.
     committed(
         tax_cmd::upgrade(
             reg,
@@ -6564,6 +6556,193 @@ pub async fn acceptance_against_the_fixture_pack(reg: &DbRegistry, t: &Tenant) {
         assert_eq!(collected, Decimal::ZERO, "{registration_filter:?}");
         assert_eq!(paid, Decimal::new(3_600_000, 4), "{registration_filter:?}");
     }
+}
+
+/// Everything a posted document keeps, as one digest: its journal lines, its
+/// tax rows and its frozen snapshot, row by row.
+async fn posted_digest(reg: &DbRegistry, t: &Tenant, header_id: Uuid) -> String {
+    let journal = header_journal(reg, t, header_id, "journal_id").await;
+    scalar(
+        reg,
+        &t.schema,
+        &format!(
+            "SELECT md5(\
+               COALESCE((SELECT string_agg(l::text, '|' ORDER BY l::text) \
+                           FROM book_journal_lines l WHERE l.journal_id = '{journal}'), '') \
+               || COALESCE((SELECT string_agg(x::text, '|' ORDER BY x::text) \
+                           FROM commercial_line_taxes x WHERE x.header_id = '{header_id}'), '') \
+               || COALESCE((SELECT payload::text FROM commercial_document_snapshots \
+                           WHERE header_id = '{header_id}'), '')) AS v"
+        ),
+    )
+    .await
+}
+
+/// Requirements 6.4 and 6.5: the bundled `in-gst 2026.2.0` changes nothing
+/// until a person upgrades, and the upgrade turns determination on without
+/// touching history.
+///
+/// A registration pinned to `2026.1.0` keeps behaving as before once the
+/// bundle is in the registry: the registration is shown with an upgrade
+/// available, an item in `gst-18` with no code chosen is `NOT_DETERMINED` and
+/// issues untaxed, a bill with an explicit code posts input tax to the payable
+/// accounts. The upgrade creates the input accounts 1410, 1420 and 1430 and
+/// says so; the posted bill's journal lines, tax rows and snapshot are
+/// byte-identical afterwards, a draft saved before the upgrade still issues as
+/// saved, and new drafts are determined (an item with no category is
+/// unresolved and refused at issue).
+pub async fn an_upgrade_turns_determination_on_and_leaves_history(reg: &DbRegistry, t: &Tenant) {
+    activate_canonical_lane(reg, t).await;
+    let registration = enable_previous_india(reg, t).await;
+    let c = cast(reg, t).await;
+
+    // The bundle reaches the registry on the next tax read; the registration
+    // stays where it was and only offers the upgrade.
+    let listed = core_lib::tax::registrations::list_registrations(reg, &t.tctx, false)
+        .await
+        .expect("list registrations");
+    let mine = listed
+        .iter()
+        .find(|r| r.id == registration)
+        .expect("the registration is listed");
+    assert_eq!(mine.pack_version, "2026.1.0");
+    assert!(mine.update_available, "the bundled 2026.2.0 is on offer");
+
+    // Not determining: no code chosen is no tax, and nothing is refused.
+    let (unchosen, unchosen_version) = draft(
+        reg,
+        t,
+        tdraft(
+            t,
+            DocumentKind::Invoice,
+            c.same_state,
+            vec![tline(Some(c.service_18), None)],
+        ),
+    )
+    .await;
+    let saved = typed_lines(reg, t, unchosen).await;
+    assert_eq!(source_of(&saved[0]), TaxSource::NotDetermined);
+    assert_eq!(saved[0].tax_code, None);
+    assert_eq!(saved[0].tax_amount, Decimal::ZERO);
+    let (sold, sold_version) = draft(
+        reg,
+        t,
+        tdraft(
+            t,
+            DocumentKind::Invoice,
+            c.same_state,
+            vec![tline(Some(c.service_18), None)],
+        ),
+    )
+    .await;
+    issue(reg, t, sold, sold_version, None).await;
+    assert!(typed_line_taxes(reg, t, sold).await.is_empty());
+
+    // An explicit code on a bill posts input tax to the payable accounts.
+    let (bill, bill_version) = draft(
+        reg,
+        t,
+        tdraft(
+            t,
+            DocumentKind::Bill,
+            c.same_state,
+            vec![tline(Some(c.service_18), Some("GST18"))],
+        ),
+    )
+    .await;
+    issue(reg, t, bill, bill_version, None).await;
+    let posted = tax_shape(reg, t, bill).await;
+    assert_eq!(posted.len(), 2);
+    assert!(
+        posted.iter().all(|s| s.3.starts_with("21")),
+        "the pinned pack posts input tax on payable accounts: {posted:?}"
+    );
+    let digest = posted_digest(reg, t, bill).await;
+    let no_input_accounts = "SELECT count(*)::text AS v FROM chart_of_accounts \
+                             WHERE account_number IN ('1410', '1420', '1430')";
+    assert_eq!(count(reg, &t.schema, no_input_accounts).await, 0);
+
+    // The upgrade creates the three input accounts and names them.
+    let upgraded = committed(
+        tax_cmd::upgrade(
+            reg,
+            &t.ctx,
+            &key("upgrade"),
+            core_lib::tax::commands::RegistrationRef {
+                registration_id: registration.clone(),
+            },
+        )
+        .await
+        .expect("upgrade"),
+        "upgrade",
+    );
+    assert_eq!(upgraded["registration"]["action"], "upgraded");
+    assert_eq!(
+        upgraded["registration"]["registration"]["pack_version"],
+        "2026.2.0"
+    );
+    assert_eq!(
+        upgraded["registration"]["registration"]["upgraded_from_version"],
+        "2026.1.0"
+    );
+    assert_eq!(
+        upgraded["registration"]["registration"]["update_available"],
+        false
+    );
+    let mut created: Vec<String> = upgraded["registration"]["accounts_created"]
+        .as_array()
+        .expect("accounts_created")
+        .iter()
+        .map(|a| a.as_str().expect("account").to_string())
+        .collect();
+    created.sort();
+    assert_eq!(created, ["1410", "1420", "1430"]);
+    assert_eq!(count(reg, &t.schema, no_input_accounts).await, 3);
+
+    // History is untouched, and a draft saved before the upgrade issues as
+    // it was saved.
+    assert_eq!(posted_digest(reg, t, bill).await, digest);
+    assert_eq!(tax_shape(reg, t, bill).await, posted);
+    issue(reg, t, unchosen, unchosen_version, None).await;
+    assert!(typed_line_taxes(reg, t, unchosen).await.is_empty());
+
+    // From now on drafts are determined from the item and the place of supply.
+    let (fresh, fresh_version) = draft(
+        reg,
+        t,
+        tdraft(
+            t,
+            DocumentKind::Invoice,
+            c.same_state,
+            vec![tline(Some(c.service_18), None)],
+        ),
+    )
+    .await;
+    let determined = typed_lines(reg, t, fresh).await;
+    assert_eq!(source_of(&determined[0]), TaxSource::Determined);
+    assert_eq!(determined[0].tax_code.as_deref(), Some("GST18"));
+    issue(reg, t, fresh, fresh_version, None).await;
+    assert_eq!(typed_line_taxes(reg, t, fresh).await.len(), 2);
+
+    let (open, open_version) = draft(
+        reg,
+        t,
+        tdraft(
+            t,
+            DocumentKind::Invoice,
+            c.same_state,
+            vec![tline(Some(c.service_unknown), None)],
+        ),
+    )
+    .await;
+    assert_eq!(
+        source_of(&typed_lines(reg, t, open).await[0]),
+        TaxSource::Unresolved
+    );
+    assert_eq!(
+        try_issue(reg, t, open, open_version).await.unwrap_err(),
+        "tax_unresolved:1"
+    );
 }
 
 // ---------------------------------------------------------------------------

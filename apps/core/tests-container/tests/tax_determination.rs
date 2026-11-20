@@ -81,7 +81,11 @@ container_case!(
 );
 container_case!(p13_unresolved_never_posts_or_registers, "taxdet-p13");
 container_case!(issue_stamps_freezes_and_checks_choices, "taxdet-issue");
-container_case!(acceptance_against_the_fixture_pack, "taxdet-accept");
+container_case!(acceptance_against_the_bundled_pack, "taxdet-accept");
+container_case!(
+    an_upgrade_turns_determination_on_and_leaves_history,
+    "taxdet-upgrade"
+);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p16_tenant_isolation() {

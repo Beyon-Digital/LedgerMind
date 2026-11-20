@@ -1697,8 +1697,6 @@ async fn posted_claim_voids_through_correction_lifecycle() {
 /// nothing is refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn claim_bill_lines_are_source_attested_under_a_determining_registration() {
-    use sea_orm::TransactionTrait;
-
     if skip() {
         return;
     }
@@ -1724,39 +1722,7 @@ async fn claim_bill_lines_are_source_attested_under_a_determining_registration()
     .await
     .unwrap();
 
-    // A determining India registration: the candidate `in-gst 2026.2.0`.
-    let pack =
-        core_lib::tax::pack::parse_pack(include_str!("../../tests/fixtures/in-gst-2026.2.0.json"))
-            .expect("fixture pack");
-    let manifest = core_lib::tax::store::export_manifest(
-        &pack,
-        "IN",
-        &core_lib::tax::store::ExportOptions {
-            source_ref: "test:in-gst-2026.2.0",
-            source_label: "Fixture",
-            accessed_on: "2026-11-20",
-            reviewed: true,
-        },
-    )
-    .expect("manifest");
-    let conn = fx.harness.pool_conn().await;
-    let tx = conn.begin().await.expect("begin");
-    tx.execute_unprepared(&format!(
-        "SET LOCAL search_path TO \"{}\", public",
-        fx.tenant.schema
-    ))
-    .await
-    .expect("search_path");
-    core_lib::finance::extensions::install::install_reviewed_pack_tx(
-        &tx,
-        fx.owner_ctx.entity_id(),
-        &manifest,
-        "claims-taxdet-test",
-        chrono::Utc::now().date_naive(),
-    )
-    .await
-    .expect("install pack");
-    tx.commit().await.expect("commit");
+    // A determining India registration: the bundled `in-gst 2026.2.0`.
     let enabled = core_lib::tax::commands::enable(
         &fx.harness.registry,
         &fx.owner_ctx,

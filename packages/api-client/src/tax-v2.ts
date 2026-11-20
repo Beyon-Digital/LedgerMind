@@ -84,6 +84,14 @@ export interface SaveTaxProfileInput {
   registration_number?: string | null;
 }
 
+/** An account a pack needs in the chart, by the role its codes post to. */
+export interface TaxAccountRole {
+  role: string;
+  suggested_number: string;
+  suggested_name: string;
+  account_type: string;
+}
+
 /** A pack family offered to this workspace, with its active jurisdictions. */
 export interface TaxPack {
   pack_id: string;
@@ -94,6 +102,8 @@ export interface TaxPack {
   notes: string | null;
   /** Statewide or base rates only; combined or local rates may differ. */
   approximate: boolean;
+  /** The accounts this version posts to, by role. */
+  account_roles: TaxAccountRole[];
   jurisdictions: Array<{
     id: string;
     name: string;
@@ -109,6 +119,8 @@ export interface TaxRegistration {
   pack_version: string;
   jurisdiction: string;
   registration_number: string;
+  /** The account number each pack role was given when the registration was enabled or last updated. */
+  account_map: Record<string, string>;
   is_active: boolean;
   display_name: string | null;
   registration_label: string | null;
