@@ -2732,18 +2732,31 @@ fn previous_india_descriptor() -> core_lib::tax::PackDescriptor {
 }
 
 /// Enable the India registration on `in-gst 2026.1.0`, the way a workspace
-/// that registered before `2026.2.0` was bundled holds it. The registry gets
-/// the old revision first, and the registration is enabled before any tax
-/// command or read seeds the bundle into the entity (document drafting never
-/// does), so it pins `2026.1.0`; the bundled `2026.2.0` is installed by the
-/// next tax command or read, after which the registration only has an upgrade
-/// available.
+/// that registered before `2026.2.0` was bundled holds it (see
+/// [`enable_on_previous_revision`]).
 pub async fn enable_previous_india(reg: &DbRegistry, t: &Tenant) -> String {
+    enable_on_previous_revision(reg, t, &previous_india_descriptor(), "IN", HOME_GSTIN).await
+}
+
+/// Enable a registration on the revision a bundled pack had before its
+/// `2026.2.0`, the way a workspace that registered earlier holds it. The
+/// registry gets the old revision first, and the registration is enabled
+/// before any tax command or read seeds the bundle into the entity (document
+/// drafting never does), so it pins `2026.1.0`; the bundled `2026.2.0` is
+/// installed by the next tax command or read, after which the registration
+/// only has an upgrade available.
+async fn enable_on_previous_revision(
+    reg: &DbRegistry,
+    t: &Tenant,
+    previous: &core_lib::tax::PackDescriptor,
+    jurisdiction: &str,
+    registration_number: &str,
+) -> String {
     let manifest = store::export_manifest(
-        &previous_india_descriptor(),
-        "IN",
+        previous,
+        jurisdiction,
         &ExportOptions {
-            source_ref: "test:in-gst-2026.1.0",
+            source_ref: &format!("test:{}-{}", previous.pack_id, previous.version),
             source_label: "Previous revision",
             accessed_on: "2026-11-20",
             reviewed: true,
@@ -2772,9 +2785,9 @@ pub async fn enable_previous_india(reg: &DbRegistry, t: &Tenant) -> String {
         &t.tctx.tenant_id,
         Some(t.ctx.entity_id()),
         &EnableRequest {
-            pack_id: "in-gst".into(),
-            jurisdiction: "IN".into(),
-            registration_number: HOME_GSTIN.into(),
+            pack_id: previous.pack_id.clone(),
+            jurisdiction: jurisdiction.into(),
+            registration_number: registration_number.into(),
             account_map: Default::default(),
         },
         core_lib::tax::registrations::EnableMode::Explicit,
@@ -2782,7 +2795,7 @@ pub async fn enable_previous_india(reg: &DbRegistry, t: &Tenant) -> String {
     .await
     .expect("enable on the previous revision");
     assert_eq!(
-        change.registration.pack_version, "2026.1.0",
+        change.registration.pack_version, previous.version,
         "the registration must pin the revision before the bundle"
     );
     tx.commit().await.expect("commit");
@@ -3943,8 +3956,9 @@ async fn oracle(
 ///
 /// For a tenant with no registration, and for the same tenant once it only
 /// holds registrations that choose no rate from the item (`in-gst 2026.1.0`,
-/// which it has not upgraded, and `uk-vat`), and any invoice or bill with or without
-/// explicit codes, every line is `NOT_DETERMINED` with the caller's own code
+/// which it has not upgraded, and each of the other bundled `2026.2.0` packs:
+/// `eu-vat`, `uk-vat`, `gcc-vat`, `au-nz-gst` and `us-sales-tax`), and any
+/// invoice or bill with or without explicit codes, every line is `NOT_DETERMINED` with the caller's own code
 /// and the record `no_determining_registration`; its computed columns, the
 /// issued tax rows and the header's tax equal what the calculator gives for
 /// those codes; the draft header's detail stays empty; "no tax" and a code
@@ -3968,7 +3982,7 @@ pub async fn p20_non_determining_tenants_are_unchanged(reg: &DbRegistry, t: &Ten
             // registrations that are not determining.
             if seen.fetch_add(1, Ordering::SeqCst) == 50 {
                 enable_previous_india(reg, t).await;
-                p4_enable(reg, t, "uk-vat", "GB", "GB123456789").await;
+                enable_other_packs(reg, t).await;
             }
             let kind = if bill {
                 DocumentKind::Bill
@@ -6859,6 +6873,461 @@ pub async fn re_enabling_a_registration_keeps_its_pinned_version(reg: &DbRegistr
             .is_err(),
         "2026.1.0 declares no input-tax role"
     );
+}
+
+// ---------------------------------------------------------------------------
+// slice 10: the other bundled pack revisions (requirement 6.6)
+// ---------------------------------------------------------------------------
+
+/// A bundled pack other than `in-gst`, the registration the cases enable on
+/// it, one of its codes, and the account that code's tax posts to on a sale
+/// and on a purchase under `2026.2.0`.
+struct OtherPack {
+    pack: &'static str,
+    jurisdiction: &'static str,
+    number: &'static str,
+    code: &'static str,
+    on_sale: &'static str,
+    on_purchase: &'static str,
+}
+
+/// The VAT and GST packs recover purchase tax on `1400`; `us-sales-tax` names
+/// no input role, so a purchase stays on the payable account.
+const OTHER_PACKS: [OtherPack; 5] = [
+    OtherPack {
+        pack: "eu-vat",
+        jurisdiction: "DE",
+        number: "DE123456789",
+        code: "VAT-DE-STD",
+        on_sale: "2200",
+        on_purchase: "1400",
+    },
+    OtherPack {
+        pack: "uk-vat",
+        jurisdiction: "GB",
+        number: "GB123456789",
+        code: "VAT-GB-STD",
+        on_sale: "2200",
+        on_purchase: "1400",
+    },
+    OtherPack {
+        pack: "gcc-vat",
+        jurisdiction: "AE",
+        number: "100000000000003",
+        code: "VAT-AE-5",
+        on_sale: "2200",
+        on_purchase: "1400",
+    },
+    OtherPack {
+        pack: "au-nz-gst",
+        jurisdiction: "AU",
+        number: "51824753556",
+        code: "GST-AU-10",
+        on_sale: "2210",
+        on_purchase: "1400",
+    },
+    OtherPack {
+        pack: "us-sales-tax",
+        jurisdiction: "US-CA",
+        number: "CA-123",
+        code: "SALES-US-CA",
+        on_sale: "2300",
+        on_purchase: "2300",
+    },
+];
+
+/// Enable a registration on each of [`OTHER_PACKS`] (the bundled
+/// `2026.2.0` of each).
+async fn enable_other_packs(reg: &DbRegistry, t: &Tenant) {
+    for p in &OTHER_PACKS {
+        p4_enable(reg, t, p.pack, p.jurisdiction, p.number).await;
+    }
+}
+
+/// `uk-vat 2026.1.0`, the revision the bundle replaced.
+fn previous_britain_descriptor() -> core_lib::tax::PackDescriptor {
+    parse_pack(include_str!("../fixtures/uk-vat-2026.1.0.json")).expect("previous pack")
+}
+
+/// The tax of one issued document, as `(account, direction)` per tax line of
+/// the journal and per line-tax row, which must agree.
+async fn posted_tax_accounts(
+    reg: &DbRegistry,
+    t: &Tenant,
+    header_id: Uuid,
+) -> Vec<(String, String)> {
+    let rows: Vec<(String, String)> = tax_shape(reg, t, header_id)
+        .await
+        .into_iter()
+        .map(|s| (s.3.split('@').next().unwrap().to_string(), s.4))
+        .collect();
+    let journal: Vec<(String, String)> = tax_postings(reg, t, header_id)
+        .await
+        .into_iter()
+        .map(|p| (p.0, p.3))
+        .collect();
+    assert_eq!(
+        rows, journal,
+        "the rows and the journal post to one account"
+    );
+    rows
+}
+
+/// Requirement 6.6: the other bundled packs choose no rate, and post by their
+/// roles.
+///
+/// With a registration on each of the five other bundled packs, an item with
+/// no code chosen is `NOT_DETERMINED` and untaxed and nothing is refused, and
+/// a pack's own code on an invoice or a bill is kept as the caller's
+/// (`NOT_DETERMINED`, the record `no_determining_registration`) with the
+/// tax the calculator gives for it. A sale posts to the pack's payable
+/// account. A purchase posts to `1400` for every VAT and GST pack and to the
+/// payable account for `us-sales-tax`, which names no input role; the debit
+/// note correcting each purchase reverses on the same account.
+pub async fn every_other_bundled_pack_chooses_no_rate_and_posts_by_its_roles(
+    reg: &DbRegistry,
+    t: &Tenant,
+) {
+    activate_canonical_lane(reg, t).await;
+    let c = cast(reg, t).await;
+    enable_other_packs(reg, t).await;
+
+    for kind in [DocumentKind::Invoice, DocumentKind::Bill] {
+        let (id, version) = draft(
+            reg,
+            t,
+            tdraft(t, kind, c.same_state, vec![tline(Some(c.service_18), None)]),
+        )
+        .await;
+        let line = &typed_lines(reg, t, id).await[0];
+        assert_eq!(source_of(line), TaxSource::NotDetermined);
+        assert_eq!(line.tax_code, None);
+        assert_eq!(line.tax_amount, Decimal::ZERO);
+        issue(reg, t, id, version, None).await;
+        assert!(typed_line_taxes(reg, t, id).await.is_empty());
+    }
+
+    for p in &OTHER_PACKS {
+        for kind in [DocumentKind::Invoice, DocumentKind::Bill] {
+            let specs = vec![tline(Some(c.service_18), Some(p.code))];
+            let expected = oracle(reg, t, &specs).await;
+            let (id, version) = draft(reg, t, tdraft(t, kind, c.same_state, specs)).await;
+            let line = &typed_lines(reg, t, id).await[0];
+            let who = format!("{} {kind:?}", p.pack);
+            assert_eq!(source_of(line), TaxSource::NotDetermined, "{who}");
+            assert_eq!(line.tax_code.as_deref(), Some(p.code), "{who}");
+            assert_eq!(
+                line.tax_determination,
+                Some(serde_json::json!({"reason": "no_determining_registration"})),
+                "{who}"
+            );
+            assert_eq!(line.tax_amount, expected.lines[0].tax, "{who}");
+            assert!(line.tax_amount > Decimal::ZERO, "{who}");
+            issue(reg, t, id, version, None).await;
+
+            let want = match kind {
+                DocumentKind::Invoice => (p.on_sale, "OUTPUT"),
+                _ => (p.on_purchase, "INPUT"),
+            };
+            assert_eq!(
+                posted_tax_accounts(reg, t, id).await,
+                [(want.0.to_string(), want.1.to_string())],
+                "{who}"
+            );
+            let rows = typed_line_taxes(reg, t, id).await;
+            assert_eq!(rows.len(), 1, "{who}");
+            assert_eq!(rows[0].tax_amount, expected.tax_total, "{who}");
+
+            // The note reverses where the document posted.
+            let note = correct(reg, t, id).await;
+            assert_eq!(
+                posted_tax_accounts(reg, t, note).await,
+                [(
+                    want.0.to_string(),
+                    if want.1 == "INPUT" { "INPUT" } else { "OUTPUT" }.to_string()
+                )],
+                "{who}: the correction"
+            );
+        }
+    }
+}
+
+/// Requirements 6.4 and 6.6: updating a registration to `uk-vat 2026.2.0`
+/// moves where new bills post their VAT, and nothing else.
+///
+/// A registration pinned to `2026.1.0` posts a bill's VAT to the payable
+/// account `2200`, and is offered the update. The update creates no account
+/// (the chart already has `1400`) and says so; the posted bill's journal
+/// lines, tax rows and snapshot are byte-identical afterwards, and so is the
+/// chart's `1400`. From then on a bill's explicit code posts its VAT to `1400`
+/// (a draft saved before the update included, since it posts when issued), a
+/// line with an item and no code is still `NOT_DETERMINED` and untaxed and
+/// is not refused, an invoice posts to `2200`, and the debit note on the bill
+/// posted before the update reverses on `2200` while the one on a new bill
+/// reverses on `1400`.
+pub async fn a_uk_vat_update_posts_new_bills_to_the_recoverable_account(
+    reg: &DbRegistry,
+    t: &Tenant,
+) {
+    activate_canonical_lane(reg, t).await;
+    let registration =
+        enable_on_previous_revision(reg, t, &previous_britain_descriptor(), "GB", "GB123456789")
+            .await;
+    let c = cast(reg, t).await;
+    let listed = core_lib::tax::registrations::list_registrations(reg, &t.tctx, false)
+        .await
+        .expect("list registrations");
+    let mine = listed
+        .iter()
+        .find(|r| r.id == registration)
+        .expect("the registration is listed");
+    assert_eq!(mine.pack_version, "2026.1.0");
+    assert!(mine.update_available, "the bundled 2026.2.0 is on offer");
+
+    let bill = |code: Option<&str>| {
+        tdraft(
+            t,
+            DocumentKind::Bill,
+            c.same_state,
+            vec![tline(Some(c.service_18), code)],
+        )
+    };
+    let (old_bill, old_version) = draft(reg, t, bill(Some("VAT-GB-STD"))).await;
+    issue(reg, t, old_bill, old_version, None).await;
+    let old_shape = tax_shape(reg, t, old_bill).await;
+    assert_eq!(
+        old_shape
+            .iter()
+            .map(|s| (s.1.as_str(), s.3.as_str(), s.4.as_str()))
+            .collect::<Vec<_>>(),
+        [("VAT-GB-STD", "2200@20", "INPUT")],
+        "the pinned revision posts purchase VAT on the payable account"
+    );
+    let saved_before = draft(reg, t, bill(Some("VAT-GB-STD"))).await;
+    let digest = posted_digest(reg, t, old_bill).await;
+    let chart = "SELECT account_number || ':' || account_name || ':' || account_type AS v \
+                 FROM chart_of_accounts WHERE account_number = '1400'";
+    let account_before = scalar(reg, &t.schema, chart).await;
+
+    let upgraded = committed(
+        tax_cmd::upgrade(
+            reg,
+            &t.ctx,
+            &key("upgrade-uk"),
+            core_lib::tax::commands::RegistrationRef {
+                registration_id: registration.clone(),
+            },
+        )
+        .await
+        .expect("upgrade"),
+        "upgrade",
+    );
+    assert_eq!(upgraded["registration"]["action"], "upgraded");
+    assert_eq!(
+        upgraded["registration"]["registration"]["pack_version"],
+        "2026.2.0"
+    );
+    assert_eq!(
+        upgraded["registration"]["registration"]["upgraded_from_version"],
+        "2026.1.0"
+    );
+    assert_eq!(
+        upgraded["registration"]["accounts_created"],
+        serde_json::json!([]),
+        "the chart already had 1400"
+    );
+    assert_eq!(scalar(reg, &t.schema, chart).await, account_before);
+    assert_eq!(posted_digest(reg, t, old_bill).await, digest);
+    assert_eq!(tax_shape(reg, t, old_bill).await, old_shape);
+
+    // The draft saved before the update posts when it is issued.
+    issue(reg, t, saved_before.0, saved_before.1, None).await;
+    assert_eq!(
+        posted_tax_accounts(reg, t, saved_before.0).await,
+        [("1400".to_string(), "INPUT".to_string())]
+    );
+
+    // New bills: the explicit code is honoured and posts to 1400; the same
+    // amount, rate and code as before the update.
+    let (new_bill, new_version) = draft(reg, t, bill(Some("VAT-GB-STD"))).await;
+    let line = &typed_lines(reg, t, new_bill).await[0];
+    assert_eq!(source_of(line), TaxSource::NotDetermined);
+    assert_eq!(line.tax_code.as_deref(), Some("VAT-GB-STD"));
+    issue(reg, t, new_bill, new_version, None).await;
+    let new_shape = tax_shape(reg, t, new_bill).await;
+    assert_eq!(
+        new_shape
+            .iter()
+            .map(|s| (s.1.as_str(), s.3.as_str(), s.4.as_str(), s.5))
+            .collect::<Vec<_>>(),
+        [("VAT-GB-STD", "1400@20", "INPUT", old_shape[0].5)]
+    );
+    assert_eq!(
+        posted_tax_accounts(reg, t, new_bill).await,
+        [("1400".to_string(), "INPUT".to_string())]
+    );
+
+    // An item and no code is no tax, and is never refused.
+    let (plain, plain_version) = draft(reg, t, bill(None)).await;
+    let line = &typed_lines(reg, t, plain).await[0];
+    assert_eq!(source_of(line), TaxSource::NotDetermined);
+    assert_eq!(
+        (line.tax_code.as_deref(), line.tax_amount),
+        (None, Decimal::ZERO)
+    );
+    issue(reg, t, plain, plain_version, None).await;
+    assert!(typed_line_taxes(reg, t, plain).await.is_empty());
+
+    // A sale posts to the payable account.
+    let (sale, sale_version) = draft(
+        reg,
+        t,
+        tdraft(
+            t,
+            DocumentKind::Invoice,
+            c.same_state,
+            vec![tline(Some(c.service_18), Some("VAT-GB-STD"))],
+        ),
+    )
+    .await;
+    issue(reg, t, sale, sale_version, None).await;
+    assert_eq!(
+        posted_tax_accounts(reg, t, sale).await,
+        [("2200".to_string(), "OUTPUT".to_string())]
+    );
+
+    // A correction reverses where its original posted.
+    let on_old = correct(reg, t, old_bill).await;
+    assert!(typed_lines(reg, t, on_old)
+        .await
+        .iter()
+        .all(|l| l.tax_source == Some(TaxSource::Original)));
+    assert_eq!(
+        posted_tax_accounts(reg, t, on_old).await,
+        [("2200".to_string(), "INPUT".to_string())]
+    );
+    let on_new = correct(reg, t, new_bill).await;
+    assert_eq!(
+        posted_tax_accounts(reg, t, on_new).await,
+        [("1400".to_string(), "INPUT".to_string())]
+    );
+}
+
+/// Requirement 6.6: `us-sales-tax 2026.2.0` offers its codes on sales only.
+///
+/// A registration on it resolves its codes for an `OUTPUT` supply and when no
+/// direction is given, and none for an `INPUT` one, through the `tax/resolve`
+/// read and through the Copilot tool. An explicit code on a bill is still
+/// taken as written and posts to the payable account, with the calculator's
+/// amount, as it did before the revision; an item with no code on a bill is
+/// untaxed and not refused.
+pub async fn us_sales_tax_offers_no_purchase_codes_and_an_explicit_code_still_posts(
+    reg: &DbRegistry,
+    t: &Tenant,
+) {
+    use core_lib::tax::{resolve_tax, ResolveRequest};
+    activate_canonical_lane(reg, t).await;
+    let registration = p4_enable(reg, t, "us-sales-tax", "US-CA", "CA-123").await;
+    let c = cast(reg, t).await;
+    let ask = |direction: Option<&str>| ResolveRequest {
+        registration_id: Some(registration.clone()),
+        counterparty_country: Some("US".into()),
+        direction: direction.map(str::to_string),
+        document_date: Some("2026-11-19".into()),
+        ..Default::default()
+    };
+    let codes_for = |rows: Vec<core_lib::tax::ResolveRow>| -> Vec<String> {
+        rows.into_iter().map(|r| r.code.code).collect()
+    };
+    assert_eq!(
+        codes_for(
+            resolve_tax(reg, &t.tctx, &ask(Some("OUTPUT")))
+                .await
+                .expect("sale")
+        ),
+        ["SALES-US-CA"]
+    );
+    assert_eq!(
+        codes_for(
+            resolve_tax(reg, &t.tctx, &ask(None))
+                .await
+                .expect("no direction")
+        ),
+        ["SALES-US-CA"],
+        "an unknown direction removes nothing"
+    );
+    assert!(
+        resolve_tax(reg, &t.tctx, &ask(Some("INPUT")))
+            .await
+            .expect("purchase")
+            .is_empty(),
+        "no code is offered for a purchase"
+    );
+    let tool = core_lib::copilot::tools::invoke(
+        reg,
+        &t.tctx,
+        "resolve_tax",
+        serde_json::json!({
+            "registration_id": registration,
+            "counterparty_country": "US",
+            "document_date": "2026-11-19",
+            "direction": "INPUT",
+        }),
+        None,
+        None,
+    )
+    .await
+    .expect("resolve_tax tool");
+    assert!(tool.invoked, "{tool:?}");
+    assert_eq!(
+        tool.result.expect("result")["suggestions"],
+        serde_json::json!([])
+    );
+
+    // The caller's own code on a bill still posts, to the payable account.
+    let specs = vec![tline(Some(c.service_18), Some("SALES-US-CA"))];
+    let expected = oracle(reg, t, &specs).await;
+    let (bill, version) = draft(reg, t, tdraft(t, DocumentKind::Bill, c.same_state, specs)).await;
+    let line = &typed_lines(reg, t, bill).await[0];
+    assert_eq!(source_of(line), TaxSource::NotDetermined);
+    assert_eq!(line.tax_code.as_deref(), Some("SALES-US-CA"));
+    assert_eq!(line.tax_amount, expected.lines[0].tax);
+    assert_eq!(expected.lines[0].tax, Decimal::new(725_000, 4));
+    issue(reg, t, bill, version, None).await;
+    assert_eq!(
+        tax_shape(reg, t, bill)
+            .await
+            .iter()
+            .map(|s| (s.3.clone(), s.4.clone(), s.5))
+            .collect::<Vec<_>>(),
+        [(
+            "2300@7.25".to_string(),
+            "INPUT".to_string(),
+            expected.tax_total
+        )]
+    );
+    assert_eq!(
+        posted_tax_accounts(reg, t, bill).await,
+        [("2300".to_string(), "INPUT".to_string())]
+    );
+
+    let (plain, plain_version) = draft(
+        reg,
+        t,
+        tdraft(
+            t,
+            DocumentKind::Bill,
+            c.same_state,
+            vec![tline(Some(c.service_18), None)],
+        ),
+    )
+    .await;
+    assert_eq!(
+        source_of(&typed_lines(reg, t, plain).await[0]),
+        TaxSource::NotDetermined
+    );
+    issue(reg, t, plain, plain_version, None).await;
+    assert!(typed_line_taxes(reg, t, plain).await.is_empty());
 }
 
 // ---------------------------------------------------------------------------

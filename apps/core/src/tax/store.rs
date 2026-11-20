@@ -1002,10 +1002,13 @@ mod tests {
         /// the input account through the account map (else the role's
         /// suggested number), and an input role that is undeclared or not an
         /// `ASSET` is refused with a named reason, in the descriptor and in
-        /// the stored rows. Of the bundled descriptors only `in-gst 2026.2.0`
-        /// declares rate selection (and it declares input roles), and every
-        /// bundled descriptor validates and materializes identically from its
-        /// compiled form and from the registry's stored rows.
+        /// the stored rows. Every bundled pack is `2026.2.0`; of them only
+        /// `in-gst` declares rate selection (and it declares input roles),
+        /// each VAT and GST pack names its one recoverable `ASSET` role as the
+        /// input role of every component, `us-sales-tax` names none and limits
+        /// each template to `OUTPUT`, and every bundled descriptor validates
+        /// and materializes identically from its compiled form and from the
+        /// registry's stored rows.
         #[test]
         fn p6_input_roles_round_trip(pack in arb_pack(), pick in any::<prop::sample::Index>(), mapped in prop::option::of("[0-9]{4}")) {
             prop_assume!(validate_pack(&pack).is_ok());
@@ -1060,7 +1063,35 @@ mod tests {
             }
 
             for bundled in builtin_packs() {
-                let determining = bundled.pack_id == "in-gst" && bundled.version == "2026.2.0";
+                prop_assert_eq!(bundled.version.as_str(), "2026.2.0", "{}", bundled.pack_id);
+                let determining = bundled.pack_id == "in-gst";
+                let input_roles: Vec<Option<&str>> = bundled.jurisdictions.iter()
+                    .flat_map(|j| &j.codes)
+                    .flat_map(|t| &t.components)
+                    .map(|c| c.input_account_role.as_deref())
+                    .collect();
+                match bundled.pack_id.as_str() {
+                    "eu-vat" | "uk-vat" | "gcc-vat" | "au-nz-gst" => {
+                        let recoverable = if bundled.pack_id == "au-nz-gst" { "GST_RECOVERABLE" } else { "VAT_RECOVERABLE" };
+                        let assets: Vec<&str> = bundled.account_roles.iter()
+                            .filter(|r| r.account_type == "ASSET")
+                            .map(|r| r.role.as_str())
+                            .collect();
+                        prop_assert_eq!(assets, vec![recoverable], "{}", bundled.pack_id);
+                        prop_assert!(input_roles.iter().all(|r| *r == Some(recoverable)), "{}", bundled.pack_id);
+                    }
+                    "us-sales-tax" => {
+                        prop_assert!(input_roles.iter().all(Option::is_none), "{}", bundled.pack_id);
+                        prop_assert!(
+                            bundled.jurisdictions.iter().flat_map(|j| &j.codes).all(|t| {
+                                t.applies_when.as_ref().and_then(|a| a.direction.as_deref()) == Some("OUTPUT")
+                            }),
+                            "{}",
+                            bundled.pack_id
+                        );
+                    }
+                    _ => {}
+                }
                 prop_assert_eq!(
                     crate::tax::pack::declares_rate_selection(&bundled),
                     determining,

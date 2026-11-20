@@ -1,0 +1,31 @@
+{
+  "pack_id": "uk-vat",
+  "version": "2026.1.0",
+  "display_name": "United Kingdom — VAT",
+  "registration_label": "VAT registration number",
+  "registration_hint": "9-digit HMRC VAT number (e.g. 123456789)",
+  "notes": "Standard 20% since 2011; reduced 5% covers domestic energy and children's car seats; zero-rated covers most food, books, and children's clothing.",
+  "account_roles": [
+    { "role": "VAT_PAYABLE", "suggested_number": "2200", "suggested_name": "VAT payable", "account_type": "LIABILITY" }
+  ],
+  "jurisdictions": [
+    {
+      "id": "GB",
+      "name": "United Kingdom",
+      "codes": [
+        { "code": "VAT-GB-STD", "name": "VAT 20% — standard", "inclusive": false,
+          "applies_when": { "supply": "domestic" },
+          "components": [ { "name": "VAT", "rate": "20", "account_role": "VAT_PAYABLE" } ] },
+        { "code": "VAT-GB-RED", "name": "VAT 5% — reduced", "inclusive": false,
+          "applies_when": { "supply": "domestic" },
+          "components": [ { "name": "VAT", "rate": "5", "account_role": "VAT_PAYABLE" } ] },
+        { "code": "VAT-GB-ZERO", "name": "VAT 0% — zero-rated", "inclusive": false,
+          "applies_when": { "supply": "domestic" },
+          "components": [ { "name": "VAT", "rate": "0", "account_role": "VAT_PAYABLE" } ] },
+        { "code": "VAT-GB-EXP", "name": "0% — exports (zero-rated)", "inclusive": false,
+          "applies_when": { "supply": "export" },
+          "components": [ { "name": "VAT", "rate": "0", "account_role": "VAT_PAYABLE" } ] }
+      ]
+    }
+  ]
+}

@@ -90,6 +90,18 @@ container_case!(
     re_enabling_a_registration_keeps_its_pinned_version,
     "taxdet-reenable"
 );
+container_case!(
+    every_other_bundled_pack_chooses_no_rate_and_posts_by_its_roles,
+    "taxdet-packs"
+);
+container_case!(
+    a_uk_vat_update_posts_new_bills_to_the_recoverable_account,
+    "taxdet-ukvat"
+);
+container_case!(
+    us_sales_tax_offers_no_purchase_codes_and_an_explicit_code_still_posts,
+    "taxdet-us"
+);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p16_tenant_isolation() {

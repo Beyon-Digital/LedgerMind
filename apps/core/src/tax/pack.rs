@@ -657,6 +657,130 @@ mod tests {
         assert!(declares_rate_selection(&pk));
     }
 
+    /// The recoverable role each VAT or GST pack declares as its input role.
+    const RECOVERABLE_ROLES: [(&str, &str, &str); 4] = [
+        ("eu-vat", "VAT_RECOVERABLE", "VAT recoverable"),
+        ("uk-vat", "VAT_RECOVERABLE", "VAT recoverable"),
+        ("gcc-vat", "VAT_RECOVERABLE", "VAT recoverable"),
+        ("au-nz-gst", "GST_RECOVERABLE", "GST recoverable"),
+    ];
+
+    /// `uk-vat 2026.1.0`, the revision before the recoverable role, as it
+    /// shipped.
+    fn previous_britain() -> PackDescriptor {
+        parse_pack(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/uk-vat-2026.1.0.json"
+        )))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_other_bundled_packs_gain_a_recoverable_role_and_choose_no_rate() {
+        let packs = builtin_packs();
+        for p in &packs {
+            assert_eq!(p.version, "2026.2.0", "{}", p.pack_id);
+        }
+        for (pack, role, name) in RECOVERABLE_ROLES {
+            let p = packs.iter().find(|p| p.pack_id == pack).unwrap();
+            let assets: Vec<&AccountRole> = p
+                .account_roles
+                .iter()
+                .filter(|r| r.account_type == "ASSET")
+                .collect();
+            assert_eq!(assets.len(), 1, "{pack} declares one recoverable role");
+            assert_eq!(
+                (assets[0].role.as_str(), assets[0].suggested_number.as_str()),
+                (role, "1400"),
+                "{pack}"
+            );
+            assert_eq!(assets[0].suggested_name, name, "{pack}");
+            let components: Vec<&ComponentTemplate> = p
+                .jurisdictions
+                .iter()
+                .flat_map(|j| &j.codes)
+                .flat_map(|t| &t.components)
+                .collect();
+            assert!(!components.is_empty(), "{pack}");
+            for c in components {
+                assert_eq!(c.input_account_role.as_deref(), Some(role), "{pack}");
+                assert!(p
+                    .role(&c.account_role)
+                    .is_some_and(|r| r.account_type == "LIABILITY"));
+            }
+            assert!(!declares_rate_selection(p), "{pack} chooses no rate");
+            // Materialized, each component posts purchases to 1400 and sales
+            // to its payable account, in every jurisdiction.
+            for j in &p.jurisdictions {
+                for spec in materialize(p, &j.id, &HashMap::new(), None).unwrap() {
+                    for c in &spec.components {
+                        assert_eq!(c.input_account_number.as_deref(), Some("1400"));
+                        assert_ne!(c.account_number, "1400");
+                    }
+                }
+            }
+            // The Update dialog shows these words before anything changes.
+            let notes = p.notes.as_deref().unwrap();
+            assert!(notes.starts_with("2026.2.0 posts the "), "{pack}: {notes}");
+            assert!(notes.contains("1400"), "{pack}: {notes}");
+        }
+    }
+
+    #[test]
+    fn us_sales_tax_offers_its_codes_on_sales_only() {
+        let packs = builtin_packs();
+        let us = packs.iter().find(|p| p.pack_id == "us-sales-tax").unwrap();
+        assert_eq!(us.version, "2026.2.0");
+        assert!(us.account_roles.iter().all(|r| r.account_type != "ASSET"));
+        let templates: Vec<&CodeTemplate> =
+            us.jurisdictions.iter().flat_map(|j| &j.codes).collect();
+        assert!(!templates.is_empty());
+        for t in templates {
+            let rule = t.applies_when.as_ref().expect("a rule");
+            assert_eq!(rule.direction.as_deref(), Some("OUTPUT"), "{}", t.code);
+            assert!(rule.supply.is_some(), "the supply rule stays: {}", t.code);
+            assert!(t.components.iter().all(|c| c.input_account_role.is_none()));
+        }
+        assert!(!declares_rate_selection(us));
+        assert!(us
+            .notes
+            .as_deref()
+            .unwrap()
+            .starts_with("2026.2.0 offers sales tax codes on sales only"));
+    }
+
+    #[test]
+    fn the_previous_revisions_are_not_replaced_in_place() {
+        let previous = previous_britain();
+        assert_eq!(previous.version, "2026.1.0");
+        assert_eq!(previous.account_roles.len(), 1);
+        assert!(previous
+            .jurisdictions
+            .iter()
+            .flat_map(|j| &j.codes)
+            .flat_map(|t| &t.components)
+            .all(|c| c.input_account_role.is_none()));
+        // Everything the revision changes is the role, the input role on each
+        // component and the notes: with those and the version put back, the
+        // bundled pack is the previous one.
+        let mut bundled = builtin_packs()
+            .into_iter()
+            .find(|p| p.pack_id == "uk-vat")
+            .unwrap();
+        bundled.version = previous.version.clone();
+        bundled.notes = previous.notes.clone();
+        bundled.account_roles.retain(|r| r.account_type != "ASSET");
+        for c in bundled
+            .jurisdictions
+            .iter_mut()
+            .flat_map(|j| &mut j.codes)
+            .flat_map(|t| &mut t.components)
+        {
+            c.input_account_role = None;
+        }
+        assert_eq!(bundled, previous);
+    }
+
     #[test]
     fn the_bundled_india_notes_name_both_changes_and_the_input_accounts() {
         let packs = builtin_packs();

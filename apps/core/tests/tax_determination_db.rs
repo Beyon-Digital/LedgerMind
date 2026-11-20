@@ -161,6 +161,9 @@ db_case!(issue_stamps_freezes_and_checks_choices);
 db_case!(acceptance_against_the_bundled_pack);
 db_case!(an_upgrade_turns_determination_on_and_leaves_history);
 db_case!(re_enabling_a_registration_keeps_its_pinned_version);
+db_case!(every_other_bundled_pack_chooses_no_rate_and_posts_by_its_roles);
+db_case!(a_uk_vat_update_posts_new_bills_to_the_recoverable_account);
+db_case!(us_sales_tax_offers_no_purchase_codes_and_an_explicit_code_still_posts);
 db_case!(p17_ai_tax_choices_are_visible_and_gated);
 db_case!(ai_draft_tools_say_what_the_books_settled);
 

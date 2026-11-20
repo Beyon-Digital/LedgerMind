@@ -1709,6 +1709,57 @@ mod tests {
         assert_eq!(determining[0].id, IN_REG);
     }
 
+    /// Requirement 6.6: no other bundled pack chooses a rate, so a
+    /// registration on any of them leaves the document's tax code to the
+    /// caller, and `us-sales-tax` offers nothing for a purchase.
+    #[test]
+    fn no_other_bundled_pack_is_determining_and_us_sales_tax_offers_no_purchase_codes() {
+        let packs = [
+            ("eu-vat", "DE", "DE", "DE123456789"),
+            ("uk-vat", "GB", "GB", "GB123456789"),
+            ("gcc-vat", "AE", "AE", "100000000000003"),
+            ("au-nz-gst", "AU", "AU", "51824753556"),
+            ("us-sales-tax", "US-CA", "US", "CA-123"),
+        ];
+        for (pack, jurisdiction, country, number) in packs {
+            let d = descriptor(pack);
+            assert_eq!(d.version, "2026.2.0", "{pack}");
+            let resolver = Resolver::new(
+                vec![(registration(DE_REG, &d, jurisdiction, number), d)],
+                HashMap::new(),
+            );
+            assert!(resolver.determining().is_empty(), "{pack}");
+            let ask = |direction: Option<&str>| {
+                let req = ResolveRequest {
+                    counterparty_country: Some(country.into()),
+                    direction: direction.map(str::to_string),
+                    document_date: Some("2026-11-19".into()),
+                    ..Default::default()
+                };
+                resolver.resolve_for(DE_REG, &req).unwrap()
+            };
+            let sales = ask(Some("OUTPUT"));
+            assert!(!sales.is_empty(), "{pack} offers codes for a sale");
+            assert!(
+                !ask(None).is_empty(),
+                "{pack}: an unknown direction removes nothing"
+            );
+            let purchases = ask(Some("INPUT"));
+            if pack == "us-sales-tax" {
+                assert!(
+                    purchases.is_empty(),
+                    "vendor-charged sales tax is part of the cost"
+                );
+            } else {
+                assert_eq!(
+                    codes(&purchases),
+                    codes(&sales),
+                    "{pack} offers the same codes both ways"
+                );
+            }
+        }
+    }
+
     #[test]
     fn outside_scope_is_asked_of_one_registration_with_the_same_context() {
         let resolver = two_registrations();

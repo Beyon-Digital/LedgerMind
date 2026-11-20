@@ -344,7 +344,7 @@ mod tests {
             period_end: "2026-12-31".into(),
             jurisdiction: None,
             plugin_id: Some("uk-vat".into()),
-            plugin_version: Some("2026.1.0".into()),
+            plugin_version: Some("2026.2.0".into()),
             expected_version: 0,
             source_refs: vec![],
             custom_codes: vec![],
@@ -381,7 +381,7 @@ mod tests {
         let first = snapshot(&input).unwrap();
         assert!(!first.codes.is_empty());
         assert_eq!(first.status, "DRAFT");
-        assert_eq!(first.codes[0].pack_version.as_deref(), Some("2026.1.0"));
+        assert_eq!(first.codes[0].pack_version.as_deref(), Some("2026.2.0"));
         assert_eq!(
             snapshot_digest(&first).unwrap(),
             snapshot_digest(&snapshot(&input).unwrap()).unwrap()
