@@ -3,7 +3,7 @@
 //! the item's key, so it cannot change after the item exists.
 
 import { useRef, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
   Dialog,
@@ -28,12 +28,15 @@ import {
 } from "../suite/api";
 import { contextSearch } from "../../app/copilot-record";
 import { navigate } from "../../lib/router";
+import { getPreferences } from "../../lib/preferences";
+import { stale, workspaceKeys } from "../../lib/query";
+import { useActiveTenant } from "../../lib/ui-hooks";
 import { CURRENCIES } from "../contacts/partyModel";
 import {
-  TAX_CATEGORY_SUGGESTIONS,
   hsnSacError,
   skuError,
   taxCategoryError,
+  taxCategorySuggestions,
   trimPrice,
 } from "./itemModel";
 
@@ -66,6 +69,14 @@ export function ItemDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const client = useQueryClient();
+  const tenant = useActiveTenant();
+  const prefs = useQuery({
+    queryKey: workspaceKeys.preferences(tenant),
+    queryFn: ({ signal }) => getPreferences({ signal }),
+    staleTime: stale.accounts,
+    enabled: open,
+  });
+  const categorySuggestions = taxCategorySuggestions(prefs.data?.country);
   const editing = item !== null;
   // The dialog is modal, so the Copilot control behind it cannot be reached: the
   // item goes to Copilot from here, in the address (requirement 7.3).
@@ -255,7 +266,7 @@ export function ItemDialog({
                       onChange={(e) => setCategory(e.target.value)}
                     />
                     <datalist id="tax-category-options">
-                      {TAX_CATEGORY_SUGGESTIONS.map((s) => (
+                      {categorySuggestions.map((s) => (
                         <option key={s} value={s} />
                       ))}
                     </datalist>

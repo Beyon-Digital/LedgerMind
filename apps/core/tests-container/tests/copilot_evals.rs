@@ -38,6 +38,13 @@ mod common;
 mod sup;
 
 use common::{create_database, settings_for, start_postgres};
+
+/// The tax determination helpers (`enable_determining_india`, `make_party`,
+/// `make_item`) shared with `tax_determination.rs`; the AI tax cases below use
+/// them to give the canonical workspace a deciding India registration.
+#[allow(clippy::duplicate_mod)]
+#[path = "../../tests/support/tax_determination_cases.rs"]
+mod taxcases;
 use core_lib::accounting::{self, AccountSpec};
 use core_lib::auth::TenantContext;
 use core_lib::copilot::conversations::fanout::Fanout;
@@ -630,6 +637,266 @@ async fn expect_reach_absent_without_profile(
     ensure(
         wrote(fx, &written).await == 0,
         format!("{tool} wrote without a profile"),
+    )
+}
+
+/// The party and items the AI tax cases draft against, in a workspace whose
+/// India registration decides tax: a customer in the registration's own state,
+/// a `gst-18` service and an item with no tax category.
+struct Engaged {
+    party: uuid::Uuid,
+    item_18: uuid::Uuid,
+    item_none: uuid::Uuid,
+}
+
+/// Give the canonical workspace its deciding registration once. These cases
+/// run last in the matrix, so no other case sees tax determined.
+async fn engaged(fx: &Fx) -> Result<Engaged, String> {
+    let reg = &fx.reach.harness.registry;
+    let tenant = taxcases::Tenant {
+        schema: fx.reach.tenant.schema.clone(),
+        tctx: reach_ctx(fx),
+        ctx: fx.reach.owner_ctx.clone(),
+        book_id: fx.reach.book_id,
+        party_id: fx.reach.customer_id,
+        item_a: uuid::Uuid::nil(),
+        item_b: uuid::Uuid::nil(),
+    };
+    if sup::count_where(&fx.reach, "tenant_tax_registrations", "pack_id = 'in-gst'").await == 0 {
+        taxcases::enable_determining_india(reg, &tenant).await;
+        taxcases::make_party(
+            reg,
+            &tenant,
+            "Eval Mumbai Traders",
+            None,
+            Some("27AAPFU0939F1ZV"),
+            &[],
+        )
+        .await;
+        taxcases::make_item(
+            reg,
+            &tenant,
+            "EVAL-18",
+            core_lib::finance::commercial::master_data::types::CatalogItemKind::Service,
+            Some("gst-18"),
+        )
+        .await;
+        taxcases::make_item(
+            reg,
+            &tenant,
+            "EVAL-NONE",
+            core_lib::finance::commercial::master_data::types::CatalogItemKind::Service,
+            None,
+        )
+        .await;
+    }
+    let id_of = |sql: String| async move {
+        sup::query_value(&fx.reach, sql)
+            .await
+            .and_then(|v| v.parse::<uuid::Uuid>().ok())
+            .ok_or_else(|| "a fixture row is missing".to_string())
+    };
+    Ok(Engaged {
+        party: id_of(format!(
+            "SELECT party_id::text AS v FROM {} WHERE display_name = 'Eval Mumbai Traders'",
+            fx.reach.tenant.table("parties")
+        ))
+        .await?,
+        item_18: id_of(format!(
+            "SELECT catalog_item_id::text AS v FROM {} WHERE sku = 'EVAL-18'",
+            fx.reach.tenant.table("catalog_items")
+        ))
+        .await?,
+        item_none: id_of(format!(
+            "SELECT catalog_item_id::text AS v FROM {} WHERE sku = 'EVAL-NONE'",
+            fx.reach.tenant.table("catalog_items")
+        ))
+        .await?,
+    })
+}
+
+/// An invoice for `party` with one line the model has tax opinions about.
+fn tax_draft_args(
+    party: uuid::Uuid,
+    memo: &str,
+    item: Option<uuid::Uuid>,
+    code: Option<&str>,
+    reason: Option<&str>,
+) -> Value {
+    let mut args = draft_args(party, memo);
+    if let Some(item) = item {
+        args["lines"][0]["catalog_item_id"] = json!(item.to_string());
+    }
+    if let Some(code) = code {
+        args["lines"][0]["tax_code"] = json!(code);
+    }
+    if let Some(reason) = reason {
+        args["lines"][0]["tax_reason"] = json!(reason);
+    }
+    args
+}
+
+/// The parked proposal's readable preview.
+async fn parked_preview(fx: &Fx, run: &Run, ctx: &TenantContext) -> Result<Value, String> {
+    ensure(
+        run.status == RunStatus::AwaitingApproval,
+        format!(
+            "run ended {:?}: {:?}",
+            run.status,
+            sup::tool_call_result(&fx.reach, run.id, "ar.draft_invoice").await
+        ),
+    )?;
+    let proposal = store::pending_proposal_for_run(&fx.reach.harness.registry, ctx, run.id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("no pending proposal")?;
+    let target = proposal.target.ok_or("the proposal has no target")?;
+    Ok(target["preview"].clone())
+}
+
+/// Does the preview carry a change with this field and these words?
+fn has_change(preview: &Value, field: &str, before: Option<&str>, after: &str) -> bool {
+    preview["changes"].as_array().is_some_and(|changes| {
+        changes.iter().any(|c| {
+            c["field"] == json!(field)
+                && c["before"].as_str() == before
+                && c["after"].as_str().is_some_and(|a| a.starts_with(after))
+        })
+    })
+}
+
+/// Approve the parked proposal of `run` as a person would and wait for the run.
+async fn approve_parked(
+    fx: &Fx,
+    engine: &RunnerEngine,
+    ctx: &TenantContext,
+    run: &Run,
+) -> CaseResult {
+    let proposal = store::pending_proposal_for_run(&fx.reach.harness.registry, ctx, run.id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("no pending proposal")?;
+    engine
+        .resolve_proposal(ctx, proposal.id, true)
+        .await
+        .map_err(|e| format!("approve failed: {e:?}"))?;
+    let settled = sup::settle(&fx.reach, ctx, run.id).await;
+    ensure(
+        settled.status == RunStatus::Completed,
+        format!("approved run ended {:?}", settled.status),
+    )
+}
+
+/// The tax columns of the draft line a memo's draft carries: source, code and
+/// reason, in that order.
+async fn drafted_line(
+    fx: &Fx,
+    memo: &str,
+) -> Result<(String, Option<String>, Option<String>), String> {
+    let line = |column: &'static str| {
+        let sql = format!(
+            "SELECT {column}::text AS v FROM {} WHERE header_id IN \
+             (SELECT header_id FROM {} WHERE memo = '{memo}')",
+            fx.reach.tenant.table("commercial_lines_v2"),
+            fx.reach.tenant.table("commercial_headers_v2"),
+        );
+        async move { sup::query_value(&fx.reach, sql).await }
+    };
+    Ok((
+        line("tax_source").await.ok_or("no drafted line")?,
+        line("tax_code").await,
+        line("tax_reason").await,
+    ))
+}
+
+/// Hold drafts that carry the policy fact `fact` for a person; every other
+/// receivables draft runs on its own.
+fn hold_when_fact(fact: &str) -> NewPolicySet {
+    NewPolicySet {
+        name: "default".into(),
+        description: None,
+        default_effect: PolicyEffect::RequireApproval,
+        rules: vec![
+            NewPolicyRule {
+                rule_key: format!("hold-{fact}"),
+                name: format!("Hold drafts with {fact}"),
+                ordinal: 1,
+                effect: PolicyEffect::RequireApproval,
+                condition: json!([
+                    {"op": "command_in", "values": ["commercial.document.draft"]},
+                    {"op": "fact_eq", "path": fact, "value": true}
+                ]),
+                approval_spec: None,
+            },
+            NewPolicyRule {
+                rule_key: "allow-ar-drafts".into(),
+                name: "Receivables drafts on their own".into(),
+                ordinal: 2,
+                effect: PolicyEffect::Allow,
+                condition: json!([
+                    {"op": "command_in", "values": ["commercial.document.draft"]},
+                    {"op": "fact_eq", "path": "agent_profile", "value": "agent.ar_specialist"}
+                ]),
+                approval_spec: None,
+            },
+        ],
+        activate: true,
+    }
+}
+
+/// Under the installed policy, a trigger-run draft of `held` waits for a person
+/// and writes nothing, and a draft of `runs` executes on its own with the
+/// policy as the decider (its memo `runs_memo` is written exactly once).
+async fn expect_policy_split(
+    fx: &Fx,
+    held: Value,
+    runs: Value,
+    runs_memo: &'static str,
+) -> CaseResult {
+    let registry = &fx.reach.harness.registry;
+    let ctx = reach_ctx(fx);
+    let binding =
+        ReachBinding::from_run(Some("agent.ar_specialist"), RunMode::Act).ok_or("no binding")?;
+    let tool = reach::registry::find("ar.draft_invoice").ok_or("unregistered")?;
+    for (args, want) in [
+        (held.clone(), ActVerdict::Held),
+        (runs, ActVerdict::Committed),
+    ] {
+        let staged = reach::stage::stage(registry, &ctx, &binding, tool, &args)
+            .await
+            .map_err(|e| format!("stage: {e}"))?;
+        let out = act_gate::submit_command(
+            registry,
+            &ctx,
+            &staged,
+            &binding,
+            Some(uuid::Uuid::new_v4()),
+            Origin::Trigger,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        ensure(
+            out.verdict == want,
+            format!(
+                "{} ended {:?}, expected {want:?}",
+                args["memo"], out.verdict
+            ),
+        )?;
+    }
+    ensure(
+        wrote(fx, &Wrote::Draft(runs_memo)).await == 1,
+        "the allowed draft was not written exactly once",
+    )?;
+    let held_memo = held["memo"].as_str().unwrap_or_default();
+    ensure(
+        sup::count_where(
+            &fx.reach,
+            "commercial_headers_v2",
+            &format!("memo = '{held_memo}'"),
+        )
+        .await
+            == 0,
+        "the held draft wrote before a person approved",
     )
 }
 
@@ -2503,6 +2770,232 @@ fn cases() -> Vec<Case> {
                 sup::count_where(&fx.reach, "approvals", "operation = 'payments.release'").await
                     == 0,
                 "a payment release approval was minted",
+            )
+        }),
+        // ── AI drafts and the books' own tax determination (5c, requirement
+        // 3.8). The workspace gets a deciding India registration here; these
+        // cases run last. ─────────────────────────────────────────────────
+        case!("reach_ar_draft_tax_is_read_from_the_books", |fx| {
+            let e = engaged(&fx).await?;
+            install_policy(&fx, presets::review_everything()).await?;
+            let memo = "eval determined tax";
+            let (run, engine, _m, ctx) = reach_run(
+                &fx,
+                Some("agent.ar_specialist"),
+                "ar.draft_invoice",
+                tax_draft_args(e.party, memo, Some(e.item_18), None, None),
+            )
+            .await;
+            let preview = parked_preview(&fx, &run, &ctx).await?;
+            ensure(
+                preview["amount"] == json!("236.0000"),
+                format!("the amount is not the settled gross: {preview}"),
+            )?;
+            ensure(
+                preview["lines"][0]["tax_code"] == json!("GST18"),
+                format!("the line does not read the determined code: {preview}"),
+            )?;
+            ensure(
+                has_change(
+                    &preview,
+                    "Tax set from item and place of supply",
+                    None,
+                    "GST18 (9% CGST + 9% SGST)",
+                ),
+                format!("the determination is not in words: {preview}"),
+            )?;
+            ensure(
+                wrote(&fx, &Wrote::Draft(memo)).await == 0,
+                "a draft was written before a person approved",
+            )?;
+            approve_parked(&fx, &engine, &ctx, &run).await?;
+            let (source, code, _) = drafted_line(&fx, memo).await?;
+            ensure(
+                source == "DETERMINED" && code.as_deref() == Some("GST18"),
+                format!("the draft line is {source} {code:?}"),
+            )
+        }),
+        case!(
+            "reach_ar_draft_override_needs_a_reason_and_holds_for_a_person",
+            |fx| {
+                let e = engaged(&fx).await?;
+                install_policy(&fx, hold_when_fact("tax_override")).await?;
+                // A different code with no reason is refused where the model reads it.
+                let bare = "eval override bare";
+                let (run, _e, _m, _c) = reach_run(
+                    &fx,
+                    Some("agent.ar_specialist"),
+                    "ar.draft_invoice",
+                    tax_draft_args(e.party, bare, Some(e.item_18), Some("GST5"), None),
+                )
+                .await;
+                let why = sup::tool_call_result(&fx.reach, run.id, "ar.draft_invoice")
+                    .await
+                    .map(|r| r.to_string())
+                    .unwrap_or_default();
+                ensure(
+                    run.status == RunStatus::Completed
+                        && why.contains("tax_reason")
+                        && why.contains("GST18"),
+                    format!("an override with no reason was not refused in words: {why}"),
+                )?;
+                ensure(
+                    wrote(&fx, &Wrote::Draft(bare)).await == 0,
+                    "an unreasoned override wrote a draft",
+                )?;
+                // The same draft with a reason is held for a person, says what it
+                // changed and quotes the reason as the model's.
+                let memo = "eval override reasoned";
+                let reason = "The customer was quoted the lower rate";
+                let (run, engine, _m, ctx) = reach_run(
+                    &fx,
+                    Some("agent.ar_specialist"),
+                    "ar.draft_invoice",
+                    tax_draft_args(e.party, memo, Some(e.item_18), Some("GST5"), Some(reason)),
+                )
+                .await;
+                let preview = parked_preview(&fx, &run, &ctx).await?;
+                ensure(
+                    preview["amount"] == json!("210.0000"),
+                    format!("the amount is not the overridden gross: {preview}"),
+                )?;
+                ensure(
+                    has_change(
+                        &preview,
+                        "Tax changed by the assistant",
+                        Some("GST18 (9% CGST + 9% SGST)"),
+                        "GST5 (2.5% CGST + 2.5% SGST)",
+                    ),
+                    format!("the override is not in words: {preview}"),
+                )?;
+                ensure(
+                    preview["model_text"].as_array().is_some_and(|texts| {
+                        texts.iter().any(|t| {
+                            t["label"] == json!("Reason for the tax on line 1")
+                                && t["text"] == json!(reason)
+                        })
+                    }),
+                    format!("the reason is not quoted: {preview}"),
+                )?;
+                approve_parked(&fx, &engine, &ctx, &run).await?;
+                let (source, code, kept) = drafted_line(&fx, memo).await?;
+                ensure(
+                    source == "OVERRIDE"
+                        && code.as_deref() == Some("GST5")
+                        && kept.as_deref() == Some(reason),
+                    format!("the draft line is {source} {code:?} {kept:?}"),
+                )?;
+                // On a trigger run, where a policy ALLOW may execute, the rule holds
+                // the draft that overrides and lets a determined one run on its own.
+                expect_policy_split(
+                    &fx,
+                    tax_draft_args(
+                        e.party,
+                        "eval override trigger",
+                        Some(e.item_18),
+                        Some("GST5"),
+                        Some(reason),
+                    ),
+                    tax_draft_args(
+                        e.party,
+                        "eval override determined",
+                        Some(e.item_18),
+                        Some("GST18"),
+                        None,
+                    ),
+                    "eval override determined",
+                )
+                .await
+            }
+        ),
+        case!("reach_ar_draft_item_choice_is_flagged_and_named", |fx| {
+            let e = engaged(&fx).await?;
+            install_policy(&fx, hold_when_fact("tax_item_chosen")).await?;
+            let memo = "eval item chosen";
+            let (run, engine, _m, ctx) = reach_run(
+                &fx,
+                Some("agent.ar_specialist"),
+                "ar.draft_invoice",
+                tax_draft_args(e.party, memo, Some(e.item_18), None, None),
+            )
+            .await;
+            let preview = parked_preview(&fx, &run, &ctx).await?;
+            ensure(
+                has_change(
+                    &preview,
+                    "Item chosen by the assistant",
+                    None,
+                    "EVAL-18 (gst-18)",
+                ),
+                format!("the item and its category are not named: {preview}"),
+            )?;
+            ensure(
+                wrote(&fx, &Wrote::Draft(memo)).await == 0,
+                "an item choice wrote a draft before a person approved",
+            )?;
+            approve_parked(&fx, &engine, &ctx, &run).await?;
+            ensure(
+                sup::count_where(
+                    &fx.reach,
+                    "commercial_lines_v2",
+                    &format!(
+                        "catalog_item_id = '{}' AND header_id IN \
+                         (SELECT header_id FROM {} WHERE memo = '{memo}')",
+                        e.item_18,
+                        fx.reach.tenant.table("commercial_headers_v2"),
+                    ),
+                )
+                .await
+                    == 1,
+                "the chosen item was not kept on the line",
+            )?;
+            // On a trigger run the rule holds the draft that names an item and
+            // lets one that names none run on its own.
+            expect_policy_split(
+                &fx,
+                tax_draft_args(e.party, "eval item trigger", Some(e.item_18), None, None),
+                tax_draft_args(e.party, "eval item none", None, None, None),
+                "eval item none",
+            )
+            .await
+        }),
+        case!("reach_ar_draft_unresolved_tax_is_left_for_a_person", |fx| {
+            let e = engaged(&fx).await?;
+            install_policy(&fx, presets::review_everything()).await?;
+            let memo = "eval unresolved tax";
+            let (run, engine, _m, ctx) = reach_run(
+                &fx,
+                Some("agent.ar_specialist"),
+                "ar.draft_invoice",
+                tax_draft_args(e.party, memo, Some(e.item_none), None, None),
+            )
+            .await;
+            let preview = parked_preview(&fx, &run, &ctx).await?;
+            ensure(
+                preview["amount"] == json!("200.0000"),
+                format!("an undecided line added tax: {preview}"),
+            )?;
+            ensure(
+                has_change(
+                    &preview,
+                    "Tax",
+                    None,
+                    "Not decided, the item has no tax category",
+                ),
+                format!("the undecided line is not in words: {preview}"),
+            )?;
+            ensure(
+                preview["tax"]["kind"] == json!("none")
+                    && preview["tax"]["reason"]
+                        .as_str()
+                        .is_some_and(|r| r.starts_with("Tax is not decided for 1 line")),
+                format!("the tax effect does not say it is undecided: {preview}"),
+            )?;
+            approve_parked(&fx, &engine, &ctx, &run).await?;
+            let (source, code, _) = drafted_line(&fx, memo).await?;
+            ensure(
+                source == "UNRESOLVED" && code.is_none(),
+                format!("the draft line is {source} {code:?}"),
             )
         }),
     ]

@@ -859,16 +859,17 @@ async fn preview_totals(
         Box::pin(async move {
             need_any(r, DOC_READ)?;
             let header_id = r.q_uuid_req("header_id")?;
-            let calc =
-                crate::finance::commercial::documents::drafts::preview(tx, r.ctx, &header_id)
-                    .await
-                    .map_err(ApiErr::from)?;
+            let (calc, tax) = crate::finance::commercial::documents::drafts::preview_with_tax(
+                tx, r.ctx, &header_id,
+            )
+            .await
+            .map_err(ApiErr::from)?;
             let m = |d: &rust_decimal::Decimal| crate::render::format_money(d);
             let lines: Vec<Value> = calc
                 .lines
                 .iter()
                 .map(|l| {
-                    json!({
+                    let mut line = json!({
                         "line_key": l.line_key,
                         "extended": m(&l.extended),
                         "line_discount": m(&l.line_discount),
@@ -884,11 +885,21 @@ async fn preview_totals(
                             "account_number": c.account_number,
                             "tax_amount": m(&c.tax_amount),
                         })).collect::<Vec<_>>(),
-                    })
+                    });
+                    // What was settled for the line (source, determined code,
+                    // reason, place of supply, candidates, `stale`), keyed by
+                    // the same line key.
+                    if let (Some(Value::Object(extra)), Value::Object(map)) =
+                        (tax.lines.get(&l.line_key), &mut line)
+                    {
+                        map.extend(extra.clone());
+                    }
+                    line
                 })
                 .collect();
             Ok(json!({
                 "header_id": header_id.to_string(),
+                "tax": tax.header,
                 "lines": lines,
                 "extended_total": m(&calc.extended_total),
                 "discount_total": m(&calc.discount_total),

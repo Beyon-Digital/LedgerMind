@@ -23,14 +23,14 @@ Every slice that adds a read or command appends its cases to the Property 24 tab
 
 ## S1. Pack depth data (requirements 1.1 to 1.6, 4.7)
 
-- [ ] 1.1 Re-check preconditions A1 to A6 against `main`; record each gap and which slice absorbs it in the Progress Log.
-- [ ] 1.2 `ComponentTemplate.offset_account_role`, `TaxComponentSpec.offset_account_number`, `TaxCode::charge_basis()`; validation (offset declared, only on reverse-charge templates, required on reverse-charge input templates, no inclusive reverse-charge template).
-- [ ] 1.3 `AppliesWhen.home_scheme`, `ResolveContext`/`RuleFacts.home_scheme`, one clause in `rule_applies`; vocabulary validation.
-- [ ] 1.4 `rcm-rule` rows and `tax/rcm.rs::reverse_charge` (pure); `IndiaGstProvider::outside_scope` lifts unregistered-supplier input when reverse charge applies.
-- [ ] 1.5 ITC rule and composition-rate `REPORTING_MAP` rows; `tax/itc.rs::evaluate` (pure, `ELIGIBLE`/`INELIGIBLE`/`UNREVIEWED` plus `blocked`).
-- [ ] 1.6 Store export and assembly of the new keys.
-- [ ] 1.7 New bundled `in-gst` version: RCM payable roles, `reverse_charge: false` and `home_scheme: [regular]` on supplier templates, RCM input slab codes, `RCM-OUT`, `BOS0`, RCM rules, ITC rules, composition rates, `approximate: true`, source references.
-- [ ] 1.8 Tests: Property 1 (round trip), Property 2 (narrowing and uniqueness), Property 3 (pinned registrations, DB), and a unit test for each validation refusal.
+- [x] 1.1 Re-check preconditions A1 to A6 against `main`; record each gap and which slice absorbs it in the Progress Log.
+- [x] 1.2 `ComponentTemplate.offset_account_role`, `TaxComponentSpec.offset_account_number`, `TaxCode::charge_basis()`; validation (offset declared, only on reverse-charge templates, required on reverse-charge input templates, no inclusive reverse-charge template).
+- [x] 1.3 `AppliesWhen.home_scheme`, `ResolveContext`/`RuleFacts.home_scheme`, one clause in `rule_applies`; vocabulary validation.
+- [x] 1.4 `rcm-rule` rows and `tax/rcm.rs::reverse_charge` (pure); `IndiaGstProvider::outside_scope` lifts unregistered-supplier input when reverse charge applies.
+- [x] 1.5 ITC rule and composition-rate `REPORTING_MAP` rows; `tax/itc.rs::evaluate` (pure, `ELIGIBLE`/`INELIGIBLE`/`UNREVIEWED` plus `blocked`).
+- [x] 1.6 Store export and assembly of the new keys.
+- [x] 1.7 New bundled `in-gst` version: RCM payable roles, `reverse_charge: false` and `home_scheme: [regular]` on supplier templates, RCM input slab codes, `RCM-OUT`, `BOS0`, RCM rules, ITC rules, composition rates, `approximate: true`, source references.
+- [x] 1.8 Tests: Property 1 (round trip), Property 2 (narrowing and uniqueness), Property 3 (pinned registrations, DB), and a unit test for each validation refusal.
 
 ## S2. HSN/SAC dictionary, classify command, upsert history (requirements 2.1 to 2.8)
 
@@ -150,3 +150,30 @@ Every slice that adds a read or command appends its cases to the Property 24 tab
 - [ ] 14.5 Roadmap Phase 5d progress section; full verification gate.
 
 ## Progress log
+
+### 2026-11-21 S1 pack depth data
+
+Built on branch `feat/lane-tax` after the 5c slices (the bundled `in-gst` was `2026.2.0`). The new bundled version is `in-gst 2026.3.0`.
+
+**Preconditions A1 to A6, checked against the code at HEAD** (no gap, nothing for a later slice to absorb):
+- A1 present: drafts determine the code from the item's category, the party's treatment and the place of supply (`documents/determine.rs`, through the pinned registration's resolver), with an audited manual override.
+- A2 present: line tax rows and journal tax metadata carry `registration_id` and `jurisdiction` (5c slice 1).
+- A3 present: migration `000300` widened `commercial_line_taxes.jurisdiction` to `VARCHAR(63)`.
+- A4 present: components carry `input_account_role`, and bills post recoverable tax to the input accounts (5c slice 3; `with_input_accounts`).
+- A5 present: the HSN/SAC and tax category are stamped on the tax rows (5c slice 1).
+- A6 present: `rows::update_draft_header` takes a `detail_patch` merged key by key (5c). Slice 4 still adds `tax_inputs` to it.
+
+**Built.** Offset roles and `offset_account_number` with `TaxCode::charge_basis()`; `home_scheme` on `AppliesWhen`, `ResolveContext` and `RuleFacts`; the pure `tax::rcm::reverse_charge` and `tax::itc::evaluate` (reusing `gst::ItcEligibility`); `rcm_rules`, `itc_rules` and `composition_rates` on the descriptor, stored as `REPORTING_MAP` rows and rebuilt on assembly; `IndiaGstProvider::outside_scope` lifts an unregistered supplier only when reverse charge applies; `in-gst 2026.3.0` (approximate, roles `CGST_RCM_PAYABLE` 2115, `SGST_RCM_PAYABLE` 2125 and `IGST_RCM_PAYABLE` 2135, codes `RCM5`, `RCM18`, `RCM-IGST5`, `RCM-IGST18`, `RCM-OUT` and `BOS0`, three reverse-charge rules, four section 17(5) rules, four composition rates). The `2026.2.0` descriptor is kept as `tests/fixtures/in-gst-2026.2.0.json`. No migration. Properties 1 and 2 are unit proptests in `tax/store.rs` and `tax/provider.rs`; Property 3 is the DB case `p3_pinned_registrations_survive_a_new_india_version`, and the case `the_depth_upgrade_names_its_accounts_and_chooses_reverse_charge` proves the upgrade end to end.
+
+**Deviations, all minimal:**
+- **Row keys use a dot, not a colon.** Registry row keys are lowercase slugs (`finance/extensions/manifest.rs`), so the rows are `rcm-rule.<key>`, `itc-rule.<key>` and `composition-rate.<category>` (one row per window, the window being the row's own).
+- **`RCM-OUT` and `BOS0` carry no `supply` rule.** `supply: domestic` means intra-state or unknown in `rule_applies`, so an inter-state or export sale would resolve no template and Property 2(b), "exactly one template for every known supply", would be false. Without it each resolves on every supply, and the issue guards of slice 7 refuse a composition sale that is inter-state by name.
+- **Determination is wired in this slice, not slice 4 or 7.** Without it every sale and purchase under the new version resolved several templates (supplier slab, `RCM*`, `BOS0`) and was unresolved. `determine::determine` asks `rcm::reverse_charge` over the pinned version's rules (slice 4 adds the person's override on top) and passes `home_scheme: regular` on outward lines, because no registration can record another scheme yet (slice 7 replaces this with `scheme_on`). Both happen only for a version that lists reverse-charge rules, so older versions resolve and record exactly as before; the depth version also records `reverse_charge` and `home_scheme` on the line's determination record. `ResolveRequest.home_scheme` was added for this; the `tax/resolve` read passes none.
+- **An item with no HSN/SAC is not a notified service.** A `sac_prefix` key matches only a known code, so the fact stays known once the category is (design section 1: "always known when the item category is known"). An unknown category, party treatment or direction that a rule names still gives no answer. The bundled rules name both a SAC prefix and the `gst-5` and `gst-18` slabs, the only slabs that have a reverse-charge purchase code, so a reverse-charge line always has a template.
+- **Bundled rules were written from the statutes, not checked against the portal.** There was no network access in this build. They are `approximate: true`, each cites its section or notification, and no section 9(4) rule is bundled (the notified list could not be confirmed, and a goods key would be needed). The owner review that clears the flag should check each rule, the SAC prefixes and the composition rates.
+- **Property 1 does not yet cover withholding sections** (requirement 7.1); they join the test in slice 8.
+- **Property 3 lives in `tests/support/tax_determination_cases.rs`** (run by `tax_determination_db.rs` and `tests-container/tests/tax_determination.rs`) because it reuses that suite's pinned-registration helpers. Later slices create `india_tax_depth_db.rs` for their cases.
+- **Requirement 1.6 in the UI.** India is now `approximate`, so the enable dialog says rates are bundled defaults to check against current law (it used to say "base rates only").
+- **Existing 5c tests moved with the bundle:** assertions of `2026.2.0` for a fresh India registration are `2026.3.0`, and the upgrade from `2026.1.0` now also creates 2115, 2125 and 2135.
+
+**For slice 4.** Until its calculator and posting land, a line determined to a reverse-charge code (a notified service such as goods transport, SAC 9965) calculates and posts like a supplier-charged code. Slice 4 must land before this lane merges.

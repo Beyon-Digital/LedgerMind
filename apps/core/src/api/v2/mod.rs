@@ -19,6 +19,8 @@ pub mod rows;
 pub mod specs;
 pub mod suite;
 pub mod tax;
+#[cfg(test)]
+mod tax_wire_tests;
 pub mod wire;
 
 use crate::AppState;

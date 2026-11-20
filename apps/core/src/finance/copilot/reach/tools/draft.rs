@@ -1,9 +1,21 @@
 //! `ar.draft_invoice` and `ap.draft_bill`: create a DRAFT document through
 //! `commercial.document.draft`. Nothing posts; a person issues or discards the
 //! draft. The model sees a narrow schema: party, currency, memo and up to 20
-//! lines of description, quantity, unit price, optional line discount and
-//! optional tax code. Account, dimension, series, terms, tax mode, discounts at
-//! document level and source references are never model-controlled.
+//! lines of description, quantity, unit price, optional line discount, an
+//! optional catalog item, an optional tax code and the reason for it. Account,
+//! dimension, series, terms, tax mode, discounts at document level and source
+//! references are never model-controlled.
+//!
+//! Tax follows the books' own determination (roadmap Phase 5c, requirement
+//! 3.8): staging settles every line exactly as the draft command will, so the
+//! `amount` fact and the readable preview come from the settled codes, never
+//! from what the model asked for. A code the model supplies that is not the
+//! determined one (an override, or a choice where nothing could be decided)
+//! needs a written reason and raises the policy fact `tax_override`; an item
+//! the model picks raises `tax_item_chosen`. Determination itself is never an
+//! AI decision, and issuing stays a person's act.
+
+use std::collections::HashMap;
 
 use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
@@ -16,15 +28,26 @@ use crate::db::DbRegistry;
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::commands::error::CommandError;
 use crate::finance::commands::uow::Execution;
-use crate::finance::commercial::documents::calc::{calculate, CalcInput, CalcLineInput};
+use crate::finance::commercial::documents::calc::{
+    calculate, CalcInput, CalcLineInput, CalculatedDocument,
+};
+use crate::finance::commercial::documents::determine::REASON_MAX_CHARS;
+use crate::finance::commercial::documents::draft_tax::{self, HeaderTax, LineInput, TaxDoc};
+use crate::finance::commercial::documents::error::DocumentError;
 use crate::finance::commercial::documents::service as docs;
-use crate::finance::commercial::documents::types::{DocumentKind, DraftLineSpec, DraftSpec};
+use crate::finance::commercial::documents::tax::{
+    direction_of, load_tax_code, load_tax_code_settled,
+};
+use crate::finance::commercial::documents::types::{
+    DocumentKind, DraftLineSpec, DraftSpec, LineTaxIntent, TaxSource,
+};
 use crate::finance::copilot::grounding::resolver::read_tx;
 use crate::finance::copilot::grounding::GroundingError;
 use crate::finance::copilot::readable::{
     undo_sentence, Accounts, Change, ReadableChange, ReadableLine, Tax, TaxByCode,
 };
 use crate::render::format_money;
+use crate::tax::types::TaxCode;
 
 const MAX_LINES: usize = 20;
 const MAX_MEMO: usize = 500;
@@ -103,7 +126,7 @@ impl ReachTool for DraftTool {
         self.capabilities
     }
     fn fact_keys(&self) -> &'static [&'static str] {
-        &["party_known"]
+        &["party_known", "tax_override", "tax_item_chosen"]
     }
     fn undo(&self) -> Undo {
         Undo::Person("discard the draft")
@@ -135,7 +158,9 @@ impl ReachTool for DraftTool {
                             "quantity": {"type": "string", "description": "Decimal string, at most 8 places, greater than 0."},
                             "unit_price": {"type": "string", "description": "Decimal string, at most 8 places, 0 or more."},
                             "discount_percent": {"type": "string", "description": "Optional decimal string 0 to 100, at most 6 places."},
-                            "tax_code": {"type": "string", "description": "Optional tax code from the workspace's tax codes."}
+                            "catalog_item_id": {"type": "string", "description": "Optional id of an active catalog item (look it up first; never invent one). The item's tax category helps the books decide the tax."},
+                            "tax_code": {"type": "string", "description": "Optional tax code from the workspace's tax codes. Leave it out and the books decide the tax from the item and place of supply; a code that differs from that needs tax_reason."},
+                            "tax_reason": {"type": "string", "maxLength": REASON_MAX_CHARS, "description": "Why tax_code differs from what the books decide; required with such a code."}
                         },
                         "required": ["description", "quantity", "unit_price"],
                         "additionalProperties": false
@@ -177,7 +202,9 @@ impl ReachTool for DraftTool {
                     "quantity",
                     "unit_price",
                     "discount_percent",
+                    "catalog_item_id",
                     "tax_code",
+                    "tax_reason",
                 ],
                 "a line",
             )?;
@@ -209,7 +236,13 @@ impl ReachTool for DraftTool {
                 false,
                 Some(Decimal::from(100u32)),
             )?;
+            let catalog_item_id = match l.get("catalog_item_id") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(common::uuid(l, "catalog_item_id")?),
+            };
             let tax_code = common::tax_code(l, "tax_code")?;
+            let tax_reason =
+                common::text(l, "tax_reason", REASON_MAX_CHARS, false)?.filter(|r| !r.is_empty());
             let mut out = Map::new();
             out.insert("description".into(), json!(description));
             out.insert("quantity".into(), json!(quantity.to_string()));
@@ -217,8 +250,14 @@ impl ReachTool for DraftTool {
             if let Some(d) = discount {
                 out.insert("discount_percent".into(), json!(d.to_string()));
             }
+            if let Some(id) = catalog_item_id {
+                out.insert("catalog_item_id".into(), json!(id.to_string()));
+            }
             if let Some(t) = tax_code {
                 out.insert("tax_code".into(), json!(t));
+            }
+            if let Some(r) = tax_reason {
+                out.insert("tax_reason".into(), json!(r));
             }
             lines.push(Value::Object(out));
         }
@@ -241,7 +280,9 @@ impl ReachTool for DraftTool {
             let entity = ctx.entity_id();
             let party_id = payload["party_id"].as_str().unwrap_or_default().to_string();
             let role = self.role.to_string();
+            let kind = self.kind;
             let lines: Vec<Value> = lines_of(payload).to_vec();
+            let owned_ctx = ctx.clone();
             let read = read_tx(registry, ctx, move |tx| {
                 Box::pin(async move {
                     let party = tx
@@ -265,24 +306,136 @@ impl ReachTool for DraftTool {
                             r.try_get::<bool>("", "has_role").unwrap_or(false),
                         )
                     });
-                    let mut inputs = Vec::with_capacity(lines.len());
-                    for (i, line) in lines.iter().enumerate() {
-                        let tax_code = match line.get("tax_code").and_then(Value::as_str) {
-                            Some(code) => {
-                                match crate::finance::commercial::documents::tax::load_tax_code(
-                                    tx, code,
+                    // An unusable counterparty is refused by the caller before
+                    // anything else is read.
+                    let Some(party_uuid) = Uuid::parse_str(&party_id)
+                        .ok()
+                        .filter(|_| matches!(party, Some((_, true, true))))
+                    else {
+                        return Ok(Ok(StagedRead { party, tax: None }));
+                    };
+                    let items = match read_items(tx, entity, &lines).await? {
+                        Ok(items) => items,
+                        Err(msg) => return Ok(Err(msg)),
+                    };
+                    for line in &lines {
+                        if let Some(code) = line.get("tax_code").and_then(Value::as_str) {
+                            if load_tax_code(tx, code)
+                                .await
+                                .map_err(|e| {
+                                    GroundingError::forbidden(format!("tax:{}", e.reason()))
+                                })?
+                                .is_none()
+                            {
+                                return Ok(Err(format!("unknown tax code {code}")));
+                            }
+                        }
+                    }
+                    // The same settlement the draft command makes, read-only:
+                    // the model's code and reason are choices, and what the books
+                    // determine decides everything else.
+                    let intents: Vec<LineTaxIntent> = lines
+                        .iter()
+                        .map(|l| LineTaxIntent {
+                            choice: None,
+                            reason: l
+                                .get("tax_reason")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            carry: None,
+                        })
+                        .collect();
+                    let inputs: Vec<LineInput<'_>> = lines
+                        .iter()
+                        .zip(&intents)
+                        .enumerate()
+                        .map(|(i, (line, intent))| LineInput {
+                            ordinal: i as i32 + 1,
+                            catalog_item_id: item_of(line),
+                            tax_code: line.get("tax_code").and_then(Value::as_str),
+                            source_line_ref: None,
+                            intent,
+                        })
+                        .collect();
+                    let header_tax = HeaderTax::default();
+                    let doc = TaxDoc {
+                        header_id: Uuid::nil(),
+                        kind,
+                        party_id: Some(party_uuid),
+                        original_header_id: None,
+                        tax: &header_tax,
+                    };
+                    let settlements = match draft_tax::for_draft(tx, &owned_ctx, &doc, &inputs)
+                        .await
+                    {
+                        Ok(settlements) => settlements,
+                        Err(e) => {
+                            return match refusal_sentence(&e) {
+                                Some(sentence) => Ok(Err(sentence)),
+                                None => {
+                                    Err(GroundingError::forbidden(format!("tax:{}", e.reason())))
+                                }
+                            }
+                        }
+                    };
+                    let direction = direction_of(kind);
+                    let mut calc_inputs = Vec::with_capacity(lines.len());
+                    let mut tax_lines = Vec::with_capacity(lines.len());
+                    let mut overridden = false;
+                    for (i, (line, settlement)) in lines.iter().zip(&settlements).enumerate() {
+                        let ordinal = i + 1;
+                        let settled = &settlement.settled;
+                        // A code the model chose against, or where nothing could
+                        // be decided, is the model's tax decision: it must say why.
+                        let chosen_by_model =
+                            matches!(settled.source, TaxSource::Override | TaxSource::Manual);
+                        if chosen_by_model && settled.reason.is_none() {
+                            return Ok(Err(reason_required_sentence(ordinal, &settled.determined)));
+                        }
+                        overridden |= chosen_by_model;
+                        let tax_code = match &settled.code {
+                            Some(code) => Some(
+                                match load_tax_code_settled(
+                                    tx,
+                                    code,
+                                    Some(settled.source),
+                                    direction,
+                                    None,
                                 )
                                 .await
                                 .map_err(|e| {
                                     GroundingError::forbidden(format!("tax:{}", e.reason()))
                                 })? {
-                                    Some(tc) => Some(tc),
+                                    Some(tc) => tc,
                                     None => return Ok(Err(format!("unknown tax code {code}"))),
-                                }
-                            }
+                                },
+                            ),
                             None => None,
                         };
-                        inputs.push(CalcLineInput {
+                        let determined_words = match settled.determined_code.as_deref() {
+                            Some(d) if settled.code.as_deref() != Some(d) => load_tax_code(tx, d)
+                                .await
+                                .map_err(|e| {
+                                    GroundingError::forbidden(format!("tax:{}", e.reason()))
+                                })?
+                                .map(|tc| code_words(&tc)),
+                            _ => None,
+                        };
+                        tax_lines.push(json!({
+                            "ordinal": ordinal,
+                            "source": settled.source.as_str(),
+                            "code": settled.code,
+                            "code_words": tax_code.as_ref().map(code_words),
+                            "determined": settled.determined,
+                            "determined_words": determined_words,
+                            "note": settled.note,
+                            "reason": settled.reason,
+                            "item": item_of(line).and_then(|id| items.get(&id)).map(|i| json!({
+                                "label": i.label,
+                                "category": i.category,
+                            })),
+                        }));
+                        calc_inputs.push(CalcLineInput {
                             line_key: i.to_string(),
                             quantity: dec(line, "quantity").unwrap_or_default(),
                             unit_price: dec(line, "unit_price").unwrap_or_default(),
@@ -292,7 +445,7 @@ impl ReachTool for DraftTool {
                         });
                     }
                     let calculated = match calculate(&CalcInput {
-                        lines: inputs,
+                        lines: calc_inputs,
                         doc_discount: None,
                     }) {
                         Ok(c) => c,
@@ -300,11 +453,20 @@ impl ReachTool for DraftTool {
                             return Ok(Err(format!("the lines are not valid: {}", e.reason())))
                         }
                     };
-                    Ok(Ok((party, calculated)))
+                    let item_chosen = lines.iter().any(|l| item_of(l).is_some());
+                    Ok(Ok(StagedRead {
+                        party,
+                        tax: Some(TaxRead {
+                            calculated,
+                            tax_lines,
+                            overridden,
+                            item_chosen,
+                        }),
+                    }))
                 })
             })
             .await;
-            let (party, calculated) = match read {
+            let StagedRead { party, tax } = match read {
                 Ok((Ok(v), _)) => v,
                 Ok((Err(msg), _)) => return Err(ReachError::Invalid(msg)),
                 Err(e) => {
@@ -329,15 +491,27 @@ impl ReachTool for DraftTool {
                     self.role.to_ascii_lowercase()
                 )));
             }
+            let Some(TaxRead {
+                calculated,
+                tax_lines,
+                overridden,
+                item_chosen,
+            }) = tax
+            else {
+                return Err(ReachError::Dependency("temporarily unavailable".into()));
+            };
             let party_known = true;
             let mut extra = Map::new();
             extra.insert("party_known".into(), json!(party_known));
+            extra.insert("tax_override".into(), json!(overridden));
+            extra.insert("tax_item_chosen".into(), json!(item_chosen));
             let mut display = Map::new();
             display.insert("party_name".into(), json!(party_name));
             display.insert("net".into(), json!(format_money(&calculated.net_total)));
             display.insert("tax".into(), json!(format_money(&calculated.tax_total)));
             display.insert("line_count".into(), json!(calculated.lines.len()));
             display.insert("tax_by_code".into(), tax_by_code(&calculated));
+            display.insert("tax_lines".into(), Value::Array(tax_lines));
             Ok(ToolFacts {
                 amount: Some(format_money(&calculated.gross_total)),
                 currency: payload["currency"].as_str().map(str::to_string),
@@ -366,7 +540,7 @@ impl ReachTool for DraftTool {
             let lines = lines_of(payload)
                 .iter()
                 .map(|l| DraftLineSpec {
-                    catalog_item_id: None,
+                    catalog_item_id: item_of(l),
                     description: l["description"].as_str().unwrap_or_default().to_string(),
                     quantity: l["quantity"].as_str().unwrap_or_default().to_string(),
                     unit_price: l["unit_price"].as_str().unwrap_or_default().to_string(),
@@ -383,6 +557,14 @@ impl ReachTool for DraftTool {
                     account_id: None,
                     dimension_set_id: None,
                     source_line_ref: None,
+                    tax: LineTaxIntent {
+                        choice: None,
+                        reason: l
+                            .get("tax_reason")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        carry: None,
+                    },
                 })
                 .collect();
             let spec = DraftSpec {
@@ -400,6 +582,7 @@ impl ReachTool for DraftTool {
                 memo: payload["memo"].as_str().unwrap_or_default().to_string(),
                 source_channel: "API".to_string(),
                 lines,
+                tax: Default::default(),
             };
             docs::draft_document(registry, ctx, idempotency_key, spec)
                 .await
@@ -413,9 +596,11 @@ impl ReachTool for DraftTool {
             .get("party_name")
             .and_then(Value::as_str)
             .unwrap_or("an unknown party");
+        let tax_lines = tax_lines_of(facts);
         let lines: Vec<ReadableLine> = lines_of(payload)
             .iter()
-            .map(|l| ReadableLine {
+            .enumerate()
+            .map(|(i, l)| ReadableLine {
                 description: l["description"].as_str().unwrap_or_default().to_string(),
                 quantity: l["quantity"].as_str().unwrap_or_default().to_string(),
                 unit_price: l["unit_price"].as_str().unwrap_or_default().to_string(),
@@ -423,14 +608,18 @@ impl ReachTool for DraftTool {
                     .get("discount_percent")
                     .and_then(Value::as_str)
                     .map(str::to_string),
-                tax_code: l
-                    .get("tax_code")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
+                // What the books settled, not what the model asked for.
+                tax_code: match tax_lines.get(i) {
+                    Some(t) => t.get("code").and_then(Value::as_str).map(str::to_string),
+                    None => l
+                        .get("tax_code")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                },
             })
             .collect();
         let subject = format!("Draft {} for {party}", self.noun);
-        ReadableChange::new(
+        let mut readable = ReadableChange::new(
             subject.clone(),
             Accounts::None {
                 reason: "No ledger entry until a person issues it.".to_string(),
@@ -445,8 +634,24 @@ impl ReachTool for DraftTool {
             before: None,
             after: Some("Draft, nothing is posted until a person issues it".to_string()),
         })
-        .with_lines(lines)
-        .with_model_text("Memo", payload["memo"].as_str().unwrap_or_default())
+        .with_lines(lines);
+        for tax_line in tax_lines {
+            let ordinal = tax_line["ordinal"].as_u64().unwrap_or_default();
+            let (changes, reason) = tax_line_words(tax_line);
+            for c in changes {
+                readable = readable.with_change(Change {
+                    subject: format!("Line {ordinal}"),
+                    field: c.field,
+                    before: c.before,
+                    after: Some(c.after),
+                });
+            }
+            if let Some(reason) = reason {
+                readable = readable
+                    .with_model_text(&format!("Reason for the tax on line {ordinal}"), &reason);
+            }
+        }
+        readable.with_model_text("Memo", payload["memo"].as_str().unwrap_or_default())
     }
 }
 
@@ -485,7 +690,17 @@ impl DraftTool {
                 by_code,
             },
             _ => Tax::None {
-                reason: "No line carries a tax code, so no tax is added.".to_string(),
+                reason: match tax_lines_of(facts)
+                    .iter()
+                    .filter(|t| t["source"] == json!(TaxSource::Unresolved.as_str()))
+                    .count()
+                {
+                    0 => "No line carries a tax code, so no tax is added.".to_string(),
+                    n => format!(
+                        "Tax is not decided for {n} line{}: a person chooses it when reviewing the draft, so no tax is added yet.",
+                        if n == 1 { "" } else { "s" }
+                    ),
+                },
             },
         }
     }
@@ -525,4 +740,254 @@ fn tax_by_code(
             })
             .collect(),
     )
+}
+
+/// What staging read for one draft: the counterparty, and, when it is usable,
+/// the settled tax of every line.
+struct StagedRead {
+    /// Display name, whether it is active and whether it holds the side's role.
+    party: Option<(String, bool, bool)>,
+    tax: Option<TaxRead>,
+}
+
+/// The draft's tax as the books settle it.
+struct TaxRead {
+    calculated: CalculatedDocument,
+    /// One record per line, in order: how it was settled and in words.
+    tax_lines: Vec<Value>,
+    /// Some line carries a code the model chose rather than the determined one.
+    overridden: bool,
+    /// Some line names a catalog item.
+    item_chosen: bool,
+}
+
+/// A catalog item as the approver reads it.
+struct ItemRef {
+    label: String,
+    category: Option<String>,
+}
+
+fn item_of(line: &Value) -> Option<Uuid> {
+    line.get("catalog_item_id")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok())
+}
+
+/// The active catalog items of the entity the lines name; an item that does not
+/// exist here, or is inactive, is refused with a sentence.
+async fn read_items(
+    tx: &sea_orm::DatabaseTransaction,
+    entity: Uuid,
+    lines: &[Value],
+) -> Result<Result<HashMap<Uuid, ItemRef>, String>, GroundingError> {
+    let mut items = HashMap::new();
+    for id in lines.iter().filter_map(item_of) {
+        if items.contains_key(&id) {
+            continue;
+        }
+        let row = tx
+            .query_one(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT label, tax_category, status FROM catalog_items \
+                 WHERE catalog_item_id = $1::uuid AND entity_id = $2::uuid",
+                vec![id.to_string().into(), entity.to_string().into()],
+            ))
+            .await?;
+        let Some(row) = row else {
+            return Ok(Err(format!("unknown item {id}")));
+        };
+        let label = row.try_get::<String>("", "label").unwrap_or_default();
+        if row.try_get::<String>("", "status").unwrap_or_default() != "ACTIVE" {
+            return Ok(Err(format!("the item {label} is not active")));
+        }
+        items.insert(
+            id,
+            ItemRef {
+                label,
+                category: row
+                    .try_get::<Option<String>>("", "tax_category")
+                    .unwrap_or_default()
+                    .filter(|c| !c.trim().is_empty()),
+            },
+        );
+    }
+    Ok(Ok(items))
+}
+
+/// A tax rate as a short percentage: `9.0000` reads `9`.
+fn rate_words(rate: &str) -> String {
+    Decimal::from_str_exact(rate.trim())
+        .map(|d| d.normalize().to_string())
+        .unwrap_or_else(|_| rate.trim().to_string())
+}
+
+/// A code with its components in words: `GST18 (9% CGST + 9% SGST)`.
+fn code_words(code: &TaxCode) -> String {
+    let parts: Vec<String> = code
+        .components
+        .iter()
+        .map(|c| format!("{}% {}", rate_words(&c.rate), c.name))
+        .collect();
+    if parts.is_empty() {
+        code.code.clone()
+    } else {
+        format!("{} ({})", code.code, parts.join(" + "))
+    }
+}
+
+/// The sentence for a tax choice that needs a reason and has none. `token` is
+/// what the books determined for the line: a code, `not_taxable` or
+/// `unresolved`.
+fn reason_required_sentence(ordinal: usize, token: &str) -> String {
+    let what = match token {
+        "not_taxable" => "no document tax applies to this line, so a tax_code".to_string(),
+        "unresolved" => {
+            "the tax for this line could not be decided from the item and place of supply, so a chosen tax_code"
+                .to_string()
+        }
+        code => format!("the books determine tax code {code} for this line, so a different tax_code"),
+    };
+    format!(
+        "Line {ordinal}: {what} needs a tax_reason of 1 to {REASON_MAX_CHARS} characters saying why. Leave tax_code out and the books decide, or a person chooses."
+    )
+}
+
+/// The sentence for a refusal of the draft's tax settlement, when it is one a
+/// model can act on; `None` for anything else (a storage or resolution fault).
+fn refusal_sentence(error: &DocumentError) -> Option<String> {
+    let mut parts = error.reason().splitn(4, ':');
+    let kind = parts.next()?;
+    let ordinal: usize = parts.next()?.parse().ok()?;
+    let detail = parts.next()?;
+    match kind {
+        "tax_override_reason_required" => Some(reason_required_sentence(ordinal, detail)),
+        "tax_code_not_applicable" => Some(format!(
+            "Line {ordinal}: tax code {detail} is not one this workspace can use for that line. Leave tax_code out and the books decide, or a person chooses."
+        )),
+        "tax_code_unknown" => Some(format!(
+            "Line {ordinal}: there is no tax code {detail} in this workspace."
+        )),
+        "tax_code_inactive" => Some(format!(
+            "Line {ordinal}: tax code {detail} is no longer active."
+        )),
+        "tax_code_not_in_force" => Some(format!(
+            "Line {ordinal}: tax code {detail} is not in force on {}.",
+            parts.next().unwrap_or("the tax date")
+        )),
+        _ => None,
+    }
+}
+
+/// The per-line tax records staging kept in the facts' display.
+fn tax_lines_of(facts: &ToolFacts) -> &[Value] {
+    facts
+        .display
+        .get("tax_lines")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+/// Why determination could not settle a line, in words.
+fn unresolved_words(note: &str) -> String {
+    match note {
+        "missing_fact:item_category" => "the item has no tax category".to_string(),
+        "missing_fact:place_of_supply" => "the place of supply is not known".to_string(),
+        "missing_fact:home_state" => "the registration's state is not known".to_string(),
+        "no_candidate" => "no tax code is in force for it on the tax date".to_string(),
+        "ambiguous_registration" => {
+            "the workspace has more than one deciding registration".to_string()
+        }
+        n if n.starts_with("ambiguous:") => "more than one tax code fits it".to_string(),
+        _ => "it could not be decided".to_string(),
+    }
+}
+
+/// Why a line carries no document tax, in words.
+fn not_taxable_words(note: &str) -> &'static str {
+    match note {
+        "supplier_not_charging_gst" => "the supplier does not charge GST",
+        "import_outside_document_tax" => {
+            "an import or special economic zone purchase carries no GST on the supplier's document"
+        }
+        _ => "no document tax applies to it",
+    }
+}
+
+/// One thing a settled line changes, as the approver reads it.
+struct LineChange {
+    field: String,
+    before: Option<String>,
+    after: String,
+}
+
+fn change(field: &str, before: Option<String>, after: String) -> LineChange {
+    LineChange {
+        field: field.to_string(),
+        before,
+        after,
+    }
+}
+
+/// One settled line in words for the approver: the changes to show and the
+/// model-written reason to quote, when there is one.
+/// A line left to the caller's own code (no deciding registration) says nothing
+/// beyond what the line already shows.
+fn tax_line_words(line: &Value) -> (Vec<LineChange>, Option<String>) {
+    let text = |key: &str| line.get(key).and_then(Value::as_str).map(str::to_string);
+    let code_text = text("code_words").or_else(|| text("code"));
+    let mut changes = Vec::new();
+    if let Some(item) = line.get("item").filter(|i| i.is_object()) {
+        let label = item["label"].as_str().unwrap_or_default();
+        let after = match item["category"].as_str() {
+            Some(category) => format!("{label} ({category})"),
+            None => format!("{label} (no tax category)"),
+        };
+        changes.push(change("Item chosen by the assistant", None, after));
+    }
+    let mut reason = None;
+    match line["source"].as_str() {
+        Some("DETERMINED") => changes.push(change(
+            "Tax set from item and place of supply",
+            None,
+            code_text.unwrap_or_else(|| "no tax".to_string()),
+        )),
+        Some("OVERRIDE") => {
+            let before = text("determined_words")
+                .or_else(|| text("determined"))
+                .unwrap_or_else(|| "no tax".to_string());
+            changes.push(change(
+                "Tax changed by the assistant",
+                Some(before),
+                code_text.unwrap_or_else(|| "no tax".to_string()),
+            ));
+            reason = text("reason");
+        }
+        Some("MANUAL") => {
+            changes.push(change(
+                "Tax chosen by the assistant",
+                None,
+                code_text.unwrap_or_else(|| "no tax".to_string()),
+            ));
+            reason = text("reason");
+        }
+        Some("NOT_TAXABLE") => changes.push(change(
+            "Tax",
+            None,
+            format!(
+                "No document tax: {}",
+                not_taxable_words(&text("note").unwrap_or_default())
+            ),
+        )),
+        Some("UNRESOLVED") => changes.push(change(
+            "Tax",
+            None,
+            format!(
+                "Not decided, {}. A person chooses it before the draft can be issued.",
+                unresolved_words(&text("note").unwrap_or_default())
+            ),
+        )),
+        _ => {}
+    }
+    (changes, reason)
 }

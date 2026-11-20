@@ -21,6 +21,7 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use sea_orm::{DatabaseTransaction, DbBackend, Statement};
 use serde::{Deserialize, Serialize};
@@ -29,7 +30,7 @@ use uuid::Uuid;
 use crate::auth::TenantContext;
 use crate::db::{self, DbRegistry};
 use crate::tax::pack::{into_code_with_provenance, materialize, PackDescriptor};
-use crate::tax::provider::{provider_for, ResolveContext, ResolvedCode};
+use crate::tax::provider::{provider_for, ResolveContext, ResolvedCode, TaxProvider};
 use crate::tax::service::{db_err, validate_tax_code};
 use crate::tax::store::{self, PackCatalog};
 use crate::tax::types::TaxDirection;
@@ -124,6 +125,9 @@ pub struct ResolveRequest {
     pub party_treatment: Option<String>,
     /// Whether reverse charge applies, when known.
     pub reverse_charge: Option<bool>,
+    /// The workspace's own scheme as a supplier (`regular`, `composition`),
+    /// when known: determination passes it for outward supplies only.
+    pub home_scheme: Option<String>,
 }
 
 /// One resolve response row — a suggested code plus its registration.
@@ -606,7 +610,8 @@ pub async fn enable_tx(
         tx,
         Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "SELECT id::text AS id, is_active, registration_number FROM tenant_tax_registrations \
+            "SELECT id::text AS id, is_active, registration_number, pack_version \
+             FROM tenant_tax_registrations \
              WHERE pack_id=$1::varchar AND jurisdiction=$2::varchar FOR UPDATE",
             [req.pack_id.clone().into(), req.jurisdiction.clone().into()],
         ),
@@ -647,6 +652,44 @@ pub async fn enable_tx(
         }
     }
 
+    // A disabled registration stays pinned to the version it held: turning it
+    // back on must not move it to a newer pack, since an upgrade is a person's
+    // decision made through the Update dialog (requirement 6.4). Only a
+    // pinned version the registry no longer holds falls back to the current
+    // one, as it could not be resolved otherwise.
+    let pack = match &existing {
+        Some(row) => {
+            let pinned: String = row.try_get("", "pack_version").map_err(db_err)?;
+            if pinned == pack.version {
+                pack
+            } else {
+                match store::load_pinned_tx(tx, entity_id, &req.pack_id, &req.jurisdiction, &pinned)
+                    .await?
+                {
+                    Some(old) => {
+                        let declared: HashSet<&str> =
+                            old.account_roles.iter().map(|r| r.role.as_str()).collect();
+                        if let Some(k) = req
+                            .account_map
+                            .keys()
+                            .find(|k| !declared.contains(k.as_str()))
+                        {
+                            return Err(TaxError::validation(
+                                "account_map",
+                                format!(
+                                    "'{k}' is not a role declared by pack '{}' version {pinned}",
+                                    req.pack_id
+                                ),
+                            ));
+                        }
+                        old
+                    }
+                    None => pack,
+                }
+            }
+        }
+        None => pack,
+    };
     let account_map = resolve_account_map(&pack, &req.account_map);
     let specs = materialize(&pack, &req.jurisdiction, &account_map, None)
         .map_err(|e| TaxError::validation("jurisdiction", e.to_string()))?;
@@ -987,55 +1030,110 @@ fn owns_resolved_code(
     }
 }
 
-/// Resolve which of the tenant's materialized codes apply to a supply —
-/// asks each active registration's provider. `registration_id`/`jurisdiction`
-/// narrow the set; both absent ⇒ all active registrations answer.
-pub async fn resolve_tx(
-    tx: &DatabaseTransaction,
-    entity_id: Option<Uuid>,
-    req: &ResolveRequest,
-) -> Result<Vec<ResolveRow>, TaxError> {
-    let direction = match &req.direction {
-        None => None,
-        Some(d) => Some(TaxDirection::parse(d).ok_or_else(|| {
-            TaxError::validation("direction", format!("'{d}' is not OUTPUT|INPUT"))
-        })?),
-    };
+/// Who owns an active `tax_codes` row: the pack it was materialized from and
+/// the registration that owns it. A hand-authored code has neither.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeOwner {
+    pub pack_id: Option<String>,
+    pub registration_id: Option<String>,
+}
+
+/// Which registrations a [`Resolver`] loads. Both absent: every active
+/// registration.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RegistrationSelector<'a> {
+    pub registration_id: Option<&'a str>,
+    pub jurisdiction: Option<&'a str>,
+}
+
+impl RegistrationSelector<'_> {
+    fn admits(&self, reg: &TaxRegistration) -> bool {
+        self.registration_id.map(|id| id == reg.id).unwrap_or(true)
+            && self
+                .jurisdiction
+                .map(|j| j == reg.jurisdiction)
+                .unwrap_or(true)
+    }
+}
+
+struct ResolverEntry {
+    registration: TaxRegistration,
+    provider: Arc<dyn TaxProvider>,
+}
+
+/// The registrations of one tenant with the pack version each is pinned to,
+/// and the active codes they own: everything `resolve` needs, loaded once so
+/// a caller can ask about one registration at a time with that
+/// registration's own regions (determination on documents) or about all of
+/// them with one shared context (the `tax/resolve` read).
+pub struct Resolver {
+    entries: Vec<ResolverEntry>,
+    code_owners: HashMap<String, CodeOwner>,
+}
+
+fn parse_direction(req: &ResolveRequest) -> Result<Option<TaxDirection>, TaxError> {
+    match &req.direction {
+        None => Ok(None),
+        Some(d) => TaxDirection::parse(d)
+            .map(Some)
+            .ok_or_else(|| TaxError::validation("direction", format!("'{d}' is not OUTPUT|INPUT"))),
+    }
+}
+
+fn validate_request(req: &ResolveRequest) -> Result<Option<TaxDirection>, TaxError> {
+    let direction = parse_direction(req)?;
     if let Some(d) = &req.document_date {
         crate::accounting::reports::parse_date_bound(d, false)
             .map_err(|e| TaxError::validation("document_date", e))?;
     }
-    let catalog = store::load_catalog_tx(tx, entity_id).await?;
-    let regs = list_registrations_with(tx, &catalog, false).await?;
-    let selected: Vec<&TaxRegistration> = regs
-        .iter()
-        .filter(|r| {
-            req.registration_id
-                .as_deref()
-                .map(|id| id == r.id)
-                .unwrap_or(true)
-                && req
-                    .jurisdiction
-                    .as_deref()
-                    .map(|j| j == r.jurisdiction)
-                    .unwrap_or(true)
-        })
-        .collect();
-    if let (Some(id), true) = (&req.registration_id, selected.is_empty()) {
-        return Err(TaxError::NotFound(format!("no active registration '{id}'")));
+    Ok(direction)
+}
+
+impl Resolver {
+    /// A resolver over `registrations`, each paired with the descriptor of
+    /// the version it is pinned to, and the owners of the active codes.
+    pub fn new(
+        registrations: Vec<(TaxRegistration, PackDescriptor)>,
+        code_owners: HashMap<String, CodeOwner>,
+    ) -> Self {
+        Self {
+            entries: registrations
+                .into_iter()
+                .map(|(registration, descriptor)| ResolverEntry {
+                    registration,
+                    provider: provider_for(descriptor),
+                })
+                .collect(),
+            code_owners,
+        }
     }
 
-    // Active materialized codes RELEVANT to the selected registrations —
-    // scoped to the selected packs/registrations (never a full-tenant scan).
-    // A suggestion is available only when the active row is owned by this
-    // registration (or its pack), so a shared code name can't point a
-    // posting at another registration's ledger.
-    let code_owners: HashMap<String, (Option<String>, Option<String>)> = {
-        let reg_ids: Vec<String> = selected.iter().map(|r| r.id.clone()).collect();
-        let pack_ids: Vec<String> = selected.iter().map(|r| r.pack_id.clone()).collect();
-        if reg_ids.is_empty() {
+    /// Load the active registrations `selector` admits, the descriptor each
+    /// is pinned to, and the active codes relevant to them.
+    ///
+    /// The code owners cover the selected registrations' packs and
+    /// registrations plus the hand-authored codes (never a scan of every
+    /// code row): a suggestion is available only when the active row is owned
+    /// by its registration (or its pack), so a shared code name can't point a
+    /// posting at another registration's ledger.
+    pub async fn load_tx(
+        tx: &DatabaseTransaction,
+        entity_id: Option<Uuid>,
+        selector: RegistrationSelector<'_>,
+    ) -> Result<Self, TaxError> {
+        let catalog = store::load_catalog_tx(tx, entity_id).await?;
+        let regs = list_registrations_with(tx, &catalog, false).await?;
+        let selected: Vec<TaxRegistration> =
+            regs.into_iter().filter(|r| selector.admits(r)).collect();
+        if let (Some(id), true) = (selector.registration_id, selected.is_empty()) {
+            return Err(TaxError::NotFound(format!("no active registration '{id}'")));
+        }
+
+        let code_owners = if selected.is_empty() {
             HashMap::new()
         } else {
+            let reg_ids: Vec<String> = selected.iter().map(|r| r.id.clone()).collect();
+            let pack_ids: Vec<String> = selected.iter().map(|r| r.pack_id.clone()).collect();
             let rows = crate::db::observe::query_all(
                 tx,
                 Statement::from_sql_and_values(
@@ -1043,7 +1141,8 @@ pub async fn resolve_tx(
                     "SELECT code, pack_id, registration_id::text AS registration_id \
                      FROM tax_codes WHERE is_active AND ( \
                        pack_id = ANY($1::varchar[]) OR \
-                       registration_id::text = ANY($2::varchar[]))",
+                       registration_id::text = ANY($2::varchar[]) OR \
+                       (pack_id IS NULL AND registration_id IS NULL))",
                     [pack_ids.into(), reg_ids.into()],
                 ),
             )
@@ -1052,45 +1151,100 @@ pub async fn resolve_tx(
             let mut owners = HashMap::with_capacity(rows.len());
             for row in &rows {
                 let code: String = row.try_get("", "code").map_err(db_err)?;
-                let pack: Option<String> = row.try_get("", "pack_id").map_err(db_err)?;
-                let reg: Option<String> = row.try_get("", "registration_id").map_err(db_err)?;
-                owners.insert(code, (pack, reg));
+                let pack_id: Option<String> = row.try_get("", "pack_id").map_err(db_err)?;
+                let registration_id: Option<String> =
+                    row.try_get("", "registration_id").map_err(db_err)?;
+                owners.insert(
+                    code,
+                    CodeOwner {
+                        pack_id,
+                        registration_id,
+                    },
+                );
             }
             owners
-        }
-    };
-
-    let mut out = Vec::new();
-    for reg in selected {
-        // The registration resolves against the version it was materialized
-        // from — the current one when it still is, else the pinned rows.
-        let descriptor = match catalog
-            .descriptor(&reg.pack_id, &reg.jurisdiction)
-            .filter(|d| d.version == reg.pack_version)
-        {
-            Some(d) => d.clone(),
-            None => store::load_pinned_tx(
-                tx,
-                entity_id,
-                &reg.pack_id,
-                &reg.jurisdiction,
-                &reg.pack_version,
-            )
-            .await?
-            .ok_or_else(|| {
-                TaxError::NotFound(format!(
-                    "pack '{}'@{} is not available",
-                    reg.pack_id, reg.pack_version
-                ))
-            })?,
         };
-        let prov = provider_for(descriptor);
-        let rctx = ResolveContext {
+
+        let mut pinned = Vec::with_capacity(selected.len());
+        for reg in selected {
+            // The registration resolves against the version it was
+            // materialized from — the current one when it still is, else the
+            // pinned rows.
+            let descriptor = match catalog
+                .descriptor(&reg.pack_id, &reg.jurisdiction)
+                .filter(|d| d.version == reg.pack_version)
+            {
+                Some(d) => d.clone(),
+                None => store::load_pinned_tx(
+                    tx,
+                    entity_id,
+                    &reg.pack_id,
+                    &reg.jurisdiction,
+                    &reg.pack_version,
+                )
+                .await?
+                .ok_or_else(|| {
+                    TaxError::NotFound(format!(
+                        "pack '{}'@{} is not available",
+                        reg.pack_id, reg.pack_version
+                    ))
+                })?,
+            };
+            pinned.push((reg, descriptor));
+        }
+        Ok(Self::new(pinned, code_owners))
+    }
+
+    /// The active registrations whose pinned pack version chooses a rate from
+    /// the item's category (`pack::declares_rate_selection`). Document tax is
+    /// determined only for these.
+    pub fn determining(&self) -> Vec<&TaxRegistration> {
+        self.entries
+            .iter()
+            .filter(|e| crate::tax::pack::declares_rate_selection(e.provider.descriptor()))
+            .map(|e| &e.registration)
+            .collect()
+    }
+
+    /// The active codes this resolver knows (those owned by its
+    /// registrations' packs and registrations, and the hand-authored ones),
+    /// by code, with who owns each.
+    pub fn active_codes(&self) -> &HashMap<String, CodeOwner> {
+        &self.code_owners
+    }
+
+    fn entry(&self, registration_id: &str) -> Result<&ResolverEntry, TaxError> {
+        self.entries
+            .iter()
+            .find(|e| e.registration.id == registration_id)
+            .ok_or_else(|| {
+                TaxError::NotFound(format!("no active registration '{registration_id}'"))
+            })
+    }
+
+    /// The context one registration resolves against. `derive_home` fills a
+    /// missing home region from the registration number in the provider's
+    /// own representation (the `tax/resolve` read); determination passes
+    /// both regions itself, in one representation, and derives nothing.
+    fn context(
+        entry: &ResolverEntry,
+        req: &ResolveRequest,
+        direction: Option<TaxDirection>,
+        derive_home: bool,
+    ) -> ResolveContext {
+        let reg = &entry.registration;
+        let home_region = req.home_region.clone().or_else(|| {
+            derive_home
+                .then(|| {
+                    entry
+                        .provider
+                        .home_region_from_registration(&reg.registration_number)
+                })
+                .flatten()
+        });
+        ResolveContext {
             home_country: Some(registration_country(&reg.jurisdiction)),
-            home_region: req
-                .home_region
-                .clone()
-                .or_else(|| prov.home_region_from_registration(&reg.registration_number)),
+            home_region,
             counterparty_country: req.counterparty_country.clone(),
             counterparty_region: req.counterparty_region.clone(),
             direction,
@@ -1098,25 +1252,125 @@ pub async fn resolve_tx(
             item_category: req.item_category.clone(),
             party_treatment: req.party_treatment.clone(),
             reverse_charge: req.reverse_charge,
-        };
-        for mut code in prov.resolve(&reg.jurisdiction, &rctx) {
-            code.available = match code_owners.get(&code.code) {
-                Some((row_pack, row_reg)) => owns_resolved_code(
-                    row_pack.as_deref(),
-                    row_reg.as_deref(),
-                    &reg.pack_id,
-                    &reg.id,
-                ),
-                None => false,
-            };
-            out.push(ResolveRow {
-                registration_id: reg.id.clone(),
-                pack_id: reg.pack_id.clone(),
-                code,
-            });
+            home_scheme: req.home_scheme.clone(),
         }
     }
-    Ok(out)
+
+    /// The descriptor of the version a registration is pinned to, when the
+    /// resolver holds that registration.
+    pub fn descriptor_for(&self, registration_id: &str) -> Option<&PackDescriptor> {
+        self.entry(registration_id)
+            .ok()
+            .map(|e| e.provider.descriptor())
+    }
+
+    fn rows(
+        &self,
+        entry: &ResolverEntry,
+        req: &ResolveRequest,
+        direction: Option<TaxDirection>,
+        derive_home: bool,
+    ) -> Vec<ResolveRow> {
+        let reg = &entry.registration;
+        let rctx = Self::context(entry, req, direction, derive_home);
+        entry
+            .provider
+            .resolve(&reg.jurisdiction, &rctx)
+            .into_iter()
+            .map(|mut code| {
+                code.available = match self.code_owners.get(&code.code) {
+                    Some(owner) => owns_resolved_code(
+                        owner.pack_id.as_deref(),
+                        owner.registration_id.as_deref(),
+                        &reg.pack_id,
+                        &reg.id,
+                    ),
+                    None => false,
+                };
+                ResolveRow {
+                    registration_id: reg.id.clone(),
+                    pack_id: reg.pack_id.clone(),
+                    code,
+                }
+            })
+            .collect()
+    }
+
+    /// Which of the tenant's materialized codes apply to a supply — asks each
+    /// registration `req` selects (`registration_id`, `jurisdiction`; both
+    /// absent: all of them) with ONE shared context, the caller's regions
+    /// applying to every registration. A missing home region falls back to
+    /// the one the registration number encodes.
+    pub fn resolve(&self, req: &ResolveRequest) -> Result<Vec<ResolveRow>, TaxError> {
+        let direction = validate_request(req)?;
+        let selector = RegistrationSelector {
+            registration_id: req.registration_id.as_deref(),
+            jurisdiction: req.jurisdiction.as_deref(),
+        };
+        let selected: Vec<&ResolverEntry> = self
+            .entries
+            .iter()
+            .filter(|e| selector.admits(&e.registration))
+            .collect();
+        if let (Some(id), true) = (&req.registration_id, selected.is_empty()) {
+            return Err(TaxError::NotFound(format!("no active registration '{id}'")));
+        }
+        Ok(selected
+            .into_iter()
+            .flat_map(|e| self.rows(e, req, direction, true))
+            .collect())
+    }
+
+    /// Resolve ONE registration with the regions in `req` as that
+    /// registration's own (`registration_id` and `jurisdiction` of the
+    /// request are ignored). Nothing is derived: a home region left out stays
+    /// unknown, so a caller that computes regions in the registration's own
+    /// representation (India: two-digit GST state codes) never has them
+    /// compared with a region in another one.
+    pub fn resolve_for(
+        &self,
+        registration_id: &str,
+        req: &ResolveRequest,
+    ) -> Result<Vec<ResolveRow>, TaxError> {
+        let direction = validate_request(req)?;
+        let entry = self.entry(registration_id)?;
+        Ok(self.rows(entry, req, direction, false))
+    }
+
+    /// Why the supply `req` describes is outside the document tax of one
+    /// registration (its provider's reason token), when it is. Built from
+    /// the same context as [`Resolver::resolve_for`]; an unknown registration
+    /// or an unparseable direction is not outside the scope.
+    pub fn outside_scope_for(
+        &self,
+        registration_id: &str,
+        req: &ResolveRequest,
+    ) -> Option<&'static str> {
+        let entry = self.entry(registration_id).ok()?;
+        let direction = req.direction.as_deref().and_then(TaxDirection::parse);
+        let rctx = Self::context(entry, req, direction, false);
+        entry
+            .provider
+            .outside_scope(&entry.registration.jurisdiction, &rctx)
+    }
+}
+
+/// Resolve which of the tenant's materialized codes apply to a supply —
+/// asks each active registration's provider. `registration_id`/`jurisdiction`
+/// narrow the set; both absent ⇒ all active registrations answer.
+pub async fn resolve_tx(
+    tx: &DatabaseTransaction,
+    entity_id: Option<Uuid>,
+    req: &ResolveRequest,
+) -> Result<Vec<ResolveRow>, TaxError> {
+    validate_request(req)?;
+    let selector = RegistrationSelector {
+        registration_id: req.registration_id.as_deref(),
+        jurisdiction: req.jurisdiction.as_deref(),
+    };
+    Resolver::load_tx(tx, entity_id, selector)
+        .await?
+        .resolve(req)
 }
 
 pub async fn resolve_tax(
@@ -1178,5 +1432,380 @@ mod tests {
         // Unmapped roles fall back to the suggested number.
         assert_eq!(map["SGST_PAYABLE"], "2120");
         assert_eq!(map["IGST_PAYABLE"], "2130");
+    }
+
+    const IN_REG: &str = "11111111-1111-1111-1111-111111111111";
+    const DE_REG: &str = "22222222-2222-2222-2222-222222222222";
+
+    fn registration(
+        id: &str,
+        pack: &PackDescriptor,
+        jurisdiction: &str,
+        number: &str,
+    ) -> TaxRegistration {
+        TaxRegistration {
+            id: id.to_string(),
+            pack_id: pack.pack_id.clone(),
+            pack_version: pack.version.clone(),
+            jurisdiction: jurisdiction.to_string(),
+            registration_number: number.to_string(),
+            account_map: HashMap::new(),
+            is_active: true,
+            display_name: None,
+            registration_label: None,
+            active_code_count: 0,
+            enabled_at: "2026-11-19T00:00:00+00:00".to_string(),
+            disabled_at: None,
+            upgraded_from_version: None,
+            update_available: false,
+        }
+    }
+
+    fn owned_by(pack: &PackDescriptor, registration_id: &str) -> HashMap<String, CodeOwner> {
+        pack.jurisdictions
+            .iter()
+            .flat_map(|j| j.codes.iter().map(move |c| c.code.replace("{j}", &j.id)))
+            .map(|code| {
+                (
+                    code,
+                    CodeOwner {
+                        pack_id: Some(pack.pack_id.clone()),
+                        registration_id: Some(registration_id.to_string()),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn descriptor(pack_id: &str) -> PackDescriptor {
+        crate::tax::provider::provider(pack_id)
+            .unwrap()
+            .descriptor()
+            .clone()
+    }
+
+    /// An India registration (a Maharashtra GSTIN) and a German VAT one.
+    fn two_registrations() -> Resolver {
+        let india = descriptor("in-gst");
+        let germany = descriptor("eu-vat");
+        let mut owners = owned_by(&india, IN_REG);
+        owners.extend(owned_by(&germany, DE_REG));
+        Resolver::new(
+            vec![
+                (registration(IN_REG, &india, "IN", "27AAACM5586C1Z6"), india),
+                (registration(DE_REG, &germany, "DE", "DE123456789"), germany),
+            ],
+            owners,
+        )
+    }
+
+    fn codes(rows: &[ResolveRow]) -> Vec<(&str, &str)> {
+        rows.iter()
+            .map(|r| (r.registration_id.as_str(), r.code.code.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn resolve_answers_for_every_registration_with_one_shared_context() {
+        let resolver = two_registrations();
+        let req = ResolveRequest {
+            counterparty_country: Some("FR".into()),
+            direction: Some("OUTPUT".into()),
+            document_date: Some("2026-11-19".into()),
+            // An ordinary sale by a regular seller: left unknown, these
+            // facts would offer India's zero-rate reverse-charge and
+            // bill-of-supply codes as well.
+            reverse_charge: Some(false),
+            home_scheme: Some("regular".into()),
+            ..Default::default()
+        };
+        let rows = resolver.resolve(&req).unwrap();
+        let by_registration = |id: &str| -> Vec<&str> {
+            rows.iter()
+                .filter(|r| r.registration_id == id)
+                .map(|r| r.code.code.as_str())
+                .collect()
+        };
+        // France is abroad for India (export) and for Germany (reverse charge).
+        assert_eq!(by_registration(IN_REG), ["EXP0"]);
+        assert!(!by_registration(DE_REG).is_empty());
+        assert!(rows.iter().all(|r| r.code.available));
+
+        // The selection narrows by registration and by jurisdiction.
+        let only_india = ResolveRequest {
+            registration_id: Some(IN_REG.into()),
+            ..req.clone()
+        };
+        assert_eq!(
+            codes(&resolver.resolve(&only_india).unwrap()),
+            [(IN_REG, "EXP0")]
+        );
+        let only_germany = ResolveRequest {
+            jurisdiction: Some("DE".into()),
+            ..req.clone()
+        };
+        assert!(resolver
+            .resolve(&only_germany)
+            .unwrap()
+            .iter()
+            .all(|r| r.registration_id == DE_REG));
+        let unknown = ResolveRequest {
+            registration_id: Some("33333333-3333-3333-3333-333333333333".into()),
+            ..req
+        };
+        assert!(matches!(
+            resolver.resolve(&unknown),
+            Err(TaxError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn resolve_rejects_a_bad_direction_or_date() {
+        let resolver = two_registrations();
+        for req in [
+            ResolveRequest {
+                direction: Some("SIDEWAYS".into()),
+                ..Default::default()
+            },
+            ResolveRequest {
+                document_date: Some("2026-13-40".into()),
+                ..Default::default()
+            },
+        ] {
+            assert!(matches!(
+                resolver.resolve(&req),
+                Err(TaxError::Validation { .. })
+            ));
+            assert!(matches!(
+                resolver.resolve_for(IN_REG, &req),
+                Err(TaxError::Validation { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn resolve_derives_the_home_region_and_resolve_for_never_does() {
+        let resolver = two_registrations();
+        // The registration number says Maharashtra, in the provider's own
+        // letter representation: `resolve` fills the missing home with it.
+        let letters = ResolveRequest {
+            registration_id: Some(IN_REG.into()),
+            counterparty_country: Some("IN".into()),
+            counterparty_region: Some("MH".into()),
+            ..Default::default()
+        };
+        let derived = resolver.resolve(&letters).unwrap();
+        assert!(derived.iter().all(|r| r.code.supply == "intra_state"));
+        // `resolve_for` takes the regions it is given as the registration's
+        // own and derives nothing: with the home left out, nothing is
+        // compared, so a region in another representation is never matched
+        // against a derived one.
+        let digits = ResolveRequest {
+            counterparty_country: Some("IN".into()),
+            counterparty_region: Some("27".into()),
+            ..Default::default()
+        };
+        let unknown = resolver.resolve_for(IN_REG, &digits).unwrap();
+        assert!(unknown.iter().all(|r| r.code.supply == "unknown"));
+        let known = ResolveRequest {
+            home_region: Some("27".into()),
+            ..digits
+        };
+        let intra = resolver.resolve_for(IN_REG, &known).unwrap();
+        assert!(intra.iter().all(|r| r.code.supply == "intra_state"));
+        assert!(intra.iter().all(|r| r.registration_id == IN_REG));
+    }
+
+    #[test]
+    fn resolve_for_answers_for_one_registration_in_its_own_country() {
+        let resolver = two_registrations();
+        let req = ResolveRequest {
+            // The request's own selection is ignored: the argument decides.
+            registration_id: Some(DE_REG.into()),
+            jurisdiction: Some("DE".into()),
+            counterparty_country: Some("DE".into()),
+            direction: Some("OUTPUT".into()),
+            document_date: Some("2026-11-19".into()),
+            reverse_charge: Some(false),
+            home_scheme: Some("regular".into()),
+            ..Default::default()
+        };
+        // Germany is abroad for the India registration and home for the
+        // German one: each classifies against its own country.
+        assert_eq!(
+            codes(&resolver.resolve_for(IN_REG, &req).unwrap()),
+            [(IN_REG, "EXP0")]
+        );
+        let german = resolver.resolve_for(DE_REG, &req).unwrap();
+        assert!(!german.is_empty());
+        assert!(german
+            .iter()
+            .all(|r| r.registration_id == DE_REG && r.code.supply == "domestic"));
+        assert!(matches!(
+            resolver.resolve_for("33333333-3333-3333-3333-333333333333", &req),
+            Err(TaxError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn a_code_owned_by_another_registration_is_not_available() {
+        let india = descriptor("in-gst");
+        let owners = owned_by(&india, DE_REG);
+        let resolver = Resolver::new(
+            vec![(registration(IN_REG, &india, "IN", "27AAACM5586C1Z6"), india)],
+            owners,
+        );
+        let req = ResolveRequest {
+            counterparty_country: Some("DE".into()),
+            ..Default::default()
+        };
+        assert!(resolver
+            .resolve_for(IN_REG, &req)
+            .unwrap()
+            .iter()
+            .all(|r| !r.code.available));
+        let hand_made = HashMap::from([(
+            "EXP0".to_string(),
+            CodeOwner {
+                pack_id: None,
+                registration_id: None,
+            },
+        )]);
+        let resolver = Resolver::new(
+            vec![(
+                registration(IN_REG, &descriptor("in-gst"), "IN", "27AAACM5586C1Z6"),
+                descriptor("in-gst"),
+            )],
+            hand_made,
+        );
+        assert!(resolver
+            .resolve_for(IN_REG, &req)
+            .unwrap()
+            .iter()
+            .all(|r| !r.code.available));
+        assert!(resolver.active_codes().contains_key("EXP0"));
+    }
+
+    #[test]
+    fn only_registrations_that_choose_rates_are_determining() {
+        // The revision before the rate-selection one, as shipped.
+        let previous = crate::tax::pack::parse_pack(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/in-gst-2026.1.0.json"
+        )))
+        .unwrap();
+        assert_eq!(previous.version, "2026.1.0");
+        let germany = descriptor("eu-vat");
+        let resolver = Resolver::new(
+            vec![
+                (
+                    registration(IN_REG, &previous, "IN", "27AAACM5586C1Z6"),
+                    previous,
+                ),
+                (
+                    registration(DE_REG, &germany, "DE", "DE123456789"),
+                    germany.clone(),
+                ),
+            ],
+            HashMap::new(),
+        );
+        assert!(resolver.determining().is_empty());
+
+        let bundled = descriptor("in-gst");
+        assert_eq!(bundled.version, "2026.3.0");
+        let resolver = Resolver::new(
+            vec![
+                (
+                    registration(IN_REG, &bundled, "IN", "27AAACM5586C1Z6"),
+                    bundled,
+                ),
+                (registration(DE_REG, &germany, "DE", "DE123456789"), germany),
+            ],
+            HashMap::new(),
+        );
+        let determining = resolver.determining();
+        assert_eq!(determining.len(), 1);
+        assert_eq!(determining[0].id, IN_REG);
+    }
+
+    /// Requirement 6.6: no other bundled pack chooses a rate, so a
+    /// registration on any of them leaves the document's tax code to the
+    /// caller, and `us-sales-tax` offers nothing for a purchase.
+    #[test]
+    fn no_other_bundled_pack_is_determining_and_us_sales_tax_offers_no_purchase_codes() {
+        let packs = [
+            ("eu-vat", "DE", "DE", "DE123456789"),
+            ("uk-vat", "GB", "GB", "GB123456789"),
+            ("gcc-vat", "AE", "AE", "100000000000003"),
+            ("au-nz-gst", "AU", "AU", "51824753556"),
+            ("us-sales-tax", "US-CA", "US", "CA-123"),
+        ];
+        for (pack, jurisdiction, country, number) in packs {
+            let d = descriptor(pack);
+            assert_eq!(d.version, "2026.2.0", "{pack}");
+            let resolver = Resolver::new(
+                vec![(registration(DE_REG, &d, jurisdiction, number), d)],
+                HashMap::new(),
+            );
+            assert!(resolver.determining().is_empty(), "{pack}");
+            let ask = |direction: Option<&str>| {
+                let req = ResolveRequest {
+                    counterparty_country: Some(country.into()),
+                    direction: direction.map(str::to_string),
+                    document_date: Some("2026-11-19".into()),
+                    ..Default::default()
+                };
+                resolver.resolve_for(DE_REG, &req).unwrap()
+            };
+            let sales = ask(Some("OUTPUT"));
+            assert!(!sales.is_empty(), "{pack} offers codes for a sale");
+            assert!(
+                !ask(None).is_empty(),
+                "{pack}: an unknown direction removes nothing"
+            );
+            let purchases = ask(Some("INPUT"));
+            if pack == "us-sales-tax" {
+                assert!(
+                    purchases.is_empty(),
+                    "vendor-charged sales tax is part of the cost"
+                );
+            } else {
+                assert_eq!(
+                    codes(&purchases),
+                    codes(&sales),
+                    "{pack} offers the same codes both ways"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn outside_scope_is_asked_of_one_registration_with_the_same_context() {
+        let resolver = two_registrations();
+        let purchase = ResolveRequest {
+            direction: Some("INPUT".into()),
+            party_treatment: Some("unregistered".into()),
+            counterparty_country: Some("IN".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolver.outside_scope_for(IN_REG, &purchase),
+            Some("supplier_not_charging_gst")
+        );
+        assert_eq!(resolver.outside_scope_for(DE_REG, &purchase), None);
+        assert_eq!(
+            resolver.outside_scope_for("33333333-3333-3333-3333-333333333333", &purchase),
+            None
+        );
+        let sale = ResolveRequest {
+            direction: Some("OUTPUT".into()),
+            ..purchase.clone()
+        };
+        assert_eq!(resolver.outside_scope_for(IN_REG, &sale), None);
+        let undirected = ResolveRequest {
+            direction: None,
+            ..purchase
+        };
+        assert_eq!(resolver.outside_scope_for(IN_REG, &undirected), None);
     }
 }

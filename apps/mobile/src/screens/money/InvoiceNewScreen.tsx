@@ -7,6 +7,7 @@ import React, { useState } from "react";
 import { ScrollView, StyleSheet, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { carriedLineFields } from "@finops/api-client";
 import {
   Button,
   DataCard,
@@ -32,12 +33,14 @@ import {
   documentResultId,
   draftInvoice,
   getDocumentHeader,
+  getDraftTaxPreview,
   getEntityProfile,
   listCommercialContacts,
   listDocumentLines,
   receiptError,
   receiptSucceeded,
   updateInvoiceDraft,
+  type DocumentLine,
 } from "./api";
 import {
   validateCustomerInput,
@@ -142,7 +145,12 @@ function NewCustomerSheet({
   );
 }
 
-const blankLine = (): InvoiceLineInput => ({
+/** A line of the form. A line loaded from the saved draft keeps its stored
+ * row so a save sends back what it carries (item, discount, account, source
+ * reference and how its tax was settled) instead of dropping it. */
+type EditableLine = InvoiceLineInput & { stored?: DocumentLine };
+
+const blankLine = (): EditableLine => ({
   description: "",
   quantity: "1",
   unit_price: "",
@@ -182,6 +190,16 @@ export function InvoiceNewScreen({
     queryFn: ({ signal }) => listDocumentLines(headerId ?? "", { signal }),
   });
 
+  const taxPreview = useQuery({
+    queryKey: [
+      ...workspaceKeys.moneyDocument(headerId ?? "new", tenant),
+      "tax",
+    ],
+    staleTime: stale.feed,
+    enabled: headerId != null && draftQuery.data != null,
+    queryFn: ({ signal }) => getDraftTaxPreview(headerId ?? "", { signal }),
+  });
+
   const contactsQuery = useQuery({
     queryKey: workspaceKeys.moneyCustomers(tenant),
     staleTime: stale.accounts,
@@ -197,7 +215,7 @@ export function InvoiceNewScreen({
   const [currency, setCurrency] = useState<string | null>(null);
   const [dueDate, setDueDate] = useState("");
   const [memo, setMemo] = useState("");
-  const [lines, setLines] = useState<InvoiceLineInput[]>([blankLine()]);
+  const [lines, setLines] = useState<EditableLine[]>([blankLine()]);
   const [hydrated, setHydrated] = useState(false);
   const [error, setError] = useState("");
   const [customerSheet, setCustomerSheet] = useState(false);
@@ -221,6 +239,7 @@ export function InvoiceNewScreen({
             description: l.description,
             quantity: l.quantity,
             unit_price: l.unit_price,
+            stored: l,
           }))
         : [blankLine()],
     );
@@ -242,6 +261,12 @@ export function InvoiceNewScreen({
                 description: l.description.trim(),
                 quantity: l.quantity.trim(),
                 unit_price: l.unit_price.trim(),
+                catalog_item_id: l.stored?.catalog_item_id ?? null,
+                uom_code: l.stored?.uom_code ?? null,
+                carried:
+                  l.stored && taxPreview.data
+                    ? carriedLineFields(l.stored, taxPreview.data)
+                    : undefined,
               })),
             },
             draft.book_id,
@@ -275,6 +300,14 @@ export function InvoiceNewScreen({
     }
     if (!bookId) {
       setError("No primary book is active for this workspace yet.");
+      return;
+    }
+    if (editing && !taxPreview.data) {
+      setError(
+        taxPreview.isError
+          ? "The tax on this draft's lines could not be read, so nothing was saved. Try again in a moment."
+          : "The tax on this draft's lines is still loading. Try again in a moment.",
+      );
       return;
     }
     try {

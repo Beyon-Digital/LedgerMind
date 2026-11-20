@@ -4032,6 +4032,7 @@ async fn plant_eur_invoice(fx: &Fx, tag: &str, amount: &str, posted: &str, due: 
         &fx.owner_ctx,
         &format!("d-eur-{tag}"),
         dty::DraftSpec {
+            tax: Default::default(),
             kind: dty::DocumentKind::Invoice,
             party_id: fx.customer_id,
             book_id: fx.book_id,
@@ -4046,6 +4047,7 @@ async fn plant_eur_invoice(fx: &Fx, tag: &str, amount: &str, posted: &str, due: 
             memo: "eur item".into(),
             source_channel: "API".into(),
             lines: vec![dty::DraftLineSpec {
+                tax: Default::default(),
                 catalog_item_id: None,
                 description: "SVC".into(),
                 quantity: "1.00000000".into(),

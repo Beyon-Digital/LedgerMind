@@ -84,6 +84,14 @@ export interface SaveTaxProfileInput {
   registration_number?: string | null;
 }
 
+/** An account a pack needs in the chart, by the role its codes post to. */
+export interface TaxAccountRole {
+  role: string;
+  suggested_number: string;
+  suggested_name: string;
+  account_type: string;
+}
+
 /** A pack family offered to this workspace, with its active jurisdictions. */
 export interface TaxPack {
   pack_id: string;
@@ -94,6 +102,8 @@ export interface TaxPack {
   notes: string | null;
   /** Statewide or base rates only; combined or local rates may differ. */
   approximate: boolean;
+  /** The accounts this version posts to, by role. */
+  account_roles: TaxAccountRole[];
   jurisdictions: Array<{
     id: string;
     name: string;
@@ -109,6 +119,8 @@ export interface TaxRegistration {
   pack_version: string;
   jurisdiction: string;
   registration_number: string;
+  /** The account number each pack role was given when the registration was enabled or last updated. */
+  account_map: Record<string, string>;
   is_active: boolean;
   display_name: string | null;
   registration_label: string | null;
@@ -178,6 +190,139 @@ export interface TaxPreviewResult {
       tax_amount: string;
     }>;
   };
+}
+
+/** Query for the tax report. Both dates are inclusive `YYYY-MM-DD` accounting dates. */
+export interface TaxReportQuery {
+  start: string;
+  end: string;
+  /** Only tax attributed to this tax registration. */
+  registration_id?: string;
+  /** Only tax in this jurisdiction (for example `IN` or `US-CA`). */
+  jurisdiction?: string;
+}
+
+/** One tax code's totals. Every amount is an exact four-decimal string, and a
+ * credit note, a debit note or a void reduces the totals, so they can be negative. */
+export interface TaxReportRow {
+  tax_code: string;
+  /** Null when no jurisdiction is recorded for the code. */
+  jurisdiction: string | null;
+  taxable_base: string;
+  tax_collected: string;
+  tax_paid: string;
+  /** `tax_collected` minus `tax_paid`. */
+  net_payable: string;
+}
+
+export interface TaxReport {
+  start: string | null;
+  end: string | null;
+  rows: TaxReportRow[];
+  total_collected: string;
+  total_paid: string;
+  total_net_payable: string;
+}
+
+/** How a draft line's tax was settled. `NOT_DETERMINED` lines belong to a
+ * workspace with no determining registration and show their code as before. */
+export type DocumentTaxSource =
+  | "DETERMINED"
+  | "OVERRIDE"
+  | "MANUAL"
+  | "ORIGINAL"
+  | "NOT_TAXABLE"
+  | "UNRESOLVED"
+  | "NOT_DETERMINED";
+
+/** A tax code a person can choose for a line, with its components so the
+ * screen can put the rates in words. */
+export interface DocumentTaxCodeOption {
+  code: string;
+  name?: string;
+  jurisdiction?: string;
+  components?: { name: string; rate: string }[];
+}
+
+/** The place of supply determination used for a line and where it came from
+ * (`override`, `shipping_address`, `billing_address`, `registered_address`,
+ * `gstin`, `home_state`, `unknown`). */
+export interface DocumentPlaceOfSupply {
+  country: string | null;
+  region: string | null;
+  source: string;
+}
+
+/** What was settled for one draft line, read from `commercial/preview_totals`. */
+export interface DraftLineTax {
+  /** Null for a line saved before determination existed. */
+  tax_source: DocumentTaxSource | null;
+  /** The code determination chose, kept when a person picked another. */
+  determined_tax_code: string | null;
+  tax_reason: string | null;
+  /** `determined`, `not_taxable`, `unresolved`, `original` or `attested`. */
+  outcome: string | null;
+  /** Why the line is not taxable or unresolved (`no_candidate`,
+   * `missing_fact:item_category`, `supplier_not_charging_gst`, ...). */
+  outcome_reason: string | null;
+  place_of_supply: DocumentPlaceOfSupply | null;
+  supply: string | null;
+  jurisdiction: string | null;
+  /** Facts determination did not know (`item_category`, `place_of_supply`, ...). */
+  unknown: string[];
+  /** The determined code, or the codes an unresolved line could take. */
+  candidates: DocumentTaxCodeOption[];
+  /** Other active codes a person may choose. */
+  other_codes: DocumentTaxCodeOption[];
+  /** Determining again now, for the draft's tax date, would give another outcome. */
+  stale: boolean;
+}
+
+/** The draft's own tax state. */
+export interface DraftTaxHeader {
+  /** The workspace has a determining registration. */
+  engaged: boolean;
+  /** The date determination runs for, `YYYY-MM-DD`. */
+  tax_date: string;
+  tax_date_source: "draft" | "today";
+  place_of_supply_override: {
+    value: string;
+    reason: string;
+    set_by: string;
+  } | null;
+}
+
+/** One calculated draft line with its tax settlement. Money is exact text. */
+export interface DraftTaxPreviewLine extends DraftLineTax {
+  line_key: string;
+  extended: string;
+  line_discount: string;
+  doc_discount_share: string;
+  tax_base: string;
+  net: string;
+  tax: string;
+  gross: string;
+  tax_code: string | null;
+  components: {
+    name: string;
+    rate: string;
+    account_number: string;
+    tax_amount: string;
+  }[];
+}
+
+/** `commercial/preview_totals`: the calculator's figures for a draft and what
+ * was settled for each line's tax. */
+export interface DraftTaxPreview {
+  header_id: string;
+  tax: DraftTaxHeader;
+  lines: DraftTaxPreviewLine[];
+  extended_total: string;
+  discount_total: string;
+  net_total: string;
+  tax_total: string;
+  gross_total: string;
+  residual_net: string;
 }
 
 function query(params: Record<string, string | number | undefined>): string {
@@ -252,6 +397,26 @@ export const taxV2Api = {
     read<{ registrations: TaxRegistration[]; can_configure: boolean }>(
       `/api/v2/finance/reads/tax/registrations${query({
         include_inactive: params.include_inactive ? "true" : undefined,
+      })}`,
+      options,
+    ),
+
+  /** Tax collected and paid per tax code over a date range, net of credit
+   * notes, debit notes and voids; optionally for one registration or one
+   * jurisdiction. Read-only. */
+  taxReport: (params: TaxReportQuery, options: CallOptions = {}) =>
+    read<TaxReport>(
+      `/api/v2/finance/reads/tax/report${query({ ...params })}`,
+      options,
+    ),
+
+  /** A draft document's calculated lines with, for each, how its tax was
+   * settled, the candidates and other codes a person may choose, and whether
+   * determining again now would change it. Read-only. */
+  draftTaxPreview: (headerId: string, options: CallOptions = {}) =>
+    read<DraftTaxPreview>(
+      `/api/v2/finance/reads/commercial/preview_totals${query({
+        header_id: headerId,
       })}`,
       options,
     ),

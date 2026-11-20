@@ -24,6 +24,7 @@ mod m20261120_000168_ai_activity_followups;
 mod m20261120_000169_suggestion_accept_attempt;
 mod m20261120_000170_ai_activity_indexes;
 mod m20261120_000171_notification_cursors;
+mod m20261120_000300_document_tax_determination;
 
 mod m20260824_000101_create_tenant_template_tables;
 mod m20260824_000102_enforce_events_append_only;
@@ -163,6 +164,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261120_000169_suggestion_accept_attempt::Migration),
             Box::new(m20261120_000170_ai_activity_indexes::Migration),
             Box::new(m20261120_000171_notification_cursors::Migration),
+            Box::new(m20261120_000300_document_tax_determination::Migration),
         ]
     }
 }

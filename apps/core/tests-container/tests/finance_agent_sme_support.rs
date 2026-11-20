@@ -590,6 +590,7 @@ fn d(s: &str) -> context::AccountingDate {
 
 fn line(desc: &str, qty: &str, price: &str, tax: Option<&str>) -> dty::DraftLineSpec {
     dty::DraftLineSpec {
+        tax: Default::default(),
         catalog_item_id: None,
         description: desc.into(),
         quantity: qty.into(),
@@ -653,6 +654,7 @@ pub async fn issued_invoice(
     due: &str,
 ) -> (Uuid, Uuid) {
     let spec = dty::DraftSpec {
+        tax: Default::default(),
         kind: dty::DocumentKind::Invoice,
         party_id: party,
         book_id: fx.book_id,
@@ -694,6 +696,7 @@ pub async fn posted_bill(
     approver_ctx: &authorization::ResolvedExecutionContext,
 ) -> (Uuid, Uuid, Uuid) {
     let spec = dty::DraftSpec {
+        tax: Default::default(),
         kind: dty::DocumentKind::Bill,
         party_id: fx.vendor_id,
         book_id: fx.book_id,
@@ -801,6 +804,7 @@ pub async fn record_advance_receipt(fx: &Fx, tag: &str, amount: &str, day: &str)
 /// A DRAFT invoice header — the not-issued probe.
 pub async fn draft_only_invoice(fx: &Fx, tag: &str) -> Uuid {
     let spec = dty::DraftSpec {
+        tax: Default::default(),
         kind: dty::DocumentKind::Invoice,
         party_id: fx.customer_id,
         book_id: fx.book_id,

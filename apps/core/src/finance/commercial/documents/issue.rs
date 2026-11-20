@@ -22,9 +22,12 @@ use crate::finance::workflow::types::ObservedFacts;
 use super::calc::{self, CalcInput, CalcLineInput, CalculatedDocument, DocDiscount};
 use super::digest as digests;
 use super::error::DocumentError;
+use super::issue_tax;
 use super::posting;
 use super::rows;
+use super::stamp::{self, LineTaxStamp};
 use super::types::*;
+use crate::tax::types::TaxCode;
 
 /// Everything the issue transition committed, for the receipt result.
 pub struct IssueOutcome {
@@ -49,19 +52,29 @@ pub struct IssueOutcome {
 }
 
 /// Load the draft's lines and re-run the shared calculator (the frozen
-/// stored columns are rewritten from this single source of truth).
+/// stored columns are rewritten from this single source of truth). The tax
+/// code loaded for each line is returned beside the result, parallel to
+/// `lines`, because the issue stamps its identity on the tax rows.
 async fn recalculate(
     tx: &DatabaseTransaction,
     lines: &[DocumentLine],
     header: &DocumentHeader,
-) -> Result<CalculatedDocument, DocumentError> {
+) -> Result<(CalculatedDocument, Vec<Option<TaxCode>>), DocumentError> {
     let mut inputs = Vec::with_capacity(lines.len());
+    let mut codes = Vec::with_capacity(lines.len());
+    let direction = super::tax::direction_of(header.kind);
     for line in lines {
         let tax_code = match &line.tax_code {
             Some(code) => Some(
-                super::tax::load_tax_code(tx, code)
-                    .await?
-                    .ok_or_else(|| DocumentError::dependency(format!("tax_code_missing:{code}")))?,
+                super::tax::load_tax_code_settled(
+                    tx,
+                    code,
+                    line.tax_source,
+                    direction,
+                    super::tax::original_line_of(line.tax_source, line.source_line_ref.as_deref()),
+                )
+                .await?
+                .ok_or_else(|| DocumentError::dependency(format!("tax_code_missing:{code}")))?,
             ),
             None => None,
         };
@@ -70,19 +83,21 @@ async fn recalculate(
             quantity: line.quantity,
             unit_price: line.unit_price,
             discount_percent: line.discount_percent,
-            tax_code,
+            tax_code: tax_code.clone(),
             tax_mode: line.tax_mode,
         });
+        codes.push(tax_code);
     }
     let doc_discount = match (header.doc_discount_percent, header.doc_discount_amount) {
         (Some(p), _) => Some(DocDiscount::Percent(p)),
         (None, Some(a)) => Some(DocDiscount::Amount(a)),
         (None, None) => None,
     };
-    calc::calculate(&CalcInput {
+    let calculated = calc::calculate(&CalcInput {
         lines: inputs,
         doc_discount,
-    })
+    })?;
+    Ok((calculated, codes))
 }
 
 /// The canonical, digest-bound snapshot artifact — the immutable issue
@@ -91,6 +106,7 @@ async fn recalculate(
 fn snapshot_document(
     header: &DocumentHeader,
     lines: &[DocumentLine],
+    stamps: &[LineTaxStamp],
     calc: &CalculatedDocument,
     document_number: &str,
     sequence_number: i64,
@@ -103,7 +119,8 @@ fn snapshot_document(
     let line_json: Vec<serde_json::Value> = lines
         .iter()
         .zip(calc.lines.iter())
-        .map(|(l, c)| {
+        .zip(stamps.iter())
+        .map(|((l, c), s)| {
             serde_json::json!({
                 "line_id": l.line_id.to_string(),
                 "ordinal": l.ordinal,
@@ -114,6 +131,15 @@ fn snapshot_document(
                 "unit_price": l.unit_price.to_string(),
                 "discount_percent": l.discount_percent.to_string(),
                 "tax_code": l.tax_code,
+                "tax_source": l.tax_source.map(|v| v.as_str()),
+                "determined_tax_code": l.determined_tax_code,
+                "tax_reason": l.tax_reason,
+                "place_of_supply": s.place_of_supply,
+                "supply": s.supply,
+                "jurisdiction": s.jurisdiction,
+                "registration_id": s.registration_id,
+                "tax_date": l.tax_determination.as_ref().and_then(|d| d.get("tax_date")),
+                "tax_determination": l.tax_determination,
                 "tax_mode": c.tax_mode_applied.map(|m| match m {
                     crate::tax::types::TaxMode::Exclusive => "EXCLUSIVE",
                     crate::tax::types::TaxMode::Inclusive => "INCLUSIVE",
@@ -167,6 +193,7 @@ fn snapshot_document(
         "gross_total": calc.gross_total.to_string(),
         "rounding_residual": calc.residual_net.to_string(),
         "calc_version": CALC_VERSION,
+        "determination_version": TAXDET_VERSION,
         "policy_version": policy_version,
     })
 }
@@ -231,10 +258,17 @@ pub async fn issue_document(
     }
 
     // 2. Draft completeness.
-    let lines = rows::list_lines(tx, &header.header_id).await?;
+    let mut lines = rows::list_lines(tx, &header.header_id).await?;
     if lines.is_empty() {
         return Err(DocumentError::forbidden("issue_requires_lines"));
     }
+
+    // 2b. Tax enforcement (requirements 4.1 to 4.6): every refusal returns
+    //     before a number is allocated, so a refused issue leaves only its
+    //     failed receipt. Lines determined again freeze the issue-time facts.
+    let issue_date = spec.issue_date.unwrap_or(spec.accounting_date);
+    let tax_check = issue_tax::verify_for_issue(tx, ctx, &header, &lines, &issue_date).await?;
+    tax_check.apply(&mut lines);
 
     // 3. Entity/book/currency gates.
     let profile = get_entity_profile(tx, entity_id)
@@ -242,7 +276,6 @@ pub async fn issue_document(
         .ok_or_else(|| DocumentError::dependency("entity_profile_missing"))?;
     let functional = profile.functional_currency.to_string();
     let mut fx_bound: Option<crate::finance::fx::types::BoundRate> = None;
-    let mut fx_conv: Option<crate::finance::fx::issue::DocumentConversion> = None;
     if header.kind.posts() {
         let book_id = header
             .book_id
@@ -332,14 +365,54 @@ pub async fn issue_document(
 
     // 7. Recompute — the one calculator — then restate every line's
     //    computed columns while the parent is still DRAFT (guard).
-    let calc = recalculate(tx, &lines, &header).await?;
-    for (line, cl) in lines.iter().zip(calc.lines.iter()) {
+    let (calc, codes) = recalculate(tx, &lines, &header).await?;
+    // The functional-currency conversion is pure, so it is computed once,
+    // here: its component amounts are the book amounts stamped on the tax
+    // rows and the very figures the journal posts. Its journal id is the
+    // placeholder until the journal exists.
+    let mut fx_conv = fx_bound
+        .as_ref()
+        .map(|bound| {
+            crate::finance::fx::issue::convert_document(
+                &calc,
+                bound.rate.base,
+                bound,
+                Uuid::new_v4(),
+            )
+        })
+        .transpose()
+        .map_err(DocumentError::from)?;
+    let direction = header.kind.side().tax_direction();
+    let (book_currency, book_calc) = match &fx_conv {
+        Some(conv) => (functional.as_str(), &conv.calc),
+        None => (header.currency.as_str(), &calc),
+    };
+    let item_facts = stamp::load_item_tax_facts(tx, &entity_id, &lines).await?;
+    let stamps: Vec<LineTaxStamp> = lines
+        .iter()
+        .zip(codes.iter())
+        .map(|(line, code)| {
+            LineTaxStamp::for_line(
+                line,
+                code.as_ref(),
+                line.catalog_item_id.and_then(|id| item_facts.get(&id)),
+            )
+        })
+        .collect();
+    for (((line, cl), book_line), line_stamp) in lines
+        .iter()
+        .zip(calc.lines.iter())
+        .zip(book_calc.lines.iter())
+        .zip(stamps.iter())
+    {
         tx.execute(super::rowutil::stmt(
             "UPDATE commercial_lines_v2 SET \
                extended = $2::numeric, line_discount = $3::numeric, \
                doc_discount_share = $4::numeric, tax_base = $5::numeric, \
                net_amount = $6::numeric, tax_amount = $7::numeric, \
-               gross_amount = $8::numeric, row_version = row_version + 1 \
+               gross_amount = $8::numeric, \
+               tax_determination = COALESCE($9::jsonb, tax_determination), \
+               row_version = row_version + 1 \
              WHERE line_id = $1::uuid",
             vec![
                 line.line_id.to_string().into(),
@@ -350,11 +423,20 @@ pub async fn issue_document(
                 cl.net.to_string().into(),
                 cl.tax.to_string().into(),
                 cl.gross.to_string().into(),
+                tax_check
+                    .record_of(&line.line_id)
+                    .map(|record| record.to_string())
+                    .into(),
             ],
         ))
         .await
         .map_err(DocumentError::storage)?;
-        for (ord, comp) in cl.components.iter().enumerate() {
+        for (ord, (comp, book_comp)) in cl
+            .components
+            .iter()
+            .zip(book_line.components.iter())
+            .enumerate()
+        {
             rows::insert_line_tax(
                 tx,
                 &entity_id,
@@ -363,15 +445,16 @@ pub async fn issue_document(
                 ord as i32 + 1,
                 line.tax_code.as_deref().unwrap_or(""),
                 comp,
-                None,
-                None,
+                direction,
+                line_stamp,
+                &book_comp.tax_amount,
+                book_currency,
             )
             .await?;
         }
     }
 
     // 8. Snapshot artifact + evidence citation.
-    let issue_date = spec.issue_date.unwrap_or(spec.accounting_date);
     let policy_version = inv
         .envelope
         .policy_revision
@@ -380,6 +463,7 @@ pub async fn issue_document(
     let snapshot = snapshot_document(
         &header,
         &lines,
+        &stamps,
         &calc,
         &document_number,
         sequence_number,
@@ -437,28 +521,31 @@ pub async fn issue_document(
     // 9. Posting — the bridge commits journal + projections in this tx.
     let (journal_id, journal_number) = if header.kind.posts() {
         let book_id = header.book_id.expect("posting kind requires book");
-        let plan = if let Some(bound) = &fx_bound {
-            let conv = crate::finance::fx::issue::convert_document(
-                &calc,
-                bound.rate.base,
-                bound,
-                Uuid::new_v4(),
-            )
-            .map_err(DocumentError::from)?;
-            let plan = posting::build_issue_plan(
-                tx,
-                &book_id,
-                header.kind,
-                &conv.calc,
-                &lines,
-                &functional,
-            )
-            .await?;
-            fx_conv = Some(conv);
-            plan
-        } else {
-            posting::build_issue_plan(tx, &book_id, header.kind, &calc, &lines, &header.currency)
+        let plan = match &fx_conv {
+            Some(conv) => {
+                posting::build_issue_plan(
+                    tx,
+                    &book_id,
+                    header.kind,
+                    &conv.calc,
+                    &lines,
+                    &stamps,
+                    &functional,
+                )
                 .await?
+            }
+            None => {
+                posting::build_issue_plan(
+                    tx,
+                    &book_id,
+                    header.kind,
+                    &calc,
+                    &lines,
+                    &stamps,
+                    &header.currency,
+                )
+                .await?
+            }
         };
         let description = format!(
             "{} {} (document {})",
@@ -476,11 +563,8 @@ pub async fn issue_document(
             "journal",
         )
         .await?;
-        if let Some(bound) = &fx_bound {
-            fx_conv = Some(
-                crate::finance::fx::issue::convert_document(&calc, bound.rate.base, bound, jid)
-                    .map_err(DocumentError::from)?,
-            );
+        if let Some(conv) = fx_conv.as_mut() {
+            conv.journal_id = jid;
         }
         (Some(jid), Some(jnum))
     } else {
@@ -589,6 +673,8 @@ pub async fn issue_document(
         )
         .await?;
     }
+
+    issue_tax::record_issue_audit(&header.header_id, &lines, ctx.principal().kind_str());
 
     Ok(IssueOutcome {
         header_id: header.header_id,

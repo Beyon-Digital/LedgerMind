@@ -51,6 +51,7 @@ import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { DateField } from "../../components/date-field";
 import { ScreenShell } from "../../components/shell";
+import { billRefusalNotice } from "../money/lineTaxView";
 import { FieldPicker } from "../money/shared";
 
 interface ReviewDraft {
@@ -491,7 +492,8 @@ function DocumentReviewBody({
           : `/money/bills/${billId}`) as never,
       );
     } catch (reason) {
-      setNotice(getErrorDetail(reason));
+      const detail = getErrorDetail(reason);
+      setNotice(billRefusalNotice(detail) ?? detail);
     } finally {
       setBusy("");
     }

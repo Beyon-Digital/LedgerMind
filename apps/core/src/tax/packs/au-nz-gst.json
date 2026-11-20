@@ -1,12 +1,13 @@
 {
   "pack_id": "au-nz-gst",
-  "version": "2026.1.0",
+  "version": "2026.2.0",
   "display_name": "Australia / New Zealand — GST",
   "registration_label": "ABN / GST number",
   "registration_hint": "AU: 11-digit ABN. NZ: IRD GST number.",
-  "notes": "AU GST-free supplies (basic food, health, education) and exports post at 0% so they still appear on BAS/GST reporting.",
+  "notes": "2026.2.0 posts the GST on new bills to a separate recoverable account, 1400 GST recoverable, instead of the GST payable account. Bills already posted stay where they are, and no tax code is chosen for you. AU GST-free supplies (basic food, health, education) and exports post at 0% so they still appear on BAS/GST reporting.",
   "account_roles": [
-    { "role": "GST_PAYABLE", "suggested_number": "2210", "suggested_name": "GST payable", "account_type": "LIABILITY" }
+    { "role": "GST_PAYABLE", "suggested_number": "2210", "suggested_name": "GST payable", "account_type": "LIABILITY" },
+    { "role": "GST_RECOVERABLE", "suggested_number": "1400", "suggested_name": "GST recoverable", "account_type": "ASSET" }
   ],
   "jurisdictions": [
     {
@@ -15,13 +16,13 @@
       "codes": [
         { "code": "GST-AU-10", "name": "GST 10% — Australia", "inclusive": false,
           "applies_when": { "supply": "domestic" },
-          "components": [ { "name": "GST", "rate": "10", "account_role": "GST_PAYABLE" } ] },
+          "components": [ { "name": "GST", "rate": "10", "account_role": "GST_PAYABLE", "input_account_role": "GST_RECOVERABLE" } ] },
         { "code": "GST-AU-FREE", "name": "GST-free / input-taxed — 0%", "inclusive": false,
           "applies_when": { "supply": "domestic" },
-          "components": [ { "name": "GST", "rate": "0", "account_role": "GST_PAYABLE" } ] },
+          "components": [ { "name": "GST", "rate": "0", "account_role": "GST_PAYABLE", "input_account_role": "GST_RECOVERABLE" } ] },
         { "code": "GST-AU-EXP", "name": "Exports — GST-free 0%", "inclusive": false,
           "applies_when": { "supply": "export" },
-          "components": [ { "name": "GST", "rate": "0", "account_role": "GST_PAYABLE" } ] }
+          "components": [ { "name": "GST", "rate": "0", "account_role": "GST_PAYABLE", "input_account_role": "GST_RECOVERABLE" } ] }
       ]
     },
     {
@@ -30,13 +31,13 @@
       "codes": [
         { "code": "GST-NZ-15", "name": "GST 15% — New Zealand", "inclusive": false,
           "applies_when": { "supply": "domestic" },
-          "components": [ { "name": "GST", "rate": "15", "account_role": "GST_PAYABLE" } ] },
+          "components": [ { "name": "GST", "rate": "15", "account_role": "GST_PAYABLE", "input_account_role": "GST_RECOVERABLE" } ] },
         { "code": "GST-NZ-ZERO", "name": "GST 0% — zero-rated", "inclusive": false,
           "applies_when": { "supply": "domestic" },
-          "components": [ { "name": "GST", "rate": "0", "account_role": "GST_PAYABLE" } ] },
+          "components": [ { "name": "GST", "rate": "0", "account_role": "GST_PAYABLE", "input_account_role": "GST_RECOVERABLE" } ] },
         { "code": "GST-NZ-EXP", "name": "Exports — zero-rated 0%", "inclusive": false,
           "applies_when": { "supply": "export" },
-          "components": [ { "name": "GST", "rate": "0", "account_role": "GST_PAYABLE" } ] }
+          "components": [ { "name": "GST", "rate": "0", "account_role": "GST_PAYABLE", "input_account_role": "GST_RECOVERABLE" } ] }
       ]
     }
   ]

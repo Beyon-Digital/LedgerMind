@@ -497,6 +497,7 @@ fn series(kind: dty::DocumentKind, code: &str) -> dty::SeriesUpsertSpec {
 
 fn line(desc: &str, qty: &str, price: &str, tax: Option<&str>) -> dty::DraftLineSpec {
     dty::DraftLineSpec {
+        tax: Default::default(),
         catalog_item_id: None,
         description: desc.into(),
         quantity: qty.into(),
@@ -514,6 +515,7 @@ fn line(desc: &str, qty: &str, price: &str, tax: Option<&str>) -> dty::DraftLine
 /// The standard bill: 3060.0000 gross (2600 net / 460 tax).
 fn bill_spec(fx: &Fx, party: Uuid) -> dty::DraftSpec {
     dty::DraftSpec {
+        tax: Default::default(),
         kind: dty::DocumentKind::Bill,
         party_id: party,
         book_id: fx.book_id,
@@ -537,6 +539,7 @@ fn bill_spec(fx: &Fx, party: Uuid) -> dty::DraftSpec {
 
 fn small_bill_spec(fx: &Fx, party: Uuid) -> dty::DraftSpec {
     dty::DraftSpec {
+        tax: Default::default(),
         lines: vec![line("Materials", "1.00000000", "1000.00000000", None)],
         ..bill_spec(fx, party)
     }
@@ -2071,6 +2074,7 @@ async fn debit_note_settlement_applies_to_bill_item() {
         &fx,
         "d-note",
         dty::DraftSpec {
+            tax: Default::default(),
             kind: dty::DocumentKind::DebitNote,
             original_header_id: Some(hid),
             ..bill_spec(&fx, fx.party_id)

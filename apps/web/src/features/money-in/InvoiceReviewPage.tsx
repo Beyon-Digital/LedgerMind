@@ -4,13 +4,22 @@
 //! `commercial.document.issue` → `invoice-issued`. Nothing is added up here.
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 
 import { Button, DataCard, ErrorState, PageHeader } from "@finops/ui";
+import { Button as ActionButton, InlineError } from "@finops/ui/primitives";
 
 import { navigate } from "../../lib/router";
 import { invalidateMoneyInWrites, stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate } from "../../lib/ui-hooks";
+import { LineTaxSection } from "../suite/LineTaxSection";
+import {
+  codeWordsOf,
+  describeTaxRefusal,
+  taxDateLabel,
+  type DescribedRefusal,
+} from "../suite/lineTax";
+import { saveDraftTax, TaxSaveError } from "../suite/lineTaxApi";
 import {
   discardInvoiceDraft,
   getDocumentHeader,
@@ -32,8 +41,12 @@ export function InvoiceReviewPage({
   headerId: string;
 }): React.JSX.Element {
   const [error, setError] = useState("");
+  const [refusal, setRefusal] = useState<DescribedRefusal | null>(null);
+  const [taxNotice, setTaxNotice] = useState("");
+  const [requestedOrdinal, setRequestedOrdinal] = useState<number | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const queryClient = useQueryClient();
+  const clearRequest = useCallback(() => setRequestedOrdinal(null), []);
 
   const headerQuery = useQuery({
     queryKey: [...workspaceKeys.moneyDocument(headerId, tenant), "header"],
@@ -80,17 +93,57 @@ export function InvoiceReviewPage({
     onSuccess: () => void invalidateMoneyInWrites(queryClient, tenant),
   });
 
+  /** After the draft's tax changed: an earlier refusal is out of date. */
+  const refreshDraft = async () => {
+    setRefusal(null);
+    setTaxNotice("");
+    await invalidateMoneyInWrites(queryClient, tenant);
+  };
+
+  /** A refusal of the tax rules shows as its sentence with the action that
+   * fixes it; any other failure shows as the server worded it. */
+  const showFailure = (text: string) => {
+    const described = describeTaxRefusal(text, {
+      action: "issue",
+      codeWords: previewQuery.data ? codeWordsOf(previewQuery.data) : undefined,
+    });
+    setRefusal(described);
+    setError(described ? "" : text);
+  };
+
+  const reviewTax = useMutation({
+    mutationFn: async (date: string) => {
+      await saveDraftTax(
+        { headerId, version: header?.row_version ?? 0, bookId: header?.book_id ?? null },
+        { tax_date: date },
+        { action: "issue" },
+      );
+      await refreshDraft();
+      return date;
+    },
+    onSuccess: (date) => {
+      setRefusal(null);
+      setTaxNotice(
+        `Tax is now worked out for ${taxDateLabel(date)}. Check each line below, then issue the invoice.`,
+      );
+    },
+    onError: (reason) =>
+      setError(reason instanceof TaxSaveError ? reason.message : queryError(reason)),
+  });
+
   const onIssue = async () => {
     setError("");
+    setRefusal(null);
+    setTaxNotice("");
     try {
       const result = await issue.mutateAsync();
       if (!receiptSucceeded(result)) {
-        setError(receiptError(result));
+        showFailure(receiptError(result));
         return;
       }
       navigate(`/app/money/invoices/${headerId}/issued`);
     } catch (reason) {
-      setError(queryError(reason));
+      showFailure(queryError(reason));
     }
   };
 
@@ -219,8 +272,53 @@ export function InvoiceReviewPage({
         </table>
       </DataCard>
 
+      <LineTaxSection
+        target={{ headerId, version: header.row_version, bookId: header.book_id }}
+        currency={header.currency}
+        lines={lines}
+        query={previewQuery}
+        action="issue"
+        errorShownElsewhere
+        onChanged={refreshDraft}
+        requestedOrdinal={requestedOrdinal}
+        onRequestHandled={clearRequest}
+      />
+
       <InvoiceTotalsPreview query={previewQuery} currency={header.currency} lines={lines} />
 
+      {refusal ? (
+        <InlineError
+          message={refusal.sentence}
+          action={
+            refusal.action?.kind === "choose_code" ? (
+              <ActionButton
+                size="compact"
+                onClick={() =>
+                  refusal.action?.kind === "choose_code" &&
+                  setRequestedOrdinal(refusal.action.ordinal)
+                }
+              >
+                {refusal.action.label}
+              </ActionButton>
+            ) : refusal.action?.kind === "review_date" ? (
+              <ActionButton
+                size="compact"
+                disabled={reviewTax.isPending}
+                onClick={() =>
+                  refusal.action?.kind === "review_date" && reviewTax.mutate(refusal.action.date)
+                }
+              >
+                {refusal.action.label}
+              </ActionButton>
+            ) : undefined
+          }
+        />
+      ) : null}
+      {taxNotice ? (
+        <p role="status" className="text-sm text-text-2">
+          {taxNotice}
+        </p>
+      ) : null}
       {error ? <LaneNotice>{error}</LaneNotice> : null}
 
       {confirmDiscard ? (
@@ -257,7 +355,7 @@ export function InvoiceReviewPage({
           icon="check"
           onClick={() => void onIssue()}
           loading={issue.isPending}
-          disabled={!previewQuery.isSuccess}
+          disabled={!previewQuery.isSuccess || previewQuery.isPlaceholderData}
         >
           Issue invoice
         </Button>

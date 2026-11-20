@@ -18,18 +18,23 @@ import {
   InlineError,
   Input,
   Select,
+  Skeleton,
   type PickerItem,
 } from "@finops/ui/primitives";
 
 import { usePrimaryBook } from "../../lib/finance";
 import { getPreferences } from "../../lib/preferences";
-import { stale, workspaceKeys } from "../../lib/query";
+import { invalidateMoneyInWrites, stale, workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
+import { getDocumentHeader, listDocumentLines } from "../money-in/api";
+import { useTotalsPreview } from "../money-in/InvoiceTotalsPreview";
 import { PayeePicker, type PayeeOption } from "../suite/PayeePicker";
 import { failureMessage, succeeded } from "../suite/api";
 import { priceFor, trimPrice } from "../items/itemModel";
 import { ItemPicker } from "../suite/ItemPicker";
+import { LineTaxSection } from "../suite/LineTaxSection";
+import { describeTaxRefusal } from "../suite/lineTax";
 import { AddVendorDialog } from "./AddVendorDialog";
 import {
   draftHeaderId,
@@ -62,6 +67,80 @@ const COMMON_CURRENCIES = [
 ] as const;
 
 const BILLS_PATH = "/app/money/bills";
+
+/** The saved draft's tax by line, editable until the bill is registered: the
+ * way out when the tax rules refused to register it. */
+function DraftTaxPanel({
+  tenant,
+  headerId,
+  onChanged,
+}: {
+  tenant: string;
+  headerId: string;
+  onChanged: () => void;
+}): React.JSX.Element {
+  const queryClient = useQueryClient();
+  const documentKey = workspaceKeys.moneyDocument(headerId, tenant);
+  const header = useQuery({
+    queryKey: [...documentKey, "header"],
+    staleTime: stale.feed,
+    queryFn: ({ signal }) => getDocumentHeader(headerId, { signal }),
+  });
+  const lines = useQuery({
+    queryKey: [...documentKey, "lines"],
+    staleTime: stale.feed,
+    queryFn: ({ signal }) => listDocumentLines(headerId, { signal }),
+  });
+  const preview = useTotalsPreview(
+    tenant,
+    headerId,
+    header.data?.row_version ?? 0,
+    header.data != null,
+  );
+  if (header.isError || lines.isError) {
+    return (
+      <InlineError
+        message={`Couldn’t load the tax for this draft. ${queryError(header.error ?? lines.error)}`}
+        action={
+          <Button
+            size="compact"
+            onClick={() => {
+              void header.refetch();
+              void lines.refetch();
+            }}
+          >
+            Try again
+          </Button>
+        }
+      />
+    );
+  }
+  if (!header.data || !lines.data) {
+    return (
+      <div role="status" aria-label="Loading tax" className="flex flex-col gap-3">
+        <Skeleton className="h-6 w-full" />
+        <Skeleton className="h-10 w-full" />
+      </div>
+    );
+  }
+  return (
+    <LineTaxSection
+      target={{
+        headerId,
+        version: header.data.row_version,
+        bookId: header.data.book_id,
+      }}
+      currency={header.data.currency}
+      lines={lines.data}
+      query={preview}
+      action="register"
+      onChanged={async () => {
+        await invalidateMoneyInWrites(queryClient, tenant);
+        onChanged();
+      }}
+    />
+  );
+}
 
 /** What the last save attempt left the screen saying. */
 type Notice =
@@ -106,6 +185,8 @@ export function BillNewPage(): React.JSX.Element {
   const [notice, setNotice] = useState<Notice | null>(null);
   /** The saved draft, once `commercial.document.draft` has succeeded. */
   const [draftId, setDraftId] = useState<string | null>(null);
+  /** The saved draft's tax is shown for choosing after the tax rules refused to register it. */
+  const [taxPanel, setTaxPanel] = useState(false);
   const draftEpoch = useRef(0);
   const registerEpoch = useRef(0);
   const referenceInput = useRef<HTMLInputElement>(null);
@@ -165,9 +246,15 @@ export function BillNewPage(): React.JSX.Element {
     }
     if (!succeeded(result)) {
       registerEpoch.current += 1;
+      // A refusal of the tax rules says which line needs what, and the draft's
+      // tax can be chosen right here before trying again.
+      const refusal = describeTaxRefusal(failureMessage(result), { action: "register" });
+      if (refusal) setTaxPanel(true);
       setNotice({
         kind: "register-failed",
-        message: `Your draft is saved, but the bill isn't registered yet. ${failureMessage(result)}`,
+        message: `Your draft is saved, but the bill isn't registered yet. ${
+          refusal ? refusal.sentence : failureMessage(result)
+        }`,
       });
       return;
     }
@@ -252,6 +339,7 @@ export function BillNewPage(): React.JSX.Element {
   const editDetails = () => {
     setDraftId(null);
     setNotice(null);
+    setTaxPanel(false);
   };
 
   const disabled = busy;
@@ -505,6 +593,10 @@ export function BillNewPage(): React.JSX.Element {
             </Button>
           </div>
         </section>
+
+        {taxPanel && draftId ? (
+          <DraftTaxPanel tenant={tenant} headerId={draftId} onChanged={() => setNotice(null)} />
+        ) : null}
 
         {book.isError ? (
           <InlineError

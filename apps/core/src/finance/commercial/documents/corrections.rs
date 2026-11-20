@@ -10,8 +10,11 @@ use uuid::Uuid;
 
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::commands::uow::Invocation;
+use crate::tax::types::TaxDirection;
 
 use super::digest;
+use super::draft_tax::{HeaderTax, LineSettlement, TaxDoc};
+use super::drafts;
 use super::error::DocumentError;
 use super::posting;
 use super::rows;
@@ -230,12 +233,17 @@ pub async fn create_correction_draft(
         memo: spec.memo.clone().unwrap_or_default(),
         source_channel: spec.source_channel.clone().unwrap_or_else(|| "API".into()),
         lines: spec.lines.clone().unwrap_or_default(),
+        tax: HeaderTaxIntent::default(),
     };
+    // The correction drafts and issues in this one command, so the date it
+    // issues on is the date its tax is worked out for (requirement 1.8).
+    let header_tax = HeaderTax::on(&spec.issue_date.unwrap_or(spec.accounting_date));
     rows::insert_header_draft(
         tx,
         &entity_id,
         &header_id,
         &draft,
+        &header_tax.detail(),
         &inv.command_id,
         ctx.principal().kind_str(),
         &ctx.principal().id(),
@@ -264,28 +272,89 @@ pub async fn create_correction_draft(
                     account_id: l.account_id,
                     dimension_set_id: l.dimension_set_id,
                     source_line_ref: Some(l.line_id.to_string()),
+                    tax: LineTaxIntent::default(),
                 })
                 .collect()
         }
     };
-    for (i, ls) in line_specs.iter().enumerate() {
-        insert_draft_line(tx, &entity_id, &header_id, i as i32 + 1, ls).await?;
-    }
+    drafts::write_lines(
+        tx,
+        ctx,
+        &TaxDoc {
+            header_id,
+            kind,
+            party_id: Some(draft.party_id),
+            original_header_id: spec.original_header_id,
+            tax: &header_tax,
+        },
+        &line_specs,
+    )
+    .await?;
 
     rows::get_header(tx, &entity_id, &header_id)
         .await?
         .ok_or_else(|| DocumentError::dependency("correction_draft_missing"))
 }
 
+/// The calculator's line for one draft line, with the tax code its
+/// settlement chose loaded the way its source and the document's direction
+/// say it posts (requirements 2.9, 6.3, 6.7).
+#[allow(clippy::too_many_arguments)]
+pub async fn compute_line(
+    tx: &DatabaseTransaction,
+    ordinal: i32,
+    quantity: Decimal,
+    unit_price: Decimal,
+    discount_percent: Decimal,
+    tax_mode: Option<crate::tax::types::TaxMode>,
+    settlement: &LineSettlement,
+    direction: TaxDirection,
+) -> Result<super::calc::CalculatedLine, DocumentError> {
+    let tax_code = match &settlement.settled.code {
+        Some(code) => Some(
+            super::tax::load_tax_code_settled(
+                tx,
+                code,
+                Some(settlement.settled.source),
+                direction,
+                settlement.original_line_id,
+            )
+            .await?
+            .ok_or_else(|| DocumentError::dependency(format!("tax_code_missing:{code}")))?,
+        ),
+        None => None,
+    };
+    let calc = super::calc::calculate(&super::calc::CalcInput {
+        lines: vec![super::calc::CalcLineInput {
+            line_key: ordinal.to_string(),
+            quantity,
+            unit_price,
+            discount_percent,
+            // A mode is a line's override of its code's own; a line that is
+            // left with no code (a re-settled line may be) has none.
+            tax_mode: tax_code.as_ref().and(tax_mode),
+            tax_code,
+        }],
+        doc_discount: None,
+    })?;
+    calc.lines
+        .into_iter()
+        .next()
+        .ok_or_else(|| DocumentError::dependency("calc_line_missing"))
+}
+
 /// Insert one draft line computing its full column set through the
 /// shared calculator (drafts store the preview-computed columns; issue
-/// recomputes the same values).
+/// recomputes the same values). `settlement` says how the line's tax was
+/// settled.
 pub async fn insert_draft_line(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
     header_id: &Uuid,
     ordinal: i32,
     spec: &DraftLineSpec,
+    settlement: &LineSettlement,
+    direction: TaxDirection,
 ) -> Result<Uuid, DocumentError> {
     let quantity: Decimal = spec
         .quantity
@@ -302,36 +371,25 @@ pub async fn insert_draft_line(
         .transpose()
         .map_err(|_| DocumentError::forbidden("discount_malformed"))?
         .unwrap_or(Decimal::ZERO);
-    let tax_code = match &spec.tax_code {
-        Some(code) => Some(
-            super::tax::load_tax_code(tx, code)
-                .await?
-                .ok_or_else(|| DocumentError::dependency(format!("tax_code_missing:{code}")))?,
-        ),
-        None => None,
-    };
-    let calc = super::calc::calculate(&super::calc::CalcInput {
-        lines: vec![super::calc::CalcLineInput {
-            line_key: ordinal.to_string(),
-            quantity,
-            unit_price,
-            discount_percent,
-            tax_code,
-            tax_mode: spec.tax_mode,
-        }],
-        doc_discount: None,
-    })?;
-    let cl = calc
-        .lines
-        .first()
-        .ok_or_else(|| DocumentError::dependency("calc_line_missing"))?;
+    let cl = compute_line(
+        tx,
+        ordinal,
+        quantity,
+        unit_price,
+        discount_percent,
+        spec.tax_mode,
+        settlement,
+        direction,
+    )
+    .await?;
     rows::insert_line(
         tx,
         entity_id,
         header_id,
         ordinal,
         spec,
-        cl,
+        settlement,
+        &cl,
         &quantity,
         &unit_price,
         &discount_percent,
@@ -392,12 +450,16 @@ pub async fn cancel_replace(
             .unwrap_or_else(|| original_pre.memo.clone()),
         source_channel: original_pre.source_channel.clone(),
         lines: Vec::new(),
+        tax: HeaderTaxIntent::default(),
     };
+    // The replacement issues in this one command, on the accounting date.
+    let header_tax = HeaderTax::on(&spec.accounting_date);
     rows::insert_header_draft(
         tx,
         &entity_id,
         &replacement_id,
         &draft,
+        &header_tax.detail(),
         &inv.command_id,
         ctx.principal().kind_str(),
         &ctx.principal().id(),
@@ -441,13 +503,24 @@ pub async fn cancel_replace(
                     account_id: l.account_id,
                     dimension_set_id: l.dimension_set_id,
                     source_line_ref: Some(l.line_id.to_string()),
+                    tax: LineTaxIntent::default(),
                 })
                 .collect()
         }
     };
-    for (i, ls) in line_specs.iter().enumerate() {
-        insert_draft_line(tx, &entity_id, &header_id, i as i32 + 1, ls).await?;
-    }
+    drafts::write_lines(
+        tx,
+        ctx,
+        &TaxDoc {
+            header_id,
+            kind: draft.kind,
+            party_id: Some(draft.party_id),
+            original_header_id: Some(original.header_id),
+            tax: &header_tax,
+        },
+        &line_specs,
+    )
+    .await?;
 
     // The replacement issues in the same transaction — void+replace is
     // atomic, so a half-replacement can never commit.

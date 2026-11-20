@@ -13,6 +13,7 @@ use crate::finance::authorization::ResolvedExecutionContext;
 use crate::tax::commands::{self as reg_cmd, RegistrationRef};
 use crate::tax::profile::{self, service, EntityKind, SaveTaxProfile};
 use crate::tax::registrations::{self, EnableRequest, ResolveRequest};
+use crate::tax::{tax_report_tx, TaxReportFilters};
 use crate::AppState;
 
 pub static OPS: &[&str] = &[
@@ -34,6 +35,7 @@ pub static READS: &[(&str, &str, &str)] = &[
         "/api/v2/finance/reads/tax/registrations",
     ),
     ("tax", "resolve", "/api/v2/finance/reads/tax/resolve"),
+    ("tax", "report", "/api/v2/finance/reads/tax/report"),
 ];
 
 pub fn can_configure(ctx: &ResolvedExecutionContext) -> bool {
@@ -149,11 +151,46 @@ async fn resolve(
                 item_category: r.q_string("item_category")?,
                 party_treatment: r.q_string("party_treatment")?,
                 reverse_charge: r.q_bool("reverse_charge")?,
+                home_scheme: None,
             };
             let rows = registrations::resolve_tx(tx, Some(r.ctx.entity_id()), &req)
                 .await
                 .map_err(cmd_err)?;
             Ok(json!({"suggestions": rows}))
+        })
+    })
+    .await
+}
+
+/// The tax report: per tax code, the taxable base, tax collected, tax paid
+/// and net payable over an inclusive date range, with reversing documents
+/// (credit notes, debit notes, voids) counted negatively. Both dates are
+/// required; the registration and jurisdiction filters are optional.
+async fn report(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let range = crate::accounting::ReportRange {
+                start: Some(r.q_string_req("start")?),
+                end: Some(r.q_string_req("end")?),
+            };
+            let registration_id = r.q_string("registration_id")?;
+            let jurisdiction = r.q_string("jurisdiction")?;
+            let report = tax_report_tx(
+                tx,
+                &range,
+                &TaxReportFilters {
+                    registration_id: registration_id.as_deref(),
+                    jurisdiction: jurisdiction.as_deref(),
+                },
+            )
+            .await
+            .map_err(cmd_err)?;
+            serde_json::to_value(report).map_err(|_| ApiErr::dependency("tax_report_serialization"))
         })
     })
     .await
@@ -297,6 +334,7 @@ pub fn router() -> Router<AppState> {
             get(list_registrations),
         )
         .route("/api/v2/finance/reads/tax/resolve", get(resolve))
+        .route("/api/v2/finance/reads/tax/report", get(report))
         .route(
             "/api/v2/finance/commands/tax.registration.enable",
             post(enable_registration),
