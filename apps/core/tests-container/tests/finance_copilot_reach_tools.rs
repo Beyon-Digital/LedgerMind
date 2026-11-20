@@ -16,6 +16,13 @@ mod finance_harness;
 #[path = "finance_copilot_support.rs"]
 mod sup;
 
+/// The tax determination case bodies (`p17_ai_tax_choices_are_visible_and_gated`
+/// and its words case) are shared with `tests/tax_determination_db.rs`, which
+/// runs them on any Postgres without Docker.
+#[allow(clippy::duplicate_mod)]
+#[path = "../../tests/support/tax_determination_cases.rs"]
+mod taxcases;
+
 use core_lib::api::v2::approval_words;
 use core_lib::copilot::conversations::dispatch;
 use core_lib::copilot::conversations::runner::{ResolveError, RunnerEngine};
@@ -1976,4 +1983,234 @@ async fn the_approval_reads_over_http_carry_readable_and_rule() {
     assert_eq!(status, axum::http::StatusCode::OK, "{read}");
     assert_eq!(read["data"]["readable"], Value::Null, "{read}");
     assert_eq!(read["data"]["rule"], Value::Null, "{read}");
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5c, slice 6: AI drafts and the books' own tax determination
+// (requirement 3.8)
+// ---------------------------------------------------------------------------
+
+/// A pool tenant built for the tax determination cases, with the harness that
+/// owns it; `None` when Docker tests are opted out.
+async fn tax_tenant(
+    label: &str,
+) -> Option<(finance_harness::fixtures::FinanceHarness, taxcases::Tenant)> {
+    use sea_orm::ConnectionTrait;
+    if common::docker_tests_disabled() {
+        eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
+        return None;
+    }
+    let harness = finance_harness::fixtures::FinanceHarness::boot(label).await?;
+    harness
+        .registry
+        .catalog
+        .execute_unprepared(authorization::ddl::CATALOG_DDL)
+        .await
+        .expect("P05 catalog ddl");
+    let fixture = harness.pool_tenant(label).await;
+    let tenant =
+        taxcases::prepare_tenant(&harness.registry, fixture.tenant_id, &fixture.schema).await;
+    Some((harness, tenant))
+}
+
+/// Property 17: AI tax choices are visible and gated. Validates: Requirements
+/// 3.8. The body is shared with the no-Docker suite.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn p17_ai_tax_choices_are_visible_and_gated() {
+    let Some((h, t)) = tax_tenant("reach-p17").await else {
+        return;
+    };
+    taxcases::p17_ai_tax_choices_are_visible_and_gated(&h.registry, &t).await;
+    h.shutdown().await;
+}
+
+/// What an approver reads for a determined, overridden, item-chosen and
+/// undecided line, and the refusals a model sees (requirement 3.8).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ai_draft_tools_say_what_the_books_settled() {
+    let Some((h, t)) = tax_tenant("reach-tax-words").await else {
+        return;
+    };
+    taxcases::ai_draft_tools_say_what_the_books_settled(&h.registry, &t).await;
+    h.shutdown().await;
+}
+
+/// A workspace with no deciding registration decides no tax for a line, as
+/// before; an item the model names is still flagged for policy (`tax_item_chosen`), so a rule can hold it, and is
+/// named with its tax category to the approver. A rule on the fact holds the
+/// draft that names an item and lets a draft that names none run on its own.
+#[tokio::test]
+async fn an_item_the_assistant_names_is_flagged_for_policy_and_read_to_the_approver() {
+    use core_lib::finance::commercial::master_data::service as master_data;
+    use core_lib::finance::commercial::master_data::types::{CatalogItemKind, CatalogItemSpec};
+    let Some(fx) = sup::sme_support::fixture("reach-tool-item").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let item = match master_data::upsert_catalog_item(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        &format!("item-{}", Uuid::new_v4()),
+        CatalogItemSpec {
+            sku: "CONSULT".into(),
+            label: "Consulting".into(),
+            description: String::new(),
+            item_kind: CatalogItemKind::Service,
+            uom: None,
+            price: None,
+            hsn_sac: None,
+            tax_category: Some("gst-18".into()),
+        },
+    )
+    .await
+    .expect("item")
+    {
+        Execution::Committed { receipt, .. } => receipt.result.clone().expect("result")
+            ["catalog_item_id"]
+            .as_str()
+            .and_then(|id| id.parse::<Uuid>().ok())
+            .expect("item id"),
+        other => panic!("unexpected {other:?}"),
+    };
+    install_policy(
+        &fx,
+        NewPolicySet {
+            name: "default".into(),
+            description: None,
+            default_effect: PolicyEffect::RequireApproval,
+            rules: vec![
+                NewPolicyRule {
+                    rule_key: "hold-item-choices".into(),
+                    name: "Hold drafts that name an item".into(),
+                    ordinal: 1,
+                    effect: PolicyEffect::RequireApproval,
+                    condition: json!([
+                        {"op": "command_in", "values": ["commercial.document.draft"]},
+                        {"op": "fact_eq", "path": "tax_item_chosen", "value": true}
+                    ]),
+                    approval_spec: None,
+                },
+                NewPolicyRule {
+                    rule_key: "allow-drafts".into(),
+                    name: "Receivables drafts on their own".into(),
+                    ordinal: 2,
+                    effect: PolicyEffect::Allow,
+                    condition: json!([
+                        {"op": "command_in", "values": ["commercial.document.draft"]},
+                        {"op": "fact_eq", "path": "agent_profile", "value": "agent.ar_specialist"}
+                    ]),
+                    approval_spec: None,
+                },
+            ],
+            activate: true,
+        },
+    )
+    .await;
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+
+    let mut args = draft_args(fx.customer_id);
+    args["lines"][0]["catalog_item_id"] = json!(item.to_string());
+    let (engine, run) = run_with(&fx, &ctx, "agent.ar_specialist", "ar.draft_invoice", args).await;
+    assert_eq!(run.status, RunStatus::AwaitingApproval, "{run:?}");
+    let proposal = store::pending_proposal_for_run(&fx.harness.registry, &ctx, run.id)
+        .await
+        .unwrap()
+        .expect("pending proposal");
+    let preview = &proposal.target.as_ref().expect("target")["preview"];
+    let named = preview["changes"].as_array().is_some_and(|changes| {
+        changes.iter().any(|c| {
+            c["field"] == json!("Item chosen by the assistant")
+                && c["after"] == json!("Consulting (gst-18)")
+        })
+    });
+    assert!(named, "the item is not named with its category: {preview}");
+    assert_eq!(drafts(&fx).await, 0, "write before approval");
+    engine
+        .resolve_proposal(&ctx, proposal.id, true)
+        .await
+        .unwrap();
+    sup::settle(&fx, &ctx, run.id).await;
+    assert_eq!(drafts(&fx).await, 1);
+    assert_eq!(
+        sup::count_where(
+            &fx,
+            "commercial_lines_v2",
+            &format!("catalog_item_id = '{item}' AND tax_source = 'NOT_DETERMINED'"),
+        )
+        .await,
+        1,
+        "a workspace with no deciding registration keeps the item and decides no tax"
+    );
+
+    // The policy sees the fact. On a trigger run (where a policy ALLOW may
+    // execute) the rule holds the draft that names an item for a person and
+    // lets one that names none run on its own.
+    let registry = &fx.harness.registry;
+    let binding = core_lib::finance::copilot::reach::ReachBinding {
+        profile_id: "agent.ar_specialist",
+        mode: RunMode::Act,
+    };
+    let tool = core_lib::finance::copilot::reach::registry::find("ar.draft_invoice")
+        .expect("registered tool");
+    let mut with_item = draft_args(fx.customer_id);
+    with_item["lines"][0]["catalog_item_id"] = json!(item.to_string());
+    let staged = core_lib::finance::copilot::reach::stage::stage(
+        registry, &ctx, &binding, tool, &with_item,
+    )
+    .await
+    .expect("stages");
+    assert_eq!(staged.facts().extra["tax_item_chosen"], json!(true));
+    assert_eq!(staged.facts().extra["tax_override"], json!(false));
+    let held = act_gate::submit_command(
+        registry,
+        &ctx,
+        &staged,
+        &binding,
+        Some(Uuid::new_v4()),
+        Origin::Trigger,
+    )
+    .await
+    .expect("submits");
+    assert_eq!(held.verdict, ActVerdict::Held, "{held:?}");
+    assert_eq!(drafts(&fx).await, 1, "a held draft wrote");
+
+    let without = core_lib::finance::copilot::reach::stage::stage(
+        registry,
+        &ctx,
+        &binding,
+        tool,
+        &draft_args(fx.customer_id),
+    )
+    .await
+    .expect("stages");
+    assert_eq!(without.facts().extra["tax_item_chosen"], json!(false));
+    let own = act_gate::submit_command(
+        registry,
+        &ctx,
+        &without,
+        &binding,
+        Some(Uuid::new_v4()),
+        Origin::Trigger,
+    )
+    .await
+    .expect("submits");
+    assert_eq!(own.verdict, ActVerdict::Committed, "{own:?}");
+    assert_eq!(drafts(&fx).await, 2);
+}
+
+/// An item that is not the workspace's, and an inactive one, are refused where
+/// the model reads it, before any click.
+#[tokio::test]
+async fn an_unknown_item_is_refused_inline() {
+    let Some(fx) = sup::sme_support::fixture("reach-tool-item-unknown").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    let mut args = draft_args(fx.customer_id);
+    args["lines"][0]["catalog_item_id"] = json!(Uuid::new_v4().to_string());
+    let (_e, run) = run_with(&fx, &ctx, "agent.ar_specialist", "ar.draft_invoice", args).await;
+    let why = refused_inline(&fx, &run, "ar.draft_invoice").await;
+    assert!(why.contains("unknown item"), "{why}");
+    assert_eq!(drafts(&fx).await, 0);
 }

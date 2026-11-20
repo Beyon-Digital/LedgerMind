@@ -6565,3 +6565,512 @@ pub async fn acceptance_against_the_fixture_pack(reg: &DbRegistry, t: &Tenant) {
         assert_eq!(paid, Decimal::new(3_600_000, 4), "{registration_filter:?}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// slice 6: AI draft tools (requirement 3.8)
+// ---------------------------------------------------------------------------
+
+/// The reach tool for a document kind and the profile bound to it.
+fn ai_tool(
+    bill: bool,
+) -> (
+    &'static dyn core_lib::finance::copilot::reach::ReachTool,
+    core_lib::finance::copilot::reach::ReachBinding,
+) {
+    let (name, profile) = if bill {
+        ("ap.draft_bill", "agent.ap_specialist")
+    } else {
+        ("ar.draft_invoice", "agent.ar_specialist")
+    };
+    (
+        core_lib::finance::copilot::reach::registry::find(name).expect("registered tool"),
+        core_lib::finance::copilot::reach::ReachBinding {
+            profile_id: profile,
+            mode: core_lib::copilot::conversations::types::RunMode::Act,
+        },
+    )
+}
+
+/// What an AI payload asks of one line.
+#[derive(Debug, Clone)]
+struct P17Line {
+    /// 0 is the `gst-18` item, 1 the item with no category, 2 the `gst-5`
+    /// goods item.
+    item: Option<usize>,
+    code: Option<&'static str>,
+    reason: Option<&'static str>,
+    quantity: u32,
+    price: u32,
+}
+
+fn p17_strategy() -> impl Strategy<Value = (bool, Vec<P17Line>)> {
+    let code = prop_oneof![
+        5 => Just(None),
+        1 => Just(Some("GST18")),
+        1 => Just(Some("GST5")),
+        1 => Just(Some("HA18")),
+        1 => Just(Some("NOSUCH")),
+    ];
+    let reason = prop_oneof![
+        Just(None),
+        Just(Some("The customer was quoted the lower rate"))
+    ];
+    let line = (
+        prop::option::of(0..3usize),
+        code,
+        reason,
+        1u32..20,
+        1u32..5_000,
+    )
+        .prop_map(|(item, code, reason, quantity, price)| P17Line {
+            item,
+            code,
+            reason,
+            quantity,
+            price,
+        });
+    (any::<bool>(), prop::collection::vec(line, 1..=3))
+}
+
+/// The raw arguments a model would send for `lines`.
+fn p17_args(party: Uuid, items: &[Uuid; 3], lines: &[P17Line], memo: &str) -> Json {
+    let lines: Vec<Json> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let mut line = serde_json::json!({
+                "description": format!("Work {}", i + 1),
+                "quantity": l.quantity.to_string(),
+                "unit_price": l.price.to_string(),
+            });
+            if let Some(item) = l.item {
+                line["catalog_item_id"] = serde_json::json!(items[item].to_string());
+            }
+            if let Some(code) = l.code {
+                line["tax_code"] = serde_json::json!(code);
+            }
+            if let Some(reason) = l.reason {
+                line["tax_reason"] = serde_json::json!(reason);
+            }
+            line
+        })
+        .collect();
+    serde_json::json!({
+        "party_id": party.to_string(),
+        "currency": "INR",
+        "memo": memo,
+        "lines": lines,
+    })
+}
+
+/// The draft command's own answer for `lines`, the oracle of Property 17: the
+/// settled lines and their gross, or `None` when the command refused.
+async fn p17_reference(
+    reg: &DbRegistry,
+    t: &Tenant,
+    bill: bool,
+    party: Uuid,
+    items: &[Uuid; 3],
+    lines: &[P17Line],
+) -> Option<(Uuid, Vec<DocumentLine>, Decimal)> {
+    let specs: Vec<DraftLineSpec> = lines
+        .iter()
+        .map(|l| {
+            let mut spec = tline(l.item.map(|i| items[i]), l.code);
+            spec.quantity = l.quantity.to_string();
+            spec.unit_price = l.price.to_string();
+            spec.tax.reason = l.reason.map(str::to_string);
+            spec
+        })
+        .collect();
+    let kind = if bill {
+        DocumentKind::Bill
+    } else {
+        DocumentKind::Invoice
+    };
+    let mut spec = draft_spec(t, kind, "INR", specs);
+    spec.party_id = party;
+    let header_id = match service::draft_document(reg, &t.ctx, &key("p17-ref"), spec).await {
+        Ok(Execution::Committed { receipt, .. }) if receipt.state.as_str() == "SUCCEEDED" => {
+            let out = receipt.result.clone().expect("result");
+            out["header_id"].as_str().unwrap().parse::<Uuid>().unwrap()
+        }
+        _ => return None,
+    };
+    let saved = typed_lines(reg, t, header_id).await;
+    let gross = saved.iter().map(|l| l.gross_amount).sum();
+    Some((header_id, saved, gross))
+}
+
+/// Property 17: AI tax choices are visible and gated.
+/// Validates: Requirements 3.8.
+///
+/// For any payload an AI draft tool is given (an invoice or a bill, with or
+/// without catalog items, tax codes and reasons, unknown codes included):
+/// staging is refused exactly when the draft command would refuse the same
+/// lines or when the model chose a code of its own (an override, or a code
+/// where nothing could be decided) without a reason; otherwise the staged
+/// write carries `tax_override: true` exactly when some line settled as
+/// `OVERRIDE` or `MANUAL` and `tax_item_chosen: true` exactly when some line
+/// names an item, its `amount` fact equals the gross of the settled lines,
+/// its readable lines show the settled codes and the item chosen, and running
+/// it leaves a DRAFT whose lines settled as the command's own did. No tool
+/// path issues the draft: both tools run `commercial.document.draft`, issuing
+/// stays `ALWAYS`, and the number of issued documents never moves.
+pub async fn p17_ai_tax_choices_are_visible_and_gated(reg: &DbRegistry, t: &Tenant) {
+    use core_lib::finance::copilot::reach::{
+        decision_for, stage::stage_in, Decision as ReachDecision,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    enable_determining_india(reg, t).await;
+    let party = party_of_shape(reg, t, "P17 vendor and customer", Shape::Home).await;
+    let goods_5 = make_item(reg, t, "P17-GOODS-5", CatalogItemKind::Good, Some("gst-5")).await;
+    let items = [t.item_a, t.item_b, goods_5];
+    assert_eq!(
+        decision_for("commercial.document.issue").map(|row| row.decision),
+        Some(ReachDecision::Always),
+        "issuing stays a person's act"
+    );
+    let serial = AtomicUsize::new(0);
+    // How many generated cases reached each outcome, so the run proves it
+    // exercised refusals, staged overrides and plain determination alike.
+    let (refused_count, override_count, plain_count) = (
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+    );
+    check(100, p17_strategy(), |(bill, lines)| {
+        let (serial, refused_count, override_count, plain_count) =
+            (&serial, &refused_count, &override_count, &plain_count);
+        async move {
+            let n = serial.fetch_add(1, Ordering::SeqCst);
+            let (tool, binding) = ai_tool(bill);
+            if tool.op() != "commercial.document.draft" {
+                return Err(format!("{} runs {}", tool.name(), tool.op()));
+            }
+            let issued_before = count(
+                reg,
+                &t.schema,
+                "SELECT count(*)::text AS v FROM commercial_headers_v2 WHERE status = 'ISSUED'",
+            )
+            .await;
+            let args = p17_args(party, &items, &lines, &format!("P17 {n}"));
+            let reference = p17_reference(reg, t, bill, party, &items, &lines).await;
+            let staged = stage_in(reg, &t.ctx, &binding, tool, &args).await;
+
+            let unknown_code = lines.iter().any(|l| l.code == Some("NOSUCH"));
+            let model_chose_without_reason = reference.as_ref().is_some_and(|(_, saved, _)| {
+                saved.iter().zip(&lines).any(|(line, g)| {
+                    matches!(
+                        line.tax_source,
+                        Some(TaxSource::Override | TaxSource::Manual)
+                    ) && g.reason.is_none()
+                })
+            });
+            let refused_expected = reference.is_none() || model_chose_without_reason;
+            let staged =
+                match (staged, refused_expected) {
+                    (Err(e), true) => {
+                        let why = e.to_string();
+                        let wanted = if unknown_code { "NOSUCH" } else { "tax_reason" };
+                        if !why.contains(wanted) {
+                            return Err(format!(
+                                "refused with `{why}`, expected it to name {wanted}"
+                            ));
+                        }
+                        refused_count.fetch_add(1, Ordering::SeqCst);
+                        return Ok(());
+                    }
+                    (Ok(_), true) => return Err(
+                        "a draft the command refuses, or an unreasoned model choice, was staged"
+                            .to_string(),
+                    ),
+                    (Err(e), false) => return Err(format!("staging was refused: {e}")),
+                    (Ok(staged), false) => staged,
+                };
+            let (_, saved, gross) = reference.expect("a reference when staging is expected");
+
+            let overridden = saved
+                .iter()
+                .any(|l| matches!(l.tax_source, Some(TaxSource::Override | TaxSource::Manual)));
+            let item_chosen = lines.iter().any(|l| l.item.is_some());
+            if overridden {
+                override_count.fetch_add(1, Ordering::SeqCst);
+            } else {
+                plain_count.fetch_add(1, Ordering::SeqCst);
+            }
+            let facts = staged.facts();
+            if facts.extra.get("tax_override") != Some(&serde_json::json!(overridden)) {
+                return Err(format!(
+                    "tax_override {:?}, expected {overridden}",
+                    facts.extra.get("tax_override")
+                ));
+            }
+            if facts.extra.get("tax_item_chosen") != Some(&serde_json::json!(item_chosen)) {
+                return Err(format!(
+                    "tax_item_chosen {:?}, expected {item_chosen}",
+                    facts.extra.get("tax_item_chosen")
+                ));
+            }
+            if facts.amount.as_deref() != Some(core_lib::render::format_money(&gross).as_str()) {
+                return Err(format!(
+                    "amount {:?}, the settled lines' gross is {gross}",
+                    facts.amount
+                ));
+            }
+            let readable = staged.readable();
+            let shown = readable["lines"].as_array().cloned().unwrap_or_default();
+            for (line, shown) in saved.iter().zip(&shown) {
+                if shown["tax_code"].as_str() != line.tax_code.as_deref() {
+                    return Err(format!(
+                        "line {} reads tax code {}, settled {:?}",
+                        line.ordinal, shown["tax_code"], line.tax_code
+                    ));
+                }
+            }
+            let changes = readable["changes"].as_array().cloned().unwrap_or_default();
+            let items_shown = changes
+                .iter()
+                .filter(|c| c["field"] == "Item chosen by the assistant")
+                .count();
+            if items_shown != lines.iter().filter(|l| l.item.is_some()).count() {
+                return Err(format!("{items_shown} items named in {readable}"));
+            }
+            if let Some(change) = changes
+                .iter()
+                .find(|c| c["field"] == "Item chosen by the assistant")
+            {
+                let after = change["after"].as_str().unwrap_or_default();
+                if !after.contains('(') {
+                    return Err(format!("the item is named without its category: {after}"));
+                }
+            }
+
+            // Running the staged write drafts the document the command would.
+            let executed = tool
+                .exec(reg, &t.ctx, &key("p17-exec"), staged.payload())
+                .await
+                .map_err(|e| format!("exec failed: {e:?}"))?;
+            let header_id: Uuid = match executed {
+                Execution::Committed { receipt, .. } if receipt.state.as_str() == "SUCCEEDED" => {
+                    receipt.result.clone().expect("result")["header_id"]
+                        .as_str()
+                        .unwrap()
+                        .parse()
+                        .unwrap()
+                }
+                other => return Err(format!("exec ended {other:?}")),
+            };
+            let status = scalar(
+                reg,
+                &t.schema,
+                &format!(
+                    "SELECT status AS v FROM commercial_headers_v2 WHERE header_id = '{header_id}'"
+                ),
+            )
+            .await;
+            if status != "DRAFT" {
+                return Err(format!("the tool left a {status} document"));
+            }
+            let drafted = typed_lines(reg, t, header_id).await;
+            for (got, want) in drafted.iter().zip(&saved) {
+                if (got.tax_source, &got.tax_code) != (want.tax_source, &want.tax_code) {
+                    return Err(format!(
+                        "line {} settled as {:?} {:?}, the command's own is {:?} {:?}",
+                        got.ordinal, got.tax_source, got.tax_code, want.tax_source, want.tax_code
+                    ));
+                }
+            }
+            let issued_after = count(
+                reg,
+                &t.schema,
+                "SELECT count(*)::text AS v FROM commercial_headers_v2 WHERE status = 'ISSUED'",
+            )
+            .await;
+            if issued_after != issued_before {
+                return Err("an AI draft tool issued a document".to_string());
+            }
+            Ok(())
+        }
+    });
+    for (what, seen) in [
+        ("refused", &refused_count),
+        ("overridden", &override_count),
+        ("plain", &plain_count),
+    ] {
+        assert!(
+            seen.load(Ordering::SeqCst) > 0,
+            "no generated case was {what}"
+        );
+    }
+}
+
+/// Requirement 3.8 in words: what an approver reads for a determined line, an
+/// overridden one, an item the assistant chose and a line left undecided, the
+/// refusals a model sees for an override with no reason, an unknown item and an
+/// inactive item, and that a tenant with no deciding registration is told
+/// nothing new (its explicit code stands, `tax_override` stays false).
+pub async fn ai_draft_tools_say_what_the_books_settled(reg: &DbRegistry, t: &Tenant) {
+    use core_lib::finance::copilot::reach::stage::stage_in;
+    let (tool, binding) = ai_tool(false);
+    let party = party_of_shape(reg, t, "Words customer", Shape::Home).await;
+    let items = [t.item_a, t.item_b, t.item_b];
+    let line =
+        |item: Option<usize>, code: Option<&'static str>, reason: Option<&'static str>| P17Line {
+            item,
+            code,
+            reason,
+            quantity: 1,
+            price: 1000,
+        };
+    let stage = |lines: Vec<P17Line>| {
+        let args = p17_args(party, &items, &lines, "words");
+        async move { stage_in(reg, &t.ctx, &binding, tool, &args).await }
+    };
+
+    // Before any deciding registration: the explicit code stands as it always
+    // did and nothing is flagged but the item the model chose.
+    let plain = stage(vec![line(Some(0), Some("HA18"), None)])
+        .await
+        .expect("a non-determining tenant stages the code it was given");
+    assert_eq!(plain.facts().extra["tax_override"], false);
+    assert_eq!(plain.facts().extra["tax_item_chosen"], true);
+    assert_eq!(plain.facts().amount.as_deref(), Some("1180.0000"));
+    assert_eq!(plain.readable()["lines"][0]["tax_code"], "HA18");
+    let changes = plain.readable()["changes"].as_array().unwrap().clone();
+    assert!(
+        changes.iter().any(
+            |c| c["field"] == "Item chosen by the assistant" && c["after"] == "ITEM-A (gst-18)"
+        ),
+        "{changes:?}"
+    );
+    assert!(
+        changes
+            .iter()
+            .all(|c| !c["field"].as_str().unwrap().starts_with("Tax")),
+        "a tenant that does not determine tax is told nothing about it: {changes:?}"
+    );
+
+    enable_determining_india(reg, t).await;
+
+    // Determined from the item and place of supply: the tax is in words and
+    // the amount includes it.
+    let determined = stage(vec![line(Some(0), None, None)])
+        .await
+        .expect("determined");
+    assert_eq!(determined.facts().extra["tax_override"], false);
+    assert_eq!(determined.facts().amount.as_deref(), Some("1180.0000"));
+    assert_eq!(determined.readable()["lines"][0]["tax_code"], "GST18");
+    let changes = determined.readable()["changes"].as_array().unwrap().clone();
+    assert!(
+        changes
+            .iter()
+            .any(|c| c["field"] == "Tax set from item and place of supply"
+                && c["after"] == "GST18 (9% CGST + 9% SGST)"),
+        "{changes:?}"
+    );
+
+    // The code the books determine, given explicitly, is not an override.
+    let same = stage(vec![line(Some(0), Some("GST18"), None)])
+        .await
+        .expect("same");
+    assert_eq!(same.facts().extra["tax_override"], false);
+
+    // A different code needs a reason and says what it changed.
+    let reason = "The customer was quoted the lower rate";
+    let overridden = stage(vec![line(Some(0), Some("GST5"), Some(reason))])
+        .await
+        .expect("overridden");
+    assert_eq!(overridden.facts().extra["tax_override"], true);
+    assert_eq!(overridden.facts().amount.as_deref(), Some("1050.0000"));
+    let changes = overridden.readable()["changes"].as_array().unwrap().clone();
+    assert!(
+        changes
+            .iter()
+            .any(|c| c["field"] == "Tax changed by the assistant"
+                && c["before"] == "GST18 (9% CGST + 9% SGST)"
+                && c["after"] == "GST5 (2.5% CGST + 2.5% SGST)"),
+        "{changes:?}"
+    );
+    assert_eq!(
+        overridden.readable()["model_text"][0]["label"],
+        "Reason for the tax on line 1"
+    );
+    assert_eq!(overridden.readable()["model_text"][0]["text"], reason);
+    let refused = stage(vec![line(Some(0), Some("GST5"), None)])
+        .await
+        .expect_err("an override with no reason is refused at staging");
+    assert!(
+        refused
+            .to_string()
+            .starts_with("Line 1: the books determine tax code GST18")
+            && refused.to_string().contains("tax_reason"),
+        "{refused}"
+    );
+
+    // Where nothing could be decided the line says so, adds no tax, and a code
+    // the model picks is its own choice and needs a reason too.
+    let undecided = stage(vec![line(Some(1), None, None)])
+        .await
+        .expect("undecided");
+    assert_eq!(undecided.facts().amount.as_deref(), Some("1000.0000"));
+    let changes = undecided.readable()["changes"].as_array().unwrap().clone();
+    assert!(
+        changes.iter().any(|c| c["field"] == "Tax"
+            && c["after"]
+                .as_str()
+                .is_some_and(|a| a.starts_with("Not decided"))),
+        "{changes:?}"
+    );
+    assert!(undecided.readable()["tax"]["reason"]
+        .as_str()
+        .unwrap()
+        .starts_with("Tax is not decided for 1 line"));
+    let chosen = stage(vec![line(Some(1), Some("GST18"), Some(reason))])
+        .await
+        .expect("chosen");
+    assert_eq!(chosen.facts().extra["tax_override"], true);
+    let changes = chosen.readable()["changes"].as_array().unwrap().clone();
+    assert!(
+        changes
+            .iter()
+            .any(|c| c["field"] == "Tax chosen by the assistant"),
+        "{changes:?}"
+    );
+    let unreasoned = stage(vec![line(Some(1), Some("GST18"), None)])
+        .await
+        .expect_err("a chosen code with no reason is refused");
+    assert!(
+        unreasoned.to_string().contains("could not be decided"),
+        "{unreasoned}"
+    );
+
+    // An item that is not the entity's, or is inactive, is refused by name.
+    let stranger = Uuid::new_v4();
+    let args = p17_args(
+        party,
+        &[stranger, stranger, stranger],
+        &[line(Some(0), None, None)],
+        "x",
+    );
+    let unknown = stage_in(reg, &t.ctx, &binding, tool, &args)
+        .await
+        .expect_err("unknown item");
+    assert!(
+        unknown.to_string().starts_with("unknown item "),
+        "{unknown}"
+    );
+    exec(
+        reg,
+        &t.schema,
+        &format!(
+            "UPDATE catalog_items SET status = 'INACTIVE' WHERE catalog_item_id = '{}'",
+            t.item_b
+        ),
+    )
+    .await;
+    let inactive = stage(vec![line(Some(1), None, None)])
+        .await
+        .expect_err("inactive item");
+    assert_eq!(inactive.to_string(), "the item ITEM-B is not active");
+}

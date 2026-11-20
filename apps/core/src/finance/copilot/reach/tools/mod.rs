@@ -144,6 +144,59 @@ mod tests {
         assert!(AR_DRAFT_INVOICE.normalise(&too_many).is_err());
     }
 
+    /// The tax fields a model may add to a line (requirement 3.8): an item id
+    /// canonicalised to lower case, a reason trimmed to 1 to 500 characters (a
+    /// blank one is the same as none), both kept through a second pass; an item
+    /// that is not an id and a reason that is too long or hides control
+    /// characters are refused.
+    #[test]
+    fn draft_lines_take_an_item_and_a_tax_reason_and_nothing_else_about_tax() {
+        let mut args = invoice_args("1", "5");
+        args["lines"][0]["catalog_item_id"] = json!("6F9619FF-8B86-D011-B42D-00C04FC964FF");
+        args["lines"][0]["tax_reason"] = json!("  customer was quoted 5%  ");
+        let n = AR_DRAFT_INVOICE.normalise(&args).unwrap();
+        assert_eq!(
+            n["lines"][0]["catalog_item_id"],
+            "6f9619ff-8b86-d011-b42d-00c04fc964ff"
+        );
+        assert_eq!(n["lines"][0]["tax_reason"], "customer was quoted 5%");
+        assert_eq!(AR_DRAFT_INVOICE.normalise(&n).unwrap(), n);
+        assert_eq!(AP_DRAFT_BILL.normalise(&args).unwrap()["kind"], "BILL");
+
+        let mut blank = args.clone();
+        blank["lines"][0]["tax_reason"] = json!("   ");
+        assert!(AR_DRAFT_INVOICE.normalise(&blank).unwrap()["lines"][0]
+            .get("tax_reason")
+            .is_none());
+
+        for (key, value) in [
+            ("catalog_item_id", json!("not-an-id")),
+            ("catalog_item_id", json!(7)),
+            ("tax_reason", json!("x".repeat(501))),
+            ("tax_reason", json!("line one\nline two")),
+            ("tax_reason", json!(5)),
+            ("tax_choice", json!("NO_TAX")),
+            ("place_of_supply", json!("27")),
+            ("tax_date", json!("2026-11-20")),
+        ] {
+            let mut bad = args.clone();
+            bad["lines"][0][key] = value;
+            assert!(AR_DRAFT_INVOICE.normalise(&bad).is_err(), "{key} accepted");
+        }
+        let mut long_enough = args.clone();
+        long_enough["lines"][0]["tax_reason"] = json!("x".repeat(500));
+        assert!(AR_DRAFT_INVOICE.normalise(&long_enough).is_ok());
+
+        let spec = AR_DRAFT_INVOICE.schema();
+        let line = &spec["properties"]["lines"]["items"]["properties"];
+        assert_eq!(line["tax_reason"]["maxLength"], 500);
+        assert!(line.get("catalog_item_id").is_some());
+        assert_eq!(
+            AR_DRAFT_INVOICE.fact_keys(),
+            ["party_known", "tax_override", "tax_item_chosen"]
+        );
+    }
+
     #[test]
     fn dispute_payloads_are_canonical() {
         let n = AR_DISPUTE_ITEM
