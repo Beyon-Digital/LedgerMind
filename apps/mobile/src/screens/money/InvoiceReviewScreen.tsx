@@ -1,10 +1,13 @@
 //! `screen.invoice-review` — the decision checkpoint (native): render the
-//! stored draft (header + server-computed line columns), then
-//! `commercial.document.issue` → `invoice-issued`. Same contract gap as
-//! web: no `commercial/preview` read, so stored line columns stand in and
-//! the notice says totals land at issue.
+//! stored draft (header + server-computed line columns) and what the books
+//! settled for each line's tax, then `commercial.document.issue` →
+//! `invoice-issued`. An unresolved line shows its candidates, and picking one
+//! sends `commercial.document.update` (a manual choice, no reason). Any other
+//! tax refusal is explained in words with a pointer to the web app. Same
+//! contract gap as web: stored line columns stand in for totals and the notice
+//! says they land at issue.
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { ScrollView, StyleSheet, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -22,12 +25,21 @@ import { ScreenShell } from "../../components/shell";
 import {
   discardInvoiceDraft,
   getDocumentHeader,
+  getDraftTaxPreview,
   issueInvoice,
   listCommercialContacts,
   listDocumentLines,
   receiptError,
   receiptSucceeded,
+  saveLineTaxChoice,
 } from "./api";
+import { LineTaxCard } from "./LineTaxCard";
+import {
+  failureNotice,
+  taxView,
+  type FailureNotice,
+  type LineTaxRow,
+} from "./lineTaxView";
 import { documentRef, todayIsoDate } from "./model";
 import {
   DecisionBar,
@@ -44,7 +56,8 @@ export function InvoiceReviewScreen(): React.JSX.Element {
   const router = useRouter();
   const tenant = useActiveTenant();
   const { colors } = useTheme();
-  const [error, setError] = useState("");
+  const [error, setError] = useState<FailureNotice | null>(null);
+  const [savingLineId, setSavingLineId] = useState<string | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const queryClient = useQueryClient();
 
@@ -59,6 +72,12 @@ export function InvoiceReviewScreen(): React.JSX.Element {
     enabled: headerQuery.data != null,
     queryFn: ({ signal }) => listDocumentLines(headerId, { signal }),
   });
+  const taxQuery = useQuery({
+    queryKey: [...workspaceKeys.moneyDocument(headerId, tenant), "tax"],
+    staleTime: stale.feed,
+    enabled: headerQuery.data != null && headerQuery.data.status === "DRAFT",
+    queryFn: ({ signal }) => getDraftTaxPreview(headerId, { signal }),
+  });
   const contactsQuery = useQuery({
     queryKey: workspaceKeys.moneyCustomers(tenant),
     staleTime: stale.accounts,
@@ -67,6 +86,13 @@ export function InvoiceReviewScreen(): React.JSX.Element {
 
   const header = headerQuery.data;
   const lines = linesQuery.data ?? [];
+  const preview = taxQuery.data ?? null;
+  const tax = useMemo(
+    () => (preview ? taxView(linesQuery.data ?? [], preview) : null),
+    [preview, linesQuery.data],
+  );
+  const refreshing =
+    headerQuery.isFetching || linesQuery.isFetching || taxQuery.isFetching;
 
   const issue = useMutation({
     mutationFn: () =>
@@ -91,31 +117,64 @@ export function InvoiceReviewScreen(): React.JSX.Element {
     onSuccess: () => void invalidateMoneyInWrites(queryClient, tenant),
   });
 
+  const saveChoice = useMutation({
+    mutationFn: (pick: { row: LineTaxRow; code: string }) =>
+      saveLineTaxChoice(
+        tenant,
+        {
+          header_id: headerId,
+          expected_version: header?.row_version ?? 0,
+          lines,
+          preview: preview as NonNullable<typeof preview>,
+          ordinal: pick.row.ordinal,
+          code: pick.code,
+        },
+        header?.book_id ?? null,
+      ),
+    onSettled: () => void invalidateMoneyInWrites(queryClient, tenant),
+  });
+
   const onIssue = async () => {
-    setError("");
+    setError(null);
     try {
       const result = await issue.mutateAsync();
       if (!receiptSucceeded(result)) {
-        setError(receiptError(result));
+        setError(failureNotice(receiptError(result), preview));
         return;
       }
       router.push(`/money/invoices/${headerId}/issued` as never);
     } catch (reason) {
-      setError(queryError(reason));
+      setError(failureNotice(queryError(reason), preview));
+    }
+  };
+
+  const onChoose = async (row: LineTaxRow, code: string) => {
+    if (!preview) return;
+    setError(null);
+    setSavingLineId(row.lineId);
+    try {
+      const result = await saveChoice.mutateAsync({ row, code });
+      if (!receiptSucceeded(result)) {
+        setError(failureNotice(receiptError(result), preview));
+      }
+    } catch (reason) {
+      setError(failureNotice(queryError(reason), preview));
+    } finally {
+      setSavingLineId(null);
     }
   };
 
   const onDiscard = async () => {
-    setError("");
+    setError(null);
     try {
       const result = await discard.mutateAsync();
       if (!receiptSucceeded(result)) {
-        setError(receiptError(result));
+        setError({ sentence: receiptError(result), hint: null, tax: false });
         return;
       }
       router.push("/money/incoming" as never);
     } catch (reason) {
-      setError(queryError(reason));
+      setError({ sentence: queryError(reason), hint: null, tax: false });
     }
   };
 
@@ -229,6 +288,17 @@ export function InvoiceReviewScreen(): React.JSX.Element {
             ))}
           </DataCard>
 
+          <LineTaxCard
+            view={tax}
+            currency={header.currency}
+            loading={taxQuery.isLoading}
+            error={taxQuery.error ? queryError(taxQuery.error) : null}
+            onRetry={() => void taxQuery.refetch()}
+            savingLineId={savingLineId}
+            disabled={refreshing}
+            onSave={(row, code) => void onChoose(row, code)}
+          />
+
           {hasTotals ? (
             <DataCard title="Totals">
               <View style={styles.facts}>
@@ -254,7 +324,11 @@ export function InvoiceReviewScreen(): React.JSX.Element {
             </LaneNotice>
           )}
 
-          {error ? <LaneNotice tone="warning">{error}</LaneNotice> : null}
+          {error ? (
+            <LaneNotice tone="warning">
+              {error.hint ? `${error.sentence} ${error.hint}` : error.sentence}
+            </LaneNotice>
+          ) : null}
 
           {confirmDiscard ? (
             <LaneNotice tone="warning">
@@ -305,6 +379,7 @@ export function InvoiceReviewScreen(): React.JSX.Element {
             style={{ flex: 1 }}
             onPress={() => void onIssue()}
             loading={issue.isPending}
+            disabled={refreshing || savingLineId !== null}
           >
             Issue invoice
           </Button>
