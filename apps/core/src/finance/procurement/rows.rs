@@ -3,6 +3,8 @@
 //! decode casts, mirroring `payables::rows`. Every UPDATE carries
 //! `row_version = row_version + 1` so the guard triggers hold.
 
+use std::collections::HashMap;
+
 use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, DatabaseTransaction, QueryResult};
 use uuid::Uuid;
@@ -1541,4 +1543,82 @@ pub async fn insert_link_ref(
         ))
         .await?;
     Ok(n.rows_affected() > 0)
+}
+
+// ===========================================================================
+// receiving goods into stock
+// ===========================================================================
+
+/// The stock item each catalog item links to (`catalog_items.inv_item_id`),
+/// for the catalog items of ONE entity: an id of another entity is not
+/// returned, so its line reads as not stock-linked, exactly like a free-text
+/// line. Catalog items with no link are absent from the map.
+pub async fn catalog_stock_items(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    catalog_item_ids: &[Uuid],
+) -> Result<HashMap<Uuid, Uuid>, ProcurementError> {
+    if catalog_item_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids: Vec<String> = catalog_item_ids.iter().map(Uuid::to_string).collect();
+    tx.query_all(stmt(
+        "SELECT catalog_item_id::text AS catalog_item_id, inv_item_id::text AS inv_item_id \
+         FROM catalog_items \
+         WHERE entity_id = $1::uuid AND catalog_item_id = ANY($2::uuid[]) \
+           AND inv_item_id IS NOT NULL",
+        vec![entity_id.to_string().into(), ids.into()],
+    ))
+    .await?
+    .iter()
+    .map(|r| Ok((req_uuid(r, "catalog_item_id")?, req_uuid(r, "inv_item_id")?)))
+    .collect()
+}
+
+/// Where a purchase order's goods were last put into stock: the newest
+/// `RECEIPT` movement of `item_id` bound to a posted receipt of the order.
+pub struct ReceivedMovement {
+    pub movement_id: Uuid,
+    pub warehouse_id: Uuid,
+    pub location_id: Uuid,
+}
+
+/// The newest stock movement that put `item_id` into stock from a posted
+/// receipt of `po_id`, if any. A vendor return takes its lineage and its
+/// default warehouse from it; none means the goods were never put into stock.
+pub async fn received_stock_movement(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    po_id: &Uuid,
+    item_id: &Uuid,
+) -> Result<Option<ReceivedMovement>, ProcurementError> {
+    let row = tx
+        .query_one(stmt(
+            "SELECT m.movement_id::text AS movement_id, m.warehouse_id::text AS warehouse_id, \
+                    m.location_id::text AS location_id \
+             FROM proc_receipts r \
+             JOIN inv_source_documents d ON d.entity_id = r.entity_id \
+              AND d.kind = 'PURCHASE_RECEIPT' \
+              AND d.external_ref = 'proc-receipt:' || r.receipt_id::text \
+             JOIN inv_stock_movements m ON m.source_document_id = d.source_document_id \
+              AND m.kind = 'RECEIPT' \
+             WHERE r.entity_id = $1::uuid AND r.po_id = $2::uuid \
+               AND r.doc_kind = 'RECEIPT' AND r.lifecycle = 'POSTED' \
+               AND m.item_id = $3::uuid \
+             ORDER BY m.created_at DESC, m.movement_id DESC LIMIT 1",
+            vec![
+                entity_id.to_string().into(),
+                po_id.to_string().into(),
+                item_id.to_string().into(),
+            ],
+        ))
+        .await?;
+    row.map(|r| {
+        Ok(ReceivedMovement {
+            movement_id: req_uuid(&r, "movement_id")?,
+            warehouse_id: req_uuid(&r, "warehouse_id")?,
+            location_id: req_uuid(&r, "location_id")?,
+        })
+    })
+    .transpose()
 }

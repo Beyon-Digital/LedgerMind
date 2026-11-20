@@ -50,6 +50,7 @@ const LINES: PoLineRow[] = [
     item_sku: "WID-1",
     item_name: "Widget",
     stock_linked: true,
+    stock_item_id: "i-1",
     uom_code: "EA",
     ordered_qty: "10",
     unit_price: "12.34567891",
@@ -75,6 +76,7 @@ const LINES: PoLineRow[] = [
     item_sku: null,
     item_name: null,
     stock_linked: false,
+    stock_item_id: null,
     uom_code: null,
     ordered_qty: "5.5",
     unit_price: "2",
@@ -108,9 +110,52 @@ const receipt = (over: Partial<ReceiptRow>): ReceiptRow => ({
   total_value: "123.4568",
   currency: "EUR",
   stocked: true,
+  stock_movement_count: 1,
   created_at: "2026-06-15T09:00:00+00:00",
   ...over,
 });
+
+const BOOK = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+const MAIN = {
+  warehouse_id: "21111111-1111-4111-8111-111111111111",
+  code: "MAIN",
+  name: "Main warehouse",
+  lifecycle: "ACTIVE",
+  row_version: 0,
+  location_count: 1,
+  on_hand_value: "0.0000",
+};
+const account = (number: string, name: string) => ({
+  account_id: `acct-${number}`,
+  account_number: number,
+  account_name: name,
+});
+const DEFAULTS = {
+  book_id: BOOK,
+  accounts: {
+    inventory: account("1300", "Inventory"),
+    cogs: account("5100", "Cost of goods sold"),
+    stock_adjustment: account("5999", "Stock adjustments"),
+    grni: account("2999", "Goods received not invoiced"),
+  },
+  costing_policy: {
+    policy_id: "66666666-6666-4666-8666-666666666666",
+    method: "WEIGHTED_AVERAGE",
+    version: 1,
+    effective_from: "2026-01-01",
+  },
+};
+const RECEIPT_LINES = [
+  {
+    receipt_line_id: "rl-1",
+    po_line_id: "l-2",
+    seq: 1,
+    kind: "SERVICE_ACCEPTANCE",
+    quantity: "2",
+    unit_price: "2",
+    value_amount: "4.0000",
+  },
+];
 
 const EVENTS: PoEventRow[] = [
   { event_id: "e-1", seq: 1, kind: "CREATED", created_at: "2026-06-10T10:00:00+00:00" },
@@ -190,6 +235,13 @@ beforeEach(() => {
       if (path.endsWith("/procurement/list_po_lines")) return linesReply();
       if (path.endsWith("/procurement/list_receipts")) return page(receipts);
       if (path.endsWith("/procurement/get_po")) return ok({ po: {}, lines: [], events: EVENTS });
+      if (path.endsWith("/procurement/get_receipt")) {
+        return ok({ receipt: {}, lines: RECEIPT_LINES, events: [] });
+      }
+      if (path.endsWith("/context/active_primary_book")) return ok(BOOK);
+      if (path.endsWith("/inventory/list_warehouses")) return page([MAIN]);
+      if (path.endsWith("/inventory/list_locations")) return page([]);
+      if (path.endsWith("/inventory/stock_defaults")) return ok(DEFAULTS);
       throw new Error(`Unexpected transport call: ${path}`);
     }) as typeof fetch,
   });
@@ -301,11 +353,26 @@ describe("a purchase order page", () => {
   });
 
   it("does not claim stock for a receipt of services only", async () => {
-    receipts = [receipt({ goods_line_count: 0, stocked: false, receipt_ref: "ACC-1" })];
+    receipts = [
+      receipt({
+        goods_line_count: 0,
+        stocked: true,
+        stock_movement_count: 0,
+        receipt_ref: "ACC-1",
+      }),
+    ];
     mount();
     expect(await screen.findByText("Service accepted · ACC-1")).toBeInTheDocument();
     expect(screen.getByText("Recorded")).toBeInTheDocument();
     expect(screen.queryByText("Not put into stock")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Put into stock" })).toBeNull();
+  });
+
+  it("does not call goods that are not stock items in stock", async () => {
+    receipts = [receipt({ stocked: true, stock_movement_count: 0, receipt_ref: "CBL-1" })];
+    mount();
+    expect(await screen.findByText("Booked, not in stock")).toBeInTheDocument();
+    expect(screen.queryByText("In stock")).toBeNull();
   });
 
   it("says nothing has been received yet in one sentence", async () => {
@@ -369,18 +436,24 @@ describe("what a person can do to an order", () => {
       .queryAllByRole("button")
       .map((b) => b.textContent)
       .filter((t) =>
-        ["Submit for approval", "Submit again", "Approve", "Reject", "Cancel order"].includes(
-          t ?? "",
-        ),
+        [
+          "Submit for approval",
+          "Submit again",
+          "Approve",
+          "Reject",
+          "Receive goods",
+          "Return goods",
+          "Cancel order",
+        ].includes(t ?? ""),
       );
 
   it.each([
     ["DRAFT", ["Submit for approval", "Cancel order"]],
     ["SUBMITTED", ["Approve", "Reject", "Cancel order"]],
     ["REJECTED", ["Submit again"]],
-    ["APPROVED", ["Cancel order"]],
-    ["PARTIALLY_RECEIVED", ["Cancel order"]],
-    ["RECEIVED", []],
+    ["APPROVED", ["Receive goods", "Cancel order"]],
+    ["PARTIALLY_RECEIVED", ["Receive goods", "Return goods", "Cancel order"]],
+    ["RECEIVED", ["Return goods"]],
     ["CLOSED", []],
     ["CANCELLED", []],
   ] as const)("offers the right actions for a %s order", async (lifecycle, expected) => {
@@ -457,6 +530,133 @@ describe("what a person can do to an order", () => {
       reason: "Price too high",
     });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+});
+
+describe("receiving, returning and putting goods into stock", () => {
+  it("offers one primary action: receive goods on an approved order", async () => {
+    header = () => page([order("APPROVED")]);
+    mount();
+    await screen.findByRole("heading", { name: "Order PO-A" });
+    const receive = screen.getByRole("button", { name: "Receive goods" });
+    expect(receive.className).toContain("bg-accent");
+    // Returning goods and cancelling are secondary, in danger text.
+    for (const name of ["Cancel order"]) {
+      expect(screen.getByRole("button", { name }).className).not.toContain("bg-accent");
+    }
+  });
+
+  it("hides Receive goods when nothing is left on order and Return goods when nothing is held unbilled", async () => {
+    header = () => page([order("PARTIALLY_RECEIVED")]);
+    linesReply = () =>
+      page([
+        { ...LINES[0], outstanding: "0", net_received: "4", billed_qty: "4" },
+        { ...LINES[1], outstanding: "0", net_received: "0", received_qty: "0" },
+      ]);
+    mount();
+    await screen.findByRole("heading", { name: "Order PO-A" });
+    await screen.findByRole("list", { name: "Order lines" });
+    expect(screen.queryByRole("button", { name: "Receive goods" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Return goods" })).toBeNull();
+  });
+
+  it("receives the goods, closes the dialog and says what was recorded on the page", async () => {
+    header = () => page([order("PARTIALLY_RECEIVED")]);
+    commandReply = () =>
+      json({
+        receipt: {
+          state: "SUCCEEDED",
+          result: {
+            receipt: { lifecycle: "POSTED" },
+            processed: true,
+            stocked: false,
+            deduplicated: false,
+            conflict: false,
+          },
+        },
+        effects: [],
+      });
+    const user = userEvent.setup();
+    mount();
+    await user.click(await screen.findByRole("button", { name: "Receive goods" }));
+    const dialog = await screen.findByRole("dialog", { name: "Receive goods" });
+    await user.type(within(dialog).getByLabelText(/Delivery note reference/), "GRN-77");
+    await user.click(within(dialog).getByRole("button", { name: "Receive goods" }));
+    await waitFor(() => expect(commandsOf("procurement.receipt.receive")).toHaveLength(1));
+    expect(commandsOf("procurement.receipt.receive")[0]?.payload).toMatchObject({
+      po_id: PO,
+      doc_kind: "RECEIPT",
+      receipt_ref: "GRN-77",
+      lines: [{ po_line_id: "l-2", quantity: "3.5" }],
+      warehouse_id: null,
+      grni_account_number: "2999",
+    });
+    expect(await screen.findByText("Received GRN-77: 1 line booked.")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("returns goods only after the confirm step, and says what was recorded", async () => {
+    header = () => page([order("PARTIALLY_RECEIVED")]);
+    commandReply = () =>
+      json({
+        receipt: {
+          state: "SUCCEEDED",
+          result: {
+            receipt: { lifecycle: "POSTED" },
+            processed: true,
+            stocked: true,
+            deduplicated: false,
+            conflict: false,
+          },
+        },
+        effects: [],
+      });
+    const user = userEvent.setup();
+    mount();
+    await user.click(await screen.findByRole("button", { name: "Return goods" }));
+    const dialog = await screen.findByRole("dialog", { name: "Return goods" });
+    await user.type(within(dialog).getByLabelText(/Return note reference/), "RET-9");
+    await user.type(within(dialog).getByLabelText(/^Widgets/), "2");
+    await user.click(within(dialog).getByRole("button", { name: "Review return" }));
+    expect(commandsOf("procurement.receipt.receive")).toHaveLength(0);
+    const confirm = await screen.findByRole("dialog", { name: "Return goods on order PO-A?" });
+    await user.click(within(confirm).getByRole("button", { name: "Return goods" }));
+    await waitFor(() => expect(commandsOf("procurement.receipt.receive")).toHaveLength(1));
+    expect(commandsOf("procurement.receipt.receive")[0]?.payload).toMatchObject({
+      doc_kind: "RETURN",
+      receipt_ref: "RET-9",
+      lines: [{ po_line_id: "l-1", quantity: "2" }],
+    });
+    expect(await screen.findByText("Returned RET-9: 1 line out of stock.")).toBeInTheDocument();
+  });
+
+  it("offers Put into stock only on a posted receipt that was not processed", async () => {
+    mount();
+    const list = await screen.findByRole("list", { name: "Receipts" });
+    const [stocked, unstocked, returned] = within(list).getAllByRole("listitem");
+    expect(within(stocked!).queryByRole("button")).toBeNull();
+    expect(within(returned!).queryByRole("button")).toBeNull();
+    expect(
+      await within(unstocked!).findByRole("button", { name: "Put into stock" }),
+    ).toBeInTheDocument();
+  });
+
+  it("puts an approved receipt into stock from its row and says what was recorded", async () => {
+    commandReply = () => succeeded();
+    const user = userEvent.setup();
+    mount();
+    await user.click(await screen.findByRole("button", { name: "Put into stock" }));
+    const dialog = await screen.findByRole("dialog", { name: "Put into stock" });
+    await waitFor(() => expect(within(dialog).getAllByText("4.0000")).toHaveLength(2));
+    await user.click(within(dialog).getByRole("button", { name: "Put into stock" }));
+    await waitFor(() => expect(commandsOf("procurement.match.receive")).toHaveLength(1));
+    expect(commandsOf("procurement.match.receive")[0]?.payload).toMatchObject({
+      receipt_id: "r-2",
+      lines: [],
+      accrue_only: ["rl-1"],
+      offset_account_number: "2999",
+    });
+    expect(await screen.findByText("GRN-2: 1 line booked.")).toBeInTheDocument();
   });
 });
 

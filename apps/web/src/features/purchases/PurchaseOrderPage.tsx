@@ -13,6 +13,7 @@ import { displayMoney } from "../../lib/finance";
 import { stale } from "../../lib/query";
 import { Link, navigate } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
+import { MovementNotice } from "../inventory/MovementParts";
 import { fmtDate, fmtDateTime } from "../workbench/helpers";
 import {
   CancelOrderDialog,
@@ -28,6 +29,8 @@ import {
   priceText,
   receiptProgress,
 } from "./orderModel";
+import { PutIntoStockDialog } from "./PutIntoStockDialog";
+import { ReceiveGoodsDialog } from "./ReceiveGoodsDialog";
 import { ReceiptBadge, StatusBadge, receiptKindLabel } from "./PurchaseParts";
 import { PURCHASES_PATH } from "./purchasePaths";
 import {
@@ -37,7 +40,10 @@ import {
   listPoReceipts,
   purchaseKeys,
   type PoLineRow,
+  type ReceiptRow,
 } from "./purchasesApi";
+import { isPutIntoStockCandidate, receivableLines, returnableLines } from "./receiveModel";
+import { ReturnGoodsDialog } from "./ReturnGoodsDialog";
 
 function SectionError({
   message,
@@ -176,6 +182,10 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
   const approve = useApproveOrder(id);
   const [cancelling, setCancelling] = useState(false);
   const [rejecting, setRejecting] = useState(false);
+  const [receiving, setReceiving] = useState(false);
+  const [returning, setReturning] = useState(false);
+  const [putting, setPutting] = useState<ReceiptRow | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const back = (
     <Button variant="ghost" onClick={() => navigate(PURCHASES_PATH)}>
@@ -229,6 +239,8 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
   const busy = submit.pending || approve.pending;
   const actionError = submit.error ?? approve.error;
   const rows = lines.data ?? [];
+  const canReceive = actions.receive && receivableLines(rows).length > 0;
+  const canReturn = actions.returnGoods && returnableLines(rows).length > 0;
 
   return (
     <div className="lm-page">
@@ -281,7 +293,8 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
             </div>
           </dl>
           <p className="m-0 max-w-prose-spec text-sm text-text-2">{view.summary}</p>
-          {actions.submit || actions.decide || actions.cancel ? (
+          {notice ? <MovementNotice message={notice} onDismiss={() => setNotice(null)} /> : null}
+          {actions.submit || actions.decide || actions.cancel || canReceive || canReturn ? (
             <div className="flex flex-wrap items-center gap-2">
               {actions.submit ? (
                 <Button variant="primary" disabled={busy} onClick={submit.start}>
@@ -297,6 +310,16 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
                     Reject
                   </Button>
                 </>
+              ) : null}
+              {canReceive ? (
+                <Button variant="primary" disabled={busy} onClick={() => setReceiving(true)}>
+                  Receive goods
+                </Button>
+              ) : null}
+              {canReturn ? (
+                <Button variant="destructive" disabled={busy} onClick={() => setReturning(true)}>
+                  Return goods
+                </Button>
               ) : null}
               {actions.cancel ? (
                 <Button variant="destructive" disabled={busy} onClick={() => setCancelling(true)}>
@@ -353,7 +376,18 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
                       {receipt.currency}
                     </span>
                   </div>
-                  <ReceiptBadge receipt={receipt} />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ReceiptBadge receipt={receipt} />
+                    {isPutIntoStockCandidate(receipt) && !lines.isPending && !lines.error ? (
+                      <Button
+                        size="compact"
+                        variant="secondary"
+                        onClick={() => setPutting(receipt)}
+                      >
+                        {receipt.goods_line_count > 0 ? "Put into stock" : "Record in the books"}
+                      </Button>
+                    ) : null}
+                  </div>
                 </li>
               ))}
             </ul>
@@ -393,6 +427,30 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
       ) : null}
       {rejecting ? (
         <RejectOrderDialog order={po} open onOpenChange={(open) => !open && setRejecting(false)} />
+      ) : null}
+      {receiving ? (
+        <ReceiveGoodsDialog
+          order={po}
+          lines={rows}
+          onOpenChange={(open) => !open && setReceiving(false)}
+          onDone={setNotice}
+        />
+      ) : null}
+      {returning ? (
+        <ReturnGoodsDialog
+          order={po}
+          lines={rows}
+          onOpenChange={(open) => !open && setReturning(false)}
+          onDone={setNotice}
+        />
+      ) : null}
+      {putting ? (
+        <PutIntoStockDialog
+          receipt={putting}
+          orderLines={rows}
+          onOpenChange={(open) => !open && setPutting(null)}
+          onDone={setNotice}
+        />
       ) : null}
     </div>
   );

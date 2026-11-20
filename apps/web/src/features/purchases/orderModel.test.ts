@@ -95,21 +95,24 @@ describe("status in words", () => {
   });
 
   it("offers exactly the actions the server allows", () => {
+    const none = { submit: null, decide: false, cancel: false, receive: false, returnGoods: false };
     expect(orderActions("DRAFT")).toEqual({
+      ...none,
       submit: "Submit for approval",
-      decide: false,
       cancel: true,
     });
-    expect(orderActions("SUBMITTED")).toEqual({ submit: null, decide: true, cancel: true });
-    expect(orderActions("REJECTED")).toEqual({
-      submit: "Submit again",
-      decide: false,
-      cancel: false,
+    expect(orderActions("SUBMITTED")).toEqual({ ...none, decide: true, cancel: true });
+    expect(orderActions("REJECTED")).toEqual({ ...none, submit: "Submit again" });
+    expect(orderActions("APPROVED")).toEqual({ ...none, cancel: true, receive: true });
+    expect(orderActions("PARTIALLY_RECEIVED")).toEqual({
+      ...none,
+      cancel: true,
+      receive: true,
+      returnGoods: true,
     });
-    expect(orderActions("APPROVED")).toEqual({ submit: null, decide: false, cancel: true });
-    expect(orderActions("PARTIALLY_RECEIVED").cancel).toBe(true);
-    for (const done of ["RECEIVED", "CLOSED", "CANCELLED"] as const) {
-      expect(orderActions(done)).toEqual({ submit: null, decide: false, cancel: false });
+    expect(orderActions("RECEIVED")).toEqual({ ...none, returnGoods: true });
+    for (const done of ["CLOSED", "CANCELLED"] as const) {
+      expect(orderActions(done)).toEqual(none);
     }
   });
 

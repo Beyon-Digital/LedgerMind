@@ -69,3 +69,9 @@ pub fn match_tolerance_key(match_id: &Uuid) -> String {
 pub fn receipt_source_ref(receipt_id: &Uuid) -> String {
     format!("proc-receipt:{receipt_id}")
 }
+
+/// The inventory source document's external ref for a procurement return
+/// document — the vendor-return fold dedupes on it the same way.
+pub fn return_source_ref(receipt_id: &Uuid) -> String {
+    format!("proc-return:{receipt_id}")
+}

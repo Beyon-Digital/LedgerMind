@@ -199,6 +199,7 @@ pub static OPS: &[&str] = &[
     "procurement.po.retry_commit",
     "procurement.po.submit",
     "procurement.receipt.decide_tolerance",
+    "procurement.receipt.receive",
     "procurement.receipt.record",
     "procurement.requisition.cancel",
     "procurement.requisition.convert",
@@ -1835,6 +1836,13 @@ pub static INVENTORY: &[(&str, &str, &str, &str, &str)] = &[
         "procurement",
         "mounted_command",
         "/api/v2/finance/commands/procurement.receipt.decide_tolerance",
+        "",
+    ),
+    (
+        "procurement.receipt.receive",
+        "procurement",
+        "mounted_command",
+        "/api/v2/finance/commands/procurement.receipt.receive",
         "",
     ),
     (

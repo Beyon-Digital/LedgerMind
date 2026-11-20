@@ -61,6 +61,10 @@ pub async fn receipt(
     let policy = stock::resolve_costing_policy(tx, &entity_id, &spec.book_id).await?;
     let qty = stock::base_qty(tx, &item, spec.qty, spec.uom.as_deref()).await?;
     let unit_cost = unit_cost_of(spec.unit_cost)?;
+    let exact_value = spec.exact_value.map(exact_value_of).transpose()?;
+    if let Some(mid) = spec.source_movement_id {
+        check_source_movement(tx, &entity_id, &item, &mid).await?;
+    }
 
     let balance = stock::lock_balance(
         tx,
@@ -73,8 +77,12 @@ pub async fn receipt(
     stock::check_backdate(tx, &balance, &spec.accounting_date).await?;
 
     // `unit_cost` is declared per DECLARED uom — the folded value is
-    // `spec.qty × unit_cost`; the movement records the derived per-base cost.
-    let value = stock::inbound_value(spec.qty, unit_cost)?;
+    // `spec.qty × unit_cost` (or the caller's exact value); the movement
+    // records the derived per-base cost.
+    let value = match exact_value {
+        Some(v) => v,
+        None => stock::inbound_value(spec.qty, unit_cost)?,
+    };
     let unit_cost = value
         .checked_div(qty)
         .ok_or_else(|| InventoryError::dependency("base_unit_cost_overflow"))?
@@ -106,7 +114,7 @@ pub async fn receipt(
         &inventory_account,
         &spec.offset_account_number,
         &value,
-        "receipt",
+        &digest::journal_key("receipt", spec.slot),
     )
     .await?;
 
@@ -126,11 +134,11 @@ pub async fn receipt(
             journal_id: journal.as_ref().map(|(id, _)| *id),
             reservation_id: None,
             transfer_id: None,
-            source_movement_id: None,
+            source_movement_id: spec.source_movement_id,
             source_document_id: spec.source_document_id,
             source_line_id: spec.source_line_id,
             costing_policy_id: policy.policy_id,
-            slot: "movement:0".into(),
+            slot: digest::movement_slot(spec.slot),
         },
     )
     .await?;
@@ -273,7 +281,7 @@ pub async fn issue(
         &debit_account,
         &credit_account,
         &cost,
-        "issue",
+        &digest::journal_key("issue", spec.slot),
     )
     .await?;
 
@@ -297,7 +305,7 @@ pub async fn issue(
             source_document_id: spec.source_document_id,
             source_line_id: spec.source_line_id,
             costing_policy_id: policy.policy_id,
-            slot: "movement:0".into(),
+            slot: digest::movement_slot(spec.slot),
         },
     )
     .await?;
@@ -317,7 +325,10 @@ pub async fn issue(
             }
             rows::insert_reservation_event(
                 tx,
-                &digest::reservation_event_identity(&inv.command_id, "reservation-event:0"),
+                &digest::reservation_event_identity(
+                    &inv.command_id,
+                    &digest::reservation_event_slot(spec.slot),
+                ),
                 &entity_id,
                 &r.reservation_id,
                 ReservationEventKind::Consumed,
@@ -548,7 +559,7 @@ pub async fn adjust(
         debit,
         credit,
         &value_delta,
-        "adjust",
+        &digest::journal_key("adjust", spec.slot),
     )
     .await?;
 
@@ -584,7 +595,152 @@ pub async fn adjust(
             source_document_id: spec.source_document_id,
             source_line_id: None,
             costing_policy_id: policy.policy_id,
-            slot: "movement:0".into(),
+            slot: digest::movement_slot(spec.slot),
+        },
+    )
+    .await?;
+    Ok(MovementOutcome {
+        movement,
+        balance: next,
+        journal,
+        reservation: None,
+    })
+}
+
+/// An explicit value to fold in: not negative and on the money grid (we never
+/// round a caller's declared value).
+fn exact_value_of(raw: Decimal) -> Result<Decimal, InventoryError> {
+    if raw.is_sign_negative() {
+        return Err(InventoryError::forbidden("exact_value_negative"));
+    }
+    if raw.normalize().scale() > 4 {
+        return Err(InventoryError::forbidden("exact_value_scale"));
+    }
+    Ok(raw)
+}
+
+/// A lineage reference must name an existing movement of the same item in
+/// this entity; a movement of another entity is the same `not_found` as an
+/// unknown one.
+async fn check_source_movement(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    item: &Item,
+    movement_id: &Uuid,
+) -> Result<(), InventoryError> {
+    let source = rows::get_movement(tx, entity_id, movement_id)
+        .await?
+        .ok_or_else(|| InventoryError::not_found("inv_stock_movements", movement_id))?;
+    if source.item_id != item.item_id {
+        return Err(InventoryError::forbidden(format!(
+            "source_movement_item_mismatch:{movement_id}"
+        )));
+    }
+    Ok(())
+}
+
+/// Goods sent back to a vendor: stock leaves at its cost, GRNI is debited at
+/// the return line's purchase-order value and the difference posts to
+/// `difference_account_number`, in one balanced journal. The movement is a
+/// `VENDOR_RETURN` `(-qty, -cost)`, so turnaround never counts it as cost of
+/// goods sold.
+///
+/// Bounded by `physical - reserved` (`insufficient_available`) and the
+/// backdate guard, like an unreserved issue; a draw that empties the balance
+/// takes the whole remaining value.
+pub async fn vendor_return(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    inv: &Invocation,
+    spec: &VendorReturnSpec,
+) -> Result<MovementOutcome, InventoryError> {
+    let entity_id = ctx.entity_id();
+    let item = stock::resolve_item(tx, &entity_id, &spec.item_id).await?;
+    let (_warehouse, location) = stock::resolve_stock_site(
+        tx,
+        &entity_id,
+        &spec.warehouse_id,
+        spec.location_id.as_ref(),
+    )
+    .await?;
+    let policy = stock::resolve_costing_policy(tx, &entity_id, &spec.book_id).await?;
+    let qty = stock::base_qty(tx, &item, spec.qty, spec.uom.as_deref()).await?;
+    let grni_value = exact_value_of(spec.grni_value)?;
+    if let Some(mid) = spec.source_movement_id {
+        check_source_movement(tx, &entity_id, &item, &mid).await?;
+    }
+
+    let balance = stock::lock_balance(
+        tx,
+        &entity_id,
+        &item.item_id,
+        &spec.warehouse_id,
+        &location.location_id,
+    )
+    .await?;
+    stock::check_backdate(tx, &balance, &spec.accounting_date).await?;
+
+    let ceiling = balance.available();
+    if qty > ceiling {
+        return Err(InventoryError::insufficient_residual(format!(
+            "insufficient_available:{}:{}:have={}:need={}",
+            item.item_id, spec.warehouse_id, ceiling, qty
+        )));
+    }
+    let avg = stock::average_cost(balance.value, balance.qty_physical)?;
+    let cost = stock::outbound_cost(qty, balance.qty_physical, balance.value)?;
+
+    let inventory_account = rows::account_number_of(tx, &item.inventory_account_id)
+        .await?
+        .ok_or_else(|| {
+            InventoryError::dependency(format!("account_missing:{}", item.inventory_account_id))
+        })?;
+    // DR GRNI at the order value, CR inventory at cost; the difference goes
+    // to the adjustment account on whichever side balances the entry.
+    let difference = grni_value - cost;
+    let journal = stock::commit_journal_lines(
+        tx,
+        inv,
+        spec.book_id,
+        &spec.accounting_date,
+        &format!(
+            "inventory VENDOR_RETURN {} @ {}",
+            item.sku, spec.warehouse_id
+        ),
+        &[
+            (&spec.grni_account_number, grni_value, Decimal::ZERO),
+            (&inventory_account, Decimal::ZERO, cost),
+            (
+                &spec.difference_account_number,
+                (-difference).max(Decimal::ZERO),
+                difference.max(Decimal::ZERO),
+            ),
+        ],
+        &digest::journal_key("vendor-return", spec.slot),
+    )
+    .await?;
+
+    let (movement, next) = stock::apply_movement(
+        tx,
+        ctx,
+        inv,
+        &balance,
+        MovementPlan {
+            kind: MovementKind::VendorReturn,
+            adjustment_kind: None,
+            qty_delta: -qty,
+            value_delta: -cost,
+            unit_cost: avg,
+            accounting_date: spec.accounting_date,
+            book_id: Some(spec.book_id),
+            journal_id: journal.as_ref().map(|(id, _)| *id),
+            reservation_id: None,
+            transfer_id: None,
+            source_movement_id: spec.source_movement_id,
+            source_document_id: spec.source_document_id,
+            source_line_id: spec.source_line_id,
+            costing_policy_id: policy.policy_id,
+            slot: digest::movement_slot(spec.slot),
         },
     )
     .await?;

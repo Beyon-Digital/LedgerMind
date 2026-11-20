@@ -695,6 +695,19 @@ export interface ProcurementProcurementPoSubmitInput {
 export interface ProcurementProcurementReceiptDecideToleranceInput {
   spec: ReceiptToleranceDecideSpec;
 }
+export interface ProcurementProcurementReceiptReceiveInput {
+  po_id: UuidString;
+  doc_kind: string;
+  receipt_ref: string;
+  doc_date: string /* YYYY-MM-DD */;
+  evidence_id?: UuidString | null;
+  lines: ReceiptLineSpec[];
+  warehouse_id?: UuidString | null;
+  location_id?: UuidString | null;
+  book_id: UuidString;
+  grni_account_number?: string | null;
+  stock_adjustment_account_number?: string | null;
+}
 export interface ProcurementProcurementReceiptRecordInput {
   spec: ReceiptRecordSpec;
 }
@@ -2687,6 +2700,10 @@ export const financeV2 = {
     /** POST /api/v2/finance/commands/procurement.receipt.decide_tolerance */
     procurementProcurementReceiptDecideTolerance: (input: ProcurementProcurementReceiptDecideToleranceInput, idempotencyKey: string, options: CallOptions = {}) =>
       requestJson<ExecutionResult>("/api/v2/finance/commands/procurement.receipt.decide_tolerance",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/procurement.receipt.receive */
+    procurementProcurementReceiptReceive: (input: ProcurementProcurementReceiptReceiveInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/procurement.receipt.receive",
         { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
     /** POST /api/v2/finance/commands/procurement.receipt.record */
     procurementProcurementReceiptRecord: (input: ProcurementProcurementReceiptRecordInput, idempotencyKey: string, options: CallOptions = {}) =>
@@ -4996,11 +5013,12 @@ export interface StockReceiveLineSpec {
 }
 export interface StockReceiveSpec {
   receipt_id: UuidString;
-  warehouse_id: UuidString;
+  warehouse_id?: UuidString | null;
   book_id: UuidString;
   accounting_date: string /* YYYY-MM-DD */;
   offset_account_number: string;
   lines: StockReceiveLineSpec[];
+  accrue_only?: UuidString[];
 }
 export interface PoCancelLineSpec {
   po_line_id: UuidString;

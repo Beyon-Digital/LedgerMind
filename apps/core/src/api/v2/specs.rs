@@ -3128,6 +3128,7 @@ pub fn decode_inventory_types_adjustmentspec_v(
         source_movement_id: opt_uuid_field(v, "source_movement_id")?,
         expected_balance_version: opt_i64_field(v, "expected_balance_version")?,
         reason: opt_string_field(v, "reason")?,
+        slot: None,
     })
 }
 
@@ -3171,6 +3172,7 @@ pub fn decode_inventory_types_issuespec_v(
         source_line_id: opt_uuid_field(v, "source_line_id")?,
         is_return: bool_field(v, "is_return")?,
         offset_account_number: opt_string_field(v, "offset_account_number")?,
+        slot: None,
     })
 }
 
@@ -3273,6 +3275,9 @@ pub fn decode_receiptspec_v(
         source_document_id: opt_uuid_field(v, "source_document_id")?,
         source_line_id: opt_uuid_field(v, "source_line_id")?,
         is_return: bool_field(v, "is_return")?,
+        exact_value: None,
+        source_movement_id: None,
+        slot: None,
     })
 }
 
@@ -3981,11 +3986,17 @@ pub fn decode_stockreceivespec_v(
     Ok(
         crate::finance::procurement::matching::types::StockReceiveSpec {
             receipt_id: uuid_field(v, "receipt_id")?,
-            warehouse_id: uuid_field(v, "warehouse_id")?,
+            warehouse_id: opt_uuid_field(v, "warehouse_id")?,
             book_id: uuid_field(v, "book_id")?,
             accounting_date: date_field(v, "accounting_date")?,
             offset_account_number: string_field(v, "offset_account_number")?,
             lines: list_field(v, "lines", decode_stockreceivelinespec_v)?,
+            accrue_only: opt_list_field(v, "accrue_only", |x| match x {
+                Value::String(s) => Uuid::parse_str(s.trim())
+                    .map_err(|_| ApiErr::invalid_field("accrue_only", "invalid_uuid")),
+                _ => Err(ApiErr::invalid_field("accrue_only", "expected_string")),
+            })?
+            .unwrap_or_default(),
         },
     )
 }
@@ -4245,6 +4256,26 @@ pub fn decode_receiptrecordspec(
     c: &wire::Cmd<'_>,
 ) -> Result<crate::finance::procurement::types::ReceiptRecordSpec, ApiErr> {
     decode_receiptrecordspec_v(c.payload)
+}
+
+pub fn decode_receiptreceivespec_v(
+    v: &Value,
+) -> Result<crate::finance::procurement::types::ReceiptReceiveSpec, ApiErr> {
+    Ok(crate::finance::procurement::types::ReceiptReceiveSpec {
+        record: decode_receiptrecordspec_v(v)?,
+        warehouse_id: opt_uuid_field(v, "warehouse_id")?,
+        location_id: opt_uuid_field(v, "location_id")?,
+        book_id: uuid_field(v, "book_id")?,
+        grni_account_number: opt_string_field(v, "grni_account_number")?,
+        stock_adjustment_account_number: opt_string_field(v, "stock_adjustment_account_number")?,
+    })
+}
+
+#[allow(dead_code)]
+pub fn decode_receiptreceivespec(
+    c: &wire::Cmd<'_>,
+) -> Result<crate::finance::procurement::types::ReceiptReceiveSpec, ApiErr> {
+    decode_receiptreceivespec_v(c.payload)
 }
 
 pub fn decode_receiptlinespec_v(

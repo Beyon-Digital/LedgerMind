@@ -1666,7 +1666,7 @@ async fn receive_stock_folds_goods_and_binds_source() {
         let key = key.to_string();
         let spec = mty::StockReceiveSpec {
             receipt_id,
-            warehouse_id: fx.warehouse_id,
+            warehouse_id: Some(fx.warehouse_id),
             book_id: fx.book_id,
             accounting_date: context::AccountingDate::parse(POST_DATE).unwrap(),
             offset_account_number: GRNI.into(),
@@ -1677,6 +1677,7 @@ async fn receive_stock_folds_goods_and_binds_source() {
                 uom: None,
                 unit_cost: None,
             }],
+            accrue_only: vec![],
         };
         async move { msvc::receive_stock(registry, owner_ctx, &key, spec).await }
     };
@@ -1757,7 +1758,7 @@ async fn inventory_ap_tie_out_agrees() {
             "ti-st",
             mty::StockReceiveSpec {
                 receipt_id,
-                warehouse_id: fx.warehouse_id,
+                warehouse_id: Some(fx.warehouse_id),
                 book_id: fx.book_id,
                 accounting_date: context::AccountingDate::parse(POST_DATE).unwrap(),
                 offset_account_number: GRNI.into(),
@@ -1768,6 +1769,7 @@ async fn inventory_ap_tie_out_agrees() {
                     uom: None,
                     unit_cost: None,
                 }],
+                accrue_only: vec![],
             },
         )
         .await,

@@ -501,6 +501,7 @@ pub const Q_LIST_PO_LINES: ReadSql = ReadSql {
 SELECT l.po_line_id::text AS po_line_id, l.seq, l.line_kind, l.description,
        l.catalog_item_id::text AS catalog_item_id, c.sku AS item_sku, c.label AS item_name,
        COALESCE(c.inv_item_id IS NOT NULL, false) AS stock_linked,
+       c.inv_item_id::text AS stock_item_id,
        l.uom_code,
        "#,
         plain_decimal!("l.ordered_qty"),
@@ -540,8 +541,11 @@ LIMIT $4
 /// first, with their order, vendor, value and whether the receipt's stock lines
 /// have been put into stock (a `PURCHASE_RECEIPT` source document exists for
 /// `proc-receipt:<receipt_id>`, the reference `matching::stock::receive` binds).
-/// `goods_line_count` tells a screen whether `stocked` means anything: a receipt
-/// of services only has no stock to put away.
+/// `stocked` also holds for a receipt processed with nothing to put into stock
+/// (its goods are not stock items, or it is services only); `stock_movement_count`
+/// is how many stock movements it wrote, so a screen can tell "in stock" from
+/// "recorded in the books only". `goods_line_count` tells a screen whether
+/// either means anything: a receipt of services only has no stock to put away.
 pub const Q_LIST_RECEIPTS: ReadSql = ReadSql {
     name: "list_receipts",
     sql: r#"
@@ -560,6 +564,11 @@ SELECT r.receipt_id::text AS receipt_id, r.po_id::text AS po_id, p.po_ref,
        EXISTS (SELECT 1 FROM inv_source_documents d
                 WHERE d.entity_id = r.entity_id AND d.kind = 'PURCHASE_RECEIPT'
                   AND d.external_ref = 'proc-receipt:' || r.receipt_id::text) AS stocked,
+       (SELECT COUNT(*) FROM inv_stock_movements m
+          JOIN inv_source_documents d ON d.source_document_id = m.source_document_id
+         WHERE m.entity_id = r.entity_id AND d.entity_id = r.entity_id
+           AND d.kind = 'PURCHASE_RECEIPT'
+           AND d.external_ref = 'proc-receipt:' || r.receipt_id::text) AS stock_movement_count,
        r.created_at
 FROM proc_receipts r
 JOIN proc_purchase_orders p ON p.po_id = r.po_id AND p.entity_id = r.entity_id

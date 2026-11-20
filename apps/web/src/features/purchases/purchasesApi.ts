@@ -68,6 +68,8 @@ export interface PoLineRow {
   item_sku: string | null;
   item_name: string | null;
   stock_linked: boolean;
+  /** The stock item the line's catalog item links, or `null`. */
+  stock_item_id: string | null;
   uom_code: string | null;
   ordered_qty: string;
   unit_price: string;
@@ -101,9 +103,24 @@ export interface ReceiptRow {
   goods_line_count: number;
   total_value: string;
   currency: string;
-  /** The receipt's stock lines have been put into stock. */
+  /** The receipt has been processed: its stock lines put into stock and its
+   * other lines booked, or nothing was left to put into stock. */
   stocked: boolean;
+  /** How many stock movements the receipt wrote. */
+  stock_movement_count: number;
   created_at: string;
+}
+
+/** One line of a receipt or return document, from the generated `get_receipt`. */
+export interface ReceiptLineRow {
+  receipt_line_id: string;
+  po_line_id: string;
+  seq: number;
+  kind: "GOODS_RECEIPT" | "SERVICE_ACCEPTANCE" | "GOODS_RETURN";
+  /** Plain decimal text, no trailing zeros. */
+  quantity: string;
+  unit_price: string;
+  value_amount: string;
 }
 
 export interface PoEventRow {
@@ -120,6 +137,8 @@ export const purchaseKeys = {
   order: (poId: string) => [...purchaseKeys.root(), "order", poId] as const,
   lines: (poId: string) => [...purchaseKeys.root(), "lines", poId] as const,
   receipts: (poId: string) => [...purchaseKeys.root(), "receipts", poId] as const,
+  receiptLines: (receiptId: string) =>
+    [...purchaseKeys.root(), "receipt-lines", receiptId] as const,
   events: (poId: string) => [...purchaseKeys.root(), "events", poId] as const,
 };
 
@@ -167,6 +186,20 @@ export async function listPoReceipts(
     options,
   );
   return page.items;
+}
+
+/** The lines of one receipt or return document, in the order they were recorded. */
+export async function getReceiptLines(
+  receiptId: string,
+  options: CallOptions = {},
+): Promise<ReceiptLineRow[]> {
+  const detail = await read<{ lines?: ReceiptLineRow[] }>(
+    "procurement",
+    "get_receipt",
+    { receipt_id: receiptId },
+    options,
+  );
+  return detail.lines ?? [];
 }
 
 /** The order's lifecycle journal, oldest first, from the generated `get_po`. */
@@ -269,4 +302,101 @@ export async function decidePurchaseOrder(
   attemptKey: string,
 ): Promise<void> {
   await run("procurement.po.decide", { ...input }, attemptKey);
+}
+
+// ---------------------------------------------------------------------------
+// Receiving and returning goods (inventory spec S4)
+// ---------------------------------------------------------------------------
+
+export type ReceiptLifecycle = ReceiptRow["lifecycle"];
+
+export interface ReceiveGoodsInput {
+  po_id: string;
+  doc_kind: "RECEIPT" | "RETURN";
+  /** The vendor's delivery note or return note reference. */
+  receipt_ref: string;
+  /** A calendar date; it is also the date the books are posted on. */
+  doc_date: string;
+  lines: { po_line_id: string; quantity: string }[];
+  /** Where stock goes into (a receipt with stock lines). A return takes stock
+   * from where it was put when this is `null`. */
+  warehouse_id: string | null;
+  location_id: string | null;
+  book_id: string;
+  grni_account_number: string;
+  /** Takes what a returned stock line's cost differs from its order value. */
+  stock_adjustment_account_number: string | null;
+}
+
+/** What the server did with a receipt or return. */
+export interface ReceiveGoodsResult {
+  lifecycle: ReceiptLifecycle;
+  /** The goods were put into stock or returned and the books were posted. A
+   * receipt waiting for a decision, a repeat and a conflict are not. */
+  processed: boolean;
+  /** Stock movements were written. */
+  stocked: boolean;
+  /** This document had been recorded before; nothing was added. */
+  deduplicated: boolean;
+  /** The reference belongs to a document with different quantities. */
+  conflict: boolean;
+}
+
+/** `procurement.receipt.receive`: records the document and, in the same
+ * transaction, puts its stock lines into stock and books every other line to
+ * goods received not invoiced (or takes stock out and unwinds, for a return).
+ * Either all of it is recorded or none of it. */
+export async function receiveGoods(
+  input: ReceiveGoodsInput,
+  attemptKey: string,
+): Promise<ReceiveGoodsResult> {
+  const out = await run(
+    "procurement.receipt.receive",
+    { ...input, evidence_id: null },
+    attemptKey,
+    input.book_id,
+  );
+  const receipt = (out.receipt ?? {}) as Record<string, unknown>;
+  return {
+    lifecycle: (receipt.lifecycle as ReceiptLifecycle | undefined) ?? "POSTED",
+    processed: out.processed === true,
+    stocked: out.stocked === true,
+    deduplicated: out.deduplicated === true,
+    conflict: out.conflict === true,
+  };
+}
+
+export interface PutIntoStockInput {
+  receipt_id: string;
+  warehouse_id: string | null;
+  book_id: string;
+  accounting_date: string;
+  offset_account_number: string;
+  lines: {
+    receipt_line_id: string;
+    item_id: string;
+    location_id: string | null;
+    uom: string | null;
+  }[];
+  /** Receipt lines booked to their order line's account without moving stock. */
+  accrue_only: string[];
+}
+
+/** `procurement.match.receive`: puts an approved receipt's stock lines into
+ * stock and books its other lines, once. A repeat adds nothing. */
+export async function putIntoStock(
+  input: PutIntoStockInput,
+  attemptKey: string,
+): Promise<{ movements: number }> {
+  const out = await run(
+    "procurement.match.receive",
+    {
+      ...input,
+      ...(input.accrue_only.length > 0 ? { accrue_only: input.accrue_only } : {}),
+      lines: input.lines.map((line) => ({ ...line, unit_cost: null })),
+    },
+    attemptKey,
+    input.book_id,
+  );
+  return { movements: Array.isArray(out.movements) ? out.movements.length : 0 };
 }

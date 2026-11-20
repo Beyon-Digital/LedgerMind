@@ -106,6 +106,17 @@ pub async fn commit_journal(
     Ok((journal_id, journal_number))
 }
 
+/// An n-leg journal plan from `(account number, debit, credit)` triples. A
+/// triple with neither a debit nor a credit is dropped, so a caller can pass
+/// every possible leg and let the zero ones fall away. The legs are not
+/// checked here; the bridge re-verifies that debits equal credits.
+pub fn multi_lines(legs: &[(&str, Decimal, Decimal)]) -> Vec<Value> {
+    legs.iter()
+        .filter(|(_, debit, credit)| !debit.is_zero() || !credit.is_zero())
+        .map(|(account, debit, credit)| journal_line(account, debit, credit))
+        .collect()
+}
+
 /// The two-line journal plan for a stock movement — `debit` account on
 /// the value-moving side, `credit` on the other. Callers compute the
 /// signed `value` before folding; the plan always carries the absolute

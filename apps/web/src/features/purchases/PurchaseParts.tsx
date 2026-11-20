@@ -45,8 +45,9 @@ interface ReceiptState {
   Icon: LucideIcon;
 }
 
-/** Where a receipt document stands. Whether its stock lines were put into
- * stock only means something for a posted receipt that has goods on it. */
+/** Where a receipt document stands. A posted receipt is processed once its
+ * stock lines are in stock and its other lines are booked; until then it is
+ * waiting to be put into stock. */
 export function receiptState(receipt: ReceiptRow): ReceiptState {
   if (receipt.lifecycle === "PENDING_TOLERANCE") {
     return { label: "Waiting for a decision on the extra quantity", tone: "neutral", Icon: Clock };
@@ -57,12 +58,17 @@ export function receiptState(receipt: ReceiptRow): ReceiptState {
   if (receipt.doc_kind === "RETURN") {
     return { label: "Returned to the vendor", tone: "neutral", Icon: PackageOpen };
   }
+  if (!receipt.stocked) {
+    return receipt.goods_line_count === 0
+      ? { label: "Not booked yet", tone: "neutral", Icon: Clock }
+      : { label: "Not put into stock", tone: "neutral", Icon: PackageOpen };
+  }
   if (receipt.goods_line_count === 0) {
     return { label: "Recorded", tone: "neutral", Icon: CircleCheck };
   }
-  return receipt.stocked
+  return receipt.stock_movement_count > 0
     ? { label: "In stock", tone: "success", Icon: PackageCheck }
-    : { label: "Not put into stock", tone: "neutral", Icon: PackageOpen };
+    : { label: "Booked, not in stock", tone: "neutral", Icon: CircleCheck };
 }
 
 export function ReceiptBadge({ receipt }: { receipt: ReceiptRow }): React.JSX.Element {

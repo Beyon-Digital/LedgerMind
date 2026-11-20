@@ -1,5 +1,6 @@
 //! Container-suite proofs for inventory and order turnaround (roadmap Phase 6,
-//! `.kiro/specs/inventory-orders/`), slice S1: stock setup. The assertions live
+//! `.kiro/specs/inventory-orders/`), slices S1 (stock setup) and S4 (receive and
+//! return goods). The assertions live
 //! in `tests/support/inventory_orders_cases.rs` and are shared with
 //! `tests/inventory_orders_db.rs`, so the same checks run here against a
 //! Docker-provisioned PostgreSQL. This crate has no proptest, so each
@@ -251,5 +252,116 @@ async fn paged_purchase_reads_start_at_the_newest_rows() {
     };
     let world = cases::world(&h.registry, &t, true).await;
     cases::s3_paged_purchase_reads_start_at_the_newest_rows(&h.registry, &t, &world).await;
+    h.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// S4: receive and return goods
+// ---------------------------------------------------------------------------
+
+/// A world without opening stock (GRNI starts at zero), with the S4 additions.
+async fn s4_world(h: &FinanceHarness, t: &Tenant) -> (cases::World, cases::S4) {
+    let world = cases::world(&h.registry, t, false).await;
+    let s4 = cases::s4_setup(&h.registry, t, &world).await;
+    (world, s4)
+}
+
+/// Property 4, over every ordered pair of line kinds and a spread of longer
+/// receipts, parked on tolerance or not.
+#[tokio::test]
+async fn property_4_receipt_and_stock_in_are_atomic_and_idempotent() {
+    let Some((h, t)) = boot("inv-p4").await else {
+        return;
+    };
+    let (world, s4) = s4_world(&h, &t).await;
+    for scenario in cases::P4Scenario::all() {
+        cases::p4_case(&h.registry, &t, &world, &s4, &scenario).await;
+    }
+    h.shutdown().await;
+}
+
+/// Property 5, over every operation sequence of up to three steps and a few
+/// longer lives.
+#[tokio::test]
+async fn property_5_grni_ties_out() {
+    let Some((h, t)) = boot("inv-p5").await else {
+        return;
+    };
+    let (world, s4) = s4_world(&h, &t).await;
+    for scenario in cases::P5Scenario::all() {
+        cases::p5_case(&h.registry, &t, &world, &s4, &scenario).await;
+    }
+    h.shutdown().await;
+}
+
+/// Property 25, receive part, over the extremes and a spread of ids, for both
+/// receipts and returns.
+#[tokio::test]
+async fn property_25_receive_refuses_another_entitys_ids() {
+    let Some((h, t)) = boot("inv-p25-receive").await else {
+        return;
+    };
+    let (world, s4) = s4_world(&h, &t).await;
+    let foreign = cases::s4_foreign_setup(&h.registry, &t, &world, &s4).await;
+    let mut ids = vec![Uuid::nil(), Uuid::from_u128(u128::MAX)];
+    ids.extend(
+        (1u128..=6)
+            .map(|i| Uuid::from_u128(i.wrapping_mul(0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C835))),
+    );
+    for id in ids {
+        for ret in [false, true] {
+            cases::p25_receive_case(&h.registry, &t, &world, &s4, &foreign, id, ret).await;
+        }
+    }
+    h.shutdown().await;
+}
+
+/// GRNI and the stock-adjustment account come from the caller or the roles.
+#[tokio::test]
+async fn receipt_accounts_come_from_the_caller_or_the_roles() {
+    let Some((h, t)) = boot("inv-s4-accounts").await else {
+        return;
+    };
+    let (world, s4) = s4_world(&h, &t).await;
+    cases::s4_accounts_come_from_the_caller_or_the_roles(&h.registry, &t, &world, &s4).await;
+    h.shutdown().await;
+}
+
+/// A stock line needs a warehouse; a repeated reference is a conflict.
+#[tokio::test]
+async fn stock_lines_need_a_warehouse_and_a_repeated_reference_is_a_conflict() {
+    let Some((h, t)) = boot("inv-s4-warehouse").await else {
+        return;
+    };
+    let (world, s4) = s4_world(&h, &t).await;
+    cases::s4_stock_lines_need_a_warehouse_and_a_repeated_reference_is_a_conflict(
+        &h.registry,
+        &t,
+        &world,
+        &s4,
+    )
+    .await;
+    h.shutdown().await;
+}
+
+/// A vendor return is bounded by the stock on hand.
+#[tokio::test]
+async fn a_vendor_return_is_bounded_by_the_stock_on_hand() {
+    let Some((h, t)) = boot("inv-s4-bound").await else {
+        return;
+    };
+    let (world, s4) = s4_world(&h, &t).await;
+    cases::s4_a_vendor_return_is_bounded_by_the_stock_on_hand(&h.registry, &t, &world, &s4).await;
+    h.shutdown().await;
+}
+
+/// Single-line movements keep their identities; multi-line receives get one each.
+#[tokio::test]
+async fn single_line_movements_keep_their_identities() {
+    let Some((h, t)) = boot("inv-s4-ids").await else {
+        return;
+    };
+    let (world, s4) = s4_world(&h, &t).await;
+    cases::s4_single_line_movements_keep_their_identities(&h.registry, &t, &world, &s4).await;
     h.shutdown().await;
 }

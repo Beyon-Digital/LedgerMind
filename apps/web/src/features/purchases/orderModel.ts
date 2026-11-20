@@ -146,6 +146,10 @@ export interface OrderActions {
   decide: boolean;
   /** The order can be cancelled (what has not arrived yet). */
   cancel: boolean;
+  /** Goods can be received against the order. */
+  receive: boolean;
+  /** Goods already held can be sent back to the vendor. */
+  returnGoods: boolean;
 }
 
 export function orderActions(lifecycle: PoLifecycle): OrderActions {
@@ -162,6 +166,8 @@ export function orderActions(lifecycle: PoLifecycle): OrderActions {
       lifecycle === "SUBMITTED" ||
       lifecycle === "APPROVED" ||
       lifecycle === "PARTIALLY_RECEIVED",
+    receive: lifecycle === "APPROVED" || lifecycle === "PARTIALLY_RECEIVED",
+    returnGoods: lifecycle === "PARTIALLY_RECEIVED" || lifecycle === "RECEIVED",
   };
 }
 

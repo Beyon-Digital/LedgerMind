@@ -2,7 +2,9 @@
 //! `.kiro/specs/inventory-orders/`). Slice S1, stock setup: warehouse listing
 //! and deactivation (Property 1), role defaults and the account-role
 //! migration (Property 2), and entity isolation of the new command
-//! (Property 25, deactivate part).
+//! (Property 25, deactivate part). Slice S4, receive and return goods:
+//! atomic receipts (Property 4), GRNI that ties out (Property 5) and entity
+//! isolation of the receive command (Property 25, receive part).
 //!
 //! Runs against ANY reachable Postgres, like `usable_core_db.rs`:
 //!
@@ -426,5 +428,160 @@ async fn paged_purchase_reads_start_at_the_newest_rows() {
     let tenant = setup_tenant(&db).await;
     let world = cases::world(&db.registry, &tenant, true).await;
     cases::s3_paged_purchase_reads_start_at_the_newest_rows(&db.registry, &tenant, &world).await;
+    db.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// S4: receive and return goods
+// ---------------------------------------------------------------------------
+
+/// A world without opening stock (GRNI starts at zero), with the S4 additions.
+async fn s4_world(db: &TestDb, tenant: &Tenant) -> (World, cases::S4) {
+    let world = cases::world(&db.registry, tenant, false).await;
+    let s4 = cases::s4_setup(&db.registry, tenant, &world).await;
+    (world, s4)
+}
+
+/// Property 4: Receipt and stock-in are atomic and idempotent.
+///
+/// Validates: Requirements 3.3, 3.4, 10.3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn property_4_receipt_and_stock_in_are_atomic_and_idempotent() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s4) = s4_world(&db, &tenant).await;
+    let handle = tokio::runtime::Handle::current();
+    let (reg, t, w, s) = (&db.registry, &tenant, &world, &s4);
+    run_generated(
+        (
+            proptest::collection::vec((0u8..5, 1u8..=4), 2..=4),
+            any::<bool>(),
+        ),
+        &handle,
+        |(lines, over_tolerance)| async move {
+            let scenario = cases::P4Scenario {
+                lines: lines
+                    .into_iter()
+                    .map(|(kind, qty)| (cases::LineMix::from_index(kind), qty))
+                    .collect(),
+                over_tolerance,
+            };
+            cases::p4_case(reg, t, w, s, &scenario).await
+        },
+    );
+    db.finish().await;
+}
+
+/// Property 5: GRNI ties out.
+///
+/// Validates: Requirements 3.3, 3.5, 3.6.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn property_5_grni_ties_out() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s4) = s4_world(&db, &tenant).await;
+    let handle = tokio::runtime::Handle::current();
+    let (reg, t, w, s) = (&db.registry, &tenant, &world, &s4);
+    run_generated(
+        (
+            proptest::collection::vec((0u8..4, 0u8..3, 0u8..3), 1..=6),
+            [0u8..15, 0u8..15, 0u8..15, 0u8..15],
+        ),
+        &handle,
+        |(ops, prices)| async move {
+            cases::p5_case(reg, t, w, s, &cases::P5Scenario { ops, prices }).await
+        },
+    );
+    db.finish().await;
+}
+
+/// Property 25, receive part: another entity's purchase order, order line,
+/// warehouse, location or book is the same `not_found` as an unknown one.
+///
+/// Validates: Requirement 10.4.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn property_25_receive_refuses_another_entitys_ids() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s4) = s4_world(&db, &tenant).await;
+    let foreign = cases::s4_foreign_setup(&db.registry, &tenant, &world, &s4).await;
+    let handle = tokio::runtime::Handle::current();
+    let (reg, t, w, s, f) = (&db.registry, &tenant, &world, &s4, &foreign);
+    run_generated(
+        (any::<u128>(), any::<bool>()),
+        &handle,
+        |(bits, ret)| async move {
+            cases::p25_receive_case(reg, t, w, s, f, Uuid::from_u128(bits), ret).await
+        },
+    );
+    db.finish().await;
+}
+
+/// GRNI and the stock-adjustment account come from the caller or the roles.
+///
+/// Validates: Requirements 1.3, 3.3, 3.5.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn receipt_accounts_come_from_the_caller_or_the_roles() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s4) = s4_world(&db, &tenant).await;
+    cases::s4_accounts_come_from_the_caller_or_the_roles(&db.registry, &tenant, &world, &s4).await;
+    db.finish().await;
+}
+
+/// A stock line needs a warehouse; a repeated reference is a conflict.
+///
+/// Validates: Requirement 3.3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stock_lines_need_a_warehouse_and_a_repeated_reference_is_a_conflict() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s4) = s4_world(&db, &tenant).await;
+    cases::s4_stock_lines_need_a_warehouse_and_a_repeated_reference_is_a_conflict(
+        &db.registry,
+        &tenant,
+        &world,
+        &s4,
+    )
+    .await;
+    db.finish().await;
+}
+
+/// A vendor return is bounded by the stock on hand.
+///
+/// Validates: Requirement 3.5.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_vendor_return_is_bounded_by_the_stock_on_hand() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s4) = s4_world(&db, &tenant).await;
+    cases::s4_a_vendor_return_is_bounded_by_the_stock_on_hand(&db.registry, &tenant, &world, &s4)
+        .await;
+    db.finish().await;
+}
+
+/// Single-line movements keep their identities; multi-line receives get one each.
+///
+/// Validates: Requirement 10.3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn single_line_movements_keep_their_identities() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s4) = s4_world(&db, &tenant).await;
+    cases::s4_single_line_movements_keep_their_identities(&db.registry, &tenant, &world, &s4).await;
     db.finish().await;
 }

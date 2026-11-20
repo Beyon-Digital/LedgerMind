@@ -4,7 +4,8 @@
 //! sentence; anything unknown falls back to the caller's own sentence, never the
 //! raw reason.
 
-import { isOutcomeUnknown } from "../inventory/errors";
+import { isOutcomeUnknown, refusalSentence } from "../inventory/errors";
+import { formatQty, parseDec } from "../inventory/decimal";
 
 /** Shown when a command's outcome could not be learned (the connection dropped
  * and the server's record could not be read). The same key makes the next
@@ -62,4 +63,73 @@ export function orderRefusal(error: unknown, fallback: string): string {
     if (pattern.test(text)) return sentence;
   }
   return fallback;
+}
+
+type Sentence = string | ((match: RegExpExecArray) => string);
+
+/** A quantity the server wrote into a reason, as a person reads it. */
+function quantityIn(raw: string | undefined): string | null {
+  const parsed = raw ? parseDec(raw, 12) : null;
+  return parsed ? formatQty(parsed) : null;
+}
+
+/** What receiving, returning and putting goods into stock can be refused for. */
+const RECEIPT_RULES: ReadonlyArray<readonly [RegExp, Sentence]> = [
+  [
+    /po_line_account_required:(\d+)/,
+    (m) =>
+      `Line ${m[1]} of this document has no account to book it to. Add an account to that line of the order, then record it again.`,
+  ],
+  [
+    /grni_role_unmapped/,
+    "There is no goods received not invoiced account. Choose one in the form, or set one under account roles.",
+  ],
+  [
+    /stock_adjustment_role_unmapped/,
+    "There is no stock adjustment account. Choose one in the form, or set one under account roles.",
+  ],
+  [/warehouse_required/, "Choose the warehouse the stock goes into."],
+  [
+    /po_not_receivable/,
+    "This order is not open for receipts or returns. Reload the page to see where it stands.",
+  ],
+  [/quantity_nonpositive/, "Enter a quantity above zero for every line."],
+  [/duplicate_po_line/, "Each order line can appear only once."],
+  [
+    /return_exceeds:(?:-?[\d.]+):/,
+    "That is more than can be returned. Billed goods are corrected on the bill, not returned here.",
+  ],
+  [/service_not_returnable/, "A service cannot be returned."],
+  [/receipt_ref_invalid/, "Enter the reference, up to 127 characters."],
+  [
+    /receipt_line_unbound|receipt_line_foreign|receipt_line_duplicated|receipt_not_posted|receipt_not_stockable|receipt_not_a_return/,
+    "This document can no longer be put into stock. Reload the page to see where it stands.",
+  ],
+  [/proc_po_lines:/, "One of the order lines could not be found. Reload the page and try again."],
+  [/proc_receipts:/, "That receipt could not be found. Reload the page and try again."],
+  [/books:/, "The accounting book could not be found. Reload the page and try again."],
+  [
+    /insufficient_available:.*have=([\d.]+):need=([\d.]+)/,
+    (m) => {
+      const have = quantityIn(m[1]);
+      return have
+        ? `Only ${have} is in stock to send back, because the rest was used, written off or is reserved. Return less.`
+        : "There is not enough stock to send back. Return less.";
+    },
+  ],
+];
+
+/** The sentence for a refused receipt, return or put-into-stock. Receipt rules
+ * come first, then the order rules, then the stock rules; anything unknown
+ * shows `fallback`, never the raw reason. */
+export function receiptRefusal(error: unknown, fallback: string): string {
+  if (isOutcomeUnknown(error)) return UNKNOWN_SENTENCE;
+  const text = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  for (const [pattern, sentence] of RECEIPT_RULES) {
+    const match = pattern.exec(text);
+    if (match) return typeof sentence === "string" ? sentence : sentence(match);
+  }
+  const order = orderRefusal(error, "");
+  if (order) return order;
+  return refusalSentence(error, fallback);
 }

@@ -255,8 +255,28 @@ pub async fn lock_balance(
     rows::get_balance_for_update(tx, entity_id, item_id, warehouse_id, location_id).await
 }
 
+/// Take every stock-tier lock a multi-line command will need, in sorted
+/// (item, warehouse, location) order and once per distinct key, before the
+/// first journal. The per-line `lock_balance` inside each movement then
+/// re-locks a row this transaction already holds and does not wait, so two
+/// commands over the same stock in opposite line orders cannot deadlock.
+pub async fn lock_balances_sorted(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    keys: &[(Uuid, Uuid, Uuid)],
+) -> Result<Vec<StockBalance>, InventoryError> {
+    let mut sorted = keys.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    let mut locked = Vec::with_capacity(sorted.len());
+    for (item_id, warehouse_id, location_id) in &sorted {
+        locked.push(lock_balance(tx, entity_id, item_id, warehouse_id, location_id).await?);
+    }
+    Ok(locked)
+}
+
 /// The backdate guard (§13.3): a movement dated strictly before the
-/// latest priced outbound (ISSUE/RETURN_ISSUE/TRANSFER_OUT) already
+/// latest priced outbound (ISSUE/RETURN_ISSUE/TRANSFER_OUT/VENDOR_RETURN) already
 /// folded on this balance resource would retro-change that outbound's
 /// weighted-average cost basis — i.e. silently mutate posted COGS.
 /// Until a reviewed revaluation workflow exists, the lane REJECTS the
@@ -409,6 +429,41 @@ pub struct MovementPlan {
     /// The slot inside the command (`"movement:0"`, `"movement:1"`, ...)
     /// the deterministic `movement_id` derives from.
     pub slot: String,
+}
+
+/// The n-leg sibling of [`commit_movement_journal`]: commit a journal built
+/// by `posting::multi_lines`. The legs must balance (checked here before the
+/// bridge is called, and re-verified by it). An empty plan, or one whose legs
+/// are all zero, posts nothing.
+pub async fn commit_journal_lines(
+    tx: &DatabaseTransaction,
+    inv: &Invocation,
+    book_id: Uuid,
+    accounting_date: &AccountingDate,
+    description: &str,
+    legs: &[(&str, Decimal, Decimal)],
+    journal_key: &str,
+) -> Result<Option<(Uuid, String)>, InventoryError> {
+    let debits: Decimal = legs.iter().map(|(_, d, _)| *d).sum();
+    let credits: Decimal = legs.iter().map(|(_, _, c)| *c).sum();
+    if debits != credits {
+        return Err(InventoryError::dependency("journal_unbalanced"));
+    }
+    let lines = posting::multi_lines(legs);
+    if lines.is_empty() {
+        return Ok(None);
+    }
+    posting::commit_journal(
+        tx,
+        inv,
+        book_id,
+        accounting_date,
+        description,
+        lines,
+        journal_key,
+    )
+    .await
+    .map(Some)
 }
 
 /// Commit the movement's journal through the bridge — the posting leg

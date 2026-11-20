@@ -1,15 +1,18 @@
 //! The command surface of `finance::procurement` — every write is a
 //! typed command through `uow::execute` (receipt + effects + audit in
-//! the same tx). NO command in this lane declares a `posting` scope:
-//! commitment, receipt, and billing state changes produce zero
-//! ledger/journal effect by construction — money facts enter the books
-//! only when C04 posts a bill (O04's matching adapters call the
-//! `mark_billed`/`mark_paid` hooks here).
+//! the same tx). No command in this lane declares a `posting` scope except
+//! `receipt.receive`: commitment, receipt, and billing state changes produce
+//! zero ledger/journal effect by construction — money facts enter the books
+//! when C04 posts a bill (O04's matching adapters call the
+//! `mark_billed`/`mark_paid` hooks here), or when goods are put into stock or
+//! returned (DR inventory / CR GRNI, and its reversal).
 //!
 //! Capability mapping (the fixed §8.1 vocabulary — contract-impact
 //! records the proposed `procurement:*` split):
 //! - requisition/po create·submit·cancel·retry_reserve·retry_commit·
 //!   convert, receipt.record → `bill:draft`
+//! - receipt.receive → `bill:draft` and `journal:post` (it records the
+//!   receipt and posts the stock and accrual journals)
 //! - requisition/po decide, receipt.decide_tolerance → `bill:approve`
 //!   (approver spec carries `requester_neq_approver` SoD)
 //! - po.mark_billed → `bill:post`
@@ -26,7 +29,7 @@ use crate::db::DbRegistry;
 use crate::finance::authorization::{
     open_routing_target, roles::capability, verify_execution_binding, ResolvedExecutionContext,
 };
-use crate::finance::commands::envelope::CommandEnvelope;
+use crate::finance::commands::envelope::{CommandEnvelope, PostingScope};
 use crate::finance::commands::types::{BusinessId, HandlerOutcome, NewEffect, OutcomeKind};
 use crate::finance::commands::uow;
 use crate::finance::commands::uow::Execution;
@@ -36,6 +39,7 @@ use super::budget;
 use super::error::ProcurementError;
 use super::orders;
 use super::receipts;
+use super::receiving;
 use super::requisitions;
 use super::rows;
 use super::types::*;
@@ -56,6 +60,7 @@ pub const OP_PO_CANCEL: &str = "procurement.po.cancel";
 pub const OP_PO_RETRY: &str = "procurement.po.retry_commit";
 pub const OP_RECEIPT_RECORD: &str = "procurement.receipt.record";
 pub const OP_RECEIPT_DECIDE: &str = "procurement.receipt.decide_tolerance";
+pub const OP_RECEIPT_RECEIVE: &str = "procurement.receipt.receive";
 pub const OP_PO_MARK_BILLED: &str = "procurement.po.mark_billed";
 pub const OP_PO_MARK_PAID: &str = "procurement.po.mark_paid";
 
@@ -67,6 +72,7 @@ const EFFECT_PO: &str = "PROC_PO";
 const EFFECT_RECEIPT: &str = "PROC_RECEIPT";
 const EFFECT_WORK_ITEM: &str = "WORK_ITEM";
 const EFFECT_APPROVAL: &str = "APPROVAL";
+const EFFECT_MOVEMENT: &str = "INV_MOVEMENT";
 
 fn require(ctx: &ResolvedExecutionContext, cap: &str) -> Result<(), ProcurementError> {
     if !ctx.has_capability(cap) {
@@ -1088,6 +1094,103 @@ pub async fn record_receipt(
                     "deduplicated": out.deduplicated,
                     "conflict": out.conflict,
                     "work_item_id": opt_u(out.work_item_id),
+                }),
+                bids,
+                effects,
+            ))
+        })
+    })
+    .await
+    .map_err(ProcurementError::from)
+}
+
+/// `procurement.receipt.receive` — record a goods receipt, service acceptance
+/// or return and, in the same transaction, put its stock lines into stock and
+/// account for every other line in GRNI (or, for a return, take the stock out
+/// and relieve GRNI). A receipt over its tolerance, a repeat and a conflict
+/// write no stock and no journal. `bill:draft` and `journal:post`.
+pub async fn receive_receipt(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    spec: ReceiptReceiveSpec,
+) -> Result<Execution, ProcurementError> {
+    require(ctx, capability::BILL_DRAFT)?;
+    require(ctx, capability::JOURNAL_POST)?;
+    let r = &spec.record;
+    let mut env = envelope(
+        ctx,
+        OP_RECEIPT_RECEIVE,
+        idempotency_key,
+        serde_json::json!({
+            "po_id": r.po_id.to_string(),
+            "doc_kind": r.doc_kind,
+            "receipt_ref": r.receipt_ref,
+            "doc_date": r.doc_date.to_db_string(),
+            "evidence_id": opt_u(r.evidence_id),
+            "lines": r.lines.iter().map(|l| serde_json::json!({
+                "po_line_id": l.po_line_id.to_string(),
+                "quantity": l.quantity.to_string(),
+            })).collect::<Vec<_>>(),
+            "warehouse_id": opt_u(spec.warehouse_id),
+            "location_id": opt_u(spec.location_id),
+            "book_id": spec.book_id.to_string(),
+            "grni_account_number": spec.grni_account_number,
+            "stock_adjustment_account_number": spec.stock_adjustment_account_number,
+        }),
+    );
+    env.posting = Some(PostingScope {
+        accounting_date: r.doc_date,
+        book_ids: vec![spec.book_id],
+    });
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let out = receiving::receive_goods(tx, &inv, &spec)
+                .await
+                .map_err(ProcurementError::into_command)?;
+            let mut bids = Vec::new();
+            let mut effects = Vec::new();
+            if let Some(r) = &out.record.receipt {
+                bids.push(bid("PROC_RECEIPT", r.receipt_id));
+                effects.push(effect(
+                    EFFECT_RECEIPT,
+                    "receipt:0".into(),
+                    Some(spec.book_id),
+                    Some(r.receipt_id.to_string()),
+                ));
+            }
+            if let Some(wi) = out.record.work_item_id {
+                bids.push(bid("WORK_ITEM", wi));
+                effects.push(effect(
+                    EFFECT_WORK_ITEM,
+                    "work-item:0".into(),
+                    None,
+                    Some(wi.to_string()),
+                ));
+            }
+            for m in &out.movements {
+                bids.push(bid("INV_MOVEMENT", m));
+                effects.push(effect(
+                    EFFECT_MOVEMENT,
+                    format!("movement:{m}"),
+                    Some(spec.book_id),
+                    Some(m.to_string()),
+                ));
+            }
+            Ok(uow::succeeded(
+                serde_json::json!({
+                    "receipt": out.record.receipt.as_ref().map(receipt_json),
+                    "lines": out.record.lines.iter().map(receipt_line_json).collect::<Vec<_>>(),
+                    "deduplicated": out.record.deduplicated,
+                    "conflict": out.record.conflict,
+                    "work_item_id": opt_u(out.record.work_item_id),
+                    "processed": out.processed,
+                    "stocked": !out.movements.is_empty(),
+                    "movements": out.movements.iter().map(|m| m.to_string()).collect::<Vec<_>>(),
+                    "journals": out.journals.iter().map(|(id, number)| serde_json::json!({
+                        "journal_id": id.to_string(),
+                        "journal_number": number,
+                    })).collect::<Vec<_>>(),
                 }),
                 bids,
                 effects,

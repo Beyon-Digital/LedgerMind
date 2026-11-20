@@ -221,6 +221,7 @@ procurement.po.mark_paid	EXCLUDE
 procurement.po.retry_commit	PLANNED
 procurement.po.submit	PLANNED
 procurement.receipt.decide_tolerance	EXCLUDE
+procurement.receipt.receive	ALWAYS
 procurement.receipt.record	ALWAYS
 procurement.requisition.cancel	ALWAYS
 procurement.requisition.convert	ALWAYS

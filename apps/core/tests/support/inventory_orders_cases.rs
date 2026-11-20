@@ -25,7 +25,14 @@ use core_lib::finance::inventory::service;
 use core_lib::finance::inventory::types::{
     AdjustmentKind, AdjustmentSpec, CostingPolicySetSpec, ItemCreateSpec, LocationCreateSpec,
     ReceiptSpec, ReserveSpec, TransferCancelSpec, TransferDispatchSpec, TransferReceiveSpec,
-    WarehouseCreateSpec, WarehouseDeactivateSpec,
+    UomConversionSpec, WarehouseCreateSpec, WarehouseDeactivateSpec,
+};
+use core_lib::finance::procurement::matching::service as match_service;
+use core_lib::finance::procurement::matching::types::{StockReceiveLineSpec, StockReceiveSpec};
+use core_lib::finance::procurement::service as po_service;
+use core_lib::finance::procurement::{
+    ProcurementError, ReceiptLineSpec, ReceiptReceiveSpec, ReceiptRecordSpec,
+    ReceiptToleranceDecideSpec,
 };
 use rust_decimal::Decimal;
 use sea_orm::{
@@ -156,7 +163,31 @@ pub async fn read(reg: &DbRegistry, t: &Tenant, name: &str, params: Vec<Value>) 
     out
 }
 
-fn receipt_of(exec: &Result<Execution, InventoryError>) -> (&str, Option<&str>, Option<&str>) {
+/// What the helpers below need from a lane's error type.
+pub trait LaneError: std::fmt::Debug {
+    fn code_of(&self) -> &str;
+    fn reason_of(&self) -> &str;
+}
+
+impl LaneError for InventoryError {
+    fn code_of(&self) -> &str {
+        self.code()
+    }
+    fn reason_of(&self) -> &str {
+        self.reason()
+    }
+}
+
+impl LaneError for ProcurementError {
+    fn code_of(&self) -> &str {
+        self.code()
+    }
+    fn reason_of(&self) -> &str {
+        self.reason()
+    }
+}
+
+fn receipt_of<E: LaneError>(exec: &Result<Execution, E>) -> (&str, Option<&str>, Option<&str>) {
     // (state, error_code, error_reason)
     match exec {
         Ok(Execution::Committed { receipt, .. }) | Ok(Execution::Replay { receipt, .. }) => (
@@ -164,11 +195,11 @@ fn receipt_of(exec: &Result<Execution, InventoryError>) -> (&str, Option<&str>, 
             receipt.error_code.as_deref(),
             receipt.error_reason.as_deref(),
         ),
-        Err(e) => ("ERR", Some(e.code()), Some(e.reason())),
+        Err(e) => ("ERR", Some(e.code_of()), Some(e.reason_of())),
     }
 }
 
-fn committed(exec: &Result<Execution, InventoryError>, what: &str) -> Json {
+fn committed<E: LaneError>(exec: &Result<Execution, E>, what: &str) -> Json {
     match exec {
         Ok(Execution::Committed { receipt, .. }) | Ok(Execution::Replay { receipt, .. }) => {
             assert_eq!(receipt.state.as_str(), "SUCCEEDED", "{what}: {receipt:?}");
@@ -180,7 +211,7 @@ fn committed(exec: &Result<Execution, InventoryError>, what: &str) -> Json {
 
 /// The (code, reason) a command was refused with. The command kernel records
 /// a domain reason behind a `command:` prefix; it is dropped here.
-fn refusal(exec: &Result<Execution, InventoryError>, what: &str) -> (String, String) {
+fn refusal<E: LaneError>(exec: &Result<Execution, E>, what: &str) -> (String, String) {
     let (state, code, reason) = receipt_of(exec);
     assert_ne!(state, "SUCCEEDED", "{what} should have been refused");
     (
@@ -192,7 +223,7 @@ fn refusal(exec: &Result<Execution, InventoryError>, what: &str) -> (String, Str
     )
 }
 
-fn is_replay(exec: &Result<Execution, InventoryError>) -> bool {
+fn is_replay<E: LaneError>(exec: &Result<Execution, E>) -> bool {
     matches!(exec, Ok(Execution::Replay { .. }))
 }
 
@@ -417,6 +448,9 @@ async fn receive(
             source_document_id: None,
             source_line_id: None,
             is_return: false,
+            exact_value: None,
+            source_movement_id: None,
+            slot: None,
         },
     )
     .await
@@ -1512,6 +1546,7 @@ fn count_spec(
         source_movement_id: None,
         expected_balance_version: expected,
         reason: None,
+        slot: None,
     }
 }
 
@@ -2554,4 +2589,1696 @@ pub async fn s3_paged_purchase_reads_start_at_the_newest_rows(
     assert_eq!(seqs(&first), [1, 2, 3], "a page of lines starts at line 1");
     let rest = read(reg, t, "list_po_lines", lines_after(Some("3"))).await;
     assert_eq!(seqs(&rest), [4, 5, 6]);
+}
+
+// ===========================================================================
+// S4: receive and return goods
+// ===========================================================================
+
+/// The ledger and stock tables a receipt, a return or a put-into-stock may
+/// write, as one comparable text: receipts, movements, journals, source
+/// documents.
+async fn s4_counts(reg: &DbRegistry, t: &Tenant) -> String {
+    scalar(
+        reg,
+        t,
+        "SELECT (SELECT count(*) FROM proc_receipts) || ':' \
+         || (SELECT count(*) FROM inv_stock_movements) || ':' \
+         || (SELECT count(*) FROM book_journals) || ':' \
+         || (SELECT count(*) FROM inv_source_documents)",
+    )
+    .await
+}
+
+/// `counts` with the four numbers moved by the given deltas.
+fn s4_counts_plus(before: &str, deltas: [i64; 4]) -> String {
+    before
+        .split(':')
+        .zip(deltas)
+        .map(|(n, d)| (n.parse::<i64>().unwrap() + d).to_string())
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// (debits, credits) posted to an account across the book.
+async fn s4_gl(reg: &DbRegistry, t: &Tenant, account: &str) -> (Decimal, Decimal) {
+    let v = scalar(
+        reg,
+        t,
+        &format!(
+            "SELECT COALESCE(SUM(debit_amount),0) || ':' || COALESCE(SUM(credit_amount),0) \
+             FROM book_journal_lines WHERE account_number = '{account}'"
+        ),
+    )
+    .await;
+    let (d, c) = v.split_once(':').unwrap();
+    (d.parse().unwrap(), c.parse().unwrap())
+}
+
+/// The kinds of purchase-order line the receive command tells apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineMix {
+    /// Goods whose catalog item links stock item A (unit EA).
+    StockA,
+    /// Goods whose catalog item links stock item B, bought by the BOX of 12.
+    StockB,
+    /// Goods that are not a stock item, with an account.
+    Plain,
+    /// A service, with an account.
+    Service,
+    /// Goods that are not a stock item and have no account.
+    PlainNoAccount,
+}
+
+impl LineMix {
+    pub fn from_index(i: u8) -> LineMix {
+        [
+            LineMix::StockA,
+            LineMix::StockB,
+            LineMix::Plain,
+            LineMix::Service,
+            LineMix::PlainNoAccount,
+        ][usize::from(i) % 5]
+    }
+
+    fn is_stock(self) -> bool {
+        matches!(self, LineMix::StockA | LineMix::StockB)
+    }
+
+    /// Base units per ordered unit.
+    fn base_per_unit(self) -> i64 {
+        if self == LineMix::StockB {
+            12
+        } else {
+            1
+        }
+    }
+}
+
+/// What the S4 cases add to the world: a second stock item bought by the BOX,
+/// catalog items linking the stock items, a vendor and an expense account for
+/// accrued lines. Built on a world without opening stock, so GRNI starts at
+/// zero and the tie-out can be asserted exactly.
+pub struct S4 {
+    vendor: Uuid,
+    item_b: Uuid,
+    cat_a: Uuid,
+    cat_b: Uuid,
+    cat_plain: Uuid,
+    purchases: Uuid,
+    counter: AtomicU32,
+}
+
+impl S4 {
+    fn next(&self) -> u32 {
+        self.counter.fetch_add(1, Ordering::SeqCst)
+    }
+}
+
+pub async fn s4_setup(reg: &DbRegistry, t: &Tenant, w: &World) -> S4 {
+    committed(
+        &service::set_costing_policy(
+            reg,
+            &t.ctx,
+            "s4-policy",
+            CostingPolicySetSpec {
+                book_id: w.book,
+                method: None,
+                effective_from: AccountingDate::parse("2026-01-01").unwrap(),
+            },
+        )
+        .await,
+        "costing policy",
+    );
+    exec(
+        reg,
+        t,
+        "INSERT INTO chart_of_accounts \
+         (account_number, account_name, account_type, current_balance, is_active) VALUES \
+         ('6100','Purchases','EXPENSE',0,true)",
+    )
+    .await;
+    let purchases: Uuid = scalar(
+        reg,
+        t,
+        "SELECT id FROM chart_of_accounts WHERE account_number = '6100'",
+    )
+    .await
+    .parse()
+    .unwrap();
+    let item_b = committed(
+        &service::create_item(
+            reg,
+            &t.ctx,
+            "s4-item-b",
+            ItemCreateSpec {
+                sku: "GAD-1".into(),
+                name: "Gadget".into(),
+                base_uom: "EA".into(),
+                stock_policy: None,
+                inventory_account_id: w.accts["1300"],
+                cogs_account_id: w.accts["5100"],
+                adjustment_account_id: w.accts["5999"],
+                uom_conversions: vec![UomConversionSpec {
+                    uom: "BOX".into(),
+                    per_base: dec(12),
+                }],
+            },
+        )
+        .await,
+        "item b",
+    )["item_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let id = Uuid::new_v4;
+    let (vendor, cmd, cat_a, cat_b, cat_plain) = (id(), id(), id(), id(), id());
+    exec(
+        reg,
+        t,
+        &format!(
+            "INSERT INTO parties (party_id, entity_id, display_name, party_kind, created_command_id, created_by_kind, created_by_id) \
+             VALUES ('{vendor}', '{}', 'Acme Supplies', 'ORGANIZATION', '{cmd}', 'USER', '{cmd}'); \
+             INSERT INTO party_roles (party_role_id, entity_id, party_id, role, opened_command_id) \
+             VALUES ('{}', '{}', '{vendor}', 'VENDOR', '{cmd}'); \
+             INSERT INTO catalog_items (catalog_item_id, entity_id, sku, label, inv_item_id) VALUES \
+             ('{cat_a}', '{}', 'WID-1', 'Widget', '{}'), \
+             ('{cat_b}', '{}', 'GAD-1', 'Gadget', '{item_b}'), \
+             ('{cat_plain}', '{}', 'CBL-1', 'Cable', NULL)",
+            w.entity,
+            id(),
+            w.entity,
+            w.entity,
+            w.item,
+            w.entity,
+            w.entity,
+        ),
+    )
+    .await;
+    S4 {
+        vendor,
+        item_b,
+        cat_a,
+        cat_b,
+        cat_plain,
+        purchases,
+        counter: AtomicU32::new(1),
+    }
+}
+
+struct SeededLine {
+    id: Uuid,
+    mix: LineMix,
+    ordered: i64,
+    price: i64,
+}
+
+struct SeededPo {
+    id: Uuid,
+    lines: Vec<SeededLine>,
+}
+
+/// An APPROVED purchase order of this entity with the given lines
+/// `(mix, ordered quantity, unit price)`, inserted directly: the order is not
+/// what is under test. The over-receipt ceiling is the ordered quantity.
+async fn s4_seed_po(
+    reg: &DbRegistry,
+    t: &Tenant,
+    w: &World,
+    s4: &S4,
+    lines: &[(LineMix, i64, i64)],
+) -> SeededPo {
+    let po = Uuid::new_v4();
+    let n = s4.next();
+    let cmd = Uuid::new_v4();
+    let total: i64 = lines.iter().map(|(_, q, p)| q * p).sum();
+    let seeded: Vec<SeededLine> = lines
+        .iter()
+        .map(|(mix, ordered, price)| SeededLine {
+            id: Uuid::new_v4(),
+            mix: *mix,
+            ordered: *ordered,
+            price: *price,
+        })
+        .collect();
+    let values = seeded
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let (kind, catalog, uom, account) = match l.mix {
+                LineMix::StockA => ("GOODS", format!("'{}'", s4.cat_a), "'EA'", "NULL".to_string()),
+                LineMix::StockB => ("GOODS", format!("'{}'", s4.cat_b), "'BOX'", "NULL".to_string()),
+                LineMix::Plain => (
+                    "GOODS",
+                    format!("'{}'", s4.cat_plain),
+                    "'EA'",
+                    format!("'{}'", s4.purchases),
+                ),
+                LineMix::Service => ("SERVICE", "NULL".to_string(), "NULL", format!("'{}'", s4.purchases)),
+                LineMix::PlainNoAccount => (
+                    "GOODS",
+                    format!("'{}'", s4.cat_plain),
+                    "'EA'",
+                    "NULL".to_string(),
+                ),
+            };
+            format!(
+                "('{}', '{}', '{po}', {}, '{kind}', 'Line {}', {catalog}, {uom}, {q}, {p}, {}, {q}, {account})",
+                l.id,
+                w.entity,
+                i + 1,
+                i + 1,
+                l.ordered * l.price,
+                q = l.ordered,
+                p = l.price,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    exec(
+        reg,
+        t,
+        &format!(
+            "INSERT INTO proc_purchase_orders \
+               (po_id, entity_id, book_id, party_id, po_ref, po_ref_norm, currency, committed_total, committed_amount, \
+                lifecycle, created_command_id) \
+             VALUES ('{po}', '{}', '{}', '{}', 'PO-S4-{n}', 'PO-S4-{n}', 'EUR', {total}, {total}, 'APPROVED', '{cmd}'); \
+             INSERT INTO proc_po_lines \
+               (po_line_id, entity_id, po_id, seq, line_kind, description, catalog_item_id, uom_code, ordered_qty, unit_price, \
+                extended_amount, receivable_ceiling, account_id) VALUES {values}",
+            w.entity, w.book, s4.vendor
+        ),
+    )
+    .await;
+    SeededPo {
+        id: po,
+        lines: seeded,
+    }
+}
+
+/// A `procurement.receipt.receive` request over `(line index, quantity)`
+/// pairs, paying GRNI to 2999 and differences to 5999.
+fn s4_spec(
+    w: &World,
+    po: &SeededPo,
+    warehouse: Option<Uuid>,
+    doc_ref: &str,
+    doc_kind: &str,
+    quantities: &[(usize, i64)],
+) -> ReceiptReceiveSpec {
+    ReceiptReceiveSpec {
+        record: ReceiptRecordSpec {
+            po_id: po.id,
+            doc_kind: doc_kind.to_string(),
+            receipt_ref: doc_ref.to_string(),
+            doc_date: day(),
+            evidence_id: None,
+            lines: quantities
+                .iter()
+                .map(|(i, q)| ReceiptLineSpec {
+                    po_line_id: po.lines[*i].id,
+                    quantity: dec(*q),
+                })
+                .collect(),
+        },
+        warehouse_id: warehouse,
+        location_id: None,
+        book_id: w.book,
+        grni_account_number: Some("2999".into()),
+        stock_adjustment_account_number: Some("5999".into()),
+    }
+}
+
+async fn s4_receive(
+    reg: &DbRegistry,
+    t: &Tenant,
+    spec: &ReceiptReceiveSpec,
+    key: &str,
+) -> Result<Execution, ProcurementError> {
+    po_service::receive_receipt(reg, &t.ctx, key, spec.clone()).await
+}
+
+fn json_uuid(v: &Json) -> Uuid {
+    v.as_str().unwrap().parse().unwrap()
+}
+
+/// One generated receipt: its lines `(mix, ordered quantity)`, and whether the
+/// first line is received over its ceiling (which parks the whole receipt).
+pub struct P4Scenario {
+    pub lines: Vec<(LineMix, u8)>,
+    pub over_tolerance: bool,
+}
+
+/// What a posted receipt must have written, whichever way it got there.
+/// `before` is the table counts and `gl` the ledger totals taken before the
+/// receipt was recorded; `received` is every line's `(mix, quantity, price)`
+/// in receipt order.
+struct Before {
+    counts: String,
+    inventory: (Decimal, Decimal),
+    grni: (Decimal, Decimal),
+    purchases: (Decimal, Decimal),
+    adjustments: (Decimal, Decimal),
+}
+
+async fn s4_before(reg: &DbRegistry, t: &Tenant) -> Before {
+    Before {
+        counts: s4_counts(reg, t).await,
+        inventory: s4_gl(reg, t, "1300").await,
+        grni: s4_gl(reg, t, "2999").await,
+        purchases: s4_gl(reg, t, "6100").await,
+        adjustments: s4_gl(reg, t, "5999").await,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn s4_assert_posted(
+    reg: &DbRegistry,
+    t: &Tenant,
+    w: &World,
+    s4: &S4,
+    po: &SeededPo,
+    receipt_id: Uuid,
+    received: &[(LineMix, i64, i64)],
+    before: &Before,
+) {
+    let stock: Vec<&(LineMix, i64, i64)> =
+        received.iter().filter(|(m, _, _)| m.is_stock()).collect();
+    let value = |(_, q, p): &(LineMix, i64, i64)| dec(q * p);
+    let stock_total: Decimal = stock.iter().map(|l| value(l)).sum();
+    let accrual_total: Decimal = received
+        .iter()
+        .filter(|(m, _, _)| !m.is_stock())
+        .map(value)
+        .sum();
+    let journals = i64::try_from(stock.len()).unwrap() + i64::from(!accrual_total.is_zero());
+    assert_eq!(
+        s4_counts(reg, t).await,
+        s4_counts_plus(
+            &before.counts,
+            [1, i64::try_from(stock.len()).unwrap(), journals, 1]
+        ),
+        "a posted receipt writes one receipt, one movement per stock line, one journal per \
+         stock line and one accrual journal, and one source document"
+    );
+    // The ledger: inventory takes the stock lines, GRNI is credited for every
+    // line, the lines' own account takes the accrual lines.
+    let inventory = s4_gl(reg, t, "1300").await;
+    let grni = s4_gl(reg, t, "2999").await;
+    let purchases = s4_gl(reg, t, "6100").await;
+    assert_eq!(inventory.0 - before.inventory.0, stock_total);
+    assert_eq!(grni.1 - before.grni.1, stock_total + accrual_total);
+    assert_eq!(grni.0 - before.grni.0, Decimal::ZERO);
+    assert_eq!(purchases.0 - before.purchases.0, accrual_total);
+    // Each stock line has exactly one movement, in line order, whose value is
+    // the receipt line's value.
+    let rows = scalar(
+        reg,
+        t,
+        &format!(
+            "SELECT COALESCE(string_agg(m.item_id || ',' || m.qty_delta || ',' || m.value_delta || ',' || m.kind, ';' \
+                    ORDER BY sl.ordinal), '') \
+             FROM inv_stock_movements m \
+             JOIN inv_source_documents d ON d.source_document_id = m.source_document_id \
+             JOIN inv_source_document_lines sl ON sl.source_line_id = m.source_line_id \
+             WHERE d.external_ref = 'proc-receipt:{receipt_id}'"
+        ),
+    )
+    .await;
+    let expected: Vec<String> = stock
+        .iter()
+        .map(|(mix, q, p)| {
+            let item = if *mix == LineMix::StockA {
+                w.item
+            } else {
+                s4.item_b
+            };
+            format!(
+                "{item},{},{},RECEIPT",
+                (dec(*q) * dec(mix.base_per_unit())).normalize(),
+                s4_money(q * p)
+            )
+        })
+        .collect();
+    let got: Vec<String> = if rows.is_empty() {
+        vec![]
+    } else {
+        rows.split(';')
+            .map(|r| {
+                let mut parts: Vec<String> = r.split(',').map(str::to_string).collect();
+                parts[1] = parts[1].parse::<Decimal>().unwrap().normalize().to_string();
+                parts.join(",")
+            })
+            .collect()
+    };
+    assert_eq!(got, expected);
+    // The order's counters moved with the receipt.
+    for (line, (_, q, _)) in po.lines.iter().zip(received) {
+        let on_order = scalar(
+            reg,
+            t,
+            &format!(
+                "SELECT received_qty FROM proc_po_lines WHERE po_line_id = '{}'",
+                line.id
+            ),
+        )
+        .await;
+        assert_eq!(on_order.parse::<Decimal>().unwrap(), dec(*q));
+    }
+}
+
+fn s4_money(units: i64) -> String {
+    format!("{units}.0000")
+}
+
+fn s4_receipt_id(result: &Json) -> Uuid {
+    json_uuid(&result["receipt"]["receipt_id"])
+}
+
+fn s4_line_ids(result: &Json) -> Vec<Uuid> {
+    result["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| json_uuid(&l["receipt_line_id"]))
+        .collect()
+}
+
+/// Property 4: receipt and stock-in are atomic and idempotent. A receipt with
+/// at least two lines, mixing stock goods, goods that are not stock and
+/// services, ends in exactly one of three states: posted with every movement
+/// and accrual, waiting for a tolerance decision with nothing written, or
+/// refused with nothing written. A replay adds nothing.
+pub async fn p4_case(reg: &DbRegistry, t: &Tenant, w: &World, s4: &S4, sc: &P4Scenario) {
+    let n = s4.next();
+    let lines: Vec<(LineMix, i64, i64)> = sc
+        .lines
+        .iter()
+        .enumerate()
+        .map(|(i, (mix, q))| {
+            (
+                *mix,
+                i64::from(*q),
+                1 + i64::from((n + u32::try_from(i).unwrap()) % 7),
+            )
+        })
+        .collect();
+    let po = s4_seed_po(reg, t, w, s4, &lines).await;
+    let missing_account = lines.iter().any(|(m, _, _)| *m == LineMix::PlainNoAccount);
+    let mut received = lines.clone();
+    if sc.over_tolerance {
+        received[0].1 += 1;
+    }
+    let quantities: Vec<(usize, i64)> = received
+        .iter()
+        .enumerate()
+        .map(|(i, (_, q, _))| (i, *q))
+        .collect();
+    let spec = s4_spec(
+        w,
+        &po,
+        Some(w.base),
+        &format!("GRN-{n}"),
+        "RECEIPT",
+        &quantities,
+    );
+    let before = s4_before(reg, t).await;
+    let key = format!("p4-{n}");
+    let exec_result = s4_receive(reg, t, &spec, &key).await;
+
+    if sc.over_tolerance {
+        let r = committed(&exec_result, "an over-tolerance receipt");
+        assert_eq!(r["receipt"]["lifecycle"], "PENDING_TOLERANCE");
+        assert_eq!(r["processed"], false);
+        assert_eq!(r["stocked"], false);
+        assert_eq!(
+            s4_counts(reg, t).await,
+            s4_counts_plus(&before.counts, [1, 0, 0, 0]),
+            "a receipt over its tolerance writes the receipt and nothing else"
+        );
+        assert_eq!(s4_gl(reg, t, "2999").await, before.grni);
+        assert!(is_replay(&s4_receive(reg, t, &spec, &key).await));
+
+        // The approver decides; "Put into stock" then folds the approved
+        // receipt exactly as the receive command does.
+        let receipt_id = s4_receipt_id(&r);
+        committed(
+            &po_service::decide_receipt_tolerance(
+                reg,
+                &t.ctx,
+                &format!("p4-approve-{n}"),
+                ReceiptToleranceDecideSpec {
+                    receipt_id,
+                    decision: "APPROVE".into(),
+                    reason: None,
+                },
+            )
+            .await,
+            "approve the tolerance",
+        );
+        let ids = s4_line_ids(&r);
+        let put = StockReceiveSpec {
+            receipt_id,
+            warehouse_id: Some(w.base),
+            book_id: w.book,
+            accounting_date: day(),
+            offset_account_number: "2999".into(),
+            lines: received
+                .iter()
+                .zip(&ids)
+                .filter(|((m, _, _), _)| m.is_stock())
+                .map(|((m, _, _), id)| StockReceiveLineSpec {
+                    receipt_line_id: *id,
+                    item_id: if *m == LineMix::StockA {
+                        w.item
+                    } else {
+                        s4.item_b
+                    },
+                    location_id: None,
+                    uom: (*m == LineMix::StockB).then(|| "BOX".to_string()),
+                    unit_cost: None,
+                })
+                .collect(),
+            accrue_only: received
+                .iter()
+                .zip(&ids)
+                .filter(|((m, _, _), _)| !m.is_stock())
+                .map(|(_, id)| *id)
+                .collect(),
+        };
+        let approved = s4_counts(reg, t).await;
+        let put_key = format!("p4-put-{n}");
+        let put_result = match_service::receive_stock(reg, &t.ctx, &put_key, put.clone()).await;
+        if missing_account {
+            // An order line's account cannot be added afterwards (the terms of
+            // an order are write-once), so the refusal is final and leaves the
+            // approved receipt as it was.
+            let (code, reason) = refusal(&put_result, "putting a line with no account into stock");
+            assert_eq!(code, "FORBIDDEN");
+            assert!(reason.starts_with("po_line_account_required:"), "{reason}");
+            assert_eq!(
+                s4_counts(reg, t).await,
+                approved,
+                "a refused put-into-stock writes nothing"
+            );
+            assert_eq!(s4_gl(reg, t, "2999").await, before.grni);
+            return;
+        }
+        committed(&put_result, "put into stock");
+        s4_assert_posted(reg, t, w, s4, &po, receipt_id, &received, &before).await;
+        // Putting it into stock again, under another key, adds nothing.
+        let settled = s4_counts(reg, t).await;
+        let gl = s4_gl(reg, t, "2999").await;
+        committed(
+            &match_service::receive_stock(reg, &t.ctx, &format!("{put_key}-third"), put).await,
+            "a second put-into-stock",
+        );
+        assert_eq!(s4_counts(reg, t).await, settled);
+        assert_eq!(
+            s4_gl(reg, t, "2999").await,
+            gl,
+            "the accrual is posted once"
+        );
+        return;
+    }
+
+    if missing_account {
+        let (code, reason) = refusal(&exec_result, "a receipt line with no account");
+        assert_eq!(code, "FORBIDDEN");
+        assert!(reason.starts_with("po_line_account_required:"), "{reason}");
+        assert_eq!(
+            s4_counts(reg, t).await,
+            before.counts,
+            "a refused receipt leaves no receipt, movement or journal"
+        );
+        assert_eq!(s4_gl(reg, t, "2999").await, before.grni);
+        for line in &po.lines {
+            let got = scalar(
+                reg,
+                t,
+                &format!(
+                    "SELECT received_qty FROM proc_po_lines WHERE po_line_id = '{}'",
+                    line.id
+                ),
+            )
+            .await;
+            assert_eq!(got.parse::<Decimal>().unwrap(), Decimal::ZERO);
+        }
+        // The same refusal comes back on a second attempt: nothing was left
+        // behind that could make it a repeat.
+        let again = s4_receive(reg, t, &spec, &format!("{key}-again")).await;
+        let (code, reason) = refusal(&again, "the same receipt again");
+        assert_eq!(code, "FORBIDDEN");
+        assert!(reason.starts_with("po_line_account_required:"), "{reason}");
+        assert_eq!(s4_counts(reg, t).await, before.counts);
+        return;
+    }
+
+    let r = committed(&exec_result, "a posted receipt");
+    assert_eq!(r["receipt"]["lifecycle"], "POSTED");
+    assert_eq!(r["processed"], true);
+    assert_eq!(r["deduplicated"], false);
+    assert_eq!(r["stocked"], lines.iter().any(|(m, _, _)| m.is_stock()));
+    s4_assert_posted(reg, t, w, s4, &po, s4_receipt_id(&r), &received, &before).await;
+
+    // A replay with the same key returns the same receipt and adds nothing.
+    let settled = s4_counts(reg, t).await;
+    let again = s4_receive(reg, t, &spec, &key).await;
+    assert!(is_replay(&again));
+    assert_eq!(s4_counts(reg, t).await, settled);
+    // The same document under a new key is recognised, not received twice.
+    let twice = committed(
+        &s4_receive(reg, t, &spec, &format!("{key}-twice")).await,
+        "the same receipt again",
+    );
+    assert_eq!(twice["deduplicated"], true);
+    assert_eq!(twice["processed"], false);
+    assert_eq!(s4_counts(reg, t).await, settled);
+    assert_eq!(s4_gl(reg, t, "2999").await.1 - before.grni.1, {
+        let total: i64 = received.iter().map(|(_, q, p)| q * p).sum();
+        dec(total)
+    });
+}
+
+/// The tie-out agrees, and the stock ledger equals the stock subledger.
+async fn s4_assert_ties_out(reg: &DbRegistry, t: &Tenant, w: &World) {
+    let tie = match_service::match_tie_out(reg, &t.ctx, w.book, "2999")
+        .await
+        .expect("tie-out");
+    assert!(tie.agrees, "GRNI does not tie out: {tie:?}");
+    assert_eq!(
+        tie.gl_grni_balance,
+        tie.accrued_receipt_value - tie.billed_bill_basis
+    );
+    let (debits, credits) = s4_gl(reg, t, "1300").await;
+    let subledger = scalar(
+        reg,
+        t,
+        "SELECT COALESCE(SUM(value), 0) FROM inv_stock_balances",
+    )
+    .await;
+    assert_eq!(debits - credits, subledger.parse::<Decimal>().unwrap());
+}
+
+/// One generated life of a purchase order: receipts of all four lines,
+/// vendor returns, an over-tolerance receipt that is approved and put into
+/// stock, and one that is rejected. After every step GRNI ties out.
+/// Operations are `(kind, quantity, which)`.
+pub struct P5Scenario {
+    pub ops: Vec<(u8, u8, u8)>,
+    pub prices: [u8; 4],
+}
+
+/// Property 5: GRNI ties out. For any sequence on one book of
+/// `procurement.receipt.receive` receipts (mixed lines), vendor returns
+/// through the same command and put-into-stock after a tolerance approval,
+/// the tie-out agrees and the GL GRNI balance equals what was accrued, exactly.
+/// Each vendor-return journal debits GRNI at the return line's value.
+///
+/// Validates: Requirements 3.3, 3.5.
+pub async fn p5_case(reg: &DbRegistry, t: &Tenant, w: &World, s4: &S4, sc: &P5Scenario) {
+    const CEILING: i64 = 12;
+    let n = s4.next();
+    let mixes = [
+        LineMix::StockA,
+        LineMix::StockB,
+        LineMix::Plain,
+        LineMix::Service,
+    ];
+    let price: Vec<i64> = sc.prices.iter().map(|p| 1 + i64::from(*p % 15)).collect();
+    let po = s4_seed_po(
+        reg,
+        t,
+        w,
+        s4,
+        &mixes
+            .iter()
+            .zip(&price)
+            .map(|(m, p)| (*m, CEILING, *p))
+            .collect::<Vec<_>>(),
+    )
+    .await;
+    let (mut received, mut returned, mut ceiling) = ([0i64; 4], [0i64; 4], [CEILING; 4]);
+    s4_assert_ties_out(reg, t, w).await;
+
+    for (step, (kind, quantity, which)) in sc.ops.iter().enumerate() {
+        let doc = format!("{n}-{step}");
+        let q = 1 + i64::from(*quantity % 3);
+        match kind % 4 {
+            // Receive all four lines.
+            0 => {
+                if (0..4).any(|i| received[i] + q > ceiling[i]) {
+                    continue;
+                }
+                let before = s4_before(reg, t).await;
+                let spec = s4_spec(
+                    w,
+                    &po,
+                    Some(w.base),
+                    &format!("GRN-{doc}"),
+                    "RECEIPT",
+                    &(0..4).map(|i| (i, q)).collect::<Vec<_>>(),
+                );
+                let r = committed(
+                    &s4_receive(reg, t, &spec, &format!("p5-{doc}")).await,
+                    "a receipt",
+                );
+                assert_eq!(r["receipt"]["lifecycle"], "POSTED");
+                let total: i64 = (0..4).map(|i| q * price[i]).sum();
+                assert_eq!(s4_gl(reg, t, "2999").await.1 - before.grni.1, dec(total));
+                assert_eq!(
+                    s4_counts(reg, t).await,
+                    s4_counts_plus(&before.counts, [1, 2, 3, 1]),
+                    "two stock lines, so two movements and their journals, plus the accrual"
+                );
+                for held in &mut received {
+                    *held += q;
+                }
+            }
+            // Return goods: stock A, stock B or plain goods.
+            1 => {
+                let i = usize::from(*which % 3);
+                let qty = q.min(received[i] - returned[i]);
+                if qty == 0 {
+                    continue;
+                }
+                let before = s4_before(reg, t).await;
+                let stock_line = mixes[i].is_stock();
+                let spec = s4_spec(
+                    w,
+                    &po,
+                    Some(w.base),
+                    &format!("RET-{doc}"),
+                    "RETURN",
+                    &[(i, qty)],
+                );
+                let key = format!("p5-{doc}");
+                let r = committed(&s4_receive(reg, t, &spec, &key).await, "a vendor return");
+                assert_eq!(r["receipt"]["lifecycle"], "POSTED");
+                assert_eq!(r["stocked"], stock_line);
+                let value = qty * price[i];
+                assert_eq!(
+                    s4_gl(reg, t, "2999").await.0 - before.grni.0,
+                    dec(value),
+                    "GRNI is debited at the return line's value"
+                );
+                assert_eq!(s4_gl(reg, t, "2999").await.1, before.grni.1);
+                assert_eq!(
+                    s4_counts(reg, t).await,
+                    s4_counts_plus(&before.counts, [1, i64::from(stock_line), 1, 1]),
+                    "one journal for the return, one movement only for a stock line"
+                );
+                if stock_line {
+                    let row = scalar(
+                        reg,
+                        t,
+                        &format!(
+                            "SELECT m.kind || ',' || m.qty_delta || ',' || (m.source_movement_id IS NOT NULL) \
+                             FROM inv_stock_movements m \
+                             JOIN inv_source_documents d ON d.source_document_id = m.source_document_id \
+                             WHERE d.external_ref = 'proc-return:{}'",
+                            s4_receipt_id(&r)
+                        ),
+                    )
+                    .await;
+                    let (kind, rest) = row.split_once(',').unwrap();
+                    let (qty_delta, linked) = rest.split_once(',').unwrap();
+                    assert_eq!(kind, "VENDOR_RETURN");
+                    assert_eq!(
+                        qty_delta.parse::<Decimal>().unwrap(),
+                        -dec(qty * mixes[i].base_per_unit())
+                    );
+                    assert_eq!(
+                        linked, "true",
+                        "a vendor return points at the receipt movement"
+                    );
+                    // The cost taken out of inventory is credited to it; what
+                    // GRNI and inventory differ by went to stock adjustments.
+                    let cost = scalar(
+                        reg,
+                        t,
+                        &format!(
+                            "SELECT -m.value_delta FROM inv_stock_movements m \
+                             JOIN inv_source_documents d ON d.source_document_id = m.source_document_id \
+                             WHERE d.external_ref = 'proc-return:{}'",
+                            s4_receipt_id(&r)
+                        ),
+                    )
+                    .await
+                    .parse::<Decimal>()
+                    .unwrap();
+                    assert_eq!(s4_gl(reg, t, "1300").await.1 - before.inventory.1, cost);
+                    let adjustments = s4_gl(reg, t, "5999").await;
+                    assert_eq!(
+                        (adjustments.1 - before.adjustments.1)
+                            - (adjustments.0 - before.adjustments.0),
+                        dec(value) - cost,
+                        "the difference between GRNI and cost posts to stock adjustments"
+                    );
+                } else {
+                    assert_eq!(
+                        s4_gl(reg, t, "6100").await.1 - before.purchases.1,
+                        dec(value),
+                        "an accrual returned unwinds against the line's account"
+                    );
+                }
+                // A replay returns the same result and writes nothing.
+                let settled = s4_counts(reg, t).await;
+                assert!(is_replay(&s4_receive(reg, t, &spec, &key).await));
+                assert_eq!(s4_counts(reg, t).await, settled);
+                returned[i] += qty;
+            }
+            // An over-tolerance receipt, approved, then put into stock.
+            kind @ (2 | 3) => {
+                let over = ceiling[0] - received[0] + 1;
+                let before = s4_before(reg, t).await;
+                let spec = s4_spec(
+                    w,
+                    &po,
+                    Some(w.base),
+                    &format!("GRN-{doc}"),
+                    "RECEIPT",
+                    &[(0, over), (2, 1)],
+                );
+                let r = committed(
+                    &s4_receive(reg, t, &spec, &format!("p5-{doc}")).await,
+                    "an over-tolerance receipt",
+                );
+                assert_eq!(r["receipt"]["lifecycle"], "PENDING_TOLERANCE");
+                assert_eq!(
+                    s4_counts(reg, t).await,
+                    s4_counts_plus(&before.counts, [1, 0, 0, 0])
+                );
+                let receipt_id = s4_receipt_id(&r);
+                let approve = kind == 2;
+                committed(
+                    &po_service::decide_receipt_tolerance(
+                        reg,
+                        &t.ctx,
+                        &format!("p5-decide-{doc}"),
+                        ReceiptToleranceDecideSpec {
+                            receipt_id,
+                            decision: if approve { "APPROVE" } else { "REJECT" }.into(),
+                            reason: None,
+                        },
+                    )
+                    .await,
+                    "the tolerance decision",
+                );
+                if approve {
+                    let ids = s4_line_ids(&r);
+                    committed(
+                        &match_service::receive_stock(
+                            reg,
+                            &t.ctx,
+                            &format!("p5-put-{doc}"),
+                            StockReceiveSpec {
+                                receipt_id,
+                                warehouse_id: Some(w.base),
+                                book_id: w.book,
+                                accounting_date: day(),
+                                offset_account_number: "2999".into(),
+                                lines: vec![StockReceiveLineSpec {
+                                    receipt_line_id: ids[0],
+                                    item_id: w.item,
+                                    location_id: None,
+                                    uom: None,
+                                    unit_cost: None,
+                                }],
+                                accrue_only: vec![ids[1]],
+                            },
+                        )
+                        .await,
+                        "put into stock after the approval",
+                    );
+                    received[0] += over;
+                    received[2] += 1;
+                    ceiling[0] = ceiling[0].max(received[0]);
+                    ceiling[2] = ceiling[2].max(received[2]);
+                    assert_eq!(
+                        s4_gl(reg, t, "2999").await.1 - before.grni.1,
+                        dec(over * price[0] + price[2])
+                    );
+                    assert_eq!(
+                        s4_counts(reg, t).await,
+                        s4_counts_plus(&before.counts, [1, 1, 2, 1])
+                    );
+                } else {
+                    assert_eq!(
+                        s4_counts(reg, t).await,
+                        s4_counts_plus(&before.counts, [1, 0, 0, 0]),
+                        "a rejected receipt moves no stock and posts no journal"
+                    );
+                }
+            }
+            _ => unreachable!(),
+        }
+        s4_assert_ties_out(reg, t, w).await;
+    }
+}
+
+fn s4_check_unchanged(what: &str, now: &str, before: &str) {
+    assert_eq!(now, before, "{what} wrote something");
+}
+
+/// GRNI and the stock-adjustment account come from the caller or from the
+/// book's account roles, never from a guess. With neither the receipt is
+/// refused and nothing is written; a plain return needs no adjustment account.
+///
+/// Validates: Requirements 1.3, 3.3, 3.5.
+pub async fn s4_accounts_come_from_the_caller_or_the_roles(
+    reg: &DbRegistry,
+    t: &Tenant,
+    w: &World,
+    s4: &S4,
+) {
+    let n = s4.next();
+    let po = s4_seed_po(
+        reg,
+        t,
+        w,
+        s4,
+        &[(LineMix::StockA, 10, 5), (LineMix::Plain, 10, 3)],
+    )
+    .await;
+    let without_grni = |doc_ref: &str, kind: &str, lines: &[(usize, i64)]| {
+        let mut spec = s4_spec(w, &po, Some(w.base), doc_ref, kind, lines);
+        spec.grni_account_number = None;
+        spec.stock_adjustment_account_number = None;
+        spec
+    };
+    let before = s4_counts(reg, t).await;
+    let refused = s4_receive(
+        reg,
+        t,
+        &without_grni(&format!("GRN-{n}"), "RECEIPT", &[(0, 4), (1, 4)]),
+        &format!("s4-acct-{n}-1"),
+    )
+    .await;
+    let (code, reason) = refusal(&refused, "a receipt with no GRNI account");
+    assert_eq!(
+        (code.as_str(), reason.as_str()),
+        ("FORBIDDEN", "grni_role_unmapped")
+    );
+    s4_check_unchanged("a refused receipt", &s4_counts(reg, t).await, &before);
+
+    // The GRNI role is mapped: the receipt goes through without naming it.
+    committed_md(
+        &md::map_account_role(
+            reg,
+            &t.ctx,
+            &format!("s4-acct-{n}-grni"),
+            AccountRoleSpec {
+                book_id: w.book,
+                account_role: AccountRole::Grni,
+                account_id: w.accts["2999"],
+                currency: None,
+                priority: None,
+            },
+        )
+        .await,
+    );
+    let grni_before = s4_gl(reg, t, "2999").await;
+    committed(
+        &s4_receive(
+            reg,
+            t,
+            &without_grni(&format!("GRN-{n}"), "RECEIPT", &[(0, 4), (1, 4)]),
+            &format!("s4-acct-{n}-2"),
+        )
+        .await,
+        "a receipt that takes GRNI from its role",
+    );
+    assert_eq!(
+        s4_gl(reg, t, "2999").await.1 - grni_before.1,
+        dec(4 * 5 + 4 * 3)
+    );
+
+    // A plain return needs no adjustment account; a stock return does.
+    committed(
+        &s4_receive(
+            reg,
+            t,
+            &without_grni(&format!("RET-{n}-plain"), "RETURN", &[(1, 1)]),
+            &format!("s4-acct-{n}-3"),
+        )
+        .await,
+        "a plain return with no adjustment account",
+    );
+    let before = s4_counts(reg, t).await;
+    let refused = s4_receive(
+        reg,
+        t,
+        &without_grni(&format!("RET-{n}-stock"), "RETURN", &[(0, 1)]),
+        &format!("s4-acct-{n}-4"),
+    )
+    .await;
+    let (code, reason) = refusal(&refused, "a stock return with no adjustment account");
+    assert_eq!(
+        (code.as_str(), reason.as_str()),
+        ("FORBIDDEN", "stock_adjustment_role_unmapped")
+    );
+    s4_check_unchanged("a refused return", &s4_counts(reg, t).await, &before);
+    committed_md(
+        &md::map_account_role(
+            reg,
+            &t.ctx,
+            &format!("s4-acct-{n}-adj"),
+            AccountRoleSpec {
+                book_id: w.book,
+                account_role: AccountRole::StockAdjustment,
+                account_id: w.accts["5999"],
+                currency: None,
+                priority: None,
+            },
+        )
+        .await,
+    );
+    committed(
+        &s4_receive(
+            reg,
+            t,
+            &without_grni(&format!("RET-{n}-stock"), "RETURN", &[(0, 1)]),
+            &format!("s4-acct-{n}-5"),
+        )
+        .await,
+        "a stock return that takes its adjustment account from the role",
+    );
+}
+
+/// A receipt with a stock line needs a warehouse; one with only accrual lines
+/// does not need one. A conflicting reference parks a review and writes no
+/// stock.
+///
+/// Validates: Requirement 3.3.
+pub async fn s4_stock_lines_need_a_warehouse_and_a_repeated_reference_is_a_conflict(
+    reg: &DbRegistry,
+    t: &Tenant,
+    w: &World,
+    s4: &S4,
+) {
+    let n = s4.next();
+    let po = s4_seed_po(
+        reg,
+        t,
+        w,
+        s4,
+        &[(LineMix::StockA, 6, 5), (LineMix::Service, 1, 40)],
+    )
+    .await;
+    let before = s4_counts(reg, t).await;
+    let refused = s4_receive(
+        reg,
+        t,
+        &s4_spec(
+            w,
+            &po,
+            None,
+            &format!("GRN-{n}"),
+            "RECEIPT",
+            &[(0, 2), (1, 1)],
+        ),
+        &format!("s4-wh-{n}-1"),
+    )
+    .await;
+    let (code, reason) = refusal(&refused, "a stock line with no warehouse");
+    assert_eq!(
+        (code.as_str(), reason.as_str()),
+        ("FORBIDDEN", "warehouse_required")
+    );
+    s4_check_unchanged("a refused receipt", &s4_counts(reg, t).await, &before);
+
+    // The service alone needs no warehouse.
+    let only_service = s4_spec(w, &po, None, &format!("GRN-{n}-svc"), "RECEIPT", &[(1, 1)]);
+    let r = committed(
+        &s4_receive(reg, t, &only_service, &format!("s4-wh-{n}-2")).await,
+        "an accrual-only receipt",
+    );
+    assert_eq!(r["processed"], true);
+    assert_eq!(r["stocked"], false);
+    assert_eq!(
+        s4_counts(reg, t).await,
+        s4_counts_plus(&before, [1, 0, 1, 1]),
+        "one receipt and its accrual journal, no movement"
+    );
+
+    // The same reference with different quantities is a conflict, not a
+    // second receipt.
+    let ok = s4_spec(
+        w,
+        &po,
+        Some(w.base),
+        &format!("GRN-{n}-dup"),
+        "RECEIPT",
+        &[(0, 2)],
+    );
+    committed(
+        &s4_receive(reg, t, &ok, &format!("s4-wh-{n}-3")).await,
+        "the first receipt",
+    );
+    let settled = s4_counts(reg, t).await;
+    let clash = s4_spec(
+        w,
+        &po,
+        Some(w.base),
+        &format!("GRN-{n}-dup"),
+        "RECEIPT",
+        &[(0, 3)],
+    );
+    let c = committed(
+        &s4_receive(reg, t, &clash, &format!("s4-wh-{n}-4")).await,
+        "the clash",
+    );
+    assert_eq!(c["conflict"], true);
+    assert_eq!(c["processed"], false);
+    let after: Vec<i64> = s4_counts(reg, t)
+        .await
+        .split(':')
+        .map(|v| v.parse().unwrap())
+        .collect();
+    let settled: Vec<i64> = settled.split(':').map(|v| v.parse().unwrap()).collect();
+    assert_eq!(
+        after[1..],
+        settled[1..],
+        "a conflict moves no stock and posts no journal"
+    );
+    assert_eq!(after[0], settled[0], "and records no second receipt");
+}
+
+/// Goods cannot be returned out of stock that is not there to return.
+///
+/// Validates: Requirement 3.5.
+pub async fn s4_a_vendor_return_is_bounded_by_the_stock_on_hand(
+    reg: &DbRegistry,
+    t: &Tenant,
+    w: &World,
+    s4: &S4,
+) {
+    let n = s4.next();
+    let po = s4_seed_po(reg, t, w, s4, &[(LineMix::StockA, 10, 4)]).await;
+    let wh = new_warehouse(reg, t, w, "ret").await;
+    committed(
+        &s4_receive(
+            reg,
+            t,
+            &s4_spec(w, &po, Some(wh), &format!("GRN-{n}"), "RECEIPT", &[(0, 5)]),
+            &format!("s4-ret-{n}-1"),
+        )
+        .await,
+        "five received",
+    );
+    // Four are written off, so only one is left to send back.
+    committed(
+        &service::adjust(
+            reg,
+            &t.ctx,
+            &format!("s4-ret-{n}-adj"),
+            AdjustmentSpec {
+                reason: Some("Water damage".into()),
+                ..count_spec(w, wh, AdjustmentKind::Qty, Some(-4), None, None)
+            },
+        )
+        .await,
+        "a write-off",
+    );
+    let before = s4_counts(reg, t).await;
+    let state = balance_state(reg, t, w.item, wh).await;
+    let refused = s4_receive(
+        reg,
+        t,
+        &s4_spec(w, &po, Some(wh), &format!("RET-{n}"), "RETURN", &[(0, 3)]),
+        &format!("s4-ret-{n}-2"),
+    )
+    .await;
+    let (code, reason) = refusal(&refused, "a return of more than is on hand");
+    assert_eq!(code, "INSUFFICIENT_RESIDUAL");
+    assert!(
+        reason.starts_with("inventory:insufficient_available:"),
+        "{reason}"
+    );
+    s4_check_unchanged("a refused return", &s4_counts(reg, t).await, &before);
+    assert_eq!(balance_state(reg, t, w.item, wh).await, state);
+    // What is left can go back.
+    committed(
+        &s4_receive(
+            reg,
+            t,
+            &s4_spec(
+                w,
+                &po,
+                Some(wh),
+                &format!("RET-{n}-one"),
+                "RETURN",
+                &[(0, 1)],
+            ),
+            &format!("s4-ret-{n}-3"),
+        )
+        .await,
+        "the last unit returned",
+    );
+    let left = balance_state(reg, t, w.item, wh).await;
+    let mut parts = left
+        .split(':')
+        .take(2)
+        .map(|v| v.parse::<Decimal>().unwrap());
+    assert_eq!(
+        (parts.next().unwrap(), parts.next().unwrap()),
+        (Decimal::ZERO, Decimal::ZERO),
+        "returning the last unit takes the whole remaining value"
+    );
+}
+
+/// A single-line movement keeps the identities it had before lines could be
+/// numbered, and a legacy `procurement.match.receive` of one line, or of
+/// several, gives each movement its own identity. A second receive command
+/// for the same receipt adds no movement and no accrual.
+///
+/// Validates: Requirement 10.3.
+pub async fn s4_single_line_movements_keep_their_identities(
+    reg: &DbRegistry,
+    t: &Tenant,
+    w: &World,
+    s4: &S4,
+) {
+    use core_lib::finance::inventory::digest as inv_digest;
+    use core_lib::finance::inventory::types::IssueSpec;
+    let n = s4.next();
+    let wh = new_warehouse(reg, t, w, "ids").await;
+    let ids = |what: &'static str| {
+        let q = format!(
+            "SELECT string_agg(movement_id || ',' || command_id, ';' ORDER BY seq) FROM inv_stock_movements \
+             WHERE warehouse_id = '{wh}'"
+        );
+        async move {
+            let rows = scalar(reg, t, &q).await;
+            rows.split(';')
+                .map(|r| {
+                    let (m, c) = r.split_once(',').unwrap();
+                    (m.parse::<Uuid>().unwrap(), c.parse::<Uuid>().unwrap(), what)
+                })
+                .collect::<Vec<_>>()
+        }
+    };
+    committed(
+        &receive(reg, t, w.item, wh, 5, w.book, &format!("s4-id-{n}-r")).await,
+        "a receipt",
+    );
+    committed(
+        &service::issue(
+            reg,
+            &t.ctx,
+            &format!("s4-id-{n}-i"),
+            IssueSpec {
+                item_id: w.item,
+                warehouse_id: wh,
+                location_id: None,
+                qty: dec(1),
+                uom: None,
+                reservation_id: None,
+                accounting_date: day(),
+                book_id: w.book,
+                source_document_id: None,
+                source_line_id: None,
+                is_return: false,
+                offset_account_number: None,
+                slot: None,
+            },
+        )
+        .await,
+        "an issue",
+    );
+    committed(
+        &service::adjust(
+            reg,
+            &t.ctx,
+            &format!("s4-id-{n}-a"),
+            count_spec(w, wh, AdjustmentKind::Qty, Some(-1), None, None),
+        )
+        .await,
+        "an adjustment",
+    );
+    let movements = ids("single").await;
+    assert_eq!(movements.len(), 3);
+    for (movement, command, _) in &movements {
+        assert_eq!(
+            *movement,
+            inv_digest::movement_identity(command, "movement:0"),
+            "a single-line command names its movement as it always did"
+        );
+    }
+
+    // The legacy receive command: one stock line, then two lines at once.
+    let po = s4_seed_po(
+        reg,
+        t,
+        w,
+        s4,
+        &[
+            (LineMix::StockA, 4, 5),
+            (LineMix::StockA, 4, 6),
+            (LineMix::StockB, 2, 7),
+        ],
+    )
+    .await;
+    let spec = s4_spec(
+        w,
+        &po,
+        Some(wh),
+        &format!("GRN-{n}"),
+        "RECEIPT",
+        &[(0, 1), (1, 2), (2, 1)],
+    );
+    let recorded = committed(
+        &po_service::record_receipt(reg, &t.ctx, &format!("s4-id-{n}-rec"), spec.record.clone())
+            .await,
+        "the receipt, recorded without stock",
+    );
+    let receipt_id = s4_receipt_id(&recorded);
+    let line_ids = s4_line_ids(&recorded);
+    let put = StockReceiveSpec {
+        receipt_id,
+        warehouse_id: Some(wh),
+        book_id: w.book,
+        accounting_date: day(),
+        offset_account_number: "2999".into(),
+        lines: vec![
+            StockReceiveLineSpec {
+                receipt_line_id: line_ids[0],
+                item_id: w.item,
+                location_id: None,
+                uom: None,
+                unit_cost: None,
+            },
+            StockReceiveLineSpec {
+                receipt_line_id: line_ids[1],
+                item_id: w.item,
+                location_id: None,
+                uom: None,
+                unit_cost: None,
+            },
+            StockReceiveLineSpec {
+                receipt_line_id: line_ids[2],
+                item_id: s4.item_b,
+                location_id: None,
+                uom: Some("BOX".into()),
+                unit_cost: None,
+            },
+        ],
+        accrue_only: vec![],
+    };
+    let before = s4_counts(reg, t).await;
+    let put_key = format!("s4-id-{n}-put");
+    let r = committed(
+        &match_service::receive_stock(reg, &t.ctx, &put_key, put.clone()).await,
+        "three lines folded by the legacy command",
+    );
+    assert!(r["accrual_journal"].is_null(), "no accrual was asked for");
+    let folded = r["movements"].as_array().unwrap();
+    assert_eq!(folded.len(), 3);
+    let distinct: std::collections::BTreeSet<&str> =
+        folded.iter().map(|m| m.as_str().unwrap()).collect();
+    assert_eq!(distinct.len(), 3, "each line has its own movement identity");
+    assert_eq!(
+        s4_counts(reg, t).await,
+        s4_counts_plus(&before, [0, 3, 3, 1]),
+        "one movement and one journal per line"
+    );
+    // The first line's movement is the single-line identity of this command.
+    let command = scalar(
+        reg,
+        t,
+        &format!(
+            "SELECT command_id FROM inv_stock_movements WHERE movement_id = '{}'",
+            folded[0].as_str().unwrap()
+        ),
+    )
+    .await
+    .parse::<Uuid>()
+    .unwrap();
+    assert_eq!(
+        folded[0].as_str().unwrap().parse::<Uuid>().unwrap(),
+        inv_digest::movement_identity(&command, "movement:0")
+    );
+    assert_eq!(
+        folded[1].as_str().unwrap().parse::<Uuid>().unwrap(),
+        inv_digest::movement_identity(&command, "movement:1")
+    );
+    // Replaying, and driving the receipt again under a new key, change nothing.
+    let settled = s4_counts(reg, t).await;
+    assert!(is_replay(
+        &match_service::receive_stock(reg, &t.ctx, &put_key, put.clone()).await
+    ));
+    committed(
+        &match_service::receive_stock(reg, &t.ctx, &format!("{put_key}-2"), put).await,
+        "a second command for the same receipt",
+    );
+    assert_eq!(s4_counts(reg, t).await, settled);
+}
+
+/// The other entity's rows, in the same tenant schema.
+pub struct S4Foreign {
+    po: Uuid,
+    po_line: Uuid,
+    location: Uuid,
+    book: Uuid,
+    own_po: SeededPo,
+}
+
+pub async fn s4_foreign_setup(reg: &DbRegistry, t: &Tenant, w: &World, s4: &S4) -> S4Foreign {
+    let id = Uuid::new_v4;
+    let (vendor, cmd, po, po_line, location, book) = (id(), id(), id(), id(), id(), id());
+    let other = w.foreign_entity;
+    exec(
+        reg,
+        t,
+        &format!(
+            // A tenant schema holds one entity profile (the binding check reads
+            // it), so the other entity's rows are inserted with foreign keys
+            // off: they stand for a second entity whose profile lives elsewhere.
+            "SET LOCAL session_replication_role = replica; \
+             INSERT INTO books (id, entity_id, code, name, kind, lifecycle) \
+             VALUES ('{book}', '{other}', 'OTHER', 'Their book', 'SECONDARY', 'DRAFT'); \
+             INSERT INTO parties (party_id, entity_id, display_name, party_kind, created_command_id, created_by_kind, created_by_id) \
+             VALUES ('{vendor}', '{other}', 'Their Vendor', 'ORGANIZATION', '{cmd}', 'USER', '{cmd}'); \
+             INSERT INTO proc_purchase_orders (po_id, entity_id, party_id, po_ref, po_ref_norm, currency, committed_total, \
+               committed_amount, lifecycle, created_command_id) \
+             VALUES ('{po}', '{other}', '{vendor}', 'PO-THEIRS', 'PO-THEIRS', 'EUR', 9, 9, 'APPROVED', '{cmd}'); \
+             INSERT INTO proc_po_lines (po_line_id, entity_id, po_id, seq, line_kind, description, ordered_qty, unit_price, \
+               extended_amount, receivable_ceiling) \
+             VALUES ('{po_line}', '{other}', '{po}', 1, 'GOODS', 'Their line', 9, 1, 9, 9); \
+             INSERT INTO inv_locations (location_id, entity_id, warehouse_id, code, is_default, created_command_id) \
+             VALUES ('{location}', '{other}', '{}', 'BIN2', false, '{cmd}')",
+            w.foreign_warehouse
+        ),
+    )
+    .await;
+    // The order has goods in hand, so a return of it reaches the checks that
+    // are under test instead of failing for having nothing to return.
+    let own_po = s4_seed_po(
+        reg,
+        t,
+        w,
+        s4,
+        &[(LineMix::StockA, 5, 2), (LineMix::Plain, 5, 3)],
+    )
+    .await;
+    committed(
+        &s4_receive(
+            reg,
+            t,
+            &s4_spec(
+                w,
+                &own_po,
+                Some(w.base),
+                "P25-STOCKED",
+                "RECEIPT",
+                &[(0, 5), (1, 5)],
+            ),
+            "p25-stocked",
+        )
+        .await,
+        "the order's goods",
+    );
+    S4Foreign {
+        po,
+        po_line,
+        location,
+        book,
+        own_po,
+    }
+}
+
+/// Property 25, receive part: `procurement.receipt.receive`, given a purchase
+/// order, order line, warehouse, location or book of the other entity, is
+/// refused `not_found` exactly as for a random id, and writes nothing.
+///
+/// Validates: Requirement 10.4.
+pub async fn p25_receive_case(
+    reg: &DbRegistry,
+    t: &Tenant,
+    w: &World,
+    s4: &S4,
+    foreign: &S4Foreign,
+    random: Uuid,
+    return_kind: bool,
+) {
+    let n = s4.next();
+    let kind = if return_kind { "RETURN" } else { "RECEIPT" };
+    // A receipt needs room on its order, or it parks for a tolerance decision
+    // before anything is looked up; a return needs goods in hand.
+    let fresh;
+    let own = if return_kind {
+        &foreign.own_po
+    } else {
+        fresh = s4_seed_po(
+            reg,
+            t,
+            w,
+            s4,
+            &[(LineMix::StockA, 50, 2), (LineMix::Plain, 50, 3)],
+        )
+        .await;
+        &fresh
+    };
+    // Each case names an id of the other entity and the same place with a
+    // random id; the two refusals must read the same.
+    type Edit = Box<dyn Fn(&mut ReceiptReceiveSpec, Uuid)>;
+    let cases: Vec<(&str, Uuid, Edit)> = vec![
+        ("po", foreign.po, Box::new(|s, id| s.record.po_id = id)),
+        (
+            "po line",
+            foreign.po_line,
+            Box::new(|s, id| s.record.lines[0].po_line_id = id),
+        ),
+        (
+            "warehouse",
+            w.foreign_warehouse,
+            Box::new(|s, id| s.warehouse_id = Some(id)),
+        ),
+        (
+            "location",
+            foreign.location,
+            Box::new(|s, id| s.location_id = Some(id)),
+        ),
+        ("book", foreign.book, Box::new(|s, id| s.book_id = id)),
+    ];
+    for (what, foreign_id, edit) in cases {
+        let make = |id: Uuid| {
+            let mut spec = s4_spec(
+                w,
+                own,
+                Some(w.base),
+                &format!("P25-{n}-{what}"),
+                kind,
+                &[(0, 1), (1, 1)],
+            );
+            edit(&mut spec, id);
+            spec
+        };
+        let before = s4_counts(reg, t).await;
+        let unknown = s4_receive(reg, t, &make(random), &format!("p25-{n}-{what}-u")).await;
+        let other = s4_receive(reg, t, &make(foreign_id), &format!("p25-{n}-{what}-f")).await;
+        let (uc, ur) = refusal(&unknown, &format!("an unknown {what} id"));
+        let (fc, fr) = refusal(&other, &format!("another entity's {what} id"));
+        assert_eq!(uc, "RESOURCE_NOT_FOUND", "{what}: {ur}");
+        assert_eq!(fc, uc, "{what}: the same refusal code");
+        assert_eq!(
+            fr.replace(&foreign_id.to_string(), "ID"),
+            ur.replace(&random.to_string(), "ID"),
+            "{what}: the same wording, so no existence oracle across entities"
+        );
+        s4_check_unchanged(what, &s4_counts(reg, t).await, &before);
+    }
+}
+
+impl P4Scenario {
+    /// The container suite has no proptest, so it walks this space instead: every
+    /// ordered pair of line kinds with two quantity mixes, parked or not, then
+    /// a spread of longer receipts.
+    pub fn all() -> Vec<P4Scenario> {
+        let mut out = Vec::new();
+        for a in 0..5u8 {
+            for b in 0..5u8 {
+                for (qa, qb) in [(1u8, 1u8), (2, 3)] {
+                    for over_tolerance in [false, true] {
+                        out.push(P4Scenario {
+                            lines: vec![(LineMix::from_index(a), qa), (LineMix::from_index(b), qb)],
+                            over_tolerance,
+                        });
+                    }
+                }
+            }
+        }
+        for lines in [
+            [0u8, 1, 2, 3],
+            [3, 2, 1, 0],
+            [0, 0, 1, 1],
+            [2, 4, 0, 1],
+            [4, 3, 2, 4],
+        ] {
+            for over_tolerance in [false, true] {
+                out.push(P4Scenario {
+                    lines: lines
+                        .iter()
+                        .enumerate()
+                        .map(|(i, k)| (LineMix::from_index(*k), 1 + u8::try_from(i).unwrap()))
+                        .collect(),
+                    over_tolerance,
+                });
+            }
+        }
+        out
+    }
+}
+
+impl P5Scenario {
+    /// Every operation sequence of length one to three, with the quantity and
+    /// the line varying by position, then a few longer lives with other prices.
+    pub fn all() -> Vec<P5Scenario> {
+        let mut out = Vec::new();
+        let ops = |codes: &[u8]| -> Vec<(u8, u8, u8)> {
+            codes
+                .iter()
+                .enumerate()
+                .map(|(i, k)| {
+                    (
+                        *k,
+                        u8::try_from(i).unwrap(),
+                        u8::try_from(i * 2 + 1).unwrap(),
+                    )
+                })
+                .collect()
+        };
+        for a in 0..4u8 {
+            out.push(P5Scenario {
+                ops: ops(&[a]),
+                prices: [3, 5, 7, 9],
+            });
+            for b in 0..4u8 {
+                out.push(P5Scenario {
+                    ops: ops(&[a, b]),
+                    prices: [14, 1, 8, 2],
+                });
+                for c in 0..4u8 {
+                    out.push(P5Scenario {
+                        ops: ops(&[a, b, c]),
+                        prices: [6, 11, 4, 13],
+                    });
+                }
+            }
+        }
+        for (codes, prices) in [
+            ([0u8, 0, 1, 1, 2, 1], [9u8, 2, 5, 5]),
+            ([0, 1, 1, 1, 0, 3], [1, 14, 3, 7]),
+            ([2, 1, 0, 1, 2, 0], [4, 4, 12, 6]),
+            ([0, 2, 0, 1, 1, 1], [13, 7, 1, 10]),
+        ] {
+            out.push(P5Scenario {
+                ops: ops(&codes),
+                prices,
+            });
+        }
+        out
+    }
 }

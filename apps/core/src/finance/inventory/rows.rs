@@ -954,7 +954,8 @@ pub async fn insert_layer(
 }
 
 /// The backdate-freeze threshold: the latest `accounting_date` among the
-/// priced-outbound kinds (ISSUE / RETURN_ISSUE / TRANSFER_OUT) already
+/// priced-outbound kinds (ISSUE / RETURN_ISSUE / TRANSFER_OUT /
+/// VENDOR_RETURN) already
 /// folded on this balance resource. A movement dated strictly before it
 /// would retro-change their cost basis — the lane rejects instead of
 /// silently mutating posted COGS.
@@ -970,7 +971,7 @@ pub async fn latest_priced_outbound_date(
             "SELECT MAX(accounting_date)::text AS d FROM inv_stock_movements \
                  WHERE entity_id = $1::uuid AND item_id = $2::uuid \
                  AND warehouse_id = $3::uuid AND location_id = $4::uuid \
-                 AND kind IN ('ISSUE','RETURN_ISSUE','TRANSFER_OUT')",
+                 AND kind IN ('ISSUE','RETURN_ISSUE','TRANSFER_OUT','VENDOR_RETURN')",
             vec![
                 entity_id.to_string().into(),
                 item_id.to_string().into(),

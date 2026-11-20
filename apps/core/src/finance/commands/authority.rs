@@ -661,6 +661,14 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["bill:approve"], false, &[]),
     ),
     (
+        "procurement.receipt.receive",
+        p(
+            &["bill:draft", "journal:post"],
+            false,
+            &["WORK_ITEM", "INV_MOVEMENT"],
+        ),
+    ),
+    (
         "procurement.receipt.record",
         p(&["bill:draft"], false, &["WORK_ITEM"]),
     ),

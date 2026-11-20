@@ -27,7 +27,7 @@
 //! deterministic replay rules.
 //!
 //! Backdating: a movement dated before the latest priced outbound
-//! (issue/return-issue/transfer-out) on the same balance resource is
+//! (issue/return-issue/transfer-out/vendor-return) on the same balance resource is
 //! rejected `backdated_before_issue` — until a reviewed revaluation
 //! workflow exists, the lane never silently reprices previously posted
 //! COGS.
