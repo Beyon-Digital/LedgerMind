@@ -547,10 +547,18 @@ fn approval_kind(row: &ApprovalRow) -> ApprovalKind {
         };
     }
     if op.starts_with("procurement.") {
+        // A purchase order's approval opens that order, where it is decided; any
+        // other procurement approval opens the purchases list.
+        let order = (source == Some("proc_purchase_orders"))
+            .then_some(row.source_id.as_ref())
+            .flatten();
         return ApprovalKind {
             title: "Approve a purchase",
             inline: None,
-            open: open("procurement", None),
+            open: match order {
+                Some(po) => open("purchase_order", Some(po)),
+                None => open("procurement", None),
+            },
         };
     }
     let reopen = op == "close.period.reopen";

@@ -36,6 +36,7 @@ domain_err!(
     crate::finance::reconciliation::service::error::ReconError,
     crate::finance::reporting::sme::error::SmeReportError,
     crate::finance::revenue::error::RevenueError,
+    crate::finance::sales::error::SalesError,
     crate::finance::settlements::error::SettlementError,
     crate::finance::simulation::SimulationError,
     crate::finance::temporal::TemporalError,

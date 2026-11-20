@@ -498,6 +498,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ),
     ("inventory.receipt", p(&["journal:post"], false, &[])),
     (
+        "inventory.replenishment.set",
+        p(&["entity:manage"], false, &[]),
+    ),
+    (
         "inventory.reservation.release",
         p(&["journal:adjust"], false, &[]),
     ),
@@ -520,6 +524,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ),
     (
         "inventory.warehouse.create",
+        p(&["entity:manage"], false, &[]),
+    ),
+    (
+        "inventory.warehouse.deactivate",
         p(&["entity:manage"], false, &[]),
     ),
     ("journal.post", pa(&["journal:post"], true, &[])),
@@ -659,6 +667,14 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     (
         "procurement.receipt.decide_tolerance",
         p(&["bill:approve"], false, &[]),
+    ),
+    (
+        "procurement.receipt.receive",
+        p(
+            &["bill:draft", "journal:post"],
+            false,
+            &["WORK_ITEM", "INV_MOVEMENT"],
+        ),
     ),
     (
         "procurement.receipt.record",
@@ -905,6 +921,50 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     (
         "revenue.schedule.scan",
         p(&["invoice:issue", "journal:adjust"], false, &[]),
+    ),
+    (
+        "sales.delivery.record",
+        p(
+            &["bill:post", "invoice:issue", "journal:post"],
+            false,
+            &["SALES_DELIVERY", "SALES_ORDER", "INV_MOVEMENT"],
+        ),
+    ),
+    (
+        "sales.delivery.return",
+        p(
+            &["bill:post", "invoice:issue", "journal:post"],
+            false,
+            &["SALES_DELIVERY", "SALES_ORDER", "INV_MOVEMENT"],
+        ),
+    ),
+    (
+        "sales.order.cancel",
+        p(&["invoice:draft"], false, &["SALES_ORDER"]),
+    ),
+    (
+        "sales.order.close",
+        p(&["invoice:draft"], false, &["SALES_ORDER"]),
+    ),
+    (
+        "sales.order.confirm",
+        p(&["invoice:draft"], false, &["SALES_ORDER"]),
+    ),
+    (
+        "sales.order.create",
+        p(&["invoice:draft"], false, &["SALES_ORDER"]),
+    ),
+    (
+        "sales.order.invoice",
+        p(
+            &["invoice:draft"],
+            false,
+            &["SALES_ORDER", "COMMERCIAL_DOCUMENT"],
+        ),
+    ),
+    (
+        "sales.order.update",
+        p(&["invoice:draft"], false, &["SALES_ORDER"]),
     ),
     (
         "simulation.scenario.apply",

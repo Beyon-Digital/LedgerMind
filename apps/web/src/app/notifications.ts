@@ -50,8 +50,10 @@ export function openHref(open: NeedOpen | null, ownerId?: string): string | null
         : null;
     case "expense_claims":
       return "/app/tools/expenses";
+    case "purchase_order":
+      return id ? `/app/tools/purchases/${id}` : "/app/tools/purchases";
     case "procurement":
-      return "/app/tools/procurement";
+      return "/app/tools/purchases";
     case "period_close":
       return "/app/tools/close";
     case "journal":

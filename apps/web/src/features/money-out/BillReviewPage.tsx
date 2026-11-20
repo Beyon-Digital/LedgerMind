@@ -22,6 +22,11 @@ import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { getDocumentHeader, listDocumentLines } from "../money-in/api";
 import { useTotalsPreview } from "../money-in/InvoiceTotalsPreview";
 import { LineTaxSection } from "../suite/LineTaxSection";
+import type { ExecutionResult } from "@finops/api-client";
+import { failureMessage, succeeded } from "../suite/api";
+import { BillMatchSection } from "../purchases/BillMatchSection";
+import { postRefusal } from "../purchases/matchErrors";
+import { useBillMatch } from "../purchases/matchData";
 import {
   cancelBill,
   decideBill,
@@ -31,6 +36,10 @@ import {
   submitBill,
   type BillEvent,
 } from "./api";
+
+function isRecordedResult(value: unknown): value is ExecutionResult {
+  return typeof value === "object" && value !== null && "receipt" in value;
+}
 
 function today(): string {
   return new Date().toISOString().slice(0, 10);
@@ -111,6 +120,8 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
     taxHeader?.row_version ?? 0,
     showTax,
   );
+  const match = useBillMatch(billId);
+  const matchPending = match.data?.status === "PENDING_TOLERANCE";
   const vendorName =
     vendors.data?.contacts.find((c) => c.party_id === bill?.party_id)?.name ?? "Vendor on file";
   // Copilot can be asked about this bill once it has loaded (requirement 7.3).
@@ -139,10 +150,15 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
     setBusy(label);
     setNotice("");
     try {
-      await fn();
+      const outcome = await fn();
+      // A command can answer with a recorded refusal (DENIED or FAILED); that is
+      // not a success, so say why instead of reloading as if it had worked.
+      if (isRecordedResult(outcome) && !succeeded(outcome)) {
+        throw new Error(failureMessage(outcome));
+      }
       await refresh();
     } catch (e) {
-      setNotice(queryError(e));
+      setNotice(postRefusal(e, queryError(e)));
     } finally {
       setBusy("");
     }
@@ -277,6 +293,7 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
               ))
             )}
           </CardShell>
+          <BillMatchSection bill={bill} />
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           <CardShell
@@ -365,7 +382,7 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
                     />
                   </FormField>
                   <Button
-                    disabled={!book.data}
+                    disabled={!book.data || matchPending}
                     onClick={() =>
                       void act("post", async () => {
                         // `payables.bill.post` validates expected_version
@@ -397,8 +414,9 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
                     Post to the books
                   </Button>
                   <Text variant="caption" color="tertiary">
-                    Posting issues the bill document and opens the payable — payment stays a
-                    separate step.
+                    {matchPending
+                      ? "This bill's match to the purchase order is waiting for a decision. Approve or reject the match before posting."
+                      : "Posting issues the bill document and opens the payable — payment stays a separate step."}
                   </Text>
                 </>
               ) : null}

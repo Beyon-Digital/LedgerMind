@@ -161,6 +161,7 @@ inventory.item.create	ALWAYS
 inventory.item.update	ALWAYS
 inventory.location.create	ALWAYS
 inventory.receipt	ALWAYS
+inventory.replenishment.set	EXCLUDE
 inventory.reservation.release	PLANNED
 inventory.reserve	PLANNED
 inventory.source_document.register	ALWAYS
@@ -168,6 +169,7 @@ inventory.transfer.cancel	PLANNED
 inventory.transfer.dispatch	PLANNED
 inventory.transfer.receive	ALWAYS
 inventory.warehouse.create	ALWAYS
+inventory.warehouse.deactivate	ALWAYS
 journal.post	GATE_NATIVE
 journal.reverse	EXCLUDE
 migration.activate	EXCLUDE
@@ -224,6 +226,7 @@ procurement.po.mark_paid	EXCLUDE
 procurement.po.retry_commit	PLANNED
 procurement.po.submit	PLANNED
 procurement.receipt.decide_tolerance	EXCLUDE
+procurement.receipt.receive	ALWAYS
 procurement.receipt.record	ALWAYS
 procurement.requisition.cancel	ALWAYS
 procurement.requisition.convert	ALWAYS
@@ -314,6 +317,14 @@ revenue.contract.position	PLANNED
 revenue.credit.issue	ALWAYS
 revenue.recognition.execute	ALWAYS
 revenue.schedule.scan	EXCLUDE
+sales.delivery.record	ALWAYS
+sales.delivery.return	ALWAYS
+sales.order.cancel	ALWAYS
+sales.order.close	ALWAYS
+sales.order.confirm	ALWAYS
+sales.order.create	PLANNED
+sales.order.invoice	PLANNED
+sales.order.update	PLANNED
 simulation.scenario.apply	EXCLUDE
 simulation.scenario.open	PLANNED
 simulation.scenario.post	PLANNED

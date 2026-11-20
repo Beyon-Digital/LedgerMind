@@ -66,7 +66,10 @@ describe("where a notification opens", () => {
       "/app/tools/expenses",
     );
     expect(needItemHref(item({ href_kind: "procurement", id: null }))).toBe(
-      "/app/tools/procurement",
+      "/app/tools/purchases",
+    );
+    expect(needItemHref(item({ href_kind: "purchase_order", id: "po-1" }))).toBe(
+      "/app/tools/purchases/po-1",
     );
     expect(needItemHref(item({ href_kind: "period_close", id: null }))).toBe("/app/tools/close");
     expect(needItemHref(item({ href_kind: "bill", id: null }))).toBe("/app/money/bills");

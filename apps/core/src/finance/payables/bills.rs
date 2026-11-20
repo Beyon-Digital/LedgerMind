@@ -828,6 +828,14 @@ pub async fn post(
     if spec.header_id != bill.header_id {
         return Err(PayableError::forbidden("header_mismatch"));
     }
+    // A bill whose purchase-order match waits for a tolerance decision is not
+    // posted: the match decides what the bill may relieve from goods received
+    // not invoiced. The bill row is locked above and `procurement.match.apply`
+    // takes the same lock first, so a match cannot appear between this check
+    // and the post.
+    if let Some(match_id) = rows::pending_match_for_bill(tx, &entity_id, &bill.bill_id).await? {
+        return Err(PayableError::forbidden(format!("match_pending:{match_id}")));
+    }
     let approval_id = bill
         .approval_id
         .ok_or_else(|| PayableError::dependency("bill_approval_missing"))?;

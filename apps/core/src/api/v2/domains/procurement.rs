@@ -298,6 +298,26 @@ async fn c_procurement_receipt_decide_tolerance(
     .await
 }
 
+async fn c_procurement_receipt_receive(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, "procurement.receipt.receive", |c| {
+        Box::pin(async move {
+            let spec_v = specs::decode_receiptreceivespec(c)?;
+            Ok(crate::finance::procurement::service::receive_receipt(
+                c.registry,
+                c.ctx,
+                c.key(),
+                spec_v,
+            )
+            .await?)
+        })
+    })
+    .await
+}
+
 async fn c_procurement_receipt_record(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -716,6 +736,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/commands/procurement.receipt.decide_tolerance",
             post(c_procurement_receipt_decide_tolerance),
+        )
+        .route(
+            "/api/v2/finance/commands/procurement.receipt.receive",
+            post(c_procurement_receipt_receive),
         )
         .route(
             "/api/v2/finance/commands/procurement.receipt.record",

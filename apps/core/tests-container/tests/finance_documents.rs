@@ -1113,6 +1113,11 @@ async fn quote_fulfillment_and_idempotent_draft() {
             expected_fulfillment_version: fv,
             state: FulfillmentState::Partial,
             quantity_fulfilled: Decimal::new(15, 1),
+            lines: Vec::new(),
+            warehouse_id: None,
+            location_id: None,
+            delivery_date: None,
+            book_id: None,
         },
     )
     .await;
@@ -1128,6 +1133,11 @@ async fn quote_fulfillment_and_idempotent_draft() {
             expected_fulfillment_version: fv2,
             state: FulfillmentState::Fulfilled,
             quantity_fulfilled: Decimal::new(4, 0),
+            lines: Vec::new(),
+            warehouse_id: None,
+            location_id: None,
+            delivery_date: None,
+            book_id: None,
         },
     )
     .await;
@@ -1143,6 +1153,11 @@ async fn quote_fulfillment_and_idempotent_draft() {
             expected_fulfillment_version: fv3,
             state: FulfillmentState::Cancelled,
             quantity_fulfilled: Decimal::ZERO,
+            lines: Vec::new(),
+            warehouse_id: None,
+            location_id: None,
+            delivery_date: None,
+            book_id: None,
         },
     )
     .await;

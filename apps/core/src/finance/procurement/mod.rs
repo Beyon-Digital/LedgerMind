@@ -58,6 +58,7 @@ pub mod error;
 pub mod matching;
 pub mod orders;
 pub mod receipts;
+pub mod receiving;
 pub mod requisitions;
 pub mod rows;
 mod rowutil;

@@ -41,7 +41,7 @@ export interface Page<T> {
   next_cursor: string | null;
 }
 
-async function read<T>(
+export async function read<T>(
   domain: string,
   name: string,
   params: Params = {},
@@ -57,7 +57,7 @@ async function read<T>(
   );
 }
 
-async function readPage<T>(
+export async function readPage<T>(
   domain: string,
   name: string,
   params: Params = {},
@@ -75,7 +75,7 @@ export function newAttemptKey(prefix: string): string {
   return `${prefix}-${globalThis.crypto.randomUUID()}`;
 }
 
-async function command(
+export async function command(
   operation: string,
   payload: JsonRecord,
   key: string,

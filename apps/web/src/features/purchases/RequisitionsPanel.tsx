@@ -1,7 +1,8 @@
-//! `screen.procurement` (expert-workbench) — "Request a purchase": the
-//! small-business front onto `procurement.requisition.create` plus a
-//! requisition list (`procurement/list_requisitions`) whose rows open the
-//! inspector (`procurement/get_requisition`) with its lines and events.
+//! The Requests tab of Purchases — "Request a purchase": the small-business
+//! front onto `procurement.requisition.create` plus a requisition list
+//! (`procurement/list_requisitions`) whose rows open the inspector
+//! (`procurement/get_requisition`) with its lines and events. It was the whole
+//! Procurement page before purchase orders arrived.
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -15,7 +16,6 @@ import {
   BookScopeSelect,
   FactGrid,
   TableCard,
-  Workbench,
   displayMoney,
   fmtDate,
   fmtDateTime,
@@ -35,8 +35,7 @@ import {
   type ProcurementRequisitionRow,
 } from "../../lib/workbench";
 
-const isUuid = (v: string) =>
-  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(v.trim());
+const isUuid = (v: string) => /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(v.trim());
 
 function RequisitionDetail({
   requisitionId,
@@ -148,7 +147,7 @@ function RequisitionDetail({
   );
 }
 
-export function ProcurementPage(): React.JSX.Element {
+export function RequisitionsPanel(): React.JSX.Element {
   const tenant = useActiveTenant();
   const queryClient = useQueryClient();
   const scope = useBookScope();
@@ -236,86 +235,87 @@ export function ProcurementPage(): React.JSX.Element {
   });
 
   return (
-    <Workbench
-      title="Request a purchase"
-      subtitle="Capture a purchase request — it becomes a procurement requisition for approval."
-      scope={<BookScopeSelect scope={scope} />}
-      actions={
-        <Button icon="plus" onClick={() => setShowForm(true)}>
-          New request
-        </Button>
-      }
-    >
-      {receiptInfo ? (
-        <TableCard
-          title="Submitted"
-          columns={[{ label: "", render: () => receiptInfo }]}
-          rows={[1]}
-          getKey={(_, i) => i}
-          emptyTitle=""
-        />
-      ) : null}
-      <TableCard<ProcurementRequisitionRow>
-        title="Requisitions"
-        subtitle="Purchase requests on this book — pick one to inspect its lines and events."
-        columns={[
-          { label: "Requisition", width: "130px", render: (r) => shortId(r.requisition_id) },
-          {
-            label: "State",
-            width: "110px",
-            render: (r) => <Badge tone={statusTone(r.lifecycle)}>{titleCase(r.lifecycle)}</Badge>,
-          },
-          {
-            label: "Est. total",
-            width: "130px",
-            align: "right",
-            render: (r) => displayMoney(r.estimated_total),
-          },
-          { label: "Currency", width: "90px", render: (r) => r.currency },
-          { label: "Needed by", width: "120px", render: (r) => fmtDate(r.needed_by) },
-          { label: "Created", width: "1fr", render: (r) => fmtDateTime(r.created_at) },
-        ]}
-        rows={requisitionRows}
-        getKey={(r) => r.requisition_id}
-        onRowClick={(r) => setInspecting(r.requisition_id)}
-        loading={requisitions.isLoading}
-        error={requisitions.error ? queryError(requisitions.error) : null}
-        onRetry={() => void requisitions.refetch()}
-        emptyTitle="No requisitions"
-        emptyBody="No purchase requests on this book yet — submit one with New request."
-        filter={{
-          search: lookupId,
-          onSearchChange: setLookupId,
-          searchPlaceholder: "Filter by id or state…",
-        }}
-      />
-      {inspecting ? (
-        <RequisitionDetail requisitionId={inspecting} onClose={() => setInspecting(null)} />
-      ) : null}
-      {showForm ? (
-        <FormCard
-          currency={currency}
-          setCurrency={setCurrency}
-          neededBy={neededBy}
-          setNeededBy={setNeededBy}
-          justification={justification}
-          setJustification={setJustification}
-          description={description}
-          setDescription={setDescription}
-          quantity={quantity}
-          setQuantity={setQuantity}
-          unitPrice={unitPrice}
-          setUnitPrice={setUnitPrice}
-          error={submitError}
-          pending={submit.isPending}
-          onSubmit={() => submit.mutate()}
-          onClose={() => {
-            setShowForm(false);
-            setSubmitError(null);
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <BookScopeSelect scope={scope} />
+        <div className="ml-auto">
+          <Button icon="plus" onClick={() => setShowForm(true)}>
+            New request
+          </Button>
+        </div>
+      </div>
+      <div className="lm-wb-body">
+        {receiptInfo ? (
+          <TableCard
+            title="Submitted"
+            columns={[{ label: "", render: () => receiptInfo }]}
+            rows={[1]}
+            getKey={(_, i) => i}
+            emptyTitle=""
+          />
+        ) : null}
+        <TableCard<ProcurementRequisitionRow>
+          title="Requisitions"
+          subtitle="Purchase requests on this book — pick one to inspect its lines and events."
+          columns={[
+            { label: "Requisition", width: "130px", render: (r) => shortId(r.requisition_id) },
+            {
+              label: "State",
+              width: "110px",
+              render: (r) => <Badge tone={statusTone(r.lifecycle)}>{titleCase(r.lifecycle)}</Badge>,
+            },
+            {
+              label: "Est. total",
+              width: "130px",
+              align: "right",
+              render: (r) => displayMoney(r.estimated_total),
+            },
+            { label: "Currency", width: "90px", render: (r) => r.currency },
+            { label: "Needed by", width: "120px", render: (r) => fmtDate(r.needed_by) },
+            { label: "Created", width: "1fr", render: (r) => fmtDateTime(r.created_at) },
+          ]}
+          rows={requisitionRows}
+          getKey={(r) => r.requisition_id}
+          onRowClick={(r) => setInspecting(r.requisition_id)}
+          loading={requisitions.isLoading}
+          error={requisitions.error ? queryError(requisitions.error) : null}
+          onRetry={() => void requisitions.refetch()}
+          emptyTitle="No requisitions"
+          emptyBody="No purchase requests on this book yet — submit one with New request."
+          filter={{
+            search: lookupId,
+            onSearchChange: setLookupId,
+            searchPlaceholder: "Filter by id or state…",
           }}
         />
-      ) : null}
-    </Workbench>
+        {inspecting ? (
+          <RequisitionDetail requisitionId={inspecting} onClose={() => setInspecting(null)} />
+        ) : null}
+        {showForm ? (
+          <FormCard
+            currency={currency}
+            setCurrency={setCurrency}
+            neededBy={neededBy}
+            setNeededBy={setNeededBy}
+            justification={justification}
+            setJustification={setJustification}
+            description={description}
+            setDescription={setDescription}
+            quantity={quantity}
+            setQuantity={setQuantity}
+            unitPrice={unitPrice}
+            setUnitPrice={setUnitPrice}
+            error={submitError}
+            pending={submit.isPending}
+            onSubmit={() => submit.mutate()}
+            onClose={() => {
+              setShowForm(false);
+              setSubmitError(null);
+            }}
+          />
+        ) : null}
+      </div>
+    </div>
   );
 }
 

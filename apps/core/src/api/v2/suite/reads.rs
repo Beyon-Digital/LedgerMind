@@ -23,6 +23,9 @@ use serde_json::{json, Map, Value};
 
 use crate::api::v2::wire::{self, ApiErr, ReadCtx};
 use crate::finance::authorization::capability as cap;
+use crate::finance::commercial::master_data::account_roles;
+use crate::finance::commercial::master_data::types::AccountRole;
+use crate::finance::inventory::{turnaround, turnaround_data};
 use crate::AppState;
 
 pub static READS: &[(&str, &str, &str)] = &[
@@ -95,6 +98,106 @@ pub static READS: &[(&str, &str, &str)] = &[
         "inventory",
         "list_items",
         "/api/v2/finance/reads/inventory/list_items",
+    ),
+    (
+        "inventory",
+        "list_warehouses",
+        "/api/v2/finance/reads/inventory/list_warehouses",
+    ),
+    (
+        "inventory",
+        "list_locations",
+        "/api/v2/finance/reads/inventory/list_locations",
+    ),
+    (
+        "inventory",
+        "stock_defaults",
+        "/api/v2/finance/reads/inventory/stock_defaults",
+    ),
+    (
+        "procurement",
+        "list_pos",
+        "/api/v2/finance/reads/procurement/list_pos",
+    ),
+    (
+        "procurement",
+        "list_po_lines",
+        "/api/v2/finance/reads/procurement/list_po_lines",
+    ),
+    (
+        "procurement",
+        "list_receipts",
+        "/api/v2/finance/reads/procurement/list_receipts",
+    ),
+    (
+        "procurement",
+        "list_receipt_lines",
+        "/api/v2/finance/reads/procurement/list_receipt_lines",
+    ),
+    (
+        "procurement",
+        "list_matches",
+        "/api/v2/finance/reads/procurement/list_matches",
+    ),
+    (
+        "procurement",
+        "list_match_lines",
+        "/api/v2/finance/reads/procurement/list_match_lines",
+    ),
+    (
+        "procurement",
+        "match_policy",
+        "/api/v2/finance/reads/procurement/match_policy",
+    ),
+    (
+        "sales",
+        "list_orders",
+        "/api/v2/finance/reads/sales/list_orders",
+    ),
+    (
+        "sales",
+        "get_order",
+        "/api/v2/finance/reads/sales/get_order",
+    ),
+    (
+        "sales",
+        "list_deliveries",
+        "/api/v2/finance/reads/sales/list_deliveries",
+    ),
+    (
+        "sales",
+        "get_delivery",
+        "/api/v2/finance/reads/sales/get_delivery",
+    ),
+    (
+        "sales",
+        "invoice_fulfilment",
+        "/api/v2/finance/reads/sales/invoice_fulfilment",
+    ),
+    (
+        "inventory",
+        "reorder_suggestions",
+        "/api/v2/finance/reads/inventory/reorder_suggestions",
+    ),
+    (
+        "inventory",
+        "turnaround",
+        "/api/v2/finance/reads/inventory/turnaround",
+    ),
+    (
+        "inventory",
+        "stock_aging",
+        "/api/v2/finance/reads/inventory/stock_aging",
+    ),
+    (
+        "sales",
+        "order_cycle",
+        "/api/v2/finance/reads/sales/order_cycle",
+    ),
+    (
+        "procurement",
+        "po_cycle",
+        "/api/v2/finance/reads/procurement/po_cycle",
     ),
     (
         "projects",
@@ -343,6 +446,618 @@ WHERE i.entity_id = $1::uuid
 LIMIT $6
 "#,
     order: "sku, item_id",
+};
+/// Warehouses of one entity with their location count and on-hand value.
+/// The value is cast to `numeric(28,4)` before the text cast so an empty
+/// warehouse reads `0.0000`, the same four-digit form `format_money` gives.
+pub const Q_LIST_WAREHOUSES: ReadSql = ReadSql {
+    name: "list_warehouses",
+    sql: r#"
+SELECT w.warehouse_id::text AS warehouse_id, w.code, w.name, w.lifecycle, w.row_version,
+       (SELECT COUNT(*) FROM inv_locations l
+         WHERE l.entity_id = w.entity_id AND l.warehouse_id = w.warehouse_id) AS location_count,
+       COALESCE((SELECT SUM(b.value) FROM inv_stock_balances b
+                  WHERE b.entity_id = w.entity_id AND b.warehouse_id = w.warehouse_id), 0)
+         ::numeric(28,4)::text AS on_hand_value
+FROM inv_warehouses w
+WHERE w.entity_id = $1::uuid
+  AND ($2::text IS NULL OR w.lifecycle = $2::text)
+  AND ($3::text IS NULL OR (w.code, w.warehouse_id::text) > ($3::text, $4::text))
+ORDER BY w.code, w.warehouse_id::text
+LIMIT $5
+"#,
+    order: "code, warehouse_id",
+};
+/// Locations of one entity, optionally of one warehouse, with the warehouse's
+/// code and name so a table never shows an id.
+pub const Q_LIST_LOCATIONS: ReadSql = ReadSql {
+    name: "list_locations",
+    sql: r#"
+SELECT l.location_id::text AS location_id, l.warehouse_id::text AS warehouse_id,
+       w.code AS warehouse_code, w.name AS warehouse_name,
+       l.code, l.is_default, l.lifecycle, l.row_version
+FROM inv_locations l
+JOIN inv_warehouses w ON w.warehouse_id = l.warehouse_id AND w.entity_id = l.entity_id
+WHERE l.entity_id = $1::uuid
+  AND ($2::text IS NULL OR l.warehouse_id = $2::uuid)
+  AND ($3::text IS NULL OR l.lifecycle = $3::text)
+  AND ($4::text IS NULL OR (w.code, l.code, l.location_id::text) > ($4::text, $5::text, $6::text))
+ORDER BY w.code, l.code, l.location_id::text
+LIMIT $7
+"#,
+    order: "warehouse_code, code, location_id",
+};
+/// The active costing policy of one (entity, book), if any.
+pub const Q_STOCK_COSTING_POLICY: ReadSql = ReadSql {
+    name: "stock_costing_policy",
+    sql: r#"
+SELECT p.policy_id::text AS policy_id, p.method, p.version, p.effective_from::text AS effective_from
+FROM inv_costing_policies p
+WHERE p.entity_id = $1::uuid AND p.book_id = $2::uuid AND p.is_active
+LIMIT 1
+"#,
+    order: "policy_id",
+};
+/// The chart account a role resolved to, shown by number and name.
+pub const Q_STOCK_ACCOUNT: ReadSql = ReadSql {
+    name: "stock_account",
+    sql: r#"
+SELECT a.id::text AS account_id, a.account_number, a.account_name
+FROM chart_of_accounts a
+WHERE a.id = $1::uuid
+"#,
+    order: "account_id",
+};
+/// Purchase orders of one entity, newest first, each with its vendor's name and
+/// how far receipt and billing have got. The progress counts are lines, not
+/// quantities, so orders that mix units still read honestly: a line is received
+/// when something net of returns has arrived and nothing is left to wait for
+/// (cancelled quantity counts as settled), and billed when what was billed
+/// covers what is held. The vendor name is joined within the order's own
+/// entity, so a party id that belongs to another entity shows no name.
+pub const Q_LIST_POS: ReadSql = ReadSql {
+    name: "list_pos",
+    sql: r#"
+SELECT p.po_id::text AS po_id, p.po_ref, p.party_id::text AS party_id,
+       v.display_name AS vendor_name, p.currency,
+       p.committed_total::text AS committed_total, p.lifecycle, p.billing_state,
+       p.approval_id::text AS approval_id, p.book_id::text AS book_id,
+       s.line_count, s.lines_received, s.lines_billed,
+       p.row_version, p.created_at
+FROM proc_purchase_orders p
+LEFT JOIN parties v ON v.party_id = p.party_id AND v.entity_id = p.entity_id
+CROSS JOIN LATERAL (
+    SELECT COUNT(*) AS line_count,
+           COUNT(*) FILTER (
+               WHERE x.received_qty - x.returned_qty > 0
+                 AND x.ordered_qty - (x.received_qty - x.returned_qty) - x.cancelled_qty <= 0
+           ) AS lines_received,
+           COUNT(*) FILTER (
+               WHERE x.received_qty - x.returned_qty > 0
+                 AND x.billed_qty >= x.received_qty - x.returned_qty
+           ) AS lines_billed
+    FROM proc_po_lines x
+    WHERE x.po_id = p.po_id AND x.entity_id = p.entity_id
+) s
+WHERE p.entity_id = $1::uuid
+  AND ($2::text IS NULL OR p.lifecycle = $2::text)
+  AND ($3::text IS NULL OR p.party_id = $3::uuid)
+  AND ($4::text IS NULL OR p.po_id = $4::uuid)
+  AND ($5::text IS NULL OR p.po_ref ILIKE $5::text OR v.display_name ILIKE $5::text)
+  AND ($6::text IS NULL OR (p.created_at, p.po_id) < ($6::timestamptz, $7::uuid))
+ORDER BY p.created_at DESC, p.po_id DESC
+LIMIT $8
+"#,
+    order: "created_at DESC, po_id DESC",
+};
+/// A NUMERIC as plain decimal text with no trailing zeros ("10", "5.5", "0"),
+/// which `trim_scale` does on PostgreSQL 13 and later; the container suite runs
+/// an older server, so the two trailing-zero rules are spelled out.
+macro_rules! plain_decimal {
+    ($expr:literal) => {
+        concat!(
+            "regexp_replace(regexp_replace((",
+            $expr,
+            ")::text, '(\\.[0-9]*[1-9])0+$', '\\1'), '\\.0+$', '')"
+        )
+    };
+}
+
+/// The lines of one purchase order with exact quantities and unit prices (the
+/// generated `get_po` rounds a unit price to money's four places), the item and
+/// account by name, and whether the item is tracked in stock. Quantities are
+/// plain decimal text with no trailing zeros; money is four places.
+pub const Q_LIST_PO_LINES: ReadSql = ReadSql {
+    name: "list_po_lines",
+    sql: concat!(
+        r#"
+SELECT l.po_line_id::text AS po_line_id, l.seq, l.line_kind, l.description,
+       l.catalog_item_id::text AS catalog_item_id, c.sku AS item_sku, c.label AS item_name,
+       COALESCE(c.inv_item_id IS NOT NULL, false) AS stock_linked,
+       c.inv_item_id::text AS stock_item_id,
+       l.uom_code,
+       "#,
+        plain_decimal!("l.ordered_qty"),
+        " AS ordered_qty,\n       ",
+        plain_decimal!("l.unit_price"),
+        " AS unit_price,\n       l.extended_amount::text AS extended_amount,\n       ",
+        plain_decimal!("l.received_qty"),
+        " AS received_qty,\n       ",
+        plain_decimal!("l.returned_qty"),
+        " AS returned_qty,\n       ",
+        plain_decimal!("l.received_qty - l.returned_qty"),
+        " AS net_received,\n       ",
+        plain_decimal!(
+            "GREATEST(l.ordered_qty - (l.received_qty - l.returned_qty) - l.cancelled_qty, 0)"
+        ),
+        " AS outstanding,\n       ",
+        plain_decimal!("l.billed_qty"),
+        " AS billed_qty,\n       l.billed_value::text AS billed_value,\n       ",
+        plain_decimal!("l.cancelled_qty"),
+        " AS cancelled_qty,\n       ",
+        plain_decimal!("l.over_tolerance_pct"),
+        " AS over_tolerance_pct,\n       ",
+        plain_decimal!(
+            "COALESCE((SELECT SUM(CASE r.doc_kind WHEN 'RETURN' THEN -x.quantity ELSE x.quantity END) \
+             FROM proc_receipt_lines x \
+             JOIN proc_receipts r ON r.receipt_id = x.receipt_id AND r.entity_id = x.entity_id \
+             WHERE x.po_line_id = l.po_line_id AND x.entity_id = l.entity_id \
+               AND r.lifecycle = 'POSTED' \
+               AND EXISTS (SELECT 1 FROM inv_source_documents d \
+                            WHERE d.entity_id = r.entity_id \
+                              AND d.kind IN ('PURCHASE_RECEIPT', 'VENDOR_RETURN') \
+                              AND d.external_ref = CASE r.doc_kind WHEN 'RETURN' \
+                                    THEN 'proc-return:' ELSE 'proc-receipt:' END \
+                                  || r.receipt_id::text)), 0)"
+        ),
+        r#" AS grni_qty,
+       l.account_id::text AS account_id, a.account_number, a.account_name
+FROM proc_po_lines l
+LEFT JOIN catalog_items c ON c.catalog_item_id = l.catalog_item_id AND c.entity_id = l.entity_id
+LEFT JOIN chart_of_accounts a ON a.id = l.account_id
+WHERE l.entity_id = $1::uuid
+  AND l.po_id = $2::uuid
+  AND ($3::text IS NULL OR l.seq > $3::int)
+ORDER BY l.seq
+LIMIT $4
+"#
+    ),
+    order: "seq",
+};
+/// Receipt, service-acceptance and return documents of one entity, newest
+/// first, with their order, vendor, value and whether the receipt's stock lines
+/// have been put into stock (a `PURCHASE_RECEIPT` source document exists for
+/// `proc-receipt:<receipt_id>`, the reference `matching::stock::receive` binds).
+/// `stocked` also holds for a receipt processed with nothing to put into stock
+/// (its goods are not stock items, or it is services only); `stock_movement_count`
+/// is how many stock movements it wrote, so a screen can tell "in stock" from
+/// "recorded in the books only". `goods_line_count` tells a screen whether
+/// either means anything: a receipt of services only has no stock to put away.
+pub const Q_LIST_RECEIPTS: ReadSql = ReadSql {
+    name: "list_receipts",
+    sql: r#"
+SELECT r.receipt_id::text AS receipt_id, r.po_id::text AS po_id, p.po_ref,
+       p.party_id::text AS party_id, v.display_name AS vendor_name,
+       r.doc_kind, r.receipt_ref, r.doc_date::text AS doc_date, r.lifecycle,
+       (SELECT COUNT(*) FROM proc_receipt_lines l
+         WHERE l.receipt_id = r.receipt_id AND l.entity_id = r.entity_id) AS line_count,
+       (SELECT COUNT(*) FROM proc_receipt_lines l
+         WHERE l.receipt_id = r.receipt_id AND l.entity_id = r.entity_id
+           AND l.kind = 'GOODS_RECEIPT') AS goods_line_count,
+       COALESCE((SELECT SUM(l.value_amount) FROM proc_receipt_lines l
+                  WHERE l.receipt_id = r.receipt_id AND l.entity_id = r.entity_id), 0)
+         ::numeric(28,4)::text AS total_value,
+       p.currency,
+       EXISTS (SELECT 1 FROM inv_source_documents d
+                WHERE d.entity_id = r.entity_id AND d.kind = 'PURCHASE_RECEIPT'
+                  AND d.external_ref = 'proc-receipt:' || r.receipt_id::text) AS stocked,
+       (SELECT COUNT(*) FROM inv_stock_movements m
+          JOIN inv_source_documents d ON d.source_document_id = m.source_document_id
+         WHERE m.entity_id = r.entity_id AND d.entity_id = r.entity_id
+           AND d.kind = 'PURCHASE_RECEIPT'
+           AND d.external_ref = 'proc-receipt:' || r.receipt_id::text) AS stock_movement_count,
+       r.created_at
+FROM proc_receipts r
+JOIN proc_purchase_orders p ON p.po_id = r.po_id AND p.entity_id = r.entity_id
+LEFT JOIN parties v ON v.party_id = p.party_id AND v.entity_id = p.entity_id
+WHERE r.entity_id = $1::uuid
+  AND ($2::text IS NULL OR r.po_id = $2::uuid)
+  AND ($3::text IS NULL OR r.doc_date >= $3::date)
+  AND ($4::text IS NULL OR r.doc_date <= $4::date)
+  AND ($5::text IS NULL OR r.doc_kind = $5::text)
+  AND ($6::text IS NULL OR (r.doc_date, r.receipt_id) < ($6::date, $7::uuid))
+ORDER BY r.doc_date DESC, r.receipt_id DESC
+LIMIT $8
+"#,
+    order: "doc_date DESC, receipt_id DESC",
+};
+/// Posted goods receipts and service acceptances of one order that can still
+/// fund a bill, with how much of each has been matched to a bill already
+/// (`consumed`) and what is left (`free`): the choices of a three-way match.
+/// Plain decimal text with no trailing zeros.
+pub const Q_LIST_RECEIPT_LINES: ReadSql = ReadSql {
+    name: "list_receipt_lines",
+    sql: concat!(
+        r#"
+SELECT rl.receipt_line_id::text AS receipt_line_id, rl.po_line_id::text AS po_line_id,
+       r.receipt_id::text AS receipt_id, r.receipt_ref, r.doc_date::text AS doc_date,
+       rl.seq, rl.kind,
+       "#,
+        plain_decimal!("rl.quantity"),
+        " AS quantity,\n       ",
+        plain_decimal!("COALESCE(u.used, 0)"),
+        " AS consumed,\n       ",
+        plain_decimal!("rl.quantity - COALESCE(u.used, 0)"),
+        r#" AS free
+FROM proc_receipt_lines rl
+JOIN proc_receipts r ON r.receipt_id = rl.receipt_id AND r.entity_id = rl.entity_id
+LEFT JOIN LATERAL (
+    SELECT SUM(c.qty) AS used FROM proc_match_consumptions c
+    WHERE c.receipt_line_id = rl.receipt_line_id AND c.entity_id = rl.entity_id
+) u ON true
+WHERE rl.entity_id = $1::uuid
+  AND r.po_id = $2::uuid
+  AND r.doc_kind = 'RECEIPT' AND r.lifecycle = 'POSTED'
+  AND rl.kind IN ('GOODS_RECEIPT', 'SERVICE_ACCEPTANCE')
+  AND ($3::text IS NULL OR (r.doc_date, r.receipt_id::text, rl.seq) > ($3::date, $4::text, $5::int))
+ORDER BY r.doc_date, r.receipt_id::text, rl.seq
+LIMIT $6
+"#
+    ),
+    order: "doc_date, receipt_id, seq",
+};
+/// Matches of bills to purchase orders, newest first: one row per bill (a bill
+/// is matched once), with the bill's reference, vendor and total, how many of
+/// its lines were checked and how many fell outside the tolerance, and the
+/// orders it was matched to. `bill_id` narrows to one bill, `po_id` to the
+/// matches that touch one order, `status` to one state.
+pub const Q_LIST_MATCHES: ReadSql = ReadSql {
+    name: "list_matches",
+    sql: r#"
+SELECT m.match_id::text AS match_id, m.bill_id::text AS bill_id, m.status,
+       m.work_item_id::text AS work_item_id,
+       b.vendor_reference, v.display_name AS vendor_name, b.currency,
+       b.declared_total::text AS declared_total, b.lifecycle AS bill_lifecycle,
+       s.line_count, s.breach_count, s.po_ids,
+       m.decided_by_id::text AS decided_by_id, m.created_at, m.updated_at
+FROM proc_match_links m
+JOIN ap_bills b ON b.bill_id = m.bill_id AND b.entity_id = m.entity_id
+LEFT JOIN parties v ON v.party_id = b.party_id AND v.entity_id = b.entity_id
+CROSS JOIN LATERAL (
+    SELECT COUNT(*) AS line_count,
+           COUNT(*) FILTER (WHERE l.tolerance_state = 'BREACH') AS breach_count,
+           COALESCE(jsonb_agg(DISTINCT l.po_id::text), '[]'::jsonb) AS po_ids
+    FROM proc_match_lines l
+    WHERE l.match_id = m.match_id AND l.entity_id = m.entity_id
+) s
+WHERE m.entity_id = $1::uuid
+  AND ($2::text IS NULL OR m.bill_id = $2::uuid)
+  AND ($3::text IS NULL OR EXISTS (
+        SELECT 1 FROM proc_match_lines l
+        WHERE l.match_id = m.match_id AND l.entity_id = m.entity_id AND l.po_id = $3::uuid))
+  AND ($4::text IS NULL OR m.status = $4::text)
+  AND ($5::text IS NULL OR (m.created_at, m.match_id) < ($5::timestamptz, $6::uuid))
+ORDER BY m.created_at DESC, m.match_id DESC
+LIMIT $7
+"#,
+    order: "created_at DESC, match_id DESC",
+};
+/// The lines of one match: the bill line and the order line it was bound to,
+/// what the bill claimed and what receipts funded, and the quantity and price
+/// variance with the verdict against the tolerance policy that applied. Plain
+/// decimal text with no trailing zeros; percentages are percent.
+pub const Q_LIST_MATCH_LINES: ReadSql = ReadSql {
+    name: "list_match_lines",
+    sql: concat!(
+        r#"
+SELECT l.match_line_id::text AS match_line_id, l.seq, l.mode,
+       l.bill_line_id::text AS bill_line_id, bl.description AS bill_description,
+       l.po_id::text AS po_id, p.po_ref, l.po_line_id::text AS po_line_id,
+       pl.seq AS po_line_seq, pl.description AS po_description,
+       "#,
+        plain_decimal!("l.declared_qty"),
+        " AS declared_qty,\n       ",
+        plain_decimal!("l.billed_qty"),
+        " AS billed_qty,\n       ",
+        plain_decimal!("l.qty_variance"),
+        " AS qty_variance,\n       ",
+        plain_decimal!("l.qty_variance_pct"),
+        " AS qty_variance_pct,\n       ",
+        plain_decimal!("l.po_unit_price"),
+        " AS po_unit_price,\n       ",
+        plain_decimal!("l.bill_unit_price"),
+        " AS bill_unit_price,\n       ",
+        plain_decimal!("l.price_variance"),
+        " AS price_variance,\n       ",
+        plain_decimal!("l.price_variance_pct"),
+        r#" AS price_variance_pct,
+       l.po_basis_amount::text AS po_basis_amount,
+       l.bill_basis_amount::text AS bill_basis_amount, l.tolerance_state
+FROM proc_match_lines l
+JOIN proc_po_lines pl ON pl.po_line_id = l.po_line_id AND pl.entity_id = l.entity_id
+JOIN proc_purchase_orders p ON p.po_id = l.po_id AND p.entity_id = l.entity_id
+LEFT JOIN commercial_lines_v2 bl ON bl.line_id = l.bill_line_id AND bl.entity_id = l.entity_id
+WHERE l.entity_id = $1::uuid
+  AND l.match_id = $2::uuid
+  AND ($3::text IS NULL OR l.seq > $3::int)
+ORDER BY l.seq
+LIMIT $4
+"#
+    ),
+    order: "seq",
+};
+/// The tolerance policy a match is judged by: the active one of the book if it
+/// has one, else the entity-wide one. No row means no policy, and with none
+/// every variance falls outside tolerance. Percentages are plain decimal text.
+pub const Q_MATCH_POLICY: ReadSql = ReadSql {
+    name: "match_policy",
+    sql: concat!(
+        r#"
+SELECT "#,
+        plain_decimal!("p.price_tolerance_pct"),
+        " AS price_tolerance_pct,\n       ",
+        plain_decimal!("p.qty_tolerance_pct"),
+        r#" AS qty_tolerance_pct,
+       CASE WHEN p.book_id = '00000000-0000-0000-0000-000000000000'::uuid
+            THEN 'ENTITY' ELSE 'BOOK' END AS scope,
+       p.revision
+FROM proc_match_policies p
+WHERE p.entity_id = $1::uuid AND p.status = 'ACTIVE'
+  AND (p.book_id = '00000000-0000-0000-0000-000000000000'::uuid
+       OR ($2::text IS NOT NULL AND p.book_id = $2::uuid))
+ORDER BY (p.book_id = '00000000-0000-0000-0000-000000000000'::uuid), p.revision DESC
+LIMIT 1
+"#
+    ),
+    order: "revision DESC",
+};
+/// Sales orders of one entity, newest first, each with its customer's and
+/// warehouse's name and how many lines are fully delivered. A line is delivered
+/// when the customer holds something net of returns and nothing is left to wait
+/// for (cancelled quantity counts as settled). The customer and warehouse names
+/// are joined within the order's own entity, so an id of another entity shows no
+/// name. `sales_order_id` narrows to one order, which is how the order page gets
+/// its header.
+pub const Q_LIST_ORDERS: ReadSql = ReadSql {
+    name: "list_orders",
+    sql: r#"
+SELECT o.sales_order_id::text AS sales_order_id, o.order_number, o.order_ref,
+       o.party_id::text AS party_id, c.display_name AS customer_name, o.currency,
+       o.order_date::text AS order_date, o.requested_date::text AS requested_date,
+       o.lifecycle, o.reserve_stock, o.warehouse_id::text AS warehouse_id,
+       w.name AS warehouse_name, o.book_id::text AS book_id,
+       o.ordered_total::text AS ordered_total, o.memo,
+       s.line_count, s.lines_delivered,
+       o.confirmed_at, o.closed_at, o.row_version, o.created_at
+FROM sales_orders o
+LEFT JOIN parties c ON c.party_id = o.party_id AND c.entity_id = o.entity_id
+LEFT JOIN inv_warehouses w ON w.warehouse_id = o.warehouse_id AND w.entity_id = o.entity_id
+CROSS JOIN LATERAL (
+    SELECT COUNT(*) AS line_count,
+           COUNT(*) FILTER (
+               WHERE x.delivered_qty - x.returned_qty > 0
+                 AND x.ordered_qty - x.cancelled_qty - (x.delivered_qty - x.returned_qty) <= 0
+           ) AS lines_delivered
+    FROM sales_order_lines x
+    WHERE x.sales_order_id = o.sales_order_id AND x.entity_id = o.entity_id
+) s
+WHERE o.entity_id = $1::uuid
+  AND ($2::text IS NULL OR o.lifecycle = $2::text)
+  AND ($3::text IS NULL OR o.party_id = $3::uuid)
+  AND ($4::text IS NULL OR o.sales_order_id = $4::uuid)
+  AND ($5::text IS NULL OR o.order_number ILIKE $5::text OR o.order_ref ILIKE $5::text
+       OR c.display_name ILIKE $5::text)
+  AND ($6::text IS NULL OR (o.created_at, o.sales_order_id) < ($6::timestamptz, $7::uuid))
+ORDER BY o.created_at DESC, o.sales_order_id DESC
+LIMIT $8
+"#,
+    order: "created_at DESC, sales_order_id DESC",
+};
+/// The lines of one sales order with exact quantities and unit prices, the item
+/// by name, whether its catalog item is tracked in stock, and what is still
+/// reserved for the line, how much live (`DRAFT` and `ISSUED`) invoices already
+/// bill and how much of what the customer holds is not billed yet. Quantities
+/// are plain decimal text with no trailing zeros; money is four places.
+pub const Q_LIST_ORDER_LINES: ReadSql = ReadSql {
+    name: "list_order_lines",
+    sql: concat!(
+        r#"
+SELECT l.sales_line_id::text AS sales_line_id, l.seq,
+       l.catalog_item_id::text AS catalog_item_id, c.sku AS item_sku, c.label AS item_name,
+       COALESCE(c.inv_item_id IS NOT NULL, false) AS stock_linked,
+       l.inv_item_id::text AS inv_item_id, l.description, l.uom_code,
+       "#,
+        plain_decimal!("l.ordered_qty"),
+        " AS ordered_qty,\n       ",
+        plain_decimal!("l.base_qty_per_uom"),
+        " AS base_qty_per_uom,\n       ",
+        plain_decimal!("l.unit_price"),
+        " AS unit_price,\n       ",
+        plain_decimal!("l.discount_percent"),
+        " AS discount_percent,\n       l.tax_code, l.extended_amount::text AS extended_amount,\n       ",
+        plain_decimal!("l.delivered_qty"),
+        " AS delivered_qty,\n       ",
+        plain_decimal!("l.returned_qty"),
+        " AS returned_qty,\n       ",
+        plain_decimal!("l.cancelled_qty"),
+        " AS cancelled_qty,\n       ",
+        plain_decimal!("l.delivered_qty - l.returned_qty"),
+        " AS net_delivered,\n       ",
+        plain_decimal!("l.ordered_qty - l.cancelled_qty - (l.delivered_qty - l.returned_qty)"),
+        " AS outstanding,\n       l.reservation_id::text AS reservation_id, r.state AS reservation_state,\n       ",
+        plain_decimal!("COALESCE(r.qty_outstanding, 0)"),
+        " AS reserved_qty,\n       ",
+        plain_decimal!("inv.qty"),
+        " AS invoiced_qty,\n       ",
+        plain_decimal!("GREATEST(l.delivered_qty - l.returned_qty - inv.qty, 0)"),
+        r#" AS invoiceable_qty
+FROM sales_order_lines l
+LEFT JOIN catalog_items c ON c.catalog_item_id = l.catalog_item_id AND c.entity_id = l.entity_id
+LEFT JOIN inv_reservations r ON r.reservation_id = l.reservation_id AND r.entity_id = l.entity_id
+CROSS JOIN LATERAL (
+    SELECT COALESCE(SUM(il.quantity), 0) AS qty
+    FROM commercial_lines_v2 il
+    JOIN commercial_headers_v2 ih ON ih.header_id = il.header_id
+    WHERE il.entity_id = l.entity_id
+      AND il.source_line_ref LIKE 'sales-line:%'
+      AND il.source_line_ref = 'sales-line:' || l.sales_line_id::text
+      AND ih.document_kind = 'INVOICE' AND ih.status IN ('DRAFT', 'ISSUED')
+) inv
+WHERE l.entity_id = $1::uuid
+  AND l.sales_order_id = $2::uuid
+  AND ($3::text IS NULL OR l.seq > $3::int)
+ORDER BY l.seq
+LIMIT $4
+"#
+    ),
+    order: "seq",
+};
+/// Deliveries and delivery returns of one entity, newest first, each with its
+/// order number, customer and warehouse by name, how many lines it has and the
+/// value it moved. The names are joined within the delivery's own entity, so an
+/// id of another entity shows no name. A delivery of an invoice names the invoice
+/// and its customer instead of an order. `$2` is the owner: a sales order or an
+/// invoice's header. `delivery_id` narrows to one delivery, which is how the
+/// delivery page gets its header.
+pub const Q_LIST_DELIVERIES: ReadSql = ReadSql {
+    name: "list_deliveries",
+    sql: r#"
+SELECT d.delivery_id::text AS delivery_id, d.doc_kind, d.source_kind,
+       d.sales_order_id::text AS sales_order_id, o.order_number,
+       d.header_id::text AS header_id,
+       COALESCE(ih.document_number, ih.temporary_ref) AS invoice_number,
+       c.display_name AS customer_name,
+       d.returns_delivery_id::text AS returns_delivery_id, d.delivery_ref,
+       d.delivery_date::text AS delivery_date, d.warehouse_id::text AS warehouse_id,
+       w.name AS warehouse_name, d.book_id::text AS book_id,
+       s.line_count, s.total_value::text AS total_value, d.created_at
+FROM sales_deliveries d
+LEFT JOIN sales_orders o ON o.sales_order_id = d.sales_order_id AND o.entity_id = d.entity_id
+LEFT JOIN commercial_headers_v2 ih ON ih.header_id = d.header_id AND ih.entity_id = d.entity_id
+LEFT JOIN parties c ON c.party_id = COALESCE(o.party_id, ih.party_id) AND c.entity_id = d.entity_id
+LEFT JOIN inv_warehouses w ON w.warehouse_id = d.warehouse_id AND w.entity_id = d.entity_id
+CROSS JOIN LATERAL (
+    SELECT COUNT(*) AS line_count, COALESCE(SUM(x.value), 0) AS total_value
+    FROM sales_delivery_lines x
+    WHERE x.delivery_id = d.delivery_id AND x.entity_id = d.entity_id
+) s
+WHERE d.entity_id = $1::uuid
+  AND ($2::text IS NULL OR d.sales_order_id = $2::uuid OR d.header_id = $2::uuid)
+  AND ($3::text IS NULL OR d.doc_kind = $3::text)
+  AND ($4::text IS NULL OR d.delivery_id = $4::uuid)
+  AND ($5::text IS NULL OR d.delivery_date >= $5::date)
+  AND ($6::text IS NULL OR d.delivery_date <= $6::date)
+  AND ($7::text IS NULL OR (d.created_at, d.delivery_id) < ($7::timestamptz, $8::uuid))
+ORDER BY d.created_at DESC, d.delivery_id DESC
+LIMIT $9
+"#,
+    order: "created_at DESC, delivery_id DESC",
+};
+/// The lines of one delivery with the item and location by name, exact
+/// quantities, the value that moved and how much of it later returns took back.
+/// A return line names the delivery line it corrects. A line of an invoice's
+/// delivery takes its description, unit and item from the invoice line.
+pub const Q_LIST_DELIVERY_LINES: ReadSql = ReadSql {
+    name: "list_delivery_lines",
+    sql: concat!(
+        r#"
+SELECT l.delivery_line_id::text AS delivery_line_id, l.seq,
+       l.sales_line_id::text AS sales_line_id, COALESCE(ol.seq, il.ordinal) AS order_line_seq,
+       COALESCE(ol.description, il.description) AS description,
+       COALESCE(ol.uom_code, il.uom_code) AS uom_code, c.sku AS item_sku, c.label AS item_name,
+       l.inv_item_id::text AS inv_item_id, loc.code AS location_code,
+       l.location_id::text AS location_id,
+       "#,
+        plain_decimal!("l.qty"),
+        " AS qty,\n       ",
+        plain_decimal!("l.base_qty"),
+        " AS base_qty,\n       l.value::text AS value, l.movement_id::text AS movement_id,\n       l.journal_id::text AS journal_id,\n       l.returns_delivery_line_id::text AS returns_delivery_line_id,\n       ",
+        plain_decimal!(
+            "COALESCE((SELECT SUM(r.qty) FROM sales_delivery_lines r WHERE r.entity_id = l.entity_id AND r.returns_delivery_line_id = l.delivery_line_id), 0)"
+        ),
+        " AS returned_qty,\n       COALESCE((SELECT SUM(r.value) FROM sales_delivery_lines r WHERE r.entity_id = l.entity_id AND r.returns_delivery_line_id = l.delivery_line_id), 0)::text AS returned_value",
+        r#"
+FROM sales_delivery_lines l
+LEFT JOIN sales_order_lines ol ON ol.sales_line_id = l.sales_line_id AND ol.entity_id = l.entity_id
+LEFT JOIN commercial_lines_v2 il ON il.line_id = l.document_line_id AND il.entity_id = l.entity_id
+LEFT JOIN catalog_items c ON c.catalog_item_id = COALESCE(ol.catalog_item_id, il.catalog_item_id)
+                         AND c.entity_id = l.entity_id
+LEFT JOIN inv_locations loc ON loc.location_id = l.location_id AND loc.entity_id = l.entity_id
+WHERE l.entity_id = $1::uuid
+  AND l.delivery_id = $2::uuid
+  AND ($3::text IS NULL OR l.seq > $3::int)
+ORDER BY l.seq
+LIMIT $4
+"#
+    ),
+    order: "seq",
+};
+/// The fulfilment row of one issued invoice: its state, the version a fulfil
+/// call must carry, and the quantities it counts. An invoice that is not the
+/// entity's, or has no fulfilment row, has none.
+pub const Q_INVOICE_FULFILMENT: ReadSql = ReadSql {
+    name: "invoice_fulfilment",
+    sql: concat!(
+        r#"
+SELECT f.header_id::text AS header_id, f.state, f.row_version AS fulfillment_version,
+       "#,
+        plain_decimal!("f.quantity_ordered"),
+        " AS quantity_ordered,\n       ",
+        plain_decimal!("f.quantity_fulfilled"),
+        r#" AS quantity_fulfilled,
+       h.status AS invoice_status, h.book_id::text AS book_id,
+       COALESCE(h.document_number, h.temporary_ref) AS invoice_number
+FROM commercial_document_fulfillments f
+JOIN commercial_headers_v2 h ON h.header_id = f.header_id AND h.entity_id = f.entity_id
+WHERE f.entity_id = $1::uuid AND f.header_id = $2::uuid AND h.document_kind = 'INVOICE'
+"#
+    ),
+    order: "header_id",
+};
+/// The stock-linked lines of one invoice that no sales order sourced, the lines
+/// a fulfil call delivers from stock: what was invoiced, what has been delivered
+/// gross of returns, what returns took back and what is still to deliver. The
+/// selection is the one `sales::rows::invoice_stock_lines` makes, so a line is
+/// listed here exactly when a fulfil call can name it. Quantities are plain
+/// decimal text with no trailing zeros.
+pub const Q_INVOICE_FULFILMENT_LINES: ReadSql = ReadSql {
+    name: "invoice_fulfilment_lines",
+    sql: concat!(
+        r#"
+SELECT l.line_id::text AS line_id, l.ordinal, l.description, l.uom_code,
+       c.sku AS item_sku, c.label AS item_name,
+       "#,
+        plain_decimal!("l.quantity"),
+        " AS quantity,\n       ",
+        plain_decimal!("g.delivered"),
+        " AS delivered_qty,\n       ",
+        plain_decimal!("g.returned"),
+        " AS returned_qty,\n       ",
+        plain_decimal!("GREATEST(l.quantity - g.delivered, 0)"),
+        r#" AS to_deliver
+FROM commercial_lines_v2 l
+JOIN catalog_items c ON c.catalog_item_id = l.catalog_item_id AND c.entity_id = l.entity_id
+CROSS JOIN LATERAL (
+    SELECT COALESCE(SUM(dl.qty) FILTER (WHERE d.doc_kind = 'DELIVERY'), 0) AS delivered,
+           COALESCE((
+               SELECT SUM(rl.qty)
+               FROM sales_delivery_lines rl
+               WHERE rl.entity_id = l.entity_id AND rl.returns_delivery_line_id IN (
+                   SELECT x.delivery_line_id FROM sales_delivery_lines x
+                   WHERE x.entity_id = l.entity_id AND x.document_line_id = l.line_id
+               )
+           ), 0) AS returned
+    FROM sales_delivery_lines dl
+    JOIN sales_deliveries d ON d.delivery_id = dl.delivery_id AND d.entity_id = dl.entity_id
+    WHERE dl.entity_id = l.entity_id AND dl.document_line_id = l.line_id
+) g
+WHERE l.entity_id = $1::uuid AND l.header_id = $2::uuid
+  AND c.inv_item_id IS NOT NULL
+  AND (l.source_line_ref IS NULL OR l.source_line_ref NOT LIKE 'sales-line:%')
+ORDER BY l.ordinal
+"#
+    ),
+    order: "ordinal",
 };
 pub const Q_LIST_PROJECTS: ReadSql = ReadSql {
     name: "list_projects",
@@ -1153,6 +1868,891 @@ async fn list_items(
     .await
 }
 
+/// Capabilities that may read the stock setup (warehouses, locations and the
+/// account defaults): the same set as `inventory/list_items`.
+const STOCK_SETUP_READ: &[&str] = &[
+    cap::PARTY_READ,
+    cap::REPORT_EXPORT,
+    cap::INVOICE_DRAFT,
+    cap::BILL_DRAFT,
+];
+
+/// `inventory/list_warehouses` — the entity's warehouses by code and name with
+/// location count and on-hand value. `lifecycle` is `ACTIVE`, `INACTIVE` or
+/// `ANY` (the default, so an inactive warehouse stays visible by its status).
+async fn list_warehouses(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, STOCK_SETUP_READ)?;
+            let lifecycle = one_of(
+                r.q_string("lifecycle")?,
+                "lifecycle",
+                &["ACTIVE", "INACTIVE", "ANY"],
+            )?
+            .filter(|l| l.as_str() != "ANY");
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let mut params = vec![s(r.entity().to_string()), opt(lifecycle)];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, Q_LIST_WAREHOUSES.sql, Q_LIST_WAREHOUSES.order, params).await?;
+            Ok(finish(items, limit, &["code", "warehouse_id"]))
+        })
+    })
+    .await
+}
+
+/// `inventory/list_locations` — the entity's locations, or one warehouse's
+/// when `warehouse_id` is given, each with its warehouse's code and name.
+async fn list_locations(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, STOCK_SETUP_READ)?;
+            let warehouse = uuid_text(r.q_uuid("warehouse_id")?);
+            let lifecycle = one_of(
+                r.q_string("lifecycle")?,
+                "lifecycle",
+                &["ACTIVE", "INACTIVE", "ANY"],
+            )?
+            .filter(|l| l.as_str() != "ANY");
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 3)?;
+            let mut params = vec![s(r.entity().to_string()), opt(warehouse), opt(lifecycle)];
+            params.extend(cursor_values(&after, 3));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, Q_LIST_LOCATIONS.sql, Q_LIST_LOCATIONS.order, params).await?;
+            Ok(finish(
+                items,
+                limit,
+                &["warehouse_code", "code", "location_id"],
+            ))
+        })
+    })
+    .await
+}
+
+/// `inventory/stock_defaults` — what the stock setup screens prefill for the
+/// scoped book: the account each of the four stock roles resolves to
+/// (`null` when the role is unmapped — nothing is ever guessed) and the active
+/// costing policy (`null` before one is chosen).
+async fn stock_defaults(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, STOCK_SETUP_READ)?;
+            let book = r
+                .book()
+                .ok_or_else(|| ApiErr::invalid_field("book_id", "required"))?;
+            stock_defaults_value(tx, r.entity(), book).await
+        })
+    })
+    .await
+}
+
+/// The body of `inventory/stock_defaults` for one (entity, book). Each role
+/// resolves through `account_roles::resolve_account` and nothing else, so an
+/// unmapped role is `null` however an account in the chart happens to be named.
+pub async fn stock_defaults_value(
+    tx: &DatabaseTransaction,
+    entity_id: uuid::Uuid,
+    book_id: uuid::Uuid,
+) -> Result<Value, ApiErr> {
+    let mut accounts = Map::new();
+    for role in AccountRole::STOCK_ROLES {
+        let resolved = account_roles::resolve_account(tx, book_id, role, None).await?;
+        let account = match resolved {
+            Some(id) => rows(
+                tx,
+                Q_STOCK_ACCOUNT.sql,
+                Q_STOCK_ACCOUNT.order,
+                vec![s(id.to_string())],
+            )
+            .await?
+            .into_iter()
+            .next()
+            .unwrap_or(Value::Null),
+            None => Value::Null,
+        };
+        accounts.insert(role.as_str().to_lowercase(), account);
+    }
+    let policy = rows(
+        tx,
+        Q_STOCK_COSTING_POLICY.sql,
+        Q_STOCK_COSTING_POLICY.order,
+        vec![s(entity_id.to_string()), s(book_id.to_string())],
+    )
+    .await?
+    .into_iter()
+    .next()
+    .unwrap_or(Value::Null);
+    Ok(json!({
+        "book_id": book_id.to_string(),
+        "accounts": Value::Object(accounts),
+        "costing_policy": policy,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// procurement
+// ---------------------------------------------------------------------------
+
+/// Capabilities that may read purchase orders and their receipts: the generated
+/// `procurement/get_po` needs `party:read`, and the people who draft and approve
+/// orders may read them too (the same set as `expenses/list_claims`).
+const PURCHASING_READ: &[&str] = &[cap::PARTY_READ, cap::BILL_DRAFT, cap::BILL_APPROVE];
+
+/// `procurement/list_pos` — purchase orders by lifecycle, vendor or text
+/// (reference or vendor name), newest first. `po_id` narrows to one order, which
+/// is how the order page gets its header with the vendor's name and progress.
+async fn list_pos(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PURCHASING_READ)?;
+            let lifecycle = one_of(
+                r.q_string("lifecycle")?,
+                "lifecycle",
+                &[
+                    "DRAFT",
+                    "SUBMITTED",
+                    "APPROVED",
+                    "REJECTED",
+                    "PARTIALLY_RECEIVED",
+                    "RECEIVED",
+                    "CLOSED",
+                    "CANCELLED",
+                ],
+            )?;
+            let party = uuid_text(r.q_uuid("party_id")?);
+            let po = uuid_text(r.q_uuid("po_id")?);
+            let pattern = like(r.q_string("q")?);
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let mut params = vec![
+                s(r.entity().to_string()),
+                opt(lifecycle),
+                opt(party),
+                opt(po),
+                opt(pattern),
+            ];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, Q_LIST_POS.sql, Q_LIST_POS.order, params).await?;
+            Ok(finish(items, limit, &["created_at", "po_id"]))
+        })
+    })
+    .await
+}
+
+/// `procurement/list_po_lines` — the lines of one purchase order (`po_id` is
+/// required), in line order, with exact quantities and prices. An order of
+/// another entity has no lines here, the same as an unknown one.
+async fn list_po_lines(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PURCHASING_READ)?;
+            let po = r.q_uuid_req("po_id")?;
+            let limit = r.limit(200)?;
+            let after = decode_cursor(r.cursor()?, 1)?;
+            let mut params = vec![s(r.entity().to_string()), s(po.to_string())];
+            params.extend(cursor_values(&after, 1));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, Q_LIST_PO_LINES.sql, Q_LIST_PO_LINES.order, params).await?;
+            Ok(finish(items, limit, &["seq"]))
+        })
+    })
+    .await
+}
+
+/// `procurement/list_receipts` — receipt, acceptance and return documents of
+/// one order (`po_id`) or of a date range (`from`, `to` on the document date),
+/// optionally one `doc_kind`, newest first. `stocked` says whether the receipt's
+/// stock lines have been put into stock.
+async fn list_receipts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PURCHASING_READ)?;
+            let po = uuid_text(r.q_uuid("po_id")?);
+            let from = r.q_naive_date("from")?.map(|d| d.to_string());
+            let to = r.q_naive_date("to")?.map(|d| d.to_string());
+            let kind = one_of(r.q_string("doc_kind")?, "doc_kind", &["RECEIPT", "RETURN"])?;
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let mut params = vec![
+                s(r.entity().to_string()),
+                opt(po),
+                opt(from),
+                opt(to),
+                opt(kind),
+            ];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, Q_LIST_RECEIPTS.sql, Q_LIST_RECEIPTS.order, params).await?;
+            Ok(finish(items, limit, &["doc_date", "receipt_id"]))
+        })
+    })
+    .await
+}
+
+/// `procurement/list_receipt_lines` — the posted receipt lines of one order
+/// (`po_id` is required) that can fund a bill, oldest first, with what has been
+/// matched already and what is free.
+async fn list_receipt_lines(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PURCHASING_READ)?;
+            let po = r.q_uuid_req("po_id")?;
+            let limit = r.limit(200)?;
+            let after = decode_cursor(r.cursor()?, 3)?;
+            let mut params = vec![s(r.entity().to_string()), s(po.to_string())];
+            params.extend(cursor_values(&after, 3));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(
+                tx,
+                Q_LIST_RECEIPT_LINES.sql,
+                Q_LIST_RECEIPT_LINES.order,
+                params,
+            )
+            .await?;
+            Ok(finish(items, limit, &["doc_date", "receipt_id", "seq"]))
+        })
+    })
+    .await
+}
+
+/// `procurement/list_matches` — bill matches, newest first, by `bill_id`,
+/// `po_id` or `status`.
+async fn list_matches(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PURCHASING_READ)?;
+            let bill = uuid_text(r.q_uuid("bill_id")?);
+            let po = uuid_text(r.q_uuid("po_id")?);
+            let status = one_of(
+                r.q_string("status")?,
+                "status",
+                &["PENDING_TOLERANCE", "APPLIED", "REJECTED"],
+            )?;
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let mut params = vec![s(r.entity().to_string()), opt(bill), opt(po), opt(status)];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, Q_LIST_MATCHES.sql, Q_LIST_MATCHES.order, params).await?;
+            Ok(finish(items, limit, &["created_at", "match_id"]))
+        })
+    })
+    .await
+}
+
+/// `procurement/list_match_lines` — the lines of one match (`match_id` is
+/// required), in line order. A match of another entity has no lines here, the
+/// same as an unknown one.
+async fn list_match_lines(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PURCHASING_READ)?;
+            let matched = r.q_uuid_req("match_id")?;
+            let limit = r.limit(200)?;
+            let after = decode_cursor(r.cursor()?, 1)?;
+            let mut params = vec![s(r.entity().to_string()), s(matched.to_string())];
+            params.extend(cursor_values(&after, 1));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, Q_LIST_MATCH_LINES.sql, Q_LIST_MATCH_LINES.order, params).await?;
+            Ok(finish(items, limit, &["seq"]))
+        })
+    })
+    .await
+}
+
+/// `procurement/match_policy` — the tolerance a bill match is judged by in the
+/// scoped book (or the given `book_id`). `{policy: null}` when none is set.
+async fn match_policy(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PURCHASING_READ)?;
+            let book = uuid_text(r.q_uuid("book_id")?.or_else(|| r.ctx.book_id()));
+            let params = vec![s(r.entity().to_string()), opt(book)];
+            let mut found = rows(tx, Q_MATCH_POLICY.sql, Q_MATCH_POLICY.order, params).await?;
+            Ok(json!({ "policy": found.pop() }))
+        })
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// sales
+// ---------------------------------------------------------------------------
+
+/// Capabilities that may read sales orders: the people who draft and issue
+/// invoices, and anyone who can read parties.
+const SALES_READ: &[&str] = &[cap::PARTY_READ, cap::INVOICE_DRAFT, cap::INVOICE_ISSUE];
+
+/// The most lines an order can carry, read in one page.
+const ORDER_LINES_PAGE: i64 = crate::finance::sales::orders::MAX_LINES as i64;
+
+/// `sales/list_orders` — sales orders by lifecycle, customer or text (number,
+/// reference or customer name), newest first. `sales_order_id` narrows to one.
+async fn list_orders(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, SALES_READ)?;
+            let lifecycle = one_of(
+                r.q_string("lifecycle")?,
+                "lifecycle",
+                &[
+                    "DRAFT",
+                    "CONFIRMED",
+                    "PARTIALLY_DELIVERED",
+                    "DELIVERED",
+                    "CLOSED",
+                    "CANCELLED",
+                ],
+            )?;
+            let party = uuid_text(r.q_uuid("party_id")?);
+            let order = uuid_text(r.q_uuid("sales_order_id")?);
+            let pattern = like(r.q_string("q")?);
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let mut params = vec![
+                s(r.entity().to_string()),
+                opt(lifecycle),
+                opt(party),
+                opt(order),
+                opt(pattern),
+            ];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, Q_LIST_ORDERS.sql, Q_LIST_ORDERS.order, params).await?;
+            Ok(finish(items, limit, &["created_at", "sales_order_id"]))
+        })
+    })
+    .await
+}
+
+/// `sales/get_order` — one order (`sales_order_id` is required) with its lines.
+/// An order of another entity is not found, the same as an unknown one.
+async fn get_order(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, SALES_READ)?;
+            let order = r.q_uuid_req("sales_order_id")?;
+            let header_params = vec![
+                s(r.entity().to_string()),
+                opt(None),
+                opt(None),
+                opt(Some(order.to_string())),
+                opt(None),
+                opt(None),
+                opt(None),
+                DbValue::BigInt(Some(1)),
+            ];
+            let found = rows(tx, Q_LIST_ORDERS.sql, Q_LIST_ORDERS.order, header_params).await?;
+            let mut item = found.into_iter().next();
+            if let Some(header) = item.as_mut() {
+                let line_params = vec![
+                    s(r.entity().to_string()),
+                    s(order.to_string()),
+                    opt(None),
+                    DbValue::BigInt(Some(ORDER_LINES_PAGE)),
+                ];
+                header["lines"] = Value::Array(
+                    rows(
+                        tx,
+                        Q_LIST_ORDER_LINES.sql,
+                        Q_LIST_ORDER_LINES.order,
+                        line_params,
+                    )
+                    .await?,
+                );
+            }
+            wire::found(item)
+        })
+    })
+    .await
+}
+
+/// The most lines one delivery carries: an order's own limit.
+const DELIVERY_LINES_PAGE: i64 = crate::finance::sales::orders::MAX_LINES as i64;
+
+/// `sales/list_deliveries` — deliveries and delivery returns, newest first, by
+/// order or invoice (`header_id`), kind (`DELIVERY` or `RETURN`) and delivery date range.
+/// `delivery_id` narrows to one.
+async fn list_deliveries(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, SALES_READ)?;
+            let order = r.q_uuid("sales_order_id")?;
+            let invoice = r.q_uuid("header_id")?;
+            if order.is_some() && invoice.is_some() {
+                return Err(ApiErr::invalid_field(
+                    "header_id",
+                    "exclusive_with_sales_order_id",
+                ));
+            }
+            let owner = uuid_text(order.or(invoice));
+            let kind = one_of(r.q_string("doc_kind")?, "doc_kind", &["DELIVERY", "RETURN"])?;
+            let delivery = uuid_text(r.q_uuid("delivery_id")?);
+            let from = r.q_date("from")?.map(|d| d.to_db_string());
+            let to = r.q_date("to")?.map(|d| d.to_db_string());
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let mut params = vec![
+                s(r.entity().to_string()),
+                opt(owner),
+                opt(kind),
+                opt(delivery),
+                opt(from),
+                opt(to),
+            ];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, Q_LIST_DELIVERIES.sql, Q_LIST_DELIVERIES.order, params).await?;
+            Ok(finish(items, limit, &["created_at", "delivery_id"]))
+        })
+    })
+    .await
+}
+
+/// `sales/get_delivery` — one delivery or return (`delivery_id` is required)
+/// with its lines. One of another entity is not found, the same as an unknown
+/// one.
+async fn get_delivery(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, SALES_READ)?;
+            let delivery = r.q_uuid_req("delivery_id")?;
+            let header_params = vec![
+                s(r.entity().to_string()),
+                opt(None),
+                opt(None),
+                opt(Some(delivery.to_string())),
+                opt(None),
+                opt(None),
+                opt(None),
+                opt(None),
+                DbValue::BigInt(Some(1)),
+            ];
+            let found = rows(
+                tx,
+                Q_LIST_DELIVERIES.sql,
+                Q_LIST_DELIVERIES.order,
+                header_params,
+            )
+            .await?;
+            let mut item = found.into_iter().next();
+            if let Some(header) = item.as_mut() {
+                let line_params = vec![
+                    s(r.entity().to_string()),
+                    s(delivery.to_string()),
+                    opt(None),
+                    DbValue::BigInt(Some(DELIVERY_LINES_PAGE)),
+                ];
+                header["lines"] = Value::Array(
+                    rows(
+                        tx,
+                        Q_LIST_DELIVERY_LINES.sql,
+                        Q_LIST_DELIVERY_LINES.order,
+                        line_params,
+                    )
+                    .await?,
+                );
+            }
+            wire::found(item)
+        })
+    })
+    .await
+}
+
+/// `sales/invoice_fulfilment` — where delivering one issued invoice stands
+/// (`header_id` is required): its fulfilment state and version and the
+/// stock-linked lines a fulfil call can deliver, each with what was invoiced,
+/// delivered, returned and is still to deliver. An invoice of another entity,
+/// a draft and an unknown id are all not found.
+async fn invoice_fulfilment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, SALES_READ)?;
+            let header_id = r.q_uuid_req("header_id")?;
+            let params = vec![s(r.entity().to_string()), s(header_id.to_string())];
+            let found = rows(
+                tx,
+                Q_INVOICE_FULFILMENT.sql,
+                Q_INVOICE_FULFILMENT.order,
+                params.clone(),
+            )
+            .await?;
+            let mut item = found.into_iter().next();
+            if let Some(header) = item.as_mut() {
+                header["lines"] = Value::Array(
+                    rows(
+                        tx,
+                        Q_INVOICE_FULFILMENT_LINES.sql,
+                        Q_INVOICE_FULFILMENT_LINES.order,
+                        params,
+                    )
+                    .await?,
+                );
+            }
+            wire::found(item)
+        })
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// turnaround (S10)
+// ---------------------------------------------------------------------------
+
+/// A quantity as plain decimal text with no trailing zeros.
+fn qty_json(value: &rust_decimal::Decimal) -> Value {
+    Value::String(turnaround_data::qty_text(value))
+}
+
+fn money_json(value: &rust_decimal::Decimal) -> Value {
+    Value::String(crate::render::format_money(value))
+}
+
+fn opt_qty_json(value: &Option<rust_decimal::Decimal>) -> Value {
+    value.as_ref().map_or(Value::Null, qty_json)
+}
+
+fn buckets_json(aged: &turnaround::Aged) -> Value {
+    Value::Array(
+        turnaround::BUCKET_LABELS
+            .iter()
+            .enumerate()
+            .map(|(i, label)| {
+                json!({
+                    "label": label,
+                    "qty": qty_json(&aged.qty[i]),
+                    "value": money_json(&aged.value[i]),
+                })
+            })
+            .collect(),
+    )
+}
+
+fn cycle_stats_json(stats: &turnaround::CycleStats) -> Value {
+    json!({
+        "count": stats.count,
+        "average_days": stats.average.to_string(),
+        "median_days": stats.median.to_string(),
+        "slowest_days": stats.slowest,
+    })
+}
+
+fn cycle_json(report: &turnaround_data::CycleReport) -> Value {
+    let groups: Vec<Value> = report
+        .groups
+        .iter()
+        .map(|g| {
+            let mut group = cycle_stats_json(&g.stats);
+            group["item_id"] = uuid_text(g.item_id).map_or(Value::Null, Value::String);
+            group["sku"] = g.sku.clone().map_or(Value::Null, Value::String);
+            group["item_name"] = g.item_name.clone().map_or(Value::Null, Value::String);
+            group["declared_lead_time_min_days"] = json!(g.declared_lead_time_min_days);
+            group["declared_lead_time_max_days"] = json!(g.declared_lead_time_max_days);
+            group
+        })
+        .collect();
+    json!({
+        "from": report.from.to_string(),
+        "to": report.to.to_string(),
+        "status": if report.overall.is_some() { "ok" } else { "not_enough_activity" },
+        "overall": report.overall.as_ref().map(cycle_stats_json),
+        "groups": groups,
+    })
+}
+
+/// `inventory/reorder_suggestions` — every reorder rule of the entity judged
+/// against stock, orders and sales demand (optionally of one `warehouse_id` or
+/// `item_id`). `due_only` (default true) keeps the rules at or below their
+/// reorder point. Rules whose open orders are in a unit with no conversion are
+/// listed under `exceptions`, never skipped.
+async fn reorder_suggestions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, STOCK_SETUP_READ)?;
+            let warehouse = r.q_uuid("warehouse_id")?;
+            let item = r.q_uuid("item_id")?;
+            let due_only = r.q_bool("due_only")?.unwrap_or(true);
+            let entity = r.entity();
+            let report =
+                turnaround_data::reorder_report(tx, &entity, warehouse.as_ref(), item.as_ref())
+                    .await?;
+            let items: Vec<Value> = report
+                .lines
+                .iter()
+                .filter(|l| !due_only || l.suggested_qty.is_some())
+                .map(|l| {
+                    json!({
+                        "item_id": l.item_id.to_string(),
+                        "sku": l.sku,
+                        "item_name": l.item_name,
+                        "warehouse_id": l.warehouse_id.to_string(),
+                        "warehouse_code": l.warehouse_code,
+                        "warehouse_name": l.warehouse_name,
+                        "uom": l.uom,
+                        "reorder_point": qty_json(&l.reorder_point),
+                        "reorder_qty": qty_json(&l.reorder_qty),
+                        "lead_time_days": l.lead_time_days,
+                        "rule_version": l.rule_version,
+                        "preferred_vendor_party_id": uuid_text(l.preferred_vendor_party_id),
+                        "vendor_name": l.vendor_name,
+                        "on_hand": qty_json(&l.physical),
+                        "reserved": qty_json(&l.reserved),
+                        "on_order": qty_json(&l.on_order),
+                        "open_demand": qty_json(&l.open_demand),
+                        "projected": qty_json(&l.projected),
+                        "due": l.suggested_qty.is_some(),
+                        "suggested_qty": opt_qty_json(&l.suggested_qty),
+                        "last_price": l.last_price.as_ref().map_or(Value::Null, money_json),
+                        "currency": l.currency,
+                        "price_po_ref": l.price_po_ref,
+                    })
+                })
+                .collect();
+            let exceptions: Vec<Value> = report
+                .exceptions
+                .iter()
+                .map(|e| {
+                    json!({
+                        "item_id": e.item_id.to_string(),
+                        "sku": e.sku,
+                        "item_name": e.item_name,
+                        "warehouse_id": e.warehouse_id.to_string(),
+                        "warehouse_code": e.warehouse_code,
+                        "warehouse_name": e.warehouse_name,
+                        "reason": e.reason,
+                        "units": e.units,
+                    })
+                })
+                .collect();
+            Ok(json!({ "items": items, "exceptions": exceptions }))
+        })
+    })
+    .await
+}
+
+/// `inventory/turnaround` — cost of goods sold, stock turns and days on hand
+/// for `from` to `to` (both required, both days included), optionally of one
+/// `item_id` or `warehouse_id`. Computed from the movement spine. A measure that
+/// cannot be stated reads `null` with `status` `not_enough_activity`.
+async fn turnaround_read(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, STOCK_SETUP_READ)?;
+            let from = r.q_naive_date_req("from")?;
+            let to = r.q_naive_date_req("to")?;
+            let item = r.q_uuid("item_id")?;
+            let warehouse = r.q_uuid("warehouse_id")?;
+            let entity = r.entity();
+            let f = turnaround_data::turnaround(
+                tx,
+                &entity,
+                from,
+                to,
+                item.as_ref(),
+                warehouse.as_ref(),
+            )
+            .await?;
+            Ok(json!({
+                "from": f.from.to_string(),
+                "to": f.to.to_string(),
+                "days": f.days,
+                "cogs": money_json(&f.cogs),
+                "opening_value": money_json(&f.opening_value),
+                "closing_value": money_json(&f.closing_value),
+                "average_value": money_json(&f.average_value),
+                "turns": f.turns.map(|t| t.to_string()),
+                "days_on_hand": f.days_on_hand.map(|d| d.to_string()),
+                "status": if f.turns.is_some() { "ok" } else { "not_enough_activity" },
+            }))
+        })
+    })
+    .await
+}
+
+/// The most item rows `inventory/stock_aging` returns; the bucket totals always
+/// cover every row.
+const AGING_ROWS_DEFAULT: i64 = 100;
+
+/// `inventory/stock_aging` — the stock on hand by age (0-30, 31-60, 61-90,
+/// 91-180, over 180 days), per item and warehouse and in total, optionally of
+/// one `item_id` or `warehouse_id`. Under weighted-average costing the stock on
+/// hand is assigned to the most recent receipts first.
+async fn stock_aging(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, STOCK_SETUP_READ)?;
+            let item = r.q_uuid("item_id")?;
+            let warehouse = r.q_uuid("warehouse_id")?;
+            let limit = r.limit(AGING_ROWS_DEFAULT)?;
+            let today = chrono::Utc::now().date_naive();
+            let entity = r.entity();
+            let report =
+                turnaround_data::stock_aging(tx, &entity, today, item.as_ref(), warehouse.as_ref())
+                    .await?;
+            let row_count = report.rows.len();
+            let rows: Vec<Value> = report
+                .rows
+                .iter()
+                .take(limit.max(0) as usize)
+                .map(|row| {
+                    json!({
+                        "item_id": row.item_id.to_string(),
+                        "sku": row.sku,
+                        "item_name": row.item_name,
+                        "uom": row.uom,
+                        "warehouse_id": row.warehouse_id.to_string(),
+                        "warehouse_code": row.warehouse_code,
+                        "warehouse_name": row.warehouse_name,
+                        "qty_on_hand": qty_json(&row.qty_on_hand),
+                        "value_on_hand": money_json(&row.value_on_hand),
+                        "buckets": buckets_json(&row.aged),
+                    })
+                })
+                .collect();
+            Ok(json!({
+                "as_of": report.as_of.to_string(),
+                "buckets": buckets_json(&report.totals),
+                "row_count": row_count,
+                "truncated": row_count > rows.len(),
+                "rows": rows,
+            }))
+        })
+    })
+    .await
+}
+
+/// `sales/order_cycle` — days from sales-order date to the delivery that
+/// completed each line, for the lines completed from `from` to `to`, overall and
+/// per stock item; optionally of one `item_id` or delivery `warehouse_id`.
+async fn order_cycle(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, SALES_READ)?;
+            let from = r.q_naive_date_req("from")?;
+            let to = r.q_naive_date_req("to")?;
+            let item = r.q_uuid("item_id")?;
+            let warehouse = r.q_uuid("warehouse_id")?;
+            let entity = r.entity();
+            let report = turnaround_data::order_cycle(
+                tx,
+                &entity,
+                from,
+                to,
+                item.as_ref(),
+                warehouse.as_ref(),
+            )
+            .await?;
+            Ok(cycle_json(&report))
+        })
+    })
+    .await
+}
+
+/// `procurement/po_cycle` — days from purchase-order approval to the receipt
+/// that completed each line, for the lines completed from `from` to `to`,
+/// overall and per stock item with the lead time its reorder rules declare;
+/// optionally of one `item_id` or receiving `warehouse_id`.
+async fn po_cycle(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PURCHASING_READ)?;
+            let from = r.q_naive_date_req("from")?;
+            let to = r.q_naive_date_req("to")?;
+            let item = r.q_uuid("item_id")?;
+            let warehouse = r.q_uuid("warehouse_id")?;
+            let entity = r.entity();
+            let report =
+                turnaround_data::po_cycle(tx, &entity, from, to, item.as_ref(), warehouse.as_ref())
+                    .await?;
+            Ok(cycle_json(&report))
+        })
+    })
+    .await
+}
+
 /// `projects/list_projects`. A RESTRICTED project is listed only for callers
 /// holding `audit:read`.
 async fn list_projects(
@@ -1237,12 +2837,34 @@ pub fn all_queries() -> Vec<(String, String, String)> {
         &Q_LIST_STAGED_ROWS,
         &Q_LIST_CLAIMS,
         &Q_LIST_ITEMS,
+        &Q_LIST_WAREHOUSES,
+        &Q_LIST_LOCATIONS,
+        &Q_STOCK_COSTING_POLICY,
+        &Q_STOCK_ACCOUNT,
+        &Q_LIST_POS,
+        &Q_LIST_PO_LINES,
+        &Q_LIST_RECEIPTS,
+        &Q_LIST_RECEIPT_LINES,
+        &Q_LIST_MATCHES,
+        &Q_LIST_MATCH_LINES,
+        &Q_MATCH_POLICY,
+        &Q_LIST_ORDERS,
+        &Q_LIST_ORDER_LINES,
+        &Q_LIST_DELIVERIES,
+        &Q_LIST_DELIVERY_LINES,
+        &Q_INVOICE_FULFILMENT,
+        &Q_INVOICE_FULFILMENT_LINES,
         &Q_LIST_PROJECTS,
         &Q_SEARCH_ACCOUNTS,
     ]
     .iter()
     .map(|q| (q.name.to_string(), q.sql.to_string(), q.order.to_string()))
     .collect();
+    out.extend(
+        turnaround_data::QUERIES
+            .iter()
+            .map(|(n, q, o)| (n.to_string(), q.to_string(), o.to_string())),
+    );
     out.push((
         "list_accounts".into(),
         format!("{BANK_ACCOUNT_COLUMNS} WHERE entity_id = $1::uuid AND ($2::text IS NULL OR status = $2::text)"),
@@ -1312,6 +2934,71 @@ pub fn router() -> Router<AppState> {
             get(list_items),
         )
         .route(
+            "/api/v2/finance/reads/inventory/list_warehouses",
+            get(list_warehouses),
+        )
+        .route(
+            "/api/v2/finance/reads/inventory/list_locations",
+            get(list_locations),
+        )
+        .route(
+            "/api/v2/finance/reads/inventory/stock_defaults",
+            get(stock_defaults),
+        )
+        .route("/api/v2/finance/reads/procurement/list_pos", get(list_pos))
+        .route(
+            "/api/v2/finance/reads/procurement/list_po_lines",
+            get(list_po_lines),
+        )
+        .route(
+            "/api/v2/finance/reads/procurement/list_receipts",
+            get(list_receipts),
+        )
+        .route(
+            "/api/v2/finance/reads/procurement/list_receipt_lines",
+            get(list_receipt_lines),
+        )
+        .route(
+            "/api/v2/finance/reads/procurement/list_matches",
+            get(list_matches),
+        )
+        .route(
+            "/api/v2/finance/reads/procurement/list_match_lines",
+            get(list_match_lines),
+        )
+        .route(
+            "/api/v2/finance/reads/procurement/match_policy",
+            get(match_policy),
+        )
+        .route("/api/v2/finance/reads/sales/list_orders", get(list_orders))
+        .route("/api/v2/finance/reads/sales/get_order", get(get_order))
+        .route(
+            "/api/v2/finance/reads/sales/list_deliveries",
+            get(list_deliveries),
+        )
+        .route(
+            "/api/v2/finance/reads/sales/get_delivery",
+            get(get_delivery),
+        )
+        .route(
+            "/api/v2/finance/reads/sales/invoice_fulfilment",
+            get(invoice_fulfilment),
+        )
+        .route(
+            "/api/v2/finance/reads/inventory/reorder_suggestions",
+            get(reorder_suggestions),
+        )
+        .route(
+            "/api/v2/finance/reads/inventory/turnaround",
+            get(turnaround_read),
+        )
+        .route(
+            "/api/v2/finance/reads/inventory/stock_aging",
+            get(stock_aging),
+        )
+        .route("/api/v2/finance/reads/sales/order_cycle", get(order_cycle))
+        .route("/api/v2/finance/reads/procurement/po_cycle", get(po_cycle))
+        .route(
             "/api/v2/finance/reads/projects/list_projects",
             get(list_projects),
         )
@@ -1319,4 +3006,23 @@ pub fn router() -> Router<AppState> {
             "/api/v2/finance/reads/core/search_accounts",
             get(search_accounts),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The order-line read runs its invoiced-quantity lateral once per line. The
+    /// only index on `source_line_ref` is partial (`LIKE 'sales-line:%'`), and the
+    /// planner uses it only when the query repeats that predicate beside the
+    /// computed equality, so the read must keep it.
+    #[test]
+    fn order_line_invoiced_lateral_repeats_the_partial_index_predicate() {
+        assert!(
+            Q_LIST_ORDER_LINES
+                .sql
+                .contains("il.source_line_ref LIKE 'sales-line:%'"),
+            "the invoiced quantity lateral must repeat the partial index predicate"
+        );
+    }
 }

@@ -8,7 +8,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { Badge, Select } from "@finops/ui";
-import { EmptyState, EntityPicker, Field } from "@finops/ui/primitives";
+import { Button, EmptyState, EntityPicker, Field } from "@finops/ui/primitives";
 import { stale, workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
@@ -38,13 +38,13 @@ import {
 } from "../../lib/workbench";
 
 import { ItemsList, itemPath } from "./ItemsList";
-import {
-  WAREHOUSE_LABEL,
-  itemName,
-  searchItemChoices,
-  useItemNames,
-  type ItemChoice,
-} from "./items";
+import { itemName, searchItemChoices, useItemNames, type ItemChoice } from "./items";
+import { MoveStockDialog } from "./MoveStockDialog";
+import { MovementNotice } from "./MovementParts";
+import { ReceiveStockDialog } from "./ReceiveStockDialog";
+import { TransfersInTransit } from "./TransfersInTransit";
+import { TURNAROUND_PATH } from "./TurnaroundPage";
+import { WAREHOUSES_PATH, useWarehouseNames, warehouseName } from "./warehouses";
 
 type InvTab = "items" | "balances" | "movements" | "reservations" | "transfers";
 
@@ -55,8 +55,11 @@ export function InventoryPage(): React.JSX.Element {
   const [item, setItem] = useState<ItemChoice | null>(null);
   const itemId = item?.id ?? null;
   const names = useItemNames();
+  const warehouses = useWarehouseNames();
   const [reservationState, setReservationState] = useState("");
   const [transferState, setTransferState] = useState("");
+  const [dialog, setDialog] = useState<"receive" | "move" | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const balances = useQuery({
     queryKey: [...workspaceKeys.ledger(tenant), "inv-balances", itemId],
@@ -104,6 +107,22 @@ export function InventoryPage(): React.JSX.Element {
     <Workbench
       title="Stock and costs"
       subtitle="On-hand quantities, movements, and valuation — by item and warehouse."
+      actions={
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="ghost" onClick={() => navigate(TURNAROUND_PATH)}>
+            Turnaround
+          </Button>
+          <Button variant="ghost" onClick={() => navigate(WAREHOUSES_PATH)}>
+            Warehouses
+          </Button>
+          <Button variant="secondary" onClick={() => setDialog("move")}>
+            Move stock
+          </Button>
+          <Button variant="primary" onClick={() => setDialog("receive")}>
+            Receive stock
+          </Button>
+        </div>
+      }
       scope={
         <>
           <BookScopeSelect scope={scope} />
@@ -121,6 +140,7 @@ export function InventoryPage(): React.JSX.Element {
         </>
       }
     >
+      {notice ? <MovementNotice message={notice} onDismiss={() => setNotice(null)} /> : null}
       {policy ? (
         <FactGrid
           facts={[
@@ -162,7 +182,11 @@ export function InventoryPage(): React.JSX.Element {
           subtitle="Physical and reserved quantities per item/warehouse."
           columns={[
             { label: "Item", width: "2fr", render: (b) => itemName(names, b.item_id) },
-            { label: "Warehouse", width: "110px", render: () => WAREHOUSE_LABEL },
+            {
+              label: "Warehouse",
+              width: "140px",
+              render: (b) => warehouseName(warehouses, b.warehouse_id),
+            },
             { label: "Physical", width: "110px", align: "right", render: (b) => b.qty_physical },
             { label: "Reserved", width: "110px", align: "right", render: (b) => b.qty_reserved },
             {
@@ -198,7 +222,11 @@ export function InventoryPage(): React.JSX.Element {
           columns={[
             { label: "Date", width: "110px", render: (m) => fmtDate(m.accounting_date) },
             { label: "Kind", width: "130px", render: (m) => titleCase(m.kind) },
-            { label: "Warehouse", width: "110px", render: () => WAREHOUSE_LABEL },
+            {
+              label: "Warehouse",
+              width: "140px",
+              render: (m) => warehouseName(warehouses, m.warehouse_id),
+            },
             { label: "Qty change", width: "100px", align: "right", render: (m) => m.qty_delta },
             { label: "Qty after", width: "100px", align: "right", render: (m) => m.qty_after },
             {
@@ -262,13 +290,24 @@ export function InventoryPage(): React.JSX.Element {
         />
       ) : null}
       {tab === "transfers" ? (
+        <TransfersInTransit itemId={itemId ?? undefined} onDone={setNotice} />
+      ) : null}
+      {tab === "transfers" ? (
         <TableCard<TransferRow>
           title="Transfers"
           subtitle="Warehouse-to-warehouse stock movements."
           columns={[
             { label: "Item", width: "2fr", render: (t) => itemName(names, t.item_id) },
-            { label: "From", width: "100px", render: () => WAREHOUSE_LABEL },
-            { label: "To", width: "100px", render: () => WAREHOUSE_LABEL },
+            {
+              label: "From",
+              width: "140px",
+              render: (t) => warehouseName(warehouses, t.from_warehouse_id),
+            },
+            {
+              label: "To",
+              width: "140px",
+              render: (t) => warehouseName(warehouses, t.to_warehouse_id),
+            },
             { label: "Shipped", width: "90px", align: "right", render: (t) => t.qty_shipped },
             { label: "Received", width: "90px", align: "right", render: (t) => t.qty_received },
             {
@@ -300,6 +339,20 @@ export function InventoryPage(): React.JSX.Element {
           }}
           emptyTitle="No transfers"
           emptyBody="No stock transfers in this scope."
+        />
+      ) : null}
+      {dialog === "receive" ? (
+        <ReceiveStockDialog
+          item={null}
+          onOpenChange={(open) => !open && setDialog(null)}
+          onDone={setNotice}
+        />
+      ) : null}
+      {dialog === "move" ? (
+        <MoveStockDialog
+          item={null}
+          onOpenChange={(open) => !open && setDialog(null)}
+          onDone={setNotice}
         />
       ) : null}
     </Workbench>

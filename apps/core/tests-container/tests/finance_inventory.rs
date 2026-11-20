@@ -438,6 +438,9 @@ fn receipt_spec(
         source_document_id: None,
         source_line_id: None,
         is_return: false,
+        exact_value: None,
+        source_movement_id: None,
+        slot: None,
     }
 }
 
@@ -455,6 +458,7 @@ fn issue_spec(item: Uuid, wh: Uuid, qty: &str, date: &str, book: Uuid) -> IssueS
         source_line_id: None,
         is_return: false,
         offset_account_number: None,
+        slot: None,
     }
 }
 
@@ -1319,6 +1323,9 @@ async fn landed_cost_adjustment_moves_average() {
                 book_id: fx.book_id,
                 source_document_id: None,
                 source_movement_id: None,
+                expected_balance_version: None,
+                reason: None,
+                slot: None,
             },
         )
         .await,
@@ -1425,6 +1432,9 @@ async fn zero_value_and_zero_qty_rules() {
             book_id: fx.book_id,
             source_document_id: None,
             source_movement_id: None,
+            expected_balance_version: None,
+            reason: None,
+            slot: None,
         },
     )
     .await;
@@ -1475,6 +1485,9 @@ async fn stock_take_qty_adjustment_derives_value() {
                 book_id: fx.book_id,
                 source_document_id: None,
                 source_movement_id: None,
+                expected_balance_version: None,
+                reason: None,
+                slot: None,
             },
         )
         .await,
@@ -1502,6 +1515,9 @@ async fn stock_take_qty_adjustment_derives_value() {
                 book_id: fx.book_id,
                 source_document_id: None,
                 source_movement_id: None,
+                expected_balance_version: None,
+                reason: None,
+                slot: None,
             },
         )
         .await,
@@ -1528,6 +1544,9 @@ async fn stock_take_qty_adjustment_derives_value() {
             book_id: fx.book_id,
             source_document_id: None,
             source_movement_id: None,
+            expected_balance_version: None,
+            reason: None,
+            slot: None,
         },
     )
     .await;

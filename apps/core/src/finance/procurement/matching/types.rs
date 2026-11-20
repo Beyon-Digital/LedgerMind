@@ -433,16 +433,43 @@ pub struct StockReceiveLineSpec {
 /// `procurement.match.receive` — the procurement→inventory adapter:
 /// folds a posted goods receipt's lines into stock bound to a
 /// PURCHASE_RECEIPT source document (DR inventory / CR offset — GRNI).
+/// Lines named in `accrue_only` are accrued to their purchase-order line's
+/// account instead (DR line account / CR offset).
 #[derive(Debug, Clone)]
 pub struct StockReceiveSpec {
     pub receipt_id: Uuid,
-    pub warehouse_id: Uuid,
+    /// The warehouse the stock goes into. Required when `lines` is not
+    /// empty; unused by a receipt with nothing to put into stock.
+    pub warehouse_id: Option<Uuid>,
     pub book_id: Uuid,
     pub accounting_date: AccountingDate,
     /// The credit-side account number (GRNI/AP accrual).
     pub offset_account_number: String,
-    /// Must cover every GOODS_RECEIPT line on the document.
+    /// Together with `accrue_only`, must cover every GOODS_RECEIPT line on
+    /// the document exactly once.
     pub lines: Vec<StockReceiveLineSpec>,
+    /// Receipt lines accrued without moving stock: goods that are not
+    /// stock items, and service acceptances. Empty by default, which keeps
+    /// every earlier caller unchanged.
+    pub accrue_only: Vec<Uuid>,
+}
+
+/// The vendor-return half of the composite receipt command: a POSTED
+/// `RETURN` document whose stock lines leave stock (`VENDOR_RETURN`) and
+/// whose other lines reverse their accrual.
+#[derive(Debug, Clone)]
+pub struct StockReturnSpec {
+    pub receipt_id: Uuid,
+    /// Where returned stock comes from. `None` takes each line from the
+    /// warehouse and location its goods were received into.
+    pub warehouse_id: Option<Uuid>,
+    pub location_id: Option<Uuid>,
+    pub book_id: Uuid,
+    pub accounting_date: AccountingDate,
+    pub grni_account_number: String,
+    /// Takes the difference between GRNI and the cost stock leaves at.
+    /// Required when the return has a stock line.
+    pub stock_adjustment_account_number: Option<String>,
 }
 
 // ---------------------------------------------------------------------------

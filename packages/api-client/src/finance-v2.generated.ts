@@ -543,6 +543,18 @@ export interface InventoryInventoryLocationCreateInput {
 export interface InventoryInventoryReceiptInput {
   spec: ReceiptSpec;
 }
+export interface InventoryInventoryReplenishmentSetInput {
+  item_id: UuidString;
+  warehouse_id: UuidString;
+  /** The version read; 0 when no rule exists yet. */
+  expected_version: number;
+  /** Remove the rule instead of setting it. */
+  clear?: boolean;
+  reorder_point?: MoneyString;
+  reorder_qty?: MoneyString;
+  lead_time_days?: number;
+  preferred_vendor_party_id?: UuidString | null;
+}
 export interface InventoryInventoryReservationReleaseInput {
   spec: ReleaseReservationSpec;
 }
@@ -563,6 +575,9 @@ export interface InventoryInventoryTransferReceiveInput {
 }
 export interface InventoryInventoryWarehouseCreateInput {
   spec: WarehouseCreateSpec;
+}
+export interface InventoryInventoryWarehouseDeactivateInput {
+  warehouse_id: UuidString;
 }
 export interface MigrationMigrationActivateInput {
   operation_id: UuidString;
@@ -691,6 +706,19 @@ export interface ProcurementProcurementPoSubmitInput {
 }
 export interface ProcurementProcurementReceiptDecideToleranceInput {
   spec: ReceiptToleranceDecideSpec;
+}
+export interface ProcurementProcurementReceiptReceiveInput {
+  po_id: UuidString;
+  doc_kind: string;
+  receipt_ref: string;
+  doc_date: string /* YYYY-MM-DD */;
+  evidence_id?: UuidString | null;
+  lines: ReceiptLineSpec[];
+  warehouse_id?: UuidString | null;
+  location_id?: UuidString | null;
+  book_id: UuidString;
+  grni_account_number?: string | null;
+  stock_adjustment_account_number?: string | null;
 }
 export interface ProcurementProcurementReceiptRecordInput {
   spec: ReceiptRecordSpec;
@@ -956,6 +984,85 @@ export interface RevenueRevenueRecognitionExecuteInput {
 }
 export interface RevenueRevenueScheduleScanInput {
   spec: ScanSpec;
+}
+export interface SalesDeliveryLineSpec {
+  sales_line_id: UuidString;
+  qty: MoneyString;
+  location_id?: UuidString | null;
+}
+export interface SalesDeliveryReturnLineSpec {
+  delivery_line_id: UuidString;
+  qty: MoneyString;
+}
+export interface SalesOrderLineSpec {
+  catalog_item_id?: UuidString | null;
+  description: string;
+  uom_code?: string | null;
+  ordered_qty: MoneyString;
+  unit_price: MoneyString;
+  discount_percent?: MoneyString | null;
+  tax_code?: string | null;
+}
+export interface SalesSalesDeliveryRecordInput {
+  sales_order_id: UuidString;
+  book_id: UuidString;
+  delivery_ref?: string | null;
+  delivery_date: string /* YYYY-MM-DD */;
+  warehouse_id: UuidString;
+  release_reservations?: boolean;
+  lines: SalesDeliveryLineSpec[];
+}
+export interface SalesSalesDeliveryReturnInput {
+  delivery_id: UuidString;
+  book_id: UuidString;
+  delivery_ref?: string | null;
+  return_date: string /* YYYY-MM-DD */;
+  lines: SalesDeliveryReturnLineSpec[];
+}
+export interface SalesSalesOrderCancelInput {
+  sales_order_id: UuidString;
+  expected_version?: number | null;
+  reason?: string | null;
+}
+export interface SalesSalesOrderCloseInput {
+  sales_order_id: UuidString;
+  expected_version?: number | null;
+  reason?: string | null;
+}
+export interface SalesSalesOrderConfirmInput {
+  sales_order_id: UuidString;
+  expected_version?: number | null;
+}
+export interface SalesSalesOrderCreateInput {
+  book_id?: UuidString | null;
+  party_id: UuidString;
+  order_ref?: string | null;
+  order_date: string /* YYYY-MM-DD */;
+  requested_date?: string | null /* YYYY-MM-DD */;
+  currency?: string | null;
+  warehouse_id?: UuidString | null;
+  reserve_stock?: boolean;
+  memo?: string | null;
+  lines: SalesOrderLineSpec[];
+}
+export interface SalesSalesOrderInvoiceInput {
+  sales_order_id: UuidString;
+  series_id?: UuidString | null;
+  payment_terms_id?: UuidString | null;
+  due_date?: string | null /* YYYY-MM-DD */;
+  memo?: string | null;
+}
+export interface SalesSalesOrderUpdateInput {
+  sales_order_id: UuidString;
+  expected_version: number;
+  party_id: UuidString;
+  order_ref?: string | null;
+  order_date: string /* YYYY-MM-DD */;
+  requested_date?: string | null /* YYYY-MM-DD */;
+  warehouse_id?: UuidString | null;
+  reserve_stock?: boolean;
+  memo?: string | null;
+  lines: SalesOrderLineSpec[];
 }
 export interface SimulationSimulationScenarioApplyInput {
   spec: TypesApplySpec;
@@ -2485,6 +2592,10 @@ export const financeV2 = {
     inventoryInventoryReceipt: (input: InventoryInventoryReceiptInput, idempotencyKey: string, options: CallOptions = {}) =>
       requestJson<ExecutionResult>("/api/v2/finance/commands/inventory.receipt",
         { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/inventory.replenishment.set */
+    inventoryInventoryReplenishmentSet: (input: InventoryInventoryReplenishmentSetInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/inventory.replenishment.set",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
     /** POST /api/v2/finance/commands/inventory.reservation.release */
     inventoryInventoryReservationRelease: (input: InventoryInventoryReservationReleaseInput, idempotencyKey: string, options: CallOptions = {}) =>
       requestJson<ExecutionResult>("/api/v2/finance/commands/inventory.reservation.release",
@@ -2512,6 +2623,10 @@ export const financeV2 = {
     /** POST /api/v2/finance/commands/inventory.warehouse.create */
     inventoryInventoryWarehouseCreate: (input: InventoryInventoryWarehouseCreateInput, idempotencyKey: string, options: CallOptions = {}) =>
       requestJson<ExecutionResult>("/api/v2/finance/commands/inventory.warehouse.create",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/inventory.warehouse.deactivate */
+    inventoryInventoryWarehouseDeactivate: (input: InventoryInventoryWarehouseDeactivateInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/inventory.warehouse.deactivate",
         { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
     /** POST /api/v2/finance/commands/migration.activate */
     migrationMigrationActivate: (input: MigrationMigrationActivateInput, idempotencyKey: string, options: CallOptions = {}) =>
@@ -2680,6 +2795,10 @@ export const financeV2 = {
     /** POST /api/v2/finance/commands/procurement.receipt.decide_tolerance */
     procurementProcurementReceiptDecideTolerance: (input: ProcurementProcurementReceiptDecideToleranceInput, idempotencyKey: string, options: CallOptions = {}) =>
       requestJson<ExecutionResult>("/api/v2/finance/commands/procurement.receipt.decide_tolerance",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/procurement.receipt.receive */
+    procurementProcurementReceiptReceive: (input: ProcurementProcurementReceiptReceiveInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/procurement.receipt.receive",
         { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
     /** POST /api/v2/finance/commands/procurement.receipt.record */
     procurementProcurementReceiptRecord: (input: ProcurementProcurementReceiptRecordInput, idempotencyKey: string, options: CallOptions = {}) =>
@@ -3028,6 +3147,38 @@ export const financeV2 = {
     /** POST /api/v2/finance/commands/revenue.schedule.scan */
     revenueRevenueScheduleScan: (input: RevenueRevenueScheduleScanInput, idempotencyKey: string, options: CallOptions = {}) =>
       requestJson<ExecutionResult>("/api/v2/finance/commands/revenue.schedule.scan",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/sales.delivery.record */
+    salesSalesDeliveryRecord: (input: SalesSalesDeliveryRecordInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/sales.delivery.record",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/sales.delivery.return */
+    salesSalesDeliveryReturn: (input: SalesSalesDeliveryReturnInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/sales.delivery.return",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/sales.order.cancel */
+    salesSalesOrderCancel: (input: SalesSalesOrderCancelInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/sales.order.cancel",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/sales.order.close */
+    salesSalesOrderClose: (input: SalesSalesOrderCloseInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/sales.order.close",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/sales.order.confirm */
+    salesSalesOrderConfirm: (input: SalesSalesOrderConfirmInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/sales.order.confirm",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/sales.order.create */
+    salesSalesOrderCreate: (input: SalesSalesOrderCreateInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/sales.order.create",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/sales.order.invoice */
+    salesSalesOrderInvoice: (input: SalesSalesOrderInvoiceInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/sales.order.invoice",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/sales.order.update */
+    salesSalesOrderUpdate: (input: SalesSalesOrderUpdateInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/sales.order.update",
         { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
     /** POST /api/v2/finance/commands/simulation.scenario.apply */
     simulationSimulationScenarioApply: (input: SimulationSimulationScenarioApplyInput, idempotencyKey: string, options: CallOptions = {}) =>
@@ -4117,6 +4268,8 @@ export interface TypesAdjustmentSpec {
   book_id: UuidString;
   source_document_id: UuidString | null;
   source_movement_id: UuidString | null;
+  expected_balance_version: number | null;
+  reason: string | null;
 }
 export interface TypesSourceLine {
   account_number: string;
@@ -4326,11 +4479,20 @@ export interface DraftSpec {
   tax_date?: string /* YYYY-MM-DD */ | null;
   place_of_supply?: PlaceOfSupplyOverride | null;
 }
+export interface FulfillLineSpec {
+  line_id: UuidString;
+  qty: MoneyString;
+}
 export interface FulfillSpec {
   header_id: UuidString;
   expected_fulfillment_version: number;
   state: "not_started" | "partial" | "fulfilled" | "cancelled";
   quantity_fulfilled: MoneyString;
+  lines?: FulfillLineSpec[];
+  warehouse_id?: UuidString | null;
+  location_id?: UuidString | null;
+  delivery_date?: string /* YYYY-MM-DD */ | null;
+  book_id?: UuidString | null;
 }
 export interface DocumentsIssueSpec {
   header_id: UuidString;
@@ -5003,11 +5165,12 @@ export interface StockReceiveLineSpec {
 }
 export interface StockReceiveSpec {
   receipt_id: UuidString;
-  warehouse_id: UuidString;
+  warehouse_id?: UuidString | null;
   book_id: UuidString;
   accounting_date: string /* YYYY-MM-DD */;
   offset_account_number: string;
   lines: StockReceiveLineSpec[];
+  accrue_only?: UuidString[];
 }
 export interface PoCancelLineSpec {
   po_line_id: UuidString;

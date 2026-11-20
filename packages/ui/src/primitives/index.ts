@@ -44,3 +44,4 @@ export {
 } from "./popover";
 export { RadioGroup, RadioOption, type RadioOptionProps } from "./radio-group";
 export { Select, type SelectOption, type SelectProps } from "./select";
+export { Tabs, TabsContent, TabsList, TabsTrigger } from "./tabs";

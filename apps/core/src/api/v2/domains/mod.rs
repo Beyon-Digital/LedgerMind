@@ -30,6 +30,7 @@ pub mod receivables;
 pub mod reconciliation;
 pub mod reporting;
 pub mod revenue;
+pub mod sales;
 pub mod settlements;
 pub mod simulation;
 pub mod temporal;
@@ -69,6 +70,7 @@ pub fn router() -> Router<AppState> {
         .merge(reconciliation::router())
         .merge(reporting::router())
         .merge(revenue::router())
+        .merge(sales::router())
         .merge(settlements::router())
         .merge(simulation::router())
         .merge(temporal::router())

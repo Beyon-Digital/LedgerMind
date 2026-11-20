@@ -3,11 +3,15 @@
 //! replaces the editable fields; discard is the only hard-delete path
 //! (never on issued documents).
 
+use rust_decimal::Decimal;
 use sea_orm::DatabaseTransaction;
 use uuid::Uuid;
 
-use crate::finance::authorization::ResolvedExecutionContext;
+use crate::finance::authorization::{capability, ResolvedExecutionContext};
 use crate::finance::commands::uow::Invocation;
+use crate::finance::sales::deliveries::{self, DeliveryOutcome};
+use crate::finance::sales::rows as sales_rows;
+use crate::finance::sales::types::InvoiceDeliverySpec;
 
 use super::calc::{calculate, CalcInput, CalcLineInput, CalculatedDocument, DocDiscount};
 use super::corrections::{compute_line, insert_draft_line};
@@ -289,14 +293,43 @@ pub async fn discard_draft(
     rows::delete_draft(tx, &entity_id, &spec.header_id, spec.expected_version).await
 }
 
+/// What a fulfil call wrote: the fulfilment row and, when the call delivered
+/// stock, the delivery.
+pub struct FulfillOutcome {
+    pub fulfillment: DocumentFulfillment,
+    pub delivery: Option<DeliveryOutcome>,
+}
+
+/// The fulfilment state of an invoice with stock lines, derived from its stock
+/// lines as (invoiced quantity, delivered quantity gross of returns): not
+/// started when nothing has been delivered, fulfilled when every line is
+/// delivered in full, partial otherwise. Gross quantities never fall, so the
+/// state never moves backwards.
+pub fn derive_fulfillment(progress: &[(Decimal, Decimal)]) -> FulfillmentState {
+    if progress.iter().all(|(_, delivered)| delivered.is_zero()) {
+        FulfillmentState::NotStarted
+    } else if progress
+        .iter()
+        .all(|(quantity, delivered)| delivered >= quantity)
+    {
+        FulfillmentState::Fulfilled
+    } else {
+        FulfillmentState::Partial
+    }
+}
+
 /// `commercial.document.fulfill` — the fulfillment axis: NOT_STARTED →
-/// PARTIAL/FULFILLED, or CANCELLED (all terminal enforced by guard).
+/// PARTIAL/FULFILLED, or CANCELLED (all terminal enforced by guard). For an
+/// invoice with stock-linked lines the call delivers the named lines from a
+/// warehouse (issuing stock and posting cost of goods sold through the delivery
+/// path of a sales order, sourced from the invoice) and the state is derived
+/// from what has been delivered.
 pub async fn fulfill(
     tx: &DatabaseTransaction,
     ctx: &ResolvedExecutionContext,
     inv: &Invocation,
     spec: &FulfillSpec,
-) -> Result<DocumentFulfillment, DocumentError> {
+) -> Result<FulfillOutcome, DocumentError> {
     let entity_id = ctx.entity_id();
     // The header must exist and be issued — fulfillment never touches a
     // draft or voided document.
@@ -324,9 +357,106 @@ pub async fn fulfill(
             spec.header_id,
         ));
     }
-    let qty = spec.quantity_fulfilled.max(rust_decimal::Decimal::ZERO);
-    rows::update_fulfillment(tx, &f, spec.state, &qty, &inv.command_id).await?;
-    rows::get_fulfillment_for_update(tx, &entity_id, &spec.header_id)
+    let stock = if header.kind == DocumentKind::Invoice {
+        sales_rows::invoice_stock_lines(tx, &entity_id, &spec.header_id).await?
+    } else {
+        Vec::new()
+    };
+    if stock.is_empty() {
+        if !spec.lines.is_empty() {
+            return Err(DocumentError::forbidden("document_has_no_stock_lines"));
+        }
+        let qty = spec.quantity_fulfilled.max(Decimal::ZERO);
+        rows::update_fulfillment(tx, &f, spec.state, &qty, &inv.command_id).await?;
+        return Ok(FulfillOutcome {
+            fulfillment: reread_fulfillment(tx, &entity_id, &spec.header_id).await?,
+            delivery: None,
+        });
+    }
+
+    // Stock leaves, so the caller needs what an inventory issue needs, in
+    // addition to the draft capability the command boundary checked.
+    if ![
+        capability::BILL_POST,
+        capability::INVOICE_ISSUE,
+        capability::JOURNAL_POST,
+    ]
+    .iter()
+    .any(|cap| ctx.has_capability(cap))
+    {
+        return Err(DocumentError::forbidden("capability:inventory:issue"));
+    }
+    if spec.lines.is_empty() {
+        return Err(DocumentError::forbidden("stock_lines_require_delivery"));
+    }
+    let planned = deliveries::plan_invoice_delivery(&stock, &spec.lines)?;
+    let progress = deliveries::invoice_progress(&stock, &planned);
+    let state = derive_fulfillment(&progress);
+    if spec.state != state {
+        return Err(DocumentError::forbidden(format!(
+            "fulfillment_state_mismatch:{}",
+            state.as_str()
+        )));
+    }
+    let quantity: Decimal = progress.iter().map(|(_, delivered)| *delivered).sum();
+    let warehouse_id = spec
+        .warehouse_id
+        .ok_or_else(|| DocumentError::forbidden("warehouse_required"))?;
+    let delivery_date = spec
+        .delivery_date
+        .ok_or_else(|| DocumentError::forbidden("delivery_date_required"))?;
+    // A book named by the caller is the entity's own or it is not found, as for
+    // any other id, before it is compared with the invoice's.
+    if let Some(declared) = spec.book_id {
+        match crate::finance::context::books::get_book(tx, declared).await? {
+            Some(book) if book.entity_id == entity_id => {}
+            _ => return Err(DocumentError::not_found("books", declared)),
+        }
+    }
+    let book_id = match (spec.book_id, header.book_id) {
+        (Some(declared), Some(own)) if declared != own => {
+            return Err(DocumentError::forbidden("book_mismatch"));
+        }
+        (declared, own) => declared
+            .or(own)
+            .ok_or_else(|| DocumentError::forbidden("book_required"))?,
+    };
+    let party_id = header
+        .party_id
+        .ok_or_else(|| DocumentError::dependency("invoice_without_party"))?;
+    let document_number = header
+        .document_number
+        .clone()
+        .ok_or_else(|| DocumentError::dependency("invoice_without_number"))?;
+    let delivery = deliveries::record_for_invoice(
+        tx,
+        ctx,
+        inv,
+        &InvoiceDeliverySpec {
+            header_id: spec.header_id,
+            party_id,
+            document_number,
+            book_id,
+            delivery_date,
+            warehouse_id,
+            location_id: spec.location_id,
+        },
+        &planned,
+    )
+    .await?;
+    rows::update_fulfillment(tx, &f, state, &quantity, &inv.command_id).await?;
+    Ok(FulfillOutcome {
+        fulfillment: reread_fulfillment(tx, &entity_id, &spec.header_id).await?,
+        delivery: Some(delivery),
+    })
+}
+
+async fn reread_fulfillment(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    header_id: &Uuid,
+) -> Result<DocumentFulfillment, DocumentError> {
+    rows::get_fulfillment_for_update(tx, entity_id, header_id)
         .await?
         .ok_or_else(|| DocumentError::dependency("fulfillment_missing"))
 }

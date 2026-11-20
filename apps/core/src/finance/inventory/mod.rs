@@ -27,7 +27,7 @@
 //! deterministic replay rules.
 //!
 //! Backdating: a movement dated before the latest priced outbound
-//! (issue/return-issue/transfer-out) on the same balance resource is
+//! (issue/return-issue/transfer-out/vendor-return) on the same balance resource is
 //! rejected `backdated_before_issue` — until a reviewed revaluation
 //! workflow exists, the lane never silently reprices previously posted
 //! COGS.
@@ -35,8 +35,18 @@
 //! Lock order (contract order preserved): entity profile (posting
 //! commands) → stock balance rows `FOR UPDATE`, sorted by
 //! (item, warehouse, location) → the bridge's own account/head locks.
-//! No raw ledger writes — every journal goes through
+//! A command over several documents or stock rows (a delivery, a receipt
+//! with many lines) first takes the document it processes, its header and
+//! lines by `seq`, then the profile, then every balance sorted before the
+//! first journal, then reservations by id: `lock_trace` records that order in
+//! tests and checks it. No raw ledger writes — every journal goes through
 //! `posting::bridge::run` inside the command transaction.
+//!
+//! Turnaround (inventory spec S10): `replenishment.rs` holds the reorder rule
+//! command, `turnaround.rs` the pure exact arithmetic (suggestions, turns, days
+//! on hand, cycle statistics, aging) and `turnaround_data.rs` the reads that
+//! feed it from the movement spine and the order tables. Every figure is
+//! computed on read; nothing is stored beyond the rules.
 //!
 //! Deliberate bounds (recorded in `proposals/O03/contract-impact.md`):
 //! functional currency only (E01); per-item/per-warehouse lot tracking
@@ -47,26 +57,31 @@
 pub mod ddl;
 pub mod digest;
 pub mod error;
+pub mod lock_trace;
 pub mod master;
 pub mod movements;
 pub mod posting;
+pub mod replenishment;
 pub mod reservations;
 pub mod rows;
 pub mod rowutil;
 pub mod service;
 pub mod stock;
 pub mod transfers;
+pub mod turnaround;
+pub mod turnaround_data;
 pub mod types;
 
 pub use ddl::TENANT_DDL;
 pub use error::InventoryError;
 pub use service::{
-    adjust, create_item, create_location, create_warehouse, get_balance, get_costing_policy,
-    get_item, get_movement, get_reservation, get_transfer, issue, list_balances, list_movements,
-    list_reservations, list_transfers, receipt, register_source_document, release_reservation,
-    reserve, set_costing_policy, transfer_cancel, transfer_dispatch, transfer_receive, update_item,
-    OP_ADJUST, OP_ISSUE, OP_ITEM_CREATE, OP_ITEM_UPDATE, OP_LOCATION_CREATE, OP_POLICY_SET,
-    OP_RECEIPT, OP_RELEASE, OP_RESERVE, OP_SOURCE_DOC_REGISTER, OP_TRANSFER_CANCEL,
-    OP_TRANSFER_DISPATCH, OP_TRANSFER_RECEIVE, OP_WAREHOUSE_CREATE,
+    adjust, create_item, create_location, create_warehouse, deactivate_warehouse, get_balance,
+    get_costing_policy, get_item, get_movement, get_reservation, get_transfer, issue,
+    list_balances, list_movements, list_reservations, list_transfers, receipt,
+    register_source_document, release_reservation, reserve, set_costing_policy, set_replenishment,
+    transfer_cancel, transfer_dispatch, transfer_receive, update_item, OP_ADJUST, OP_ISSUE,
+    OP_ITEM_CREATE, OP_ITEM_UPDATE, OP_LOCATION_CREATE, OP_POLICY_SET, OP_RECEIPT, OP_RELEASE,
+    OP_REPLENISHMENT_SET, OP_RESERVE, OP_SOURCE_DOC_REGISTER, OP_TRANSFER_CANCEL,
+    OP_TRANSFER_DISPATCH, OP_TRANSFER_RECEIVE, OP_WAREHOUSE_CREATE, OP_WAREHOUSE_DEACTIVATE,
 };
 pub use types::*;

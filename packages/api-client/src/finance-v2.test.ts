@@ -346,10 +346,10 @@ describe("finance-v2 typed client", () => {
   });
 
   it("covers the mounted command surface mechanically (one method per op)", () => {
-    // 298 mounted generated ops + the hand-written journal.post and
+    // 309 mounted generated ops + the hand-written journal.post and
     // journal.reverse claim-mint handlers and the person-only agent.activity
     // and agent.suggestion commands.
-    expect(Object.keys(financeV2.commands).length).toBe(298);
+    expect(Object.keys(financeV2.commands).length).toBe(309);
     expect(typeof financeV2Api.journalPost).toBe("function");
     expect(typeof financeV2Api.journalReverse).toBe("function");
     expect(typeof financeV2Api.agentActivityUndo).toBe("function");
