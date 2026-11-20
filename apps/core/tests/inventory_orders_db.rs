@@ -133,13 +133,7 @@ async fn setup_tenant(db: &TestDb) -> Tenant {
         .await
         .unwrap();
     let owner = Uuid::new_v4();
-    reg.catalog
-        .execute_unprepared(&format!(
-            "INSERT INTO global_catalog.users (id,email,password_hash,first_name,last_name) \
-             VALUES ('{owner}','{owner}@inventory.test','!external-auth','','')"
-        ))
-        .await
-        .unwrap();
+    let approver = Uuid::new_v4();
     let scopes = format!(
         "ARRAY[{}]::text[]",
         OWNER_SCOPES
@@ -148,13 +142,22 @@ async fn setup_tenant(db: &TestDb) -> Tenant {
             .collect::<Vec<_>>()
             .join(",")
     );
-    reg.catalog
-        .execute_unprepared(&format!(
-            "INSERT INTO global_catalog.tenant_assignments (user_id,tenant_id,assigned_role,granted_scopes) \
-             VALUES ('{owner}','{tenant_id}','COMPANY_OWNER',{scopes})"
-        ))
-        .await
-        .unwrap();
+    for user in [owner, approver] {
+        reg.catalog
+            .execute_unprepared(&format!(
+                "INSERT INTO global_catalog.users (id,email,password_hash,first_name,last_name) \
+                 VALUES ('{user}','{user}@inventory.test','!external-auth','','')"
+            ))
+            .await
+            .unwrap();
+        reg.catalog
+            .execute_unprepared(&format!(
+                "INSERT INTO global_catalog.tenant_assignments (user_id,tenant_id,assigned_role,granted_scopes) \
+                 VALUES ('{user}','{tenant_id}','COMPANY_OWNER',{scopes})"
+            ))
+            .await
+            .unwrap();
+    }
     let mapped = identity::map_existing_tenant(reg, tenant_id)
         .await
         .expect("map tenant");
@@ -168,25 +171,31 @@ async fn setup_tenant(db: &TestDb) -> Tenant {
         .expect("book");
     tx.commit().await.unwrap();
 
-    let tctx = TenantContext {
-        user_id: owner.to_string(),
+    let context_of = |user: Uuid| TenantContext {
+        user_id: user.to_string(),
         tenant_id: tenant_id.to_string(),
         schema_name: schema.clone(),
         scopes: OWNER_SCOPES.iter().map(|s| s.to_string()).collect(),
     };
-    let ctx = authorization::resolve_rest(
-        reg,
-        &tctx,
-        &authorization::RequestSelection {
-            entity_id: Some(mapped.entity_id),
-            book_id: Some(book.id),
-            correlation_id: Some("inventory-orders".into()),
-            causation_id: None,
-        },
-    )
-    .await
-    .expect("owner context");
-    Tenant { schema, tctx, ctx }
+    let selection = authorization::RequestSelection {
+        entity_id: Some(mapped.entity_id),
+        book_id: Some(book.id),
+        correlation_id: Some("inventory-orders".into()),
+        causation_id: None,
+    };
+    let tctx = context_of(owner);
+    let ctx = authorization::resolve_rest(reg, &tctx, &selection)
+        .await
+        .expect("owner context");
+    let approver = authorization::resolve_rest(reg, &context_of(approver), &selection)
+        .await
+        .expect("approver context");
+    Tenant {
+        schema,
+        tctx,
+        ctx,
+        approver,
+    }
 }
 
 /// Drive `case` with at least 100 proptest-generated values. The cases are
@@ -488,12 +497,46 @@ async fn property_5_grni_ties_out() {
     let (reg, t, w, s) = (&db.registry, &tenant, &world, &s4);
     run_generated(
         (
-            proptest::collection::vec((0u8..4, 0u8..3, 0u8..3), 1..=6),
+            proptest::collection::vec((0u8..5, 0u8..3, 0u8..3), 1..=7),
             [0u8..15, 0u8..15, 0u8..15, 0u8..15],
         ),
         &handle,
         |(ops, prices)| async move {
             cases::p5_case(reg, t, w, s, &cases::P5Scenario { ops, prices }).await
+        },
+    );
+    db.finish().await;
+}
+
+/// Property 6: a parked match blocks bill posting.
+///
+/// Validates: Requirement 3.7.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn property_6_a_parked_match_blocks_bill_posting() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s4) = s4_world(&db, &tenant).await;
+    let handle = tokio::runtime::Handle::current();
+    let (reg, t, w, s) = (&db.registry, &tenant, &world, &s4);
+    run_generated(
+        (0u8..6, any::<bool>(), any::<bool>(), 0u8..3),
+        &handle,
+        |(over, matched, match_first, decision)| async move {
+            cases::p6_case(
+                reg,
+                t,
+                w,
+                s,
+                &cases::P6Scenario {
+                    over,
+                    matched,
+                    match_first,
+                    decision,
+                },
+            )
+            .await
         },
     );
     db.finish().await;
@@ -618,5 +661,22 @@ async fn single_line_movements_keep_their_identities() {
     let tenant = setup_tenant(&db).await;
     let (world, s4) = s4_world(&db, &tenant).await;
     cases::s4_single_line_movements_keep_their_identities(&db.registry, &tenant, &world, &s4).await;
+    db.finish().await;
+}
+
+/// The reads behind the bill and order screens are scoped to the entity and
+/// report each match, its lines, the receipts that can fund it, the tolerance
+/// and the part of a line booked to goods received not invoiced.
+///
+/// Validates: Requirements 3.6, 3.7, 3.8, 10.2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn match_reads_are_entity_scoped_and_report_state() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s4) = s4_world(&db, &tenant).await;
+    cases::s5_match_reads_are_entity_scoped_and_report_state(&db.registry, &tenant, &world, &s4)
+        .await;
     db.finish().await;
 }

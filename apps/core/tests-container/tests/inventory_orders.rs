@@ -44,15 +44,7 @@ async fn tenant(harness: &FinanceHarness, label: &str) -> Tenant {
         .await
         .expect("workspace preferences seed");
     let owner = Uuid::new_v4();
-    harness
-        .registry
-        .catalog
-        .execute_unprepared(&format!(
-            "INSERT INTO global_catalog.users (id,email,password_hash,first_name,last_name) \
-             VALUES ('{owner}','{owner}@inventory.test','!external-auth','','')"
-        ))
-        .await
-        .unwrap();
+    let approver = Uuid::new_v4();
     let scopes = format!(
         "ARRAY[{}]::text[]",
         OWNER_SCOPES
@@ -61,17 +53,28 @@ async fn tenant(harness: &FinanceHarness, label: &str) -> Tenant {
             .collect::<Vec<_>>()
             .join(",")
     );
-    harness
-        .registry
-        .catalog
-        .execute_unprepared(&format!(
-            "INSERT INTO global_catalog.tenant_assignments \
-             (user_id,tenant_id,assigned_role,granted_scopes) \
-             VALUES ('{owner}','{}','COMPANY_OWNER',{scopes})",
-            fixture.tenant_id
-        ))
-        .await
-        .unwrap();
+    for user in [owner, approver] {
+        harness
+            .registry
+            .catalog
+            .execute_unprepared(&format!(
+                "INSERT INTO global_catalog.users (id,email,password_hash,first_name,last_name) \
+                 VALUES ('{user}','{user}@inventory.test','!external-auth','','')"
+            ))
+            .await
+            .unwrap();
+        harness
+            .registry
+            .catalog
+            .execute_unprepared(&format!(
+                "INSERT INTO global_catalog.tenant_assignments \
+                 (user_id,tenant_id,assigned_role,granted_scopes) \
+                 VALUES ('{user}','{}','COMPANY_OWNER',{scopes})",
+                fixture.tenant_id
+            ))
+            .await
+            .unwrap();
+    }
     let mapped = identity::map_existing_tenant(&harness.registry, fixture.tenant_id)
         .await
         .expect("map tenant");
@@ -80,23 +83,28 @@ async fn tenant(harness: &FinanceHarness, label: &str) -> Tenant {
         .await
         .expect("primary book");
     ht.commit().await.expect("book commit");
+    let selection = authorization::RequestSelection {
+        entity_id: Some(mapped.entity_id),
+        book_id: Some(book.id),
+        correlation_id: Some("inventory-orders".into()),
+        causation_id: None,
+    };
     let tctx = fixture.ctx(&owner.to_string());
-    let ctx = authorization::resolve_rest(
+    let ctx = authorization::resolve_rest(&harness.registry, &tctx, &selection)
+        .await
+        .expect("owner context");
+    let approver = authorization::resolve_rest(
         &harness.registry,
-        &tctx,
-        &authorization::RequestSelection {
-            entity_id: Some(mapped.entity_id),
-            book_id: Some(book.id),
-            correlation_id: Some("inventory-orders".into()),
-            causation_id: None,
-        },
+        &fixture.ctx(&approver.to_string()),
+        &selection,
     )
     .await
-    .expect("owner context");
+    .expect("approver context");
     Tenant {
         schema: fixture.schema.clone(),
         tctx,
         ctx,
+        approver,
     }
 }
 
@@ -280,7 +288,7 @@ async fn property_4_receipt_and_stock_in_are_atomic_and_idempotent() {
     h.shutdown().await;
 }
 
-/// Property 5, over every operation sequence of up to three steps and a few
+/// Property 5, over every operation sequence of up to three steps (bills included) and a few
 /// longer lives.
 #[tokio::test]
 async fn property_5_grni_ties_out() {
@@ -290,6 +298,21 @@ async fn property_5_grni_ties_out() {
     let (world, s4) = s4_world(&h, &t).await;
     for scenario in cases::P5Scenario::all() {
         cases::p5_case(&h.registry, &t, &world, &s4, &scenario).await;
+    }
+    h.shutdown().await;
+}
+
+/// Property 6: a parked match blocks bill posting, over every distinct life of
+/// a bill (matched or not, in or out of tolerance, matched before or after
+/// approval, each decision).
+#[tokio::test]
+async fn property_6_a_parked_match_blocks_bill_posting() {
+    let Some((h, t)) = boot("inv-p6").await else {
+        return;
+    };
+    let (world, s4) = s4_world(&h, &t).await;
+    for scenario in cases::P6Scenario::all() {
+        cases::p6_case(&h.registry, &t, &world, &s4, &scenario).await;
     }
     h.shutdown().await;
 }
@@ -391,5 +414,18 @@ async fn single_line_movements_keep_their_identities() {
     };
     let (world, s4) = s4_world(&h, &t).await;
     cases::s4_single_line_movements_keep_their_identities(&h.registry, &t, &world, &s4).await;
+    h.shutdown().await;
+}
+
+/// The reads behind the bill and order screens are scoped to the entity and
+/// report each match, its lines, the receipts that can fund it, the tolerance
+/// and the part of a line booked to goods received not invoiced.
+#[tokio::test]
+async fn match_reads_are_entity_scoped_and_report_state() {
+    let Some((h, t)) = boot("inv-s5-reads").await else {
+        return;
+    };
+    let (world, s4) = s4_world(&h, &t).await;
+    cases::s5_match_reads_are_entity_scoped_and_report_state(&h.registry, &t, &world, &s4).await;
     h.shutdown().await;
 }

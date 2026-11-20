@@ -17,6 +17,9 @@ use core_lib::auth::TenantContext;
 use core_lib::db::DbRegistry;
 use core_lib::finance::authorization::ResolvedExecutionContext;
 use core_lib::finance::commands::uow::Execution;
+use core_lib::finance::commercial::documents::service as docs;
+use core_lib::finance::commercial::documents::types as dty;
+use core_lib::finance::commercial::documents::DocumentError;
 use core_lib::finance::commercial::master_data::service as md;
 use core_lib::finance::commercial::master_data::types::{AccountRole, AccountRoleSpec};
 use core_lib::finance::context::{self, AccountingDate};
@@ -27,7 +30,11 @@ use core_lib::finance::inventory::types::{
     ReceiptSpec, ReserveSpec, TransferCancelSpec, TransferDispatchSpec, TransferReceiveSpec,
     UomConversionSpec, WarehouseCreateSpec, WarehouseDeactivateSpec,
 };
+use core_lib::finance::payables::service as payables;
+use core_lib::finance::payables::types as pty;
+use core_lib::finance::payables::PayableError;
 use core_lib::finance::procurement::matching::service as match_service;
+use core_lib::finance::procurement::matching::types as mty;
 use core_lib::finance::procurement::matching::types::{StockReceiveLineSpec, StockReceiveSpec};
 use core_lib::finance::procurement::service as po_service;
 use core_lib::finance::procurement::{
@@ -52,6 +59,9 @@ pub struct Tenant {
     pub schema: String,
     pub tctx: TenantContext,
     pub ctx: ResolvedExecutionContext,
+    /// A second owner-scoped principal, for the decisions the first may not
+    /// take on its own request (approving a bill it submitted).
+    pub approver: ResolvedExecutionContext,
 }
 
 const DAY: &str = "2026-06-15";
@@ -179,6 +189,24 @@ impl LaneError for InventoryError {
 }
 
 impl LaneError for ProcurementError {
+    fn code_of(&self) -> &str {
+        self.code()
+    }
+    fn reason_of(&self) -> &str {
+        self.reason()
+    }
+}
+
+impl LaneError for PayableError {
+    fn code_of(&self) -> &str {
+        self.code()
+    }
+    fn reason_of(&self) -> &str {
+        self.reason()
+    }
+}
+
+impl LaneError for DocumentError {
     fn code_of(&self) -> &str {
         self.code()
     }
@@ -2715,7 +2743,8 @@ pub async fn s4_setup(reg: &DbRegistry, t: &Tenant, w: &World) -> S4 {
         t,
         "INSERT INTO chart_of_accounts \
          (account_number, account_name, account_type, current_balance, is_active) VALUES \
-         ('6100','Purchases','EXPENSE',0,true)",
+         ('6100','Purchases','EXPENSE',0,true), \
+         ('2100','Accounts payable','LIABILITY',0,true)",
     )
     .await;
     let purchases: Uuid = scalar(
@@ -2726,6 +2755,53 @@ pub async fn s4_setup(reg: &DbRegistry, t: &Tenant, w: &World) -> S4 {
     .await
     .parse()
     .unwrap();
+    // What bills need to post: the payable control account by role, a bill
+    // series, and a tolerance policy for the book (a bill may charge up to
+    // twice the order price; quantities must agree).
+    let payable: Uuid = scalar(
+        reg,
+        t,
+        "SELECT id FROM chart_of_accounts WHERE account_number = '2100'",
+    )
+    .await
+    .parse()
+    .unwrap();
+    committed_md(
+        &md::map_account_role(
+            reg,
+            &t.ctx,
+            "s4-ap-control",
+            AccountRoleSpec {
+                book_id: w.book,
+                account_role: AccountRole::ApControl,
+                account_id: payable,
+                currency: None,
+                priority: None,
+            },
+        )
+        .await,
+    );
+    committed(
+        &docs::upsert_series(
+            reg,
+            &t.ctx,
+            "s4-bill-series",
+            dty::SeriesUpsertSpec {
+                kind: dty::DocumentKind::Bill,
+                code: "BILL".into(),
+                label: "Bill series".into(),
+                prefix: "BILL-2026-".into(),
+                fiscal_profile: dty::FiscalProfile::Strict,
+                numbering_scope: dty::NumberingScope::Continuous,
+                next_number_start: 1,
+                requires_approval: false,
+                is_active: true,
+            },
+        )
+        .await,
+        "bill series",
+    );
+    set_tolerance(reg, t, w, "s4-tolerance", "100.000000").await;
     let item_b = committed(
         &service::create_item(
             reg,
@@ -3332,12 +3408,13 @@ pub async fn p5_case(reg: &DbRegistry, t: &Tenant, w: &World, s4: &S4, sc: &P5Sc
     )
     .await;
     let (mut received, mut returned, mut ceiling) = ([0i64; 4], [0i64; 4], [CEILING; 4]);
+    let mut billed = [0i64; 4];
     s4_assert_ties_out(reg, t, w).await;
 
     for (step, (kind, quantity, which)) in sc.ops.iter().enumerate() {
         let doc = format!("{n}-{step}");
         let q = 1 + i64::from(*quantity % 3);
-        match kind % 4 {
+        match kind % 5 {
             // Receive all four lines.
             0 => {
                 if (0..4).any(|i| received[i] + q > ceiling[i]) {
@@ -3371,8 +3448,10 @@ pub async fn p5_case(reg: &DbRegistry, t: &Tenant, w: &World, s4: &S4, sc: &P5Sc
             // Return goods: stock A, stock B or plain goods.
             1 => {
                 let i = usize::from(*which % 3);
-                let qty = q.min(received[i] - returned[i]);
-                if qty == 0 {
+                // Billed goods are corrected on the bill, so only what no bill
+                // has taken can go back.
+                let qty = q.min(received[i] - returned[i] - billed[i]);
+                if qty <= 0 {
                     continue;
                 }
                 let before = s4_before(reg, t).await;
@@ -3566,6 +3645,54 @@ pub async fn p5_case(reg: &DbRegistry, t: &Tenant, w: &World, s4: &S4, sc: &P5Sc
                         "a rejected receipt moves no stock and posts no journal"
                     );
                 }
+            }
+            // A bill for part of what arrived and was not billed yet, matched
+            // in tolerance, approved and posted at its own price, which may
+            // be higher than the order's.
+            4 => {
+                let i = usize::from(*which % 4);
+                let qty = q.min(received[i] - returned[i] - billed[i]);
+                if qty <= 0 {
+                    continue;
+                }
+                let bill_price = price[i] + i64::from(*quantity % 3) * price[i] / 2;
+                let before = s4_before(reg, t).await;
+                let payable = s4_gl(reg, t, "2100").await;
+                let bill = s5_register_bill(
+                    reg,
+                    t,
+                    w,
+                    s4,
+                    &format!("p5-{doc}"),
+                    &[(qty, bill_price, w.accts["2999"])],
+                )
+                .await;
+                let applied = committed(
+                    &s5_apply_match(reg, t, &bill, &[(0, po.lines[i].id)], &format!("p5-{doc}"))
+                        .await,
+                    "an in-tolerance match",
+                );
+                assert_eq!(applied["match"]["status"], "APPLIED");
+                s5_submit_and_approve(reg, t, &bill, &format!("p5-{doc}")).await;
+                committed(
+                    &s5_post(reg, t, w, &bill, &format!("p5-post-{doc}")).await,
+                    "the posted bill",
+                );
+                assert_eq!(
+                    s4_gl(reg, t, "2999").await.0 - before.grni.0,
+                    dec(qty * bill_price),
+                    "the bill debits GRNI at its own price"
+                );
+                assert_eq!(
+                    s4_gl(reg, t, "2100").await.1 - payable.1,
+                    dec(qty * bill_price),
+                    "and owes the vendor the same"
+                );
+                assert_eq!(
+                    s5_billed_qty(reg, t, po.lines[i].id).await,
+                    dec(billed[i] + qty)
+                );
+                billed[i] += qty;
             }
             _ => unreachable!(),
         }
@@ -4585,17 +4712,17 @@ impl P5Scenario {
                 })
                 .collect()
         };
-        for a in 0..4u8 {
+        for a in 0..5u8 {
             out.push(P5Scenario {
                 ops: ops(&[a]),
                 prices: [3, 5, 7, 9],
             });
-            for b in 0..4u8 {
+            for b in 0..5u8 {
                 out.push(P5Scenario {
                     ops: ops(&[a, b]),
                     prices: [14, 1, 8, 2],
                 });
-                for c in 0..4u8 {
+                for c in 0..5u8 {
                     out.push(P5Scenario {
                         ops: ops(&[a, b, c]),
                         prices: [6, 11, 4, 13],
@@ -4604,16 +4731,870 @@ impl P5Scenario {
             }
         }
         for (codes, prices) in [
-            ([0u8, 0, 1, 1, 2, 1], [9u8, 2, 5, 5]),
-            ([0, 1, 1, 1, 0, 3], [1, 14, 3, 7]),
-            ([2, 1, 0, 1, 2, 0], [4, 4, 12, 6]),
-            ([0, 2, 0, 1, 1, 1], [13, 7, 1, 10]),
+            (&[0u8, 0, 1, 1, 2, 1][..], [9u8, 2, 5, 5]),
+            (&[0, 1, 1, 1, 0, 3][..], [1, 14, 3, 7]),
+            (&[2, 1, 0, 1, 2, 0][..], [4, 4, 12, 6]),
+            (&[0, 2, 0, 1, 1, 1][..], [13, 7, 1, 10]),
+            (&[0, 4, 1, 4, 0, 4][..], [8, 3, 6, 2]),
+            (&[0, 0, 4, 4, 1, 4, 4][..], [5, 12, 2, 9]),
+            (&[0, 2, 4, 1, 4, 4, 0][..], [11, 1, 14, 4]),
         ] {
             out.push(P5Scenario {
-                ops: ops(&codes),
+                ops: ops(codes),
                 prices,
             });
         }
         out
     }
+}
+
+// ===========================================================================
+// S5: bills from purchase orders and matching (requirements 3.6, 3.7)
+// ===========================================================================
+
+/// The book's match tolerance: the same percentage for price, none for
+/// quantity.
+async fn set_tolerance(reg: &DbRegistry, t: &Tenant, w: &World, key: &str, price_pct: &str) {
+    committed(
+        &match_service::set_match_policy(
+            reg,
+            &t.ctx,
+            key,
+            mty::MatchPolicySpec {
+                book_id: Some(w.book),
+                price_tolerance_pct: price_pct.parse().unwrap(),
+                qty_tolerance_pct: Decimal::ZERO,
+            },
+        )
+        .await,
+        "match policy",
+    );
+}
+
+/// A registered vendor bill: its ids and the bill lines in order.
+struct Bill {
+    bill_id: Uuid,
+    header_id: Uuid,
+    header_version: i64,
+    lines: Vec<Uuid>,
+}
+
+/// Draft and register a bill from the order's vendor in the entity's currency,
+/// one line per `(quantity, unit price, account)`.
+async fn s5_register_bill(
+    reg: &DbRegistry,
+    t: &Tenant,
+    w: &World,
+    s4: &S4,
+    tag: &str,
+    lines: &[(i64, i64, Uuid)],
+) -> Bill {
+    let drafted = committed(
+        &docs::draft_document(
+            reg,
+            &t.ctx,
+            &format!("s5-draft-{tag}"),
+            dty::DraftSpec {
+                kind: dty::DocumentKind::Bill,
+                party_id: s4.vendor,
+                book_id: w.book,
+                series_id: None,
+                currency: "EUR".into(),
+                payment_terms_id: None,
+                due_date: None,
+                original_header_id: None,
+                independent_credit_reason: None,
+                doc_discount_percent: None,
+                doc_discount_amount: None,
+                memo: "vendor bill".into(),
+                source_channel: "API".into(),
+                lines: lines
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (quantity, price, account))| dty::DraftLineSpec {
+                        catalog_item_id: None,
+                        description: format!("Billed line {}", i + 1),
+                        quantity: format!("{quantity}.00000000"),
+                        unit_price: format!("{price}.0000"),
+                        uom_code: None,
+                        discount_percent: None,
+                        tax_code: None,
+                        tax_mode: None,
+                        account_id: Some(*account),
+                        dimension_set_id: None,
+                        source_line_ref: None,
+                    })
+                    .collect(),
+            },
+        )
+        .await,
+        "the bill draft",
+    );
+    let header_id = json_uuid(&drafted["header_id"]);
+    let header_version = drafted["row_version"].as_i64().unwrap();
+    let registered = committed(
+        &payables::register_bill(
+            reg,
+            &t.ctx,
+            &format!("s5-register-{tag}"),
+            pty::RegisterSpec {
+                header_id,
+                vendor_reference: format!("VND-{tag}"),
+                vendor_invoice_date: AccountingDate::parse("2026-06-01").unwrap(),
+                evidence_id: None,
+                beneficiary_id: None,
+                allow_ref_collision: false,
+            },
+        )
+        .await,
+        "the bill registration",
+    );
+    let bill_id = json_uuid(&registered["bill"]["bill_id"]);
+    let ids = scalar(
+        reg,
+        t,
+        &format!(
+            "SELECT string_agg(line_id::text, ',' ORDER BY ordinal) \
+             FROM commercial_lines_v2 WHERE header_id = '{header_id}'"
+        ),
+    )
+    .await;
+    Bill {
+        bill_id,
+        header_id,
+        header_version,
+        lines: ids.split(',').map(|id| id.parse().unwrap()).collect(),
+    }
+}
+
+/// Match the bill's lines two-way to order lines: `(bill line index, order
+/// line id)` pairs.
+async fn s5_apply_match(
+    reg: &DbRegistry,
+    t: &Tenant,
+    bill: &Bill,
+    pairs: &[(usize, Uuid)],
+    key: &str,
+) -> Result<Execution, ProcurementError> {
+    match_service::apply_match(
+        reg,
+        &t.ctx,
+        &format!("s5-match-{key}"),
+        mty::MatchApplySpec {
+            bill_id: bill.bill_id,
+            lines: pairs
+                .iter()
+                .map(|(line, po_line)| mty::MatchApplyLineSpec {
+                    bill_line_id: bill.lines[*line],
+                    po_line_id: *po_line,
+                    mode: mty::MatchMode::TwoWay,
+                    allocations: vec![],
+                })
+                .collect(),
+        },
+    )
+    .await
+}
+
+/// Submit the bill for approval as the owner and approve it as the approver.
+async fn s5_submit_and_approve(reg: &DbRegistry, t: &Tenant, bill: &Bill, key: &str) {
+    committed(
+        &payables::submit_bill(
+            reg,
+            &t.ctx,
+            &format!("s5-submit-{key}"),
+            pty::SubmitSpec {
+                bill_id: bill.bill_id,
+                accounting_date: day(),
+            },
+        )
+        .await,
+        "the bill submission",
+    );
+    committed(
+        &payables::decide_bill(
+            reg,
+            &t.approver,
+            &format!("s5-approve-{key}"),
+            pty::DecideSpec {
+                bill_id: bill.bill_id,
+                decision: "APPROVE".into(),
+                reason: None,
+            },
+        )
+        .await,
+        "the bill approval",
+    );
+}
+
+async fn s5_post(
+    reg: &DbRegistry,
+    t: &Tenant,
+    w: &World,
+    bill: &Bill,
+    key: &str,
+) -> Result<Execution, PayableError> {
+    payables::post_bill(
+        reg,
+        &t.ctx,
+        key,
+        pty::PostSpec {
+            bill_id: bill.bill_id,
+            header_id: bill.header_id,
+            book_id: w.book,
+            accounting_date: day(),
+            expected_version: bill.header_version,
+        },
+    )
+    .await
+}
+
+/// The quantity of an order line that matched bills have taken.
+async fn s5_billed_qty(reg: &DbRegistry, t: &Tenant, po_line: Uuid) -> Decimal {
+    scalar(
+        reg,
+        t,
+        &format!("SELECT billed_qty FROM proc_po_lines WHERE po_line_id = '{po_line}'"),
+    )
+    .await
+    .parse()
+    .unwrap()
+}
+
+/// What posting a bill writes, as one comparable text: ledger journals, open
+/// payable items, and the bill's own lifecycle.
+async fn s5_bill_state(reg: &DbRegistry, t: &Tenant, bill: &Bill) -> String {
+    scalar(
+        reg,
+        t,
+        &format!(
+            "SELECT (SELECT count(*) FROM book_journals) || ':' \
+             || (SELECT count(*) FROM ap_open_items) || ':' \
+             || (SELECT lifecycle FROM ap_bills WHERE bill_id = '{}')",
+            bill.bill_id
+        ),
+    )
+    .await
+}
+
+/// One generated bill: how far its price is above the order's, whether and
+/// when it is matched, and what the approver decides about a parked match.
+pub struct P6Scenario {
+    /// Units above the order's price of 10. The policy allows 5 percent, so
+    /// 0 is inside it and anything more is outside.
+    pub over: u8,
+    /// Whether the bill is matched to the order at all.
+    pub matched: bool,
+    /// Match before the bill is submitted and approved, or after.
+    pub match_first: bool,
+    /// What happens to a parked match: nothing, approve, reject.
+    pub decision: u8,
+}
+
+impl P6Scenario {
+    /// Every distinct life: matched or not, in or out of tolerance, matched
+    /// before or after approval, and each decision.
+    pub fn all() -> Vec<P6Scenario> {
+        let mut out = vec![];
+        for over in [0u8, 1, 4] {
+            for matched in [false, true] {
+                for match_first in [false, true] {
+                    for decision in 0..3u8 {
+                        out.push(P6Scenario {
+                            over,
+                            matched,
+                            match_first,
+                            decision,
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Property 6: a parked match blocks bill posting. A bill matched outside the
+/// tolerance waits for an approver, and `payables.bill.post` is refused for it
+/// (`match_pending:<match id>`, nothing written) until the match is approved
+/// or rejected. A bill with no match, or a match inside the tolerance, posts.
+///
+/// Validates: Requirement 3.7.
+pub async fn p6_case(reg: &DbRegistry, t: &Tenant, w: &World, s4: &S4, sc: &P6Scenario) {
+    let n = s4.next();
+    let tag = format!("p6-{n}");
+    set_tolerance(reg, t, w, &format!("{tag}-policy"), "5.000000").await;
+    let po = s4_seed_po(reg, t, w, s4, &[(LineMix::Plain, 5, 10)]).await;
+    committed(
+        &s4_receive(
+            reg,
+            t,
+            &s4_spec(
+                w,
+                &po,
+                Some(w.base),
+                &format!("GRN-{tag}"),
+                "RECEIPT",
+                &[(0, 5)],
+            ),
+            &format!("{tag}-receive"),
+        )
+        .await,
+        "the receipt",
+    );
+    let bill = s5_register_bill(
+        reg,
+        t,
+        w,
+        s4,
+        &tag,
+        &[(5, 10 + i64::from(sc.over), w.accts["2999"])],
+    )
+    .await;
+    let parked = sc.matched && sc.over > 0;
+
+    let mut match_id = None;
+    let match_it = || async {
+        let out = committed(
+            &s5_apply_match(reg, t, &bill, &[(0, po.lines[0].id)], &tag).await,
+            "the match",
+        );
+        assert_eq!(
+            out["match"]["status"],
+            if parked {
+                "PENDING_TOLERANCE"
+            } else {
+                "APPLIED"
+            }
+        );
+        json_uuid(&out["match"]["match_id"])
+    };
+    if sc.matched && sc.match_first {
+        match_id = Some(match_it().await);
+    }
+    s5_submit_and_approve(reg, t, &bill, &tag).await;
+    if sc.matched && !sc.match_first {
+        match_id = Some(match_it().await);
+    }
+
+    let before = s5_bill_state(reg, t, &bill).await;
+    let first = s5_post(reg, t, w, &bill, &format!("{tag}-post-1")).await;
+    if parked {
+        let match_id = match_id.expect("a parked match has an id");
+        let (code, reason) = refusal(&first, "posting a bill whose match is parked");
+        assert_eq!(code, "FORBIDDEN");
+        assert_eq!(reason, format!("match_pending:{match_id}"));
+        assert_eq!(
+            s5_bill_state(reg, t, &bill).await,
+            before,
+            "a refused post writes no journal and opens no payable"
+        );
+        assert!(before.ends_with(":APPROVED"), "{before}");
+        // The same refusal on every attempt while the match waits.
+        let again = s5_post(reg, t, w, &bill, &format!("{tag}-post-2")).await;
+        assert_eq!(
+            refusal(&again, "a second post").1,
+            format!("match_pending:{match_id}")
+        );
+        assert_eq!(s5_bill_state(reg, t, &bill).await, before);
+        if sc.decision == 0 {
+            let status = scalar(
+                reg,
+                t,
+                &format!("SELECT status FROM proc_match_links WHERE match_id = '{match_id}'"),
+            )
+            .await;
+            assert_eq!(status, "PENDING_TOLERANCE");
+            return;
+        }
+        committed(
+            &match_service::decide_match(
+                reg,
+                &t.approver,
+                &format!("{tag}-decide"),
+                mty::MatchDecideSpec {
+                    match_id,
+                    decision: if sc.decision == 1 {
+                        "APPROVE"
+                    } else {
+                        "REJECT"
+                    }
+                    .into(),
+                    reason: Some("reviewed".into()),
+                },
+            )
+            .await,
+            "the tolerance decision",
+        );
+        committed(
+            &s5_post(reg, t, w, &bill, &format!("{tag}-post-3")).await,
+            "the post after the decision",
+        );
+    } else {
+        committed(&first, "a bill with no parked match");
+    }
+    // Posted: one more journal, one more payable item, and the bill says so.
+    let counts = |state: &str| -> (i64, i64, String) {
+        let mut parts = state.split(':');
+        (
+            parts.next().unwrap().parse().unwrap(),
+            parts.next().unwrap().parse().unwrap(),
+            parts.next().unwrap().to_string(),
+        )
+    };
+    let (journals_before, items_before, _) = counts(&before);
+    let (journals, items, lifecycle) = counts(&s5_bill_state(reg, t, &bill).await);
+    assert_eq!(lifecycle, "POSTED");
+    assert_eq!(items, items_before + 1, "the payable item opened");
+    assert_eq!(journals, journals_before + 1, "the bill's journal posted");
+}
+
+fn opt_text(v: Option<&str>) -> Value {
+    v.map_or_else(none, text)
+}
+
+/// `list_matches` parameters: entity, bill, order, status, cursor (created_at,
+/// match_id), limit.
+fn matches_params(
+    entity: Uuid,
+    bill: Option<&str>,
+    po: Option<&str>,
+    status: Option<&str>,
+) -> Vec<Value> {
+    vec![
+        text(&entity.to_string()),
+        opt_text(bill),
+        opt_text(po),
+        opt_text(status),
+        none(),
+        none(),
+        limit(50),
+    ]
+}
+
+/// The reads behind the bill and order screens of S5: a bill's match, the
+/// lines of a match with their variances, the receipt lines a three-way match
+/// can use, the tolerance policy, and the quantity of an order line that was
+/// booked to goods received not invoiced. Every one is scoped to the entity,
+/// and money and quantities come back as exact text.
+pub async fn s5_match_reads_are_entity_scoped_and_report_state(
+    reg: &DbRegistry,
+    t: &Tenant,
+    w: &World,
+    s4: &S4,
+) {
+    let n = s4.next();
+    let tag = format!("s5-reads-{n}");
+    set_tolerance(reg, t, w, &format!("{tag}-policy"), "5.000000").await;
+    let po = s4_seed_po(
+        reg,
+        t,
+        w,
+        s4,
+        &[(LineMix::StockA, 10, 10), (LineMix::Plain, 10, 5)],
+    )
+    .await;
+    committed(
+        &s4_receive(
+            reg,
+            t,
+            &s4_spec(
+                w,
+                &po,
+                Some(w.base),
+                &format!("GRN-{tag}"),
+                "RECEIPT",
+                &[(0, 6), (1, 6)],
+            ),
+            &format!("{tag}-receive"),
+        )
+        .await,
+        "the receipt",
+    );
+    // A return takes from what was booked: 2 of line 2's booked 6 go back.
+    committed(
+        &s4_receive(
+            reg,
+            t,
+            &s4_spec(
+                w,
+                &po,
+                Some(w.base),
+                &format!("RET-{tag}"),
+                "RETURN",
+                &[(1, 2)],
+            ),
+            &format!("{tag}-return"),
+        )
+        .await,
+        "the return",
+    );
+    // A receipt recorded on its own books nothing to goods received not
+    // invoiced, so it holds goods but no accrual.
+    committed(
+        &po_service::record_receipt(
+            reg,
+            &t.ctx,
+            &format!("{tag}-bare"),
+            ReceiptRecordSpec {
+                po_id: po.id,
+                doc_kind: "RECEIPT".into(),
+                receipt_ref: format!("BARE-{tag}"),
+                doc_date: day(),
+                evidence_id: None,
+                lines: vec![ReceiptLineSpec {
+                    po_line_id: po.lines[0].id,
+                    quantity: dec(2),
+                }],
+            },
+        )
+        .await,
+        "the bare receipt",
+    );
+    let entity = w.entity;
+    let order = po.id.to_string();
+
+    // Order lines: held quantity and the part of it booked to GRNI.
+    let order_lines = read(
+        reg,
+        t,
+        "list_po_lines",
+        vec![text(&entity.to_string()), text(&order), none(), limit(50)],
+    )
+    .await;
+    let held: Vec<(&str, &str)> = order_lines
+        .iter()
+        .map(|l| {
+            (
+                l["net_received"].as_str().unwrap(),
+                l["grni_qty"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        held,
+        vec![("8", "6"), ("4", "4")],
+        "the bare receipt holds goods but booked nothing; the return took 2 off line 2's held and booked quantity"
+    );
+
+    // One bill inside the tolerance, one outside it.
+    let inside = s5_register_bill(
+        reg,
+        t,
+        w,
+        s4,
+        &format!("{tag}-in"),
+        &[(6, 10, w.accts["2999"])],
+    )
+    .await;
+    let inside_match = committed(
+        &s5_apply_match(
+            reg,
+            t,
+            &inside,
+            &[(0, po.lines[0].id)],
+            &format!("{tag}-in"),
+        )
+        .await,
+        "the match inside the tolerance",
+    );
+    assert_eq!(inside_match["match"]["status"], "APPLIED");
+    let outside = s5_register_bill(
+        reg,
+        t,
+        w,
+        s4,
+        &format!("{tag}-out"),
+        &[(3, 6, w.accts["2999"])],
+    )
+    .await;
+    let outside_match = committed(
+        &s5_apply_match(
+            reg,
+            t,
+            &outside,
+            &[(0, po.lines[1].id)],
+            &format!("{tag}-out"),
+        )
+        .await,
+        "the match outside the tolerance",
+    );
+    assert_eq!(outside_match["match"]["status"], "PENDING_TOLERANCE");
+    let (inside_id, outside_id) = (
+        json_uuid(&inside_match["match"]["match_id"]).to_string(),
+        json_uuid(&outside_match["match"]["match_id"]).to_string(),
+    );
+
+    // list_matches: by bill, by order and by status.
+    let by_bill = read(
+        reg,
+        t,
+        "list_matches",
+        matches_params(entity, Some(&outside.bill_id.to_string()), None, None),
+    )
+    .await;
+    assert_eq!(ids_of(&by_bill, "match_id"), vec![outside_id.clone()]);
+    let row = &by_bill[0];
+    assert_eq!(row["status"], "PENDING_TOLERANCE");
+    assert_eq!(row["vendor_reference"], format!("VND-{tag}-out"));
+    assert_eq!(row["vendor_name"], "Acme Supplies");
+    assert_eq!(row["currency"], "EUR");
+    assert_eq!(row["declared_total"], "18.0000");
+    assert_eq!(row["line_count"], 1);
+    assert_eq!(row["breach_count"], 1);
+    assert_eq!(row["po_ids"], serde_json::json!([order.clone()]));
+    assert!(row["work_item_id"].is_string());
+    let by_order = read(
+        reg,
+        t,
+        "list_matches",
+        matches_params(entity, None, Some(&order), None),
+    )
+    .await;
+    let mut both = ids_of(&by_order, "match_id");
+    both.sort();
+    let mut expected = vec![inside_id.clone(), outside_id.clone()];
+    expected.sort();
+    assert_eq!(both, expected);
+    // Newest first.
+    assert_eq!(by_order[0]["match_id"], outside_id);
+    let applied = read(
+        reg,
+        t,
+        "list_matches",
+        matches_params(entity, None, Some(&order), Some("APPLIED")),
+    )
+    .await;
+    assert_eq!(ids_of(&applied, "match_id"), vec![inside_id.clone()]);
+    assert_eq!(applied[0]["breach_count"], 0);
+    let no_such_order = read(
+        reg,
+        t,
+        "list_matches",
+        matches_params(entity, None, Some(&Uuid::new_v4().to_string()), None),
+    )
+    .await;
+    assert!(no_such_order.is_empty());
+
+    // list_match_lines: what the bill claimed, what receipts funded, variances.
+    let lines = read(
+        reg,
+        t,
+        "list_match_lines",
+        vec![
+            text(&entity.to_string()),
+            text(&outside_id),
+            none(),
+            limit(50),
+        ],
+    )
+    .await;
+    assert_eq!(lines.len(), 1);
+    let line = &lines[0];
+    assert_eq!(line["mode"], "TWO_WAY");
+    assert_eq!(line["bill_description"], "Billed line 1");
+    assert_eq!(line["po_description"], "Line 2");
+    assert_eq!(line["po_line_seq"], 2);
+    assert_eq!(
+        line["po_ref"],
+        scalar(
+            reg,
+            t,
+            &format!(
+                "SELECT po_ref FROM proc_purchase_orders WHERE po_id = '{}'",
+                po.id
+            ),
+        )
+        .await
+    );
+    for (key, expected) in [
+        ("declared_qty", "3"),
+        ("billed_qty", "3"),
+        ("qty_variance", "0"),
+        ("qty_variance_pct", "0"),
+        ("po_unit_price", "5"),
+        ("bill_unit_price", "6"),
+        ("price_variance", "1"),
+        ("price_variance_pct", "20"),
+        ("po_basis_amount", "15.0000"),
+        ("bill_basis_amount", "18.0000"),
+        ("tolerance_state", "BREACH"),
+    ] {
+        assert_eq!(line[key], expected, "{key}");
+    }
+    let inside_lines = read(
+        reg,
+        t,
+        "list_match_lines",
+        vec![
+            text(&entity.to_string()),
+            text(&inside_id),
+            none(),
+            limit(50),
+        ],
+    )
+    .await;
+    assert_eq!(inside_lines[0]["tolerance_state"], "WITHIN");
+    assert_eq!(inside_lines[0]["price_variance"], "0");
+
+    // list_receipt_lines: the receipts that can fund a bill, and what is left.
+    let receipt_lines = read(
+        reg,
+        t,
+        "list_receipt_lines",
+        vec![
+            text(&entity.to_string()),
+            text(&order),
+            none(),
+            none(),
+            none(),
+            limit(50),
+        ],
+    )
+    .await;
+    let mut funds: Vec<(String, String, String, String)> = receipt_lines
+        .iter()
+        .map(|r| {
+            (
+                r["receipt_ref"].as_str().unwrap().to_string(),
+                r["quantity"].as_str().unwrap().to_string(),
+                r["consumed"].as_str().unwrap().to_string(),
+                r["free"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    funds.sort();
+    assert_eq!(
+        funds,
+        vec![
+            (format!("BARE-{tag}"), "2".into(), "0".into(), "2".into()),
+            (format!("GRN-{tag}"), "6".into(), "0".into(), "6".into()),
+            (format!("GRN-{tag}"), "6".into(), "6".into(), "0".into()),
+        ],
+        "the first bill took 6 of line 1's receipts, oldest first; the parked match took nothing"
+    );
+
+    // The tolerance policy: the book's, else the entity-wide one, else none.
+    let policy = read(
+        reg,
+        t,
+        "match_policy",
+        vec![text(&entity.to_string()), text(&w.book.to_string())],
+    )
+    .await;
+    assert_eq!(policy.len(), 1);
+    assert_eq!(policy[0]["scope"], "BOOK");
+    assert_eq!(policy[0]["price_tolerance_pct"], "5");
+    assert_eq!(policy[0]["qty_tolerance_pct"], "0");
+    let other_book = Uuid::new_v4().to_string();
+    let none_for_other_book = read(
+        reg,
+        t,
+        "match_policy",
+        vec![text(&entity.to_string()), text(&other_book)],
+    )
+    .await;
+    assert!(none_for_other_book.is_empty(), "no entity-wide policy yet");
+    committed(
+        &match_service::set_match_policy(
+            reg,
+            &t.ctx,
+            &format!("{tag}-wide"),
+            mty::MatchPolicySpec {
+                book_id: None,
+                price_tolerance_pct: "2.5".parse().unwrap(),
+                qty_tolerance_pct: "1".parse().unwrap(),
+            },
+        )
+        .await,
+        "the entity-wide policy",
+    );
+    let wide = read(
+        reg,
+        t,
+        "match_policy",
+        vec![text(&entity.to_string()), text(&other_book)],
+    )
+    .await;
+    assert_eq!(
+        (
+            wide[0]["scope"].as_str(),
+            wide[0]["price_tolerance_pct"].as_str()
+        ),
+        (Some("ENTITY"), Some("2.5"))
+    );
+    let own_book_still = read(
+        reg,
+        t,
+        "match_policy",
+        vec![text(&entity.to_string()), text(&w.book.to_string())],
+    )
+    .await;
+    assert_eq!(
+        own_book_still[0]["scope"], "BOOK",
+        "the book's own policy wins"
+    );
+    let without_book = read(
+        reg,
+        t,
+        "match_policy",
+        vec![text(&entity.to_string()), none()],
+    )
+    .await;
+    assert_eq!(without_book[0]["scope"], "ENTITY");
+
+    // Another entity sees none of it, whatever ids it names.
+    let foreign = w.foreign_entity;
+    assert!(read(
+        reg,
+        t,
+        "list_matches",
+        matches_params(foreign, None, Some(&order), None)
+    )
+    .await
+    .is_empty());
+    assert!(read(
+        reg,
+        t,
+        "list_matches",
+        matches_params(foreign, Some(&outside.bill_id.to_string()), None, None),
+    )
+    .await
+    .is_empty());
+    assert!(read(
+        reg,
+        t,
+        "list_match_lines",
+        vec![
+            text(&foreign.to_string()),
+            text(&outside_id),
+            none(),
+            limit(50)
+        ],
+    )
+    .await
+    .is_empty());
+    assert!(read(
+        reg,
+        t,
+        "list_receipt_lines",
+        vec![
+            text(&foreign.to_string()),
+            text(&order),
+            none(),
+            none(),
+            none(),
+            limit(50),
+        ],
+    )
+    .await
+    .is_empty());
+    assert!(read(
+        reg,
+        t,
+        "match_policy",
+        vec![text(&foreign.to_string()), text(&w.book.to_string())],
+    )
+    .await
+    .is_empty());
 }

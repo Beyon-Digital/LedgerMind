@@ -29,10 +29,14 @@ import {
   priceText,
   receiptProgress,
 } from "./orderModel";
+import { GrniTieOutPanel } from "./GrniTieOutPanel";
+import { billableLines } from "./matchModel";
+import { useOrderMatches } from "./matchData";
+import { MatchStatusBadge } from "./MatchParts";
 import { PutIntoStockDialog } from "./PutIntoStockDialog";
 import { ReceiveGoodsDialog } from "./ReceiveGoodsDialog";
 import { ReceiptBadge, StatusBadge, receiptKindLabel } from "./PurchaseParts";
-import { PURCHASES_PATH } from "./purchasePaths";
+import { NEW_BILL_PATH, PURCHASES_PATH } from "./purchasePaths";
 import {
   getPurchaseOrder,
   listPoEvents,
@@ -178,6 +182,7 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
     staleTime: stale.accounts,
     queryFn: ({ signal }) => listPoEvents(id, { signal }),
   });
+  const matches = useOrderMatches(id);
   const submit = useSubmitOrder(id);
   const approve = useApproveOrder(id);
   const [cancelling, setCancelling] = useState(false);
@@ -250,6 +255,11 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
     receipts.data !== undefined &&
     !waitingForStock;
   const returnBlocked = actions.returnGoods && returnableLines(rows).length > 0 && waitingForStock;
+  // Goods have arrived and some are not billed yet: a bill can be raised from
+  // the order, with the quantities and prices filled in.
+  const canBill =
+    ["PARTIALLY_RECEIVED", "RECEIVED", "CLOSED"].includes(po.lifecycle) &&
+    billableLines(rows).length > 0;
 
   return (
     <div className="lm-page">
@@ -308,7 +318,12 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
               A receipt below is not in stock yet. Put it into stock before returning goods.
             </p>
           ) : null}
-          {actions.submit || actions.decide || actions.cancel || canReceive || canReturn ? (
+          {actions.submit ||
+          actions.decide ||
+          actions.cancel ||
+          canReceive ||
+          canReturn ||
+          canBill ? (
             <div className="flex flex-wrap items-center gap-2">
               {actions.submit ? (
                 <Button variant="primary" disabled={busy} onClick={submit.start}>
@@ -333,6 +348,15 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
               {canReturn ? (
                 <Button variant="destructive" disabled={busy} onClick={() => setReturning(true)}>
                   Return goods
+                </Button>
+              ) : null}
+              {canBill ? (
+                <Button
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() => navigate(`${NEW_BILL_PATH}?po=${encodeURIComponent(id)}`)}
+                >
+                  Enter a bill
                 </Button>
               ) : null}
               {actions.cancel ? (
@@ -407,6 +431,57 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
             </ul>
           )}
         </section>
+
+        <section aria-labelledby="po-matches" className="flex flex-col gap-3">
+          <h2 id="po-matches" className="m-0 text-xl font-semibold text-text">
+            Bills matched to this order
+          </h2>
+          {matches.isPending ? (
+            <SectionSkeleton label="Loading the matches" />
+          ) : matches.error ? (
+            <SectionError
+              message={queryError(matches.error)}
+              onRetry={() => void matches.refetch()}
+            />
+          ) : (matches.data ?? []).length === 0 ? (
+            <EmptyState message="No bill has been matched to this order yet." />
+          ) : (
+            <ul aria-label="Matches" className="m-0 flex list-none flex-col p-0">
+              {(matches.data ?? []).map((match) => (
+                <li
+                  key={match.match_id}
+                  className="flex flex-wrap items-center justify-between gap-3 border-b border-border py-3"
+                >
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <span className="text-sm font-medium text-text">
+                      <span className="text-accent">
+                        <Link
+                          href={`/app/money/bills/${encodeURIComponent(match.bill_id)}`}
+                          data-slot="link"
+                          className="hover:underline"
+                        >
+                          Bill {match.vendor_reference}
+                        </Link>
+                      </span>
+                    </span>
+                    <span className="text-xs text-text-3">
+                      {fmtDate(match.created_at)} ·{" "}
+                      <span className="tabular-nums">{displayMoney(match.declared_total)}</span>{" "}
+                      {match.currency} · {match.line_count}{" "}
+                      {match.line_count === 1 ? "line" : "lines"} checked
+                      {match.breach_count > 0
+                        ? `, ${match.breach_count} outside the tolerance`
+                        : ""}
+                    </span>
+                  </div>
+                  <MatchStatusBadge status={match.status} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <GrniTieOutPanel bookId={po.book_id} />
 
         <section aria-labelledby="po-history" className="flex flex-col gap-3">
           <h2 id="po-history" className="m-0 text-xl font-semibold text-text">

@@ -129,6 +129,26 @@ pub static READS: &[(&str, &str, &str)] = &[
         "/api/v2/finance/reads/procurement/list_receipts",
     ),
     (
+        "procurement",
+        "list_receipt_lines",
+        "/api/v2/finance/reads/procurement/list_receipt_lines",
+    ),
+    (
+        "procurement",
+        "list_matches",
+        "/api/v2/finance/reads/procurement/list_matches",
+    ),
+    (
+        "procurement",
+        "list_match_lines",
+        "/api/v2/finance/reads/procurement/list_match_lines",
+    ),
+    (
+        "procurement",
+        "match_policy",
+        "/api/v2/finance/reads/procurement/match_policy",
+    ),
+    (
         "projects",
         "list_projects",
         "/api/v2/finance/reads/projects/list_projects",
@@ -392,6 +412,7 @@ FROM inv_warehouses w
 WHERE w.entity_id = $1::uuid
   AND ($2::text IS NULL OR w.lifecycle = $2::text)
   AND ($3::text IS NULL OR (w.code, w.warehouse_id::text) > ($3::text, $4::text))
+ORDER BY w.code, w.warehouse_id::text
 LIMIT $5
 "#,
     order: "code, warehouse_id",
@@ -410,6 +431,7 @@ WHERE l.entity_id = $1::uuid
   AND ($2::text IS NULL OR l.warehouse_id = $2::uuid)
   AND ($3::text IS NULL OR l.lifecycle = $3::text)
   AND ($4::text IS NULL OR (w.code, l.code, l.location_id::text) > ($4::text, $5::text, $6::text))
+ORDER BY w.code, l.code, l.location_id::text
 LIMIT $7
 "#,
     order: "warehouse_code, code, location_id",
@@ -523,7 +545,21 @@ SELECT l.po_line_id::text AS po_line_id, l.seq, l.line_kind, l.description,
         plain_decimal!("l.cancelled_qty"),
         " AS cancelled_qty,\n       ",
         plain_decimal!("l.over_tolerance_pct"),
-        r#" AS over_tolerance_pct,
+        " AS over_tolerance_pct,\n       ",
+        plain_decimal!(
+            "COALESCE((SELECT SUM(CASE r.doc_kind WHEN 'RETURN' THEN -x.quantity ELSE x.quantity END) \
+             FROM proc_receipt_lines x \
+             JOIN proc_receipts r ON r.receipt_id = x.receipt_id AND r.entity_id = x.entity_id \
+             WHERE x.po_line_id = l.po_line_id AND x.entity_id = l.entity_id \
+               AND r.lifecycle = 'POSTED' \
+               AND EXISTS (SELECT 1 FROM inv_source_documents d \
+                            WHERE d.entity_id = r.entity_id \
+                              AND d.kind IN ('PURCHASE_RECEIPT', 'VENDOR_RETURN') \
+                              AND d.external_ref = CASE r.doc_kind WHEN 'RETURN' \
+                                    THEN 'proc-return:' ELSE 'proc-receipt:' END \
+                                  || r.receipt_id::text)), 0)"
+        ),
+        r#" AS grni_qty,
        l.account_id::text AS account_id, a.account_number, a.account_name
 FROM proc_po_lines l
 LEFT JOIN catalog_items c ON c.catalog_item_id = l.catalog_item_id AND c.entity_id = l.entity_id
@@ -583,6 +619,146 @@ ORDER BY r.doc_date DESC, r.receipt_id DESC
 LIMIT $8
 "#,
     order: "doc_date DESC, receipt_id DESC",
+};
+/// Posted goods receipts and service acceptances of one order that can still
+/// fund a bill, with how much of each has been matched to a bill already
+/// (`consumed`) and what is left (`free`): the choices of a three-way match.
+/// Plain decimal text with no trailing zeros.
+pub const Q_LIST_RECEIPT_LINES: ReadSql = ReadSql {
+    name: "list_receipt_lines",
+    sql: concat!(
+        r#"
+SELECT rl.receipt_line_id::text AS receipt_line_id, rl.po_line_id::text AS po_line_id,
+       r.receipt_id::text AS receipt_id, r.receipt_ref, r.doc_date::text AS doc_date,
+       rl.seq, rl.kind,
+       "#,
+        plain_decimal!("rl.quantity"),
+        " AS quantity,\n       ",
+        plain_decimal!("COALESCE(u.used, 0)"),
+        " AS consumed,\n       ",
+        plain_decimal!("rl.quantity - COALESCE(u.used, 0)"),
+        r#" AS free
+FROM proc_receipt_lines rl
+JOIN proc_receipts r ON r.receipt_id = rl.receipt_id AND r.entity_id = rl.entity_id
+LEFT JOIN LATERAL (
+    SELECT SUM(c.qty) AS used FROM proc_match_consumptions c
+    WHERE c.receipt_line_id = rl.receipt_line_id AND c.entity_id = rl.entity_id
+) u ON true
+WHERE rl.entity_id = $1::uuid
+  AND r.po_id = $2::uuid
+  AND r.doc_kind = 'RECEIPT' AND r.lifecycle = 'POSTED'
+  AND rl.kind IN ('GOODS_RECEIPT', 'SERVICE_ACCEPTANCE')
+  AND ($3::text IS NULL OR (r.doc_date, r.receipt_id::text, rl.seq) > ($3::date, $4::text, $5::int))
+ORDER BY r.doc_date, r.receipt_id::text, rl.seq
+LIMIT $6
+"#
+    ),
+    order: "doc_date, receipt_id, seq",
+};
+/// Matches of bills to purchase orders, newest first: one row per bill (a bill
+/// is matched once), with the bill's reference, vendor and total, how many of
+/// its lines were checked and how many fell outside the tolerance, and the
+/// orders it was matched to. `bill_id` narrows to one bill, `po_id` to the
+/// matches that touch one order, `status` to one state.
+pub const Q_LIST_MATCHES: ReadSql = ReadSql {
+    name: "list_matches",
+    sql: r#"
+SELECT m.match_id::text AS match_id, m.bill_id::text AS bill_id, m.status,
+       m.work_item_id::text AS work_item_id,
+       b.vendor_reference, v.display_name AS vendor_name, b.currency,
+       b.declared_total::text AS declared_total, b.lifecycle AS bill_lifecycle,
+       s.line_count, s.breach_count, s.po_ids,
+       m.decided_by_id::text AS decided_by_id, m.created_at, m.updated_at
+FROM proc_match_links m
+JOIN ap_bills b ON b.bill_id = m.bill_id AND b.entity_id = m.entity_id
+LEFT JOIN parties v ON v.party_id = b.party_id AND v.entity_id = b.entity_id
+CROSS JOIN LATERAL (
+    SELECT COUNT(*) AS line_count,
+           COUNT(*) FILTER (WHERE l.tolerance_state = 'BREACH') AS breach_count,
+           COALESCE(jsonb_agg(DISTINCT l.po_id::text), '[]'::jsonb) AS po_ids
+    FROM proc_match_lines l
+    WHERE l.match_id = m.match_id AND l.entity_id = m.entity_id
+) s
+WHERE m.entity_id = $1::uuid
+  AND ($2::text IS NULL OR m.bill_id = $2::uuid)
+  AND ($3::text IS NULL OR EXISTS (
+        SELECT 1 FROM proc_match_lines l
+        WHERE l.match_id = m.match_id AND l.entity_id = m.entity_id AND l.po_id = $3::uuid))
+  AND ($4::text IS NULL OR m.status = $4::text)
+  AND ($5::text IS NULL OR (m.created_at, m.match_id) < ($5::timestamptz, $6::uuid))
+ORDER BY m.created_at DESC, m.match_id DESC
+LIMIT $7
+"#,
+    order: "created_at DESC, match_id DESC",
+};
+/// The lines of one match: the bill line and the order line it was bound to,
+/// what the bill claimed and what receipts funded, and the quantity and price
+/// variance with the verdict against the tolerance policy that applied. Plain
+/// decimal text with no trailing zeros; percentages are percent.
+pub const Q_LIST_MATCH_LINES: ReadSql = ReadSql {
+    name: "list_match_lines",
+    sql: concat!(
+        r#"
+SELECT l.match_line_id::text AS match_line_id, l.seq, l.mode,
+       l.bill_line_id::text AS bill_line_id, bl.description AS bill_description,
+       l.po_id::text AS po_id, p.po_ref, l.po_line_id::text AS po_line_id,
+       pl.seq AS po_line_seq, pl.description AS po_description,
+       "#,
+        plain_decimal!("l.declared_qty"),
+        " AS declared_qty,\n       ",
+        plain_decimal!("l.billed_qty"),
+        " AS billed_qty,\n       ",
+        plain_decimal!("l.qty_variance"),
+        " AS qty_variance,\n       ",
+        plain_decimal!("l.qty_variance_pct"),
+        " AS qty_variance_pct,\n       ",
+        plain_decimal!("l.po_unit_price"),
+        " AS po_unit_price,\n       ",
+        plain_decimal!("l.bill_unit_price"),
+        " AS bill_unit_price,\n       ",
+        plain_decimal!("l.price_variance"),
+        " AS price_variance,\n       ",
+        plain_decimal!("l.price_variance_pct"),
+        r#" AS price_variance_pct,
+       l.po_basis_amount::text AS po_basis_amount,
+       l.bill_basis_amount::text AS bill_basis_amount, l.tolerance_state
+FROM proc_match_lines l
+JOIN proc_po_lines pl ON pl.po_line_id = l.po_line_id AND pl.entity_id = l.entity_id
+JOIN proc_purchase_orders p ON p.po_id = l.po_id AND p.entity_id = l.entity_id
+LEFT JOIN commercial_lines_v2 bl ON bl.line_id = l.bill_line_id AND bl.entity_id = l.entity_id
+WHERE l.entity_id = $1::uuid
+  AND l.match_id = $2::uuid
+  AND ($3::text IS NULL OR l.seq > $3::int)
+ORDER BY l.seq
+LIMIT $4
+"#
+    ),
+    order: "seq",
+};
+/// The tolerance policy a match is judged by: the active one of the book if it
+/// has one, else the entity-wide one. No row means no policy, and with none
+/// every variance falls outside tolerance. Percentages are plain decimal text.
+pub const Q_MATCH_POLICY: ReadSql = ReadSql {
+    name: "match_policy",
+    sql: concat!(
+        r#"
+SELECT "#,
+        plain_decimal!("p.price_tolerance_pct"),
+        " AS price_tolerance_pct,\n       ",
+        plain_decimal!("p.qty_tolerance_pct"),
+        r#" AS qty_tolerance_pct,
+       CASE WHEN p.book_id = '00000000-0000-0000-0000-000000000000'::uuid
+            THEN 'ENTITY' ELSE 'BOOK' END AS scope,
+       p.revision
+FROM proc_match_policies p
+WHERE p.entity_id = $1::uuid AND p.status = 'ACTIVE'
+  AND (p.book_id = '00000000-0000-0000-0000-000000000000'::uuid
+       OR ($2::text IS NOT NULL AND p.book_id = $2::uuid))
+ORDER BY (p.book_id = '00000000-0000-0000-0000-000000000000'::uuid), p.revision DESC
+LIMIT 1
+"#
+    ),
+    order: "revision DESC",
 };
 pub const Q_LIST_PROJECTS: ReadSql = ReadSql {
     name: "list_projects",
@@ -1630,6 +1806,108 @@ async fn list_receipts(
     .await
 }
 
+/// `procurement/list_receipt_lines` — the posted receipt lines of one order
+/// (`po_id` is required) that can fund a bill, oldest first, with what has been
+/// matched already and what is free.
+async fn list_receipt_lines(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PURCHASING_READ)?;
+            let po = r.q_uuid_req("po_id")?;
+            let limit = r.limit(200)?;
+            let after = decode_cursor(r.cursor()?, 3)?;
+            let mut params = vec![s(r.entity().to_string()), s(po.to_string())];
+            params.extend(cursor_values(&after, 3));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(
+                tx,
+                Q_LIST_RECEIPT_LINES.sql,
+                Q_LIST_RECEIPT_LINES.order,
+                params,
+            )
+            .await?;
+            Ok(finish(items, limit, &["doc_date", "receipt_id", "seq"]))
+        })
+    })
+    .await
+}
+
+/// `procurement/list_matches` — bill matches, newest first, by `bill_id`,
+/// `po_id` or `status`.
+async fn list_matches(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PURCHASING_READ)?;
+            let bill = uuid_text(r.q_uuid("bill_id")?);
+            let po = uuid_text(r.q_uuid("po_id")?);
+            let status = one_of(
+                r.q_string("status")?,
+                "status",
+                &["PENDING_TOLERANCE", "APPLIED", "REJECTED"],
+            )?;
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let mut params = vec![s(r.entity().to_string()), opt(bill), opt(po), opt(status)];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, Q_LIST_MATCHES.sql, Q_LIST_MATCHES.order, params).await?;
+            Ok(finish(items, limit, &["created_at", "match_id"]))
+        })
+    })
+    .await
+}
+
+/// `procurement/list_match_lines` — the lines of one match (`match_id` is
+/// required), in line order. A match of another entity has no lines here, the
+/// same as an unknown one.
+async fn list_match_lines(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PURCHASING_READ)?;
+            let matched = r.q_uuid_req("match_id")?;
+            let limit = r.limit(200)?;
+            let after = decode_cursor(r.cursor()?, 1)?;
+            let mut params = vec![s(r.entity().to_string()), s(matched.to_string())];
+            params.extend(cursor_values(&after, 1));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, Q_LIST_MATCH_LINES.sql, Q_LIST_MATCH_LINES.order, params).await?;
+            Ok(finish(items, limit, &["seq"]))
+        })
+    })
+    .await
+}
+
+/// `procurement/match_policy` — the tolerance a bill match is judged by in the
+/// scoped book (or the given `book_id`). `{policy: null}` when none is set.
+async fn match_policy(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PURCHASING_READ)?;
+            let book = uuid_text(r.q_uuid("book_id")?.or_else(|| r.ctx.book_id()));
+            let params = vec![s(r.entity().to_string()), opt(book)];
+            let mut found = rows(tx, Q_MATCH_POLICY.sql, Q_MATCH_POLICY.order, params).await?;
+            Ok(json!({ "policy": found.pop() }))
+        })
+    })
+    .await
+}
+
 /// `projects/list_projects`. A RESTRICTED project is listed only for callers
 /// holding `audit:read`.
 async fn list_projects(
@@ -1721,6 +1999,10 @@ pub fn all_queries() -> Vec<(String, String, String)> {
         &Q_LIST_POS,
         &Q_LIST_PO_LINES,
         &Q_LIST_RECEIPTS,
+        &Q_LIST_RECEIPT_LINES,
+        &Q_LIST_MATCHES,
+        &Q_LIST_MATCH_LINES,
+        &Q_MATCH_POLICY,
         &Q_LIST_PROJECTS,
         &Q_SEARCH_ACCOUNTS,
     ]
@@ -1815,6 +2097,22 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/reads/procurement/list_receipts",
             get(list_receipts),
+        )
+        .route(
+            "/api/v2/finance/reads/procurement/list_receipt_lines",
+            get(list_receipt_lines),
+        )
+        .route(
+            "/api/v2/finance/reads/procurement/list_matches",
+            get(list_matches),
+        )
+        .route(
+            "/api/v2/finance/reads/procurement/list_match_lines",
+            get(list_match_lines),
+        )
+        .route(
+            "/api/v2/finance/reads/procurement/match_policy",
+            get(match_policy),
         )
         .route(
             "/api/v2/finance/reads/projects/list_projects",

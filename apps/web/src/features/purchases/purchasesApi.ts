@@ -82,6 +82,9 @@ export interface PoLineRow {
   billed_value: string;
   cancelled_qty: string;
   over_tolerance_pct: string;
+  /** The quantity, net of returns, whose receipt booked goods received not
+   * invoiced. A line received only through a bare receipt record has none. */
+  grni_qty: string;
   account_id: string | null;
   account_number: string | null;
   account_name: string | null;

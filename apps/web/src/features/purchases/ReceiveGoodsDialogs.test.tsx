@@ -44,6 +44,7 @@ const line = (over: Partial<PoLineRow> & Pick<PoLineRow, "po_line_id" | "seq">):
   billed_value: "0.0000",
   cancelled_qty: "0",
   over_tolerance_pct: "0",
+  grni_qty: "0",
   account_id: "acct-6100",
   account_number: "6100",
   account_name: "Purchases",

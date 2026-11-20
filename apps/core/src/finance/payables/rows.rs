@@ -347,6 +347,41 @@ pub async fn get_bill_for_update(
     row.map(|r| decode_bill(&r)).transpose()
 }
 
+/// The procurement match of a bill that is parked for a tolerance decision
+/// (`PENDING_TOLERANCE`), if any. A workspace without the matching tables has
+/// no matches, so the lookup is guarded by `to_regclass` and answers `None`
+/// there; the payables lane stays usable on its own.
+pub async fn pending_match_for_bill(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    bill_id: &Uuid,
+) -> Result<Option<Uuid>, PayableError> {
+    let has_matching = tx
+        .query_one(ru::stmt(
+            "SELECT to_regclass('proc_match_links') IS NOT NULL AS present",
+            vec![],
+        ))
+        .await
+        .map_err(PayableError::storage)?
+        .map(|r| r.try_get::<bool>("", "present"))
+        .transpose()
+        .map_err(PayableError::storage)?
+        .unwrap_or(false);
+    if !has_matching {
+        return Ok(None);
+    }
+    let row = tx
+        .query_one(ru::stmt(
+            "SELECT match_id::text AS match_id FROM proc_match_links \
+             WHERE entity_id = $1::uuid AND bill_id = $2::uuid \
+               AND status = 'PENDING_TOLERANCE'",
+            vec![entity_id.to_string().into(), bill_id.to_string().into()],
+        ))
+        .await
+        .map_err(PayableError::storage)?;
+    row.map(|r| ru::req_uuid(&r, "match_id")).transpose()
+}
+
 /// The serial-0 anchor row of a (party, ref_norm) group — the lockable
 /// row the conflict/override paths serialize on.
 pub async fn get_bill_by_ref(

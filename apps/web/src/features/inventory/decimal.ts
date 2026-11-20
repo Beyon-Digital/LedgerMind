@@ -99,7 +99,8 @@ export function ratio(numerator: Dec, denominator: Dec, scale: number): Dec {
 
 /** Plain text, trailing zeros dropped: how the server renders a quantity. */
 export function formatQty(a: Dec): string {
-  return format(a, trimmed(a).scale);
+  const t = trimmed(a);
+  return format(t, t.scale);
 }
 
 /** Money text with exactly four places, as `format_money` renders it. */

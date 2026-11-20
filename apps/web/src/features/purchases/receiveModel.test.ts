@@ -45,6 +45,7 @@ const line = (over: Partial<PoLineRow> = {}): PoLineRow => ({
   billed_value: "0.0000",
   cancelled_qty: "0",
   over_tolerance_pct: "0",
+  grni_qty: "0",
   account_id: "acct",
   account_number: "6100",
   account_name: "Purchases",

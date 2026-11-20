@@ -58,6 +58,14 @@ describe("formatting", () => {
     expect(formatQty(dec("-2.250"))).toBe("-2.25");
   });
 
+  it("drops the zeros a calculation leaves, without reading them as part of the number", () => {
+    // 1.5 + 1.5 is held as 30 tenths; it reads 3, not 30.
+    expect(formatQty(add(dec("1.5"), dec("1.5")))).toBe("3");
+    expect(formatQty(mul(dec("2.5"), dec("4")))).toBe("10");
+    expect(formatQty(mul(dec("0.25"), dec("400")))).toBe("100");
+    expect(formatQty(sub(dec("1.50"), dec("0.5")))).toBe("1");
+  });
+
   it("rounds money to four places, halves to the even digit, as the server does", () => {
     expect(formatMoney(dec("0.00005"))).toBe("0.0000");
     expect(formatMoney(dec("0.00015"))).toBe("0.0002");

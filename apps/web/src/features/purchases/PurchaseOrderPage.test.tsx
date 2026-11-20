@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureClientEnvironment, resetClientEnvironment } from "@finops/api-client";
 
 import { PurchaseOrderPage } from "./PurchaseOrderPage";
+import type { BillMatchRow, GrniTieOut } from "./matchApi";
 import type {
   PoEventRow,
   PoLifecycle,
@@ -63,6 +64,7 @@ const LINES: PoLineRow[] = [
     billed_value: "49.3827",
     cancelled_qty: "0",
     over_tolerance_pct: "5",
+    grni_qty: "0",
     account_id: null,
     account_number: null,
     account_name: null,
@@ -89,6 +91,7 @@ const LINES: PoLineRow[] = [
     billed_value: "0.0000",
     cancelled_qty: "1",
     over_tolerance_pct: "0",
+    grni_qty: "0",
     account_id: "acc-1",
     account_number: "6100",
     account_name: "Office supplies",
@@ -157,6 +160,35 @@ const RECEIPT_LINES = [
   },
 ];
 
+const TIE_OUT: GrniTieOut = {
+  book_id: BOOK,
+  accrued_receipt_value: "123.4568",
+  billed_po_basis: "49.3827",
+  billed_bill_basis: "50.0000",
+  unbilled_accrual: "74.0741",
+  expected_grni_balance: "73.4568",
+  gl_grni_balance: "73.4568",
+  agrees: true,
+};
+
+const MATCH: BillMatchRow = {
+  match_id: "m-1",
+  bill_id: "b-1",
+  status: "APPLIED",
+  work_item_id: null,
+  vendor_reference: "INV-77",
+  vendor_name: "Acme Supplies",
+  currency: "EUR",
+  declared_total: "50.0000",
+  bill_lifecycle: "APPROVED",
+  line_count: 1,
+  breach_count: 0,
+  po_ids: [PO],
+  decided_by_id: null,
+  created_at: "2026-06-21T09:00:00+00:00",
+  updated_at: "2026-06-21T09:00:00+00:00",
+};
+
 const EVENTS: PoEventRow[] = [
   { event_id: "e-1", seq: 1, kind: "CREATED", created_at: "2026-06-10T10:00:00+00:00" },
   { event_id: "e-2", seq: 2, kind: "SUBMITTED", created_at: "2026-06-10T10:05:00+00:00" },
@@ -173,6 +205,8 @@ let calls: Call[];
 let header: () => Response;
 let linesReply: () => Response;
 let receipts: ReceiptRow[];
+let matches: BillMatchRow[];
+let tieOutReply: () => Response;
 let commandReply: (op: string) => Response;
 let client: QueryClient;
 
@@ -208,6 +242,8 @@ beforeEach(() => {
       total_value: "1.0000",
     }),
   ];
+  matches = [];
+  tieOutReply = () => ok(TIE_OUT);
   commandReply = succeeded;
   configureClientEnvironment({
     apiBaseUrl: "http://finance.test",
@@ -234,6 +270,8 @@ beforeEach(() => {
       if (path.endsWith("/procurement/list_pos")) return header();
       if (path.endsWith("/procurement/list_po_lines")) return linesReply();
       if (path.endsWith("/procurement/list_receipts")) return page(receipts);
+      if (path.endsWith("/procurement/list_matches")) return page(matches);
+      if (path.endsWith("/procurement/match_tie_out")) return tieOutReply();
       if (path.endsWith("/procurement/get_po")) return ok({ po: {}, lines: [], events: EVENTS });
       if (path.endsWith("/procurement/get_receipt")) {
         return ok({ receipt: {}, lines: RECEIPT_LINES, events: [] });
@@ -737,5 +775,111 @@ describe("cancelling an order", () => {
     await user.click(within(dialog).getByRole("button", { name: "Cancel order" }));
     expect(await within(dialog).findByText(/can no longer be cancelled/)).toBeInTheDocument();
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+});
+
+describe("bills, matches and the tie-out on an order page", () => {
+  it("lists the bills matched to the order, each linked, with where its match stands", async () => {
+    matches = [
+      MATCH,
+      {
+        ...MATCH,
+        match_id: "m-2",
+        bill_id: "b-2",
+        vendor_reference: "INV-78",
+        status: "PENDING_TOLERANCE",
+        breach_count: 1,
+        line_count: 2,
+      },
+    ];
+    mount();
+    const list = await screen.findByRole("list", { name: "Matches" });
+    const [applied, waiting] = within(list).getAllByRole("listitem");
+    expect(within(applied!).getByRole("link", { name: "Bill INV-77" })).toHaveAttribute(
+      "href",
+      "/app/money/bills/b-1",
+    );
+    expect(within(applied!).getByText("Matched")).toBeInTheDocument();
+    expect(within(waiting!).getByText("Waiting for a decision")).toBeInTheDocument();
+    expect(
+      within(waiting!).getByText(/2 lines checked, 1 outside the tolerance/),
+    ).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/m-1|m-2|b-1|b-2/);
+  });
+
+  it("says no bill has been matched when there is none", async () => {
+    mount();
+    expect(
+      await screen.findByText("No bill has been matched to this order yet."),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the tie-out and says the ledger agrees", async () => {
+    mount();
+    const section = within(
+      await screen.findByRole("region", { name: "Goods received not invoiced" }),
+    );
+    expect(
+      await section.findByText("The ledger agrees with what was received and billed."),
+    ).toBeInTheDocument();
+    expect(section.getByText("Received").nextElementSibling).toHaveTextContent("123.4568");
+    expect(section.getByText("Billed").nextElementSibling).toHaveTextContent("50.0000");
+    expect(section.getByText("In the ledger").nextElementSibling).toHaveTextContent("73.4568");
+  });
+
+  it("says by how much the ledger is off when it does not agree", async () => {
+    tieOutReply = () => ok({ ...TIE_OUT, gl_grni_balance: "70.0000", agrees: false });
+    mount();
+    expect(
+      await screen.findByText(
+        /The ledger does not agree with what was received and billed: it differs by -3\.4568/,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says there is nothing to tie out when no account is set for it", async () => {
+    const original = DEFAULTS.accounts.grni;
+    DEFAULTS.accounts.grni = null as unknown as typeof original;
+    try {
+      mount();
+      expect(
+        await screen.findByText(/No goods received not invoiced account is set for this book/),
+      ).toBeInTheDocument();
+    } finally {
+      DEFAULTS.accounts.grni = original;
+    }
+  });
+
+  it("keeps the rest of the page when only the tie-out fails, and offers a retry", async () => {
+    let fail = true;
+    tieOutReply = () =>
+      fail ? json({ error: { message: "Tie-out unavailable." } }, 500) : ok(TIE_OUT);
+    const user = userEvent.setup();
+    mount();
+    await screen.findByRole("heading", { name: "Order PO-A" });
+    const section = within(
+      await screen.findByRole("region", { name: "Goods received not invoiced" }),
+    );
+    const alert = await section.findByRole("alert");
+    fail = false;
+    await user.click(within(alert).getByRole("button", { name: "Try again" }));
+    expect(
+      await section.findByText("The ledger agrees with what was received and billed."),
+    ).toBeInTheDocument();
+  });
+
+  it("offers Enter a bill when goods are received and not billed, and opens the bill from the order", async () => {
+    const user = userEvent.setup();
+    mount();
+    await user.click(await screen.findByRole("button", { name: "Enter a bill" }));
+    expect(window.location.pathname + window.location.search).toBe(`/app/money/bills/new?po=${PO}`);
+  });
+
+  it("does not offer Enter a bill for an order with nothing received", async () => {
+    header = () => page([order("APPROVED")]);
+    linesReply = () => page([]);
+    mount();
+    await screen.findByRole("heading", { name: "Order PO-A" });
+    expect(screen.queryByRole("button", { name: "Enter a bill" })).toBeNull();
   });
 });
