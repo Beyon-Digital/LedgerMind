@@ -5,10 +5,17 @@
 > components, elevation and empty states, as decided in
 > [ADR-0012](finance-os/adr/0012-shared-design-system-migration.md). Where this
 > document and that specification disagree on appearance, the specification
-> wins. The information architecture, Copilot modes, human review of AI
-> proposals, exact-money rendering and recovery-state requirements below remain
-> in force until the AI-first surface in the
-> [roadmap](roadmap/2026-11-ai-run-suite.md) (Phase 3) replaces them.
+> wins.
+>
+> **Shell, navigation and Copilot sections retired (20 November 2026).** The
+> adaptive shell, the navigation and task surfaces, the Copilot interaction and
+> the mobile navigation and Copilot bullets are replaced by the AI-first surface
+> spec at [`.kiro/specs/ai-first-surface/`](../.kiro/specs/ai-first-surface/)
+> (requirements 1 to 9 and owner decisions 6 and 7 in its `design.md`), which is
+> built and verified for Home, Tasks, Copilot, AI settings and AI activity on
+> web and native. Each retired section below keeps only a pointer. The remaining
+> sections (exact money, foreign-key selection, accessibility, onboarding and
+> the recovery states) stay in force.
 
 LedgerMind is a calm, exact accounting workspace for small businesses. The
 web app is a Vite React SPA backed by the Rust core. The interface hides ledger
@@ -41,31 +48,37 @@ requirements for every visual revision.
 - Pages answer one question. A heading states the job, a short description
   supplies context, and the primary action is visible without scrolling.
 
-## Adaptive shell
+## Shell, navigation and task surfaces (retired)
 
-The shell uses the same URL and data model at every viewport:
+Replaced by the AI-first surface spec. Where to read what the old text said:
 
-| Width        | Navigation                                      | Copilot                                  | Bounded interactions        |
-| ------------ | ----------------------------------------------- | ---------------------------------------- | --------------------------- |
-| `< 768px`    | Compact top bar and four-item bottom navigation | Full-screen slide-up chat                | Keyboard-safe bottom drawer |
-| `768–1199px` | Icon rail with tooltips/labels on focus         | Right-side overlay                       | Center dialog               |
-| `≥ 1200px`   | Persistent 232px sidebar                        | Docked panel that reserves content width | Center dialog               |
+- **Docked Copilot, full page below, the header Copilot control, the add menu**:
+  requirements 7.1 to 7.9. At 1280px and wider Copilot is a docked, resizable
+  panel that stays open across navigation. Below 1280px, including 768 to 1279,
+  it is the full page at `/app/ask`. The old overlay at 768 to 1199px no longer
+  exists (owner decision 7). Copilot is "present on every screen" as a labelled
+  secondary control, not a second filled primary button (owner decision 6).
+- **Primary navigation**: Home, Copilot, Tasks, Money and Tax & rules on web
+  (`apps/web/src/app/nav.ts`); Home, Tasks, Money and Ask tabs plus a drawer for
+  secondary entries on native, with the unseen Needs-you count as a number on
+  Tasks (requirements 8 and 9). Home is three lists: Needs you, Done for you and
+  Coming up (requirements 1, 2 and 4). Tasks is the full Needs you, and its page
+  heading is "Needs you".
+- **Notifications**: a bell with the count of Needs-you items that arrived since
+  the person last looked, in-app only (requirement 8).
+- **Every list and panel states** loading, empty, error and permission, and is
+  usable by keyboard with visible focus (requirement 10.2). Status is always a
+  word as well as a colour or icon (10.3).
 
-The theme bootstrap runs in `index.html` before React paints. Light, dark, and
-system choices persist in local storage. All dialogs close with Escape, return
-focus to the trigger, and expose a labelled `role="dialog"`.
-
-## Navigation and task surfaces
-
-Primary navigation is Home, Tasks, Money, and Ask. Tools, workspace, settings,
-and expert views live in secondary navigation. Every route has loading, empty, failure, and permission states. Dense
-desktop tables become stacked mobile records showing the entity, status, date,
-and exact amount without horizontal scrolling. Full-page editors are reserved
-for invoices, bills, stock receipts, and journal entries; drawers/dialogs are
-for bounded choices such as customer selection, import preview, and filters.
-
-Global search is available with `⌘K`/`Ctrl+K`. Search results can jump to a
-route, open a foreign-key picker, or hand the question to Copilot.
+What the old sections said that is not about Copilot or navigation still holds:
+the theme bootstrap runs in `index.html` before React paints, light, dark and
+system choices persist in local storage, and every dialog closes with Escape,
+returns focus to its trigger and exposes a labelled `role="dialog"`. Dense
+desktop tables become stacked mobile records showing the entity, status, date
+and exact amount without horizontal scrolling. Full-page editors are for
+invoices, bills, stock receipts and journal entries; dialogs and drawers are for
+bounded choices. Global search is `Cmd+K` or `Ctrl+K` and can hand a question to
+Copilot.
 
 ## Foreign-key selection
 
@@ -75,20 +88,34 @@ authorized active results, inactive labels, debounced remote loading, cursor
 pagination without duplicate IDs, clear empty/error states, and optional
 quick-create. Mobile uses a bottom drawer; larger screens use a dialog.
 
-## Copilot interaction
+## Copilot interaction (retired)
 
-Copilot is advisory by default and uses three explicit modes:
+Replaced by the AI-first surface spec and ADR-0011. The "advisory by default,
+nothing mutates until a person approves" wording is no longer accurate: a
+workspace's autonomy preset decides what Copilot may do on its own, and every AI
+write is judged by the workspace policy and recorded before anything is
+forwarded (ADR-0011, `AGENTS.md`).
 
-- **Ask** explains records and answers questions.
-- **Analyze** shows source/tool cards and summarizes exact data.
-- **Act** prepares an action proposal; nothing mutates until a person approves.
+- **Modes**: Ask and Analyze only read. Act stages a proposal. What may run
+  without a person is set under Autonomy, not by the mode.
+- **Autonomy**: AI settings shows it in words and changes it by preset ("Review
+  everything", "Routine on its own" with a cap) behind a confirmation, by a
+  person only (requirement 5). Custom policy sets are shown read-only.
+- **Proposals** are readable changes: headline, before and after, accounts
+  touched, tax effect and the rule that allowed or held them, never raw JSON
+  (requirement 3). Text a model wrote is quoted and labelled as written by
+  Copilot.
+- **Record context**: a record screen opens Copilot with a removable chip naming
+  the record, and the server validates it (requirement 7.3 to 7.6).
+- **Done for you, Undo and Needs you**: what the policy let through can be
+  undone, corrected or marked "Looks right" by a person; a held AI approval can
+  only be rejected, or handed back to Copilot with "Ask Copilot to do it"
+  (requirements 1 and 2).
+- **AI activity**: every governed AI write attempt, refusal and ungated tool
+  call, filterable and paged (requirement 6).
 
-The panel exposes model selection without provider credentials, smart prompts,
-attachments/context chips, a durable-looking message thread, tool progress
-cards, and an approval card with reject/approve actions. Tool and approval
-updates are live-region compatible and never display hidden reasoning. The
-backend remains responsible for streaming, audit-before-dispatch, scope checks,
-and routing ledger effects through the command gate.
+The backend remains responsible for streaming, audit-before-dispatch, scope
+checks and routing ledger effects through the command gate.
 
 ## Accessibility and motion
 
@@ -112,16 +139,19 @@ The mobile app renders the same design system through `packages/ui-native`
 (NativeWind-free primitives driven by `@finops/design-tokens`):
 
 - **Topbar** — workspace context, page name, and a labelled drawer action.
-- **Navigation** — four bottom tabs (Home / Tasks / Money / Ask) on workspace
-  screens; the left drawer holds tools, workspace, settings, and expert views.
-  Focus/decision screens use back navigation instead of workspace tabs.
+- **Navigation** — retired here; see the AI-first surface spec (requirement 9).
+  Four bottom tabs (Home / Tasks / Money / Ask) with the unseen Needs-you count
+  on Tasks; the left drawer holds tools, workspace, settings, AI settings, AI
+  activity and expert views. Focus/decision screens use back navigation instead
+  of workspace tabs.
 - **Metric grid** — two-column `MetricCard` grid; values are exact
   Monetary_Strings, never JS floats.
 - **Cards/lists** — `CardShell`/`DataCard`/`ListRow` mirror the web API
   (loading → skeletons, error → retry state, empty → `EmptyState`).
-- **Copilot** — conversation picker sheet + thread + tool cards + approval
-  card + composer; event stream over `expo/fetch` SSE with Last-Event-ID
-  reconnects.
+- **Copilot** — retired here; see the AI-first surface spec (requirements 3, 7
+  and 9). Conversation picker sheet + thread + tool cards + readable proposal
+  card + composer with an optional record chip; event stream over `expo/fetch`
+  SSE with Last-Event-ID reconnects.
 - **Sheets** — creation/edit forms use bottom `Sheet`s (contact editor,
   account/journal-entry, tax-pack enable).
 - **Theme** — Light/Dark/System segmented in Settings, persisted in

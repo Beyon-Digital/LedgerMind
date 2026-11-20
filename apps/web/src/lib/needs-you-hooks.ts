@@ -118,4 +118,6 @@ export function dropNeed(client: QueryClient, tenant: string, key: string): void
   );
   void client.invalidateQueries({ queryKey: workspaceKeys.needsYou(tenant) });
   void client.invalidateQueries({ queryKey: workspaceKeys.inboxState(tenant) });
+  // A decided approval no longer lapses, so Coming up drops it too.
+  void client.invalidateQueries({ queryKey: workspaceKeys.comingUp(tenant) });
 }

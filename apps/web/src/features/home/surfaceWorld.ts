@@ -233,7 +233,7 @@ export interface World {
   hold: Record<string, Promise<void>>;
   /** v1 routes by `METHOD path`. */
   http: Record<string, () => Response>;
-  calls: Array<{ method: string; path: string; body: unknown }>;
+  calls: Array<{ method: string; path: string; body: unknown; headers: Record<string, string> }>;
 }
 
 export function makeWorld(over: Partial<World> = {}): World {
@@ -292,7 +292,10 @@ export function install(world: World): void {
       const path = url.pathname;
       const method = init.method ?? "GET";
       const body = typeof init.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
-      if (method !== "GET") world.calls.push({ method, path, body });
+      if (method !== "GET") {
+        const headers = Object.fromEntries(new Headers(init.headers).entries());
+        world.calls.push({ method, path, body, headers });
+      }
 
       if (path.endsWith("/reads/workflow/needs_you")) {
         const cursor = url.searchParams.get("cursor");

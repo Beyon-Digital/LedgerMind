@@ -52,6 +52,15 @@ describe("dropNeed", () => {
     expect(pages?.pages.map((p) => p.count)).toEqual([2, 2]);
   });
 
+  it("marks Coming up stale, since a decided approval no longer lapses", async () => {
+    const client = seeded();
+    client.setQueryData(workspaceKeys.comingUp(T), { items: [] });
+    dropNeed(client, T, "approval:a");
+    expect(client.getQueryState(workspaceKeys.comingUp(T))?.isInvalidated).toBe(true);
+    client.setQueryData(workspaceKeys.comingUp("tenant-b"), { items: [] });
+    expect(client.getQueryState(workspaceKeys.comingUp("tenant-b"))?.isInvalidated).toBe(false);
+  });
+
   it("leaves the counts alone for a row that is not listed", () => {
     const client = seeded();
     dropNeed(client, T, "approval:zzz");

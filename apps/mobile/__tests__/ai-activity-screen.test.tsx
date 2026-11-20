@@ -51,6 +51,7 @@ jest.mock("../src/lib/ui-hooks", () => ({
 }));
 jest.mock("../src/lib/finance", () => ({
   usePrimaryBook: () => ({ data: "book-1" }),
+  activePrimaryBookId: async () => "book-1",
 }));
 
 afterEach(() => {

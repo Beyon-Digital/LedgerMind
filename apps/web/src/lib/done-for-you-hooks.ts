@@ -18,7 +18,7 @@ import {
 
 import { listMembers, suiteKeys } from "../features/suite/api";
 import { listFiscalPeriods } from "./close";
-import { usePrimaryBook } from "./finance";
+import { activePrimaryBookId, usePrimaryBook } from "./finance";
 import { invalidateLedgerWrites, stale, workspaceKeys } from "./query";
 import { useActiveTenant } from "./ui-hooks";
 
@@ -130,7 +130,10 @@ export function refusalReason(error: unknown): string {
 /** Undo one thing Copilot did on its own, as the person. The date is a journal's
  * only; left out, the server uses the original's date when its period is open,
  * else today. The server answers `already: true` when the record was
- * compensated before this call, by anyone, and writes nothing. */
+ * compensated before this call, by anyone, and writes nothing. The compensator
+ * (a reversing journal, a discard, a resolved dispute) runs against a book, and
+ * the server binds one only from `x-book-id`, so the request names the primary
+ * book; without it a journal Undo is refused with `book_unresolved`. */
 export function useUndo() {
   const client = useQueryClient();
   const tenant = useActiveTenant();
@@ -138,10 +141,16 @@ export function useUndo() {
     mutationFn: async (input: { approvalId: string; accountingDate: string | null }) => {
       const payload: Record<string, string> = { approval_id: input.approvalId };
       if (input.accountingDate) payload["accounting_date"] = input.accountingDate;
+      const bookId = await client.fetchQuery({
+        queryKey: workspaceKeys.financeBook(),
+        queryFn: () => activePrimaryBookId(),
+        staleTime: stale.accounts,
+      });
       const result = await financeV2Api.commandWithRecovery(
         "agent.activity.undo",
         payload,
         `agent.activity.undo-${crypto.randomUUID()}`,
+        bookId ? { headers: { "x-book-id": bookId } } : {},
       );
       return resultOf<AgentActivityUndoResult>(result);
     },

@@ -65,6 +65,7 @@ jest.mock("../src/lib/api", () => ({
 }));
 jest.mock("../src/lib/finance", () => ({
   usePrimaryBook: () => ({ data: "book-1" }),
+  activePrimaryBookId: async () => "book-1",
 }));
 
 afterEach(() => {
@@ -377,6 +378,11 @@ describe("Home: Undo", () => {
     await waitFor(() => expect(undo).toHaveBeenCalledTimes(1));
     expect(undo.mock.calls[0]?.[0]).toBe("agent.activity.undo");
     expect(undo.mock.calls[0]?.[1]).toEqual({ approval_id: "d1" });
+    // The compensator runs against a book, and the server binds one only from
+    // the header: without it a journal Undo is refused as `book_unresolved`.
+    expect(undo.mock.calls[0]?.[3]).toEqual({
+      headers: { "x-book-id": "book-1" },
+    });
     await waitFor(() =>
       expect(screen.queryByText("Undo this change?")).toBeNull(),
     );

@@ -16,6 +16,7 @@ import { displayMoney } from "../../lib/finance";
 import { workspaceKeys } from "../../lib/query";
 import {
   ASHA,
+  BOOK,
   comingItem,
   doneItem,
   hoursFromNow,
@@ -622,6 +623,9 @@ describe("Undo", () => {
     // No date sent: the server uses the original's date when its period is open.
     expect(world.calls[0]?.body).toMatchObject({ payload: { approval_id: "d1" } });
     expect(JSON.stringify(world.calls[0]?.body)).not.toContain("accounting_date");
+    // The compensator runs against a book, and the server binds one only from
+    // the header: without it a journal Undo is refused as `book_unresolved`.
+    expect(world.calls[0]?.headers["x-book-id"]).toBe(BOOK);
     // The original stays listed, now reading as undone.
     expect(await within(section("Done for you")).findByText(/^Undone by you/)).toBeVisible();
     expect(

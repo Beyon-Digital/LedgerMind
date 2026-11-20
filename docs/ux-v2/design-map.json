@@ -1815,8 +1815,8 @@
         }
       },
       "design_status": "designed",
-      "implementation_status": "target-ux-not-implemented-by-this-delivery",
-      "test_status": "structural-and-representative-visual-review; real-device-testing-pending",
+      "implementation_status": "implemented-web-and-native: Needs you, Done for you and Coming up (web apps/web/src/features/home, native apps/mobile/src/screens/home); see implementation_extensions[2026-11-20 AI-first surface]",
+      "test_status": "web: unit tests and a browser run on a local stack on 2026-11-20 at 1280 and 375, light and dark (docs/qa/ai-first-surface-e2e); native: jest, simulator screenshots not taken; real-device-testing-pending",
       "coverage": "linked-scenario",
       "analytics": [
         "view.home"
@@ -1910,8 +1910,8 @@
         }
       },
       "design_status": "designed",
-      "implementation_status": "target-ux-not-implemented-by-this-delivery",
-      "test_status": "structural-and-representative-visual-review; real-device-testing-pending",
+      "implementation_status": "implemented-web-and-native: the full Needs you with a Reject-only held AI approval (web apps/web/src/features/tasks, native apps/mobile/src/screens/tasks); see implementation_extensions[2026-11-20 AI-first surface]",
+      "test_status": "web: unit tests, browser run at 1280 light, and Reject from Home in dark (docs/qa/ai-first-surface-e2e); native: jest, simulator screenshots not taken",
       "coverage": "linked-scenario",
       "analytics": [
         "view.tasks"
@@ -3075,8 +3075,8 @@
         }
       },
       "design_status": "designed",
-      "implementation_status": "target-ux-not-implemented-by-this-delivery",
-      "test_status": "structural-and-representative-visual-review; real-device-testing-pending",
+      "implementation_status": "implemented-web-and-native: Copilot docked at 1280 and up and a full page below, with a record chip from record screens; see implementation_extensions[2026-11-20 AI-first surface]",
+      "test_status": "web: unit tests and a browser run of the docked panel with a record chip at 1280 light; native: jest, simulator screenshots not taken",
       "coverage": "linked-scenario",
       "analytics": [
         "view.ask"
@@ -3237,8 +3237,8 @@
         }
       },
       "design_status": "designed",
-      "implementation_status": "target-ux-not-implemented-by-this-delivery",
-      "test_status": "structural-and-representative-visual-review; real-device-testing-pending",
+      "implementation_status": "implemented-web-and-native: a proposal is a readable change (headline, before and after, accounts, tax effect, the rule in words), never raw JSON; see implementation_extensions[2026-11-20 AI-first surface]",
+      "test_status": "server and client unit and container tests; a held journal shown as a readable change in the browser at 1280 light (docs/qa/ai-first-surface-e2e)",
       "coverage": "linked-scenario",
       "analytics": [
         "view.ask-proposal"
@@ -4163,8 +4163,8 @@
         }
       },
       "design_status": "designed",
-      "implementation_status": "target-ux-not-implemented-by-this-delivery",
-      "test_status": "structural-and-representative-visual-review; real-device-testing-pending",
+      "implementation_status": "implemented-web-and-native: Autonomy in words, preset change with a confirmation (web only), read-only on native; AI activity at /app/ask/activity; see implementation_extensions[2026-11-20 AI-first surface]",
+      "test_status": "web: unit tests and a browser run at 1280 light, including the confirmation (docs/qa/ai-first-surface-e2e); native: jest, simulator screenshots not taken",
       "coverage": "linked-scenario",
       "analytics": [
         "view.ai-settings"
@@ -5464,8 +5464,8 @@
         }
       },
       "design_status": "designed",
-      "implementation_status": "target-ux-not-implemented-by-this-delivery",
-      "test_status": "structural-and-representative-visual-review; real-device-testing-pending",
+      "implementation_status": "implemented-web-and-native: dark theme of Home; see implementation_extensions[2026-11-20 AI-first surface]",
+      "test_status": "web: browser run at 375 and 1280 in dark (docs/qa/ai-first-surface-e2e); native: palette token tests in light and dark, simulator screenshots not taken",
       "coverage": "linked-scenario",
       "analytics": [
         "view.home-dark"
@@ -6165,6 +6165,37 @@
       },
       "motion": "Static artwork; existing short control feedback; shared skeleton, spinner and overlay animations disabled with reduced motion.",
       "verification": "Requires targeted package checks and rendered browser review; native device and production release are separate evidence."
+    },
+    {
+      "date": "2026-11-20",
+      "name": "AI-first surface (roadmap Phase 3)",
+      "authority": "Source-authored implementation extension; historical Figma node IDs and design_version remain unchanged. Specification: .kiro/specs/ai-first-surface/. Only the six screens listed in screen_status were checked against the code; every other screen keeps its earlier status until it is reconciled.",
+      "screen_status": {
+        "screen.home": "Three lists (Needs you, Done for you, Coming up), the bell and the Undo, Correct and Looks right actions.",
+        "screen.home-dark": "The same screen in the dark theme.",
+        "screen.tasks": "The full Needs you; a held AI approval offers Reject and Ask Copilot to do it, and says approving there would not run it.",
+        "screen.ask": "Docked panel at 1280 and up, full page below; a removable record chip; add menu with Add a document.",
+        "screen.ask-proposal": "Readable change on every AI proposal and approval.",
+        "screen.ai-settings": "Autonomy section (web: preset change behind a confirmation; native: read-only)."
+      },
+      "screens_without_a_figma_frame": {
+        "ai-activity": "/app/ask/activity on web and ask/activity on native: every governed AI write attempt, refusal and ungated tool call, with outcome, channel and UTC day filters, paging, and Undo, Correct and Looks right on a write that ran on its own."
+      },
+      "record_screens_with_ask_copilot": [
+        "screen.invoice",
+        "screen.bill-review",
+        "screen.bank-match",
+        "screen.inventory-item"
+      ],
+      "record_screens_note": "These gained an Ask Copilot control that hands Copilot the record they show. Their own status is not reconciled here.",
+      "verification": {
+        "browser_scenario": "docs/qa/ai-first-surface-e2e/README.md: a REST-invoked journal under Routine on its own posts and shows in Done for you, Undo reverses it, an over-cap one shows in Needs you as Reject only with Ask Copilot to do it and in the bell.",
+        "not_run": [
+          "native simulator screenshots at 375pt light and dark (no simulator reachable from the tool session)",
+          "the supplier-bill upload scenario (needs ai-operator 2c-5, 2c-11, design-2b T16 and an owner-approved preset that can allow a draft; task 48 of the spec)",
+          "a chat run against a real model (the local stack used the mock provider)"
+        ]
+      }
     }
   ]
 }

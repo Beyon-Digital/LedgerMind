@@ -20,7 +20,7 @@ import {
 } from "@finops/api-client";
 
 import { listFiscalPeriods } from "./close";
-import { usePrimaryBook } from "./finance";
+import { activePrimaryBookId, usePrimaryBook } from "./finance";
 import { invalidateLedgerWrites, stale, workspaceKeys } from "./query";
 import { runAttempt } from "./surface-commands";
 import { useActiveTenant } from "./ui-hooks";
@@ -101,21 +101,34 @@ export function useOpenPeriods(enabled: boolean) {
 /** Undo one thing Copilot did on its own, as the person. The date is a journal's
  * only; left out, the server uses the original's date when its period is open,
  * else today. The server answers `already: true` when the record was
- * compensated before this call, by anyone, and writes nothing. */
+ * compensated before this call, by anyone, and writes nothing. The compensator
+ * (a reversing journal, a discard, a resolved dispute) runs against a book, and
+ * the server binds one only from `x-book-id`, so the request names the primary
+ * book; without it a journal Undo is refused with `book_unresolved`. */
 export function useUndo() {
   const client = useQueryClient();
   const tenant = useActiveTenant();
   return useMutation({
-    mutationFn: (input: {
+    mutationFn: async (input: {
       approvalId: string;
       accountingDate: string | null;
-    }) =>
-      runAttempt<AgentActivityUndoResult>("agent.activity.undo", {
-        approval_id: input.approvalId,
-        ...(input.accountingDate
-          ? { accounting_date: input.accountingDate }
-          : {}),
-      }),
+    }) => {
+      const bookId = await client.fetchQuery({
+        queryKey: workspaceKeys.financeBook(),
+        queryFn: () => activePrimaryBookId(),
+        staleTime: stale.accounts,
+      });
+      return runAttempt<AgentActivityUndoResult>(
+        "agent.activity.undo",
+        {
+          approval_id: input.approvalId,
+          ...(input.accountingDate
+            ? { accounting_date: input.accountingDate }
+            : {}),
+        },
+        bookId ? { headers: { "x-book-id": bookId } } : {},
+      );
+    },
     onSuccess: (result) => {
       void client.invalidateQueries({
         queryKey: workspaceKeys.doneForYou(tenant),

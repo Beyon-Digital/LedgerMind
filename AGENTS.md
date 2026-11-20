@@ -251,8 +251,9 @@ checkboxes and append dated Progress Log entries as you implement.
 ESLint runs with `--max-warnings=0`; Prettier has `format` check scripts per
 JS/TS package. Visual language follows the shared design specification
 (`/Users/jai/.agents/DESIGN.md`, ADR-0012); `docs/ui-spec.md` is superseded for
-appearance but still describes navigation and Copilot behaviour (tabular
-numerals for financial figures, status never conveyed by colour alone).
+appearance, and its shell, navigation and Copilot sections are retired in favour
+of `.kiro/specs/ai-first-surface/` (tabular numerals for financial figures,
+status never conveyed by colour alone).
 
 Web styling migration (ADR-0012): new screens use Tailwind utilities and the
 Radix-based primitives from `@finops/ui/primitives`; legacy CSS stays
