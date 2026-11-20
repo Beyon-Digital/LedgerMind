@@ -137,6 +137,22 @@ const RULES: ReadonlyArray<readonly [RegExp, Sentence]> = [
   [/stock_already_linked/, "That stock item is already linked to another item."],
   [/service_cannot_have_stock/, "A service cannot be tracked in stock."],
   [/version_conflict/, "Someone changed this record. Reload it and try again."],
+  [
+    /inv_replenishment_rules:/,
+    "This reorder rule changed or is gone. Reload the page and try again.",
+  ],
+  [
+    /reorder_point_invalid/,
+    "The reorder point must be zero or more, with at most eight decimal places.",
+  ],
+  [
+    /reorder_qty_invalid/,
+    "The reorder quantity must be above zero, with at most eight decimal places.",
+  ],
+  [/lead_time_invalid/, "The lead time must be whole days from 0 to 365."],
+  [/party_not_vendor/, "That party is not a vendor. Choose a vendor."],
+  [/party_inactive/, "That vendor is inactive. Choose another."],
+  [/parties:/, "That vendor could not be found. Reload the page and try again."],
   [/base_uom_empty/, "Enter the unit the stock is counted in, for example EA or KG."],
   [
     /account_inactive|chart_of_accounts:|account_missing/,

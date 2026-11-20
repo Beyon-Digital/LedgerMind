@@ -284,6 +284,7 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "inv_item_uom_conversions",
             "inv_items",
             "inv_locations",
+            "inv_replenishment_rules",
             "inv_reservation_events",
             "inv_reservations",
             "inv_source_document_lines",

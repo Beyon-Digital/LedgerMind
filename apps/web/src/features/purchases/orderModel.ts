@@ -249,6 +249,16 @@ export interface OrderValues {
   lines: LineValues[];
 }
 
+/** What a screen can hand the new-order form to start from: the vendor, the
+ * currency, the values of the first line and one sentence saying where it came
+ * from. The person reviews it and saves; nothing is created until they do. */
+export interface PurchaseOrderPrefill {
+  vendor: PickerItem | null;
+  currency: string | null;
+  line: Partial<Omit<LineValues, "rowId">>;
+  note: string;
+}
+
 /** A line is tracked in stock when its item links a stock item. The stock
  * account then comes from the item, so no account is asked for. */
 export function isStockTracked(line: Pick<LineValues, "item">): boolean {

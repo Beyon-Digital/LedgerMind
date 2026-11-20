@@ -22,6 +22,7 @@ mod m20261120_000166_ai_run_accounting;
 mod m20261120_000400_inventory_account_roles;
 mod m20261120_000401_inventory_vendor_return_kind;
 mod m20261120_000402_sales_orders;
+mod m20261120_000403_inventory_replenishment;
 
 mod m20260824_000101_create_tenant_template_tables;
 mod m20260824_000102_enforce_events_append_only;
@@ -159,6 +160,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261120_000400_inventory_account_roles::Migration),
             Box::new(m20261120_000401_inventory_vendor_return_kind::Migration),
             Box::new(m20261120_000402_sales_orders::Migration),
+            Box::new(m20261120_000403_inventory_replenishment::Migration),
         ]
     }
 }

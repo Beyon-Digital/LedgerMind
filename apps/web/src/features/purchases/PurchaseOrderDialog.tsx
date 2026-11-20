@@ -44,6 +44,7 @@ import {
   withItem,
   type LineValues,
   type OrderValues,
+  type PurchaseOrderPrefill,
 } from "./orderModel";
 import { createPurchaseOrder, purchaseKeys } from "./purchasesApi";
 
@@ -74,9 +75,16 @@ interface Props {
   onOpenChange: (open: boolean) => void;
   /** Called with the new order's id once it is saved. */
   onCreated: (poId: string) => void;
+  /** Start from this vendor, currency and first line (a reorder suggestion). */
+  prefill?: PurchaseOrderPrefill;
 }
 
-export function PurchaseOrderDialog({ open, onOpenChange, onCreated }: Props): React.JSX.Element {
+export function PurchaseOrderDialog({
+  open,
+  onOpenChange,
+  onCreated,
+  prefill,
+}: Props): React.JSX.Element {
   const tenant = useActiveTenant();
   const client = useQueryClient();
   const book = usePrimaryBook();
@@ -87,10 +95,10 @@ export function PurchaseOrderDialog({ open, onOpenChange, onCreated }: Props): R
   });
   const rowIds = useRef(0);
   const nextLine = () => blankLine(rowIds.current++);
-  const [vendor, setVendor] = useState<PickerItem | null>(null);
-  const [currency, setCurrency] = useState<string | null>(null);
+  const [vendor, setVendor] = useState<PickerItem | null>(prefill?.vendor ?? null);
+  const [currency, setCurrency] = useState<string | null>(prefill?.currency ?? null);
   const [reference, setReference] = useState("");
-  const [lines, setLines] = useState<LineValues[]>(() => [nextLine()]);
+  const [lines, setLines] = useState<LineValues[]>(() => [{ ...nextLine(), ...prefill?.line }]);
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** The command may or may not have been recorded; the form then waits for
@@ -140,7 +148,11 @@ export function PurchaseOrderDialog({ open, onOpenChange, onCreated }: Props): R
         <DialogContent
           size="lg"
           title="New purchase order"
-          description="It is saved as a draft. You submit it for approval from the order page."
+          description={
+            prefill
+              ? `${prefill.note} Review it, then save. It is saved as a draft and nothing is sent to the vendor.`
+              : "It is saved as a draft. You submit it for approval from the order page."
+          }
           footer={
             <>
               <DialogClose asChild>

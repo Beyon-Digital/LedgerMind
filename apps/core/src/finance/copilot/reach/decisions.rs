@@ -168,6 +168,7 @@ pub static DECISIONS: &[Row] = &[
     Row { op: "inventory.item.update", decision: Decision::Always, reason: "Re-pointing accounts changes where all future movements post. Deactivation is terminal (resurrection refused as item_..." },
     Row { op: "inventory.location.create", decision: Decision::Always, reason: "No money and no ledger effect, but no deactivate command exists. is_default=true is refused (feature_unavailable defa..." },
     Row { op: "inventory.receipt", decision: Decision::Always, reason: "Posts a ledger journal and folds a weighted-average layer in one transaction. There is no reverse command: a mistake ..." },
+    Row { op: "inventory.replenishment.set", decision: Decision::Exclude, reason: "Sets the thresholds the AI drafts reorders against, so a model cannot change its own trigger (no self-escalation)." },
     Row { op: "inventory.reservation.release", decision: Decision::Planned, reason: "No ledger and no money. Compensable by a new reserve (which can fail if the stock was meanwhile drawn). Partial relea..." },
     Row { op: "inventory.reserve", decision: Decision::Planned, reason: "No ledger and no money; only moves qty_reserved and appends a reservation event. Compensable by inventory.reservation..." },
     Row { op: "inventory.source_document.register", decision: Decision::Always, reason: "No ledger posting and money is informational only (line unit_cost). There is no archive command although an ARCHIVED ..." },

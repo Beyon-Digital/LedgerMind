@@ -575,6 +575,27 @@ pub struct WarehouseDeactivateSpec {
     pub warehouse_id: Uuid,
 }
 
+/// The values of a reorder rule (requirement 6.1). Quantities are in the item's
+/// base unit.
+#[derive(Debug, Clone)]
+pub struct ReplenishmentRule {
+    pub reorder_point: Decimal,
+    pub reorder_qty: Decimal,
+    pub lead_time_days: i32,
+    pub preferred_vendor_party_id: Option<Uuid>,
+}
+
+/// `inventory.replenishment.set` — set the rule of (item, warehouse), or clear
+/// it when `rule` is `None`. `expected_version` is the version the caller read,
+/// 0 when it read no rule.
+#[derive(Debug, Clone)]
+pub struct ReplenishmentSetSpec {
+    pub item_id: Uuid,
+    pub warehouse_id: Uuid,
+    pub expected_version: i64,
+    pub rule: Option<ReplenishmentRule>,
+}
+
 /// `inventory.location.create`.
 #[derive(Debug, Clone)]
 pub struct LocationCreateSpec {

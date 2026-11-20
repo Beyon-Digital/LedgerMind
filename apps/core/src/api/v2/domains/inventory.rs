@@ -314,6 +314,41 @@ async fn c_inventory_warehouse_deactivate(
     .await
 }
 
+async fn c_inventory_replenishment_set(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, "inventory.replenishment.set", |c| {
+        Box::pin(async move {
+            let rule = if c.opt_bool("clear")?.unwrap_or(false) {
+                None
+            } else {
+                Some(crate::finance::inventory::types::ReplenishmentRule {
+                    reorder_point: c.decimal("reorder_point")?,
+                    reorder_qty: c.decimal("reorder_qty")?,
+                    lead_time_days: c.i32("lead_time_days")?,
+                    preferred_vendor_party_id: c.opt_uuid("preferred_vendor_party_id")?,
+                })
+            };
+            let spec_v = crate::finance::inventory::types::ReplenishmentSetSpec {
+                item_id: c.uuid("item_id")?,
+                warehouse_id: c.uuid("warehouse_id")?,
+                expected_version: c.i64("expected_version")?,
+                rule,
+            };
+            Ok(crate::finance::inventory::service::set_replenishment(
+                c.registry,
+                c.ctx,
+                c.key(),
+                spec_v,
+            )
+            .await?)
+        })
+    })
+    .await
+}
+
 async fn r_inventory_get_item(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -724,6 +759,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/commands/inventory.warehouse.deactivate",
             post(c_inventory_warehouse_deactivate),
+        )
+        .route(
+            "/api/v2/finance/commands/inventory.replenishment.set",
+            post(c_inventory_replenishment_set),
         )
         .route(
             "/api/v2/finance/reads/inventory/get_item",

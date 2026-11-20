@@ -1,7 +1,8 @@
 //! Container-suite proofs for inventory and order turnaround (roadmap Phase 6,
 //! `.kiro/specs/inventory-orders/`), slices S1 (stock setup), S4 (receive and
 //! return goods), S6 (sales orders) and S7 (deliveries, returns and the invoice
-//! from an order). The assertions live
+//! from an order), S8 (fulfilment that moves stock) and S10 (turnaround: reorder
+//! rules, suggestions, turns, aging and cycles). The assertions live
 //! in `tests/support/inventory_orders_cases.rs` and are shared with
 //! `tests/inventory_orders_db.rs`, so the same checks run here against a
 //! Docker-provisioned PostgreSQL. This crate has no proptest, so each
@@ -971,5 +972,141 @@ async fn property_25_fulfil_refuses_another_entitys_ids() {
         )
         .await;
     }
+    h.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// slice S10: turnaround
+// ---------------------------------------------------------------------------
+
+/// Property 13 over a spread of scenarios: every purchase order lifecycle and
+/// unit, every sales order lifecycle and place, the price source and a run of
+/// pseudo-random mixes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn property_13_projected_available_and_price_source() {
+    let Some((h, t)) = boot("inv-p13").await else {
+        return;
+    };
+    let world = cases::world(&h.registry, &t, true).await;
+    for sc in cases::turnaround::P13Scenario::all() {
+        cases::turnaround::p13_case(&h.registry, &t, &world, &sc).await;
+    }
+    h.shutdown().await;
+}
+
+/// The last vendor price comes only from orders a person approved.
+#[tokio::test]
+async fn the_last_price_comes_only_from_approved_orders() {
+    let Some((h, t)) = boot("inv-s10-price").await else {
+        return;
+    };
+    let world = cases::world(&h.registry, &t, true).await;
+    cases::turnaround::s10_price_comes_only_from_approved_orders(&h.registry, &t, &world).await;
+    h.shutdown().await;
+}
+
+/// The rule command: validation, versions, replay, clear, the table's guards and
+/// a race of two first creates.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replenishment_rules_validate_version_and_replay() {
+    let Some((h, t)) = boot("inv-s10-rule").await else {
+        return;
+    };
+    let world = cases::world(&h.registry, &t, true).await;
+    cases::turnaround::s10_replenishment_set_validates_versions_and_replays(
+        &h.registry,
+        &t,
+        &world,
+    )
+    .await;
+    h.shutdown().await;
+}
+
+/// Property 25, replenishment part, over the extremes and a spread of ids.
+#[tokio::test]
+async fn property_25_replenishment_refuses_another_entitys_ids() {
+    let Some((h, t)) = boot("inv-p25-rule").await else {
+        return;
+    };
+    let world = cases::world(&h.registry, &t, true).await;
+    let mut ids = vec![Uuid::nil(), Uuid::from_u128(u128::MAX)];
+    ids.extend(
+        (1u128..=6)
+            .map(|i| Uuid::from_u128(i.wrapping_mul(0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C835))),
+    );
+    for id in ids {
+        cases::turnaround::p25_replenishment_case(&h.registry, &t, &world, id).await;
+    }
+    h.shutdown().await;
+}
+
+/// Turns and days on hand are computed from the movement spine.
+#[tokio::test]
+async fn turnaround_figures_come_from_the_movement_spine() {
+    let Some((h, t)) = boot("inv-s10-turns").await else {
+        return;
+    };
+    let world = cases::world(&h.registry, &t, true).await;
+    cases::turnaround::s10_turnaround_figures_come_from_the_movement_spine(
+        &h.registry,
+        &t,
+        &world,
+    )
+    .await;
+    h.shutdown().await;
+}
+
+/// Aging assigns the on-hand stock to the newest receipts first.
+#[tokio::test]
+async fn stock_aging_assigns_the_newest_receipts_first() {
+    let Some((h, t)) = boot("inv-s10-aging").await else {
+        return;
+    };
+    let world = cases::world(&h.registry, &t, true).await;
+    cases::turnaround::s10_stock_aging_assigns_the_newest_receipts_first(&h.registry, &t, &world)
+        .await;
+    h.shutdown().await;
+}
+
+/// The order cycle counts the delivery that completed each line.
+#[tokio::test]
+async fn the_order_cycle_counts_the_delivery_that_completed_each_line() {
+    let Some((h, t)) = boot("inv-s10-order-cycle").await else {
+        return;
+    };
+    let world = cases::world(&h.registry, &t, true).await;
+    cases::turnaround::s10_order_cycle_counts_the_delivery_that_completed_each_line(
+        &h.registry,
+        &t,
+        &world,
+    )
+    .await;
+    h.shutdown().await;
+}
+
+/// The purchase cycle counts the receipt that completed each line.
+#[tokio::test]
+async fn the_purchase_cycle_counts_the_receipt_that_completed_each_line() {
+    let Some((h, t)) = boot("inv-s10-po-cycle").await else {
+        return;
+    };
+    let world = cases::world(&h.registry, &t, true).await;
+    cases::turnaround::s10_po_cycle_counts_the_receipt_that_completed_each_line(
+        &h.registry,
+        &t,
+        &world,
+    )
+    .await;
+    h.shutdown().await;
+}
+
+/// The replenishment migration is idempotent.
+#[tokio::test]
+async fn replenishment_migration_is_idempotent() {
+    let Some((h, t)) = boot("inv-s10-migration").await else {
+        return;
+    };
+    let world = cases::world(&h.registry, &t, true).await;
+    cases::turnaround::s10_replenishment_migration_is_idempotent(&h.registry, &t, &world).await;
     h.shutdown().await;
 }

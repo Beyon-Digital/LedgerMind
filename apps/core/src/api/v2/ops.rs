@@ -140,6 +140,7 @@ pub static OPS: &[&str] = &[
     "inventory.item.update",
     "inventory.location.create",
     "inventory.receipt",
+    "inventory.replenishment.set",
     "inventory.reservation.release",
     "inventory.reserve",
     "inventory.source_document.register",
@@ -1473,6 +1474,13 @@ pub static INVENTORY: &[(&str, &str, &str, &str, &str)] = &[
         "inventory",
         "mounted_command",
         "/api/v2/finance/commands/inventory.receipt",
+        "",
+    ),
+    (
+        "inventory.replenishment.set",
+        "inventory",
+        "mounted_command",
+        "/api/v2/finance/commands/inventory.replenishment.set",
         "",
     ),
     (

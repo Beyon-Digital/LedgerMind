@@ -495,6 +495,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ),
     ("inventory.receipt", p(&["journal:post"], false, &[])),
     (
+        "inventory.replenishment.set",
+        p(&["entity:manage"], false, &[]),
+    ),
+    (
         "inventory.reservation.release",
         p(&["journal:adjust"], false, &[]),
     ),

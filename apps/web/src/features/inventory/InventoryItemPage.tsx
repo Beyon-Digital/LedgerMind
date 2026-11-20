@@ -31,6 +31,7 @@ import { CountStockDialog } from "./CountStockDialog";
 import { MoveStockDialog } from "./MoveStockDialog";
 import { MovementNotice } from "./MovementParts";
 import { ReceiveStockDialog } from "./ReceiveStockDialog";
+import { ReorderRules } from "./ReorderRules";
 import { RevalueDialog, WriteOffDialog } from "./AdjustValueDialogs";
 import { TransfersInTransit } from "./TransfersInTransit";
 import { useWarehouseNames, warehouseName } from "./warehouses";
@@ -187,6 +188,9 @@ export function InventoryItemPage({ id }: { id: string }): React.JSX.Element {
         rows={balances.data?.items ?? []}
         getKey={(b) => `${b.warehouse_id}-${b.location_id ?? "x"}`}
       />
+      {i ? (
+        <ReorderRules item={{ item_id: i.item_id, name: i.name, base_uom: i.base_uom }} />
+      ) : null}
       <TransfersInTransit itemId={id} onDone={setNotice} />
       <TableCard<StockMovementRow>
         title="Movement journal"

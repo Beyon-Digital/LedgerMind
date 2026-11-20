@@ -543,6 +543,18 @@ export interface InventoryInventoryLocationCreateInput {
 export interface InventoryInventoryReceiptInput {
   spec: ReceiptSpec;
 }
+export interface InventoryInventoryReplenishmentSetInput {
+  item_id: UuidString;
+  warehouse_id: UuidString;
+  /** The version read; 0 when no rule exists yet. */
+  expected_version: number;
+  /** Remove the rule instead of setting it. */
+  clear?: boolean;
+  reorder_point?: MoneyString;
+  reorder_qty?: MoneyString;
+  lead_time_days?: number;
+  preferred_vendor_party_id?: UuidString | null;
+}
 export interface InventoryInventoryReservationReleaseInput {
   spec: ReleaseReservationSpec;
 }
@@ -2579,6 +2591,10 @@ export const financeV2 = {
     /** POST /api/v2/finance/commands/inventory.receipt */
     inventoryInventoryReceipt: (input: InventoryInventoryReceiptInput, idempotencyKey: string, options: CallOptions = {}) =>
       requestJson<ExecutionResult>("/api/v2/finance/commands/inventory.receipt",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/inventory.replenishment.set */
+    inventoryInventoryReplenishmentSet: (input: InventoryInventoryReplenishmentSetInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/inventory.replenishment.set",
         { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
     /** POST /api/v2/finance/commands/inventory.reservation.release */
     inventoryInventoryReservationRelease: (input: InventoryInventoryReservationReleaseInput, idempotencyKey: string, options: CallOptions = {}) =>

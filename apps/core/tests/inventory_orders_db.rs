@@ -17,6 +17,10 @@
 //! Slice S8, fulfilment that moves stock: the derived, monotonic fulfilment
 //! state of an invoice with stock lines (Property 11) and the fulfil command's
 //! refusals, returns, lock order and race, in `tests/support/fulfil_cases.rs`.
+//! Slice S10, turnaround: reorder rules and their command, projected available
+//! and the price source (Property 13), entity isolation of the rule command
+//! (Property 25, replenishment part), and the turns, aging and cycle reads, in
+//! `tests/support/turnaround_cases.rs`.
 //!
 //! Runs against ANY reachable Postgres, like `usable_core_db.rs`:
 //!
@@ -1436,5 +1440,266 @@ async fn property_25_fulfil_refuses_another_entitys_ids() {
         )
         .await
     });
+    db.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// slice S10: turnaround
+// ---------------------------------------------------------------------------
+
+fn po_spec() -> impl Strategy<Value = cases::turnaround::PoSpec> {
+    (
+        0u8..8,
+        0u8..3,
+        1u8..=30,
+        0u8..=30,
+        0u8..=10,
+        0u8..=10,
+        1u32..=200_000,
+        0u8..=200,
+        any::<bool>(),
+    )
+        .prop_map(
+            |(
+                lifecycle,
+                unit,
+                ordered,
+                received,
+                returned,
+                cancelled,
+                price,
+                approved_day,
+                preferred_vendor,
+            )| {
+                cases::turnaround::PoSpec {
+                    lifecycle,
+                    unit,
+                    ordered,
+                    received,
+                    returned,
+                    cancelled,
+                    price,
+                    approved_day,
+                    preferred_vendor,
+                }
+            },
+        )
+}
+
+fn so_spec() -> impl Strategy<Value = cases::turnaround::SoSpec> {
+    (
+        0u8..6,
+        0u8..3,
+        any::<bool>(),
+        1u8..=20,
+        0u8..=20,
+        0u8..=10,
+        0u8..=10,
+        any::<bool>(),
+    )
+        .prop_map(
+            |(lifecycle, place, boxed, ordered, delivered, returned, cancelled, reserve)| {
+                cases::turnaround::SoSpec {
+                    lifecycle,
+                    place,
+                    boxed,
+                    ordered,
+                    delivered,
+                    returned,
+                    cancelled,
+                    reserve,
+                }
+            },
+        )
+}
+
+fn p13_scenario() -> impl Strategy<Value = cases::turnaround::P13Scenario> {
+    (
+        0u8..=60,
+        0u8..=40,
+        0u8..=80,
+        1u8..=25,
+        proptest::collection::vec(po_spec(), 0..4),
+        proptest::collection::vec(so_spec(), 0..4),
+        any::<bool>(),
+        0u16..=365,
+    )
+        .prop_map(
+            |(physical, reserved, point, qty, pos, orders, preferred, lead_time)| {
+                cases::turnaround::P13Scenario {
+                    physical,
+                    reserved,
+                    point,
+                    qty,
+                    pos,
+                    orders,
+                    preferred,
+                    lead_time,
+                }
+            },
+        )
+}
+
+/// Property 13: Projected available and price source.
+///
+/// Validates: Requirements 6.2, 6.4.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn property_13_projected_available_and_price_source() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let world = cases::world(&db.registry, &tenant, true).await;
+    let handle = tokio::runtime::Handle::current();
+    let (reg, t, w) = (&db.registry, &tenant, &world);
+    run_generated(p13_scenario(), &handle, |sc| async move {
+        cases::turnaround::p13_case(reg, t, w, &sc).await
+    });
+    db.finish().await;
+}
+
+/// The last vendor price comes only from orders a person approved.
+///
+/// Validates: Requirement 6.2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_last_price_comes_only_from_approved_orders() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let world = cases::world(&db.registry, &tenant, true).await;
+    cases::turnaround::s10_price_comes_only_from_approved_orders(&db.registry, &tenant, &world)
+        .await;
+    db.finish().await;
+}
+
+/// The rule command: validation, versions, replay, clear, the table's guards and
+/// a race of two first creates.
+///
+/// Validates: Requirements 6.1, 10.3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replenishment_rules_validate_version_and_replay() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let world = cases::world(&db.registry, &tenant, true).await;
+    cases::turnaround::s10_replenishment_set_validates_versions_and_replays(
+        &db.registry,
+        &tenant,
+        &world,
+    )
+    .await;
+    db.finish().await;
+}
+
+/// Property 25, replenishment part: `inventory.replenishment.set` refuses an
+/// item, warehouse or vendor of another entity exactly as it refuses an unknown
+/// id.
+///
+/// Validates: Requirement 10.4.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn property_25_replenishment_refuses_another_entitys_ids() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let world = cases::world(&db.registry, &tenant, true).await;
+    let handle = tokio::runtime::Handle::current();
+    let (reg, t, w) = (&db.registry, &tenant, &world);
+    run_generated(any::<u128>(), &handle, |bits| async move {
+        cases::turnaround::p25_replenishment_case(reg, t, w, Uuid::from_u128(bits)).await
+    });
+    db.finish().await;
+}
+
+/// Turns and days on hand are computed from the movement spine.
+///
+/// Validates: Requirements 6.3, 6.4.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turnaround_figures_come_from_the_movement_spine() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let world = cases::world(&db.registry, &tenant, true).await;
+    cases::turnaround::s10_turnaround_figures_come_from_the_movement_spine(
+        &db.registry,
+        &tenant,
+        &world,
+    )
+    .await;
+    db.finish().await;
+}
+
+/// Aging assigns the on-hand stock to the newest receipts first.
+///
+/// Validates: Requirement 6.3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stock_aging_assigns_the_newest_receipts_first() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let world = cases::world(&db.registry, &tenant, true).await;
+    cases::turnaround::s10_stock_aging_assigns_the_newest_receipts_first(
+        &db.registry,
+        &tenant,
+        &world,
+    )
+    .await;
+    db.finish().await;
+}
+
+/// The order cycle counts the delivery that completed each line.
+///
+/// Validates: Requirement 6.3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_order_cycle_counts_the_delivery_that_completed_each_line() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let world = cases::world(&db.registry, &tenant, true).await;
+    cases::turnaround::s10_order_cycle_counts_the_delivery_that_completed_each_line(
+        &db.registry,
+        &tenant,
+        &world,
+    )
+    .await;
+    db.finish().await;
+}
+
+/// The purchase cycle counts the receipt that completed each line.
+///
+/// Validates: Requirement 6.3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_purchase_cycle_counts_the_receipt_that_completed_each_line() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let world = cases::world(&db.registry, &tenant, true).await;
+    cases::turnaround::s10_po_cycle_counts_the_receipt_that_completed_each_line(
+        &db.registry,
+        &tenant,
+        &world,
+    )
+    .await;
+    db.finish().await;
+}
+
+/// The replenishment migration is idempotent.
+///
+/// Validates: Requirement 6.1.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replenishment_migration_is_idempotent() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let world = cases::world(&db.registry, &tenant, true).await;
+    cases::turnaround::s10_replenishment_migration_is_idempotent(&db.registry, &tenant, &world)
+        .await;
     db.finish().await;
 }

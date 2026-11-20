@@ -25,6 +25,7 @@ use crate::api::v2::wire::{self, ApiErr, ReadCtx};
 use crate::finance::authorization::capability as cap;
 use crate::finance::commercial::master_data::account_roles;
 use crate::finance::commercial::master_data::types::AccountRole;
+use crate::finance::inventory::{turnaround, turnaround_data};
 use crate::AppState;
 
 pub static READS: &[(&str, &str, &str)] = &[
@@ -172,6 +173,31 @@ pub static READS: &[(&str, &str, &str)] = &[
         "sales",
         "invoice_fulfilment",
         "/api/v2/finance/reads/sales/invoice_fulfilment",
+    ),
+    (
+        "inventory",
+        "reorder_suggestions",
+        "/api/v2/finance/reads/inventory/reorder_suggestions",
+    ),
+    (
+        "inventory",
+        "turnaround",
+        "/api/v2/finance/reads/inventory/turnaround",
+    ),
+    (
+        "inventory",
+        "stock_aging",
+        "/api/v2/finance/reads/inventory/stock_aging",
+    ),
+    (
+        "sales",
+        "order_cycle",
+        "/api/v2/finance/reads/sales/order_cycle",
+    ),
+    (
+        "procurement",
+        "po_cycle",
+        "/api/v2/finance/reads/procurement/po_cycle",
     ),
     (
         "projects",
@@ -2421,6 +2447,301 @@ async fn invoice_fulfilment(
     .await
 }
 
+// ---------------------------------------------------------------------------
+// turnaround (S10)
+// ---------------------------------------------------------------------------
+
+/// A quantity as plain decimal text with no trailing zeros.
+fn qty_json(value: &rust_decimal::Decimal) -> Value {
+    Value::String(turnaround_data::qty_text(value))
+}
+
+fn money_json(value: &rust_decimal::Decimal) -> Value {
+    Value::String(crate::render::format_money(value))
+}
+
+fn opt_qty_json(value: &Option<rust_decimal::Decimal>) -> Value {
+    value.as_ref().map_or(Value::Null, qty_json)
+}
+
+fn buckets_json(aged: &turnaround::Aged) -> Value {
+    Value::Array(
+        turnaround::BUCKET_LABELS
+            .iter()
+            .enumerate()
+            .map(|(i, label)| {
+                json!({
+                    "label": label,
+                    "qty": qty_json(&aged.qty[i]),
+                    "value": money_json(&aged.value[i]),
+                })
+            })
+            .collect(),
+    )
+}
+
+fn cycle_stats_json(stats: &turnaround::CycleStats) -> Value {
+    json!({
+        "count": stats.count,
+        "average_days": stats.average.to_string(),
+        "median_days": stats.median.to_string(),
+        "slowest_days": stats.slowest,
+    })
+}
+
+fn cycle_json(report: &turnaround_data::CycleReport) -> Value {
+    let groups: Vec<Value> = report
+        .groups
+        .iter()
+        .map(|g| {
+            let mut group = cycle_stats_json(&g.stats);
+            group["item_id"] = uuid_text(g.item_id).map_or(Value::Null, Value::String);
+            group["sku"] = g.sku.clone().map_or(Value::Null, Value::String);
+            group["item_name"] = g.item_name.clone().map_or(Value::Null, Value::String);
+            group["declared_lead_time_min_days"] = json!(g.declared_lead_time_min_days);
+            group["declared_lead_time_max_days"] = json!(g.declared_lead_time_max_days);
+            group
+        })
+        .collect();
+    json!({
+        "from": report.from.to_string(),
+        "to": report.to.to_string(),
+        "status": if report.overall.is_some() { "ok" } else { "not_enough_activity" },
+        "overall": report.overall.as_ref().map(cycle_stats_json),
+        "groups": groups,
+    })
+}
+
+/// `inventory/reorder_suggestions` — every reorder rule of the entity judged
+/// against stock, orders and sales demand (optionally of one `warehouse_id` or
+/// `item_id`). `due_only` (default true) keeps the rules at or below their
+/// reorder point. Rules whose open orders are in a unit with no conversion are
+/// listed under `exceptions`, never skipped.
+async fn reorder_suggestions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, STOCK_SETUP_READ)?;
+            let warehouse = r.q_uuid("warehouse_id")?;
+            let item = r.q_uuid("item_id")?;
+            let due_only = r.q_bool("due_only")?.unwrap_or(true);
+            let entity = r.entity();
+            let report =
+                turnaround_data::reorder_report(tx, &entity, warehouse.as_ref(), item.as_ref())
+                    .await?;
+            let items: Vec<Value> = report
+                .lines
+                .iter()
+                .filter(|l| !due_only || l.suggested_qty.is_some())
+                .map(|l| {
+                    json!({
+                        "item_id": l.item_id.to_string(),
+                        "sku": l.sku,
+                        "item_name": l.item_name,
+                        "warehouse_id": l.warehouse_id.to_string(),
+                        "warehouse_code": l.warehouse_code,
+                        "warehouse_name": l.warehouse_name,
+                        "uom": l.uom,
+                        "reorder_point": qty_json(&l.reorder_point),
+                        "reorder_qty": qty_json(&l.reorder_qty),
+                        "lead_time_days": l.lead_time_days,
+                        "rule_version": l.rule_version,
+                        "preferred_vendor_party_id": uuid_text(l.preferred_vendor_party_id),
+                        "vendor_name": l.vendor_name,
+                        "on_hand": qty_json(&l.physical),
+                        "reserved": qty_json(&l.reserved),
+                        "on_order": qty_json(&l.on_order),
+                        "open_demand": qty_json(&l.open_demand),
+                        "projected": qty_json(&l.projected),
+                        "due": l.suggested_qty.is_some(),
+                        "suggested_qty": opt_qty_json(&l.suggested_qty),
+                        "last_price": l.last_price.as_ref().map_or(Value::Null, money_json),
+                        "currency": l.currency,
+                        "price_po_ref": l.price_po_ref,
+                    })
+                })
+                .collect();
+            let exceptions: Vec<Value> = report
+                .exceptions
+                .iter()
+                .map(|e| {
+                    json!({
+                        "item_id": e.item_id.to_string(),
+                        "sku": e.sku,
+                        "item_name": e.item_name,
+                        "warehouse_id": e.warehouse_id.to_string(),
+                        "warehouse_code": e.warehouse_code,
+                        "warehouse_name": e.warehouse_name,
+                        "reason": e.reason,
+                        "units": e.units,
+                    })
+                })
+                .collect();
+            Ok(json!({ "items": items, "exceptions": exceptions }))
+        })
+    })
+    .await
+}
+
+/// `inventory/turnaround` — cost of goods sold, stock turns and days on hand
+/// for `from` to `to` (both required, both days included), optionally of one
+/// `item_id` or `warehouse_id`. Computed from the movement spine. A measure that
+/// cannot be stated reads `null` with `status` `not_enough_activity`.
+async fn turnaround_read(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, STOCK_SETUP_READ)?;
+            let from = r.q_naive_date_req("from")?;
+            let to = r.q_naive_date_req("to")?;
+            let item = r.q_uuid("item_id")?;
+            let warehouse = r.q_uuid("warehouse_id")?;
+            let entity = r.entity();
+            let f = turnaround_data::turnaround(
+                tx,
+                &entity,
+                from,
+                to,
+                item.as_ref(),
+                warehouse.as_ref(),
+            )
+            .await?;
+            Ok(json!({
+                "from": f.from.to_string(),
+                "to": f.to.to_string(),
+                "days": f.days,
+                "cogs": money_json(&f.cogs),
+                "opening_value": money_json(&f.opening_value),
+                "closing_value": money_json(&f.closing_value),
+                "average_value": money_json(&f.average_value),
+                "turns": f.turns.map(|t| t.to_string()),
+                "days_on_hand": f.days_on_hand.map(|d| d.to_string()),
+                "status": if f.turns.is_some() { "ok" } else { "not_enough_activity" },
+            }))
+        })
+    })
+    .await
+}
+
+/// The most item rows `inventory/stock_aging` returns; the bucket totals always
+/// cover every row.
+const AGING_ROWS_DEFAULT: i64 = 100;
+
+/// `inventory/stock_aging` — the stock on hand by age (0-30, 31-60, 61-90,
+/// 91-180, over 180 days), per item and warehouse and in total, optionally of
+/// one `item_id` or `warehouse_id`. Under weighted-average costing the stock on
+/// hand is assigned to the most recent receipts first.
+async fn stock_aging(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, STOCK_SETUP_READ)?;
+            let item = r.q_uuid("item_id")?;
+            let warehouse = r.q_uuid("warehouse_id")?;
+            let limit = r.limit(AGING_ROWS_DEFAULT)?;
+            let today = chrono::Utc::now().date_naive();
+            let entity = r.entity();
+            let report =
+                turnaround_data::stock_aging(tx, &entity, today, item.as_ref(), warehouse.as_ref())
+                    .await?;
+            let row_count = report.rows.len();
+            let rows: Vec<Value> = report
+                .rows
+                .iter()
+                .take(limit.max(0) as usize)
+                .map(|row| {
+                    json!({
+                        "item_id": row.item_id.to_string(),
+                        "sku": row.sku,
+                        "item_name": row.item_name,
+                        "uom": row.uom,
+                        "warehouse_id": row.warehouse_id.to_string(),
+                        "warehouse_code": row.warehouse_code,
+                        "warehouse_name": row.warehouse_name,
+                        "qty_on_hand": qty_json(&row.qty_on_hand),
+                        "value_on_hand": money_json(&row.value_on_hand),
+                        "buckets": buckets_json(&row.aged),
+                    })
+                })
+                .collect();
+            Ok(json!({
+                "as_of": report.as_of.to_string(),
+                "buckets": buckets_json(&report.totals),
+                "row_count": row_count,
+                "truncated": row_count > rows.len(),
+                "rows": rows,
+            }))
+        })
+    })
+    .await
+}
+
+/// `sales/order_cycle` — days from sales-order date to the delivery that
+/// completed each line, for the lines completed from `from` to `to`, overall and
+/// per stock item; optionally of one `item_id` or delivery `warehouse_id`.
+async fn order_cycle(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, SALES_READ)?;
+            let from = r.q_naive_date_req("from")?;
+            let to = r.q_naive_date_req("to")?;
+            let item = r.q_uuid("item_id")?;
+            let warehouse = r.q_uuid("warehouse_id")?;
+            let entity = r.entity();
+            let report = turnaround_data::order_cycle(
+                tx,
+                &entity,
+                from,
+                to,
+                item.as_ref(),
+                warehouse.as_ref(),
+            )
+            .await?;
+            Ok(cycle_json(&report))
+        })
+    })
+    .await
+}
+
+/// `procurement/po_cycle` — days from purchase-order approval to the receipt
+/// that completed each line, for the lines completed from `from` to `to`,
+/// overall and per stock item with the lead time its reorder rules declare;
+/// optionally of one `item_id` or receiving `warehouse_id`.
+async fn po_cycle(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PURCHASING_READ)?;
+            let from = r.q_naive_date_req("from")?;
+            let to = r.q_naive_date_req("to")?;
+            let item = r.q_uuid("item_id")?;
+            let warehouse = r.q_uuid("warehouse_id")?;
+            let entity = r.entity();
+            let report =
+                turnaround_data::po_cycle(tx, &entity, from, to, item.as_ref(), warehouse.as_ref())
+                    .await?;
+            Ok(cycle_json(&report))
+        })
+    })
+    .await
+}
+
 /// `projects/list_projects`. A RESTRICTED project is listed only for callers
 /// holding `audit:read`.
 async fn list_projects(
@@ -2528,6 +2849,11 @@ pub fn all_queries() -> Vec<(String, String, String)> {
     .iter()
     .map(|q| (q.name.to_string(), q.sql.to_string(), q.order.to_string()))
     .collect();
+    out.extend(
+        turnaround_data::QUERIES
+            .iter()
+            .map(|(n, q, o)| (n.to_string(), q.to_string(), o.to_string())),
+    );
     out.push((
         "list_accounts".into(),
         format!("{BANK_ACCOUNT_COLUMNS} WHERE entity_id = $1::uuid AND ($2::text IS NULL OR status = $2::text)"),
@@ -2647,6 +2973,20 @@ pub fn router() -> Router<AppState> {
             "/api/v2/finance/reads/sales/invoice_fulfilment",
             get(invoice_fulfilment),
         )
+        .route(
+            "/api/v2/finance/reads/inventory/reorder_suggestions",
+            get(reorder_suggestions),
+        )
+        .route(
+            "/api/v2/finance/reads/inventory/turnaround",
+            get(turnaround_read),
+        )
+        .route(
+            "/api/v2/finance/reads/inventory/stock_aging",
+            get(stock_aging),
+        )
+        .route("/api/v2/finance/reads/sales/order_cycle", get(order_cycle))
+        .route("/api/v2/finance/reads/procurement/po_cycle", get(po_cycle))
         .route(
             "/api/v2/finance/reads/projects/list_projects",
             get(list_projects),

@@ -158,6 +158,7 @@ inventory.item.create	ALWAYS
 inventory.item.update	ALWAYS
 inventory.location.create	ALWAYS
 inventory.receipt	ALWAYS
+inventory.replenishment.set	EXCLUDE
 inventory.reservation.release	PLANNED
 inventory.reserve	PLANNED
 inventory.source_document.register	ALWAYS

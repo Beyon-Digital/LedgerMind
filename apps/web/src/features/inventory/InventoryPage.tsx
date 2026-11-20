@@ -43,6 +43,7 @@ import { MoveStockDialog } from "./MoveStockDialog";
 import { MovementNotice } from "./MovementParts";
 import { ReceiveStockDialog } from "./ReceiveStockDialog";
 import { TransfersInTransit } from "./TransfersInTransit";
+import { TURNAROUND_PATH } from "./TurnaroundPage";
 import { WAREHOUSES_PATH, useWarehouseNames, warehouseName } from "./warehouses";
 
 type InvTab = "items" | "balances" | "movements" | "reservations" | "transfers";
@@ -108,6 +109,9 @@ export function InventoryPage(): React.JSX.Element {
       subtitle="On-hand quantities, movements, and valuation — by item and warehouse."
       actions={
         <div className="flex flex-wrap items-center gap-2">
+          <Button variant="ghost" onClick={() => navigate(TURNAROUND_PATH)}>
+            Turnaround
+          </Button>
           <Button variant="ghost" onClick={() => navigate(WAREHOUSES_PATH)}>
             Warehouses
           </Button>

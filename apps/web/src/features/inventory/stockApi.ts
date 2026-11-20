@@ -116,7 +116,7 @@ async function run(
  * error), whether it was recorded is not known, which is not a refusal: the
  * caller keeps its idempotency key so that submitting again cannot record it
  * twice. A refusal the server recorded, or a request it rejected, is final. */
-async function runMovement(
+export async function runMovement(
   operation: string,
   payload: JsonRecord,
   key: string,
