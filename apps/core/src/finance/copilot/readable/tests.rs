@@ -1075,9 +1075,12 @@ fn nothing_on_the_model_path_calls_the_rule_words() {
             include_str!("../../../copilot/conversations/stream.rs"),
         ),
     ] {
+        // Only the shipped code is the model path; a file's own test module
+        // may build rule text to prove the model never reads it.
+        let shipped = source.split("#[cfg(test)]").next().unwrap_or(source);
         for needle in ["rule_words", "approval_words", "RuleWords"] {
             assert!(
-                !source.contains(needle),
+                !shipped.contains(needle),
                 "{file} reaches the rule words ({needle}); rule text must stay out of the model"
             );
         }
