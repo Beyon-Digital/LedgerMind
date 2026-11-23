@@ -1,13 +1,14 @@
 import { useId } from "react";
 
 import { Button } from "@astryxdesign/core/Button";
+import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 
 import { useTouchSize } from "@/lib/breakpoint";
-import type { WireApi } from "@/lib/types";
+import type { ProviderCapabilities, WireApi } from "@/lib/types";
 
 import { deploymentProblem, endpointProblem } from "./provider-rules";
 import type { ProviderShape } from "./presets";
@@ -20,8 +21,57 @@ export interface Connection {
   deployment: string;
   apiVersion: string;
   wireApi: WireApi;
+  /** Digits only, or empty for the platform default. */
+  maxOutputTokens: string;
+  contextWindow: string;
+  capabilities: ProviderCapabilities;
   /** Write-only. Lives in component state only and dies with the dialog. */
   apiKey: string;
+}
+
+/** Defaults the backend applies when a capability flag is unset. */
+export const CAPABILITY_DEFAULTS: Required<ProviderCapabilities> = {
+  tools: true,
+  structured_output: true,
+  vision: false,
+  documents: false,
+  streaming: true,
+};
+
+const CAPABILITY_LABEL: Record<keyof ProviderCapabilities, { label: string; hint: string }> = {
+  tools: { label: "Tool calling", hint: "Copilot can call ledger tools." },
+  structured_output: {
+    label: "Structured output",
+    hint: "The model can return JSON that matches a schema.",
+  },
+  vision: { label: "Image input", hint: "Copilot can read images and scanned pages." },
+  documents: { label: "Document input", hint: "Copilot can read PDFs sent to the model." },
+  streaming: { label: "Streaming", hint: "Answers appear as they are written." },
+};
+
+/** Whether `flag` is on, counting an unset flag as its default. */
+export function capabilityOn(
+  capabilities: ProviderCapabilities,
+  flag: keyof ProviderCapabilities,
+): boolean {
+  return capabilities[flag] ?? CAPABILITY_DEFAULTS[flag];
+}
+
+/** Only the flags that differ from their default are sent, so a later default change still applies. */
+export function capabilitiesToSend(capabilities: ProviderCapabilities): ProviderCapabilities {
+  const out: ProviderCapabilities = {};
+  for (const flag of Object.keys(CAPABILITY_DEFAULTS) as (keyof ProviderCapabilities)[]) {
+    const value = capabilities[flag];
+    if (value !== undefined && value !== CAPABILITY_DEFAULTS[flag]) out[flag] = value;
+  }
+  return out;
+}
+
+/** A limit field's number, `null` when empty, `undefined` when it is not a whole number. */
+export function parseLimit(raw: string): number | null | undefined {
+  const text = raw.trim();
+  if (!text) return null;
+  return /^\d{1,8}$/.test(text) ? Number(text) : undefined;
 }
 
 export interface ConnectionErrors {
@@ -30,6 +80,8 @@ export interface ConnectionErrors {
   endpoint?: string;
   deployment?: string;
   apiKey?: string;
+  maxOutputTokens?: string;
+  contextWindow?: string;
 }
 
 interface ValidateOptions {
@@ -55,6 +107,25 @@ export function validateConnection(
   }
   if (shape.kind !== "mock" && shape.keyMode === "required" && !keyStored && !value.apiKey) {
     errors.apiKey = "Enter the API key.";
+  }
+  if (shape.kind !== "mock") {
+    const output = parseLimit(value.maxOutputTokens);
+    const context = parseLimit(value.contextWindow);
+    if (output === undefined || (output !== null && (output < 16 || output > 1_000_000))) {
+      errors.maxOutputTokens = "Enter a whole number from 16 to 1000000, or leave empty.";
+    }
+    if (context === undefined || (context !== null && (context < 1_024 || context > 10_000_000))) {
+      errors.contextWindow = "Enter a whole number from 1024 to 10000000, or leave empty.";
+    }
+    if (
+      !errors.maxOutputTokens &&
+      !errors.contextWindow &&
+      typeof output === "number" &&
+      typeof context === "number" &&
+      output > context
+    ) {
+      errors.maxOutputTokens = "The output limit cannot be larger than the context window.";
+    }
   }
   return errors;
 }
@@ -181,8 +252,55 @@ export function ConnectionFields({
           </SegmentedControl>
           <Text type="supporting" id={styleHelpId}>
             Responses (recommended) is OpenAI&apos;s newer API. Chat Completions is the older API
-            that nearly every provider supports.
+            that nearly every provider supports. Anthropic Messages is Anthropic&apos;s own API,
+            also served by proxies such as Kiro.
           </Text>
+        </VStack>
+      ) : null}
+      {kind !== "mock" ? (
+        <VStack gap={3}>
+          <Text type="label">Limits</Text>
+          <HStack gap={3} wrap="wrap">
+            <TextInput
+              label="Max output tokens"
+              description="Longest answer one call may produce. Empty uses 4096."
+              value={value.maxOutputTokens}
+              onChange={(maxOutputTokens) => onChange({ maxOutputTokens })}
+              inputMode="numeric"
+              isOptional
+              isDisabled={isDisabled}
+              hasSpellCheck={false}
+              status={err(errors.maxOutputTokens)}
+              statusVariant="detached"
+            />
+            <TextInput
+              label="Context window"
+              description="The model's total token window. Optional."
+              value={value.contextWindow}
+              onChange={(contextWindow) => onChange({ contextWindow })}
+              inputMode="numeric"
+              isOptional
+              isDisabled={isDisabled}
+              hasSpellCheck={false}
+              status={err(errors.contextWindow)}
+              statusVariant="detached"
+            />
+          </HStack>
+          <Text type="label">Capabilities</Text>
+          <VStack gap={2}>
+            {(Object.keys(CAPABILITY_LABEL) as (keyof ProviderCapabilities)[]).map((flag) => (
+              <CheckboxInput
+                key={flag}
+                label={CAPABILITY_LABEL[flag].label}
+                description={CAPABILITY_LABEL[flag].hint}
+                value={capabilityOn(value.capabilities, flag)}
+                isDisabled={isDisabled}
+                onChange={(checked) =>
+                  onChange({ capabilities: { ...value.capabilities, [flag]: checked } })
+                }
+              />
+            ))}
+          </VStack>
         </VStack>
       ) : null}
       {kind === "mock" ? null : storedKey && !storedKey.replacing ? (

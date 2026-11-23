@@ -236,7 +236,7 @@ describe("Add provider: connect", () => {
 
   it("hides the API style control for a preset with one choice and sends its fixed value", async () => {
     const { dialog, backend } = await openAdd();
-    await pickPreset(dialog, "anthropic");
+    await pickPreset(dialog, "deepseek");
     expect(within(dialog).queryByRole("radiogroup", { name: "API style" })).toBeNull();
     await userEvent.type(keyInput(dialog) as HTMLInputElement, "sk-ant");
     await fetchModels(dialog);
@@ -245,9 +245,61 @@ describe("Add provider: connect", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(createCalls(backend)[0]?.body).toMatchObject({
       wire_api: "chat_completions",
+      preset: "deepseek",
+    });
+  });
+
+  it("offers the native Anthropic Messages API for the Anthropic preset and sends the choice", async () => {
+    const { dialog, backend } = await openAdd();
+    await pickPreset(dialog, "anthropic");
+    const style = within(dialog).getByRole("radiogroup", { name: "API style" });
+    await userEvent.click(within(style).getByRole("radio", { name: "Anthropic Messages" }));
+    await userEvent.type(keyInput(dialog) as HTMLInputElement, "sk-ant");
+    await fetchModels(dialog);
+    await userEvent.click(await within(dialog).findByRole("checkbox", { name: "gpt-4o" }));
+    await userEvent.click(button(dialog, "Add provider"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(createCalls(backend)[0]?.body).toMatchObject({
+      wire_api: "anthropic_messages",
       preset: "anthropic",
     });
   });
+
+  it("sends token limits and only the capability flags that differ from their defaults", async () => {
+    const { dialog, backend } = await openAdd();
+    await pickPreset(dialog, "openai");
+    await userEvent.type(keyInput(dialog) as HTMLInputElement, "sk-limits");
+    await userEvent.type(field(dialog, /^max output tokens/i), "16000");
+    await userEvent.type(field(dialog, /^context window/i), "200000");
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: /image input/i }));
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: /streaming/i }));
+    await fetchModels(dialog);
+    await userEvent.click(await within(dialog).findByRole("checkbox", { name: "gpt-4o" }));
+    await userEvent.click(button(dialog, "Add provider"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    const body = createCalls(backend)[0]?.body as Record<string, unknown>;
+    expect(body).toMatchObject({
+      max_output_tokens: 16000,
+      context_window: 200000,
+      capabilities: { vision: true, streaming: false },
+    });
+    // Tools stayed at its default, so it is not sent.
+    expect(body.capabilities).not.toHaveProperty("tools");
+  });
+
+  it("refuses an output limit above the context window before sending anything", async () => {
+    const { dialog, backend } = await openAdd();
+    await pickPreset(dialog, "openai");
+    await userEvent.type(keyInput(dialog) as HTMLInputElement, "sk-limits");
+    await userEvent.type(field(dialog, /^max output tokens/i), "9000");
+    await userEvent.type(field(dialog, /^context window/i), "4096");
+    await userEvent.click(button(dialog, "Fetch models"));
+    expect(
+      await within(dialog).findByText("The output limit cannot be larger than the context window."),
+    ).toBeInTheDocument();
+    expect(createCalls(backend)).toHaveLength(0);
+  });
+
 
   it("needs no key field for a local preset and discovers without one", async () => {
     const { dialog, backend } = await openAdd();
@@ -573,6 +625,24 @@ describe("Edit provider", () => {
     expect(within(dialog).queryByRole("button", { name: "Refresh models" })).toBeNull();
     expect(within(dialog).getByText("Azure OpenAI has no model list to fetch")).toBeInTheDocument();
     expect(within(dialog).getByText("gpt-4o-mini")).toBeInTheDocument();
+  });
+
+  it("clears a stored limit with null when the field is emptied on edit", async () => {
+    const { dialog, backend } = await openEdit("Azure OpenAI production");
+    await userEvent.type(field(dialog, /^max output tokens/i), "8192");
+    await userEvent.click(button(dialog, "Save changes"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(backend.state.providers[0]?.max_output_tokens).toBe(8192);
+
+    const again = await openEdit("Azure OpenAI production", backend);
+    const input = field(again.dialog, /^max output tokens/i);
+    expect(input.value).toBe("8192");
+    await userEvent.clear(input);
+    await userEvent.click(button(again.dialog, "Save changes"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    const patches = backend.calls.filter((c) => c.method === "PATCH");
+    expect(patches[patches.length - 1]?.body).toMatchObject({ max_output_tokens: null });
+    expect(backend.state.providers[0]?.max_output_tokens).toBeNull();
   });
 
   it("lets a stored provider change its API style and sends it on save", async () => {

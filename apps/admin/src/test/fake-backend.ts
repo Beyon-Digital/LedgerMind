@@ -80,12 +80,12 @@ const PRESETS: Preset[] = [
   {
     id: "anthropic",
     label: "Anthropic",
-    description: "Claude models through Anthropic's OpenAI-compatible endpoint.",
+    description: "Claude models through the native Messages API or the OpenAI-compatible endpoint.",
     kind: "openai",
     endpoint: "https://api.anthropic.com/v1",
     endpoint_hint: null,
     wire_api: "chat_completions",
-    wire_api_choices: ["chat_completions"],
+    wire_api_choices: ["chat_completions", "anthropic_messages"],
     api_key: "required",
     supports_discovery: true,
     docs_url: "https://docs.anthropic.com/en/api/openai-sdk",
@@ -714,10 +714,30 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
 
   const providerBody = (provider: Provider): Provider => ({ ...provider });
 
+  /** Mirrors the backend's limit rules: 16..1000000 output, 1024..10000000 context, output <= context. */
+  const limitsProblem = (body: Json, current?: Provider): FakeResponse | null => {
+    const pick = (key: "max_output_tokens" | "context_window") =>
+      key in body ? body[key] : (current?.[key] ?? null);
+    const output = pick("max_output_tokens");
+    const context = pick("context_window");
+    const bad = (value: unknown, min: number, max: number) =>
+      value !== null && (!Number.isInteger(value) || (value as number) < min || (value as number) > max);
+    if (bad(output, 16, 1_000_000)) return invalid("max_output_tokens must be between 16 and 1000000.");
+    if (bad(context, 1_024, 10_000_000))
+      return invalid("context_window must be between 1024 and 10000000.");
+    if (typeof output === "number" && typeof context === "number" && output > context)
+      return invalid("max_output_tokens cannot exceed context_window.");
+    return null;
+  };
+
   const wireApiProblem = (body: Json, kind: string): FakeResponse | null => {
     if (!("wire_api" in body)) return null;
-    if (body.wire_api !== "chat_completions" && body.wire_api !== "responses")
-      return invalid("wire_api must be chat_completions or responses.");
+    if (
+      body.wire_api !== "chat_completions" &&
+      body.wire_api !== "responses" &&
+      body.wire_api !== "anthropic_messages"
+    )
+      return invalid("wire_api must be chat_completions, responses or anthropic_messages.");
     if (kind === "mock" && body.wire_api !== "chat_completions")
       return invalid("A mock provider always uses chat_completions.");
     return null;
@@ -1202,10 +1222,15 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
           "api_key",
           "wire_api",
           "preset",
+          "max_output_tokens",
+          "context_window",
+          "capabilities",
         ]);
         if (extra) return extra;
         const wireProblem = wireApiProblem(body, String(body.kind));
         if (wireProblem) return wireProblem;
+        const limitProblem = limitsProblem(body);
+        if (limitProblem) return limitProblem;
         if (typeof body.code !== "string" || !body.code.trim()) return invalid("code is required.");
         if (!["azure_openai", "openai", "anthropic", "mock"].includes(String(body.kind)))
           return invalid("kind is invalid.");
@@ -1225,6 +1250,9 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
             model_ids: body.model_ids as string[],
             wire_api: (body.wire_api as Provider["wire_api"] | undefined) ?? "chat_completions",
             preset: typeof body.preset === "string" ? body.preset : null,
+            max_output_tokens: (body.max_output_tokens as number | undefined) ?? null,
+            context_window: (body.context_window as number | undefined) ?? null,
+            capabilities: (body.capabilities as Provider["capabilities"] | undefined) ?? {},
             created_at: iso(),
             updated_at: iso(),
           },
@@ -1246,10 +1274,15 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
           "enabled",
           "wire_api",
           "preset",
+          "max_output_tokens",
+          "context_window",
+          "capabilities",
         ]);
         if (extra) return extra;
         const wireProblem = wireApiProblem(body, provider.kind);
         if (wireProblem) return wireProblem;
+        const limitProblem = limitsProblem(body, provider);
+        if (limitProblem) return limitProblem;
         if ("api_key" in body && (typeof body.api_key !== "string" || body.api_key === "")) {
           return invalid("api_key must be a non-empty string. Delete the provider to remove it.");
         }
@@ -1264,6 +1297,9 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
           "enabled",
           "wire_api",
           "preset",
+          "max_output_tokens",
+          "context_window",
+          "capabilities",
         ] as const) {
           if (key in body) (provider as unknown as Json)[key] = body[key];
         }

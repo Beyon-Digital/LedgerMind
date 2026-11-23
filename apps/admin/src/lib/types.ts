@@ -216,6 +216,15 @@ export type ProviderKind = "azure_openai" | "openai" | "anthropic" | "mock";
 /** Which HTTP API the backend calls: OpenAI Responses, Chat Completions, or the Anthropic Messages API. */
 export type WireApi = "chat_completions" | "responses" | "anthropic_messages";
 
+/** What a provider can do. An unset flag keeps its default (tools, structured output and streaming on; vision and documents off). */
+export interface ProviderCapabilities {
+  tools?: boolean;
+  structured_output?: boolean;
+  vision?: boolean;
+  documents?: boolean;
+  streaming?: boolean;
+}
+
 export interface Provider {
   id: string;
   code: string;
@@ -229,6 +238,10 @@ export interface Provider {
   wire_api?: WireApi;
   /** Preset id the provider was created from. Informational only. */
   preset?: string | null;
+  /** Longest answer one call may produce. `null` uses the platform default of 4096. */
+  max_output_tokens?: number | null;
+  context_window?: number | null;
+  capabilities?: ProviderCapabilities;
   enabled: boolean;
   is_default: boolean;
   has_secret: boolean;
@@ -248,6 +261,10 @@ export interface ProviderInput {
   model_ids?: string[];
   wire_api?: WireApi;
   preset?: string | null;
+  /** `null` on PATCH clears the limit. */
+  max_output_tokens?: number | null;
+  context_window?: number | null;
+  capabilities?: ProviderCapabilities;
   /**
    * Not listed in the contract's mutation bodies, but `Provider.enabled` exists and the UI
    * needs a way to change it. Sent on PATCH; see the report for the open contract question.

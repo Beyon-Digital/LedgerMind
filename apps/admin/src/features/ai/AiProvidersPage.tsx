@@ -96,6 +96,25 @@ export function AiProvidersPage() {
       ),
     },
     {
+      key: "limits",
+      header: "Limits",
+      card: "hidden",
+      render: (provider) => (
+        <Text type="supporting">
+          {provider.kind === "mock"
+            ? "Not applicable"
+            : [
+                `${(provider.max_output_tokens ?? 4096).toLocaleString("en-US")} output`,
+                provider.context_window
+                  ? `${provider.context_window.toLocaleString("en-US")} context`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+        </Text>
+      ),
+    },
+    {
       key: "models",
       header: "Models",
       card: "hidden",
