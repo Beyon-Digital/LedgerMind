@@ -45,6 +45,10 @@ pub enum WireApi {
     ChatCompletions,
     /// `POST {base}/responses` (OpenAI Responses API).
     Responses,
+    /// `POST {base}/v1/messages` (Anthropic Messages API). The stored endpoint
+    /// is the `/v1` base, as for the other wires; the trailing `/v1` is
+    /// dropped when the client is built because the Messages path carries it.
+    AnthropicMessages,
 }
 
 impl WireApi {
@@ -52,6 +56,7 @@ impl WireApi {
         match raw.trim() {
             "chat_completions" => Some(WireApi::ChatCompletions),
             "responses" => Some(WireApi::Responses),
+            "anthropic_messages" => Some(WireApi::AnthropicMessages),
             _ => None,
         }
     }
@@ -60,6 +65,7 @@ impl WireApi {
         match self {
             WireApi::ChatCompletions => "chat_completions",
             WireApi::Responses => "responses",
+            WireApi::AnthropicMessages => "anthropic_messages",
         }
     }
 }
@@ -134,7 +140,7 @@ impl LMSettings {
     /// Record the wire API; `chat_completions` is the absent default so
     /// existing settings (and their equality) are unchanged.
     pub fn with_wire_api(mut self, wire: WireApi) -> Self {
-        if wire == WireApi::Responses {
+        if wire != WireApi::ChatCompletions {
             self.params
                 .insert(WIRE_API_PARAM.to_string(), wire.as_str().to_string());
         } else {
@@ -302,6 +308,13 @@ async fn build_openai_compatible(
         WireApi::Responses => {
             let client =
                 dsir::LMClient::from_openai_responses(base, api_key, model).map_err(fail)?;
+            lm.with_client(client).await.map_err(fail)
+        }
+        WireApi::AnthropicMessages => {
+            // rig posts `{base}/v1/messages`, so the stored `/v1` base loses its suffix.
+            let anthropic_base = base.strip_suffix("/v1").unwrap_or(base);
+            let client = dsir::LMClient::from_anthropic_compatible(anthropic_base, api_key, model)
+                .map_err(fail)?;
             lm.with_client(client).await.map_err(fail)
         }
     }
@@ -926,6 +939,55 @@ mod tests {
             .await
             .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+
+    /// The Anthropic Messages wire posts to `{base}/v1/messages` with the
+    /// `x-api-key` and `anthropic-version` headers, given the stored `/v1` base.
+    #[tokio::test]
+    async fn anthropic_messages_wire_posts_to_v1_messages_with_anthropic_headers() {
+        use axum::{http::HeaderMap, routing::post, Json, Router};
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+        let recorder = seen.clone();
+        let app = Router::new().route(
+            "/claude/v1/messages",
+            post(
+                move |headers: HeaderMap, Json(_): Json<serde_json::Value>| {
+                    let recorder = recorder.clone();
+                    async move {
+                        let header = |name: &str| {
+                            headers
+                                .get(name)
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or_default()
+                                .to_string()
+                        };
+                        recorder
+                            .lock()
+                            .unwrap()
+                            .push((header("x-api-key"), header("anthropic-version")));
+                        Json(serde_json::json!({
+                            "id": "msg_1", "type": "message", "role": "assistant", "model": "m",
+                            "content": [{"type": "text", "text": "ok"}],
+                            "stop_reason": "end_turn", "stop_sequence": null,
+                            "usage": {"input_tokens": 3, "output_tokens": 1}
+                        }))
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let settings = hosted_settings(format!("http://{addr}/claude/v1"), "m", "test-key")
+            .with_wire_api(WireApi::AnthropicMessages);
+        assert_eq!(settings.wire_api(), WireApi::AnthropicMessages);
+        probe(&settings).await.expect("anthropic messages probe");
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [("test-key".to_string(), "2023-06-01".to_string())]
+        );
     }
 
     #[tokio::test]

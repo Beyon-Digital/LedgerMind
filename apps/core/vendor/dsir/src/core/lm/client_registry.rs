@@ -513,6 +513,19 @@ impl LMClient {
         ))
     }
 
+    /// LEDGERMIND PATCH (vendored dsir): Anthropic Messages API behind a custom
+    /// base URL (`POST {base_url}/v1/messages`), for proxies that serve
+    /// Anthropic-styled messages. `base_url` must not include the `/v1` suffix.
+    pub fn from_anthropic_compatible(base_url: &str, api_key: &str, model: &str) -> Result<Self> {
+        let client = anthropic::Client::builder()
+            .api_key(api_key)
+            .base_url(base_url)
+            .build()?;
+        Ok(LMClient::Anthropic(
+            anthropic::completion::CompletionModel::new(client, model),
+        ))
+    }
+
     /// Build case 2: Local OpenAI-compatible model from base_url (vLLM, etc.)
     /// Uses a dummy API key since local servers don't require authentication
     #[tracing::instrument(

@@ -213,8 +213,8 @@ export interface Plan {
 /** `anthropic` is reserved by the contract for a native Messages-API path; no preset uses it yet. */
 export type ProviderKind = "azure_openai" | "openai" | "anthropic" | "mock";
 
-/** Which HTTP API the backend calls: OpenAI's newer Responses API or Chat Completions. */
-export type WireApi = "chat_completions" | "responses";
+/** Which HTTP API the backend calls: OpenAI Responses, Chat Completions, or the Anthropic Messages API. */
+export type WireApi = "chat_completions" | "responses" | "anthropic_messages";
 
 export interface Provider {
   id: string;

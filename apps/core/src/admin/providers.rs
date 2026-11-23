@@ -236,8 +236,9 @@ pub fn validate_wire_api(
     endpoint: Option<&str>,
     preset: Option<&str>,
 ) -> Result<lm::WireApi, AdminError> {
-    let wire = lm::WireApi::parse(wire_api)
-        .ok_or_else(|| AdminError::invalid("wire_api must be chat_completions or responses"))?;
+    let wire = lm::WireApi::parse(wire_api).ok_or_else(|| {
+        AdminError::invalid("wire_api must be chat_completions, responses or anthropic_messages")
+    })?;
     if wire == lm::WireApi::ChatCompletions {
         return Ok(wire);
     }
@@ -245,6 +246,23 @@ pub fn validate_wire_api(
         return Err(AdminError::invalid(
             "mock providers always use chat_completions",
         ));
+    }
+    if wire == lm::WireApi::AnthropicMessages {
+        if kind != "openai" {
+            return Err(AdminError::invalid(
+                "wire_api anthropic_messages is only available for openai-kind providers",
+            ));
+        }
+        if let Some(id) = preset {
+            let known =
+                super::presets::find(id).ok_or_else(|| AdminError::invalid("unknown preset"))?;
+            if !known.wire_api_choices.contains(&"anthropic_messages") {
+                return Err(AdminError::invalid(
+                    "this preset does not support the Anthropic Messages API",
+                ));
+            }
+        }
+        return Ok(wire);
     }
     if kind != "openai" && kind != "azure_openai" {
         return Err(AdminError::invalid(
@@ -1336,6 +1354,25 @@ mod tests {
         )
         .is_err());
         assert!(ok("openai", "responses", None, Some("anthropic")).is_err());
+        // The native Messages wire is allowed for the anthropic preset and for
+        // a custom openai-kind provider, never for azure or mock.
+        assert_eq!(
+            ok("openai", "anthropic_messages", None, Some("anthropic")).unwrap(),
+            lm::WireApi::AnthropicMessages
+        );
+        assert_eq!(
+            ok(
+                "openai",
+                "anthropic_messages",
+                Some("http://host:8080/claude/v1"),
+                None
+            )
+            .unwrap(),
+            lm::WireApi::AnthropicMessages
+        );
+        assert!(ok("openai", "anthropic_messages", None, Some("openai")).is_err());
+        assert!(ok("azure_openai", "anthropic_messages", None, None).is_err());
+        assert!(ok("mock", "anthropic_messages", None, None).is_err());
         assert!(ok(
             "openai",
             "chat_completions",

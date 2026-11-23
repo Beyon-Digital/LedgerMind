@@ -74,6 +74,7 @@ interface ConnectionFieldsProps {
 const STYLE_LABEL: Record<WireApi, string> = {
   responses: "Responses",
   chat_completions: "Chat Completions",
+  anthropic_messages: "Anthropic Messages",
 };
 /** The fields shared by the Add wizard's Connect step and the Edit form. */
 export function ConnectionFields({
