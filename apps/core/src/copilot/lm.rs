@@ -235,6 +235,16 @@ pub fn load_lm_settings() -> Result<LMSettings, CopilotConfigError> {
 /// network-free [`dsir::TestCompletionModel`] through dsir's public
 /// `LM::with_client` seam. Neither path performs network I/O at construction.
 pub async fn build_lm(settings: &LMSettings) -> Result<dsir::LM, CopilotConfigError> {
+    let mut lm = build_lm_unlimited(settings).await?;
+    if settings.provider != PROVIDER_MOCK {
+        lm.max_tokens = settings
+            .max_output_tokens()
+            .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS);
+    }
+    Ok(lm)
+}
+
+async fn build_lm_unlimited(settings: &LMSettings) -> Result<dsir::LM, CopilotConfigError> {
     match settings.provider.as_str() {
         PROVIDER_MOCK => {
             // Case-1 build against an unreachable local endpoint constructs an
@@ -378,9 +388,16 @@ pub fn advertised_models(settings: &LMSettings) -> Vec<serde_json::Value> {
         PROVIDER_HOSTED => settings.param(HOSTED_MODEL).unwrap_or("ledgermind-copilot"),
         _ => "openai:gpt-4o-mini",
     };
+    let caps = settings.capabilities();
     vec![serde_json::json!({
         "provider_id": kind, "model_id": model_id,
-        "tools": true, "structured_output": true, "vision": false,
+        "tools": caps.tools.unwrap_or(true),
+        "structured_output": caps.structured_output.unwrap_or(true),
+        "vision": caps.vision.unwrap_or(false),
+        "documents": caps.documents.unwrap_or(false),
+        "streaming": caps.streaming.unwrap_or(true),
+        "max_output_tokens": settings.max_output_tokens().unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS),
+        "context_window": settings.context_window(),
         "available": true, "auto_default": true,
     })]
 }
@@ -421,6 +438,90 @@ pub const PLATFORM_MODEL_IDS_PARAM: &str = "LEDGERMIND_PLATFORM_MODEL_IDS";
 /// platform-managed provider (not a credential). It is used only for
 /// accounting: a run records it as its effective provider.
 pub const PLATFORM_PROVIDER_CODE_PARAM: &str = "LEDGERMIND_PLATFORM_PROVIDER_CODE";
+
+/// Optional [`LMSettings::params`] keys for a platform-managed provider's
+/// limits (decimal strings) and capabilities (a JSON object). Not credentials.
+pub const PLATFORM_MAX_OUTPUT_TOKENS_PARAM: &str = "LEDGERMIND_PLATFORM_MAX_OUTPUT_TOKENS";
+pub const PLATFORM_CONTEXT_WINDOW_PARAM: &str = "LEDGERMIND_PLATFORM_CONTEXT_WINDOW";
+pub const PLATFORM_CAPABILITIES_PARAM: &str = "LEDGERMIND_PLATFORM_CAPABILITIES";
+
+/// Output tokens a model call may produce when the provider sets no limit.
+/// Long answers and tool-heavy turns need far more than dsir's 512 default.
+pub const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 4096;
+
+/// What a provider can do, as the admin console records it. Every flag is
+/// optional: `None` means the console never said, which reads as the
+/// historical default for that flag.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct ProviderCapabilities {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_output: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streaming: Option<bool>,
+}
+
+impl LMSettings {
+    /// The provider's output-token limit, if one was recorded.
+    pub fn max_output_tokens(&self) -> Option<u32> {
+        self.param(PLATFORM_MAX_OUTPUT_TOKENS_PARAM)
+            .and_then(|raw| raw.parse::<u32>().ok())
+            .filter(|n| *n > 0)
+    }
+
+    /// The provider's context window in tokens, if one was recorded.
+    pub fn context_window(&self) -> Option<u32> {
+        self.param(PLATFORM_CONTEXT_WINDOW_PARAM)
+            .and_then(|raw| raw.parse::<u32>().ok())
+            .filter(|n| *n > 0)
+    }
+
+    /// The recorded capabilities; a missing or malformed value is "unknown".
+    pub fn capabilities(&self) -> ProviderCapabilities {
+        self.param(PLATFORM_CAPABILITIES_PARAM)
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or_default()
+    }
+
+    /// Record limits and capabilities as non-credential params.
+    pub fn with_limits(
+        mut self,
+        max_output_tokens: Option<u32>,
+        context_window: Option<u32>,
+        capabilities: ProviderCapabilities,
+    ) -> Self {
+        match max_output_tokens {
+            Some(n) => {
+                self.params
+                    .insert(PLATFORM_MAX_OUTPUT_TOKENS_PARAM.to_string(), n.to_string());
+            }
+            None => {
+                self.params.remove(PLATFORM_MAX_OUTPUT_TOKENS_PARAM);
+            }
+        }
+        match context_window {
+            Some(n) => {
+                self.params
+                    .insert(PLATFORM_CONTEXT_WINDOW_PARAM.to_string(), n.to_string());
+            }
+            None => {
+                self.params.remove(PLATFORM_CONTEXT_WINDOW_PARAM);
+            }
+        }
+        if capabilities == ProviderCapabilities::default() {
+            self.params.remove(PLATFORM_CAPABILITIES_PARAM);
+        } else if let Ok(raw) = serde_json::to_string(&capabilities) {
+            self.params
+                .insert(PLATFORM_CAPABILITIES_PARAM.to_string(), raw);
+        }
+        self
+    }
+}
 
 /// The effective provider recorded for a run whose engine was given an LM
 /// directly (`RunnerEngine::with_lm`), not resolved from settings.
@@ -1566,6 +1667,50 @@ mod tests {
         };
         assert_eq!(provider_kind(&other), None);
         assert!(advertised_models(&other).is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_provider_output_limit_reaches_the_model_and_defaults_to_4096() {
+        let plain = hosted_settings("https://x.example/v1", "m", "k");
+        assert_eq!(
+            build_lm(&plain).await.unwrap().max_tokens,
+            DEFAULT_MAX_OUTPUT_TOKENS
+        );
+        let limited =
+            plain.with_limits(Some(12_000), Some(200_000), ProviderCapabilities::default());
+        assert_eq!(build_lm(&limited).await.unwrap().max_tokens, 12_000);
+    }
+
+    #[test]
+    fn models_catalog_publishes_recorded_limits_and_capabilities() {
+        let plain = hosted_settings("https://x.example/v1", "m", "k");
+        let model = &advertised_models(&plain)[0];
+        assert_eq!(model["vision"], false);
+        assert_eq!(model["documents"], false);
+        assert_eq!(model["max_output_tokens"], DEFAULT_MAX_OUTPUT_TOKENS);
+        assert!(model["context_window"].is_null());
+
+        let rich = plain.with_limits(
+            Some(8192),
+            Some(200_000),
+            ProviderCapabilities {
+                vision: Some(true),
+                documents: Some(true),
+                tools: Some(false),
+                ..Default::default()
+            },
+        );
+        let model = &advertised_models(&rich)[0];
+        assert_eq!(model["vision"], true);
+        assert_eq!(model["documents"], true);
+        assert_eq!(model["tools"], false);
+        assert_eq!(model["max_output_tokens"], 8192);
+        assert_eq!(model["context_window"], 200_000);
+        // Clearing the limits removes the params instead of storing zeros.
+        let cleared = rich.with_limits(None, None, ProviderCapabilities::default());
+        assert_eq!(cleared.max_output_tokens(), None);
+        assert_eq!(cleared.context_window(), None);
+        assert_eq!(cleared.capabilities(), ProviderCapabilities::default());
     }
 
     #[tokio::test]

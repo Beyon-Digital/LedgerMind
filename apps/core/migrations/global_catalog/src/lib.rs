@@ -12,6 +12,7 @@ mod m20261114_000007_revoked_access_tokens;
 mod m20261114_000008_ai_provider_v2;
 mod m20261118_000009_workspace_invite_links;
 mod m20261123_000010_ai_provider_anthropic_wire;
+mod m20261123_000011_ai_provider_limits;
 
 use m20260824_000001_create_global_catalog::Migration as M20260824_000001;
 
@@ -31,6 +32,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261114_000008_ai_provider_v2::Migration),
             Box::new(m20261118_000009_workspace_invite_links::Migration),
             Box::new(m20261123_000010_ai_provider_anthropic_wire::Migration),
+            Box::new(m20261123_000011_ai_provider_limits::Migration),
         ]
     }
 }

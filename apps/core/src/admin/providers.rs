@@ -45,7 +45,8 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) const PROVIDER_COLUMNS: &str =
     "id::text AS id, code, kind, label, endpoint, deployment, \
      api_version, model_ids, enabled, is_default, secret_hint, secret_ciphertext, \
-     secret_nonce, created_at, updated_at, wire_api, preset";
+     secret_nonce, created_at, updated_at, wire_api, preset, max_output_tokens, \
+     context_window, capabilities::text AS capabilities";
 
 /// One `ai_providers` row. Deliberately has no derived `Debug`: it carries
 /// ciphertext.
@@ -67,6 +68,9 @@ pub struct ProviderRow {
     pub(super) updated_at: DateTime<Utc>,
     pub(super) wire_api: String,
     pub(super) preset: Option<String>,
+    pub(super) max_output_tokens: Option<i32>,
+    pub(super) context_window: Option<i32>,
+    pub(super) capabilities: lm::ProviderCapabilities,
 }
 
 impl std::fmt::Debug for ProviderRow {
@@ -104,6 +108,12 @@ impl ProviderRow {
             updated_at: sql::get(row, "updated_at")?,
             wire_api: sql::get(row, "wire_api")?,
             preset: sql::get(row, "preset")?,
+            max_output_tokens: sql::get(row, "max_output_tokens")?,
+            context_window: sql::get(row, "context_window")?,
+            capabilities: {
+                let raw: String = sql::get(row, "capabilities")?;
+                serde_json::from_str(&raw).unwrap_or_default()
+            },
         })
     }
 
@@ -124,6 +134,9 @@ impl ProviderRow {
             "secret_hint": self.secret_hint,
             "wire_api": self.wire_api,
             "preset": self.preset,
+            "max_output_tokens": self.max_output_tokens,
+            "context_window": self.context_window,
+            "capabilities": self.capabilities,
             "created_at": crate::render::format_utc_isoformat(self.created_at),
             "updated_at": crate::render::format_utc_isoformat(self.updated_at),
         })
@@ -288,6 +301,36 @@ pub fn validate_wire_api(
         }
     }
     Ok(wire)
+}
+
+/// Validate the token limits: output 16..=1_000_000, context 1_024..=10_000_000,
+/// and an output limit that fits inside the context window.
+pub fn validate_limits(
+    max_output_tokens: Option<i32>,
+    context_window: Option<i32>,
+) -> Result<(Option<i32>, Option<i32>), AdminError> {
+    if let Some(n) = max_output_tokens {
+        if !(16..=1_000_000).contains(&n) {
+            return Err(AdminError::invalid(
+                "max_output_tokens must be between 16 and 1000000",
+            ));
+        }
+    }
+    if let Some(n) = context_window {
+        if !(1_024..=10_000_000).contains(&n) {
+            return Err(AdminError::invalid(
+                "context_window must be between 1024 and 10000000",
+            ));
+        }
+    }
+    if let (Some(out), Some(ctx)) = (max_output_tokens, context_window) {
+        if out > ctx {
+            return Err(AdminError::invalid(
+                "max_output_tokens cannot exceed context_window",
+            ));
+        }
+    }
+    Ok((max_output_tokens, context_window))
 }
 
 /// A preset id must name a preset in the static table.
@@ -513,6 +556,11 @@ pub(super) fn settings_from_row(
         secret.as_ref().map(SecretString::expose),
         lm::WireApi::parse(&row.wire_api).unwrap_or_default(),
     )?;
+    settings = settings.with_limits(
+        row.max_output_tokens.and_then(|n| u32::try_from(n).ok()),
+        row.context_window.and_then(|n| u32::try_from(n).ok()),
+        row.capabilities,
+    );
     // Accounting only: runs record the registry code as their provider.
     settings.params.insert(
         lm::PLATFORM_PROVIDER_CODE_PARAM.to_string(),
@@ -577,6 +625,15 @@ pub struct CreateProvider {
     /// Informational: the preset the provider was created from.
     #[serde(default)]
     preset: Option<String>,
+    /// Longest answer one call may produce. Unset uses the platform default.
+    #[serde(default)]
+    max_output_tokens: Option<i32>,
+    /// The model's context window, used to size what Copilot sends.
+    #[serde(default)]
+    context_window: Option<i32>,
+    /// What the provider supports; unset flags keep their defaults.
+    #[serde(default)]
+    capabilities: Option<lm::ProviderCapabilities>,
 }
 
 /// `POST /ai/providers`
@@ -609,6 +666,9 @@ pub async fn create(
         fields.endpoint.as_deref(),
         preset.as_deref(),
     )?;
+    let (max_output_tokens, context_window) =
+        validate_limits(body.max_output_tokens, body.context_window)?;
+    let capabilities = body.capabilities.unwrap_or_default();
     let enabled = body.enabled.unwrap_or(true);
     let id = Uuid::new_v4();
     // Fail closed before touching the database when a key is supplied but
@@ -644,8 +704,10 @@ pub async fn create(
     tx.execute(sql::stmt(
         "INSERT INTO global_catalog.ai_providers \
          (id, code, kind, label, endpoint, deployment, api_version, model_ids, enabled, \
-          secret_ciphertext, secret_nonce, secret_hint, wire_api, preset) \
-         VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8::text[], $9, $10, $11, $12, $13, $14)",
+          secret_ciphertext, secret_nonce, secret_hint, wire_api, preset, \
+          max_output_tokens, context_window, capabilities) \
+         VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8::text[], $9, $10, $11, $12, $13, $14, \
+                 $15, $16, $17::jsonb)",
         vec![
             Value::from(id.to_string()),
             Value::from(code.clone()),
@@ -661,6 +723,9 @@ pub async fn create(
             Value::from(hint),
             Value::from(wire.as_str().to_string()),
             Value::from(preset.clone()),
+            Value::from(max_output_tokens),
+            Value::from(context_window),
+            Value::from(serde_json::to_string(&capabilities).unwrap_or_else(|_| "{}".into())),
         ],
     ))
     .await?;
@@ -680,6 +745,9 @@ pub async fn create(
             "enabled": enabled,
             "wire_api": wire.as_str(),
             "preset": preset,
+            "max_output_tokens": max_output_tokens,
+            "context_window": context_window,
+            "capabilities": capabilities,
             "key_stored": sealed.is_some(),
         }),
     )
@@ -727,6 +795,13 @@ pub struct UpdateProvider {
     /// `null` clears the (informational) preset.
     #[serde(default, deserialize_with = "present")]
     preset: Option<Option<String>>,
+    /// `null` clears the limit so the platform default applies again.
+    #[serde(default, deserialize_with = "present")]
+    max_output_tokens: Option<Option<i32>>,
+    #[serde(default, deserialize_with = "present")]
+    context_window: Option<Option<i32>>,
+    #[serde(default)]
+    capabilities: Option<lm::ProviderCapabilities>,
 }
 
 /// `PATCH /ai/providers/{id}`
@@ -807,6 +882,18 @@ pub async fn update(
         preset.as_deref(),
     )?;
 
+    let (max_output_tokens, context_window) = validate_limits(
+        match body.max_output_tokens {
+            Some(value) => value,
+            None => current.max_output_tokens,
+        },
+        match body.context_window {
+            Some(value) => value,
+            None => current.context_window,
+        },
+    )?;
+    let capabilities = body.capabilities.unwrap_or(current.capabilities);
+
     // The default provider is live: refuse an edit that would leave it unable
     // to build, before anything is written.
     if current.is_default {
@@ -823,7 +910,12 @@ pub async fn update(
             &fields.model_ids,
             key.as_ref().map(SecretString::expose),
             wire,
-        )?;
+        )?
+        .with_limits(
+            max_output_tokens.and_then(|n| u32::try_from(n).ok()),
+            context_window.and_then(|n| u32::try_from(n).ok()),
+            capabilities,
+        );
         lm::build_lm(&settings).await.map_err(|_| {
             AdminError::invalid("the resulting provider configuration cannot be built")
         })?;
@@ -839,7 +931,8 @@ pub async fn update(
     tx.execute(sql::stmt(
         "UPDATE global_catalog.ai_providers SET label = $2, endpoint = $3, deployment = $4, \
          api_version = $5, model_ids = $6::text[], enabled = $7, wire_api = $8, \
-         preset = $9, updated_at = NOW() \
+         preset = $9, max_output_tokens = $10, context_window = $11, \
+         capabilities = $12::jsonb, updated_at = NOW() \
          WHERE id = $1::uuid",
         vec![
             Value::from(provider_id.to_string()),
@@ -851,6 +944,9 @@ pub async fn update(
             Value::from(enabled),
             Value::from(wire.as_str().to_string()),
             Value::from(preset.clone()),
+            Value::from(max_output_tokens),
+            Value::from(context_window),
+            Value::from(serde_json::to_string(&capabilities).unwrap_or_else(|_| "{}".into())),
         ],
     ))
     .await?;
@@ -883,6 +979,9 @@ pub async fn update(
             "enabled": enabled,
             "wire_api": wire.as_str(),
             "preset": preset,
+            "max_output_tokens": max_output_tokens,
+            "context_window": context_window,
+            "capabilities": capabilities,
             "key_replaced": sealed.is_some(),
         }),
     )
@@ -1253,6 +1352,9 @@ mod tests {
             updated_at: Utc::now(),
             wire_api: "chat_completions".into(),
             preset: None,
+            max_output_tokens: None,
+            context_window: None,
+            capabilities: lm::ProviderCapabilities::default(),
         };
         let (settings, secret) = settings_from_row(&row).unwrap();
         assert!(secret.is_none());
@@ -1295,8 +1397,17 @@ mod tests {
             updated_at: Utc::now(),
             wire_api: "responses".into(),
             preset: Some("azure-openai".into()),
+            max_output_tokens: Some(8192),
+            context_window: Some(128_000),
+            capabilities: lm::ProviderCapabilities {
+                vision: Some(true),
+                ..Default::default()
+            },
         };
         let rendered = row.json().to_string();
+        assert!(rendered.contains("\"max_output_tokens\":8192"));
+        assert!(rendered.contains("\"context_window\":128000"));
+        assert!(rendered.contains("\"vision\":true"));
         assert!(rendered.contains("\"has_secret\":true"));
         assert!(rendered.contains("\"secret_hint\":\"abcd\""));
         assert!(rendered.contains("\"wire_api\":\"responses\""));
@@ -1305,6 +1416,57 @@ mod tests {
         assert!(!rendered.contains("nonce"));
         assert!(!format!("{row:?}").contains("ciphertext"));
     }
+    #[test]
+    fn limits_are_bounded_and_the_output_limit_fits_the_context() {
+        assert_eq!(validate_limits(None, None).unwrap(), (None, None));
+        assert_eq!(
+            validate_limits(Some(4096), Some(200_000)).unwrap(),
+            (Some(4096), Some(200_000))
+        );
+        assert!(validate_limits(Some(15), None).is_err());
+        assert!(validate_limits(Some(1_000_001), None).is_err());
+        assert!(validate_limits(None, Some(1_023)).is_err());
+        assert!(validate_limits(None, Some(10_000_001)).is_err());
+        assert!(validate_limits(Some(8192), Some(4096)).is_err());
+        assert!(validate_limits(Some(4096), Some(4096)).is_ok());
+    }
+
+    #[test]
+    fn settings_from_row_carry_the_limits_and_capabilities() {
+        let row = ProviderRow {
+            id: Uuid::nil(),
+            code: "kiro".into(),
+            kind: "mock".into(),
+            label: "Kiro".into(),
+            endpoint: None,
+            deployment: None,
+            api_version: None,
+            model_ids: vec![],
+            enabled: true,
+            is_default: false,
+            secret_hint: None,
+            ciphertext: None,
+            nonce: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            wire_api: "chat_completions".into(),
+            preset: None,
+            max_output_tokens: Some(16_000),
+            context_window: Some(200_000),
+            capabilities: lm::ProviderCapabilities {
+                vision: Some(true),
+                documents: Some(true),
+                ..Default::default()
+            },
+        };
+        let (settings, _) = settings_from_row(&row).unwrap();
+        assert_eq!(settings.max_output_tokens(), Some(16_000));
+        assert_eq!(settings.context_window(), Some(200_000));
+        assert_eq!(settings.capabilities().vision, Some(true));
+        assert_eq!(settings.capabilities().documents, Some(true));
+        assert_eq!(settings.capabilities().tools, None);
+    }
+
     #[test]
     fn wire_api_validation_per_kind() {
         let ok = |kind, wire, endpoint, preset| validate_wire_api(kind, wire, endpoint, preset);
