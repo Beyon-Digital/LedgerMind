@@ -21,6 +21,9 @@ RUN apt-get update && apt-get install -y pkg-config libssl-dev && rm -rf /var/li
 COPY . .
 COPY --from=ocr-models /models/ ./models/
 ENV CARGO_INCREMENTAL=0
+# apps/core/.cargo/config.toml pins a host-only target-dir; override it so the
+# release binary lands in /target, where the cp steps below expect it.
+ENV CARGO_TARGET_DIR=/target
 # The dsir/Arrow dependency graph is large; limiting release compilation
 # parallelism keeps Docker Desktop's temporary filesystem from exhausting its
 # disk while retaining the slim release profile.
