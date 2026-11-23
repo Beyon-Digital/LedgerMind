@@ -990,6 +990,97 @@ mod tests {
         );
     }
 
+    /// A dotted tool name reaches the Messages server in its wire-safe form,
+    /// and a `tool_use` answer under that wire name comes back as the original.
+    #[tokio::test]
+    async fn anthropic_messages_wire_maps_dotted_tool_names_both_ways() {
+        use axum::{response::IntoResponse, routing::post, Json, Router};
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let recorder = seen.clone();
+        let app = Router::new().route(
+            "/claude/v1/messages",
+            post(move |Json(body): Json<serde_json::Value>| {
+                let recorder = recorder.clone();
+                async move {
+                    let names: Vec<String> = body["tools"]
+                        .as_array()
+                        .map(|tools| {
+                            tools
+                                .iter()
+                                .filter_map(|t| t["name"].as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let rejected = names.iter().any(|n| {
+                        !n.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                    });
+                    *recorder.lock().unwrap() = names;
+                    if rejected {
+                        return (
+                            axum::http::StatusCode::BAD_REQUEST,
+                            Json(serde_json::json!({"error": {"type": "invalid_request_error"}})),
+                        )
+                            .into_response();
+                    }
+                    Json(serde_json::json!({
+                        "id": "msg_1", "type": "message", "role": "assistant", "model": "m",
+                        "content": [{"type": "tool_use", "id": "toolu_1",
+                            "name": "sme_cash_movement", "input": {}}],
+                        "stop_reason": "tool_use", "stop_sequence": null,
+                        "usage": {"input_tokens": 3, "output_tokens": 1}
+                    }))
+                    .into_response()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let settings = hosted_settings(format!("http://{addr}/claude/v1"), "m", "test-key")
+            .with_wire_api(WireApi::AnthropicMessages);
+        let lm = build_lm(&settings).await.expect("lm builds");
+
+        struct DottedTool;
+        impl rig::tool::ToolDyn for DottedTool {
+            fn name(&self) -> String {
+                "sme.cash_movement".to_string()
+            }
+            fn definition<'a>(
+                &'a self,
+                _prompt: String,
+            ) -> rig::wasm_compat::WasmBoxedFuture<'a, rig::completion::ToolDefinition>
+            {
+                Box::pin(async {
+                    rig::completion::ToolDefinition {
+                        name: "sme.cash_movement".to_string(),
+                        description: "d".to_string(),
+                        parameters: serde_json::json!({"type": "object", "properties": {}}),
+                    }
+                })
+            }
+            fn call<'a>(
+                &'a self,
+                _args: String,
+            ) -> rig::wasm_compat::WasmBoxedFuture<'a, Result<String, rig::tool::ToolError>>
+            {
+                Box::pin(async { Ok(String::new()) })
+            }
+        }
+        let tools: Vec<std::sync::Arc<dyn rig::tool::ToolDyn>> =
+            vec![std::sync::Arc::new(DottedTool)];
+        let response = lm
+            .call_with_tool_loop_mode(one_user_chat(), tools, dsir::ToolLoopMode::CallerManaged)
+            .await
+            .expect("the wire-safe name is accepted and the call succeeds");
+
+        assert_eq!(seen.lock().unwrap().as_slice(), ["sme_cash_movement"]);
+        assert_eq!(response.tool_calls.len(), 1);
+        assert_eq!(response.tool_calls[0].function.name, "sme.cash_movement");
+    }
+
     #[tokio::test]
     async fn responses_wire_posts_to_responses_and_chat_wire_to_chat_completions() {
         let (base, hits) = fake_openai().await;

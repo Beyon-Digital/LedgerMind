@@ -9,6 +9,7 @@ use rig::{
         AssistantContent, CompletionError, CompletionRequest, CompletionResponse, GetTokenUsage,
         Usage,
     },
+    message::Message,
     providers::*,
     streaming::StreamedAssistantContent,
 };
@@ -312,6 +313,9 @@ pub enum LMClient {
     /// (`POST {base_url}/responses`). Upstream dsir 0.1.1 only wires the
     /// Chat Completions model; rig-core already ships this one.
     OpenAIResponses(openai::responses_api::ResponsesCompletionModel<reqwest::Client>),
+    /// LEDGERMIND PATCH (vendored dsir): Anthropic Messages model behind a
+    /// custom base URL, with tool names mapped to the wire-safe form.
+    AnthropicMessages(AnthropicMessagesModel),
     Test(TestCompletionModel),
 }
 
@@ -333,6 +337,91 @@ impl CompletionProvider for openai::completion::CompletionModel {
         tx: &Sender<String>,
     ) -> Result<CompletionResponse<()>, CompletionError> {
         stream_rig(self, request, tx).await
+    }
+}
+
+/// Anthropic `tool_use.name` must match `^[a-zA-Z0-9_-]{1,64}$`. Other
+/// providers accept dots, so tool names such as `sme.cash_movement` are sent as
+/// `sme_cash_movement` and mapped back on the way in.
+pub fn anthropic_safe_tool_name(name: &str) -> String {
+    name.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .take(64)
+        .collect()
+}
+
+#[derive(Clone)]
+pub struct AnthropicMessagesModel {
+    inner: anthropic::completion::CompletionModel,
+}
+
+impl AnthropicMessagesModel {
+    pub fn new(inner: anthropic::completion::CompletionModel) -> Self {
+        Self { inner }
+    }
+
+    /// Replace each tool name in the request (definitions, history tool calls)
+    /// with its wire-safe form, and return the wire name to original name map.
+    fn sanitize(request: &mut CompletionRequest) -> std::collections::HashMap<String, String> {
+        let mut back = std::collections::HashMap::new();
+        for tool in request.tools.iter_mut() {
+            let safe = anthropic_safe_tool_name(&tool.name);
+            if safe != tool.name {
+                back.insert(safe.clone(), tool.name.clone());
+                tool.name = safe;
+            }
+        }
+        for message in request.chat_history.iter_mut() {
+            if let Message::Assistant { content, .. } = message {
+                for part in content.iter_mut() {
+                    if let AssistantContent::ToolCall(call) = part {
+                        let safe = anthropic_safe_tool_name(&call.function.name);
+                        if safe != call.function.name {
+                            back.insert(safe.clone(), call.function.name.clone());
+                            call.function.name = safe;
+                        }
+                    }
+                }
+            }
+        }
+        back
+    }
+
+    fn restore(
+        response: &mut CompletionResponse<()>,
+        back: &std::collections::HashMap<String, String>,
+    ) {
+        for part in response.choice.iter_mut() {
+            if let AssistantContent::ToolCall(call) = part {
+                if let Some(original) = back.get(&call.function.name) {
+                    call.function.name = original.clone();
+                }
+            }
+        }
+    }
+}
+
+impl CompletionProvider for AnthropicMessagesModel {
+    async fn completion(
+        &self,
+        mut request: CompletionRequest,
+    ) -> Result<CompletionResponse<()>, CompletionError> {
+        let back = Self::sanitize(&mut request);
+        let response = rig::completion::CompletionModel::completion(&self.inner, request).await?;
+        let mut unit = to_unit_completion_response(response);
+        Self::restore(&mut unit, &back);
+        Ok(unit)
+    }
+
+    async fn stream_completion(
+        &self,
+        mut request: CompletionRequest,
+        tx: &Sender<String>,
+    ) -> Result<CompletionResponse<()>, CompletionError> {
+        let back = Self::sanitize(&mut request);
+        let mut response = stream_rig(&self.inner, request, tx).await?;
+        Self::restore(&mut response, &back);
+        Ok(response)
     }
 }
 
@@ -521,9 +610,9 @@ impl LMClient {
             .api_key(api_key)
             .base_url(base_url)
             .build()?;
-        Ok(LMClient::Anthropic(
+        Ok(LMClient::AnthropicMessages(AnthropicMessagesModel::new(
             anthropic::completion::CompletionModel::new(client, model),
-        ))
+        )))
     }
 
     /// Build case 2: Local OpenAI-compatible model from base_url (vLLM, etc.)
@@ -633,5 +722,18 @@ impl LMClient {
     /// each variant type, so you can use this with any concrete completion model.
     pub fn from_custom<T: Into<LMClient>>(client: T) -> Self {
         client.into()
+    }
+}
+
+#[cfg(test)]
+mod anthropic_tool_name_tests {
+    use super::anthropic_safe_tool_name;
+
+    #[test]
+    fn dotted_tool_names_become_anthropic_safe() {
+        assert_eq!(anthropic_safe_tool_name("sme.cash_movement"), "sme_cash_movement");
+        assert_eq!(anthropic_safe_tool_name("list_accounts"), "list_accounts");
+        assert_eq!(anthropic_safe_tool_name("a-b_c"), "a-b_c");
+        assert!(anthropic_safe_tool_name(&"x".repeat(80)).len() <= 64);
     }
 }
