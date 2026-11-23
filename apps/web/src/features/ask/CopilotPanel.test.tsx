@@ -10,12 +10,18 @@ import {
 } from "../../lib/active-workspace";
 import { CopilotPanel, type CopilotPanelProps } from "./CopilotPanel";
 import { addDocument } from "./addDocument";
+import { accountingApi } from "../../lib/accounting-api";
+import * as apiClient from "@finops/api-client";
 
 vi.mock("../../lib/finance", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/finance")>()),
   usePrimaryBook: () => ({ data: "book-1" }),
 }));
 vi.mock("./addDocument", () => ({ addDocument: vi.fn() }));
+vi.mock("@finops/api-client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@finops/api-client")>()),
+  rawUpload: vi.fn(),
+}));
 vi.mock("../../lib/copilot-events", () => ({
   subscribeRunEvents: vi.fn(async () => undefined),
 }));
@@ -400,5 +406,117 @@ describe("Add a document from the composer", () => {
     );
     expect(screen.queryByLabelText("Attached files")).not.toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Message Copilot" })).toHaveValue("");
+  });
+});
+
+describe("Attach files and reference records", () => {
+  const stored = (id: string, name: string, size = 2048) => ({
+    id,
+    bucket: "b",
+    object_key: name,
+    content_type: "application/pdf",
+    size_bytes: size,
+    checksum_sha256: "x",
+    original_filename: name,
+    created_at: "2026-10-18T00:00:00+00:00",
+  });
+
+  afterEach(() => vi.mocked(apiClient.rawUpload).mockReset());
+
+  it("refuses an image before uploading it when the model cannot read images, and says why", async () => {
+    mount("docked");
+    await waitFor(() => expect(copilotApi.models).toHaveBeenCalled());
+    const photo = new File(["x"], "receipt.png", { type: "image/png" });
+    await userEvent.upload(screen.getByLabelText("Choose files to attach"), photo, {
+      applyAccept: false,
+    });
+    expect(await screen.findByText(/receipt\.png is an image and the selected model cannot read images/)).toBeVisible();
+    expect(apiClient.rawUpload).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText("Attached files")).not.toBeInTheDocument();
+  });
+
+  it("attaches a PDF and shows its size on the chip", async () => {
+    vi.mocked(apiClient.rawUpload).mockResolvedValue(stored("media-9", "bill.pdf", 340 * 1024));
+    mount("docked");
+    await userEvent.upload(
+      screen.getByLabelText("Choose files to attach"),
+      new File(["%PDF"], "bill.pdf", { type: "application/pdf" }),
+    );
+    const chips = await screen.findByLabelText("Attached files");
+    expect(chips).toHaveTextContent("bill.pdf");
+    expect(chips).toHaveTextContent("340 KB");
+  });
+
+  it("keeps the files that were accepted and reports the ones that were not", async () => {
+    vi.mocked(apiClient.rawUpload).mockResolvedValue(stored("media-9", "bill.pdf"));
+    mount("docked");
+    await userEvent.upload(
+      screen.getByLabelText("Choose files to attach"),
+      [
+        new File(["%PDF"], "bill.pdf", { type: "application/pdf" }),
+        new File(["MZ"], "run.exe", { type: "application/octet-stream" }),
+      ],
+      { applyAccept: false },
+    );
+    expect(await screen.findByText(/run\.exe is not a PDF, image, CSV/)).toBeVisible();
+    expect(apiClient.rawUpload).toHaveBeenCalledTimes(1);
+    expect(await screen.findByLabelText("Attached files")).toHaveTextContent("bill.pdf");
+  });
+
+  it("sends a referenced record with the message and clears it afterwards", async () => {
+    vi.spyOn(accountingApi, "contacts").mockResolvedValue({
+      contacts: [
+        {
+          id: "c-1",
+          kind: "VENDOR",
+          name: "Harbour Supplies",
+          email: "ap@harbour.example",
+          notes: "",
+          is_active: true,
+          party_id: "11111111-1111-4111-8111-111111111111",
+        },
+      ],
+    } as Awaited<ReturnType<typeof accountingApi.contacts>>);
+    mount("docked");
+    await userEvent.click(screen.getByRole("button", { name: "Reference a record" }));
+    await userEvent.click(await screen.findByRole("option", { name: /Harbour Supplies/ }));
+    const chips = await screen.findByLabelText("Referenced records");
+    expect(chips).toHaveTextContent("Harbour Supplies");
+    await send("What do we owe them?");
+    await waitFor(() => expect(copilotApi.startRun).toHaveBeenCalledOnce());
+    expect(vi.mocked(copilotApi.startRun).mock.calls[0]?.[1]).toMatchObject({
+      context_refs: [
+        {
+          kind: "party",
+          id: "11111111-1111-4111-8111-111111111111",
+          label: "Harbour Supplies",
+        },
+      ],
+    });
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Referenced records")).not.toBeInTheDocument(),
+    );
+  });
+
+  it("lets the person remove a reference before sending", async () => {
+    vi.spyOn(accountingApi, "contacts").mockResolvedValue({
+      contacts: [
+        {
+          id: "c-1",
+          kind: "CUSTOMER",
+          name: "Maple Cafe",
+          notes: "",
+          is_active: true,
+          party_id: "22222222-2222-4222-8222-222222222222",
+        },
+      ],
+    } as Awaited<ReturnType<typeof accountingApi.contacts>>);
+    mount("docked");
+    await userEvent.click(screen.getByRole("button", { name: "Reference a record" }));
+    await userEvent.click(await screen.findByRole("option", { name: /Maple Cafe/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Remove Maple Cafe from this message/ }));
+    await send("Summarise this month");
+    await waitFor(() => expect(copilotApi.startRun).toHaveBeenCalledOnce());
+    expect(vi.mocked(copilotApi.startRun).mock.calls[0]?.[1]).not.toHaveProperty("context_refs");
   });
 });

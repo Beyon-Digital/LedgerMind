@@ -28,7 +28,9 @@ import {
 } from "./aiux";
 import { contextRefOf, type RecordRef } from "../../app/copilot-record";
 import { addDocument } from "./addDocument";
+import { screenFiles } from "./attachmentRules";
 import { CopilotComposer } from "./CopilotComposer";
+import { MAX_REFERENCES } from "./ReferencePicker";
 import {
   CONNECTION_NOTICE_ID,
   CopilotConnectionNotice,
@@ -137,11 +139,22 @@ export function CopilotPanel({
   const [draft, setDraft] = useState(initialPrompt);
   const [mode, setMode] = useState<RunMode>("ask");
   const [modelId, setModelId] = useState("");
+  const activeModel =
+    availableModels.find((model) => model.model_id === modelId) ??
+    availableModels.find((model) => model.auto_default) ??
+    availableModels[0] ??
+    null;
   const [sendError, setSendError] = useState("");
   const [canRetryMessage, setCanRetryMessage] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [pendingRunId, setPendingRunId] = useState<string | null>(null);
-  const [attachments, setAttachments] = useState<{ id: string; name: string }[]>([]);
+  const [attachments, setAttachments] = useState<
+    { id: string; name: string; sizeBytes?: number }[]
+  >([]);
+  // What each file attached in this session is called, so a sent message can show it.
+  const attachmentNames = useRef(new Map<string, { name: string; sizeBytes?: number }>());
+  // Records the person chose to reference; sent with the message as context refs.
+  const [references, setReferences] = useState<RecordRef[]>([]);
   const [uploading, setUploading] = useState(false);
   const [notice, setNotice] = useState("");
   // Set when a document was added from the menu: the run that reads it executes
@@ -208,7 +221,13 @@ export function CopilotPanel({
     // A document added from the menu is read under the payables profile, which
     // exists only in Act mode.
     const profile = options.profile ?? (runMode === "act" ? documentProfile : undefined);
-    const contextRefs = context && options.withContext !== false ? [contextRefOf(context)] : [];
+    const contextRefs = [
+      ...(context && options.withContext !== false ? [contextRefOf(context)] : []),
+      ...(options.withContext === false ? [] : references.map(contextRefOf)),
+    ].filter(
+      (ref, index, all) =>
+        all.findIndex((other) => other.kind === ref.kind && other.id === ref.id) === index,
+    );
     const signature = JSON.stringify({
       message,
       mode: runMode,
@@ -291,6 +310,7 @@ export function CopilotPanel({
       // What the person typed stays when the panel sent a message of its own.
       if (fromDraft) {
         setAttachments([]);
+        setReferences([]);
         setDraft("");
         setDocumentProfile(undefined);
       }
@@ -314,11 +334,21 @@ export function CopilotPanel({
   const attach = async (files: readonly UploadFile[]) => {
     const uploadable = files.filter((file) => file.file);
     if (!uploadable.length || uploading || inFlight.current) return;
-    setUploading(true);
     setSendError("");
     setCanRetryMessage(false);
+    // Say no before uploading anything the selected model cannot use, so a
+    // refused file never reaches the vault.
+    const { accepted, refusals } = screenFiles(
+      uploadable.map((file) => file.file as File),
+      attachments.length,
+      activeModel,
+    );
+    if (refusals.length) setSendError(refusals.join(" "));
+    const toUpload = uploadable.filter((file) => accepted.includes(file.file as File));
+    if (!toUpload.length) return;
+    setUploading(true);
     const results = await Promise.allSettled(
-      uploadable.map((file) =>
+      toUpload.map((file) =>
         rawUpload({
           name: file.name,
           contentType: file.mimeType ?? file.file?.type ?? "application/octet-stream",
@@ -329,13 +359,26 @@ export function CopilotPanel({
     if (!stillCurrent()) return;
     const uploaded = results.flatMap((result) =>
       result.status === "fulfilled"
-        ? [{ id: result.value.id, name: result.value.original_filename ?? result.value.object_key }]
+        ? [
+            {
+              id: result.value.id,
+              name: result.value.original_filename ?? result.value.object_key,
+              sizeBytes: result.value.size_bytes,
+            },
+          ]
         : [],
     );
-    setAttachments((previous) => [...previous, ...uploaded]);
+    for (const item of uploaded)
+      attachmentNames.current.set(item.id, { name: item.name, sizeBytes: item.sizeBytes });
+    setAttachments((previous) => [
+      ...previous,
+      ...uploaded.filter((item) => !previous.some((existing) => existing.id === item.id)),
+    ]);
     const failed = results.find((result) => result.status === "rejected");
     if (failed?.status === "rejected")
-      setSendError(`Some files could not be attached. ${queryError(failed.reason)}`);
+      setSendError(
+        [...refusals, `Some files could not be attached. ${queryError(failed.reason)}`].join(" "),
+      );
     setUploading(false);
   };
 
@@ -360,7 +403,12 @@ export function CopilotPanel({
       const attachment = {
         id: added.media.id,
         name: added.media.original_filename ?? file.name,
+        sizeBytes: added.media.size_bytes,
       };
+      attachmentNames.current.set(attachment.id, {
+        name: attachment.name,
+        sizeBytes: attachment.sizeBytes,
+      });
       const trigger = await queryClient
         .fetchQuery({
           queryKey: [...workspaceKeys.copilotCatalogs(tenant), "capabilities"],
@@ -417,6 +465,7 @@ export function CopilotPanel({
         running,
         pendingProposalId: null,
         pendingAttachments: [],
+        attachmentNames: attachmentNames.current,
       }),
     [
       conversationId,
@@ -646,6 +695,20 @@ export function CopilotPanel({
         onAddDocument={(files) => void addDocuments(files)}
         context={context}
         onRemoveContext={onRemoveContext}
+        references={references}
+        onAddReference={(record) =>
+          setReferences((previous) =>
+            previous.length >= MAX_REFERENCES ||
+            previous.some((item) => item.kind === record.kind && item.id === record.id)
+              ? previous
+              : [...previous, record],
+          )
+        }
+        onRemoveReference={(record) =>
+          setReferences((previous) =>
+            previous.filter((item) => !(item.kind === record.kind && item.id === record.id)),
+          )
+        }
         onRemoveAttachment={(id) =>
           setAttachments((previous) => previous.filter((file) => file.id !== id))
         }

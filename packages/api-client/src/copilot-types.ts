@@ -90,6 +90,12 @@ export interface CopilotModel {
   tools: boolean;
   structured_output: boolean;
   vision: boolean;
+  /** Whether the provider accepts documents (PDFs) directly. Older servers omit it. */
+  documents?: boolean;
+  streaming?: boolean;
+  /** Longest answer one call may produce. Older servers omit it. */
+  max_output_tokens?: number;
+  context_window?: number | null;
   available: boolean;
   auto_default: boolean;
 }

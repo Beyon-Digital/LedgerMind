@@ -12,6 +12,8 @@ import {
 import { useAddMenuRequest } from "../../app/copilot-context";
 import type { RecordRef } from "../../app/copilot-record";
 import type { CopilotModel, RunMode } from "../../lib/copilot-api";
+import { acceptFor, formatBytes } from "./attachmentRules";
+import { ReferencePicker } from "./ReferencePicker";
 import { navigate } from "../../lib/router";
 import { ContextChip } from "./ContextChip";
 
@@ -33,7 +35,7 @@ export interface CopilotComposerProps {
   sendDisabledReasonId?: string;
   uploading: boolean;
   stopPending: boolean;
-  attachments: { id: string; name: string }[];
+  attachments: { id: string; name: string; sizeBytes?: number }[];
   onAttach: (files: File[]) => void;
   /** A document chosen from the add menu: stored and registered as the manual
    * upload does, then attached for Copilot. */
@@ -42,6 +44,10 @@ export interface CopilotComposerProps {
   /** The record the person has open, sent with the message as context. */
   context?: RecordRef | null;
   onRemoveContext?: () => void;
+  /** Records the person chose to reference, sent with the message as context. */
+  references?: RecordRef[];
+  onAddReference?: (record: RecordRef) => void;
+  onRemoveReference?: (record: RecordRef) => void;
   onSubmit: () => void;
   onStop: () => void;
 }
@@ -75,6 +81,9 @@ export function CopilotComposer({
   onRemoveAttachment,
   context = null,
   onRemoveContext = () => undefined,
+  references = [],
+  onAddReference,
+  onRemoveReference = () => undefined,
   onSubmit,
   onStop,
 }: CopilotComposerProps): React.JSX.Element {
@@ -96,6 +105,12 @@ export function CopilotComposer({
     setMenuOpen(true);
     consumeMenuRequest();
   }, [menuRequested, consumeMenuRequest, locked, uploading]);
+  const activeModel =
+    models.find((model) => model.model_id === modelId) ??
+    models.find((model) => model.auto_default) ??
+    models[0] ??
+    null;
+  const accept = acceptFor(activeModel);
   const canSubmit = !locked && !sendDisabled && !running && !uploading && !!text.trim();
   return (
     <form
@@ -120,12 +135,27 @@ export function CopilotComposer({
         </span>
       </div>
       {context ? <ContextChip record={context} disabled={busy} onRemove={onRemoveContext} /> : null}
+      {references.length > 0 ? (
+        <div className="lm-composer-references" aria-label="Referenced records">
+          {references.map((record) => (
+            <ContextChip
+              key={`${record.kind}:${record.id}`}
+              record={record}
+              disabled={busy}
+              onRemove={() => onRemoveReference(record)}
+            />
+          ))}
+        </div>
+      ) : null}
       {attachments.length > 0 ? (
         <div className="lm-composer-attachments" aria-label="Attached files">
           {attachments.map((file) => (
             <span key={file.id} className="lm-attachment-chip">
               <Icon name="document" size={15} />
               <span title={file.name}>{file.name}</span>
+              {file.sizeBytes ? (
+                <span className="lm-attachment-size">{formatBytes(file.sizeBytes)}</span>
+              ) : null}
               <IconButton
                 icon="close"
                 variant="ghost"
@@ -206,11 +236,18 @@ export function CopilotComposer({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+        {onAddReference ? (
+          <ReferencePicker
+            chosen={references}
+            disabled={locked || uploading}
+            onAdd={onAddReference}
+          />
+        ) : null}
         <input
           ref={documentInput}
           type="file"
           aria-label="Choose a document to add"
-          accept=".pdf,image/*,.csv,.ofx,.qfx,.txt"
+          accept={accept}
           className="lm-sr-only"
           tabIndex={-1}
           aria-hidden
@@ -224,6 +261,7 @@ export function CopilotComposer({
           ref={fileInput}
           type="file"
           multiple
+          accept={accept}
           aria-label="Choose files to attach"
           className="lm-sr-only"
           tabIndex={-1}

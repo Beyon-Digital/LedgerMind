@@ -181,3 +181,51 @@ describe("No-provider stop", () => {
     expect(failed.messages?.[0]?.status).toBe("failed");
   });
 });
+
+describe("a sent message shows what it carried", () => {
+  const message = {
+    id: "m-1",
+    conversation_id: "conversation-1",
+    run_id: "run-1",
+    role: "user" as const,
+    content: "Read this",
+    context_refs: [{ kind: "party", id: "11111111-aaaa", label: "Harbour Supplies" }],
+    attachment_ids: ["media-1", "media-2"],
+    model_id: null,
+    created_at: "2026-10-18T00:00:00+00:00",
+  };
+
+  it("lists each attached file by name and size, and the records it referenced", () => {
+    const snapshot = toSnapshot({
+      ...base,
+      messages: [message],
+      attachmentNames: new Map([["media-1", { name: "bill.pdf", sizeBytes: 2048 }]]),
+    });
+    const parts = snapshot.messages?.flatMap((m) => m.parts ?? []) ?? [];
+    expect(parts).toContainEqual({
+      type: "attachment",
+      id: "m-1-file-0",
+      attachment: { id: "media-1", name: "bill.pdf", sizeBytes: 2048 },
+    });
+    // A file this browser never saw is still shown, under a generic name.
+    expect(parts).toContainEqual({
+      type: "attachment",
+      id: "m-1-file-1",
+      attachment: { id: "media-2", name: "Attached file" },
+    });
+    expect(parts).toContainEqual({
+      type: "status",
+      id: "m-1-refs",
+      level: "info",
+      text: "Referenced: Harbour Supplies",
+    });
+  });
+
+  it("keeps a message that carries only a file", () => {
+    const snapshot = toSnapshot({
+      ...base,
+      messages: [{ ...message, content: "", context_refs: [], attachment_ids: ["media-1"] }],
+    });
+    expect(snapshot.messages).toHaveLength(1);
+  });
+});
