@@ -1010,6 +1010,26 @@ pub struct ReceiptRecordSpec {
     pub lines: Vec<ReceiptLineSpec>,
 }
 
+/// `procurement.receipt.receive` — record a goods receipt, service
+/// acceptance or vendor return against a purchase order and, in the same
+/// transaction, put its stock lines into stock and account for every other
+/// line in GRNI. The receipt date is also the posting date.
+#[derive(Debug, Clone)]
+pub struct ReceiptReceiveSpec {
+    pub record: ReceiptRecordSpec,
+    /// The warehouse stock goes into (a receipt) or, optionally, comes out of
+    /// (a return, which defaults to where the goods were put). Required for a
+    /// receipt with a stock line.
+    pub warehouse_id: Option<Uuid>,
+    pub location_id: Option<Uuid>,
+    pub book_id: Uuid,
+    /// The GRNI account number. `None` takes the book's `GRNI` role account.
+    pub grni_account_number: Option<String>,
+    /// Takes what a returned stock line's cost differs from its order value.
+    /// `None` takes the book's `STOCK_ADJUSTMENT` role account.
+    pub stock_adjustment_account_number: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ReceiptToleranceDecideSpec {
     pub receipt_id: Uuid,

@@ -20,6 +20,13 @@ use super::types::{
     JobState, Lease, MAX_ATTEMPTS_CAP, MAX_JSON_BYTES, MAX_KEY_LEN, MAX_NAME_LEN,
 };
 
+/// The handler of a triggered agent run. Its jobs are claimed only by the
+/// conversation worker lane ([`claim_for_entity_handler`]), which bounds itself
+/// with its own concurrency limits, so every tenant-wide live-lease budget
+/// leaves these rows out: a run that is thinking for minutes must not starve
+/// extraction, banking or migration claims.
+pub const AGENT_RUN_HANDLER: &str = "agent.run";
+
 /// One job to enqueue inside the caller's transaction.
 #[derive(Debug, Clone)]
 pub struct NewJob {
@@ -146,8 +153,9 @@ pub async fn claim(tx: &DatabaseTransaction, spec: &ClaimSpec) -> Result<Vec<Job
         .query_all(rowutil::stmt(
             "WITH c AS (\
                SELECT job_id FROM jobs \
-               WHERE (state = 'QUEUED' AND due_at <= NOW() AND NOT cancel_requested) \
-                  OR (state = 'LEASED' AND lease_expiry <= NOW()) \
+               WHERE handler <> $4 \
+                 AND ((state = 'QUEUED' AND due_at <= NOW() AND NOT cancel_requested) \
+                  OR (state = 'LEASED' AND lease_expiry <= NOW())) \
                ORDER BY due_at, job_id \
                FOR UPDATE SKIP LOCKED LIMIT $1) \
              UPDATE jobs j SET \
@@ -160,6 +168,7 @@ pub async fn claim(tx: &DatabaseTransaction, spec: &ClaimSpec) -> Result<Vec<Job
                 budget.into(),
                 spec.worker.clone().into(),
                 spec.lease_ms.to_string().into(),
+                AGENT_RUN_HANDLER.into(),
             ],
         ))
         .await
@@ -232,12 +241,61 @@ pub async fn claim_for_handlers(
     Ok(out)
 }
 
+/// Claim up to `spec.limit` jobs of one `handler` for one entity, for a lane
+/// that owns that handler and bounds its own concurrency. Same lease, fencing
+/// and `SKIP LOCKED` discipline as [`claim`], restricted by handler and entity,
+/// and without the tenant-wide live-lease budget (`spec.max_inflight` is not
+/// consulted): the lane's own limits bound it instead.
+pub async fn claim_for_entity_handler(
+    tx: &DatabaseTransaction,
+    spec: &ClaimSpec,
+    handler: &str,
+    entity_id: Uuid,
+) -> Result<Vec<JobRow>, JobsError> {
+    check_claim(spec)?;
+    let rows = tx
+        .query_all(rowutil::stmt(
+            "WITH c AS (\
+               SELECT job_id FROM jobs \
+               WHERE handler = $4 AND entity_id = $5::uuid \
+                 AND ((state = 'QUEUED' AND due_at <= NOW() AND NOT cancel_requested) \
+                  OR (state = 'LEASED' AND lease_expiry <= NOW())) \
+               ORDER BY due_at, job_id \
+               FOR UPDATE SKIP LOCKED LIMIT $1) \
+             UPDATE jobs j SET \
+               state = 'LEASED', lease_owner = $2, \
+               lease_expiry = NOW() + ($3 || 'ms')::interval, \
+               fencing = j.fencing + 1, updated_at = NOW() \
+             FROM c WHERE j.job_id = c.job_id \
+             RETURNING j.job_id::text AS job_id",
+            vec![
+                spec.limit.into(),
+                spec.worker.clone().into(),
+                spec.lease_ms.to_string().into(),
+                handler.to_string().into(),
+                entity_id.to_string().into(),
+            ],
+        ))
+        .await
+        .map_err(JobsError::storage)?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let id = req_uuid(opt_str(row, "job_id")?, "job_id")?;
+        out.push(
+            get(tx, id)
+                .await?
+                .ok_or_else(|| JobsError::dependency("claimed_job_vanished"))?,
+        );
+    }
+    Ok(out)
+}
+
 async fn live_leases(tx: &DatabaseTransaction) -> Result<i64, JobsError> {
     let row = tx
         .query_one(rowutil::stmt(
             "SELECT COUNT(*)::text AS n FROM jobs \
-             WHERE state = 'LEASED' AND lease_expiry > NOW()",
-            vec![],
+             WHERE state = 'LEASED' AND lease_expiry > NOW() AND handler <> $1",
+            vec![AGENT_RUN_HANDLER.into()],
         ))
         .await
         .map_err(JobsError::storage)?

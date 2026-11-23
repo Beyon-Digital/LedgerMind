@@ -36,6 +36,7 @@ import {
   receiptError,
   receiptSucceeded,
   updateInvoiceDraft,
+  type DocumentLine,
 } from "./api";
 import {
   todayIsoDate,
@@ -46,6 +47,8 @@ import {
 import { DecisionBar, LaneLoading, LaneNotice } from "./shared";
 import { priceFor, trimPrice } from "../items/itemModel";
 import { ItemPicker, type ItemChoice } from "../suite/ItemPicker";
+import { carriedLineFields } from "../suite/lineTax";
+import { useTotalsPreview } from "./InvoiceTotalsPreview";
 
 /** Inline "new customer" — `commercial.party.create` with the customer
  * role; the new party_id is selected in the picker on success. */
@@ -139,7 +142,12 @@ function NewCustomerModal({
 }
 
 /** A line plus what the picker shows. `item` is for display only and never sent. */
-type Line = InvoiceLineInput & { item?: ItemChoice | null };
+type Line = InvoiceLineInput & {
+  item?: ItemChoice | null;
+  /** The stored line this one was loaded from, so saving the edit keeps what
+   * the form does not show: its tax choice and reason, discount, account. */
+  stored?: DocumentLine;
+};
 
 const blankLine = (): Line => ({ description: "", quantity: "1", unit_price: "" });
 
@@ -184,6 +192,15 @@ export function InvoiceNewPage({
     queryFn: ({ signal }) => listDocumentLines(headerId ?? "", { signal }),
   });
 
+  // How each stored line's tax was settled, read so an edit sends it back
+  // unchanged (an override and its reason are not the form's to drop).
+  const taxPreview = useTotalsPreview(
+    tenant,
+    headerId ?? "none",
+    draftQuery.data?.row_version ?? 0,
+    headerId != null && draftQuery.data != null,
+  );
+
   const contactsQuery = useQuery({
     queryKey: workspaceKeys.moneyCustomers(tenant),
     staleTime: stale.accounts,
@@ -226,6 +243,7 @@ export function InvoiceNewPage({
             unit_price: l.unit_price,
             catalog_item_id: l.catalog_item_id,
             uom_code: l.uom_code,
+            stored: l,
             item: l.catalog_item_id
               ? ({
                   id: l.catalog_item_id,
@@ -256,6 +274,10 @@ export function InvoiceNewPage({
                 unit_price: l.unit_price.trim(),
                 catalog_item_id: l.catalog_item_id ?? null,
                 uom_code: l.uom_code ?? null,
+                carried:
+                  l.stored && taxPreview.data
+                    ? carriedLineFields(l.stored, taxPreview.data)
+                    : undefined,
               })),
             },
             draft.book_id,
@@ -291,6 +313,17 @@ export function InvoiceNewPage({
     }
     if (!bookId) {
       setError("No primary book is active for this workspace yet.");
+      return;
+    }
+    if (editing && lines.some((l) => l.stored) && !taxPreview.data) {
+      // Saving without it would settle every line's tax afresh and lose any
+      // choice a person made with a reason.
+      if (taxPreview.isError) void taxPreview.refetch();
+      setError(
+        taxPreview.isError
+          ? "The tax already set on these lines couldn’t be read, so nothing was saved. Try again."
+          : "The tax already set on these lines is still loading. Try again in a moment.",
+      );
       return;
     }
     try {

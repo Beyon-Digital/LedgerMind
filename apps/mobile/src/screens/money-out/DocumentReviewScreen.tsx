@@ -51,6 +51,7 @@ import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { DateField } from "../../components/date-field";
 import { ScreenShell } from "../../components/shell";
+import { billRefusalNotice } from "../money/lineTaxView";
 import { FieldPicker } from "../money/shared";
 
 interface ReviewDraft {
@@ -491,7 +492,8 @@ function DocumentReviewBody({
           : `/money/bills/${billId}`) as never,
       );
     } catch (reason) {
-      setNotice(getErrorDetail(reason));
+      const detail = getErrorDetail(reason);
+      setNotice(billRefusalNotice(detail) ?? detail);
     } finally {
       setBusy("");
     }
@@ -590,6 +592,12 @@ function DocumentReviewBody({
             }}
           />
         </FormField>
+        <NText variant="caption" color={colors.textSecondary}>
+          If your workspace has turned on document automation, a supplier bill
+          or receipt is also read by the AI assistant to prepare a draft bill,
+          whether or not this is enabled. The draft waits for a person to
+          approve it.
+        </NText>
         <Button
           variant="secondary"
           icon="ask"

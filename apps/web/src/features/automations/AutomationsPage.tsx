@@ -1,7 +1,8 @@
 //! `screen.automations` (expert-workbench) — "Review your automations":
 //! the registered automation rules (copilot/list_automations), each
 //! opening its detail card with recent jobs (copilot/automation_jobs) —
-//! the review surface for automation policy.
+//! the review surface for automation policy. Above them, the triggers the AI
+//! starts by itself (`TriggersPanel`) are turned on and paused.
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -22,6 +23,7 @@ import {
   titleCase,
 } from "../workbench/Workbench";
 import { getAutomation, listAutomationJobs, type AutomationJobRow } from "../../lib/workbench";
+import { TriggersPanel } from "./TriggersPanel";
 
 function AutomationDetail({
   automationId,
@@ -124,6 +126,7 @@ export function AutomationsPage(): React.JSX.Element {
         </Button>
       }
     >
+      <TriggersPanel />
       <TableCard<AutomationRead>
         title="Rules"
         columns={[

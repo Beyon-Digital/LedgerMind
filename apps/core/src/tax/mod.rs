@@ -13,9 +13,11 @@
 pub mod commands;
 pub mod compute;
 pub mod gst;
+pub mod itc;
 pub mod pack;
 pub mod profile;
 pub mod provider;
+pub mod rcm;
 pub mod registrations;
 pub mod service;
 pub mod store;
@@ -32,15 +34,16 @@ pub use provider::{
 };
 pub use registrations::{
     disable_registration, enable_registration, list_packs, list_registrations, resolve_tax,
-    upgrade_registration, EnableMode, EnableRequest, JurisdictionView, PackView,
-    RegistrationChange, ResolveRequest, ResolveRow, TaxRegistration,
+    upgrade_registration, CodeOwner, EnableMode, EnableRequest, JurisdictionView, PackView,
+    RegistrationChange, RegistrationSelector, ResolveRequest, ResolveRow, Resolver,
+    TaxRegistration,
 };
 pub use service::{
     compute, create_tax_code, deactivate_tax_code, expand_taxed_entry, get_tax_code,
-    list_tax_codes, tax_report, validate_tax_code, TaxError, TaxReport, TaxReportRow,
-    TaxedEntrySpec, TaxedLineSpec,
+    list_tax_codes, tax_report, tax_report_tx, validate_tax_code, TaxError, TaxReport,
+    TaxReportFilters, TaxReportRow, TaxedEntrySpec, TaxedLineSpec,
 };
 pub use types::{
-    TaxCode, TaxCodeSpec, TaxComponentAmount, TaxComponentSpec, TaxComputation, TaxDirection,
-    TaxMode,
+    ChargeBasis, TaxCode, TaxCodeSpec, TaxComponentAmount, TaxComponentSpec, TaxComputation,
+    TaxDirection, TaxMode,
 };

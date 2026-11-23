@@ -1,0 +1,118 @@
+# India GST returns and the AI tax operator: tasks
+
+Order: spec, then slices 1 to 12 from [design.md](design.md) section 11, each its own branch off `main` and its own pull request. Slices 1 to 9 deliver Phase 5e and do not depend on 2c. Slices 10 and 11 (Phase 5f) start only after 2c-2, 2c-3, 2c-4, 2c-7 and 2c-8 from `ai-operator/design-2cde.md` are on `main`. Slice 12 starts only after owner decision 18 is confirmed. Tick a box only with its proof (test name and result, screenshot paths); push only when told (CI quota), one push per slice.
+
+Gate for every slice (AGENTS.md): from `apps/core`, `CARGO_INCREMENTAL=0 cargo test`; the counted container suite (`scripts/run-suite-counted.py`); both clippy invocations with `-D warnings`; golden parity and `schema_diff.rs`; `npx turbo run lint --filter=@finops/web` at zero warnings, typecheck and web tests; for UI, the token check `rg -n '#[0-9a-fA-F]{3,8}\b|-\[(#|\d)[^\]]*\]' src --glob '!*.css'` returns nothing, one primary action per view, and screenshots at 375px and 1280px in light and dark against the `/Users/jai/.agents/DESIGN.md` checklist. In the Claude sandbox, DB cases run from `apps/core/tests/india_gst_returns_db.rs` against a private Postgres (`LEDGERMIND_TEST_PG_HOST`); record when the container suite could not run.
+
+Rules that span slices:
+
+- Every slice that adds a table appends it to `tax::returns::APPEND_ONLY_TABLES` and to the `schema_diff.rs` extra-table list in the same pull request (Property 13 is one test over that list).
+- Every slice that changes what preparation computes for the same inputs bumps `BUILDER_VERSION` in `fingerprint.rs` in the same pull request (slice 3 sets 1; slices 4, 5, 7, 8 bump to 2, 3, 4, 5).
+
+- [ ] 0. Spec (requirements, design, tasks) reviewed by the owner, owner decisions 1 to 27 confirmed or changed.
+
+## Slice 1: Filing calendar (requirements 1.1 to 1.7, 11.4, 12.5, 13.1, 13.2)
+
+- [ ] 1.1 Capture the current GSTR-1 and GSTR-3B due-date rules, quarterly state groups and their sources; add `return_forms` and the `uqc-map` to `in-gst.json` as version `2026.2.0`.
+- [ ] 1.2 `PackDescriptor.return_forms` (optional); `store::export`/`assemble` emit and read `RETURN_FORM` rows and the `RETURN_PREPARATION` capability; other packs unchanged.
+- [ ] 1.3 Migration M1 `tax_filing_preferences` (new files, append-only trigger, schema_diff list); create `APPEND_ONLY_TABLES` with it.
+- [ ] 1.4 `tax/returns/{mod,calendar,preferences}.rs`; the shared "person's direct call" check (`Principal::User` on `REST` or `LOCAL`); command `tax.filing.preferences.save` (authority row, `Exclude` decision, catalog line); read `tax/calendar`.
+- [ ] 1.5 Tests: Property 10 (unit proptest); Property 13 (first table); DB: preferences revisions, quarterly start-month check, `person_required` on `MCP` and `WORKER` channels, pack round trip and seed upgrade idempotence.
+- [ ] 1.6 Web: `ReturnsView` list, frequency select, all states; component tests; screenshots.
+
+## Slice 2: Book records preview (requirements 2.1 to 2.3, 2.5 to 2.11)
+
+- [ ] 2.1 Make `review::section`, `review::amounts` and `review::key` shared functions taking explicit facts, and widen `review::offline_export` to `pub(in crate::tax)` with its signature unchanged; draft-lane tests unchanged and green.
+- [ ] 2.2 `tax/returns/books.rs` loader (basis-date assignment only) and builder: combined rate per line, one record per (document, combined rate), `tax_component_mismatch` and `tax_component_unknown` (cess included).
+- [ ] 2.3 `classify.rs`: facts (stamped, else derived and frozen), supplier reference from the bound `ap_bills` row, sections with whole-document exceptions, HSN rows by combined rate, document summary.
+- [ ] 2.4 Read `tax/return-preview` (no storage).
+- [ ] 2.5 Tests: Properties 1, 2, 3; DB: documents issued through the real paths (intra-state and inter-state lines at 18% and 5% on one invoice, B2C large and small, export, a bill through `payables.bill.register` and `bill.post`, a bill issued directly, credit and debit notes, a void) previewed with exact values.
+
+## Slice 3: Prepared versions, review decisions, signed tie-out (requirements 4.1 to 4.9, 12.1 to 12.5)
+
+- [ ] 3.1 Migration M2 `tax_return_versions` (with `builder_version`), `tax_return_reviews` (append-only, schema_diff list, `APPEND_ONLY_TABLES`).
+- [ ] 3.2 `fingerprint.rs` (`BUILDER_VERSION = 1`; inputs include the period's tax-bearing journal lines); `prepare.rs` (`tax.return.prepare`: authority `report:export`, handler scope `tax:write`, entity lock, expected version, no-op on equal fingerprint, size cap, nil rule); read-time conditions computed on read, never stored.
+- [ ] 3.3 `review.rs` (`tax.return.review`, person's direct call).
+- [ ] 3.4 `tieout.rs`: signed per-document check, period check by journal line date with named reconciling items, outside-document check.
+- [ ] 3.5 Read `tax/return` with `stale`, `period_ended`, `due_date_passed`, `ready_to_export` and reasons.
+- [ ] 3.6 Authority rows, reach decisions (`prepare` `Planned`, `review` `Exclude`), catalog lines; `api_v2_surface` and reach coverage green.
+- [ ] 3.7 Tests: Properties 4 (including the `tax_report` agreement on a period without notes or voids), 14 (including a manual tax-bearing `journal.post` making the version stale), 15; Property 13 list gains the M2 tables; receipts and audit rows.
+- [ ] 3.8 Web: `ReturnPage` (summary, tie-out panel, exceptions with secondary Open links, review dialog, primary-action rule of requirement 13.2a), route; component tests; screenshots.
+
+## Slice 4: GSTR-2B import and reconciliation (requirements 3.1 to 3.6)
+
+- [ ] 4.1 Capture the official GSTR-2B JSON specification; pin its field list (source, SHA-256) in pack data as `gstr2b.json_fields`; confirm the statement period convention for quarterly filers.
+- [ ] 4.2 Migration M3 `gstr2b_statements` (append-only, schema_diff list, `APPEND_ONLY_TABLES`).
+- [ ] 4.3 `gstr2b.rs` (quote-numbers scan, strict parse on pinned names only, `gstr2b_fields_unknown` on a missing money field, `cess_unsupported` rows, bounds); `statement.rs` command `tax.gst.gstr2b.import` from a media object.
+- [ ] 4.4 `reconcile.rs`: supplier-reference keys through `review::key` on the raw `vendor_reference`, type pairing, review decisions `supplier_refs` and `note_links`, `supplier_reference_missing`, credit reductions and `credit_note_unlinked`; claimable set feeds GSTR-3B preparation; bump `BUILDER_VERSION` to 2; read `tax/gstr2b`.
+- [ ] 4.5 Tests: Properties 5, 6, 7; Property 13 list gains `gstr2b_statements`; DB: refusal paths store nothing; replay; intake bill matches, direct bill does not.
+- [ ] 4.6 Web: 2B upload, outcome counts and table, input-credit attestation dialog, supplier-reference and note-link entry; tests; screenshots.
+
+## Slice 5: GSTR-3B and the liability computation (requirements 6.1 to 6.5)
+
+- [ ] 5.1 `liability.rs` set-off algorithm over IGST, CGST and SGST; GSTR-3B sections; opening credit from a person's recorded balance or zero with `opening_credit_unknown`; reverse-charge blocking; `due_date_passed` as a read-time warning; bump `BUILDER_VERSION` to 3.
+- [ ] 5.2 Read `tax/liability`.
+- [ ] 5.3 Tests: Property 8 (with brute-force oracle); unit cases per statutory restriction; DB: recorded opening balance used.
+- [ ] 5.4 Web: liability table; tests; screenshots.
+
+## Slice 6: Export in portal format (requirements 5.1 to 5.7)
+
+- [ ] 6.1 Capture and pin the GSTR-1 offline-upload JSON and GSTR-3B offline-utility JSON schema versions (URL, SHA-256) in pack data.
+- [ ] 6.2 `export/json_writer.rs` (number tokens from `Decimal` text, float clippy lints denied) and `export/text.rs` (formula-prefix refusal on every text field).
+- [ ] 6.3 `export/{gstr1_json,gstr3b_json,worksheet,rounding}.rs` (cess written as zero); offline CSV through an in-memory `SaveDraft` with rounded values; read `tax/return-export` refusing stale or not-ready versions; rounding acceptance in review decisions.
+- [ ] 6.4 Tests: Property 11 (byte identity, re-parse of money tokens, source scan for `f64`/`f32`/`from_f64`/`as_f64`, formula-prefix refusal, stale refusal); golden export files from a synthetic version.
+- [ ] 6.5 Web: export menu and rounding review; tests; screenshots.
+
+## Slice 7: Recording the filing and forward corrections (requirements 2.3a, 2.4, 7.1 to 7.6, 11.3)
+
+- [ ] 7.1 Migration M4 `tax_return_filings` (append-only, schema_diff list, `APPEND_ONLY_TABLES`).
+- [ ] 7.2 `filing.rs` command `tax.return.mark_filed` (person's direct call, latest and not stale and not blocked, digest binding, ARN, date, evidence, GSTR-1 flag, `resolve_source_items`); preparation refuses filed periods.
+- [ ] 7.3 Loader branches for late documents (`reported_late`) and voids after filing (`voided_after_filing`, blocking until the acknowledgment review decision); inward credit reversal in the next GSTR-3B; reconciling items for both in `tieout.rs`; `prior_filings` in the fingerprint; bump `BUILDER_VERSION` to 4.
+- [ ] 7.4 Authority row; reach decision `Floor`; confirm `is_floor_operation` holds and `reach_coverage.rs` floor agreement passes.
+- [ ] 7.5 Tests: Property 12 (including container cases through chat approval, `tools/invoke` and MCP under an allow-everything policy set, and direct calls on `MCP` and `WORKER` channels); Property 21; Property 13 list gains `tax_return_filings`.
+- [ ] 7.6 Web: Record filing dialog with acknowledgment upload; void acknowledgment in the review dialog; tests; screenshots.
+
+## Slice 8: Settlement journal and carried credit (requirements 6.1, 8.1 to 8.7)
+
+- [ ] 8.1 Migration M5 `tax_return_settlements` (constant `form` column, composite foreign key to the filing; append-only, schema_diff list, `APPEND_ONLY_TABLES`).
+- [ ] 8.2 `settle.rs` plan (output debit = set-off into the head plus cash paid; stored `closing_carry`) and commands `tax.return.settle`, `tax.return.settlement.reverse` (authority `journal:post`, handler also `entity:manage` and a person's direct call, refuses a stale or blocked filed version, open period, one live settlement, journal through the posting bridge, input-role fallback flag, `cess_unsupported`).
+- [ ] 8.3 Carried opening balance: the next GSTR-3B reads the previous period's live settlement's `closing_carry`, smaller-of rule with `opening_credit_differs`; `prior_settlement` in the fingerprint; bump `BUILDER_VERSION` to 5.
+- [ ] 8.4 Credit tie-out warning on the next period.
+- [ ] 8.5 Tests: Property 9 (cash equal, below and above computed); Property 13 list gains `tax_return_settlements`; Property 19 one-of-two capability refusal; DB: closed period refused, reversal then re-settle, replay posts nothing new, carry-forward into the next period.
+- [ ] 8.6 Web: Record payment dialog with `EntityPicker` cash account; tests; screenshots.
+
+## Slice 9: Tasks surfacing and mobile status (requirements 10.6, 11.1, 13.4, 13.5)
+
+- [ ] 9.1 Fixed-content builders for `tax.return.ready`, `tax.return.due`, `tax.return.overdue`.
+- [ ] 9.2 Tasks source and mapping (`useDecisions.ts`, `decisions.ts`).
+- [ ] 9.3 Mobile `GstReturnsScreen` read-only list.
+- [ ] 9.4 Tests: Properties 17 and 20; Tasks and mobile component tests; screenshots.
+
+## Slice 10 (5f-1): Operator rows, read-only precheck and gated preparation (requirements 10.1 to 10.3a, 10.5, 10.7, 11.1 to 11.3)
+
+- [ ] 10.0 Confirm 2c-2, 2c-3, 2c-4, 2c-7 and 2c-8 are on `main`; re-read their final code and adjust names; confirm a run can park a proposal staged by code (not a model turn) and that a User run-as may bind a declared profile; record the result here.
+- [ ] 10.1 Migration M6 (trigger-kind CHECK widened behind the name guard).
+- [ ] 10.2 `TriggerKind::TaxReturnPrep`; `validate_action` vocabulary; activation gates (User, `policy:manage`, `entity:manage`).
+- [ ] 10.3 Profile `agent.tax_preparer` and reach grant `tax_returns`; `tax/returns/reach.rs` reach tool (`Review::Policy`, no money, facts include the fingerprint); `tax.return.prepare` decision `Planned` to `Offer`; `validate_profiles` and reach coverage green.
+- [ ] 10.4 `operator.rs`: read-only precheck under `[ledger:read, tax:read]`; reminders; candidate selection with the per-(registration, form, period) caps and the awaiting-approval rule; gated submission through `command_gate::submit_reach` with `Origin::Trigger` under `[ledger:read, tax:read, tax:write]`; ALLOW, held and DENY handling; provenance on executed versions.
+- [ ] 10.5 Web: TriggersPanel row; held-preparation approval label in Tasks; "Prepared automatically under your policy" header line; tests; screenshots.
+- [ ] 10.6 Tests: Properties 16 and 22; container: activation gates, AI activation refused before evaluation, suspended row, revoked run-as membership, a held preparation approved in Tasks creates the version, a stale held preparation fails `preview_stale`.
+
+## Slice 11 (5f-2): The model briefing (requirements 10.4 to 10.6, 10.8)
+
+- [ ] 11.1 Read tools in `tax/returns/copilot.rs`; capability group update.
+- [ ] 11.2 Briefing step after an executed preparation; `tax.return.ready` work items; `trigger_tool_filter` strips reach specs for this kind; prompt line.
+- [ ] 11.3 Tests: Property 18; `copilot_evals.rs` cases (briefing, refusal to offer filing or preparation to the model, injection in a party name stays data, no model configured).
+
+## Slice 12 (gated on owner decision 18): Retire client-entry drafts for new periods (requirements 9.1 to 9.3)
+
+- [ ] 12.1 Cut-over period per registration; `tax.gst.draft.save` refuses periods from it with `books_return_active`.
+- [ ] 12.2 Draft history reachable from the GST tab; digests still verify.
+- [ ] 12.3 Tests: refusal after cut-over; synthetic history readable (never owner data).
+
+## Close-out
+
+- [ ] 13. End-to-end in the browser against a local stack (roadmap Phase 5 scenario): issue intra-state and inter-state invoices, a credit note and a bill through the payables intake; import a synthetic GSTR-2B; prepare GSTR-1 and GSTR-3B; the signed tie-out holds and, for a period without notes or voids, equals the ledger tax report to the paisa; record the filing with an acknowledgment; record the payment; the settlement journal appears in the journal list and the next period opens with the carried credit; with the operator on under "Review everything", a new month's preparation appears in Tasks for approval, and after approval the version and briefing appear.
+- [ ] 14. Update `docs/roadmap/2026-11-ai-run-suite.md` with a Phase 5e/5f progress section and `AGENTS.md` with the new commands, the `agent.tax_preparer` profile and env-free operator notes.
+
+## Progress Log

@@ -1,0 +1,106 @@
+//! Pieces the delivery, return and invoice-delivery dialogs share: one quantity
+//! box for each line, a wrong entry named under its box once the form is sent.
+
+import { Button, Field, Input } from "@finops/ui/primitives";
+
+import { displayMoney } from "../../lib/finance";
+import { parseDec } from "../inventory/decimal";
+import { fmtDate } from "../workbench/helpers";
+import type { DeliveryRow } from "./salesApi";
+import { deliveryTitle, quantityError, type Entries, type QuantityRow } from "./salesModel";
+
+/** One quantity box per row. The label is the line and the help says how much it
+ * can take. */
+export function QuantityBoxes({
+  rows,
+  entries,
+  onChange,
+  showErrors,
+}: {
+  rows: readonly QuantityRow[];
+  entries: Entries;
+  onChange: (id: string, text: string) => void;
+  showErrors: boolean;
+}): React.JSX.Element {
+  return (
+    <ul aria-label="Lines" className="m-0 flex list-none flex-col gap-4 p-0">
+      {rows.map((row) => {
+        const text = entries[row.id] ?? "";
+        return (
+          <li key={row.id}>
+            <Field
+              label={`${row.label}${row.unit ? ` (${row.unit})` : ""}`}
+              help={row.help}
+              error={showErrors ? quantityError(text, row.ceiling, row.over) : null}
+            >
+              {(c) => (
+                <Input
+                  {...c}
+                  value={text}
+                  inputMode="decimal"
+                  autoComplete="off"
+                  className="tabular-nums"
+                  onChange={(e) => onChange(row.id, e.target.value)}
+                />
+              )}
+            </Field>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** The deliveries and returns recorded against an order or an invoice, newest
+ * first. A delivery offers a return; a return says which delivery it corrects. */
+export function DeliveryList({
+  deliveries,
+  returnable,
+  onReturn,
+}: {
+  deliveries: DeliveryRow[];
+  returnable: boolean;
+  onReturn: (delivery: DeliveryRow) => void;
+}): React.JSX.Element {
+  const refOf = (id: string | null) =>
+    deliveries.find((d) => d.delivery_id === id)?.delivery_ref ?? null;
+  return (
+    <ul aria-label="Deliveries and returns" className="m-0 flex list-none flex-col p-0">
+      {deliveries.map((delivery) => {
+        const corrects = refOf(delivery.returns_delivery_id);
+        const cost = parseDec(delivery.total_value, 4);
+        return (
+          <li
+            key={delivery.delivery_id}
+            className="flex flex-wrap items-center justify-between gap-3 border-b border-border py-3"
+          >
+            <div className="flex min-w-0 flex-col gap-1">
+              <span className="text-sm font-medium text-text">{deliveryTitle(delivery)}</span>
+              <span className="text-xs text-text-3">
+                {[
+                  fmtDate(delivery.delivery_date),
+                  delivery.warehouse_name,
+                  corrects ? `Corrects ${corrects}` : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+                {cost && cost.units > 0n ? (
+                  <>
+                    {" · "}
+                    {delivery.doc_kind === "RETURN" ? "Cost reversed " : "Cost "}
+                    <span className="tabular-nums">{displayMoney(delivery.total_value)}</span>
+                  </>
+                ) : null}
+              </span>
+            </div>
+            {delivery.doc_kind === "DELIVERY" && returnable ? (
+              <Button size="compact" variant="secondary" onClick={() => onReturn(delivery)}>
+                Return goods
+              </Button>
+            ) : null}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}

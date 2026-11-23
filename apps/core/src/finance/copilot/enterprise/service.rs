@@ -20,6 +20,7 @@ use crate::finance::commands::envelope::CommandEnvelope;
 use crate::finance::commands::types::{BusinessId, NewEffect, OutcomeKind};
 use crate::finance::commands::uow::{self, Execution};
 
+use super::agent_triggers;
 use super::error::EnterpriseError;
 use super::evals;
 use super::legacy;
@@ -82,7 +83,7 @@ fn automation_view(row: &AutomationRow) -> Value {
         "automation_id": row.automation_id.to_string(),
         "name": row.name,
         "profile_id": row.profile_id,
-        "worker_principal_id": row.worker_principal_id.to_string(),
+        "worker_principal_id": row.worker_principal_id.map(|u| u.to_string()),
         "schedule_kind": row.schedule_kind.as_str(),
         "schedule": row.schedule,
         "action_kind": row.action_kind.as_str(),
@@ -97,6 +98,9 @@ fn automation_view(row: &AutomationRow) -> Value {
         "import_report": row.import_report,
         "next_due_at": row.next_due_at.map(|t| t.to_rfc3339()),
         "last_job_id": row.last_job_id.map(|u| u.to_string()),
+        "run_as_user_id": row.run_as_user_id.map(|u| u.to_string()),
+        "runs_day": row.runs_day.map(|d| d.to_string()),
+        "runs_today": row.runs_today,
         "row_version": row.row_version,
     })
 }
@@ -151,6 +155,13 @@ pub async fn register_automation(
     new: &NewAutomation,
 ) -> Result<Execution, EnterpriseError> {
     require(ctx, capability::POLICY_MANAGE)?;
+    // An agent run acts as a person with the capabilities its trigger's work
+    // needs, so registering one also needs them (the document trigger drafts
+    // bills).
+    if new.action_kind == ActionKind::AgentRun {
+        let trigger = agent_triggers::parse_action(&new.action)?.trigger;
+        agent_triggers::register_gate(|cap| ctx.has_capability(cap), trigger)?;
+    }
     let env = envelope(
         ctx,
         command::AUTOMATION_REGISTER,
@@ -158,7 +169,7 @@ pub async fn register_automation(
         json!({
             "name": new.name,
             "profile_id": new.profile_id,
-            "worker_principal_id": new.worker_principal_id.to_string(),
+            "worker_principal_id": new.worker_principal_id.map(|u| u.to_string()),
             "book_id": new.book_id.map(|u| u.to_string()),
             "schedule_kind": new.schedule_kind.as_str(),
             "schedule": new.schedule,
@@ -522,6 +533,66 @@ pub async fn dispatch_due(
     .await
 }
 
+/// What the worker lane needs to know about the `AGENT_RUN` automation that
+/// authorised an `agent.run` job: whether it may still run, and the person it
+/// acts as. The job's input is a claim; this row is the authority.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriggerStanding {
+    pub automation_id: Uuid,
+    pub trigger: Trigger,
+    pub state: AutomationState,
+    pub cancel_requested: bool,
+    /// Whoever turned the trigger on last; `None` before the first activation.
+    pub run_as_user_id: Option<Uuid>,
+}
+
+impl TriggerStanding {
+    /// A trigger still lets runs it already queued run while it is ACTIVE, and
+    /// once it has spent its lifetime budget (EXHAUSTED: the last run is
+    /// queued with the state change). Suspended, disabled, cancelled and
+    /// unreviewed rows stop them, as does a pending cancel request.
+    pub fn runnable(&self) -> bool {
+        matches!(
+            self.state,
+            AutomationState::Active | AutomationState::Exhausted
+        ) && !self.cancel_requested
+    }
+}
+
+/// The standing of the `AGENT_RUN` automation `automation_id`, read for the
+/// worker lane under the worker's routing-verified context (like
+/// [`dispatch_due`]). `None` when no such row exists for this entity, or the
+/// row is not an agent run.
+pub async fn trigger_standing(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    automation_id: Uuid,
+) -> Result<Option<TriggerStanding>, EnterpriseError> {
+    let target = open_routing_target(registry, ctx.route()).await?;
+    let owned = ctx.clone();
+    let entity_id = ctx.entity_id();
+    routing::with_tenant_connection(registry, target, move |tx| {
+        Box::pin(async move {
+            verify_execution_binding(tx, &owned).await?;
+            let Some(row) = schedules::load_for_job(tx, &automation_id).await? else {
+                return Ok(None);
+            };
+            if row.entity_id != entity_id || row.action_kind != ActionKind::AgentRun {
+                return Ok(None);
+            }
+            let action = agent_triggers::parse_action(&row.action)?;
+            Ok(Some(TriggerStanding {
+                automation_id: row.automation_id,
+                trigger: action.trigger,
+                state: row.state,
+                cancel_requested: row.cancel_requested,
+                run_as_user_id: row.run_as_user_id,
+            }))
+        })
+    })
+    .await
+}
+
 /// Cancel a queued/running eval — flags the emitted job and lands the
 /// row CANCELLED in the same tx (`policy:manage`).
 pub async fn cancel_eval_run(
@@ -587,7 +658,8 @@ pub async fn get_eval_dataset(
         Box::pin(async move {
             match evals::get_dataset(tx, &entity_id, &dataset_id).await? {
                 Some(d) => {
-                    let cases = evals::list_cases(tx, &d.dataset_id, MAX_EVAL_CASES as i64).await?;
+                    let cases =
+                        evals::list_cases(tx, &d.dataset_id, None, MAX_EVAL_CASES as i64).await?;
                     Ok(Some(dataset_view(&d, cases.len())))
                 }
                 None => Ok(None),

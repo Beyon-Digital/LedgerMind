@@ -20,6 +20,12 @@
 //! 7. book-aware rows (`book_journals`, `book_journal_lines`) + the
 //!    transactional `book_heads` watermark;
 //! 8. `HandlerOutcome` carrying effects that name the produced rows.
+//!
+//! The same handler runs `journal.reverse` (roadmap phase 3c): the operation
+//! gate admits it, the plan is the exact mirror of the original journal built
+//! by [`super::reverse`] inside the transaction, the covering period's guard
+//! is taken here as the first lock (the envelope declares no scope for it),
+//! and the header is written with `reversal_of` set to the original.
 
 use std::collections::HashMap;
 
@@ -38,10 +44,11 @@ use crate::render::format_money;
 
 use super::error::PostingError;
 use super::plan::{self, PlanLine, PostingPlan};
+use super::reverse;
 use super::rows::{self, BookJournal, BookJournalLine};
 use super::service::{
-    BOOK_JOURNAL_EFFECT_KEY, BOOK_JOURNAL_KIND, JOURNAL_POST, LEDGER_EVENT_EFFECT_KEY,
-    LEDGER_EVENT_KIND,
+    BOOK_JOURNAL_EFFECT_KEY, BOOK_JOURNAL_KIND, JOURNAL_POST, JOURNAL_REVERSE,
+    LEDGER_EVENT_EFFECT_KEY, LEDGER_EVENT_KIND,
 };
 
 /// The handler — every error aborts the whole unit of work (the receipt's
@@ -50,24 +57,34 @@ pub async fn run(
     tx: &DatabaseTransaction,
     inv: Invocation,
 ) -> Result<HandlerOutcome, CommandError> {
-    // 1. Operation gate — only `journal.post` posts. Anything else routed
-    //    here is rejected, never silently recorded (handoff §6.6).
-    if inv.envelope.command_type != JOURNAL_POST {
-        return Err(PostingError::feature_unavailable("unmapped_command_type").into());
-    }
-    let scope = inv
-        .envelope
-        .posting
-        .clone()
-        .ok_or_else(|| CommandError::from(PostingError::forbidden("posting_scope_required")))?;
+    // 1. Operation gate — only `journal.post` and `journal.reverse` post.
+    //    Anything else routed here is rejected, never silently recorded
+    //    (handoff §6.6).
+    let reversing = match inv.envelope.command_type.as_str() {
+        JOURNAL_POST => false,
+        JOURNAL_REVERSE => true,
+        _ => return Err(PostingError::feature_unavailable("unmapped_command_type").into()),
+    };
+    // A post declares its scope; a reversal resolves its date in the
+    // transaction and so declares none.
+    let scope =
+        if reversing {
+            None
+        } else {
+            Some(inv.envelope.posting.clone().ok_or_else(|| {
+                CommandError::from(PostingError::forbidden("posting_scope_required"))
+            })?)
+        };
     let book_id = inv
         .envelope
         .effective_book(&inv.context)
         .ok_or_else(|| CommandError::from(PostingError::forbidden("book_unresolved")))?;
     // Posting targets exactly one book this era — the scope the UoW guarded
     // must be exactly that book (a wider scope cannot masquerade).
-    if scope.book_ids != [book_id] {
-        return Err(PostingError::forbidden("posting_scope_book_mismatch").into());
+    if let Some(scope) = &scope {
+        if scope.book_ids != [book_id] {
+            return Err(PostingError::forbidden("posting_scope_book_mismatch").into());
+        }
     }
 
     // 2. Book + period resolution through the P04 context.
@@ -91,23 +108,45 @@ pub async fn run(
         ))
         .into());
     }
-    let periods = context::period_guard_for(tx, &scope.book_ids, &scope.accounting_date).await?;
-    let period = evaluate_covering(&periods, book_id, &scope.accounting_date)?;
+    // A reversal reads its original now: the target date is the request's or
+    // the default the original's period decides.
+    let (accounting_date, original) = match &scope {
+        Some(scope) => (scope.accounting_date, None),
+        None => {
+            let request = reverse::decode_request(&inv.envelope.payload)?;
+            let prepared = reverse::load(tx, book_id, inv.context.entity_id(), &request).await?;
+            (prepared.date, Some(prepared))
+        }
+    };
+    let periods = context::period_guard_for(tx, &[book_id], &accounting_date).await?;
+    if reversing {
+        reverse::ensure_open(&periods, book_id, &accounting_date)?;
+    }
+    let period = evaluate_covering(&periods, book_id, &accounting_date)?;
 
     // 3. Functional currency + plan validation.
     let profile = context::get_entity_profile(tx, inv.context.entity_id())
         .await?
         .ok_or_else(|| PostingError::dependency("entity_profile_missing"))?;
-    let plan = plan::decode(&inv.envelope.payload, &profile.functional_currency)?;
-    if plan.book_id != book_id {
-        return Err(PostingError::forbidden("plan_book_mismatch").into());
-    }
-    if plan.accounting_date != scope.accounting_date {
-        return Err(PostingError::forbidden("plan_date_mismatch").into());
-    }
+    let plan = match &original {
+        Some(prepared) => reverse::mirror(prepared, book_id, &profile.functional_currency)?,
+        None => {
+            let plan = plan::decode(&inv.envelope.payload, &profile.functional_currency)?;
+            if plan.book_id != book_id {
+                return Err(PostingError::forbidden("plan_book_mismatch").into());
+            }
+            if plan.accounting_date != accounting_date {
+                return Err(PostingError::forbidden("plan_date_mismatch").into());
+            }
+            plan
+        }
+    };
 
     // 4. Accounts (existing + active + allowed) and dimension sets.
     let accounts = resolve_accounts(tx, &plan).await?;
+    if let Some(prepared) = &original {
+        reverse::verify_accounts(prepared, &accounts)?;
+    }
     verify_dimension_sets(tx, inv.context.entity_id(), &plan).await?;
 
     // 5. Business-aggregate locks, in the documented sorted order *before*
@@ -129,6 +168,7 @@ pub async fn run(
     lock_accounts_sorted(tx, &accounts).await?;
 
     // 6. The bridge — deterministic identities, then the native commit.
+    let reversal_of = original.as_ref().map(|p| p.original.id);
     let journal_id = digest::effect_identity(&inv.command_id, BOOK_JOURNAL_EFFECT_KEY);
     let event_effect_id = digest::effect_identity(&inv.command_id, LEDGER_EVENT_EFFECT_KEY);
     let outcome = ledger::command::commit(
@@ -138,7 +178,7 @@ pub async fn run(
             command_type: ledger::projections::BOOK_JOURNAL_ENTRY.to_string(),
             aggregate_id: journal_id,
             expected_version: 0,
-            raw_json_payload: event_payload(&plan, &accounts).to_string(),
+            raw_json_payload: event_payload(&plan, &accounts, reversal_of).to_string(),
             execution_id: Some(event_effect_id),
         },
     )
@@ -167,11 +207,11 @@ pub async fn run(
             entity_id: inv.context.entity_id(),
             fiscal_period_id: period.id,
             head_seq: head,
-            accounting_date: scope.accounting_date,
+            accounting_date,
             description: plan.description.clone(),
             source_event_id: event_id,
             command_id: inv.command_id,
-            reversal_of: None,
+            reversal_of,
         },
     )
     .await?;
@@ -194,17 +234,20 @@ pub async fn run(
 
     // 8. Outcome — effects name the produced rows; the receipt stores the
     //    journal identity + commit-ordered number verbatim.
-    let result = serde_json::json!({
+    let mut result = serde_json::json!({
         "journal_id": journal_id.to_string(),
         "journal_number": head,
         "event_id": event_id.to_string(),
         "book_id": book_id.to_string(),
         "fiscal_period_id": period.id.to_string(),
-        "accounting_date": scope.accounting_date.to_db_string(),
+        "accounting_date": accounting_date.to_db_string(),
         "committed_version": outcome.dynamic_version,
         "deduplicated": outcome.deduplicated,
         "lines": plan.lines.len(),
     });
+    if let Some(original) = reversal_of {
+        result["reversal_of"] = serde_json::json!(original.to_string());
+    }
     let effects = vec![
         NewEffect {
             effect_kind: LEDGER_EVENT_KIND.into(),
@@ -225,7 +268,7 @@ pub async fn run(
             result_ref: Some(journal_id.to_string()),
         },
     ];
-    let business_ids = vec![
+    let mut business_ids = vec![
         BusinessId {
             kind: "journal".into(),
             id: journal_id.to_string(),
@@ -235,17 +278,27 @@ pub async fn run(
             id: head.to_string(),
         },
     ];
+    if let Some(original) = reversal_of {
+        business_ids.push(BusinessId {
+            kind: "reversal_of".into(),
+            id: original.to_string(),
+        });
+    }
     let mut o = uow::succeeded(result, business_ids, effects);
     o.state_before_digest = Some(digest::sha256_hex(&format!(
         "book:{book_id}:head:{}",
         head - 1
     )));
     o.state_after_digest = Some(digest::sha256_hex(&format!("book:{book_id}:head:{head}")));
-    o.audit_detail = Some(serde_json::json!({
+    let mut audit_detail = serde_json::json!({
         "journal_id": journal_id.to_string(),
         "head_seq": head,
         "event_id": event_id.to_string(),
-    }));
+    });
+    if let Some(original) = reversal_of {
+        audit_detail["reversal_of"] = serde_json::json!(original.to_string());
+    }
+    o.audit_detail = Some(audit_detail);
     Ok(o)
 }
 
@@ -429,8 +482,9 @@ async fn verify_dimension_sets(
 fn event_payload(
     plan: &PostingPlan,
     accounts: &HashMap<String, (Uuid, String, String)>,
+    reversal_of: Option<Uuid>,
 ) -> serde_json::Value {
-    serde_json::json!({
+    let mut payload = serde_json::json!({
         "description": plan.description,
         "value_date": plan.accounting_date.to_db_string(),
         "lines": plan.lines.iter().map(|l| {
@@ -447,7 +501,12 @@ fn event_payload(
             }
             line
         }).collect::<Vec<_>>(),
-    })
+    });
+    // The immutable history row records the link a reversal's header carries.
+    if let Some(original) = reversal_of {
+        payload["reversal_of"] = serde_json::json!(original.to_string());
+    }
+    payload
 }
 
 /// One `book_journal_lines` row — deterministic line identity, both

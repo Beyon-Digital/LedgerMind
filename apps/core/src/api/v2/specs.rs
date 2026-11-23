@@ -537,13 +537,28 @@ pub fn decode_journalposting_v(
     })
 }
 
+/// `journal.reverse` payload: the journal, and optionally a date in an open
+/// period and a description. The command's idempotency key is the request's.
+pub fn decode_journal_reverse(
+    c: &wire::Cmd<'_>,
+) -> Result<crate::finance::posting::ReverseJournal, ApiErr> {
+    Ok(crate::finance::posting::ReverseJournal {
+        idempotency_key: c.key().to_string(),
+        journal_id: c.uuid("journal_id")?,
+        accounting_date: c.opt_date("accounting_date")?,
+        description: c.opt_string("description")?,
+        correlation_id: None,
+        causation_id: None,
+    })
+}
+
 pub fn decode_newautomation_v(
     v: &Value,
 ) -> Result<crate::finance::copilot::enterprise::NewAutomation, ApiErr> {
     Ok(crate::finance::copilot::enterprise::NewAutomation {
         name: string_field(v, "name")?,
         profile_id: string_field(v, "profile_id")?,
-        worker_principal_id: uuid_field(v, "worker_principal_id")?,
+        worker_principal_id: opt_uuid_field(v, "worker_principal_id")?,
         book_id: opt_uuid_field(v, "book_id")?,
         schedule_kind: enum_field::<crate::finance::copilot::enterprise::ScheduleKind>(
             v,
@@ -1507,6 +1522,46 @@ pub fn decode_cancelreplacespec(
     decode_cancelreplacespec_v(c.payload)
 }
 
+/// A line's optional `tax_choice` (`NO_TAX`) and `tax_reason`.
+fn decode_line_tax_intent(
+    v: &Value,
+) -> Result<crate::finance::commercial::documents::types::LineTaxIntent, ApiErr> {
+    Ok(
+        crate::finance::commercial::documents::types::LineTaxIntent {
+            choice: opt_string_field(v, "tax_choice")?
+                .map(|c| {
+                    crate::finance::commercial::documents::types::TaxChoiceSpec::parse(&c)
+                        .ok_or_else(|| ApiErr::invalid_field("tax_choice", "expected_no_tax"))
+                })
+                .transpose()?,
+            reason: opt_string_field(v, "tax_reason")?,
+            carry: None,
+        },
+    )
+}
+
+/// A draft's optional `tax_date` and `place_of_supply` (`{value, reason}`).
+fn decode_header_tax_intent(
+    v: &Value,
+) -> Result<crate::finance::commercial::documents::types::HeaderTaxIntent, ApiErr> {
+    Ok(
+        crate::finance::commercial::documents::types::HeaderTaxIntent {
+            tax_date: opt_date_field(v, "tax_date")?,
+            place_of_supply: opt_value_field(v, "place_of_supply")?
+                .map(|p| {
+                    Ok::<_, ApiErr>(
+                        crate::finance::commercial::documents::types::PosOverrideSpec {
+                            value: string_field(&p, "value")?,
+                            reason: opt_string_field(&p, "reason")?,
+                        },
+                    )
+                })
+                .transpose()
+                .map_err(|e| e.field("place_of_supply"))?,
+        },
+    )
+}
+
 pub fn decode_draftlinespec_v(
     v: &Value,
 ) -> Result<crate::finance::commercial::documents::types::DraftLineSpec, ApiErr> {
@@ -1526,6 +1581,7 @@ pub fn decode_draftlinespec_v(
             account_id: opt_uuid_field(v, "account_id")?,
             dimension_set_id: opt_uuid_field(v, "dimension_set_id")?,
             source_line_ref: opt_string_field(v, "source_line_ref")?,
+            tax: decode_line_tax_intent(v)?,
         },
     )
 }
@@ -1603,6 +1659,7 @@ pub fn decode_draftspec_v(
         memo: string_field(v, "memo")?,
         source_channel: string_field(v, "source_channel")?,
         lines: list_field(v, "lines", decode_draftlinespec_v)?,
+        tax: decode_header_tax_intent(v)?,
     })
 }
 
@@ -1623,7 +1680,23 @@ pub fn decode_fulfillspec_v(
             v, "state",
         )?,
         quantity_fulfilled: decimal_field(v, "quantity_fulfilled")?,
+        lines: opt_list_field(v, "lines", decode_fulfilllinespec_v)?.unwrap_or_default(),
+        warehouse_id: opt_uuid_field(v, "warehouse_id")?,
+        location_id: opt_uuid_field(v, "location_id")?,
+        delivery_date: opt_date_field(v, "delivery_date")?,
+        book_id: opt_uuid_field(v, "book_id")?,
     })
+}
+
+pub fn decode_fulfilllinespec_v(
+    v: &Value,
+) -> Result<crate::finance::commercial::documents::types::FulfillLineSpec, ApiErr> {
+    Ok(
+        crate::finance::commercial::documents::types::FulfillLineSpec {
+            line_id: uuid_field(v, "line_id")?,
+            qty: decimal_field(v, "qty")?,
+        },
+    )
 }
 
 #[allow(dead_code)]
@@ -1722,6 +1795,7 @@ pub fn decode_updatedraftspec_v(
                 .map_err(|e: ApiErr| e.field("doc_discount_amount"))?,
             memo: opt_string_field(v, "memo")?,
             lines: opt_list_field(v, "lines", decode_draftlinespec_v)?,
+            tax: decode_header_tax_intent(v)?,
         },
     )
 }
@@ -3126,6 +3200,9 @@ pub fn decode_inventory_types_adjustmentspec_v(
         book_id: uuid_field(v, "book_id")?,
         source_document_id: opt_uuid_field(v, "source_document_id")?,
         source_movement_id: opt_uuid_field(v, "source_movement_id")?,
+        expected_balance_version: opt_i64_field(v, "expected_balance_version")?,
+        reason: opt_string_field(v, "reason")?,
+        slot: None,
     })
 }
 
@@ -3169,6 +3246,7 @@ pub fn decode_inventory_types_issuespec_v(
         source_line_id: opt_uuid_field(v, "source_line_id")?,
         is_return: bool_field(v, "is_return")?,
         offset_account_number: opt_string_field(v, "offset_account_number")?,
+        slot: None,
     })
 }
 
@@ -3271,6 +3349,9 @@ pub fn decode_receiptspec_v(
         source_document_id: opt_uuid_field(v, "source_document_id")?,
         source_line_id: opt_uuid_field(v, "source_line_id")?,
         is_return: bool_field(v, "is_return")?,
+        exact_value: None,
+        source_movement_id: None,
+        slot: None,
     })
 }
 
@@ -3979,11 +4060,17 @@ pub fn decode_stockreceivespec_v(
     Ok(
         crate::finance::procurement::matching::types::StockReceiveSpec {
             receipt_id: uuid_field(v, "receipt_id")?,
-            warehouse_id: uuid_field(v, "warehouse_id")?,
+            warehouse_id: opt_uuid_field(v, "warehouse_id")?,
             book_id: uuid_field(v, "book_id")?,
             accounting_date: date_field(v, "accounting_date")?,
             offset_account_number: string_field(v, "offset_account_number")?,
             lines: list_field(v, "lines", decode_stockreceivelinespec_v)?,
+            accrue_only: opt_list_field(v, "accrue_only", |x| match x {
+                Value::String(s) => Uuid::parse_str(s.trim())
+                    .map_err(|_| ApiErr::invalid_field("accrue_only", "invalid_uuid")),
+                _ => Err(ApiErr::invalid_field("accrue_only", "expected_string")),
+            })?
+            .unwrap_or_default(),
         },
     )
 }
@@ -4243,6 +4330,26 @@ pub fn decode_receiptrecordspec(
     c: &wire::Cmd<'_>,
 ) -> Result<crate::finance::procurement::types::ReceiptRecordSpec, ApiErr> {
     decode_receiptrecordspec_v(c.payload)
+}
+
+pub fn decode_receiptreceivespec_v(
+    v: &Value,
+) -> Result<crate::finance::procurement::types::ReceiptReceiveSpec, ApiErr> {
+    Ok(crate::finance::procurement::types::ReceiptReceiveSpec {
+        record: decode_receiptrecordspec_v(v)?,
+        warehouse_id: opt_uuid_field(v, "warehouse_id")?,
+        location_id: opt_uuid_field(v, "location_id")?,
+        book_id: uuid_field(v, "book_id")?,
+        grni_account_number: opt_string_field(v, "grni_account_number")?,
+        stock_adjustment_account_number: opt_string_field(v, "stock_adjustment_account_number")?,
+    })
+}
+
+#[allow(dead_code)]
+pub fn decode_receiptreceivespec(
+    c: &wire::Cmd<'_>,
+) -> Result<crate::finance::procurement::types::ReceiptReceiveSpec, ApiErr> {
+    decode_receiptreceivespec_v(c.payload)
 }
 
 pub fn decode_receiptlinespec_v(

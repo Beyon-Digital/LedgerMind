@@ -76,8 +76,36 @@ toolchain:
   `MEDIA_STORAGE_ROOT`, `MEDIA_CONTAINER` (default `media`),
   `MEDIA_MAX_UPLOAD_BYTES` (default 25MiB).
   Optional: `FINANCE_SECRETS_KEY` (32-byte base64) enables the bank-detail
-  vault (`commercial.bank_detail.store`); unset, storing fails closed. Importing
-  `core_lib` needs none of these; starting the binary does.
+  vault (`commercial.bank_detail.store`); unset, storing fails closed.
+  Optional email-in (2c-9, worker IMAP pull, off unless
+  `INBOUND_EMAIL_IMAP_HOST` is set): `INBOUND_EMAIL_ADDRESS` (the mailbox;
+  each workspace's address is `<local>+<token>@<domain>`, also read by the
+  API to show it), `INBOUND_EMAIL_IMAP_{HOST,PORT,USER,PASSWORD,MAILBOX}`
+  (implicit TLS, port default 993, mailbox default `INBOX`),
+  `INBOUND_EMAIL_AUTHSERV_ID` (the receiving provider's authserv-id, the only
+  `Authentication-Results` writer trusted), `INBOUND_EMAIL_POLL_SECS`
+  (10-3600, default 60). With the host set, a missing or bad variable stops
+  `core-worker` at boot, as does combining it with `FINANCE_WORKER_TENANTS`;
+  it also needs the media backend.
+  Optional live model evals (2e-6, `core-worker` only, off by default):
+  `LEDGERMIND_EVAL_LIVE` (`1`/`true`/`yes`/`on` binds the live adapter to the
+  platform provider; anything else ends every eval run FAILED
+  `eval_model_unbound`), `LEDGERMIND_EVAL_LIVE_TENANTS` (UUID CSV of the
+  workspaces allowed live calls; unset = none, `eval_live_not_enabled_for_tenant`;
+  unparsable = every run `eval_live_tenants_invalid`). Live mode needs
+  `FINANCE_WORKER_LEASE_MS` >= 120000, else every run ends
+  `eval_lease_too_short` (a startup warning names the lease). The other
+  refusals are `eval_provider_unconfigured`, `eval_provider_mismatch` (the run's
+  provider must be the `provider_id` `GET /api/v1/copilot/models` lists),
+  `eval_model_not_in_catalog`, `eval_case_question_missing` and
+  `eval_model_build_failed`. `LEDGERMIND_EVAL_TENANT_DAILY_TOKENS` (API;
+  positive integer, default 10000000) caps a workspace's eval tokens over a
+  rolling 24 hours (queued and running runs hold their whole `max_tokens`
+  whatever their age): queueing past it is FORBIDDEN `eval_tenant_ceiling:<n>`.
+  Every worker registers the eval job, so every `core-worker` that can claim a
+  workspace's jobs needs the same eval settings.
+  Runbook: `docs/finance-os/operations/live-evals.md`.
+  Importing `core_lib` needs none of these; starting the binary does.
 
 - REST perimeter post-HC11: financial routes are the canonical
   `/api/v2/finance/*` (commands `/api/v2/finance/ops`, typed reads
@@ -97,6 +125,23 @@ toolchain:
   `TOOL_INVOKED` before dispatch; ledger effects still pass through
   `command_gate`, which forwards journal actions to `act_gate::submit_journal`
   (canonical-only since HC11).
+- Triggered agent runs (`agent.run`) run in the worker, never in an API
+  process. `copilot/conversations/lane.rs` is a `core-worker` lane
+  (`standard_host`) that claims `agent.run` jobs (a first job creates the run, a
+  continuation `{run_id}` resumes it after an approval, rejection or expiry),
+  holds each lease with a 15 s heartbeat and drops the execution if it is lost,
+  and returns from a pass without waiting for the model. A job reclaimed after a
+  crash finds its run `running` and ends it `interrupted`; a model turn is never
+  replayed. `agent.run` rows are excluded from every tenant-wide live-lease
+  counter (generic, banking, migration) and from the unfiltered claim. Env, read
+  next to `FINANCE_WORKER_*` and validated at boot: `FINANCE_AGENT_RUN_CONCURRENCY`
+  (default 2, 1..=8, whole process), `FINANCE_AGENT_RUN_TENANT_CONCURRENCY`
+  (default 1, 1..=the process limit) and `FINANCE_AGENT_RUN_DRAIN_SECS` (default
+  30, 0..=300): a stopping `core-worker` (and `--once`) waits that long for runs
+  in flight, then fails the rest as `interrupted` and finalises their jobs.
+  Tests that need a scripted model build the host with
+  `jobs::standard_host_with_runner`.
+
 - Tax packs are runtime data (`.kiro/specs/tax-runtime-packs/`): `apps/core/src/tax/store.rs`
   maps a pack to extension `COUNTRY_PACK` rows (`tax.<family>.<jurisdiction>`) and
   seeds the six bundled packs per entity through the registry's own gates. Tax
@@ -206,8 +251,9 @@ checkboxes and append dated Progress Log entries as you implement.
 ESLint runs with `--max-warnings=0`; Prettier has `format` check scripts per
 JS/TS package. Visual language follows the shared design specification
 (`/Users/jai/.agents/DESIGN.md`, ADR-0012); `docs/ui-spec.md` is superseded for
-appearance but still describes navigation and Copilot behaviour (tabular
-numerals for financial figures, status never conveyed by colour alone).
+appearance, and its shell, navigation and Copilot sections are retired in favour
+of `.kiro/specs/ai-first-surface/` (tabular numerals for financial figures,
+status never conveyed by colour alone).
 
 Web styling migration (ADR-0012): new screens use Tailwind utilities and the
 Radix-based primitives from `@finops/ui/primitives`; legacy CSS stays

@@ -20,6 +20,9 @@ pub struct ContextParts<'a> {
     pub summary: Option<&'a str>,
     /// The rendered memory block (PR-6), if any.
     pub memory: Option<&'a str>,
+    /// The record section for the run's own message (`record_context::render`),
+    /// if the person had records open.
+    pub record: Option<&'a str>,
 }
 
 /// The fixed opening of the context turn.
@@ -149,6 +152,9 @@ pub fn context_turn(parts: &ContextParts<'_>) -> Option<String> {
     if let Some(memory) = parts.memory.filter(|s| !s.trim().is_empty()) {
         blocks.push(memory.to_string());
     }
+    if let Some(record) = parts.record.filter(|s| !s.trim().is_empty()) {
+        blocks.push(record.to_string());
+    }
     if blocks.is_empty() {
         return None;
     }
@@ -170,6 +176,7 @@ mod tests {
         let turn = context_turn(&ContextParts {
             summary: Some("we talked about rent"),
             memory: None,
+            record: None,
         })
         .unwrap();
         assert!(turn.starts_with(CONTEXT_PREAMBLE));
@@ -178,12 +185,37 @@ mod tests {
         );
         assert!(context_turn(&ContextParts {
             summary: None,
-            memory: None
+            memory: None,
+            record: None,
         })
         .is_none());
         assert!(context_turn(&ContextParts {
             summary: Some("   "),
-            memory: None
+            memory: None,
+            record: None,
+        })
+        .is_none());
+    }
+
+    #[test]
+    fn the_record_section_rides_in_the_context_turn_and_never_in_the_system_string() {
+        let system = system_prompt(&PromptParts {
+            mode: RunMode::Act,
+            profile: None,
+        });
+        assert!(!system.contains("<record"));
+        let turn = context_turn(&ContextParts {
+            summary: None,
+            memory: None,
+            record: Some("RECORD-SECTION"),
+        })
+        .unwrap();
+        assert!(turn.starts_with(CONTEXT_PREAMBLE));
+        assert!(turn.ends_with("RECORD-SECTION"));
+        assert!(context_turn(&ContextParts {
+            summary: None,
+            memory: None,
+            record: Some("  "),
         })
         .is_none());
     }
@@ -224,6 +256,142 @@ mod tests {
         });
         assert!(s.contains("<workspace_profile>"));
         assert!(s.contains("never overrides tool results"));
+    }
+
+    // Property 4: rule text stays out of the model. For generated policy sets
+    // (rule keys, rule names, caps, the routine rule) and run modes, the
+    // assembled system string and the context turn contain no rule name, rule
+    // key or cap amount; the workspace profile names only the preset and its
+    // revision.
+    // Validates: Requirements 3.5
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
+
+        #[test]
+        fn rule_text_never_reaches_the_model(
+            ids in prop::collection::vec(1u32..10_000, 0..4),
+            routine in any::<bool>(),
+            cap in (1_000_001i64..99_999_999, 0u32..=4),
+            revision in 1i32..50,
+            mode in prop::sample::select(vec![RunMode::Ask, RunMode::Analyze, RunMode::Act]),
+            summary in "[a-z ]{0,60}",
+        ) {
+            use crate::copilot::conversations::context::{autonomy_line, ProfileBlock};
+            use crate::finance::copilot::presets::routine_on_its_own;
+            use crate::finance::workflow::types::{
+                NewPolicyRule, PolicyEffect, PolicyRuleRow, PolicySetRow, PolicySetStatus,
+            };
+            use crate::render::format_money;
+
+            let mut keys: Vec<String> = ids.iter().map(|n| format!("zqkey{n}-rule")).collect();
+            let names: Vec<String> = ids.iter().map(|n| format!("ZQ Rule Name {n} for Acme")).collect();
+            let cap = rust_decimal::Decimal::new(cap.0, cap.1);
+            let cap_texts = [format_money(&cap), cap.to_string()];
+            let row = |key: &str, name: &str, ordinal: i32, effect: PolicyEffect, condition: serde_json::Value| PolicyRuleRow {
+                rule_id: uuid::Uuid::nil(),
+                policy_set_id: uuid::Uuid::nil(),
+                ordinal,
+                effect,
+                rule_key: key.to_string(),
+                name: name.to_string(),
+                condition,
+                approval_spec: None,
+                created_at: None,
+            };
+            let mut rules: Vec<PolicyRuleRow> = keys
+                .iter()
+                .zip(&names)
+                .enumerate()
+                .map(|(i, (key, name))| row(key, name, 10 + i as i32, PolicyEffect::RequireApproval, serde_json::json!([])))
+                .collect();
+            if routine {
+                // The real preset: its rule keys and its cap are exactly what
+                // must stay out of the model, whether or not the set is Routine.
+                let built = routine_on_its_own(&format_money(&cap), "INR").expect("preset");
+                for rule in built.rules {
+                    keys.push(rule.rule_key.clone());
+                    rules.push(row(&rule.rule_key, &rule.name, rule.ordinal, rule.effect, rule.condition));
+                }
+            }
+            rules.sort_by_key(|r| (r.ordinal, r.rule_key.clone()));
+            let stored: Vec<NewPolicyRule> = rules
+                .iter()
+                .map(|r| NewPolicyRule {
+                    rule_key: r.rule_key.clone(),
+                    name: r.name.clone(),
+                    ordinal: r.ordinal,
+                    effect: r.effect,
+                    condition: r.condition.clone(),
+                    approval_spec: None,
+                })
+                .collect();
+            let set = PolicySetRow {
+                policy_set_id: uuid::Uuid::nil(),
+                entity_id: uuid::Uuid::nil(),
+                name: "default".into(),
+                revision,
+                status: PolicySetStatus::Active,
+                description: None,
+                default_effect: PolicyEffect::RequireApproval,
+                rules_digest: crate::finance::workflow::policy::rules_digest(&stored),
+                created_by: serde_json::Value::Null,
+                created_at: None,
+                row_version: 1,
+            };
+
+            let profile = ProfileBlock {
+                workspace_name: Some("Acme".into()),
+                autonomy: Some(autonomy_line(&set, &rules)),
+                ..ProfileBlock::default()
+            }
+            .render();
+            let system = system_prompt(&PromptParts { mode, profile: Some(&profile) });
+            let turn = context_turn(&ContextParts { summary: Some(&summary), memory: None, record: None })
+                .unwrap_or_default();
+            // The record context leg: an AI action's log entry carries the rule
+            // in words for people, and the model's block of that action never
+            // reads it (requirement 7.5, "not the rule text").
+            let rule_text = format!(
+                "Held: {}; allowed up to {} by {}",
+                names.first().cloned().unwrap_or_default(),
+                cap_texts[0],
+                keys.first().cloned().unwrap_or_default(),
+            );
+            let entry = serde_json::json!({
+                "operation_words": "Post a journal",
+                "headline": "Post a journal for rent",
+                "outcome_words": "Held and waiting",
+                "at": "2026-11-20T09:00:00+00:00",
+                "rule": {
+                    "outcome_words": "Held",
+                    "rule_words": rule_text,
+                    "text": rule_text,
+                },
+                "readable": null,
+            });
+            let action = crate::copilot::conversations::record_context::block(
+                crate::copilot::conversations::record_context::Kind::AiAction,
+                "00000000-0000-4000-8000-000000000001",
+                &crate::copilot::conversations::record_context::ai_action_row(&entry),
+            );
+            let with_record = context_turn(&ContextParts {
+                summary: Some(&summary),
+                memory: None,
+                record: Some(&action),
+            })
+            .unwrap_or_default();
+            for text in [&system, &turn, &with_record] {
+                for key in &keys {
+                    prop_assert!(!text.contains(key.as_str()), "rule key {key} reached the model");
+                }
+                for name in &names {
+                    prop_assert!(!text.contains(name.as_str()), "rule name {name} reached the model");
+                }
+                for amount in &cap_texts {
+                    prop_assert!(!text.contains(amount.as_str()), "cap {amount} reached the model");
+                }
+            }
+        }
     }
 
     // Property 8: a data block always has exactly one opening and one closing

@@ -164,6 +164,16 @@ pub const WORKER_TENANTS_ENV: &str = "FINANCE_WORKER_TENANTS";
 pub const WORKER_DISABLED_CONNECTORS_ENV: &str = "FINANCE_WORKER_DISABLED_CONNECTORS";
 /// Readiness freshness window for `--check-readiness` (default 15000).
 pub const WORKER_READY_MAX_AGE_MS_ENV: &str = "FINANCE_WORKER_READY_MAX_AGE_MS";
+/// Most triggered agent runs one worker process drives at once (default 2,
+/// 1..=8). Each is a model conversation that can think for minutes, so this is
+/// separate from the claim limits above.
+pub const AGENT_RUN_CONCURRENCY_ENV: &str = "FINANCE_AGENT_RUN_CONCURRENCY";
+/// Most of those one workspace may hold at once (default 1, 1..=the process
+/// limit), so one workspace's burst cannot take every slot.
+pub const AGENT_RUN_TENANT_CONCURRENCY_ENV: &str = "FINANCE_AGENT_RUN_TENANT_CONCURRENCY";
+/// Seconds a stopping worker waits for runs in flight before it fails them as
+/// interrupted (default 30, 0..=300).
+pub const AGENT_RUN_DRAIN_SECS_ENV: &str = "FINANCE_AGENT_RUN_DRAIN_SECS";
 
 /// Kill switch for the sole-approver separation-of-duties waiver
 /// (`finance::workflow::approval`). Enabled by default; `0`, `false`, `off`
@@ -282,6 +292,230 @@ impl WorkerSettings {
             disabled_connectors,
             ready_max_age_ms: parse_u64(WORKER_READY_MAX_AGE_MS_ENV, 15_000)?,
         })
+    }
+}
+
+/// Email-in (2c-9): the deployment's mailbox address. The API shows each
+/// workspace's sub-address from it; unset, email-in is off.
+pub const INBOUND_EMAIL_ADDRESS_ENV: &str = "INBOUND_EMAIL_ADDRESS";
+/// The IMAP host the worker pulls; unset, the worker runs no email-in.
+pub const INBOUND_EMAIL_IMAP_HOST_ENV: &str = "INBOUND_EMAIL_IMAP_HOST";
+/// IMAP port with implicit TLS (default 993).
+pub const INBOUND_EMAIL_IMAP_PORT_ENV: &str = "INBOUND_EMAIL_IMAP_PORT";
+pub const INBOUND_EMAIL_IMAP_USER_ENV: &str = "INBOUND_EMAIL_IMAP_USER";
+pub const INBOUND_EMAIL_IMAP_PASSWORD_ENV: &str = "INBOUND_EMAIL_IMAP_PASSWORD";
+/// The folder to read (default `INBOX`).
+pub const INBOUND_EMAIL_IMAP_MAILBOX_ENV: &str = "INBOUND_EMAIL_IMAP_MAILBOX";
+/// The receiving provider's authserv-id: the only `Authentication-Results`
+/// writer email-in trusts.
+pub const INBOUND_EMAIL_AUTHSERV_ID_ENV: &str = "INBOUND_EMAIL_AUTHSERV_ID";
+/// Seconds between two pulls (10 to 3600, default 60).
+pub const INBOUND_EMAIL_POLL_SECS_ENV: &str = "INBOUND_EMAIL_POLL_SECS";
+
+/// The validated email-in mailbox address, or `None` when email-in is off.
+pub fn inbound_email_address_from_env(
+) -> Result<Option<crate::finance::evidence::inbound_email::InboundAddress>, PersistenceConfigError>
+{
+    parse_inbound_address(std::env::var(INBOUND_EMAIL_ADDRESS_ENV).ok().as_deref())
+}
+
+fn parse_inbound_address(
+    raw: Option<&str>,
+) -> Result<Option<crate::finance::evidence::inbound_email::InboundAddress>, PersistenceConfigError>
+{
+    match raw.map(str::trim).filter(|v| !v.is_empty()) {
+        None => Ok(None),
+        Some(v) => crate::finance::evidence::inbound_email::InboundAddress::parse(v)
+            .map(Some)
+            .ok_or_else(|| PersistenceConfigError::new(INBOUND_EMAIL_ADDRESS_ENV)),
+    }
+}
+
+/// The worker's email-in connector settings. Off (`None`) unless
+/// `INBOUND_EMAIL_IMAP_HOST` is set; once it is, every other required
+/// variable must be valid or the worker refuses to start.
+#[derive(Clone)]
+pub struct InboundEmailSettings {
+    pub address: crate::finance::evidence::inbound_email::InboundAddress,
+    pub imap: crate::finance::evidence::inbound_email::imap::ImapConfig,
+    pub authserv_id: String,
+    pub poll_secs: u64,
+}
+
+impl fmt::Debug for InboundEmailSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InboundEmailSettings")
+            .field("address", &self.address)
+            .field("imap", &self.imap)
+            .field("authserv_id", &self.authserv_id)
+            .field("poll_secs", &self.poll_secs)
+            .finish()
+    }
+}
+
+impl InboundEmailSettings {
+    pub fn from_env() -> Result<Option<InboundEmailSettings>, PersistenceConfigError> {
+        Self::parse(|name| std::env::var(name).ok())
+    }
+
+    /// Validate from a variable reader (`None` or blank is unset).
+    pub fn parse(
+        read: impl Fn(&str) -> Option<String>,
+    ) -> Result<Option<InboundEmailSettings>, PersistenceConfigError> {
+        let get = |name: &str| {
+            read(name)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        let Some(host) = get(INBOUND_EMAIL_IMAP_HOST_ENV) else {
+            return Ok(None);
+        };
+        let need = |name: &str| get(name).ok_or_else(|| PersistenceConfigError::new(name));
+        let address = parse_inbound_address(Some(&need(INBOUND_EMAIL_ADDRESS_ENV)?))?
+            .ok_or_else(|| PersistenceConfigError::new(INBOUND_EMAIL_ADDRESS_ENV))?;
+        if host.len() > 253 || host.contains(|c: char| c.is_whitespace() || c == '/') {
+            return Err(PersistenceConfigError::new(INBOUND_EMAIL_IMAP_HOST_ENV));
+        }
+        let port = match get(INBOUND_EMAIL_IMAP_PORT_ENV) {
+            None => 993,
+            Some(v) => v
+                .parse::<u16>()
+                .ok()
+                .filter(|p| *p > 0)
+                .ok_or_else(|| PersistenceConfigError::new(INBOUND_EMAIL_IMAP_PORT_ENV))?,
+        };
+        let user = need(INBOUND_EMAIL_IMAP_USER_ENV)?;
+        // The password is used as given (only blank counts as unset).
+        let password = read(INBOUND_EMAIL_IMAP_PASSWORD_ENV)
+            .filter(|v| !v.trim().is_empty())
+            .ok_or_else(|| PersistenceConfigError::new(INBOUND_EMAIL_IMAP_PASSWORD_ENV))?;
+        let mailbox = get(INBOUND_EMAIL_IMAP_MAILBOX_ENV).unwrap_or_else(|| "INBOX".to_string());
+        if mailbox.len() > 100 || mailbox.contains(['"', '\r', '\n', '\\']) {
+            return Err(PersistenceConfigError::new(INBOUND_EMAIL_IMAP_MAILBOX_ENV));
+        }
+        let authserv_id = need(INBOUND_EMAIL_AUTHSERV_ID_ENV)?;
+        if authserv_id.len() > 255 || authserv_id.contains(|c: char| c.is_whitespace() || c == ';')
+        {
+            return Err(PersistenceConfigError::new(INBOUND_EMAIL_AUTHSERV_ID_ENV));
+        }
+        let poll_secs = match get(INBOUND_EMAIL_POLL_SECS_ENV) {
+            None => 60,
+            Some(v) => v
+                .parse::<u64>()
+                .ok()
+                .filter(|s| (10..=3600).contains(s))
+                .ok_or_else(|| PersistenceConfigError::new(INBOUND_EMAIL_POLL_SECS_ENV))?,
+        };
+        Ok(Some(InboundEmailSettings {
+            address,
+            imap: crate::finance::evidence::inbound_email::imap::ImapConfig {
+                host,
+                port,
+                user,
+                password,
+                mailbox,
+            },
+            authserv_id,
+            poll_secs,
+        }))
+    }
+}
+
+/// The worker lane for triggered agent runs: how many it drives at once and
+/// how long a stopping process waits for them. Validated like the rest of the
+/// worker's env block, so a bad value stops the process at boot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AgentRunSettings {
+    /// Runs in flight across the whole process.
+    pub concurrency: usize,
+    /// Runs in flight for one workspace.
+    pub tenant_concurrency: usize,
+    /// Seconds a stopping process waits before it fails runs as interrupted.
+    pub drain_secs: u64,
+}
+
+impl AgentRunSettings {
+    pub const MAX_CONCURRENCY: usize = 8;
+    pub const MAX_DRAIN_SECS: u64 = 300;
+    pub const DEFAULT: AgentRunSettings = AgentRunSettings {
+        concurrency: 2,
+        tenant_concurrency: 1,
+        drain_secs: 30,
+    };
+
+    /// Read the three `FINANCE_AGENT_RUN_*` variables; every one has a default.
+    pub fn from_env() -> Result<AgentRunSettings, PersistenceConfigError> {
+        let read = |name: &str| std::env::var(name).ok();
+        Self::parse(
+            read(AGENT_RUN_CONCURRENCY_ENV).as_deref(),
+            read(AGENT_RUN_TENANT_CONCURRENCY_ENV).as_deref(),
+            read(AGENT_RUN_DRAIN_SECS_ENV).as_deref(),
+        )
+    }
+
+    /// Validate raw values (`None` or blank takes the default). A value that is
+    /// not an integer in range names its own variable. The per-workspace limit
+    /// is checked against the process limit it falls under.
+    pub fn parse(
+        concurrency: Option<&str>,
+        tenant_concurrency: Option<&str>,
+        drain_secs: Option<&str>,
+    ) -> Result<AgentRunSettings, PersistenceConfigError> {
+        fn value<T: std::str::FromStr + PartialOrd + Copy>(
+            raw: Option<&str>,
+            name: &str,
+            default: T,
+            min: T,
+            max: T,
+        ) -> Result<T, PersistenceConfigError> {
+            match raw.map(str::trim).filter(|v| !v.is_empty()) {
+                None => Ok(default),
+                Some(v) => {
+                    let parsed: T = v.parse().map_err(|_| PersistenceConfigError::new(name))?;
+                    if parsed < min || parsed > max {
+                        return Err(PersistenceConfigError::new(name));
+                    }
+                    Ok(parsed)
+                }
+            }
+        }
+        let d = Self::DEFAULT;
+        let concurrency = value(
+            concurrency,
+            AGENT_RUN_CONCURRENCY_ENV,
+            d.concurrency,
+            1,
+            Self::MAX_CONCURRENCY,
+        )?;
+        let tenant_concurrency = value(
+            tenant_concurrency,
+            AGENT_RUN_TENANT_CONCURRENCY_ENV,
+            d.tenant_concurrency.min(concurrency),
+            1,
+            concurrency,
+        )?;
+        let drain_secs = value(
+            drain_secs,
+            AGENT_RUN_DRAIN_SECS_ENV,
+            d.drain_secs,
+            0,
+            Self::MAX_DRAIN_SECS,
+        )?;
+        Ok(AgentRunSettings {
+            concurrency,
+            tenant_concurrency,
+            drain_secs,
+        })
+    }
+
+    pub fn drain(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.drain_secs)
+    }
+}
+
+impl Default for AgentRunSettings {
+    fn default() -> Self {
+        Self::DEFAULT
     }
 }
 
@@ -404,6 +638,59 @@ mod tests {
     }
 
     #[test]
+    fn agent_run_settings_take_defaults_and_validate_bounds() {
+        let d = AgentRunSettings::parse(None, None, None).unwrap();
+        assert_eq!(d, AgentRunSettings::DEFAULT);
+        assert_eq!(
+            AgentRunSettings::parse(Some(" "), Some(""), Some("")).unwrap(),
+            d
+        );
+
+        let ok = AgentRunSettings::parse(Some("8"), Some("8"), Some("300")).unwrap();
+        assert_eq!(
+            (ok.concurrency, ok.tenant_concurrency, ok.drain_secs),
+            (8, 8, 300)
+        );
+        assert_eq!(
+            AgentRunSettings::parse(Some("3"), None, Some("0")).unwrap(),
+            AgentRunSettings {
+                concurrency: 3,
+                tenant_concurrency: 1,
+                drain_secs: 0
+            }
+        );
+        // A process limit of one leaves the default workspace limit at one.
+        assert_eq!(
+            AgentRunSettings::parse(Some("1"), None, None)
+                .unwrap()
+                .tenant_concurrency,
+            1
+        );
+
+        let named = |c, t, s| AgentRunSettings::parse(c, t, s).unwrap_err().variable_name;
+        assert_eq!(named(Some("0"), None, None), AGENT_RUN_CONCURRENCY_ENV);
+        assert_eq!(named(Some("9"), None, None), AGENT_RUN_CONCURRENCY_ENV);
+        assert_eq!(named(Some("two"), None, None), AGENT_RUN_CONCURRENCY_ENV);
+        assert_eq!(named(Some("-1"), None, None), AGENT_RUN_CONCURRENCY_ENV);
+        assert_eq!(
+            named(None, Some("0"), None),
+            AGENT_RUN_TENANT_CONCURRENCY_ENV
+        );
+        // The workspace limit may not exceed the process limit.
+        assert_eq!(
+            named(Some("2"), Some("3"), None),
+            AGENT_RUN_TENANT_CONCURRENCY_ENV
+        );
+        assert_eq!(named(None, None, Some("301")), AGENT_RUN_DRAIN_SECS_ENV);
+        assert_eq!(named(None, None, Some("-1")), AGENT_RUN_DRAIN_SECS_ENV);
+        assert_eq!(named(None, None, Some("soon")), AGENT_RUN_DRAIN_SECS_ENV);
+        assert_eq!(
+            AgentRunSettings::DEFAULT.drain(),
+            std::time::Duration::from_secs(30)
+        );
+    }
+
+    #[test]
     fn default_on_flag_parsing() {
         assert!(parse_default_on_flag(None));
         assert!(parse_default_on_flag(Some("")));
@@ -468,5 +755,79 @@ mod tests {
         let rendered = format!("{target:?}");
         assert!(!rendered.contains("super-secret-value"));
         assert!(rendered.contains("<redacted>"));
+    }
+
+    fn inbound(
+        vars: &[(&str, &str)],
+    ) -> Result<Option<InboundEmailSettings>, PersistenceConfigError> {
+        let vars: Vec<(String, String)> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        InboundEmailSettings::parse(|name| {
+            vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
+        })
+    }
+
+    const INBOUND_OK: [(&str, &str); 5] = [
+        (INBOUND_EMAIL_IMAP_HOST_ENV, "imap.example.net"),
+        (INBOUND_EMAIL_ADDRESS_ENV, "Bills@In.Example.com"),
+        (INBOUND_EMAIL_IMAP_USER_ENV, "bills@in.example.com"),
+        (INBOUND_EMAIL_IMAP_PASSWORD_ENV, " pass word "),
+        (INBOUND_EMAIL_AUTHSERV_ID_ENV, "mx.example.net"),
+    ];
+
+    #[test]
+    fn email_in_is_off_without_a_host_and_complete_with_one() {
+        assert!(
+            inbound(&[(INBOUND_EMAIL_ADDRESS_ENV, "bills@in.example.com")])
+                .unwrap()
+                .is_none()
+        );
+        let s = inbound(&INBOUND_OK).unwrap().expect("on");
+        assert_eq!(s.imap.port, 993);
+        assert_eq!(s.imap.mailbox, "INBOX");
+        assert_eq!(s.imap.password, " pass word ");
+        assert_eq!(s.poll_secs, 60);
+        assert_eq!(
+            s.address.route_address("0123456789abcdef0123456789abcdef"),
+            "bills+0123456789abcdef0123456789abcdef@in.example.com"
+        );
+        assert!(!format!("{s:?}").contains("pass word"));
+    }
+
+    #[test]
+    fn email_in_names_the_first_missing_or_bad_variable() {
+        for (drop, name) in [
+            (INBOUND_EMAIL_ADDRESS_ENV, INBOUND_EMAIL_ADDRESS_ENV),
+            (INBOUND_EMAIL_IMAP_USER_ENV, INBOUND_EMAIL_IMAP_USER_ENV),
+            (
+                INBOUND_EMAIL_IMAP_PASSWORD_ENV,
+                INBOUND_EMAIL_IMAP_PASSWORD_ENV,
+            ),
+            (INBOUND_EMAIL_AUTHSERV_ID_ENV, INBOUND_EMAIL_AUTHSERV_ID_ENV),
+        ] {
+            let vars: Vec<(&str, &str)> = INBOUND_OK
+                .iter()
+                .copied()
+                .filter(|(k, _)| *k != drop)
+                .collect();
+            assert_eq!(inbound(&vars).unwrap_err().variable_name, name);
+        }
+        for (k, v) in [
+            (INBOUND_EMAIL_ADDRESS_ENV, "bills+x@in.example.com"),
+            (INBOUND_EMAIL_IMAP_PORT_ENV, "0"),
+            (INBOUND_EMAIL_IMAP_MAILBOX_ENV, "In\"box"),
+            (INBOUND_EMAIL_AUTHSERV_ID_ENV, "mx; evil"),
+            (INBOUND_EMAIL_POLL_SECS_ENV, "5"),
+        ] {
+            let mut vars: Vec<(&str, &str)> = INBOUND_OK
+                .iter()
+                .copied()
+                .filter(|(name, _)| *name != k)
+                .collect();
+            vars.push((k, v));
+            assert_eq!(inbound(&vars).unwrap_err().variable_name, k);
+        }
     }
 }

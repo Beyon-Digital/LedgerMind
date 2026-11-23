@@ -9,7 +9,7 @@ export interface NavEntry {
 
 /** Copilot is the starting point; accounting workspaces stay one click away. */
 export const DESTINATIONS: NavEntry[] = [
-  { id: "home", label: "Overview", href: "/app/home", icon: "home" },
+  { id: "home", label: "Home", href: "/app/home", icon: "home" },
   { id: "ask", label: "Copilot", href: "/app/ask", icon: "ask" },
   { id: "tasks", label: "Tasks", href: "/app/tasks", icon: "tasks" },
   { id: "money", label: "Money", href: "/app/money", icon: "money" },
@@ -110,11 +110,20 @@ export const TOOL_ENTRIES: ToolEntry[] = [
     group: "records",
   },
   {
-    id: "procurement",
-    label: "Procurement",
-    href: "/app/tools/procurement",
+    id: "sales",
+    label: "Sales",
+    href: "/app/tools/sales",
+    icon: "receipt",
+    blurb: "Sales orders, deliveries and invoices from orders",
+    roles: ["preparer"],
+    group: "records",
+  },
+  {
+    id: "purchases",
+    label: "Purchases",
+    href: "/app/tools/purchases",
     icon: "procurement",
-    blurb: "Purchase requests and order flow",
+    blurb: "Purchase orders and requests to buy",
     roles: ["preparer"],
     group: "records",
   },
@@ -179,6 +188,15 @@ export const TOOL_ENTRIES: ToolEntry[] = [
     icon: "automation",
     blurb: "Rules, reminders and review of agent activity",
     roles: ["owner"],
+    group: "control",
+  },
+  {
+    id: "ai-activity",
+    label: "AI activity",
+    href: "/app/ask/activity",
+    icon: "audit",
+    blurb: "What Copilot tried to change, and how each change ended",
+    roles: ["owner", "auditor"],
     group: "control",
   },
   {
@@ -254,6 +272,7 @@ export const LEGACY_REDIRECTS: Record<string, string> = {
   "/app/automations": "/app/tools/automations",
   "/app/sales/customers": "/app/tools/customers",
   "/app/purchases/vendors": "/app/tools/vendors",
+  "/app/tools/procurement": "/app/tools/purchases",
 };
 
 const ALL_ENTRIES = [...DESTINATIONS, ...SECONDARY_ENTRIES, ...TOOL_ENTRIES];

@@ -40,7 +40,11 @@ import {
   runV2Command,
   sessionMatches,
 } from "../../lib/payments";
+import { AskCopilotButton } from "../../components/ask-copilot-button";
 import { ScreenShell } from "../../components/shell";
+
+/** The kind of a reconciliation allocation that is an imported bank line. */
+const BANK_LINE_KIND = "bank.statement_line";
 
 function MatchDecision({ matchId }: { matchId: string }): React.JSX.Element {
   const { colors } = useTheme();
@@ -112,6 +116,10 @@ function MatchDecision({ matchId }: { matchId: string }): React.JSX.Element {
   if (matchQ.isLoading || !m) return <RowSkeleton />;
   const right = rightAllocations(m);
   const left = matchAllocations(m).filter((a) => a.side === "left");
+  // Copilot can be asked about the one bank line a match covers; a match over
+  // several lines has no single record to name.
+  const lines = left.filter((a) => a.kind === BANK_LINE_KIND);
+  const only = lines.length === 1 ? lines[0] : undefined;
 
   return (
     <View style={{ gap: 14 }}>
@@ -143,6 +151,17 @@ function MatchDecision({ matchId }: { matchId: string }): React.JSX.Element {
           <Kv label="Policy" value={`${m.policy_id}/${m.policy_version}`} />
         </View>
       </CardShell>
+      <AskCopilotButton
+        record={
+          only
+            ? {
+                kind: "bank_line",
+                id: only.id,
+                label: `Bank line of ${only.amount} ${only.currency}`.trim(),
+              }
+            : null
+        }
+      />
       {right.length ? (
         <CardShell title="Ledger records">
           {right.map((a) => (
@@ -260,6 +279,17 @@ function LineDecision({
   const l = lineQ.data;
   return (
     <View style={{ gap: 14 }}>
+      <AskCopilotButton
+        record={
+          l
+            ? {
+                kind: "bank_line",
+                id: lineId,
+                label: `${l.description ?? l.payee ?? l.reference ?? "Bank line"}, ${l.booking_date}`,
+              }
+            : null
+        }
+      />
       {error ? (
         <Notice tone="danger" title="Not recorded">
           {error}

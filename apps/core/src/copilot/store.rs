@@ -129,6 +129,32 @@ pub async fn save_suggestion(
     })
 }
 
+const SUGGESTION_COLUMNS: &str = "id::text AS id, suggestion_type, payload::text AS payload, \
+     proposed_amount::text AS proposed_amount, status, \
+     created_by_user_id::text AS created_by_user_id, created_at";
+
+fn suggestion_from_row(row: &sea_orm::QueryResult) -> Result<Suggestion> {
+    Ok(Suggestion {
+        id: Some(parse_uuid(row.try_get("", "id").map_err(db_err)?)?),
+        suggestion_type: row.try_get("", "suggestion_type").map_err(db_err)?,
+        payload: serde_json::from_str(&row.try_get::<String>("", "payload").map_err(db_err)?)
+            .map_err(|e| storage_err(format!("payload decode: {e}")))?,
+        proposed_amount: money_to_string(
+            row.try_get::<Option<String>>("", "proposed_amount")
+                .map_err(db_err)?,
+        )?,
+        status: row.try_get("", "status").map_err(db_err)?,
+        created_by_user_id: row
+            .try_get::<Option<String>>("", "created_by_user_id")
+            .map_err(db_err)?
+            .map(parse_uuid)
+            .transpose()?,
+        created_at: row
+            .try_get::<Option<DateTime<Utc>>>("", "created_at")
+            .map_err(db_err)?,
+    })
+}
+
 /// Every suggestion resident in the acting tenant's scope (oldest first).
 pub async fn read_suggestions(
     registry: &DbRegistry,
@@ -140,43 +166,153 @@ pub async fn read_suggestions(
                 tx,
                 Statement::from_string(
                     DbBackend::Postgres,
-                    "SELECT id::text AS id, suggestion_type, payload::text AS payload, \
-                     proposed_amount::text AS proposed_amount, status, \
-                     created_by_user_id::text AS created_by_user_id, created_at \
-                     FROM ai_suggestions ORDER BY created_at ASC"
-                        .to_string(),
+                    format!(
+                        "SELECT {SUGGESTION_COLUMNS} FROM ai_suggestions ORDER BY created_at ASC"
+                    ),
                 ),
             )
             .await
             .map_err(db_err)?;
-            let mut out = Vec::with_capacity(rows.len());
-            for row in rows {
-                out.push(Suggestion {
-                    id: Some(parse_uuid(row.try_get("", "id").map_err(db_err)?)?),
-                    suggestion_type: row.try_get("", "suggestion_type").map_err(db_err)?,
-                    payload: serde_json::from_str(
-                        &row.try_get::<String>("", "payload").map_err(db_err)?,
-                    )
-                    .map_err(|e| storage_err(format!("payload decode: {e}")))?,
-                    proposed_amount: money_to_string(
-                        row.try_get::<Option<String>>("", "proposed_amount")
-                            .map_err(db_err)?,
-                    )?,
-                    status: row.try_get("", "status").map_err(db_err)?,
-                    created_by_user_id: row
-                        .try_get::<Option<String>>("", "created_by_user_id")
-                        .map_err(db_err)?
-                        .map(parse_uuid)
-                        .transpose()?,
-                    created_at: row
-                        .try_get::<Option<DateTime<Utc>>>("", "created_at")
-                        .map_err(db_err)?,
-                });
-            }
-            Ok(out)
+            rows.iter().map(suggestion_from_row).collect()
         })
     })
     .await
+}
+
+/// A suggestion held for accepting: its row is locked (`FOR UPDATE`) in a
+/// transaction that stays open until [`SuggestionLock::accepted`] commits the
+/// move to `ACCEPTED` or the lock is dropped (a rollback that changes nothing).
+///
+/// While it is held, every other accept of the same suggestion waits and then
+/// finds it decided, so it submits nothing; and a reject, which updates the same
+/// row, waits too and then finds it accepted. That is what lets the gate run
+/// between the check and the update without a reject slipping between them and
+/// leaving a posted journal beside a rejected suggestion.
+///
+/// The transaction runs on its own connection, outside the shared pool, because
+/// the gate it brackets needs pool connections of its own.
+pub struct SuggestionLock {
+    tx: sea_orm::DatabaseTransaction,
+    suggestion: Suggestion,
+    attempt: i32,
+}
+
+impl SuggestionLock {
+    /// The suggestion as it stood when it was locked.
+    pub fn suggestion(&self) -> &Suggestion {
+        &self.suggestion
+    }
+
+    /// How many accept attempts have been spent on it: the gate's record of
+    /// each is final, so the next attempt runs under the next identity.
+    pub fn attempt(&self) -> i32 {
+        self.attempt
+    }
+
+    /// Record that the attempt just made did not post and cannot be replayed
+    /// into a post (it was refused, failed or held for someone else), and release
+    /// the lock. The suggestion stays `PENDING`; the next accept, by anyone, is a
+    /// new attempt rather than a replay of the recorded refusal.
+    pub async fn attempt_spent(self) -> Result<()> {
+        let SuggestionLock { tx, suggestion, .. } = self;
+        let id = suggestion
+            .id
+            .ok_or_else(|| storage_err("locked suggestion has no id"))?;
+        let moved = crate::db::observe::execute(
+            &tx,
+            Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "UPDATE ai_suggestions SET accept_attempt = accept_attempt + 1 \
+                 WHERE id = $1::uuid AND status = 'PENDING'"
+                    .to_string(),
+                [id.to_string().into()],
+            ),
+        )
+        .await
+        .map_err(db_err)?
+        .rows_affected();
+        if moved != 1 {
+            return Err(storage_err("suggestion was decided while locked"));
+        }
+        tx.commit().await.map_err(db_err)
+    }
+
+    /// Move the locked suggestion `PENDING` to `ACCEPTED` and release the lock.
+    /// Refused if it is no longer pending, which cannot happen under the lock.
+    pub async fn accepted(self) -> Result<()> {
+        let SuggestionLock { tx, suggestion, .. } = self;
+        let id = suggestion
+            .id
+            .ok_or_else(|| storage_err("locked suggestion has no id"))?;
+        let moved = crate::db::observe::execute(
+            &tx,
+            Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "UPDATE ai_suggestions SET status = 'ACCEPTED' \
+                 WHERE id = $1::uuid AND status = 'PENDING'"
+                    .to_string(),
+                [id.to_string().into()],
+            ),
+        )
+        .await
+        .map_err(db_err)?
+        .rows_affected();
+        if moved != 1 {
+            return Err(storage_err("suggestion was decided while locked"));
+        }
+        tx.commit().await.map_err(db_err)
+    }
+}
+
+/// Lock one suggestion for accepting. `Ok(None)` when it does not exist. Waits
+/// (up to 30 seconds) for a decision another caller is making on it.
+pub async fn lock_suggestion(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    id: Uuid,
+) -> Result<Option<SuggestionLock>> {
+    use sea_orm::{ConnectionTrait, TransactionTrait};
+    let target = db::routing::resolve_target(registry, ctx).await?;
+    let tx = match &target {
+        db::routing::Target::Pool { schema } => {
+            let conn = registry
+                .dedicated_tenant_pool_connection()
+                .await
+                .map_err(db_err)?;
+            let tx = conn.begin().await.map_err(db_err)?;
+            tx.execute_unprepared(&format!("SET LOCAL search_path TO \"{schema}\""))
+                .await
+                .map_err(db_err)?;
+            tx
+        }
+        db::routing::Target::Silo(conn) => conn.begin().await.map_err(db_err)?,
+    };
+    tx.execute_unprepared("SET LOCAL lock_timeout = '30s'")
+        .await
+        .map_err(db_err)?;
+    let row = crate::db::observe::query_one(
+        &tx,
+        Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            format!(
+                "SELECT {SUGGESTION_COLUMNS}, accept_attempt FROM ai_suggestions \
+                 WHERE id = $1::uuid FOR UPDATE"
+            ),
+            [id.to_string().into()],
+        ),
+    )
+    .await
+    .map_err(db_err)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let suggestion = suggestion_from_row(&row)?;
+    let attempt: i32 = row.try_get("", "accept_attempt").map_err(db_err)?;
+    Ok(Some(SuggestionLock {
+        tx,
+        suggestion,
+        attempt,
+    }))
 }
 
 /// Default bound on the pending-suggestions feed.
@@ -195,50 +331,30 @@ pub async fn read_pending_suggestions(
         .unwrap_or(PENDING_SUGGESTIONS_DEFAULT_LIMIT)
         .clamp(1, PENDING_SUGGESTIONS_MAX_LIMIT);
     scoped(registry, ctx, move |tx| {
-        Box::pin(async move {
-            let rows = crate::db::observe::query_all(
-                tx,
-                Statement::from_sql_and_values(
-                    DbBackend::Postgres,
-                    "SELECT id::text AS id, suggestion_type, payload::text AS payload, \
-                     proposed_amount::text AS proposed_amount, status, \
-                     created_by_user_id::text AS created_by_user_id, created_at \
-                     FROM ai_suggestions WHERE status = 'PENDING' \
-                     ORDER BY created_at DESC, id DESC LIMIT $1"
-                        .to_string(),
-                    [i64::from(limit).into()],
-                ),
-            )
-            .await
-            .map_err(db_err)?;
-            let mut out = Vec::with_capacity(rows.len());
-            for row in rows {
-                out.push(Suggestion {
-                    id: Some(parse_uuid(row.try_get("", "id").map_err(db_err)?)?),
-                    suggestion_type: row.try_get("", "suggestion_type").map_err(db_err)?,
-                    payload: serde_json::from_str(
-                        &row.try_get::<String>("", "payload").map_err(db_err)?,
-                    )
-                    .map_err(|e| storage_err(format!("payload decode: {e}")))?,
-                    proposed_amount: money_to_string(
-                        row.try_get::<Option<String>>("", "proposed_amount")
-                            .map_err(db_err)?,
-                    )?,
-                    status: row.try_get("", "status").map_err(db_err)?,
-                    created_by_user_id: row
-                        .try_get::<Option<String>>("", "created_by_user_id")
-                        .map_err(db_err)?
-                        .map(parse_uuid)
-                        .transpose()?,
-                    created_at: row
-                        .try_get::<Option<DateTime<Utc>>>("", "created_at")
-                        .map_err(db_err)?,
-                });
-            }
-            Ok(out)
-        })
+        Box::pin(async move { pending_suggestions_in(tx, limit).await })
     })
     .await
+}
+
+/// [`read_pending_suggestions`] inside a transaction the caller already holds.
+pub async fn pending_suggestions_in(
+    tx: &sea_orm::DatabaseTransaction,
+    limit: u32,
+) -> Result<Vec<Suggestion>> {
+    let rows = crate::db::observe::query_all(
+        tx,
+        Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            format!(
+                "SELECT {SUGGESTION_COLUMNS} FROM ai_suggestions WHERE status = 'PENDING' \
+                 ORDER BY created_at DESC, id DESC LIMIT $1"
+            ),
+            [i64::from(limit.clamp(1, PENDING_SUGGESTIONS_MAX_LIMIT)).into()],
+        ),
+    )
+    .await
+    .map_err(db_err)?;
+    rows.iter().map(suggestion_from_row).collect()
 }
 
 // ---------------------------------------------------------------------------

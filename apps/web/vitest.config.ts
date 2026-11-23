@@ -50,6 +50,11 @@ export default defineConfig({
       deps: { inline: ["@tanstack/react-query", "@tanstack/react-table", "react-markdown"] },
     },
     environment: "jsdom",
+    // Node 25+ defines its own `localStorage` global, which shadows jsdom's and
+    // is undefined without --localstorage-file. Older Node rejects the flag.
+    poolOptions: {
+      forks: { execArgv: Number(process.versions.node.split(".")[0]) >= 25 ? ["--no-experimental-webstorage"] : [] },
+    },
     globals: true,
     setupFiles: ["./vitest.setup.ts"],
     // HC11-B: the legacy `{app,components,lib}` trees are deleted; the suite

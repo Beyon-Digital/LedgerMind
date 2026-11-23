@@ -294,6 +294,29 @@ pub async fn list(
     rows.iter().map(decode).collect()
 }
 
+/// The `OPEN` and `BLOCKED` items of one entity that no approval owns, newest
+/// first, `limit` capped at 500. An item an approval created is that approval's
+/// row in Needs you, so it is left out here (`work_item_id NOT IN` the approvals'
+/// links); whether a person can act on the rest is `needs_you::actable`.
+pub async fn list_unlinked_open(
+    tx: &DatabaseTransaction,
+    entity_id: Uuid,
+    limit: i64,
+) -> Result<Vec<WorkItemRow>, WorkflowError> {
+    let rows = tx
+        .query_all(stmt(
+            &format!(
+                "SELECT {COLUMNS} FROM work_items w \
+                 WHERE w.entity_id = $1::uuid AND w.status IN ('OPEN', 'BLOCKED') \
+                   AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.work_item_id = w.work_item_id) \
+                 ORDER BY w.created_at DESC, w.work_item_id LIMIT $2"
+            ),
+            vec![entity_id.to_string().into(), limit.clamp(1, 500).into()],
+        ))
+        .await?;
+    rows.iter().map(decode).collect()
+}
+
 // ---------------------------------------------------------------------------
 // Claim — the single-owner lease (P08 discipline applied to work)
 // ---------------------------------------------------------------------------

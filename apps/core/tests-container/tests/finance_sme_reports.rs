@@ -518,6 +518,7 @@ fn series(kind: dty::DocumentKind, code: &str) -> dty::SeriesUpsertSpec {
 
 fn line(desc: &str, qty: &str, price: &str, tax: Option<&str>) -> dty::DraftLineSpec {
     dty::DraftLineSpec {
+        tax: Default::default(),
         catalog_item_id: None,
         description: desc.into(),
         quantity: qty.into(),
@@ -593,6 +594,7 @@ async fn issued_invoice(
     due: &str,
 ) -> (Uuid, Uuid) {
     let spec = dty::DraftSpec {
+        tax: Default::default(),
         kind: dty::DocumentKind::Invoice,
         party_id: party,
         book_id: fx.book_id,
@@ -626,6 +628,7 @@ async fn issued_invoice(
 
 async fn issued_credit_note(fx: &Fx, tag: &str, original_header: Uuid, amount: &str) -> Uuid {
     let spec = dty::DraftSpec {
+        tax: Default::default(),
         kind: dty::DocumentKind::CreditNote,
         party_id: fx.customer_id,
         book_id: fx.book_id,
@@ -654,6 +657,7 @@ async fn posted_bill(
     posted: &str,
 ) -> (Uuid, Uuid, Uuid) {
     let spec = dty::DraftSpec {
+        tax: Default::default(),
         kind: dty::DocumentKind::Bill,
         party_id: fx.vendor_id,
         book_id: fx.book_id,
@@ -845,6 +849,7 @@ async fn plant_eur_item(fx: &Fx, tag: &str, amount: &str, posted: &str, due: &st
         fx,
         &format!("d-eur-{tag}"),
         dty::DraftSpec {
+            tax: Default::default(),
             kind: dty::DocumentKind::Invoice,
             party_id: fx.customer_id,
             book_id: fx.book_id,
@@ -1982,6 +1987,7 @@ async fn sme_report_snapshot_is_immune_to_concurrent_posting() {
     let writer = tokio::spawn(async move {
         write_gate.wait().await;
         let spec = dty::DraftSpec {
+            tax: Default::default(),
             kind: dty::DocumentKind::Invoice,
             party_id: party,
             book_id,
@@ -2606,6 +2612,7 @@ async fn sme_control_tie_out_excludes_future_dated_notes() {
         &fx,
         "d-cn-fut",
         dty::DraftSpec {
+            tax: Default::default(),
             kind: dty::DocumentKind::CreditNote,
             party_id: fx.customer_id,
             book_id: fx.book_id,

@@ -7,6 +7,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   commandIdempotencyKey,
   taxV2Api,
+  type TaxAccountRole,
   type TaxPack,
   type TaxRegistration,
 } from "@finops/api-client";
@@ -60,6 +61,51 @@ export function enableOptions(
     }
   }
   return out;
+}
+
+/**
+ * The accounts an update would add to the chart: the roles the newer version
+ * posts to that the registration was never given an account for. An update
+ * creates each one only where the chart does not already have its number.
+ */
+export function accountsAdded(
+  pack: TaxPack | undefined,
+  registration: TaxRegistration,
+): TaxAccountRole[] {
+  if (!pack) return [];
+  return pack.account_roles.filter((role) => !(role.role in registration.account_map));
+}
+
+/** What an update changes, in the newer version's own words, and the accounts it adds. */
+function UpdateDetails({
+  pack,
+  registration,
+}: {
+  pack: TaxPack | undefined;
+  registration: TaxRegistration;
+}): React.JSX.Element | null {
+  const added = accountsAdded(pack, registration);
+  if (!pack?.notes && added.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-4">
+      {pack?.notes ? <p className="text-sm text-text">{pack.notes}</p> : null}
+      {added.length > 0 ? (
+        <div className="flex flex-col gap-2">
+          <p className="text-sm font-medium text-text">
+            Accounts added to your chart if it does not have them
+          </p>
+          <ul aria-label="Accounts added" className="flex flex-col gap-1">
+            {added.map((account) => (
+              <li key={account.role} className="text-sm text-text-2">
+                <span className="tabular-nums">{account.suggested_number}</span>{" "}
+                {account.suggested_name}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 export function TaxRegistrations({
@@ -171,9 +217,10 @@ export function TaxRegistrations({
         variant: "destructive-confirm" as const,
         disabled: false,
       };
+    const newest = packs.data?.packs.find((p) => p.pack_id === action.registration.pack_id);
     return {
       title: `Update ${label(action.registration)}`,
-      description: `Moves this registration from version ${action.registration.pack_version} to the newest version. Codes the new version no longer includes are turned off. Posted entries are unchanged.`,
+      description: `Moves this registration from version ${action.registration.pack_version} to ${newest ? `version ${newest.version}` : "the newest version"}. Codes the new version no longer includes are turned off. Posted entries are unchanged.`,
       confirm: "Update",
       variant: "primary" as const,
       disabled: false,
@@ -331,10 +378,17 @@ export function TaxRegistrations({
                 </Field>
                 {chosen?.pack.approximate ? (
                   <p className="text-sm text-text-2">
-                    These are base rates only. Local or combined rates may differ.
+                    These rates are bundled defaults. Check them against current law before you rely
+                    on them, because local or combined rates may differ.
                   </p>
                 ) : null}
               </div>
+            ) : null}
+            {action?.kind === "upgrade" ? (
+              <UpdateDetails
+                pack={packs.data?.packs.find((p) => p.pack_id === action.registration.pack_id)}
+                registration={action.registration}
+              />
             ) : null}
             {run.isError ? <InlineError message={queryError(run.error)} /> : null}
           </DialogContent>

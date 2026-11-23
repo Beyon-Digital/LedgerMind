@@ -96,6 +96,7 @@ impl TestDraftTool {
 
 fn spec_from(payload: &Value, party: Uuid, book: Uuid) -> dty::DraftSpec {
     dty::DraftSpec {
+        tax: Default::default(),
         kind: dty::DocumentKind::Invoice,
         party_id: party,
         book_id: book,
@@ -110,6 +111,7 @@ fn spec_from(payload: &Value, party: Uuid, book: Uuid) -> dty::DraftSpec {
         memo: payload["memo"].as_str().unwrap_or_default().into(),
         source_channel: "API".into(),
         lines: vec![dty::DraftLineSpec {
+            tax: Default::default(),
             catalog_item_id: None,
             description: "Consulting".into(),
             quantity: "1.00000000".into(),
@@ -137,6 +139,9 @@ impl ReachTool for TestDraftTool {
     }
     fn undo(&self) -> Undo {
         Undo::CreationOnly
+    }
+    fn compensator(&self) -> Option<&'static str> {
+        None
     }
     fn groups(&self) -> &'static [&'static str] {
         &["receivables"]
@@ -1146,6 +1151,7 @@ async fn a_redispatch_after_the_write_landed_replays_the_receipt() {
         proposal.payload.clone(),
         parked.as_ref(),
         proposal.id,
+        core_lib::finance::copilot::act_gate::Origin::Human,
     )
     .await
     .unwrap();

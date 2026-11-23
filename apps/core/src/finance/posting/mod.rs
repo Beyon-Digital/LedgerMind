@@ -32,6 +32,10 @@
 //! (`digest::effect_identity`), so a replay names the identical rows —
 //! nothing consults generated randomness.
 //!
+//! [`reverse_journal`] is the second entrypoint (`journal.reverse`, roadmap
+//! phase 3c): the same bridge posts the exact mirror of one existing journal
+//! with `reversal_of` set (see `reverse.rs`).
+//!
 //! Deliberate bounds (recorded in `proposals/P07/contract-impact.md`):
 //! posting targets exactly one `ACTIVE` book per command (multi-book
 //! journals arrive with SECONDARY books, E02); every line must carry the
@@ -44,13 +48,15 @@ pub mod bridge;
 pub mod ddl;
 pub mod error;
 pub mod plan;
+pub mod reverse;
 pub mod rows;
 pub mod service;
 
 pub use error::PostingError;
 pub use plan::{JournalPosting, PlanLine, PostingLine, PostingPlan};
+pub use reverse::{reverse_journal, ReverseJournal};
 pub use rows::{BookHead, BookJournal, BookJournalLine};
 pub use service::{
     journal_identity, post_journal, BOOK_JOURNAL_EFFECT_KEY, BOOK_JOURNAL_KIND, JOURNAL_POST,
-    LEDGER_EVENT_EFFECT_KEY, LEDGER_EVENT_KIND,
+    JOURNAL_REVERSE, LEDGER_EVENT_EFFECT_KEY, LEDGER_EVENT_KIND,
 };

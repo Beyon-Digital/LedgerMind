@@ -34,6 +34,7 @@ import { stale, workspaceKeys } from "../../lib/query";
 import { isLocalRuntime } from "../../lib/runtime-config";
 import { useTheme, type ThemeMode } from "../../design-system/theme";
 import { useActiveTenant, queryError } from "../../lib/ui-hooks";
+import { InboundEmailPanel } from "./InboundEmailPanel";
 import { TeamPanel } from "./TeamPanel";
 import { roleLabel } from "./team-roles";
 import "./settings-studio.css";
@@ -492,6 +493,9 @@ export function SettingsPage(): React.JSX.Element {
           <a href="#workspace-team">
             <Icon name="users" size={18} /> Team
           </a>
+          <a href="#workspace-email-in">
+            <Icon name="mail" size={18} /> Email-in
+          </a>
           {isLocalRuntime() ? (
             <a href="#workspace-connections">
               <Icon name="link" size={18} /> Connections
@@ -548,6 +552,15 @@ export function SettingsPage(): React.JSX.Element {
               subtitle="Who can open this workspace and what they can do."
             >
               <TeamPanel key={tenant} />
+            </CardShell>
+          </section>
+          <section id="workspace-email-in" aria-label="Email-in">
+            <CardShell
+              className="lm-settings-card"
+              title="Email-in"
+              subtitle="Receive supplier bills by email, from senders you trust."
+            >
+              <InboundEmailPanel key={tenant} />
             </CardShell>
           </section>
           {isLocalRuntime() ? (

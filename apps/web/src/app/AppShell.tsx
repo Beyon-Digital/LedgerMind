@@ -2,25 +2,26 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   useSyncExternalStore,
   type KeyboardEvent,
 } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { MessageSquare } from "lucide-react";
 import {
   Avatar,
   Badge,
-  Button,
   Icon,
   IconButton,
   Modal,
   LogoMark,
   SearchField,
-  Select,
   Spinner,
   Text,
 } from "@finops/ui";
+import { Button, Dialog, DialogContent, Select, type SelectOption } from "@finops/ui/primitives";
 import type { IconName } from "@finops/icons";
 import { accountingApi } from "../lib/accounting-api";
 import {
@@ -37,17 +38,49 @@ import { isLocalRuntime } from "../lib/runtime-config";
 import { queryError } from "../lib/ui-hooks";
 import { useTheme } from "../design-system/theme";
 import {
+  clampPanelWidth,
+  loadPanelPrefs,
+  panelMode,
+  panelReducer,
+  savePanelPrefs,
+} from "./copilot-dock";
+import {
+  CopilotContextProvider,
+  useCopilotOpener,
+  useCopilotRecordChip,
+  type CopilotRequest,
+} from "./copilot-context";
+import { contextSearch } from "./copilot-record";
+import { CopilotDock } from "./CopilotDock";
+import {
   activeDestination,
   activeNavEntry,
   DESTINATIONS,
   SECONDARY_ENTRIES,
   TOOL_ENTRIES,
 } from "./nav";
+import { NotificationsBell } from "./NotificationsBell";
+import { useViewport } from "./viewport";
 
-function subscribeCompact(onChange: () => void): () => void {
-  const query = window.matchMedia("(max-width: 767px)");
-  query.addEventListener("change", onChange);
-  return () => query.removeEventListener("change", onChange);
+const THEME_OPTIONS: readonly SelectOption[] = [
+  { value: "system", label: "System" },
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
+];
+
+/** Where focus goes when an overlay that was opened from a control closes. */
+function useOpener(): { remember: () => void; restore: (event: Event) => void } {
+  const opener = useRef<HTMLElement | null>(null);
+  return {
+    remember: () => {
+      opener.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    },
+    restore: (event) => {
+      event.preventDefault();
+      opener.current?.focus();
+    },
+  };
 }
 
 /** The shared modal supplies Escape/focus return; trap Tab inside its live controls. */
@@ -94,14 +127,20 @@ function ActionRow({
   );
 }
 
+/** The shell, with the record a person has open held above the page and the docked
+ * panel, so the composer's chip outlives the panel opening and closing. */
 export function AppShell({ children }: { children: React.ReactNode }): React.JSX.Element {
+  return (
+    <CopilotContextProvider>
+      <AppShellFrame>{children}</AppShellFrame>
+    </CopilotContextProvider>
+  );
+}
+
+function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.Element {
   const path = usePathname();
   const search = useSearch();
-  const compact = useSyncExternalStore(
-    subscribeCompact,
-    () => window.matchMedia("(max-width: 767px)").matches,
-    () => false,
-  );
+  const { width: viewport, compact } = useViewport();
   const workspace = useSyncExternalStore(onWorkspaceChange, activeWorkspace);
   const tenant = workspace?.tenant_id ?? "default";
   const tenants = useQuery({
@@ -130,23 +169,94 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchText, setSearchText] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
+  const [panel, dispatchPanel] = useReducer(panelReducer, undefined, () => {
+    const prefs = loadPanelPrefs();
+    return {
+      open: prefs.open,
+      width: clampPanelWidth(prefs.width, window.innerWidth),
+      conversationId: null,
+    };
+  });
+  // Set only when a person opens the panel, so a remembered-open panel does not
+  // take focus when the page loads.
+  const [focusDock, setFocusDock] = useState(false);
+  const mode = panelMode(viewport);
+  const recordChip = useCopilotRecordChip();
+  const copilotControl = useRef<HTMLButtonElement>(null);
+  const workspaceOpener = useOpener();
+  const accountOpener = useOpener();
+  const searchOpener = useOpener();
   const closeNavigation = useCallback(() => setNavigationOpen(false), []);
-  const closeWorkspace = useCallback(() => setWorkspaceOpen(false), []);
-  const closeAccount = useCallback(() => setAccountOpen(false), []);
-  const closeSearch = useCallback(() => setSearchOpen(false), []);
+
+  useEffect(() => {
+    savePanelPrefs({ open: panel.open, width: panel.width });
+  }, [panel.open, panel.width]);
+  // A narrower window may allow a narrower panel than the one remembered.
+  useEffect(() => {
+    dispatchPanel({ type: "resize", width: panel.width, viewport });
+  }, [panel.width, viewport]);
+
+  const dockVisible = mode === "docked" && panel.open && !isChat;
+  // The request to take focus is spent once the panel has it, or once the panel
+  // is gone, so a remount (the full-page Copilot, a narrower window, another
+  // workspace) never pulls focus from wherever the person is.
+  const dockFocused = useCallback(() => setFocusDock(false), []);
+  useEffect(() => {
+    if (!dockVisible) setFocusDock(false);
+  }, [dockVisible]);
+  /** The header control and Ctrl+J / ⌘J: dock the panel from 1280px, open the
+   * full-page Copilot below it, and on that page return to its composer. */
+  const openCopilot = useCallback(() => {
+    if (isChat) {
+      document.getElementById("copilot-message")?.focus();
+    } else if (mode === "docked") {
+      setFocusDock(!panel.open);
+      dispatchPanel({ type: "toggle" });
+    } else {
+      // Below 1280px the record in context travels in the address.
+      navigate(recordChip.record ? `/app/ask?${contextSearch(recordChip.record)}` : "/app/ask");
+    }
+  }, [isChat, mode, panel.open, recordChip.record]);
+  const closeDock = useCallback(() => {
+    dispatchPanel({ type: "close" });
+    copilotControl.current?.focus();
+  }, []);
+  /** A page asked for Copilot on a record or on its add menu (Correct, "Ask
+   * Copilot to do it", an empty state's "Hand Copilot a document"). Docked, the
+   * panel opens and takes focus; below 1280px the full-page Copilot opens, with
+   * the record in the address. */
+  const handOff = useCallback(
+    (request: CopilotRequest) => {
+      if (isChat || (mode === "docked" && panel.open)) {
+        document.getElementById("copilot-message")?.focus();
+      } else if (mode === "docked") {
+        setFocusDock(true);
+        dispatchPanel({ type: "open" });
+      } else {
+        navigate(request.record ? `/app/ask?${contextSearch(request.record)}` : "/app/ask");
+      }
+    },
+    [isChat, mode, panel.open],
+  );
+  useCopilotOpener(handOff);
 
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+      const key = event.key.toLowerCase();
+      if (key === "k") {
         event.preventDefault();
         setNavigationOpen(false);
         setAccountOpen(false);
         setSearchOpen((open) => !open);
+      } else if (key === "j") {
+        event.preventDefault();
+        openCopilot();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [openCopilot]);
   useEffect(() => {
     setNavigationOpen(false);
   }, [path, search, compact]);
@@ -161,12 +271,14 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
   useEffect(
     () =>
       onWorkspaceChange((change) => {
+        if (change.switched) dispatchPanel({ type: "conversation", id: null });
         if (change.switched && window.location.pathname === "/app/ask") navigate("/app/ask");
       }),
     [],
   );
 
   const openSearch = () => {
+    searchOpener.remember();
     setNavigationOpen(false);
     setSearchOpen(true);
   };
@@ -299,6 +411,7 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
           type="button"
           className="lm-workspace-button"
           onClick={() => {
+            workspaceOpener.remember();
             setNavigationOpen(false);
             setWorkspaceOpen(true);
           }}
@@ -315,6 +428,7 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
           type="button"
           className="lm-navlink"
           onClick={() => {
+            accountOpener.remember();
             setNavigationOpen(false);
             setAccountOpen(true);
           }}
@@ -367,32 +481,34 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
           <button
             type="button"
             className="lm-context-workspace"
-            onClick={() => setWorkspaceOpen(true)}
+            onClick={() => {
+              workspaceOpener.remember();
+              setWorkspaceOpen(true);
+            }}
           >
             <span>{workspaceLabel}</span>
             <Icon name="down" size={12} />
           </button>
           <div className="lm-context-actions">
-            {!isChat ? (
-              <Button
-                className="lm-global-create"
-                variant="primary"
-                size="sm"
-                icon="plus"
-                onClick={() => navigate("/app/money/documents/new")}
-              >
-                Add document
-              </Button>
-            ) : null}
             {isChat ? (
               <Link href="/app/ask/settings" className="lm-header-link">
                 AI settings
               </Link>
-            ) : (
-              <Button variant="ghost" size="sm" icon="ask" onClick={() => navigate("/app/ask")}>
-                Ask Copilot
-              </Button>
-            )}
+            ) : null}
+            <Button
+              ref={copilotControl}
+              variant="secondary"
+              size="compact"
+              aria-label="Copilot"
+              aria-pressed={!isChat && mode === "docked" ? dockVisible : undefined}
+              aria-keyshortcuts="Control+J Meta+J"
+              title="Copilot (Ctrl+J or ⌘J)"
+              onClick={openCopilot}
+            >
+              <MessageSquare />
+              <span className={compact ? "lm-sr-only" : undefined}>Copilot</span>
+            </Button>
+            <NotificationsBell />
             <IconButton
               icon="search"
               variant="ghost"
@@ -407,6 +523,22 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
           </div>
         </main>
       </div>
+      {dockVisible ? (
+        <CopilotDock
+          key={tenant}
+          tenant={tenant}
+          width={panel.width}
+          viewport={viewport}
+          conversationId={panel.conversationId}
+          focusOnMount={focusDock}
+          onFocused={dockFocused}
+          onResize={(next) => dispatchPanel({ type: "resize", width: next, viewport })}
+          onClose={closeDock}
+          onConversation={(id) => dispatchPanel({ type: "conversation", id })}
+          context={recordChip.record}
+          onRemoveContext={recordChip.remove}
+        />
+      ) : null}
       {compact ? (
         <nav className="lm-mobile-nav" aria-label="Primary mobile">
           {DESTINATIONS.slice(0, 4).map((entry) => (
@@ -435,12 +567,11 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
           {sidebarContent}
         </Modal>
       </div>
-      <div onKeyDown={containDialogFocus}>
-        <Modal
-          open={workspaceOpen}
+      <Dialog open={workspaceOpen} onOpenChange={setWorkspaceOpen}>
+        <DialogContent
           title="Switch workspace"
           description="Choose whose books you want to work on."
-          onClose={closeWorkspace}
+          onCloseAutoFocus={workspaceOpener.restore}
         >
           {tenants.isLoading ? <Spinner /> : null}
           {tenants.error ? (
@@ -482,9 +613,6 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
           {isLocalRuntime() ? null : (
             <Button
               variant="secondary"
-              icon="plus"
-              block
-              className="lm-workspace-add"
               onClick={() => {
                 setWorkspaceOpen(false);
                 navigate("/app/onboarding");
@@ -493,21 +621,18 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
               Add workspace
             </Button>
           )}
-        </Modal>
-      </div>
-      <div onKeyDown={containDialogFocus}>
-        <Modal open={accountOpen} title="Settings & account" onClose={closeAccount}>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={accountOpen} onOpenChange={setAccountOpen}>
+        <DialogContent title="Settings & account" onCloseAutoFocus={accountOpener.restore}>
           <div className="lm-settings-theme">
             <label htmlFor="shell-theme">Appearance</label>
             <Select
               id="shell-theme"
               value={themeMode}
-              onChange={(event) => setMode(event.target.value as "light" | "dark" | "system")}
-            >
-              <option value="system">System</option>
-              <option value="light">Light</option>
-              <option value="dark">Dark</option>
-            </Select>
+              options={THEME_OPTIONS}
+              onValueChange={(value) => setMode(value as "light" | "dark" | "system")}
+            />
           </div>
           <ActionRow
             label="Workspace settings"
@@ -539,15 +664,18 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
               }}
             />
           ) : null}
-        </Modal>
-      </div>
-      <div onKeyDown={containDialogFocus}>
-        <Modal
-          open={searchOpen}
+        </DialogContent>
+      </Dialog>
+      <Dialog open={searchOpen} onOpenChange={setSearchOpen}>
+        <DialogContent
           title="Search LedgerMind"
           description="Find a page or one of your recent chats."
-          onClose={closeSearch}
-          width={560}
+          size="lg"
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            searchRef.current?.focus();
+          }}
+          onCloseAutoFocus={searchOpener.restore}
         >
           <SearchField
             ref={searchRef}
@@ -597,8 +725,8 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
               />
             ) : null}
           </div>
-        </Modal>
-      </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

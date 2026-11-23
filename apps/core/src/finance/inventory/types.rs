@@ -111,6 +111,8 @@ pub enum MovementKind {
     TransferOut,
     TransferIn,
     Adjust,
+    /// Goods sent back to a vendor: outbound at stock cost, relieving GRNI.
+    VendorReturn,
 }
 
 impl MovementKind {
@@ -123,6 +125,7 @@ impl MovementKind {
             Self::TransferOut => "TRANSFER_OUT",
             Self::TransferIn => "TRANSFER_IN",
             Self::Adjust => "ADJUST",
+            Self::VendorReturn => "VENDOR_RETURN",
         }
     }
 
@@ -135,6 +138,7 @@ impl MovementKind {
             "TRANSFER_OUT" => Some(Self::TransferOut),
             "TRANSFER_IN" => Some(Self::TransferIn),
             "ADJUST" => Some(Self::Adjust),
+            "VENDOR_RETURN" => Some(Self::VendorReturn),
             _ => None,
         }
     }
@@ -144,7 +148,10 @@ impl MovementKind {
     /// latest priced outbound would retro-change its cost basis — that
     /// is the backdate guard's freeze set.
     pub fn is_priced_outbound(&self) -> bool {
-        matches!(self, Self::Issue | Self::ReturnIssue | Self::TransferOut)
+        matches!(
+            self,
+            Self::Issue | Self::ReturnIssue | Self::TransferOut | Self::VendorReturn
+        )
     }
 }
 
@@ -562,6 +569,33 @@ pub struct WarehouseCreateSpec {
     pub name: String,
 }
 
+/// `inventory.warehouse.deactivate` — terminal (no reactivate command).
+#[derive(Debug, Clone)]
+pub struct WarehouseDeactivateSpec {
+    pub warehouse_id: Uuid,
+}
+
+/// The values of a reorder rule (requirement 6.1). Quantities are in the item's
+/// base unit.
+#[derive(Debug, Clone)]
+pub struct ReplenishmentRule {
+    pub reorder_point: Decimal,
+    pub reorder_qty: Decimal,
+    pub lead_time_days: i32,
+    pub preferred_vendor_party_id: Option<Uuid>,
+}
+
+/// `inventory.replenishment.set` — set the rule of (item, warehouse), or clear
+/// it when `rule` is `None`. `expected_version` is the version the caller read,
+/// 0 when it read no rule.
+#[derive(Debug, Clone)]
+pub struct ReplenishmentSetSpec {
+    pub item_id: Uuid,
+    pub warehouse_id: Uuid,
+    pub expected_version: i64,
+    pub rule: Option<ReplenishmentRule>,
+}
+
 /// `inventory.location.create`.
 #[derive(Debug, Clone)]
 pub struct LocationCreateSpec {
@@ -624,6 +658,17 @@ pub struct ReceiptSpec {
     /// `true` marks the movement `RETURN_RECEIPT` (a customer return to
     /// stock) — same fold shape, distinct kind for lineage.
     pub is_return: bool,
+    /// The exact value to fold in. When present it replaces
+    /// `round4(qty × unit_cost)`; the per-base unit cost on the movement is
+    /// derived from it. `None` keeps the computed value.
+    pub exact_value: Option<Decimal>,
+    /// The movement this receipt reverses or follows (lineage only):
+    /// validated as the same item in the same entity.
+    pub source_movement_id: Option<Uuid>,
+    /// The position of this movement inside a multi-line command. `None`
+    /// and `Some(0)` keep the single-line identities (`movement:0`, journal
+    /// key `receipt`); `Some(n)` gives each further line its own.
+    pub slot: Option<u32>,
 }
 
 /// `inventory.issue` — remove stock at the layer's weighted average and
@@ -643,12 +688,17 @@ pub struct IssueSpec {
     pub book_id: Uuid,
     pub source_document_id: Option<Uuid>,
     pub source_line_id: Option<Uuid>,
-    /// `true` marks `RETURN_ISSUE` (a return-to-vendor outbound) — the
-    /// credit side stays the inventory account; the debit moves to the
-    /// caller's `offset_account_number` (e.g. AP) instead of COGS.
+    /// `true` marks `RETURN_ISSUE`: issued goods coming back into stock
+    /// (a customer return). It is inbound: the quantity folds in at the
+    /// layer's average, DR inventory / CR the caller's
+    /// `offset_account_number`. Goods going back to a vendor leave through
+    /// `movements::vendor_return` instead.
     pub is_return: bool,
-    /// Debit-side override for `RETURN_ISSUE`; ignored otherwise.
+    /// Credit-side account of a `RETURN_ISSUE`; ignored otherwise.
     pub offset_account_number: Option<String>,
+    /// The position of this movement inside a multi-line command (see
+    /// [`ReceiptSpec::slot`]).
+    pub slot: Option<u32>,
 }
 
 /// `inventory.adjust` — the landed-cost / stock-take correction
@@ -677,6 +727,46 @@ pub struct AdjustmentSpec {
     /// The inbound movement this correction attaches to (landed-cost
     /// lineage); validated same item — never reprices it.
     pub source_movement_id: Option<Uuid>,
+    /// The `row_version` of the stock balance the caller read before it
+    /// computed this adjustment (a count). When present and the locked
+    /// balance has moved on, the command is refused `stale_count`, so a
+    /// count never applies to stock it did not see. `None` keeps the
+    /// unconditional behaviour (landed-cost and write-off callers).
+    pub expected_balance_version: Option<i64>,
+    /// Why the stock was counted, written off or revalued: 1 to 200
+    /// characters, recorded in the journal's description so the entry
+    /// explains itself. `None` leaves the standard description.
+    pub reason: Option<String>,
+    /// The position of this movement inside a multi-line command (see
+    /// [`ReceiptSpec::slot`]).
+    pub slot: Option<u32>,
+}
+
+/// The vendor return primitive: stock leaves at its cost under the book's
+/// costing method, GRNI is relieved at the return line's purchase-order
+/// value, and the difference posts to `difference_account_number`, all in
+/// one balanced journal.
+#[derive(Debug, Clone)]
+pub struct VendorReturnSpec {
+    pub item_id: Uuid,
+    pub warehouse_id: Uuid,
+    pub location_id: Option<Uuid>,
+    /// Quantity in `uom` (default: base UOM); must be `> 0`.
+    pub qty: Decimal,
+    pub uom: Option<String>,
+    pub grni_account_number: String,
+    /// The value debited to GRNI (money scale 4, not negative).
+    pub grni_value: Decimal,
+    /// Takes `grni_value - cost`: credited when positive, debited when
+    /// negative, no leg when zero.
+    pub difference_account_number: String,
+    pub accounting_date: AccountingDate,
+    pub book_id: Uuid,
+    pub source_document_id: Option<Uuid>,
+    pub source_line_id: Option<Uuid>,
+    /// The receipt movement this return sends back (lineage only).
+    pub source_movement_id: Option<Uuid>,
+    pub slot: Option<u32>,
 }
 
 /// `inventory.reserve` — earmark available stock for a demand.

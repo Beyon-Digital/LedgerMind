@@ -381,7 +381,7 @@ pub fn de_profile(version: i32) -> SaveTaxProfile {
         period_end: "2026-12-31".into(),
         jurisdiction: None,
         plugin_id: Some("eu-vat".into()),
-        plugin_version: Some("2026.1.0".into()),
+        plugin_version: Some("2026.2.0".into()),
         expected_version: version,
         source_refs: vec![],
         custom_codes: vec![],
@@ -623,7 +623,7 @@ pub async fn p9_disable_reenable_and_upgrade_keep_history(reg: &DbRegistry, tena
         .into_iter()
         .find(|p| p.pack_id == "uk-vat")
         .unwrap();
-    newer.version = "2026.2.0".into();
+    newer.version = "2026.3.0".into();
     newer.jurisdictions[0]
         .codes
         .retain(|c| c.code != "VAT-GB-RED");
@@ -634,7 +634,7 @@ pub async fn p9_disable_reenable_and_upgrade_keep_history(reg: &DbRegistry, tena
         "uk-suspend-old",
         SuspendSpec {
             pack_id: "tax.uk-vat.gb".into(),
-            pack_version: "2026.1.0".into(),
+            pack_version: "2026.2.0".into(),
             reason: "superseded".into(),
         },
     )
@@ -644,7 +644,7 @@ pub async fn p9_disable_reenable_and_upgrade_keep_history(reg: &DbRegistry, tena
 
     let regs = tax::list_registrations(reg, &t.tctx, false).await.unwrap();
     assert!(regs[0].update_available, "newer active version offered");
-    assert_eq!(regs[0].pack_version, "2026.1.0");
+    assert_eq!(regs[0].pack_version, "2026.2.0");
     // Still resolvable at the pinned version.
     let pinned = tax::resolve_tax(reg, &t.tctx, &ResolveRequest::default())
         .await
@@ -671,11 +671,11 @@ pub async fn p9_disable_reenable_and_upgrade_keep_history(reg: &DbRegistry, tena
     );
     assert_eq!(
         upgraded["registration"]["registration"]["upgraded_from_version"],
-        "2026.1.0"
+        "2026.2.0"
     );
     assert_eq!(
         upgraded["registration"]["registration"]["pack_version"],
-        "2026.2.0"
+        "2026.3.0"
     );
     assert_eq!(
         count(pool, &q(&t.schema, &format!("SELECT count(*) AS n FROM {{s}}.tax_codes WHERE registration_id='{id}' AND is_active"))).await,

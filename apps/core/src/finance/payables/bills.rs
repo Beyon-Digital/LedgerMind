@@ -30,7 +30,7 @@ use crate::finance::commands::envelope::{CommandEnvelope, CommandTarget};
 use crate::finance::commands::uow::Invocation;
 use crate::finance::commercial::documents::rows as doc_rows;
 use crate::finance::commercial::documents::types::{DocumentKind, DocumentStatus, IssueSpec};
-use crate::finance::commercial::documents::{drafts, issue};
+use crate::finance::commercial::documents::{drafts, issue, issue_tax};
 use crate::finance::commercial::master_data::beneficiaries;
 use crate::finance::commercial::master_data::parties;
 use crate::finance::commercial::master_data::types::PartyRoleKind;
@@ -223,6 +223,19 @@ pub async fn register(
         }
         None => None,
     };
+
+    // A line nobody has chosen a tax code for refuses the registration, so the
+    // declared total captured below always includes the settled tax
+    // (roadmap 5c, requirement 4.7).
+    issue_tax::refuse_unresolved(tx, &spec.header_id)
+        .await
+        .map_err(|e| {
+            if e.code() == crate::finance::context::error::FORBIDDEN {
+                PayableError::forbidden(e.reason().to_string())
+            } else {
+                PayableError::from(e)
+            }
+        })?;
 
     // Declared intake facts for duplicate comparison — the draft's own
     // preview through the C02 calculator (never re-computed differently).
@@ -814,6 +827,14 @@ pub async fn post(
     }
     if spec.header_id != bill.header_id {
         return Err(PayableError::forbidden("header_mismatch"));
+    }
+    // A bill whose purchase-order match waits for a tolerance decision is not
+    // posted: the match decides what the bill may relieve from goods received
+    // not invoiced. The bill row is locked above and `procurement.match.apply`
+    // takes the same lock first, so a match cannot appear between this check
+    // and the post.
+    if let Some(match_id) = rows::pending_match_for_bill(tx, &entity_id, &bill.bill_id).await? {
+        return Err(PayableError::forbidden(format!("match_pending:{match_id}")));
     }
     let approval_id = bill
         .approval_id

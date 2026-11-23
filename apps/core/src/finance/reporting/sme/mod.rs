@@ -45,10 +45,12 @@ pub mod types;
 
 pub use error::SmeReportError;
 pub use service::{
-    ap_aging, ar_aging, control_tie_out, customer_statement, money_snapshot, vendor_statement,
+    ap_aging, ar_aging, control_tie_out, customer_statement, money_snapshot, overdue_summary,
+    vendor_statement,
 };
 pub use types::{
     AgingRow, AgingSpec, AgingTotals, ControlTieOut, MoneyFigure, MoneySnapshot, MoneySnapshotSpec,
-    PartyStatement, PositionComponents, ReadCutoff, ReportSide, StatementLine, StatementLineKind,
-    StatementReport, StatementSpec, TieOutRow, TieOutSpec, TypedGap, REPORT_VERSION,
+    OverdueSummary, PartyStatement, PositionComponents, ReadCutoff, ReportSide, StatementLine,
+    StatementLineKind, StatementReport, StatementSpec, TieOutRow, TieOutSpec, TypedGap,
+    REPORT_VERSION,
 };

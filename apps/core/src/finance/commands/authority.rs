@@ -72,6 +72,8 @@ const fn pa(
 
 /// The sorted registry — `operation` → policy.
 static POLICIES: &[(&str, OperationPolicy)] = &[
+    ("agent.activity.acknowledge", p(&[], false, &[])),
+    ("agent.activity.undo", p(&[], false, &[])),
     ("agent.ap_specialist", p(&[], false, &[])),
     ("agent.ar_specialist", p(&[], false, &[])),
     ("agent.automation.activate", p(&[], false, &[])),
@@ -94,6 +96,7 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ("agent.eval.run.queue", p(&["policy:manage"], false, &[])),
     ("agent.memory.forget", p(&[], false, &[])),
     ("agent.memory.record", p(&[], false, &[])),
+    ("agent.suggestion.reject", p(&[], false, &[])),
     ("app.simulation_run", p(&[], false, &[])),
     ("assets.asset.capitalize", p(&["journal:post"], false, &[])),
     ("assets.asset.dispose", p(&["journal:adjust"], false, &[])),
@@ -327,6 +330,18 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["evidence:manage"], false, &["EXTRACTION_JOB"]),
     ),
     (
+        "evidence.inbound.route.rotate",
+        p(&["evidence:manage"], false, &["INBOUND_EMAIL_ROUTE"]),
+    ),
+    (
+        "evidence.inbound.sender.add",
+        p(&["evidence:manage"], false, &["INBOUND_EMAIL_SENDER"]),
+    ),
+    (
+        "evidence.inbound.sender.remove",
+        p(&["evidence:manage"], false, &["INBOUND_EMAIL_SENDER"]),
+    ),
+    (
         "evidence.link",
         p(&["evidence:manage"], false, &["EVIDENCE_LINK"]),
     ),
@@ -483,6 +498,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ),
     ("inventory.receipt", p(&["journal:post"], false, &[])),
     (
+        "inventory.replenishment.set",
+        p(&["entity:manage"], false, &[]),
+    ),
+    (
         "inventory.reservation.release",
         p(&["journal:adjust"], false, &[]),
     ),
@@ -507,7 +526,12 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         "inventory.warehouse.create",
         p(&["entity:manage"], false, &[]),
     ),
+    (
+        "inventory.warehouse.deactivate",
+        p(&["entity:manage"], false, &[]),
+    ),
     ("journal.post", pa(&["journal:post"], true, &[])),
+    ("journal.reverse", p(&["journal:adjust"], true, &[])),
     ("migration.activate", p(&[], false, &[])),
     ("migration.approve", p(&[], false, &[])),
     ("migration.backfill.batch", p(&[], false, &[])),
@@ -643,6 +667,14 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     (
         "procurement.receipt.decide_tolerance",
         p(&["bill:approve"], false, &[]),
+    ),
+    (
+        "procurement.receipt.receive",
+        p(
+            &["bill:draft", "journal:post"],
+            false,
+            &["WORK_ITEM", "INV_MOVEMENT"],
+        ),
     ),
     (
         "procurement.receipt.record",
@@ -891,6 +923,50 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["invoice:issue", "journal:adjust"], false, &[]),
     ),
     (
+        "sales.delivery.record",
+        p(
+            &["bill:post", "invoice:issue", "journal:post"],
+            false,
+            &["SALES_DELIVERY", "SALES_ORDER", "INV_MOVEMENT"],
+        ),
+    ),
+    (
+        "sales.delivery.return",
+        p(
+            &["bill:post", "invoice:issue", "journal:post"],
+            false,
+            &["SALES_DELIVERY", "SALES_ORDER", "INV_MOVEMENT"],
+        ),
+    ),
+    (
+        "sales.order.cancel",
+        p(&["invoice:draft"], false, &["SALES_ORDER"]),
+    ),
+    (
+        "sales.order.close",
+        p(&["invoice:draft"], false, &["SALES_ORDER"]),
+    ),
+    (
+        "sales.order.confirm",
+        p(&["invoice:draft"], false, &["SALES_ORDER"]),
+    ),
+    (
+        "sales.order.create",
+        p(&["invoice:draft"], false, &["SALES_ORDER"]),
+    ),
+    (
+        "sales.order.invoice",
+        p(
+            &["invoice:draft"],
+            false,
+            &["SALES_ORDER", "COMMERCIAL_DOCUMENT"],
+        ),
+    ),
+    (
+        "sales.order.update",
+        p(&["invoice:draft"], false, &["SALES_ORDER"]),
+    ),
+    (
         "simulation.scenario.apply",
         p(&["journal:post"], false, &[]),
     ),
@@ -967,8 +1043,13 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ("workflow.approvals.expire_overdue", p(&[], false, &[])),
     ("workflow.dead_letter.resolve", p(&[], false, &[])),
     ("workflow.execute", p(&[], false, &[])),
+    ("workflow.inbox.mark_seen", p(&[], false, &[])),
     (
         "workflow.policy.activate",
+        p(&["policy:manage"], false, &[]),
+    ),
+    (
+        "workflow.policy.apply_preset",
         p(&["policy:manage"], false, &[]),
     ),
     (
@@ -1164,5 +1245,16 @@ mod tests {
         assert!(policy.capabilities.contains(&"journal:post"));
         assert!(policy.claim_required);
         assert!(policy.approval_bound);
+    }
+
+    /// The reversal is a person's adjustment: `journal:adjust` plus a mandatory
+    /// claim, and no approval-bound path (an approval can never stand in for the
+    /// capability).
+    #[test]
+    fn journal_reverse_requires_adjust_and_a_claim_and_is_not_approval_bound() {
+        let policy = policy_for("journal.reverse").expect("journal.reverse mapped");
+        assert_eq!(policy.capabilities, &["journal:adjust"]);
+        assert!(policy.claim_required);
+        assert!(!policy.approval_bound);
     }
 }

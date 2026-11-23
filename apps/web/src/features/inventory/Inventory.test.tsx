@@ -190,3 +190,104 @@ it("labels balances with the item name and a plain warehouse label", async () =>
   expect(screen.getAllByText("Warehouse").length).toBeGreaterThan(1);
   expect(document.body.textContent).not.toMatch(/aaaaaaaa|cccccccc/);
 });
+
+it("shows each warehouse by its name in balances and transfers", async () => {
+  const north = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const south = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  const warehouse = (id: string, code: string, name: string) => ({
+    warehouse_id: id,
+    code,
+    name,
+    lifecycle: "ACTIVE",
+    row_version: 0,
+    location_count: 1,
+    on_hand_value: "0.0000",
+  });
+  handler = (url) => {
+    if (url.pathname.endsWith("/inventory/list_items")) return listItems(url);
+    if (url.pathname.endsWith("/inventory/list_warehouses"))
+      return page([warehouse(north, "N", "North depot"), warehouse(south, "S", "South depot")]);
+    if (url.pathname.endsWith("/inventory/list_balances"))
+      return page([
+        {
+          item_id: WIDGET.item_id,
+          warehouse_id: north,
+          location_id: null,
+          qty_physical: "12.0000",
+          qty_reserved: "2.0000",
+          unit_cost: "40.0000",
+          value: "480.0000",
+          last_movement_seq: 4,
+        },
+      ]);
+    if (url.pathname.endsWith("/inventory/list_transfers"))
+      return page([
+        {
+          transfer_id: "t1",
+          item_id: WIDGET.item_id,
+          from_warehouse_id: north,
+          to_warehouse_id: south,
+          qty_shipped: "3.0000",
+          qty_received: "0.0000",
+          qty_returned: "0.0000",
+          state: "IN_TRANSIT",
+          dispatch_date: "2026-11-01",
+        },
+      ]);
+    return page([]);
+  };
+  view();
+  await userEvent.click(screen.getByRole("tab", { name: "Balances" }));
+  expect(await screen.findByText("North depot")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("tab", { name: "Transfers" }));
+  expect(await screen.findByText("South depot")).toBeInTheDocument();
+  expect(screen.getByText("North depot")).toBeInTheDocument();
+  expect(document.body.textContent).not.toMatch(/cccccccc|dddddddd/);
+});
+
+it("receives or moves stock from the page, and lists what is in transit with its actions", async () => {
+  const north = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const south = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  handler = (url) => {
+    if (url.pathname.endsWith("/inventory/list_items")) return listItems(url);
+    if (url.pathname.endsWith("/inventory/list_warehouses"))
+      return page([
+        { warehouse_id: north, code: "N", name: "North depot", lifecycle: "ACTIVE" },
+        { warehouse_id: south, code: "S", name: "South depot", lifecycle: "ACTIVE" },
+      ]);
+    if (url.pathname.endsWith("/inventory/list_transfers"))
+      return page([
+        {
+          transfer_id: "t1",
+          item_id: WIDGET.item_id,
+          from_warehouse_id: north,
+          to_warehouse_id: south,
+          qty_shipped: "3.0000",
+          qty_received: "1.0000",
+          qty_returned: "0.0000",
+          state: "IN_TRANSIT",
+          dispatch_date: "2026-11-01",
+        },
+      ]);
+    return page([]);
+  };
+  view();
+  expect(screen.getByRole("button", { name: "Receive stock" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Move stock" })).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: "Receive stock" }));
+  expect(await screen.findByRole("heading", { name: "Receive stock" })).toBeInTheDocument();
+  // The item is chosen by name or SKU inside the dialog, never by id.
+  expect(screen.getByText("Item")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  await userEvent.click(screen.getByRole("tab", { name: "Transfers" }));
+  const list = await screen.findByRole("list", { name: "Transfers in transit" });
+  expect(within(list).getByText(/of Blue widget/)).toBeInTheDocument();
+  expect(within(list).getByText(/North depot to South depot/)).toBeInTheDocument();
+  expect(within(list).getByRole("button", { name: /^Receive Blue widget/ })).toBeInTheDocument();
+  expect(
+    within(list).getByRole("button", { name: /^Cancel the transfer of Blue widget/ }),
+  ).toBeInTheDocument();
+});

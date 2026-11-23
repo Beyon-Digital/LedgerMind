@@ -18,18 +18,24 @@
 //!     advances `run_seq`/`next_due_at`, and enqueues one typed
 //!     `agent.automation.run` job each — the P08 row is the canonical run
 //!     journal (leases, budgets, event ordering, cancellation);
+//!   * an `AGENT_RUN` row (EVENT or DAILY) starts a conversation run instead
+//!     of a constrained tool call: EVENT rows have no due time and are
+//!     queued by `agent_triggers::admit_event` when their event happens,
+//!     DAILY rows are dispatched here and emit `agent.run` (not
+//!     `agent.automation.run`). The row acts as the person who activated it;
 //!   * `cancel` marks the definition terminal and requests cancellation
 //!     on every outstanding queued/leased job it emitted;
 //!   * every write is row_version-CAS'd and identity fields are frozen
 //!     by the row guard.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use uuid::Uuid;
 
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::jobs::queue::{self, NewJob};
 
+use super::agent_triggers;
 use super::error::EnterpriseError;
 use super::gate;
 use super::profiles;
@@ -42,7 +48,7 @@ use super::types::*;
 // Row codec
 // ---------------------------------------------------------------------------
 
-const AUTOMATION_COLS: &str = "automation_id::text AS automation_id, \
+pub(super) const AUTOMATION_COLS: &str = "automation_id::text AS automation_id, \
      tenant_id::text AS tenant_id, entity_id::text AS entity_id, \
      book_id::text AS book_id, name, profile_id, \
      worker_principal_id::text AS worker_principal_id, \
@@ -52,10 +58,13 @@ const AUTOMATION_COLS: &str = "automation_id::text AS automation_id, \
      legacy_definition_id::text AS legacy_definition_id, \
      import_report::text AS import_report, \
      next_due_at, last_job_id::text AS last_job_id, cancel_requested, \
+     run_as_user_id::text AS run_as_user_id, runs_day, runs_today, \
      row_version, created_utc, created_by_kind, created_by_id, \
      updated_utc, updated_by_kind, updated_by_id";
 
-fn decode_automation(row: &sea_orm::QueryResult) -> Result<AutomationRow, EnterpriseError> {
+pub(super) fn decode_automation(
+    row: &sea_orm::QueryResult,
+) -> Result<AutomationRow, EnterpriseError> {
     Ok(AutomationRow {
         automation_id: req_uuid(opt_str(row, "automation_id")?, "automation_id")?,
         tenant_id: req_uuid(opt_str(row, "tenant_id")?, "tenant_id")?,
@@ -63,7 +72,7 @@ fn decode_automation(row: &sea_orm::QueryResult) -> Result<AutomationRow, Enterp
         book_id: opt_uuid(opt_str(row, "book_id")?, "book_id")?,
         name: req_str(row, "name")?,
         profile_id: req_str(row, "profile_id")?,
-        worker_principal_id: req_uuid(opt_str(row, "worker_principal_id")?, "worker_principal_id")?,
+        worker_principal_id: opt_uuid(opt_str(row, "worker_principal_id")?, "worker_principal_id")?,
         schedule_kind: ScheduleKind::parse(&req_str(row, "schedule_kind")?)
             .ok_or_else(|| EnterpriseError::dependency("schedule_kind_decode"))?,
         schedule: req_json(opt_str(row, "schedule")?, "schedule")?,
@@ -89,6 +98,11 @@ fn decode_automation(row: &sea_orm::QueryResult) -> Result<AutomationRow, Enterp
         next_due_at: ts(row, "next_due_at"),
         last_job_id: opt_uuid(opt_str(row, "last_job_id")?, "last_job_id")?,
         cancel_requested: opt_bool(row, "cancel_requested")?,
+        run_as_user_id: opt_uuid(opt_str(row, "run_as_user_id")?, "run_as_user_id")?,
+        runs_day: row
+            .try_get::<Option<NaiveDate>>("", "runs_day")
+            .map_err(EnterpriseError::storage)?,
+        runs_today: opt_i32(row, "runs_today")?,
         row_version: opt_i64(row, "row_version")?,
         created_utc: ts(row, "created_utc"),
         created_by_kind: req_str(row, "created_by_kind")?,
@@ -194,13 +208,43 @@ fn action_tool(
 /// The full profile×contract check for an action, as `register`,
 /// `activate`, and the emitted job's handler all run it. `tool_id` +
 /// `args` may be overridden (activation re-derives them from the row).
+/// The schedule kind must agree with the action kind: `AGENT_RUN` runs only
+/// on an EVENT or DAILY schedule, and no other kind may use those.
 pub(crate) fn validate_action(
     profile: &profiles::AgentProfile,
+    schedule_kind: ScheduleKind,
     action_kind: ActionKind,
     action: &serde_json::Value,
 ) -> Result<(), EnterpriseError> {
+    let trigger_schedule = matches!(schedule_kind, ScheduleKind::Event | ScheduleKind::Daily);
+    if (action_kind == ActionKind::AgentRun) != trigger_schedule {
+        return Err(EnterpriseError::forbidden(format!(
+            "schedule_kind_mismatch:{}:{}",
+            schedule_kind.as_str(),
+            action_kind.as_str()
+        )));
+    }
     match action_kind {
         ActionKind::None => Ok(()),
+        ActionKind::AgentRun => {
+            let parsed = agent_triggers::parse_action(action)?;
+            if parsed.trigger.schedule_kind() != schedule_kind {
+                return Err(EnterpriseError::forbidden(format!(
+                    "schedule_kind_mismatch:{}:{}",
+                    schedule_kind.as_str(),
+                    parsed.trigger.as_str()
+                )));
+            }
+            let expected = agent_triggers::trigger_profile(parsed.trigger);
+            if profile.id != expected {
+                return Err(EnterpriseError::forbidden(format!(
+                    "profile_trigger_mismatch:{}:{}",
+                    profile.id,
+                    parsed.trigger.as_str()
+                )));
+            }
+            Ok(())
+        }
         ActionKind::ToolRead | ActionKind::ToolPreview => {
             let Some((tool_id, _args)) = action_tool(action)? else {
                 return Err(EnterpriseError::forbidden("action_missing:tool_id"));
@@ -266,6 +310,20 @@ pub(crate) fn validate_schedule(
                 Utc::now() + chrono::Duration::seconds(every)
             })))
         }
+        ScheduleKind::Event => {
+            let empty =
+                schedule.is_null() || schedule.as_object().map(|o| o.is_empty()).unwrap_or(false);
+            if !empty {
+                return Err(EnterpriseError::forbidden(
+                    "schedule_invalid:event_nonempty",
+                ));
+            }
+            Ok(None)
+        }
+        ScheduleKind::Daily => {
+            let hour = agent_triggers::daily_hour(schedule)?;
+            Ok(Some(agent_triggers::next_daily_after(Utc::now(), hour)))
+        }
     }
 }
 
@@ -282,8 +340,13 @@ pub(crate) fn advance_schedule(
                 .ok_or_else(|| EnterpriseError::dependency("schedule_every_secs_missing"))?;
             Ok(Some(Utc::now() + chrono::Duration::seconds(every)))
         }
-        // ONCE fires once; NONE never fires.
-        _ => Ok(None),
+        ScheduleKind::Daily => {
+            let hour = agent_triggers::daily_hour(schedule)?;
+            Ok(Some(agent_triggers::next_daily_after(Utc::now(), hour)))
+        }
+        // ONCE fires once; NONE never fires; EVENT is started by its event,
+        // never by the clock.
+        ScheduleKind::Once | ScheduleKind::None | ScheduleKind::Event => Ok(None),
     }
 }
 
@@ -314,12 +377,23 @@ pub async fn register(
     if new.action_kind == ActionKind::None {
         return Err(EnterpriseError::forbidden("action_inert:none"));
     }
-    validate_action(profile, new.action_kind, &new.action)?;
+    validate_action(profile, new.schedule_kind, new.action_kind, &new.action)?;
     // approval_mode NONE is only meaningful for read emissions.
     if new.approval_mode == ApprovalMode::None && new.action_kind != ActionKind::ToolRead {
         return Err(EnterpriseError::forbidden(
             "approval_mode_none_requires_tool_read",
         ));
+    }
+    // The worker principal is how a tool emission is authorised; an agent run
+    // acts as the person who activates it, so naming a worker there would be
+    // a second, contradictory source of authority.
+    match (new.action_kind, new.worker_principal_id) {
+        (ActionKind::AgentRun, Some(_)) => {
+            return Err(EnterpriseError::forbidden("worker_principal_not_allowed"));
+        }
+        (ActionKind::AgentRun, None) => {}
+        (_, None) => return Err(EnterpriseError::forbidden("worker_principal_required")),
+        (_, Some(_)) => {}
     }
     let next_due_at = validate_schedule(new.schedule_kind, &new.schedule)?;
 
@@ -336,6 +410,14 @@ pub async fn register(
         .map_err(EnterpriseError::storage)?;
     if let Some(row) = &existing {
         let row = decode_automation(row)?;
+        // A trigger that can no longer run keeps its name, so the same name
+        // is not a replay of it: a replacement needs a new name.
+        if row.action_kind == ActionKind::AgentRun && !row.state.can_still_run() {
+            return Err(EnterpriseError::idempotency_conflict(format!(
+                "automation_name_retired:{}",
+                new.name
+            )));
+        }
         let same = row.profile_id == new.profile_id
             && row.worker_principal_id == new.worker_principal_id
             && row.schedule_kind == new.schedule_kind
@@ -352,6 +434,30 @@ pub async fn register(
             )));
         }
         return Ok((row, true));
+    }
+
+    // One trigger of each kind per workspace entity that can still run (the
+    // unique index is the backstop; this names the conflict instead of
+    // surfacing a storage error). A spent, cancelled or disabled one is
+    // replaced, not revived.
+    if new.action_kind == ActionKind::AgentRun {
+        let trigger = agent_triggers::parse_action(&new.action)?.trigger;
+        let taken = tx
+            .query_one(stmt(
+                "SELECT automation_id::text AS automation_id FROM agent_automations \
+                 WHERE entity_id = $1::uuid AND action_kind = 'AGENT_RUN' \
+                   AND action->>'trigger' = $2 \
+                   AND state IN ('NEEDS_REVIEW', 'ACTIVE', 'SUSPENDED')",
+                vec![ctx.entity_id().to_string().into(), trigger.as_str().into()],
+            ))
+            .await
+            .map_err(EnterpriseError::storage)?;
+        if taken.is_some() {
+            return Err(EnterpriseError::idempotency_conflict(format!(
+                "trigger_already_registered:{}",
+                trigger.as_str()
+            )));
+        }
     }
 
     let automation_id = Uuid::new_v4();
@@ -372,7 +478,7 @@ pub async fn register(
             new.book_id.map(|u| u.to_string()).into(),
             new.name.clone().into(),
             new.profile_id.clone().into(),
-            new.worker_principal_id.to_string().into(),
+            new.worker_principal_id.map(|u| u.to_string()).into(),
             new.schedule_kind.as_str().into(),
             new.schedule.to_string().into(),
             new.action_kind.as_str().into(),
@@ -397,12 +503,30 @@ pub async fn register(
 // Transitions — row_version CAS; every write re-checks the gate.
 // ---------------------------------------------------------------------------
 
+/// What a transition writes: the new state, the next due time, and (only
+/// when activating an agent run) the person it will act as.
+struct Applied {
+    to: AutomationState,
+    next_due_at: Option<DateTime<Utc>>,
+    run_as_user_id: Option<Uuid>,
+}
+
+impl Applied {
+    fn to(to: AutomationState, next_due_at: Option<DateTime<Utc>>) -> Self {
+        Self {
+            to,
+            next_due_at,
+            run_as_user_id: None,
+        }
+    }
+}
+
 async fn transition(
     tx: &DatabaseTransaction,
     ctx: &ResolvedExecutionContext,
     automation_id: &Uuid,
     expect_version: i64,
-    apply: impl Fn(&AutomationRow) -> Result<(AutomationState, Option<DateTime<Utc>>), EnterpriseError>,
+    apply: impl Fn(&AutomationRow) -> Result<Applied, EnterpriseError>,
 ) -> Result<AutomationRow, EnterpriseError> {
     let row = get(tx, &ctx.entity_id(), automation_id)
         .await?
@@ -413,14 +537,17 @@ async fn transition(
             row.row_version
         )));
     }
-    let (to, next_due_at) = apply(&row)?;
+    let applied = apply(&row)?;
     let (kind, id) = (ctx.principal().kind_str(), ctx.principal().id());
+    // The run-as person is set by the activating CAS update itself and by
+    // nothing else; every other transition keeps it as it was.
     let updated = tx
         .query_one(stmt(
             &format!(
                 "UPDATE agent_automations SET \
                  state = $3, next_due_at = $4::timestamptz, \
                  updated_utc = NOW(), updated_by_kind = $5, updated_by_id = $6, \
+                 run_as_user_id = COALESCE($7::uuid, run_as_user_id), \
                  row_version = row_version + 1 \
                  WHERE automation_id = $1::uuid AND row_version = $2 \
                  RETURNING {AUTOMATION_COLS}"
@@ -428,10 +555,11 @@ async fn transition(
             vec![
                 automation_id.to_string().into(),
                 row.row_version.into(),
-                to.as_str().into(),
-                next_due_at.map(|t| t.to_rfc3339()).into(),
+                applied.to.as_str().into(),
+                applied.next_due_at.map(|t| t.to_rfc3339()).into(),
                 kind.into(),
                 id.to_string().into(),
+                applied.run_as_user_id.map(|u| u.to_string()).into(),
             ],
         ))
         .await
@@ -473,15 +601,35 @@ pub async fn activate(
                         row.profile_id
                     ))
                 })?;
-                validate_action(profile, row.action_kind, &row.action)?;
-                let next = if row.state == AutomationState::Suspended {
+                validate_action(profile, row.schedule_kind, row.action_kind, &row.action)?;
+                let next = if row.action_kind == ActionKind::AgentRun {
+                    // An agent run never catches up: a daily trigger resumes
+                    // at its next hour, an event trigger has no due time.
+                    validate_schedule(row.schedule_kind, &row.schedule)?
+                } else if row.state == AutomationState::Suspended {
                     // Resume: keep the stored next_due_at; an elapsed one
                     // fires immediately (bounded — the sweep caps batch).
                     row.next_due_at
                 } else {
                     validate_schedule(row.schedule_kind, &row.schedule)?
                 };
-                Ok((AutomationState::Active, next))
+                // The run-as identity comes from the activator, never from
+                // the row's payload.
+                let run_as_user_id = if row.action_kind == ActionKind::AgentRun {
+                    let trigger = agent_triggers::parse_action(&row.action)?.trigger;
+                    Some(agent_triggers::activation_run_as(
+                        &ctx.principal(),
+                        |cap| ctx.has_capability(cap),
+                        trigger,
+                    )?)
+                } else {
+                    None
+                };
+                Ok(Applied {
+                    to: AutomationState::Active,
+                    next_due_at: next,
+                    run_as_user_id,
+                })
             }
             other => Err(EnterpriseError::forbidden(format!(
                 "state_transition:{}:{}",
@@ -502,7 +650,7 @@ pub async fn suspend(
 ) -> Result<AutomationRow, EnterpriseError> {
     transition(tx, ctx, automation_id, expect_version, |row| {
         match row.state {
-            AutomationState::Active => Ok((AutomationState::Suspended, row.next_due_at)),
+            AutomationState::Active => Ok(Applied::to(AutomationState::Suspended, row.next_due_at)),
             other => Err(EnterpriseError::forbidden(format!(
                 "state_transition:{}:{}",
                 other.as_str(),
@@ -524,7 +672,7 @@ pub async fn disable(
     transition(tx, ctx, automation_id, expect_version, |row| {
         match row.state {
             AutomationState::NeedsReview | AutomationState::Suspended | AutomationState::Active => {
-                Ok((AutomationState::Disabled, None))
+                Ok(Applied::to(AutomationState::Disabled, None))
             }
             other => Err(EnterpriseError::forbidden(format!(
                 "state_transition:{}:{}",
@@ -554,7 +702,7 @@ pub async fn cancel(
                 AutomationState::Cancelled.as_str()
             )));
         }
-        Ok((AutomationState::Cancelled, None))
+        Ok(Applied::to(AutomationState::Cancelled, None))
     })
     .await?;
 
@@ -598,6 +746,10 @@ pub async fn cancel(
 /// Emitted jobs carry the full action material so the handler never has
 /// to re-derive it; the handler still re-reads the row and refuses when
 /// the definition has since left ACTIVE/EXHAUSTED.
+///
+/// A DAILY `AGENT_RUN` row emits `agent.run` instead, keyed by the UTC day it
+/// was due, so the same day can never queue two runs. EVENT rows have no due
+/// time and are never selected here.
 pub async fn dispatch_due(
     tx: &DatabaseTransaction,
     tenant_id: &Uuid,
@@ -637,21 +789,20 @@ pub async fn dispatch_due(
             AutomationState::Active
         };
 
-        let input = serde_json::json!({
-            "automation_id": row.automation_id.to_string(),
-            "run_seq": run_seq,
-            "action_kind": row.action_kind.as_str(),
-            "tool_id": row.action.get("tool_id"),
-            "args": row.action.get("args").cloned().unwrap_or(serde_json::json!({})),
-        });
-        let enq = queue::enqueue(
-            tx,
-            tenant_id,
-            &NewJob {
+        let new_job = if row.action_kind == ActionKind::AgentRun {
+            agent_triggers::daily_job(&row)?
+        } else {
+            NewJob {
                 handler: handler::AUTOMATION_RUN.to_string(),
                 handler_version: handler::VERSION_V1,
                 dedupe_key: format!("agent-automation:{}:{run_seq}", row.automation_id),
-                input,
+                input: serde_json::json!({
+                    "automation_id": row.automation_id.to_string(),
+                    "run_seq": run_seq,
+                    "action_kind": row.action_kind.as_str(),
+                    "tool_id": row.action.get("tool_id"),
+                    "args": row.action.get("args").cloned().unwrap_or(serde_json::json!({})),
+                }),
                 entity_id: row.entity_id,
                 book_id: row.book_id,
                 command_id: None,
@@ -660,14 +811,37 @@ pub async fn dispatch_due(
                 max_attempts: 4,
                 correlation_id: Some(format!("agent-automation:{}", row.automation_id)),
                 causation_id: None,
-            },
-        )
-        .await?;
+            }
+        };
+        let enq = queue::enqueue(tx, tenant_id, &new_job).await?;
+
+        // A run already queued under this key (the same trigger day) spent
+        // its budget when it was queued; a duplicate spends nothing.
+        let spent = !(row.action_kind == ActionKind::AgentRun && enq.deduplicated);
+        let (run_seq, runs_count, next_due, next_state) = if spent {
+            (run_seq, runs_count, next_due, next_state)
+        } else {
+            (
+                row.run_seq,
+                row.runs_count,
+                advance_schedule(row.schedule_kind, &row.schedule)?,
+                AutomationState::Active,
+            )
+        };
+        let today = Utc::now().date_naive();
+        let (runs_day, runs_today) = if row.action_kind == ActionKind::AgentRun && spent {
+            let budget = agent_triggers::Budget::of(&row)?;
+            let after = budget.admitted(today);
+            (after.runs_day, after.runs_today)
+        } else {
+            (row.runs_day, row.runs_today)
+        };
 
         tx.execute(stmt(
             "UPDATE agent_automations SET \
              run_seq = $2, runs_count = $3, next_due_at = $4::timestamptz, \
              state = $5, last_job_id = $6::uuid, updated_utc = NOW(), \
+             runs_day = $8::date, runs_today = $9, \
              row_version = row_version + 1 \
              WHERE automation_id = $1::uuid AND row_version = $7",
             vec![
@@ -678,6 +852,8 @@ pub async fn dispatch_due(
                 next_state.as_str().into(),
                 enq.job_id.to_string().into(),
                 row.row_version.into(),
+                runs_day.map(|d| d.to_string()).into(),
+                runs_today.into(),
             ],
         ))
         .await

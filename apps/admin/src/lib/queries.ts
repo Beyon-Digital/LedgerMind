@@ -47,6 +47,7 @@ export const keys = {
   tenants: () => ["admin", "tenants"] as const,
   tenantList: (filters: TenantFilters) => ["admin", "tenants", "list", filters] as const,
   tenant: (id: string) => ["admin", "tenants", "detail", id] as const,
+  tenantAiUsage: (id: string, days: number) => ["admin", "tenants", "ai-usage", id, days] as const,
   users: () => ["admin", "users"] as const,
   userList: (filters: UserFilters) => ["admin", "users", "list", filters] as const,
   user: (id: string) => ["admin", "users", "detail", id] as const,
@@ -99,6 +100,13 @@ export function useTenant(id: string) {
   return useQuery({
     queryKey: keys.tenant(id),
     queryFn: ({ signal }) => adminApi.tenant(id, { signal }),
+  });
+}
+
+export function useTenantAiUsage(id: string, days: number) {
+  return useQuery({
+    queryKey: keys.tenantAiUsage(id, days),
+    queryFn: ({ signal }) => adminApi.tenantAiUsage(id, days, { signal }),
   });
 }
 

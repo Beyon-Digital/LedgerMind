@@ -1,15 +1,16 @@
-import { ApiError } from "@finops/api-client";
-import { describe, expect, it } from "vitest";
-
 import {
-  approvalDecision,
+  ApiError,
   decisionErrorText,
   describePayload,
   formatAmount,
   PERMISSION_TEXT,
   relativeWords,
-  suggestionDecision,
-} from "./decisions";
+} from "@finops/api-client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { resetClientEnvironment } from "@finops/api-client";
+
+import { install, makeWorld, needItem, refused } from "../home/surfaceWorld";
+import { decideNeed } from "./decisions";
 
 const NOW = Date.parse("2026-11-18T12:00:00Z");
 
@@ -53,72 +54,116 @@ describe("describePayload", () => {
   });
 });
 
-describe("suggestionDecision", () => {
-  it("only offers Accept for journal entries with an id, and finds the record", () => {
-    const journal = suggestionDecision(
-      {
-        id: "s1",
-        suggestion_type: "JOURNAL_ENTRY",
-        status: "PENDING",
-        payload: { journal_entry_id: "j1" },
-      },
-      "INR",
-      0,
-      NOW,
-    );
-    expect(journal.suggestion?.canAccept).toBe(true);
-    expect(journal.openHref).toBe("/app/tools/journal/j1");
-    const category = suggestionDecision(
-      { id: "s2", suggestion_type: "CATEGORIZATION", status: "PENDING" },
-      "INR",
-    );
-    expect(category.suggestion?.canAccept).toBe(false);
-    expect(category.openHref).toBeNull();
-  });
+afterEach(() => {
+  resetClientEnvironment();
+  vi.restoreAllMocks();
 });
 
-describe("approvalDecision", () => {
-  const base = {
-    approval_id: "a1",
-    operation: "close.period.reopen",
-    bound_digest: "d",
-    source_kind: null,
-    source_id: null,
-    amount: null,
-    currency: null,
-    beneficiary_id: null,
-    beneficiary_revision: null,
-    approver_spec: {},
-    expires_at: "2026-11-19T12:00:00Z",
-    impact_preview: { summary: "Reopen October" },
-    requester: { kind: "USER", id: "u", membership_id: "m1" },
-    state: "REQUESTED",
-    decided_at: null,
-    decision_reason: null,
-    row_version: 1,
-  };
-  const member = {
-    membership_id: "m1",
-    user_id: "u",
-    role: "OWNER",
-    granted_scopes: [],
-    version: 1,
-    label: null,
-    is_you: true,
-    created_at: "",
-  };
+describe("decideNeed", () => {
+  const inline = (via: string, id: string, rejectVia = via) =>
+    needItem({
+      decide: { kind: "inline", approve: { via, id }, reject: { via: rejectVia, id } },
+    });
 
-  it("names the requester, the expiry and the reason in words", () => {
-    const decision = approvalDecision(base, [member], NOW);
-    expect(decision.who).toBe("Requested by you");
-    expect(decision.when).toBe("Expires tomorrow");
-    expect(decision.detail).toBe("Reopen October");
-    expect(decision.approval?.decider).toBe("workflow");
+  it("runs the generic approval command for the row's own id", async () => {
+    const world = makeWorld({ needs: [needItem()] });
+    install(world);
+    await decideNeed(needItem(), "REJECT");
+    expect(world.calls[0]?.path).toMatch(/\/commands\/workflow\.approval\.decide$/);
+    expect(world.calls[0]?.body).toMatchObject({
+      payload: { approval_id: "a1", decision: "REJECT" },
+    });
   });
-  it("never shows an operation identifier", () => {
-    const decision = approvalDecision({ ...base, operation: "projects.wip.recognize" }, [], NOW);
-    expect(decision.title).toBe("Approve a change");
-    expect(decision.who).toBe("Requested by a teammate");
+
+  it("decides a bill through the bill's own command, with the bill's id", async () => {
+    const world = makeWorld();
+    install(world);
+    await decideNeed(inline("payables.bill.decide", "bill-1"), "APPROVE");
+    expect(world.calls[0]?.path).toMatch(/\/commands\/payables\.bill\.decide$/);
+    expect(world.calls[0]?.body).toMatchObject({
+      payload: { bill_id: "bill-1", decision: "APPROVE" },
+    });
+  });
+
+  it("approves and rejects a proposal through the Copilot routes", async () => {
+    const world = makeWorld();
+    install(world);
+    const item = inline("copilot.proposal.approve", "p1", "copilot.proposal.reject");
+    await decideNeed(item, "APPROVE");
+    await decideNeed(item, "REJECT");
+    expect(world.calls.map((c) => c.path)).toEqual([
+      "/api/v1/copilot/proposals/p1/approve",
+      "/api/v1/copilot/proposals/p1/reject",
+    ]);
+  });
+
+  it("rejects a suggestion durably through the person-only command", async () => {
+    const world = makeWorld();
+    install(world);
+    await decideNeed(
+      inline("copilot.suggestion.accept", "s1", "agent.suggestion.reject"),
+      "REJECT",
+    );
+    expect(world.calls[0]?.path).toMatch(/\/commands\/agent\.suggestion\.reject$/);
+    expect(world.calls[0]?.body).toMatchObject({ payload: { suggestion_id: "s1" } });
+  });
+
+  it("throws the receipt's reason when a command is refused, so the row can say so", async () => {
+    install(
+      makeWorld({ commands: { "agent.suggestion.reject": () => refused("scope:copilot:write") } }),
+    );
+    await expect(
+      decideNeed(inline("copilot.suggestion.accept", "s1", "agent.suggestion.reject"), "REJECT"),
+    ).rejects.toThrow("scope:copilot:write");
+  });
+
+  it("offers a held AI approval only its reject: approving it is never sent", async () => {
+    const world = makeWorld();
+    install(world);
+    const held = needItem({
+      decide: {
+        kind: "reject_only",
+        why: "Approving here would not run it",
+        reject: { via: "workflow.approval.decide", id: "a1" },
+        ask_copilot: { kind: "ai_action", id: "a1" },
+      },
+    });
+    await expect(decideNeed(held, "APPROVE")).rejects.toThrow(/own page/);
+    expect(world.calls).toHaveLength(0);
+    await decideNeed(held, "REJECT");
+    expect(world.calls[0]?.body).toMatchObject({
+      payload: { approval_id: "a1", decision: "REJECT" },
+    });
+  });
+
+  it("does not guess at a deciding path it does not know, nor decide a row that has none", async () => {
+    const world = makeWorld();
+    install(world);
+    await expect(decideNeed(inline("somewhere.new", "x"), "APPROVE")).rejects.toThrow(/own page/);
+    await expect(
+      decideNeed(
+        needItem({ decide: { kind: "none", why: "Another person must decide this" } }),
+        "REJECT",
+      ),
+    ).rejects.toThrow(/own page/);
+    await expect(
+      decideNeed(
+        needItem({ decide: { kind: "open_record", href_kind: "bill", id: "b" } }),
+        "APPROVE",
+      ),
+    ).rejects.toThrow(/own page/);
+    expect(world.calls).toHaveLength(0);
+  });
+
+  it("reads the receipt's own verdict, not the HTTP status", async () => {
+    install(
+      makeWorld({
+        commands: {
+          "workflow.approval.decide": () => ({ state: "FAILED", error_reason: "closed" }),
+        },
+      }),
+    );
+    await expect(decideNeed(needItem(), "APPROVE")).rejects.toThrow("closed");
   });
 });
 

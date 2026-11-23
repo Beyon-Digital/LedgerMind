@@ -25,15 +25,24 @@
 //! is in `docs/finance-os/proposals/P10/registration.md`).
 
 pub mod approval;
+pub mod autonomy;
 pub mod ddl;
 pub mod digest;
 pub mod error;
+pub mod inbox;
+pub mod needs_you;
 pub mod policy;
 pub mod preview;
 mod rowutil;
 pub mod service;
 pub mod types;
 pub mod workitem;
+
+/// Property 5 lives beside the module it proves but is declared here: the
+/// container suite `#[path]`-includes `approval.rs` and has no `proptest`.
+#[cfg(test)]
+#[path = "approval/eligibility_tests.rs"]
+mod eligibility_tests;
 
 pub use approval::{DecideOutcome, RequestOutcome};
 pub use error::WorkflowError;

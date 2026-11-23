@@ -19,10 +19,12 @@
 //! Everything here is a pure function over rows the `rows` module
 //! fetched under one snapshot — no I/O.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use rust_decimal::Decimal;
 use uuid::Uuid;
+
+use super::types::OverdueSummary;
 
 /// One decoded allocation event (side-agnostic shape the SQL decoder
 /// produces).
@@ -287,6 +289,25 @@ pub fn bucket_index(days: i64, bounds: &[i64]) -> usize {
         }
     }
     bounds.len() + 1
+}
+
+/// Fold the overdue-only grouped residuals (`(currency, bucket, residual sum,
+/// item count)`, bucket `0` = not yet due, `1` = past due, as
+/// `rows::items_residual_groups` returns them with no bucket bounds) into the
+/// overdue summary. Bucket `0` is never counted; a currency with nothing past
+/// due does not appear.
+pub fn fold_overdue(groups: &[(String, usize, Decimal, i64)]) -> OverdueSummary {
+    let mut summary = OverdueSummary::default();
+    let mut totals: BTreeMap<String, Decimal> = BTreeMap::new();
+    for (currency, bucket, residual, items) in groups {
+        if *bucket == 0 || *items <= 0 {
+            continue;
+        }
+        summary.items += items;
+        *totals.entry(currency.clone()).or_insert(Decimal::ZERO) += residual;
+    }
+    summary.totals = totals;
+    summary
 }
 
 // ---------------------------------------------------------------------------

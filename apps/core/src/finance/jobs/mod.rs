@@ -48,15 +48,18 @@ pub mod worker;
 
 mod rowutil;
 
-pub use compose::{standard_host, standard_host_with_media, standard_inbox, standard_jobs};
+pub use compose::{
+    standard_host, standard_host_with_agent_runs, standard_host_with_media,
+    standard_host_with_runner, standard_inbox, standard_jobs,
+};
 pub use dead::{list_open, resolve as resolve_dead_letter, NewDeadLetter};
 pub use effects::{NewExternalEffect, ReconcileAction};
 pub use error::JobsError;
 pub use host::{
     discover_scopes, probe_schema, readiness, record_beat, tenant_scopes, BeatRow, EntityScope,
-    HostConfig, HostPass, HostStatus, HostSummary, LaneReport, PerEntityLane, Readiness,
-    SchemaProbe, ShutdownToken, TenantPass, TenantScope, TenantTotals, WorkerBeat, WorkerHandle,
-    WorkerHost, WORKER_SCHEMA_EPOCH,
+    HostConfig, HostPass, HostStatus, HostSummary, LaneReport, PassSource, PerEntityLane,
+    Readiness, SchemaProbe, ShutdownToken, TenantPass, TenantScope, TenantTotals, WorkerBeat,
+    WorkerHandle, WorkerHost, WORKER_SCHEMA_EPOCH,
 };
 pub use inbox::NewInboxMessage;
 pub use outbox::NewOutboxEvent;

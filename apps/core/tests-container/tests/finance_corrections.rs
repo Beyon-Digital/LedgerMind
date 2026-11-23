@@ -562,6 +562,7 @@ fn series(kind: dty::DocumentKind, code: &str) -> dty::SeriesUpsertSpec {
 
 fn line(desc: &str, qty: &str, price: &str, tax: Option<&str>) -> dty::DraftLineSpec {
     dty::DraftLineSpec {
+        tax: Default::default(),
         catalog_item_id: None,
         description: desc.into(),
         quantity: qty.into(),
@@ -579,6 +580,7 @@ fn line(desc: &str, qty: &str, price: &str, tax: Option<&str>) -> dty::DraftLine
 /// The §11.5 invoice: 100.0000 net + TEST_PROFILE tax 20.0000 → 120.0000.
 fn invoice_spec(fx: &Fx, party: Uuid) -> dty::DraftSpec {
     dty::DraftSpec {
+        tax: Default::default(),
         kind: dty::DocumentKind::Invoice,
         party_id: party,
         book_id: fx.book_id,
@@ -664,6 +666,7 @@ async fn issued_invoice_item_for(fx: &Fx, tag: &str, party: Uuid) -> (Uuid, Uuid
 /// The credit settlement materializes lazily on `corrections.credit.apply`.
 async fn issued_credit_note(fx: &Fx, tag: &str, original_header: Uuid, amount: &str) -> Uuid {
     let spec = dty::DraftSpec {
+        tax: Default::default(),
         kind: dty::DocumentKind::CreditNote,
         party_id: fx.customer_id,
         book_id: fx.book_id,
@@ -687,6 +690,7 @@ async fn issued_credit_note(fx: &Fx, tag: &str, original_header: Uuid, amount: &
 /// Posted bill → ap open item. Returns (bill_id, header_id, open_item_id).
 async fn posted_bill_item(fx: &Fx, tag: &str, amount: &str) -> (Uuid, Uuid, Uuid) {
     let spec = dty::DraftSpec {
+        tax: Default::default(),
         kind: dty::DocumentKind::Bill,
         party_id: fx.vendor_id,
         book_id: fx.book_id,
@@ -763,6 +767,7 @@ async fn posted_bill_item(fx: &Fx, tag: &str, amount: &str) -> (Uuid, Uuid, Uuid
 /// Issue a debit note (vendor credit) against a posted bill → header_id.
 async fn issued_debit_note(fx: &Fx, tag: &str, original_header: Uuid, amount: &str) -> Uuid {
     let spec = dty::DraftSpec {
+        tax: Default::default(),
         kind: dty::DocumentKind::DebitNote,
         party_id: fx.vendor_id,
         book_id: fx.book_id,

@@ -112,11 +112,16 @@ export function AuditScreen(): React.JSX.Element {
         {TABS.map((t) => (
           <Pressable
             key={t.value}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: tab === t.value }}
             onPress={() => setTab(t.value)}
             style={{
               paddingHorizontal: 12,
               paddingVertical: 8,
               borderRadius: 999,
+              borderWidth: 2,
+              borderColor:
+                tab === t.value ? colors.accentStrong : "transparent",
               backgroundColor:
                 tab === t.value ? colors.accentSubtle : colors.surfaceSecondary,
             }}

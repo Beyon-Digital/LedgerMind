@@ -355,7 +355,17 @@ fn plan_line(
                 )));
             }
             let mut out = Vec::new();
+            let mut taken_from = std::collections::HashSet::new();
             for a in &spec.allocations {
+                // Each receipt line is checked against its free quantity
+                // on its own, so naming one twice would take more than is
+                // free.
+                if !taken_from.insert(a.receipt_line_id) {
+                    return Err(ProcurementError::forbidden(format!(
+                        "receipt_allocation_duplicated:{}",
+                        a.receipt_line_id
+                    )));
+                }
                 if a.qty <= Decimal::ZERO {
                     return Err(ProcurementError::forbidden(format!(
                         "allocation_qty_invalid:{}",
@@ -635,13 +645,24 @@ pub async fn apply(
     }
     {
         // One match line per bill line — duplicates in one apply would
-        // double-charge the same document line.
+        // double-charge the same document line. Likewise one match line
+        // per order line: every line is planned against the receipt
+        // availability read before the apply, so two lines on the same
+        // order line would each be funded from the same received
+        // quantity.
         let mut seen = std::collections::HashSet::new();
+        let mut seen_po_lines = std::collections::HashSet::new();
         for s in &spec.lines {
             if !seen.insert(s.bill_line_id) {
                 return Err(ProcurementError::forbidden(format!(
                     "bill_line_duplicated:{}",
                     s.bill_line_id
+                )));
+            }
+            if !seen_po_lines.insert(s.po_line_id) {
+                return Err(ProcurementError::forbidden(format!(
+                    "po_line_duplicated:{}",
+                    s.po_line_id
                 )));
             }
         }

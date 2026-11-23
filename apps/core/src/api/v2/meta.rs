@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::api::v2::wire::ApiErr;
-use crate::api::v2::{ops, specs, suite, tax, wire};
+use crate::api::v2::{activity, autonomy, inbox, needs_you, ops, specs, suite, tax, wire};
 use crate::errors::AuthError;
 use crate::finance::authorization;
 use crate::finance::commands::{authority, uow};
@@ -95,6 +95,10 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
     let mut operations: Vec<Value> = ops::OPS
         .iter()
         .chain(tax::OPS.iter())
+        .chain(activity::OPS.iter())
+        .chain(needs_you::OPS.iter())
+        .chain(autonomy::OPS.iter())
+        .chain(inbox::OPS.iter())
         .chain(suite::OPS.iter())
         .map(|op| capability_row(op, &ctx, false, vault))
         .collect();
@@ -106,6 +110,10 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
     let reads: Vec<Value> = ops::READS
         .iter()
         .chain(tax::READS.iter())
+        .chain(activity::READS.iter())
+        .chain(needs_you::READS.iter())
+        .chain(autonomy::READS.iter())
+        .chain(inbox::READS.iter())
         .chain(suite::READS.iter())
         .chain(suite::members::READS.iter())
         .map(|(dom, name, route)| {
@@ -153,6 +161,26 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
         }));
     }
     inventory.push(json!({"operation":crate::tax::gst::SAVE_OPERATION,"domain":"tax","state":"draft_working_papers","mounted":true,"route":"/api/v2/finance/commands/tax.gst.draft.save","unavailable_reason":Value::Null}));
+    for op in activity::OPS
+        .iter()
+        .chain(needs_you::OPS.iter())
+        .chain(autonomy::OPS.iter())
+        .chain(inbox::OPS.iter())
+    {
+        // The agent commands belong to the copilot domain; the rest to their own.
+        let domain = match op.split('.').next() {
+            Some("agent") | None => "copilot",
+            Some(domain) => domain,
+        };
+        inventory.push(json!({
+            "operation": op,
+            "domain": domain,
+            "state": "implemented",
+            "mounted": true,
+            "route": format!("/api/v2/finance/commands/{op}"),
+            "unavailable_reason": Value::Null,
+        }));
+    }
     for op in suite::OPS {
         let domain = op.split('.').next().unwrap_or("suite");
         let reason = if *op == crate::finance::vault::STORE_OPERATION {

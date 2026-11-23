@@ -207,13 +207,13 @@ pub async fn stage_in(
         contract_version,
         &payload,
     );
-    let readable = tool.readable(&payload, &facts);
+    let readable = tool.readable(&payload, &facts).to_value();
     if readable.to_string().len() > MAX_PREVIEW_BYTES {
         return Err(ReachError::Invalid(
             "the change is too large to review in one step".into(),
         ));
     }
-    let approval_view = tool.approval_view(&payload, &facts);
+    let approval_view = tool.approval_view(&payload, &facts).to_value();
     Ok(StagedWrite {
         tool,
         op: tool.op(),

@@ -14,6 +14,21 @@ mod m20261119_000158_ai_run_profile;
 mod m20261119_000159_party_commercial_fields;
 mod m20261119_000160_party_merge_and_duplicate_keys;
 mod m20261119_000161_item_master_links;
+mod m20261119_000162_ai_run_origin;
+mod m20261119_000163_agent_run_automations;
+mod m20261119_000164_agent_run_trigger_slot;
+mod m20261120_000165_inbound_email;
+mod m20261120_000166_ai_run_accounting;
+mod m20261120_000167_journal_reversal_once;
+mod m20261120_000168_ai_activity_followups;
+mod m20261120_000169_suggestion_accept_attempt;
+mod m20261120_000170_ai_activity_indexes;
+mod m20261120_000171_notification_cursors;
+mod m20261120_000300_document_tax_determination;
+mod m20261120_000400_inventory_account_roles;
+mod m20261120_000401_inventory_vendor_return_kind;
+mod m20261120_000402_sales_orders;
+mod m20261120_000403_inventory_replenishment;
 
 mod m20260824_000101_create_tenant_template_tables;
 mod m20260824_000102_enforce_events_append_only;
@@ -143,6 +158,21 @@ impl MigratorTrait for Migrator {
             Box::new(m20261119_000159_party_commercial_fields::Migration),
             Box::new(m20261119_000160_party_merge_and_duplicate_keys::Migration),
             Box::new(m20261119_000161_item_master_links::Migration),
+            Box::new(m20261119_000162_ai_run_origin::Migration),
+            Box::new(m20261119_000163_agent_run_automations::Migration),
+            Box::new(m20261119_000164_agent_run_trigger_slot::Migration),
+            Box::new(m20261120_000165_inbound_email::Migration),
+            Box::new(m20261120_000166_ai_run_accounting::Migration),
+            Box::new(m20261120_000167_journal_reversal_once::Migration),
+            Box::new(m20261120_000168_ai_activity_followups::Migration),
+            Box::new(m20261120_000169_suggestion_accept_attempt::Migration),
+            Box::new(m20261120_000170_ai_activity_indexes::Migration),
+            Box::new(m20261120_000171_notification_cursors::Migration),
+            Box::new(m20261120_000300_document_tax_determination::Migration),
+            Box::new(m20261120_000400_inventory_account_roles::Migration),
+            Box::new(m20261120_000401_inventory_vendor_return_kind::Migration),
+            Box::new(m20261120_000402_sales_orders::Migration),
+            Box::new(m20261120_000403_inventory_replenishment::Migration),
         ]
     }
 }

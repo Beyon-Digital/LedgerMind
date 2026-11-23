@@ -7,9 +7,11 @@ import { useQuery } from "@tanstack/react-query";
 
 import { Button, DataCard, ErrorState, PageHeader, Text } from "@finops/ui";
 
+import { useCopilotRecord } from "../../app/copilot-context";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate } from "../../lib/ui-hooks";
+import { InvoiceDeliveryPanel } from "../sales/InvoiceDelivery";
 import {
   getDocumentHeader,
   getOpenItemDetailByHeader,
@@ -66,6 +68,13 @@ export function InvoiceDetailPage({
     staleTime: stale.accounts,
     queryFn: ({ signal }) => listCommercialContacts("CUSTOMER", { signal }),
   });
+
+  // Copilot can be asked about this invoice once it has loaded (requirement 7.3).
+  useCopilotRecord(
+    headerQuery.data
+      ? { kind: "invoice", id: headerId, label: documentRef(headerQuery.data) }
+      : null,
+  );
 
   if (headerQuery.isLoading) {
     return (
@@ -289,6 +298,12 @@ export function InvoiceDetailPage({
           </tbody>
         </table>
       </DataCard>
+
+      {isIssued ? (
+        <div className="lm-no-print">
+          <InvoiceDeliveryPanel headerId={headerId} />
+        </div>
+      ) : null}
 
       <div className="lm-no-print">
         <Button variant="ghost" icon="chevron-down" onClick={() => navigate("/app/money/incoming")}>

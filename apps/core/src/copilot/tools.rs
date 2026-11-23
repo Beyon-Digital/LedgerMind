@@ -35,6 +35,22 @@ pub const CAPABILITY_TOOL: &str = "TOOL";
 /// Audit action_kind written before each invocation.
 pub const ACTION_KIND_TOOL_INVOKED: &str = "TOOL_INVOKED";
 
+/// The mutation tools whose dispatch does not pass the governed gate: they call
+/// `tax::*` and `media::delete` directly, so no policy decision, approval or
+/// receipt exists for them. Their audit row (`TOOL_INVOKED`, written before
+/// dispatch) is all the trail there is, and the AI activity log lists exactly
+/// these rows as "Changed without review" (AI-first surface, requirement 6.6).
+///
+/// `tests::ungated_mutation_tools_are_every_mutation_tool_outside_the_gate`
+/// checks this list against [`tool_specs`] and against the dispatch arms, so a
+/// mutation tool added without being classified fails the build.
+pub const UNGATED_MUTATION_TOOLS: &[&str] = &[
+    "create_tax_code",
+    "deactivate_tax_code",
+    "enable_tax_pack",
+    "delete_media",
+];
+
 /// A discoverable tool: name, description, required scope, and a JSON Schema
 /// for its arguments (Req 5.1 — agents can machine-validate inputs).
 #[derive(Debug, Clone, Serialize)]
@@ -468,12 +484,15 @@ impl ParkedBinding {
     }
 }
 
-/// Execute an approved reach write (a chat proposal a person approved).
+/// Execute an approved reach write (a proposal a person approved). `origin`
+/// is derived from the RUN ROW by the caller (`dispatch::execute_origin`): a
+/// chat approval runs as Human, a triggered run's approval as TriggerApproved.
 ///
 /// The parked payload is the NORMALISED payload the person saw. It is staged
 /// again from scratch, and the digest and facts hash must equal what was parked:
 /// a click authorises exactly what was shown or nothing (`preview_stale`). Then
 /// the write runs through the governed gate with the person's decision.
+#[allow(clippy::too_many_arguments)]
 pub async fn invoke_reach(
     registry: &DbRegistry,
     ctx: &TenantContext,
@@ -482,6 +501,7 @@ pub async fn invoke_reach(
     parked_payload: Value,
     parked: Option<&ParkedBinding>,
     execution_id: Uuid,
+    origin: Origin,
 ) -> Result<ToolInvocation, ToolError> {
     let name = tool.name();
     let scope = tool.required_scope();
@@ -581,16 +601,10 @@ pub async fn invoke_reach(
     if staged.facts_hash() != parked.facts_hash {
         return Ok(stale("preview_stale:facts_changed"));
     }
-    let submit = command_gate::submit_reach(
-        registry,
-        ctx,
-        &staged,
-        binding,
-        Some(execution_id),
-        Origin::Human,
-    )
-    .await
-    .map_err(|e: CopilotStoreError| ToolError::Service(e.to_string()))?;
+    let submit =
+        command_gate::submit_reach(registry, ctx, &staged, binding, Some(execution_id), origin)
+            .await
+            .map_err(|e: CopilotStoreError| ToolError::Service(e.to_string()))?;
     let deduplicated = submit.act.as_ref().map(|a| a.deduplicated).unwrap_or(false);
     let business_ids = submit
         .act
@@ -1464,6 +1478,85 @@ mod tests {
         "media:write",
         "copilot:write",
     ];
+
+    /// The text of one `dispatch` arm: from `        "name" => ` to the next arm.
+    fn dispatch_arm(name: &str) -> String {
+        let source = include_str!("tools.rs");
+        let head = format!("\n        \"{name}\" => ");
+        let start = source
+            .find(&head)
+            .unwrap_or_else(|| panic!("no dispatch arm for {name}"));
+        let rest = &source[start + head.len()..];
+        let end = rest
+            .find("\n        \"")
+            .into_iter()
+            .chain(rest.find("\n        other"))
+            .min()
+            .unwrap_or(rest.len());
+        rest[..end].to_string()
+    }
+
+    /// The mutation tools whose dispatch hands the write to the governed gate.
+    const GATE_FORWARDED: &[&str] = &["submit_journal_entry", "post_taxed_entry"];
+
+    /// A preview tool mints a bound approval and writes nothing itself.
+    fn is_preview_tool(name: &str) -> bool {
+        sme::tools()
+            .iter()
+            .any(|c| c.id == name && matches!(c.effect, sme::EffectClass::Preview))
+    }
+
+    #[test]
+    // Property 20 (catalogue half). Validates: Requirements 6.6
+    fn ungated_mutation_tools_are_every_mutation_tool_outside_the_gate() {
+        use crate::copilot::conversations::types::ToolEffect;
+        let mutations: Vec<&str> = tool_specs()
+            .iter()
+            .filter(|t| t.effect == ToolEffect::Mutation)
+            .map(|t| t.name)
+            .collect();
+        // Every mutation tool is classified: gate-forwarded, a preview, or ungated.
+        let mut ungated: Vec<&str> = mutations
+            .iter()
+            .copied()
+            .filter(|n| !GATE_FORWARDED.contains(n) && !is_preview_tool(n))
+            .collect();
+        ungated.sort_unstable();
+        let mut listed: Vec<&str> = UNGATED_MUTATION_TOOLS.to_vec();
+        listed.sort_unstable();
+        assert_eq!(
+            listed, ungated,
+            "UNGATED_MUTATION_TOOLS must be every mutation tool that is neither \
+             gate-forwarded nor a preview: classify the new tool"
+        );
+        for name in GATE_FORWARDED {
+            assert!(mutations.contains(name), "{name} is not a mutation tool");
+            assert!(
+                dispatch_arm(name).contains("gate_forward("),
+                "{name} no longer reaches the gate"
+            );
+        }
+        // The list's tools really are ungated: their arm never touches the gate.
+        for name in UNGATED_MUTATION_TOOLS {
+            let arm = dispatch_arm(name);
+            for gate in [
+                "gate_forward(",
+                "command_gate::",
+                "act_gate::",
+                "submit_journal",
+            ] {
+                assert!(
+                    !arm.contains(gate),
+                    "{name} now reaches {gate}: reclassify it"
+                );
+            }
+        }
+        // A preview tool is a mutation-shaped tool that the dispatcher answers
+        // from the contract lane, never a direct write.
+        for name in mutations.iter().filter(|n| is_preview_tool(n)) {
+            assert!(name.starts_with("sme."), "{name}");
+        }
+    }
 
     #[test]
     // Validates: Requirements 5.1

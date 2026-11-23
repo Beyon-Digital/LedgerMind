@@ -2,10 +2,15 @@
 #![allow(clippy::all)]
 #![allow(unused_imports)]
 #![allow(dead_code)]
+pub mod activity;
+pub mod approval_words;
+pub mod autonomy;
 pub mod domains;
 mod errs;
 mod extraction;
+pub mod inbox;
 pub mod meta;
+pub mod needs_you;
 mod ops;
 #[cfg(test)]
 mod reach_coverage;
@@ -14,6 +19,8 @@ pub mod rows;
 pub mod specs;
 pub mod suite;
 pub mod tax;
+#[cfg(test)]
+mod tax_wire_tests;
 pub mod wire;
 
 use crate::AppState;
@@ -28,5 +35,9 @@ pub fn v2_router() -> Router<AppState> {
         .merge(readmodels::router())
         .merge(extraction::router())
         .merge(tax::router())
+        .merge(activity::router())
+        .merge(needs_you::router())
+        .merge(autonomy::router())
+        .merge(inbox::router())
         .merge(suite::router())
 }

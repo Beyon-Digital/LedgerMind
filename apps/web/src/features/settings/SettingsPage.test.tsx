@@ -2,7 +2,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@finops/api-client";
+import * as auth from "../../lib/auth";
 import * as preferences from "../../lib/preferences";
+import * as runtimeConfig from "../../lib/runtime-config";
 import { workspaceKeys } from "../../lib/query";
 import {
   clearWorkspace,
@@ -13,6 +15,9 @@ import { SettingsPage } from "./SettingsPage";
 
 vi.mock("./TeamPanel", () => ({
   TeamPanel: () => <p>Team panel stub</p>,
+}));
+vi.mock("./InboundEmailPanel", () => ({
+  InboundEmailPanel: () => <p>Email-in panel stub</p>,
 }));
 vi.mock("../../design-system/theme", () => ({
   useTheme: () => ({ mode: "light", setMode: () => undefined }),
@@ -164,5 +169,35 @@ describe("access and team", () => {
     expect(screen.getByRole("link", { name: /Team/ })).toHaveAttribute("href", "#workspace-team");
     expect(screen.getByRole("heading", { name: "Team" })).toBeVisible();
     expect(screen.getByText("Team panel stub")).toBeVisible();
+  });
+});
+
+describe("cloud AI connection in the local app", () => {
+  // A local run with no provider stops with these words
+  // (`NO_PROVIDER_DETAIL_LOCAL` in apps/core/src/copilot/lm.rs). Every label
+  // they name must be on this page, in that order, ending at the control that
+  // connects a provider.
+  const LOCAL_DETAIL =
+    "No AI provider is configured. On the computer running LedgerMind, open Workspace settings, then Connections, and choose Connect cloud AI.";
+
+  it("has every place the no-provider words send a local user to", async () => {
+    vi.spyOn(runtimeConfig, "isLocalRuntime").mockReturnValue(true);
+    vi.spyOn(auth, "authConfigured").mockReturnValue(true);
+    vi.spyOn(auth, "localStatus").mockResolvedValue({ cloud: { connected: false } });
+    mount();
+    expect(screen.getByRole("heading", { name: "Workspace settings" })).toBeVisible();
+    expect(screen.getByRole("link", { name: /Connections/ })).toHaveAttribute(
+      "href",
+      "#workspace-connections",
+    );
+    const connect = await screen.findByRole("button", { name: "Connect cloud AI" });
+    expect(connect).toBeEnabled();
+    const labels = ["Workspace settings", "Connections", "Connect cloud AI"];
+    let from = 0;
+    for (const label of labels) {
+      const at = LOCAL_DETAIL.indexOf(label, from);
+      expect(at, label).toBeGreaterThanOrEqual(from);
+      from = at + label.length;
+    }
   });
 });

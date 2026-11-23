@@ -1020,7 +1020,10 @@ pub async fn run_server(options: &LocalOptions) -> Result<(), LocalError> {
     // Draining order: flip the token (stop claiming), let the in-flight
     // row finalize (join), THEN stop the engine — never the reverse.
     worker.shutdown();
-    match worker.join().await {
+    match worker
+        .join_and_drain(crate::config::AgentRunSettings::DEFAULT.drain())
+        .await
+    {
         Ok(summary) => tracing::info!(
             passes = summary.passes,
             tenants_served = summary.tenants_served,

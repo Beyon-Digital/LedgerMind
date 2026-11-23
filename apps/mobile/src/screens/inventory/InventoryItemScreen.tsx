@@ -15,6 +15,7 @@ import {
   shortId,
   titleCase,
 } from "../../lib/workbench";
+import { AskCopilotButton } from "../../components/ask-copilot-button";
 import { ScreenShell } from "../../components/shell";
 
 /** `screen.inventory-item` — one stock item: its accounts/policy facts,
@@ -48,6 +49,17 @@ export function InventoryItemScreen(): React.JSX.Element {
 
   return (
     <ScreenShell title="Item">
+      <AskCopilotButton
+        record={
+          it
+            ? {
+                kind: "item",
+                id: itemId,
+                label: [it.sku, it.name].filter(Boolean).join(" "),
+              }
+            : null
+        }
+      />
       {it ? (
         <CardShell title={it.name} subtitle={it.sku || shortId(it.item_id)}>
           <Kv label="Item" value={it.item_id} />

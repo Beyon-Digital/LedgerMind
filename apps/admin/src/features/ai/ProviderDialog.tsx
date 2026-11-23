@@ -16,6 +16,8 @@ import {
   type Connection,
   ConnectionFields,
   type ConnectionErrors,
+  capabilitiesToSend,
+  parseLimit,
   validateConnection,
 } from "./ConnectionFields";
 import { type Discovery, ModelPicker } from "./ModelPicker";
@@ -102,6 +104,29 @@ function WizardProgress({ step }: { step: number }) {
   );
 }
 
+/** Create sends only what was set, so an empty field keeps the platform default. */
+function limitsForCreate(conn: Connection): Partial<ProviderInput> {
+  const output = parseLimit(conn.maxOutputTokens);
+  const context = parseLimit(conn.contextWindow);
+  const capabilities = capabilitiesToSend(conn.capabilities);
+  return {
+    ...(typeof output === "number" ? { max_output_tokens: output } : {}),
+    ...(typeof context === "number" ? { context_window: context } : {}),
+    ...(Object.keys(capabilities).length ? { capabilities } : {}),
+  };
+}
+
+/** Update sends `null` for an emptied field so the stored limit is cleared. */
+function limitsForUpdate(conn: Connection): Partial<ProviderInput> {
+  const output = parseLimit(conn.maxOutputTokens);
+  const context = parseLimit(conn.contextWindow);
+  return {
+    max_output_tokens: typeof output === "number" ? output : null,
+    context_window: typeof context === "number" ? context : null,
+    capabilities: capabilitiesToSend(conn.capabilities),
+  };
+}
+
 /** The key stays in this component's state only. Closing the dialog unmounts it. */
 export function ProviderDialog({
   provider,
@@ -126,6 +151,9 @@ const EMPTY_CONNECTION: Connection = {
   deployment: "",
   apiVersion: "",
   wireApi: "chat_completions",
+  maxOutputTokens: "",
+  contextWindow: "",
+  capabilities: {},
   apiKey: "",
 };
 
@@ -244,6 +272,7 @@ function AddProviderDialog({ onClose }: { onClose: () => void }) {
       model_ids: selected,
       preset: preset.id,
       ...(shape.kind === "mock" ? {} : { wire_api: conn.wireApi }),
+      ...(shape.kind === "mock" ? {} : limitsForCreate(conn)),
       ...(endpoint ? { endpoint } : {}),
       ...(shape.kind === "azure_openai" && deployment ? { deployment } : {}),
       ...(shape.kind === "azure_openai" && apiVersion ? { api_version: apiVersion } : {}),
@@ -395,6 +424,9 @@ function EditProviderDialog({ provider, onClose }: { provider: Provider; onClose
     deployment: provider.deployment ?? "",
     apiVersion: provider.api_version ?? "",
     wireApi: shape.wireApi,
+    maxOutputTokens: provider.max_output_tokens ? String(provider.max_output_tokens) : "",
+    contextWindow: provider.context_window ? String(provider.context_window) : "",
+    capabilities: provider.capabilities ?? {},
     apiKey: "",
   });
   const [selected, setSelected] = useState<string[]>(provider.model_ids);
@@ -426,6 +458,7 @@ function EditProviderDialog({ provider, onClose }: { provider: Provider; onClose
       label: conn.label.trim(),
       model_ids: selected,
       ...(shape.kind === "mock" ? {} : { wire_api: conn.wireApi }),
+      ...(shape.kind === "mock" ? {} : limitsForUpdate(conn)),
       ...(endpoint ? { endpoint } : provider.endpoint ? { endpoint: null } : {}),
       ...(deployment ? { deployment } : provider.deployment ? { deployment: null } : {}),
       ...(apiVersion

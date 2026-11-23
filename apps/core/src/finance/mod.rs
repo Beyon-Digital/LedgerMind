@@ -31,6 +31,7 @@ pub mod receivables;
 pub mod reconciliation;
 pub mod reporting;
 pub mod revenue;
+pub mod sales;
 pub mod settlements;
 pub mod simulation;
 pub mod temporal;

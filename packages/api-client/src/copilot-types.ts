@@ -90,6 +90,12 @@ export interface CopilotModel {
   tools: boolean;
   structured_output: boolean;
   vision: boolean;
+  /** Whether the provider accepts documents (PDFs) directly. Older servers omit it. */
+  documents?: boolean;
+  streaming?: boolean;
+  /** Longest answer one call may produce. Older servers omit it. */
+  max_output_tokens?: number;
+  context_window?: number | null;
   available: boolean;
   auto_default: boolean;
 }
@@ -101,6 +107,10 @@ export interface CopilotModels {
 
 export interface CopilotCapabilities {
   domains: Array<{ domain: string; version: string; tools: string[] }>;
+  /** Whether the workspace's document trigger takes a document added from the
+   * composer, so it is already with Copilot and the composer starts no run for
+   * it. `null` when that cannot be established. */
+  document_trigger_active?: boolean | null;
 }
 
 /** Cursor for `GET /conversations` — keyset on (updated_at, id). */
@@ -120,8 +130,11 @@ export interface ConversationDetail {
   messages: CopilotMessage[];
 }
 
-/** A grounding reference — validated and persisted for audit; NOT yet
- * resolved into model context (server-side follow-up). */
+/** A grounding reference. Refs of a resolvable kind (`invoice`, `bill`, `party`,
+ * `item`, `bank_line`, `gst_return`, `ai_action`) are validated before the run
+ * starts and shown to the model as quoted record data; refs of any other kind
+ * are stored for audit only. A `gst_return` id is `YYYY-MM` with an optional
+ * `:GSTIN`; every other id is the record's id. */
 export interface ContextRef {
   kind: string;
   id: string;
@@ -139,6 +152,9 @@ export interface StartRunBody {
   step_budget?: number;
   tool_call_budget?: number;
   token_budget?: number;
+  /** The agent profile the run executes under (act mode only), for example
+   * `agent.ap_specialist`, which lets a run draft a bill from a document. */
+  profile?: string;
 }
 
 /** `POST /runs/{id}/cancel` — 200 cancelled, or 409 `write_in_progress`
@@ -150,8 +166,56 @@ export interface CancelRunResult {
 
 /** Terminal SSE event types — after one of these the run is done and the
  * stream must NOT reconnect. */
-export const TERMINAL_RUN_EVENTS = new Set(["run.completed", "run.failed", "run.cancelled"]);
+export const TERMINAL_RUN_EVENTS = new Set([
+  "run.completed",
+  "run.failed",
+  "run.cancelled",
+]);
 
 export function isTerminalRunEvent(eventType: string): boolean {
   return TERMINAL_RUN_EVENTS.has(eventType);
+}
+
+/** What started an automatic run — mirrors `TriggerKind` in
+ * `apps/core/src/copilot/conversations/types.rs`. */
+export type TriggerKind =
+  | "DOCUMENT_REGISTERED"
+  | "BANK_IMPORT_COMMITTED"
+  | "DAILY_SWEEP";
+
+/** The states an automatic run is listed in (`GET /copilot/trigger-runs?status=`). */
+export type TriggerRunStatus = "awaiting_approval" | "failed" | "completed";
+
+/** A run's newest write proposal, as the review list shows it. */
+export interface TriggerRunProposal {
+  id: string;
+  /** `pending`, `approved`, `rejected`, `expired`, ... */
+  status: string;
+  /** The readable headline of what the AI drafted; null when the write has none. */
+  headline: string | null;
+  expires_at: string | null;
+}
+
+/** One automatic run of the caller's own. Never carries model text beyond the
+ * proposal headline, and a failed run carries its error code, not its message. */
+export interface TriggerRun {
+  run_id: string;
+  conversation_id: string;
+  kind: TriggerKind;
+  /** The ids the trigger pinned (for example `{date}` for the daily review). */
+  subject?: Record<string, unknown>;
+  status: RunStatus;
+  created_at: string;
+  updated_at: string;
+  error_code: string | null;
+  proposal: TriggerRunProposal | null;
+}
+
+export interface TriggerRunsQuery {
+  status?: TriggerRunStatus;
+  /** Only runs whose newest proposal is in this status. */
+  proposalStatus?: string;
+  /** RFC 3339: only runs that last changed at or after it. */
+  since?: string;
+  limit?: number;
 }

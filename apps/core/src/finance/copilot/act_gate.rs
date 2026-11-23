@@ -60,6 +60,7 @@ use crate::finance::copilot::reach::stage::{
     bound_digest as staged_digest, check_amount, facts_hash,
 };
 use crate::finance::copilot::reach::{ReachBinding, Review, StagedWrite, ToolFacts};
+use crate::finance::copilot::readable;
 use crate::finance::workflow::service as workflow_service;
 use crate::finance::workflow::types::{
     ApprovalStepDecision, NewApproval, PolicyDecisionRow, PolicyEffect, PolicyInput, PolicyVerdict,
@@ -78,8 +79,13 @@ pub enum Origin {
     Rest,
     /// MCP `tools/call` — no person decided.
     Mcp,
-    /// A triggered or scheduled run — no person decided.
+    /// A triggered or scheduled run at stage time: the write is being
+    /// evaluated against policy and no person has decided yet.
     Trigger,
+    /// A person approved a write a triggered run staged. Their click is the
+    /// human decision, exactly as for chat, recorded on the TRIGGER channel so
+    /// policy rules and the audit trail still see where it came from.
+    TriggerApproved,
 }
 
 impl Origin {
@@ -89,31 +95,109 @@ impl Origin {
             Origin::Human => "CHAT",
             Origin::Rest => "REST",
             Origin::Mcp => "MCP",
-            Origin::Trigger => "TRIGGER",
+            Origin::Trigger | Origin::TriggerApproved => "TRIGGER",
         }
     }
 
     /// A person's decision was already captured for this dispatch.
     pub fn has_human_decision(self) -> bool {
-        matches!(self, Origin::Human)
+        matches!(self, Origin::Human | Origin::TriggerApproved)
     }
 }
+
+/// Which operations a row of [`EXCLUDED_IN_WORDS`] covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Covers {
+    /// This one operation.
+    Exactly(&'static str),
+    /// Every operation whose name starts with this.
+    Prefix(&'static str),
+}
+
+impl Covers {
+    fn includes(self, operation: &str) -> bool {
+        match self {
+            Covers::Exactly(name) => operation == name,
+            Covers::Prefix(prefix) => operation.starts_with(prefix),
+        }
+    }
+}
+
+/// One kind of operation an AI-originated call may never perform.
+#[derive(Debug, Clone, Copy)]
+pub struct Excluded {
+    pub covers: Covers,
+    /// Why the gate refuses it (a reason class for the gate's own answer).
+    pub reason: &'static str,
+    /// What the AI can never do, as the Autonomy screen says it to a person.
+    pub in_words: &'static str,
+}
+
+/// Everything an AI-originated call may never do, whatever any policy set says
+/// (ADR-0011 section 5: no self-escalation). The one list: [`excluded_reason`]
+/// reads it, and the autonomy read shows each `in_words` sentence, so what the
+/// gate refuses and what a person is told it refuses cannot drift. Order is the
+/// order rows are tried.
+pub const EXCLUDED_IN_WORDS: &[Excluded] = &[
+    Excluded {
+        covers: Covers::Prefix("workflow.policy."),
+        reason: "policy sets and autonomy settings need a person",
+        in_words: "Change these autonomy settings or any other policy",
+    },
+    Excluded {
+        covers: Covers::Exactly("workflow.approval.decide"),
+        reason: "an approval can only be decided by a person or by a policy decision",
+        in_words: "Approve or reject something that is waiting for a person",
+    },
+    Excluded {
+        covers: Covers::Prefix("agent.automation."),
+        reason: "registering or activating an automation needs a person",
+        in_words: "Set up, turn on or change an automation",
+    },
+    Excluded {
+        covers: Covers::Exactly("agent.memory.forget"),
+        reason: "forgetting memory needs a person",
+        in_words: "Forget what has been saved to memory",
+    },
+    Excluded {
+        covers: Covers::Prefix("evidence.inbound."),
+        reason: "email-in senders and addresses are set by a person",
+        in_words: "Change who may email documents in, or the address they are sent to",
+    },
+    Excluded {
+        covers: Covers::Prefix("agent.activity."),
+        reason: "reviewing or undoing AI work needs a person",
+        in_words: "Undo its own work, or mark it as reviewed",
+    },
+    Excluded {
+        covers: Covers::Prefix("agent.suggestion."),
+        reason: "deciding an AI suggestion needs a person",
+        in_words: "Accept or pass on its own suggestions",
+    },
+    Excluded {
+        covers: Covers::Exactly("journal.reverse"),
+        reason: "reversing a journal is a person's undo",
+        in_words: "Reverse a journal",
+    },
+    Excluded {
+        covers: Covers::Prefix("workflow.inbox."),
+        reason: "what a person has seen is that person's own",
+        in_words: "Mark your notifications as seen",
+    },
+];
 
 /// Operations an AI-originated call may never perform, whatever any policy set
 /// says (ADR-0011 §5: no self-escalation). A person is required.
 pub fn excluded_reason(operation: &str) -> Option<&'static str> {
-    if operation.starts_with("workflow.policy.") {
-        Some("policy sets and autonomy settings need a person")
-    } else if operation == "workflow.approval.decide" {
-        Some("an approval can only be decided by a person or by a policy decision")
-    } else if operation.starts_with("agent.automation.") {
-        Some("registering or activating an automation needs a person")
-    } else if operation == "agent.memory.forget" {
-        Some("forgetting memory needs a person")
-    } else {
-        None
-    }
+    EXCLUDED_IN_WORDS
+        .iter()
+        .find(|row| row.covers.includes(operation))
+        .map(|row| row.reason)
 }
+
+/// One operation of each kind [`is_floor_operation`] names, for the sentences
+/// that say what always needs a person.
+pub const FLOOR_EXAMPLES: &[&str] = &["payments.release", "tax.return.gst.mark_filed"];
 
 /// Operations whose outcome can never be ALLOW (ADR-0011 floor rules):
 /// releasing a payment and marking a tax return as filed.
@@ -377,23 +461,16 @@ struct GateVerdict {
     policy_revision: String,
     outcome: PolicyEffect,
     requirements: Option<Value>,
-    fired_rule_keys: Vec<String>,
 }
 
-/// The keys of the rules that fired, from a verdict's `matched_rules` detail.
-fn fired_rule_keys(matched_rules: &Value) -> Vec<String> {
-    matched_rules
-        .as_array()
-        .map(|rules| {
-            rules
-                .iter()
-                .filter(|r| r.get("verdict").and_then(Value::as_str) == Some("fired"))
-                .filter_map(|r| r.get("rule_key").and_then(Value::as_str))
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
-}
+/// The error a policy refusal carries. It names no rule: the error reaches the
+/// tool result a model reads, and the rule stays with the recorded decision
+/// (`policy_decision_id`) for people.
+const POLICY_DENIED: &str = "policy_denied";
+
+/// Why the gate revokes an approval whose staged command did not commit. The
+/// activity log reads it to tell a failed write from a withdrawn request.
+pub const NOT_COMMITTED_REASON: &str = "the write did not commit";
 
 impl GateVerdict {
     fn from_evaluation(decision: &PolicyDecisionRow, verdict: &PolicyVerdict) -> Self {
@@ -402,7 +479,6 @@ impl GateVerdict {
             policy_revision: decision.policy_revision.clone(),
             outcome: verdict.outcome,
             requirements: verdict.approval_requirements.clone(),
-            fired_rule_keys: fired_rule_keys(&verdict.matched_rules),
         }
     }
 }
@@ -442,7 +518,7 @@ async fn with_period_fact(
                 .query_one(Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     "SELECT state FROM fiscal_periods \
-                     WHERE book_id = $1::uuid AND start_date <= $2::date AND end_date >= $2::date \
+                     WHERE book_id = $1::uuid AND start_date <= $2::date AND end_date > $2::date \
                      LIMIT 1",
                     vec![book_id.to_string().into(), date.into()],
                 ))
@@ -646,6 +722,75 @@ async fn replay_from_receipt(
     })
 }
 
+/// What a journal dispatch under one execution identity left behind, read from
+/// its `journal.post` receipt (the only record that a journal was written).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostRecord {
+    /// A journal was posted under this identity.
+    Posted,
+    /// The post was recorded but is neither a success nor a refusal (received or
+    /// ambiguous): it may have landed, so only a replay under the same identity
+    /// can settle it.
+    Unsettled,
+    /// Nothing was posted and nothing can be: no post was recorded (the write was
+    /// held, refused or failed before it), or the recorded post was denied or
+    /// failed. The identity's recorded outcome is spent.
+    NotPosted,
+}
+
+/// What a durable journal dispatch posted, whoever ran it and however its caller
+/// saw it end. A caller that retries under a fresh identity after a refusal asks
+/// this first, so it never posts again beside a journal that landed on a run it
+/// did not see finish.
+pub async fn journal_post_record(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    execution_id: Uuid,
+) -> Result<PostRecord, PersistenceError> {
+    let fctx = match resolve_lane(registry, ctx).await? {
+        Ok(fctx) => fctx,
+        Err(_) => return Ok(PostRecord::NotPosted),
+    };
+    let found = uow::peek_receipt(
+        registry,
+        &fctx,
+        crate::finance::copilot::grounding::JOURNAL_OPERATION,
+        &format!("copilot-act:{}:post", anchor_for(Some(execution_id))),
+    )
+    .await
+    .map_err(|e| PersistenceError::Storage(format!("{}:{}", e.code(), e.reason())))?;
+    Ok(match found.map(|f| f.receipt.state) {
+        Some(ReceiptState::Succeeded) => PostRecord::Posted,
+        Some(ReceiptState::Received | ReceiptState::Ambiguous) => PostRecord::Unsettled,
+        Some(ReceiptState::Denied | ReceiptState::Failed) | None => PostRecord::NotPosted,
+    })
+}
+
+/// Withdraw the approval a journal dispatch left waiting when its caller was not
+/// an eligible approver, so a person who is can run the write afresh instead of
+/// meeting a second, reject-only copy of it. Done as the person who asked, who
+/// may always revoke their own request; best effort, like every other revoke in
+/// this gate, because the approval expires on its own if this fails.
+pub async fn withdraw_held(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    execution_id: Uuid,
+    approval_id: Uuid,
+) -> Result<(), PersistenceError> {
+    let Ok(fctx) = resolve_lane(registry, ctx).await? else {
+        return Ok(());
+    };
+    let _ = workflow_service::revoke_approval(
+        registry,
+        &fctx,
+        &format!("copilot-act:{}:withdraw", anchor_for(Some(execution_id))),
+        approval_id,
+        Some("the write was not run; another person can accept it".to_string()),
+    )
+    .await;
+    Ok(())
+}
+
 /// Submit one copilot journal tool payload through the governed chain.
 ///
 /// `tool` is the registry name that dispatched (`submit_journal_entry` or
@@ -756,13 +901,7 @@ pub async fn submit_journal(
     let decision_id = verdict.decision_id;
 
     let mut result = if outcome == PolicyEffect::Deny {
-        let keys = verdict.fired_rule_keys.join(",");
-        denied(
-            format!("policy_denied:{keys}"),
-            None,
-            Some(bound_digest),
-            None,
-        )
+        denied(POLICY_DENIED.to_string(), None, Some(bound_digest), None)
     } else {
         drive(
             registry,
@@ -1022,7 +1161,7 @@ pub async fn submit_command(
 
     let mut result = if outcome == PolicyEffect::Deny {
         denied(
-            format!("policy_denied:{}", verdict.fired_rule_keys.join(",")),
+            POLICY_DENIED.to_string(),
             None,
             Some(staged.bound_digest().to_string()),
             None,
@@ -1050,6 +1189,31 @@ pub async fn submit_command(
 enum Bound<'a> {
     Journal(&'a BridgedIntent),
     Command(&'a StagedWrite),
+}
+
+/// The readable change (v2) a journal approval carries, built from the bridged
+/// intent and the books. A failure is infrastructure or an unreadable payload
+/// and stops the write: a journal is never proposed without its preview.
+async fn journal_preview(
+    registry: &DbRegistry,
+    fctx: &ResolvedExecutionContext,
+    intent: &BridgedIntent,
+) -> Result<Value, String> {
+    let book_id = intent.book_id;
+    let date = intent.accounting_date.to_db_string();
+    let numbers = readable::touched_accounts(&intent.payload);
+    let (facts, _) = grounding::resolver::read_tx(registry, fctx, move |tx| {
+        Box::pin(async move { readable::journal_facts(tx, book_id, &date, &numbers).await })
+    })
+    .await
+    .map_err(|e| format!("preview_unavailable:{}", e.reason()))?;
+    readable::journal(
+        &intent.payload,
+        intent.currency.as_deref().unwrap_or_default(),
+        &facts,
+    )
+    .map(|change| change.to_value())
+    .map_err(|e| format!("preview_unreadable:{e}"))
 }
 
 /// Request the bound approval for a staged command. Mirrors
@@ -1299,6 +1463,17 @@ async fn drive(
     // A held write must be visible in the review queue; a write that is
     // decided immediately has nothing to queue.
     let create_work_item = outcome == PolicyEffect::RequireApproval;
+    // A journal's approval freezes what a person reads: accounts, debits and
+    // credits, balances before and after, tax accounts. Built in a read
+    // transaction before the approval exists, so the row carries it from the
+    // start and a later change to the books cannot rewrite it.
+    let journal_preview = match bound {
+        Bound::Journal(intent) => match journal_preview(registry, fctx, intent).await {
+            Ok(preview) => Some(preview),
+            Err(reason) => return failed(reason, None, None, None),
+        },
+        Bound::Command(_) => None,
+    };
     let proposed = match bound {
         Bound::Journal(intent) => {
             grounding::propose(
@@ -1308,7 +1483,7 @@ async fn drive(
                     intent: (*intent).clone(),
                     approver_spec,
                     policy_versions,
-                    impact_preview: json!({}),
+                    impact_preview: journal_preview.unwrap_or_else(|| json!({})),
                     proposal_ref: Some(format!("copilot:{anchor}")),
                     request_nonce: nonce,
                     ttl_secs: None,
@@ -1467,7 +1642,7 @@ async fn drive(
                 fctx,
                 &format!("copilot-act:{anchor}:revoke"),
                 handle.approval_id,
-                Some("the write did not commit".to_string()),
+                Some(NOT_COMMITTED_REASON.to_string()),
             )
             .await;
         }
@@ -1714,9 +1889,62 @@ mod tests {
     fn decide_and_posting_exclusions() {
         assert!(excluded_reason("workflow.approval.decide").is_some());
         assert!(excluded_reason("agent.memory.forget").is_some());
+        assert!(excluded_reason("evidence.inbound.sender.add").is_some());
+        assert!(excluded_reason("evidence.inbound.route.rotate").is_some());
         assert!(excluded_reason("agent.memory.record").is_none());
         assert!(excluded_reason("journal.post").is_none());
+        assert!(excluded_reason("journal.reverse").is_some());
+        assert!(excluded_reason("agent.activity.undo").is_some());
+        assert!(excluded_reason("agent.activity.acknowledge").is_some());
+        assert!(excluded_reason("agent.activity.anything_later").is_some());
+        assert!(excluded_reason("agent.suggestion.reject").is_some());
+        assert!(excluded_reason("agent.suggestion.anything_later").is_some());
         assert!(excluded_reason("workflow.approval.request").is_none());
+    }
+
+    /// The words a person reads and the refusal the gate gives come from one
+    /// list, so every row of it is refused for an AI call, says something, and
+    /// names no operation the others do not; the function holds no arm of its own.
+    #[test]
+    fn what_the_ai_can_never_do_in_words_is_what_the_gate_refuses() {
+        let mut sentences = std::collections::BTreeSet::new();
+        for row in EXCLUDED_IN_WORDS {
+            let probe = match row.covers {
+                Covers::Exactly(name) => name.to_string(),
+                Covers::Prefix(prefix) => format!("{prefix}anything_later"),
+            };
+            assert_eq!(excluded_reason(&probe), Some(row.reason), "{probe}");
+            assert!(!row.reason.is_empty());
+            assert!(
+                row.in_words.len() > 8 && !row.in_words.ends_with('.'),
+                "{}",
+                row.in_words
+            );
+            assert!(sentences.insert(row.in_words), "{}", row.in_words);
+        }
+        for op in crate::finance::commands::principal::PERSON_ONLY_OPS {
+            assert!(
+                EXCLUDED_IN_WORDS.iter().any(|row| row.covers.includes(op)),
+                "{op} is person-only but no row says the AI can never do it"
+            );
+        }
+        let source = include_str!("act_gate.rs");
+        let start = source.find("pub fn excluded_reason(").unwrap();
+        let body = &source[start..source[start..].find("\n}\n").unwrap() + start];
+        assert!(
+            !body.contains("starts_with(") && !body.contains("== \""),
+            "excluded_reason must read EXCLUDED_IN_WORDS and hold no arm of its own"
+        );
+    }
+
+    #[test]
+    fn the_floor_examples_are_floor_operations_with_their_own_sentence() {
+        let mut sentences = std::collections::BTreeSet::new();
+        for op in FLOOR_EXAMPLES {
+            assert!(is_floor_operation(op), "{op}");
+            assert!(sentences.insert(readable::floor_words(op).expect("a sentence")));
+        }
+        assert_eq!(sentences.len(), 2);
     }
 
     #[test]
@@ -1751,23 +1979,16 @@ mod tests {
     }
 
     #[test]
-    fn fired_rule_keys_lists_only_fired_rules() {
-        let matched = json!([
-            {"rule_key": "closed-period", "verdict": "fired", "effect": "DENY"},
-            {"rule_key": "cap", "verdict": "unmatched", "effect": "ALLOW"},
-            {"rule_key": "conf", "verdict": "unknown", "effect": "ALLOW"},
-        ]);
-        assert_eq!(fired_rule_keys(&matched), vec!["closed-period".to_string()]);
-        assert!(fired_rule_keys(&Value::Null).is_empty());
-    }
-
-    #[test]
     fn origin_channel_facts_are_stable() {
         assert_eq!(Origin::Human.channel_fact(), "CHAT");
         assert_eq!(Origin::Rest.channel_fact(), "REST");
         assert_eq!(Origin::Mcp.channel_fact(), "MCP");
         assert_eq!(Origin::Trigger.channel_fact(), "TRIGGER");
+        assert_eq!(Origin::TriggerApproved.channel_fact(), "TRIGGER");
         assert!(Origin::Human.has_human_decision());
+        assert!(Origin::TriggerApproved.has_human_decision());
         assert!(!Origin::Rest.has_human_decision());
+        assert!(!Origin::Mcp.has_human_decision());
+        assert!(!Origin::Trigger.has_human_decision());
     }
 }

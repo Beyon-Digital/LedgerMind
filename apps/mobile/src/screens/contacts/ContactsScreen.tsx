@@ -15,6 +15,7 @@ import { accountingApi, type Contact } from "../../lib/api";
 import { activeTenantId } from "../../lib/workspace";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
+import { AskCopilotButton } from "../../components/ask-copilot-button";
 import { ScreenShell } from "../../components/shell";
 import { Sheet } from "../../components/sheet";
 
@@ -91,6 +92,14 @@ function ContactEditor({
         </>
       }
     >
+      <AskCopilotButton
+        record={
+          editing?.party_id
+            ? { kind: "party", id: editing.party_id, label: editing.name }
+            : null
+        }
+        beforeOpen={onClose}
+      />
       <FormField label="Name">
         <TextField
           value={name}
@@ -143,6 +152,7 @@ export function ContactsScreen({
   plural: string;
   description: string;
 }): React.JSX.Element {
+  const { colors } = useTheme();
   const tenant = useActiveTenant();
   const [editor, setEditor] = useState<EditorState>({
     contact: null,
@@ -221,7 +231,7 @@ export function ContactsScreen({
                 <NText
                   variant="caption"
                   onPress={() => confirmDeactivate(contact)}
-                  style={{ color: "#b00020", marginTop: 4 }}
+                  style={{ color: colors.dangerDefault, marginTop: 4 }}
                 >
                   Deactivate
                 </NText>

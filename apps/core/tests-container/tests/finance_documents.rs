@@ -399,6 +399,7 @@ fn series(kind: DocumentKind, code: &str) -> SeriesUpsertSpec {
 
 fn line(desc: &str, qty: &str, price: &str, tax: Option<&str>) -> DraftLineSpec {
     DraftLineSpec {
+        tax: Default::default(),
         catalog_item_id: None,
         description: desc.into(),
         quantity: qty.into(),
@@ -415,6 +416,7 @@ fn line(desc: &str, qty: &str, price: &str, tax: Option<&str>) -> DraftLineSpec 
 
 fn invoice_spec(fx: &Fx) -> DraftSpec {
     DraftSpec {
+        tax: Default::default(),
         kind: DocumentKind::Invoice,
         party_id: fx.party_id,
         book_id: fx.book_id,
@@ -843,6 +845,7 @@ async fn frozen_snapshot_rejects_in_place_edits() {
         &fx.owner_ctx,
         "u2",
         UpdateDraftSpec {
+            tax: Default::default(),
             header_id: hid2,
             expected_version: v2 + 7,
             party_id: None,
@@ -1110,6 +1113,11 @@ async fn quote_fulfillment_and_idempotent_draft() {
             expected_fulfillment_version: fv,
             state: FulfillmentState::Partial,
             quantity_fulfilled: Decimal::new(15, 1),
+            lines: Vec::new(),
+            warehouse_id: None,
+            location_id: None,
+            delivery_date: None,
+            book_id: None,
         },
     )
     .await;
@@ -1125,6 +1133,11 @@ async fn quote_fulfillment_and_idempotent_draft() {
             expected_fulfillment_version: fv2,
             state: FulfillmentState::Fulfilled,
             quantity_fulfilled: Decimal::new(4, 0),
+            lines: Vec::new(),
+            warehouse_id: None,
+            location_id: None,
+            delivery_date: None,
+            book_id: None,
         },
     )
     .await;
@@ -1140,6 +1153,11 @@ async fn quote_fulfillment_and_idempotent_draft() {
             expected_fulfillment_version: fv3,
             state: FulfillmentState::Cancelled,
             quantity_fulfilled: Decimal::ZERO,
+            lines: Vec::new(),
+            warehouse_id: None,
+            location_id: None,
+            delivery_date: None,
+            book_id: None,
         },
     )
     .await;

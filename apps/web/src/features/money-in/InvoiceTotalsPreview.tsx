@@ -2,7 +2,7 @@
 //! gross for a draft, read from `commercial/preview_totals`. Every figure is
 //! the server's text; nothing is added or rounded here.
 
-import { useQuery, type UseQueryResult } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, type UseQueryResult } from "@tanstack/react-query";
 
 import { Button, InlineError, Skeleton } from "@finops/ui/primitives";
 
@@ -44,7 +44,9 @@ function Row({
 }
 
 /** The draft's exact totals from the server calculator. The row version is in
- * the key so a saved edit refreshes it. */
+ * the key so a saved edit refreshes it; the previous figures stay on screen
+ * until the new ones arrive, so a save never flashes the page to skeletons
+ * (`isPlaceholderData` tells a reader they are the previous ones). */
 export function useTotalsPreview(
   tenant: string,
   headerId: string,
@@ -55,6 +57,7 @@ export function useTotalsPreview(
     queryKey: [...workspaceKeys.moneyDocument(headerId, tenant), "preview-totals", version],
     staleTime: stale.feed,
     enabled,
+    placeholderData: keepPreviousData,
     queryFn: ({ signal }) => previewTotals(headerId, { signal }),
   });
 }
@@ -69,7 +72,11 @@ export function InvoiceTotalsPreview({
   lines: DocumentLine[];
 }): React.JSX.Element {
   return (
-    <section aria-labelledby="invoice-totals-heading" className="flex flex-col gap-2">
+    <section
+      aria-labelledby="invoice-totals-heading"
+      aria-busy={query.isPlaceholderData}
+      className="flex flex-col gap-2"
+    >
       <h2 id="invoice-totals-heading" className="text-xl font-semibold text-text">
         Totals when you issue
       </h2>

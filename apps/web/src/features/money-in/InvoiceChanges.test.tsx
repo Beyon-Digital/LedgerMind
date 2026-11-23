@@ -68,6 +68,9 @@ const LINE = {
   tax_code: "VAT",
   tax_mode: null,
   uom_code: null,
+  account_id: null,
+  dimension_set_id: null,
+  source_line_ref: null,
 };
 
 const OPEN_ITEM = {
@@ -91,19 +94,40 @@ const OPEN_ITEM = {
   row_version: 1,
 };
 
+// A workspace with no determining registration: lines keep their own code and
+// carry no source, so the tax section shows the code as before.
 const PREVIEW = {
   header_id: HEADER_ID,
+  tax: {
+    engaged: false,
+    tax_date: "2026-11-02",
+    tax_date_source: "today",
+    place_of_supply_override: null,
+  },
   lines: [
     {
       line_key: LINE_ID,
       extended: "100.0000",
       line_discount: "0.0000",
+      doc_discount_share: "0.0000",
       tax_base: "100.0000",
       net: "100.0000",
       tax: "20.0000",
       gross: "120.0000",
       tax_code: "VAT",
-      components: [{ name: "VAT", rate: "20", tax_amount: "20.0000" }],
+      components: [{ name: "VAT", rate: "20", account_number: "2200", tax_amount: "20.0000" }],
+      tax_source: "NOT_DETERMINED",
+      determined_tax_code: null,
+      tax_reason: null,
+      outcome: null,
+      outcome_reason: "no_determining_registration",
+      place_of_supply: null,
+      supply: null,
+      jurisdiction: null,
+      unknown: [],
+      candidates: [],
+      other_codes: [],
+      stale: false,
     },
   ],
   extended_total: "100.0000",
@@ -111,6 +135,7 @@ const PREVIEW = {
   net_total: "100.0000",
   tax_total: "20.0000",
   gross_total: "120.0000",
+  residual_net: "0.0000",
 };
 
 const SETTLEMENT = {
@@ -241,6 +266,61 @@ it("shows neither void, credit nor print on a voided invoice", async () => {
   await screen.findByText("Voided");
   expect(screen.queryByRole("button", { name: "Change this invoice" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Print or save as PDF" })).toBeNull();
+});
+
+const FULFILMENT = {
+  header_id: HEADER_ID,
+  state: "NOT_STARTED",
+  fulfillment_version: 1,
+  quantity_ordered: "2",
+  quantity_fulfilled: "0",
+  invoice_status: "ISSUED",
+  book_id: BOOK_ID,
+  invoice_number: "INV-0042",
+  lines: [
+    {
+      line_id: LINE_ID,
+      ordinal: 1,
+      description: "Design work",
+      uom_code: null,
+      item_sku: "DES-1",
+      item_name: "Design",
+      quantity: "2",
+      delivered_qty: "0",
+      returned_qty: "0",
+      to_deliver: "2",
+    },
+  ],
+};
+
+it("shows delivery on an issued invoice with goods tracked in stock, beside its one primary action", async () => {
+  overrides["reads/sales/invoice_fulfilment"] = () => ok(FULFILMENT);
+  overrides["reads/sales/list_deliveries"] = () => ok({ items: [], next_cursor: null });
+  wrap(<InvoiceDetailPage tenant={TENANT} headerId={HEADER_ID} />);
+  expect(await screen.findByText("Nothing delivered yet")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Delivery" })).toBeInTheDocument();
+  const deliver = screen.getByRole("button", { name: "Deliver goods" });
+  // Record payment stays the page's one filled action.
+  expect(deliver.className).not.toContain("bg-accent");
+  expect(seen.some((s) => s.path.endsWith("/reads/sales/invoice_fulfilment"))).toBe(true);
+});
+
+it("shows no delivery section on an invoice with no stock lines, a draft or a voided one", async () => {
+  wrap(<InvoiceDetailPage tenant={TENANT} headerId={HEADER_ID} />);
+  await screen.findByRole("button", { name: "Change this invoice" });
+  await waitFor(() =>
+    expect(seen.some((s) => s.path.endsWith("/reads/sales/invoice_fulfilment"))).toBe(true),
+  );
+  expect(screen.queryByRole("heading", { name: "Delivery" })).toBeNull();
+  cleanup();
+  client.clear();
+  seen = [];
+  headerData = { ...HEADER, status: "VOID" };
+  overrides["reads/sales/invoice_fulfilment"] = () => ok(FULFILMENT);
+  wrap(<InvoiceDetailPage tenant={TENANT} headerId={HEADER_ID} />);
+  await screen.findByText("Voided");
+  expect(screen.queryByRole("heading", { name: "Delivery" })).toBeNull();
+  expect(seen.some((s) => s.path.endsWith("/reads/sales/invoice_fulfilment"))).toBe(false);
 });
 
 it("calls window.print from the print button", async () => {

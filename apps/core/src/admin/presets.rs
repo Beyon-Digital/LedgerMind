@@ -33,6 +33,7 @@ impl KeyPolicy {
 
 const CHAT: &str = "chat_completions";
 const RESPONSES: &str = "responses";
+const ANTHROPIC: &str = "anthropic_messages";
 
 pub struct Preset {
     pub id: &'static str,
@@ -90,14 +91,15 @@ pub static PRESETS: &[Preset] = &[
     Preset {
         id: "anthropic",
         label: "Anthropic (Claude)",
-        description: "Claude through Anthropic's OpenAI-compatible layer. Chat Completions only; \
-                      Anthropic documents the layer as a testing aid, not for production.",
+        description: "Claude through the native Messages API (recommended) or Anthropic's \
+                      OpenAI-compatible layer, which Anthropic documents as a testing aid.",
         kind: "openai",
         endpoint: Some("https://api.anthropic.com/v1"),
         endpoint_hint: None,
         wire_api: CHAT,
-        // The compatibility layer documents only /chat/completions.
-        wire_api_choices: &[CHAT],
+        // The compatibility layer documents only /chat/completions; the native
+        // Messages API is the production path.
+        wire_api_choices: &[CHAT, ANTHROPIC],
         api_key: KeyPolicy::Required,
         // Models are listed through the native GET /v1/models (x-api-key +
         // anthropic-version), which discovery uses for api.anthropic.com.
@@ -388,7 +390,7 @@ mod tests {
                 preset.id
             );
             for wire in preset.wire_api_choices {
-                assert!([CHAT, RESPONSES].contains(wire), "{}", preset.id);
+                assert!([CHAT, RESPONSES, ANTHROPIC].contains(wire), "{}", preset.id);
             }
             assert!(["openai", "azure_openai", "mock"].contains(&preset.kind));
             if preset.kind == "mock" {
@@ -396,7 +398,11 @@ mod tests {
             }
         }
         // Vendors without a documented OpenAI Responses API stay chat-only.
-        for id in ["anthropic", "google-gemini", "mistral", "deepseek"] {
+        assert_eq!(
+            find("anthropic").unwrap().wire_api_choices,
+            &[CHAT, ANTHROPIC]
+        );
+        for id in ["google-gemini", "mistral", "deepseek"] {
             assert_eq!(find(id).unwrap().wire_api_choices, &[CHAT], "{id}");
         }
         for id in [

@@ -46,7 +46,7 @@ mod finance {
     // paths through — module paths plus the flattened `SourceRef` re-export.
     pub mod commands {
         pub use crate::envelope::SourceRef;
-        pub use crate::{digest, envelope, error, types, uow};
+        pub use crate::{digest, envelope, error, principal, types, uow};
     }
 }
 
@@ -71,6 +71,9 @@ pub mod envelope;
 #[allow(dead_code)]
 #[path = "../../src/finance/commands/error.rs"]
 pub mod error;
+#[allow(dead_code)]
+#[path = "../../src/finance/commands/principal.rs"]
+pub mod principal;
 #[allow(dead_code)]
 #[path = "../../src/finance/commands/receipts.rs"]
 pub mod receipts;
@@ -1515,4 +1518,164 @@ async fn first_posting_stamps_currency_gate() {
     assert_eq!(err.code(), "FEATURE_UNAVAILABLE");
     assert!(err.reason().contains("functional_currency_immutable"));
     ht.rollback().await.unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// journal.reverse through the path-included bridge (roadmap phase 3c)
+// ---------------------------------------------------------------------------
+
+async fn reverse(
+    fx: &Fx<'_>,
+    key: &str,
+    journal_id: Uuid,
+    date: Option<&str>,
+) -> Result<uow::Execution, CommandError> {
+    posting::reverse::reverse_journal(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        posting::reverse::ReverseJournal {
+            idempotency_key: key.into(),
+            journal_id,
+            accounting_date: date.map(|d| context::AccountingDate::parse(d).unwrap()),
+            description: None,
+            correlation_id: None,
+            causation_id: None,
+        },
+    )
+    .await
+}
+
+fn posted_journal(execution: Execution) -> (Uuid, serde_json::Value) {
+    let Execution::Committed { receipt, .. } = execution else {
+        panic!("expected a committed execution");
+    };
+    let result = receipt.result.expect("result");
+    (
+        Uuid::parse_str(result["journal_id"].as_str().unwrap()).unwrap(),
+        result,
+    )
+}
+
+/// The mirror is exact and one-to-one: the same accounts with debit and credit
+/// swapped, `reversal_of` and the reversal event, the original untouched, the
+/// same key replaying and a second key refused.
+#[tokio::test]
+async fn reversal_posts_the_exact_mirror_once() {
+    if skip() {
+        return;
+    }
+    let harness = FinanceHarness::boot("p3c-mirror").await.expect("docker");
+    let fx = fixture(&harness, "p3c-mirror").await;
+    let (original, _) = posted_journal(post(&fx, standard_input(&fx, "k-orig")).await.unwrap());
+    let original_lines = normalized_rows(
+        &fx,
+        "SELECT (ordinal || '|' || account_number || '|' || debit_amount || '|' || credit_amount) \
+         AS row_repr FROM {bjl} ORDER BY ordinal",
+    )
+    .await;
+
+    let (reversal, result) = posted_journal(reverse(&fx, "k-rev", original, None).await.unwrap());
+    assert_eq!(result["reversal_of"], original.to_string());
+    assert_eq!(result["accounting_date"], POST_DATE);
+    assert_eq!(count_rows(&fx, "book_journals", "").await, 2);
+    assert_eq!(count_rows(&fx, "book_journal_lines", "").await, 4);
+    assert_eq!(
+        count_rows(
+            &fx,
+            "book_journals",
+            &format!("WHERE id = '{reversal}' AND reversal_of = '{original}'")
+        )
+        .await,
+        1
+    );
+    // Swapped, line for line: the reversal's lines are the original's with the
+    // two sides exchanged.
+    let swapped = normalized_rows(
+        &fx,
+        &format!(
+            "SELECT (ordinal || '|' || account_number || '|' || credit_amount || '|' || \
+             debit_amount) AS row_repr FROM {{bjl}} WHERE journal_id = '{reversal}' \
+             ORDER BY ordinal"
+        ),
+    )
+    .await;
+    let original_only = normalized_rows(
+        &fx,
+        &format!(
+            "SELECT (ordinal || '|' || account_number || '|' || debit_amount || '|' || \
+             credit_amount) AS row_repr FROM {{bjl}} WHERE journal_id = '{original}' \
+             ORDER BY ordinal"
+        ),
+    )
+    .await;
+    assert_eq!(swapped, original_only);
+    assert_eq!(original_lines.len(), 2);
+    assert_eq!(
+        count_rows(
+            &fx,
+            "book_journal_lines",
+            &format!("WHERE journal_id = '{original}'")
+        )
+        .await,
+        2,
+        "the original's lines were not touched"
+    );
+
+    // Same key and request: the first receipt. Another key: refused.
+    let Execution::Replay { receipt, .. } = reverse(&fx, "k-rev", original, None).await.unwrap()
+    else {
+        panic!("the same key must replay");
+    };
+    assert_eq!(receipt.result.unwrap()["journal_id"], reversal.to_string());
+    let err = reverse(&fx, "k-rev-2", original, None)
+        .await
+        .expect_err("a second reversal is refused");
+    assert_eq!(err.code(), "FORBIDDEN");
+    assert!(err.reason().contains("journal_already_reversed"));
+    assert_eq!(count_rows(&fx, "book_journals", "").await, 2);
+}
+
+/// A closed period refuses the reversal, naming the period, and nothing is
+/// written; a taxed journal is refused with the Correct hint.
+#[tokio::test]
+async fn reversal_refusals_write_nothing() {
+    if skip() {
+        return;
+    }
+    let harness = FinanceHarness::boot("p3c-refuse").await.expect("docker");
+    let fx = fixture(&harness, "p3c-refuse").await;
+    let (original, _) = posted_journal(post(&fx, standard_input(&fx, "k-orig")).await.unwrap());
+    let mut taxed = standard_input(&fx, "k-taxed");
+    taxed.lines[0].tax = Some(serde_json::json!({"code": "GST18"}));
+    let (taxed_id, _) = posted_journal(post(&fx, taxed).await.unwrap());
+
+    let err = reverse(&fx, "k-tax", taxed_id, None)
+        .await
+        .expect_err("a taxed journal is not reversed");
+    assert_eq!(err.code(), "FORBIDDEN");
+    assert_eq!(err.reason(), "journal_carries_tax");
+    assert!(err.next_action().contains("Correct"));
+
+    let ht = fx.harness.begin_tx(&fx.tenant).await;
+    context::transition_period(
+        &ht.tx,
+        fx.period_id,
+        context::PeriodState::SoftClosed,
+        None,
+        1,
+    )
+    .await
+    .expect("soft close");
+    ht.commit().await.unwrap();
+    let journals = count_rows(&fx, "book_journals", "").await;
+    let receipts = count_rows(&fx, "command_receipts", "").await;
+    let err = reverse(&fx, "k-closed", original, Some(POST_DATE))
+        .await
+        .expect_err("a period that is not open refuses");
+    assert_eq!(err.code(), "PERIOD_CLOSED");
+    assert!(err.reason().contains("state=SOFT_CLOSED"));
+    assert!(err.reason().contains("name=2026-06"));
+    assert_eq!(count_rows(&fx, "book_journals", "").await, journals);
+    assert_eq!(count_rows(&fx, "command_receipts", "").await, receipts);
+    assert_eq!(count_rows(&fx, "book_journal_lines", "").await, 4);
 }

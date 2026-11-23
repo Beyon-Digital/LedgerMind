@@ -1286,6 +1286,85 @@ button {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.lm-attachment-size {
+  color: var(--lm-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.lm-composer-references {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 8px 2px;
+}
+.lm-composer-references > [data-testid="context-chip"] {
+  margin-bottom: 0;
+}
+.lm-reference-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(360px, calc(100vw - 32px));
+  padding: 8px;
+}
+.lm-reference-tabs {
+  display: flex;
+  gap: 4px;
+}
+.lm-reference-tabs > button {
+  padding: 4px 10px;
+  border: 1px solid var(--lm-border-default);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--lm-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.lm-reference-tabs > button[aria-selected="true"] {
+  background: var(--lm-surface-secondary);
+  color: var(--lm-text-primary);
+}
+.lm-reference-picker input[type="search"] {
+  padding: 6px 10px;
+  border: 1px solid var(--lm-border-default);
+  border-radius: 8px;
+  background: var(--lm-surface-primary);
+  color: var(--lm-text-primary);
+  font-size: 13px;
+}
+.lm-reference-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.lm-reference-list > p {
+  margin: 0;
+  padding: 10px;
+  color: var(--lm-text-secondary);
+  font-size: 12px;
+}
+.lm-reference-list > button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--lm-text-primary);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.lm-reference-list > button:hover,
+.lm-reference-list > button:focus-visible {
+  background: var(--lm-surface-secondary);
+}
+.lm-reference-list > button small {
+  color: var(--lm-text-tertiary);
+  font-size: 11px;
+}
 .lm-chat-notice {
   margin: 0 4px 10px;
   padding: 10px 12px;

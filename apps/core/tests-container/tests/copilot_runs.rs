@@ -10,6 +10,7 @@ mod common;
 use common::{create_database, settings_for, start_postgres};
 use core_lib::accounting::{self, AccountSpec};
 use core_lib::auth::TenantContext;
+use core_lib::copilot::conversations::dispatch;
 use core_lib::copilot::conversations::fanout::Fanout;
 use core_lib::copilot::conversations::runner::{ResolveError, RunnerEngine, StartRunRequest};
 use core_lib::copilot::conversations::store;
@@ -787,7 +788,10 @@ async fn expired_proposal_resolves_stale() {
 
 // Validates: context_refs / attachment_ids are typed + bounded — malformed
 // shapes fail at deserialization (typed ContextRef/Uuid), oversized lists
-// get a 400-class Invalid, and valid refs persist verbatim.
+// get a 400-class Invalid, and valid refs persist verbatim. Refs of a
+// resolvable kind (invoice, bill, party, item, bank_line, gst_return,
+// ai_action) are checked before any run exists: at most 3, and each must name a
+// record the caller may read; refs of any other kind stay audit-only.
 #[tokio::test]
 async fn oversized_ref_lists_are_rejected() {
     let fx = setup("cpr_refs").await;
@@ -828,9 +832,53 @@ async fn oversized_ref_lists_are_rejected() {
         id: id.to_string(),
         label: None,
     }]);
-    // `context_refs` stay audit-only, so an unknown id is stored as given.
+    // A `media` ref is not a resolvable kind, so it stays audit-only and an
+    // unknown id is stored as given.
     let outcome = engine.start_run(&ctx, convo.id, ok).await;
     assert!(outcome.is_ok());
+    // A ref of a resolvable kind must name a record: an unknown invoice id is
+    // refused before any run exists.
+    let runs_before = fx.count("ai_runs").await;
+    let mut unknown = request("hi");
+    unknown.context_refs = Some(vec![core_lib::copilot::conversations::types::ContextRef {
+        kind: "invoice".to_string(),
+        id: uuid::Uuid::new_v4().to_string(),
+        label: None,
+    }]);
+    let outcome = engine.start_run(&ctx, convo.id, unknown).await;
+    assert!(
+        matches!(
+            &outcome,
+            Err(core_lib::copilot::conversations::runner::StartError::Invalid(why))
+                if why == "context not found"
+        ),
+        "{outcome:?}"
+    );
+    // So is a fourth resolvable ref, whatever the first three are.
+    let mut too_many = request("hi");
+    too_many.context_refs = Some(
+        (0..4)
+            .map(|_| core_lib::copilot::conversations::types::ContextRef {
+                kind: "party".to_string(),
+                id: uuid::Uuid::new_v4().to_string(),
+                label: None,
+            })
+            .collect(),
+    );
+    let outcome = engine.start_run(&ctx, convo.id, too_many).await;
+    assert!(
+        matches!(
+            &outcome,
+            Err(core_lib::copilot::conversations::runner::StartError::Invalid(why))
+                if why.starts_with("context accepts at most 3")
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        fx.count("ai_runs").await,
+        runs_before,
+        "a refused start leaves no run"
+    );
     // An attachment must be real media the caller can read: an unknown id is
     // refused before any run exists (attachments are read into the prompt now).
     let mut with_attachment = request("hi again");
@@ -1399,10 +1447,11 @@ async fn cancelled_queued_run_never_executes() {
 
 /// Minimal blocking OpenAI-compatible endpoint: accepts one request, holds
 /// the response until `release` fires — the barrier for cancel-during-
-/// inference proofs.
+/// inference proofs. The runner streams, so the answer is a Chat Completions
+/// event stream (`sse_body`, already framed).
 fn blocking_lm(
     registry: &Arc<core_lib::db::DbRegistry>,
-    completion_body: String,
+    sse_body: String,
 ) -> tokio::task::JoinHandle<(RunnerEngine, Arc<Notify>, Arc<Notify>)> {
     let registry = Arc::clone(registry);
     tokio::spawn(async move {
@@ -1435,9 +1484,9 @@ fn blocking_lm(
                     seen.notify_one();
                     release.notified().await;
                     let response = format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n                         content-length: {}\r\nconnection: close\r\n\r\n{}",
-                        completion_body.len(),
-                        completion_body
+                        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        sse_body.len(),
+                        sse_body
                     );
                     let _ = sock.write_all(response.as_bytes()).await;
                 }
@@ -1469,24 +1518,30 @@ async fn cancel_during_inference_stages_no_write() {
         "components": [{"name": "GST", "rate": "18", "account_number": "2200"}]
     })
     .to_string();
-    let body = serde_json::json!({
-        "id": "c1", "object": "chat.completion", "created": 1, "model": "stub",
-        "choices": [{
-            "index": 0,
-            "message": {
-                "role": "assistant",
-                "content": null,
-                "tool_calls": [{
-                    "id": "call-1",
-                    "type": "function",
-                    "function": {"name": "create_tax_code", "arguments": arguments}
-                }]
-            },
-            "finish_reason": "tool_calls"
-        }],
-        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
-    })
-    .to_string();
+    let frame = |value: serde_json::Value| format!("data: {value}\n\n");
+    let chunk = |delta: serde_json::Value, finish: serde_json::Value| {
+        serde_json::json!({
+            "id": "c1", "object": "chat.completion.chunk", "created": 1, "model": "stub",
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]
+        })
+    };
+    let body = [
+        frame(chunk(
+            serde_json::json!({"tool_calls": [{
+                "index": 0, "id": "call-1", "type": "function",
+                "function": {"name": "create_tax_code", "arguments": arguments}
+            }]}),
+            serde_json::json!(null),
+        )),
+        frame(chunk(serde_json::json!({}), serde_json::json!("tool_calls"))),
+        frame(serde_json::json!({
+            "id": "c1", "object": "chat.completion.chunk", "created": 1, "model": "stub",
+            "choices": [],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+        })),
+        "data: [DONE]\n\n".to_string(),
+    ]
+    .concat();
     let (engine, seen, release) = blocking_lm(&fx.registry, body).await.unwrap();
 
     let convo = store::create_conversation(&fx.registry, &ctx, None)
@@ -2087,4 +2142,1337 @@ async fn expired_proposal_sweep_resumes_run() {
     engine.execute(&ctx, run.id).await;
     let run = settle(&fx.registry, &ctx, run.id).await;
     assert_eq!(run.status, RunStatus::Completed);
+}
+
+// ===========================================================================
+// Streaming: durable, sequenced `message.delta` events (requirement 3.4)
+// ===========================================================================
+
+/// `(sequence, turn, text)` of every `message.delta` event, in order.
+fn deltas_of(events: &[RunEvent]) -> Vec<(i64, i64, String)> {
+    events
+        .iter()
+        .filter(|e| e.event_type == event::MESSAGE_DELTA)
+        .map(|e| {
+            (
+                e.sequence,
+                e.data["turn"].as_i64().expect("delta carries its turn"),
+                e.data["delta"]
+                    .as_str()
+                    .expect("delta carries text")
+                    .to_string(),
+            )
+        })
+        .collect()
+}
+
+fn sequence_of(events: &[RunEvent], event_type: &str) -> i64 {
+    events
+        .iter()
+        .find(|e| e.event_type == event_type)
+        .unwrap_or_else(|| panic!("no {event_type} event"))
+        .sequence
+}
+
+fn chunks(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|p| p.to_string()).collect()
+}
+
+fn assert_gap_free(events: &[RunEvent]) {
+    for (i, e) in events.iter().enumerate() {
+        assert_eq!(e.sequence, (i + 1) as i64, "gap at event {i}");
+    }
+}
+
+fn assistant_text(messages: &[Message]) -> String {
+    messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "assistant" && m.content.get("type") == Some(&json!("text")))
+        .expect("assistant text message")
+        .content["text"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+// Validates: Requirements 3.4 — a streamed answer is written as durable,
+// gap-free message.delta events whose joined text equals the completed
+// message, all below message.completed; and a replay by after_sequence
+// returns each delta exactly once.
+#[tokio::test]
+async fn streamed_answer_is_durable_gap_free_and_replays_once() {
+    let fx = setup("cpr_stream").await;
+    let ctx = fx.ctx(&["copilot:write", "ledger:read"]);
+    let (engine, model) = scripted_engine(&fx.registry, vec![]).await;
+    model.push_stream(
+        chunks(&["The trial ", "balance ", "balances ", "- héllo €."]),
+        std::time::Duration::from_millis(20),
+        rig::completion::Usage::new(),
+    );
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let run = engine
+        .start_run(&ctx, convo.id, request("check my books"))
+        .await
+        .unwrap();
+    let run = settle(&fx.registry, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::Completed);
+
+    let events = store::events_after(&fx.registry, &ctx, run.id, 0, 500)
+        .await
+        .unwrap();
+    assert_gap_free(&events);
+    let deltas = deltas_of(&events);
+    assert!(
+        deltas.len() >= 2,
+        "first text is written at once, the rest coalesced: {deltas:?}"
+    );
+    assert!(deltas.iter().all(|(_, turn, _)| *turn == 1));
+    let joined: String = deltas.iter().map(|(_, _, t)| t.as_str()).collect();
+    let messages = store::list_messages(&fx.registry, &ctx, convo.id, 50)
+        .await
+        .unwrap();
+    assert_eq!(joined, assistant_text(&messages));
+    assert_eq!(joined, "The trial balance balances - héllo €.");
+    let completed = sequence_of(&events, event::MESSAGE_COMPLETED);
+    assert!(deltas.iter().all(|(seq, _, _)| *seq < completed));
+    assert!(completed < sequence_of(&events, event::RUN_COMPLETED));
+
+    // Replay in pages by after_sequence: every event once, in order.
+    let mut replayed = Vec::new();
+    let mut after = 0;
+    loop {
+        let page = store::events_after(&fx.registry, &ctx, run.id, after, 2)
+            .await
+            .unwrap();
+        let Some(last) = page.last() else { break };
+        after = last.sequence;
+        replayed.extend(page);
+    }
+    assert_eq!(
+        replayed.iter().map(|e| e.sequence).collect::<Vec<_>>(),
+        events.iter().map(|e| e.sequence).collect::<Vec<_>>()
+    );
+    assert_eq!(deltas_of(&replayed), deltas);
+}
+
+// Validates: Requirements 3.4 — per-turn drain: every delta of a tool turn
+// sorts below that turn's tool.started, and every final-turn delta below
+// message.completed; turns are numbered by model turn.
+#[tokio::test]
+async fn tool_turn_deltas_sort_below_the_tool_and_final_deltas_below_completion() {
+    let fx = setup("cpr_streamtool").await;
+    let ctx = fx.ctx(&["copilot:write", "ledger:read"]);
+    let (engine, model) = scripted_engine(&fx.registry, vec![]).await;
+    let delay = std::time::Duration::from_millis(25);
+    model.push_stream_then_tool_call(
+        chunks(&["Checking ", "the ", "books."]),
+        delay,
+        AssistantContent::tool_call(
+            "call-1",
+            "trial_balance",
+            json!({"start": "2026-01-01", "end": "2026-12-31"}),
+        ),
+        rig::completion::Usage::new(),
+    );
+    model.push_stream(
+        chunks(&["It ", "is ", "balanced."]),
+        delay,
+        rig::completion::Usage::new(),
+    );
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let run = engine
+        .start_run(&ctx, convo.id, request("trial balance?"))
+        .await
+        .unwrap();
+    let run = settle(&fx.registry, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::Completed);
+
+    let events = store::events_after(&fx.registry, &ctx, run.id, 0, 500)
+        .await
+        .unwrap();
+    assert_gap_free(&events);
+    let deltas = deltas_of(&events);
+    let turn1: Vec<_> = deltas.iter().filter(|(_, t, _)| *t == 1).collect();
+    let turn2: Vec<_> = deltas.iter().filter(|(_, t, _)| *t == 2).collect();
+    assert_eq!(turn1.len() + turn2.len(), deltas.len(), "only turns 1 and 2");
+    assert!(!turn1.is_empty() && !turn2.is_empty());
+
+    let tool_started = sequence_of(&events, event::TOOL_STARTED);
+    assert!(
+        turn1.iter().all(|(seq, _, _)| *seq < tool_started),
+        "turn-1 deltas sort below tool.started"
+    );
+    let joined1: String = turn1.iter().map(|(_, _, t)| t.as_str()).collect();
+    assert_eq!(joined1, "Checking the books.");
+    // Turn 2 starts only after the tool ran.
+    assert!(turn2.iter().all(|(seq, _, _)| *seq > tool_started));
+    let completed = sequence_of(&events, event::MESSAGE_COMPLETED);
+    assert!(turn2.iter().all(|(seq, _, _)| *seq < completed));
+    let joined2: String = turn2.iter().map(|(_, _, t)| t.as_str()).collect();
+    let messages = store::list_messages(&fx.registry, &ctx, convo.id, 50)
+        .await
+        .unwrap();
+    assert_eq!(joined2, assistant_text(&messages));
+    // The tool turn's narration is not part of any persisted answer.
+    assert!(!messages
+        .iter()
+        .any(|m| m.content.to_string().contains("Checking the books.")));
+}
+
+// Validates: Requirements 3.4 — a run that parks for approval after a
+// streamed turn keeps that turn's deltas, all below the proposal event; and
+// append_run_event_if_running writes nothing (None) for a run that is not
+// running: awaiting approval, queued, completed, cancelled; foreign owner.
+#[tokio::test]
+async fn parked_run_keeps_its_deltas_and_conditional_append_needs_running() {
+    let fx = setup("cpr_streampark").await;
+    let ctx = fx.ctx(&["copilot:write", "tax:write", "tax:read"]);
+    let (engine, model) = scripted_engine(&fx.registry, vec![]).await;
+    model.push_stream_then_tool_call(
+        chunks(&["I will ", "add GST."]),
+        std::time::Duration::from_millis(25),
+        AssistantContent::tool_call(
+            "call-1",
+            "create_tax_code",
+            json!({
+                "code": "GST18", "name": "GST 18%", "jurisdiction": "IN",
+                "inclusive": false,
+                "components": [{"name": "GST", "rate": "18", "account_number": "2200"}]
+            }),
+        ),
+        rig::completion::Usage::new(),
+    );
+    let (run, _proposal) = parked_write(&fx, &ctx, &engine).await;
+    assert_eq!(run.status, RunStatus::AwaitingApproval);
+    let events = store::events_after(&fx.registry, &ctx, run.id, 0, 500)
+        .await
+        .unwrap();
+    assert_gap_free(&events);
+    let deltas = deltas_of(&events);
+    assert!(!deltas.is_empty());
+    let joined: String = deltas.iter().map(|(_, _, t)| t.as_str()).collect();
+    assert_eq!(joined, "I will add GST.");
+    let approval = sequence_of(&events, event::APPROVAL_REQUIRED);
+    assert!(deltas.iter().all(|(seq, _, _)| *seq < approval));
+    let last = events.last().unwrap().sequence;
+
+    // Awaiting approval: refused, and nothing was appended.
+    let none = store::append_run_event_if_running(
+        &fx.registry,
+        &ctx,
+        run.id,
+        event::MESSAGE_DELTA,
+        json!({"delta": "late", "turn": 9}),
+    )
+    .await
+    .unwrap();
+    assert!(none.is_none());
+    let after = store::events_after(&fx.registry, &ctx, run.id, 0, 500)
+        .await
+        .unwrap();
+    assert_eq!(after.last().unwrap().sequence, last);
+
+    // Cancelled: refused.
+    store::cancel_run(&fx.registry, &ctx, run.id).await.unwrap();
+    assert!(store::append_run_event_if_running(
+        &fx.registry,
+        &ctx,
+        run.id,
+        event::MESSAGE_DELTA,
+        json!({"delta": "late", "turn": 9}),
+    )
+    .await
+    .unwrap()
+    .is_none());
+
+    // Queued, then running, then completed.
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let (fresh, _) = store::create_run_and_message(
+        &fx.registry,
+        &ctx,
+        convo.id,
+        store::NewRun {
+            profile: None,
+            mode: RunMode::Ask,
+            provider_id: None,
+            model_id: None,
+            step_budget: 16,
+            tool_call_budget: 8,
+            token_budget: None,
+            deadline: None,
+            idempotency_key: None,
+        },
+        store::NewMessage {
+            run_id: None,
+            role: "user",
+            content: json!({"type": "text", "text": "hello"}),
+            context_refs: json!([]),
+            attachment_ids: json!([]),
+            model_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let delta = |text: &str| json!({"delta": text, "turn": 1});
+    assert!(store::append_run_event_if_running(
+        &fx.registry,
+        &ctx,
+        fresh.id,
+        event::MESSAGE_DELTA,
+        delta("queued"),
+    )
+    .await
+    .unwrap()
+    .is_none());
+    store::transition_run(
+        &fx.registry,
+        &ctx,
+        fresh.id,
+        &[RunStatus::Queued],
+        RunStatus::Running,
+        None,
+    )
+    .await
+    .unwrap()
+    .expect("queued to running");
+    let first = store::append_run_event_if_running(
+        &fx.registry,
+        &ctx,
+        fresh.id,
+        event::MESSAGE_DELTA,
+        delta("one"),
+    )
+    .await
+    .unwrap()
+    .expect("a running run accepts a delta");
+    let second = store::append_run_event_if_running(
+        &fx.registry,
+        &ctx,
+        fresh.id,
+        event::MESSAGE_DELTA,
+        delta("two"),
+    )
+    .await
+    .unwrap()
+    .expect("and the next");
+    assert_eq!((first.sequence, second.sequence), (1, 2));
+    // Another person's run is not theirs to write to.
+    assert!(store::append_run_event_if_running(
+        &fx.registry,
+        &fx.other_ctx(&["copilot:write"]),
+        fresh.id,
+        event::MESSAGE_DELTA,
+        delta("foreign"),
+    )
+    .await
+    .unwrap()
+    .is_none());
+    store::append_assistant_and_complete(
+        &fx.registry,
+        &ctx,
+        fresh.id,
+        convo.id,
+        store::NewMessage {
+            run_id: Some(fresh.id),
+            role: "assistant",
+            content: json!({"type": "text", "text": "onetwo"}),
+            context_refs: json!([]),
+            attachment_ids: json!([]),
+            model_id: None,
+        },
+    )
+    .await
+    .unwrap()
+    .expect("completes");
+    assert!(store::append_run_event_if_running(
+        &fx.registry,
+        &ctx,
+        fresh.id,
+        event::MESSAGE_DELTA,
+        delta("after completion"),
+    )
+    .await
+    .unwrap()
+    .is_none());
+}
+
+/// A fresh conversation holding one queued run (optionally with a deadline)
+/// and its user message, plus the engine that will execute it.
+async fn queued_stream_run(
+    fx: &Fixture,
+    ctx: &TenantContext,
+    deadline: Option<chrono::DateTime<chrono::Utc>>,
+) -> (uuid::Uuid, uuid::Uuid) {
+    let convo = store::create_conversation(&fx.registry, ctx, None)
+        .await
+        .unwrap();
+    let (run, _) = store::create_run_and_message(
+        &fx.registry,
+        ctx,
+        convo.id,
+        store::NewRun {
+            profile: None,
+            mode: RunMode::Ask,
+            provider_id: None,
+            model_id: None,
+            step_budget: 16,
+            tool_call_budget: 8,
+            token_budget: None,
+            deadline,
+            idempotency_key: None,
+        },
+        store::NewMessage {
+            run_id: None,
+            role: "user",
+            content: json!({"type": "text", "text": "stream then stop"}),
+            context_refs: json!([]),
+            attachment_ids: json!([]),
+            model_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    (convo.id, run.id)
+}
+
+/// Poll until the run has written at least one delta; panics when none ever
+/// appears, so a test cannot pass without text having flowed.
+async fn wait_for_first_delta(fx: &Fixture, ctx: &TenantContext, run_id: uuid::Uuid) {
+    for _ in 0..400 {
+        let events = store::events_after(&fx.registry, ctx, run_id, 0, 500)
+            .await
+            .unwrap();
+        if !deltas_of(&events).is_empty() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("run {run_id} never wrote a message.delta");
+}
+
+/// The run's events once it is terminal: gap-free, ending in `terminal`, with
+/// at least one delta, every delta below that last event, and no assistant
+/// message persisted. Returns the deltas' joined text.
+async fn assert_deltas_end_below_terminal(
+    fx: &Fixture,
+    ctx: &TenantContext,
+    run_id: uuid::Uuid,
+    conversation_id: uuid::Uuid,
+    terminal: &str,
+) -> String {
+    let events = store::events_after(&fx.registry, ctx, run_id, 0, 500)
+        .await
+        .unwrap();
+    assert_gap_free(&events);
+    let last = events.last().unwrap();
+    assert_eq!(last.event_type, terminal);
+    let deltas = deltas_of(&events);
+    assert!(!deltas.is_empty(), "no delta was ever written");
+    assert!(
+        deltas.iter().all(|(seq, _, _)| *seq < last.sequence),
+        "a delta sorts above {terminal}: {deltas:?}"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| event::is_terminal(&e.event_type))
+            .count(),
+        1,
+        "exactly one terminal event"
+    );
+    let messages = store::list_messages(&fx.registry, ctx, conversation_id, 50)
+        .await
+        .unwrap();
+    assert!(messages.iter().all(|m| m.role != "assistant"));
+    deltas.iter().map(|(_, _, t)| t.as_str()).collect()
+}
+
+fn spawn_execute(
+    engine: RunnerEngine,
+    ctx: &TenantContext,
+    run_id: uuid::Uuid,
+) -> tokio::task::JoinHandle<()> {
+    let ctx = ctx.clone();
+    tokio::spawn(async move { engine.execute(&ctx, run_id).await })
+}
+
+async fn runner_exits(runner: tokio::task::JoinHandle<()>) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), runner)
+        .await
+        .expect("runner exits")
+        .unwrap();
+}
+
+const SLOW_CHUNKS: [&str; 8] = ["a ", "b ", "c ", "d ", "e ", "f ", "g ", "h "];
+
+// Validates: Requirements 3.4 — cancelling between scripted chunks leaves no
+// delta above run.cancelled, the runner exits, and no answer is persisted.
+// Text provably flowed before the cancel, and the chunks after it were not
+// written (the running guard discarded them).
+#[tokio::test]
+async fn cancel_between_chunks_leaves_no_delta_above_run_cancelled() {
+    let fx = setup("cpr_streamcancel").await;
+    let ctx = fx.ctx(&["copilot:write"]);
+    let (engine, model) = scripted_engine(&fx.registry, vec![]).await;
+    model.push_stream(
+        chunks(&SLOW_CHUNKS),
+        std::time::Duration::from_millis(150),
+        rig::completion::Usage::new(),
+    );
+    let (convo_id, run_id) = queued_stream_run(&fx, &ctx, None).await;
+    let runner = spawn_execute(engine, &ctx, run_id);
+
+    wait_for_first_delta(&fx, &ctx, run_id).await;
+    let before = deltas_of(
+        &store::events_after(&fx.registry, &ctx, run_id, 0, 500)
+            .await
+            .unwrap(),
+    );
+    assert!(!before.is_empty(), "text flowed before the cancel");
+    let cancelled = match store::cancel_run(&fx.registry, &ctx, run_id).await.unwrap() {
+        store::CancelOutcome::Cancelled(_, event) => event,
+        other => panic!("expected Cancelled, got {other:?}"),
+    };
+    // The runner exits (the scripted stream runs out, and the deltas it
+    // could not write were discarded rather than blocking it).
+    runner_exits(runner).await;
+
+    let joined = assert_deltas_end_below_terminal(&fx, &ctx, run_id, convo_id, event::RUN_CANCELLED)
+        .await;
+    let events = store::events_after(&fx.registry, &ctx, run_id, 0, 500)
+        .await
+        .unwrap();
+    assert_eq!(events.last().unwrap().sequence, cancelled.sequence);
+    let all = SLOW_CHUNKS.concat();
+    assert!(
+        all.starts_with(&joined) && joined.len() < all.len(),
+        "later chunks were discarded, not written: {joined:?}"
+    );
+    let run = store::get_run(&fx.registry, &ctx, run_id).await.unwrap();
+    assert_eq!(run.status, RunStatus::Cancelled);
+}
+
+// Validates: Requirements 3.4 — a provider that fails after partial text:
+// the deltas it produced stay, the run fails provider_unavailable, and every
+// delta sorts below run.failed with no assistant message persisted.
+#[tokio::test]
+async fn provider_error_after_partial_deltas_fails_the_run_above_its_deltas() {
+    let fx = setup("cpr_streamerr").await;
+    let ctx = fx.ctx(&["copilot:write"]);
+    let (engine, model) = scripted_engine(&fx.registry, vec![]).await;
+    model.push_stream_then_error(
+        chunks(&["partial ", "answer "]),
+        std::time::Duration::from_millis(20),
+        "provider dropped the stream",
+    );
+    let (convo_id, run_id) = queued_stream_run(&fx, &ctx, None).await;
+    runner_exits(spawn_execute(engine, &ctx, run_id)).await;
+
+    let run = store::get_run(&fx.registry, &ctx, run_id).await.unwrap();
+    assert_eq!(run.status, RunStatus::Failed);
+    assert_eq!(
+        run.error.as_ref().and_then(|e| e["code"].as_str()),
+        Some("provider_unavailable")
+    );
+    let joined =
+        assert_deltas_end_below_terminal(&fx, &ctx, run_id, convo_id, event::RUN_FAILED).await;
+    assert_eq!(joined, "partial answer ");
+}
+
+// Validates: Requirements 3.4 — the run deadline drops the call mid-stream:
+// the consumer is still drained, the run fails deadline_exceeded, the runner
+// exits, and every delta sorts below run.failed.
+#[tokio::test]
+async fn deadline_mid_stream_drains_the_consumer_and_fails_above_its_deltas() {
+    let fx = setup("cpr_streamdeadline").await;
+    let ctx = fx.ctx(&["copilot:write"]);
+    let (engine, model) = scripted_engine(&fx.registry, vec![]).await;
+    model.push_stream(
+        chunks(&SLOW_CHUNKS),
+        std::time::Duration::from_millis(200),
+        rig::completion::Usage::new(),
+    );
+    let deadline = chrono::Utc::now() + chrono::Duration::milliseconds(700);
+    let (convo_id, run_id) = queued_stream_run(&fx, &ctx, Some(deadline)).await;
+    runner_exits(spawn_execute(engine, &ctx, run_id)).await;
+
+    let run = store::get_run(&fx.registry, &ctx, run_id).await.unwrap();
+    assert_eq!(run.status, RunStatus::Failed);
+    assert_eq!(
+        run.error.as_ref().and_then(|e| e["code"].as_str()),
+        Some("deadline_exceeded")
+    );
+    let joined =
+        assert_deltas_end_below_terminal(&fx, &ctx, run_id, convo_id, event::RUN_FAILED).await;
+    let all = SLOW_CHUNKS.concat();
+    assert!(
+        all.starts_with(&joined) && joined.len() < all.len(),
+        "the call was dropped mid-stream: {joined:?}"
+    );
+}
+
+// Validates: Requirements 3.4 — a non-cancel terminal transition by another
+// actor mid-stream (the run is failed from outside): the running guard makes
+// every later delta append a no-op, the runner exits without a second
+// terminal event, and every delta sorts below the external run.failed.
+#[tokio::test]
+async fn external_failure_mid_stream_leaves_no_delta_above_run_failed() {
+    let fx = setup("cpr_streamextfail").await;
+    let ctx = fx.ctx(&["copilot:write"]);
+    let (engine, model) = scripted_engine(&fx.registry, vec![]).await;
+    model.push_stream(
+        chunks(&SLOW_CHUNKS),
+        std::time::Duration::from_millis(150),
+        rig::completion::Usage::new(),
+    );
+    let (convo_id, run_id) = queued_stream_run(&fx, &ctx, None).await;
+    let runner = spawn_execute(engine, &ctx, run_id);
+
+    wait_for_first_delta(&fx, &ctx, run_id).await;
+    let (failed_run, failed_event) =
+        store::fail_run_with_event(&fx.registry, &ctx, run_id, "interrupted", "stopped by ops")
+            .await
+            .unwrap()
+            .expect("a running run can be failed");
+    assert_eq!(failed_run.status, RunStatus::Failed);
+    runner_exits(runner).await;
+
+    let joined =
+        assert_deltas_end_below_terminal(&fx, &ctx, run_id, convo_id, event::RUN_FAILED).await;
+    let events = store::events_after(&fx.registry, &ctx, run_id, 0, 500)
+        .await
+        .unwrap();
+    assert_eq!(events.last().unwrap().sequence, failed_event.sequence);
+    let all = SLOW_CHUNKS.concat();
+    assert!(
+        all.starts_with(&joined) && joined.len() < all.len(),
+        "later chunks were discarded, not written: {joined:?}"
+    );
+    let run = store::get_run(&fx.registry, &ctx, run_id).await.unwrap();
+    assert_eq!(
+        run.error.as_ref().and_then(|e| e["code"].as_str()),
+        Some("interrupted")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2c-2: trigger-origin runs (run origin, creation seam, recovery)
+// ---------------------------------------------------------------------------
+
+/// An inert automation row to authorise trigger runs (the `ai_runs.automation_id`
+/// foreign key).
+async fn trigger_automation(fx: &Fixture) -> uuid::Uuid {
+    let id = uuid::Uuid::new_v4();
+    let dedicated = fx
+        .registry
+        .dedicated_tenant_pool_connection()
+        .await
+        .unwrap();
+    dedicated
+        .execute(Statement::from_string(
+            DbBackend::Postgres,
+            format!(
+                "INSERT INTO \"{}\".agent_automations (automation_id, tenant_id, entity_id, \
+                 name, profile_id, worker_principal_id, schedule_kind, action_kind, max_runs, \
+                 state, created_by_kind, created_by_id) \
+                 VALUES ('{id}', '{}', '{}', 'trigger-test-{id}', 'agent.ap_specialist', '{}', \
+                 'NONE', 'NONE', 100, 'ACTIVE', 'USER', 'owner')",
+                fx.schema,
+                fx.tenant,
+                uuid::Uuid::new_v4(),
+                uuid::Uuid::new_v4()
+            ),
+        ))
+        .await
+        .unwrap();
+    id
+}
+
+async fn new_trigger(
+    fx: &Fixture,
+    ctx: &TenantContext,
+    kind: TriggerKind,
+    key: &str,
+    subject: serde_json::Value,
+) -> (Run, bool) {
+    store::create_trigger_run(
+        &fx.registry,
+        ctx,
+        store::NewTriggerRun {
+            automation_id: trigger_automation(fx).await,
+            kind,
+            entity_id: uuid::Uuid::new_v4(),
+            subject,
+            dedupe_key: key.to_string(),
+        },
+    )
+    .await
+    .expect("trigger run")
+}
+
+// Validates: a trigger run is created once per job key, with the kind's fixed
+// mode, profile, budgets and initiating message; chat runs stay chat.
+#[tokio::test]
+async fn trigger_run_creation_is_idempotent_and_fixed_by_its_kind() {
+    let fx = setup("cpr_trigger_create").await;
+    let ctx = fx.ctx(&["ledger:read", "ledger:write"]);
+    let version = uuid::Uuid::new_v4().to_string();
+    let subject = json!({"evidence_version_id": version, "extraction_run_id": "x1"});
+
+    let (run, created) = new_trigger(
+        &fx,
+        &ctx,
+        TriggerKind::DocumentRegistered,
+        "agent.run:document:v1",
+        subject.clone(),
+    )
+    .await;
+    assert!(created);
+    assert_eq!(run.origin, RunOrigin::Trigger);
+    assert_eq!(run.status, RunStatus::Queued);
+    assert_eq!(run.mode, RunMode::Act);
+    assert_eq!(run.profile.as_deref(), Some("agent.ap_specialist"));
+    assert_eq!(run.trigger_kind, Some(TriggerKind::DocumentRegistered));
+    assert_eq!(run.trigger_subject, Some(subject.clone()));
+    assert!(run.automation_id.is_some() && run.trigger_entity_id.is_some());
+    assert_eq!(run.step_budget, 8);
+    assert_eq!(run.tool_call_budget, 6);
+    assert_eq!(run.token_budget, Some(60_000));
+    assert_eq!(
+        run.idempotency_key.as_deref(),
+        Some("agent.run:document:v1")
+    );
+    let left = (run.deadline.expect("deadline") - chrono::Utc::now()).num_seconds();
+    assert!((290..=300).contains(&left), "deadline in {left}s");
+
+    // The same key again: the same run, nothing written.
+    let (again, created_again) = new_trigger(
+        &fx,
+        &ctx,
+        TriggerKind::DocumentRegistered,
+        "agent.run:document:v1",
+        subject,
+    )
+    .await;
+    assert!(!created_again);
+    assert_eq!(again.id, run.id);
+    assert_eq!(fx.count("ai_conversations").await, 1);
+    assert_eq!(fx.count("ai_runs").await, 1);
+    assert_eq!(fx.count("ai_messages").await, 1);
+
+    // The initiating message is the kind's fixed instruction plus the pinned ref.
+    let messages = store::list_messages(&fx.registry, &ctx, run.conversation_id, 10)
+        .await
+        .unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].role, "user");
+    assert_eq!(messages[0].content["type"], json!("trigger"));
+    assert_eq!(messages[0].content["kind"], json!("DOCUMENT_REGISTERED"));
+    assert_eq!(
+        messages[0].content["text"],
+        json!(dispatch::kind_instruction(TriggerKind::DocumentRegistered))
+    );
+    assert_eq!(
+        messages[0].context_refs,
+        json!([{"kind": "evidence_version", "id": version}])
+    );
+
+    // Another key is another conversation; the other kinds are read-only runs.
+    let (bank, created_bank) = new_trigger(
+        &fx,
+        &ctx,
+        TriggerKind::BankImportCommitted,
+        "agent.run:bank:b1",
+        json!({"import_id": "b1"}),
+    )
+    .await;
+    assert!(created_bank);
+    assert_ne!(bank.conversation_id, run.conversation_id);
+    assert_eq!(bank.mode, RunMode::Analyze);
+    assert_eq!(bank.profile, None);
+
+    // Only the run-as owner can see it.
+    let other = fx.other_ctx(&["ledger:read"]);
+    assert!(store::get_run(&fx.registry, &other, run.id).await.is_err());
+
+    // A chat run is still chat, with no trigger fields.
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let (chat, _) = store::create_run_and_message(
+        &fx.registry,
+        &ctx,
+        convo.id,
+        store::NewRun {
+            profile: None,
+            mode: RunMode::Ask,
+            provider_id: None,
+            model_id: None,
+            step_budget: 16,
+            tool_call_budget: 8,
+            token_budget: None,
+            deadline: None,
+            idempotency_key: None,
+        },
+        store::NewMessage {
+            run_id: None,
+            role: "user",
+            content: json!({"type": "text", "text": "hi"}),
+            context_refs: json!([]),
+            attachment_ids: json!([]),
+            model_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(chat.origin, RunOrigin::Chat);
+    assert!(chat.automation_id.is_none() && chat.trigger_kind.is_none());
+    assert!(chat.trigger_entity_id.is_none() && chat.trigger_subject.is_none());
+}
+
+// Validates: the table refuses a half-formed origin (a trigger run without its
+// automation or entity, a chat run carrying trigger fields, an unknown kind).
+#[tokio::test]
+async fn the_origin_check_refuses_half_formed_runs() {
+    let fx = setup("cpr_trigger_check").await;
+    let ctx = fx.ctx(&["ledger:read"]);
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let automation = trigger_automation(&fx).await;
+    let entity = uuid::Uuid::new_v4();
+    let dedicated = fx
+        .registry
+        .dedicated_tenant_pool_connection()
+        .await
+        .unwrap();
+    let insert = |origin: &str,
+                  automation: Option<uuid::Uuid>,
+                  kind: Option<&str>,
+                  entity: Option<uuid::Uuid>| {
+        let quote = |v: Option<String>| v.map_or("NULL".to_string(), |v| format!("'{v}'"));
+        format!(
+            "INSERT INTO \"{}\".ai_runs (id, conversation_id, status, mode, \
+             proposed_by_user_id, origin, automation_id, trigger_kind, trigger_entity_id) \
+             VALUES ('{}', '{}', 'queued', 'ask', '{}', '{origin}', {}, {}, {})",
+            fx.schema,
+            uuid::Uuid::new_v4(),
+            convo.id,
+            uuid::Uuid::new_v4(),
+            quote(automation.map(|a| a.to_string())),
+            quote(kind.map(str::to_string)),
+            quote(entity.map(|e| e.to_string())),
+        )
+    };
+    // The well-formed trigger row is accepted, so every refusal below is the
+    // origin check and nothing else.
+    dedicated
+        .execute(Statement::from_string(
+            DbBackend::Postgres,
+            insert(
+                "trigger",
+                Some(automation),
+                Some("DAILY_SWEEP"),
+                Some(entity),
+            ),
+        ))
+        .await
+        .expect("a well-formed trigger row");
+    for (label, sql) in [
+        (
+            "trigger without automation",
+            insert("trigger", None, Some("DAILY_SWEEP"), Some(entity)),
+        ),
+        (
+            "trigger without entity",
+            insert("trigger", Some(automation), Some("DAILY_SWEEP"), None),
+        ),
+        (
+            "trigger with an unknown kind",
+            insert("trigger", Some(automation), Some("WEEKLY"), Some(entity)),
+        ),
+        (
+            "chat carrying a trigger kind",
+            insert("chat", None, Some("DAILY_SWEEP"), None),
+        ),
+        (
+            "chat carrying an automation",
+            insert("chat", Some(automation), None, None),
+        ),
+    ] {
+        let outcome = dedicated
+            .execute(Statement::from_string(DbBackend::Postgres, sql))
+            .await;
+        let message = outcome.expect_err(label).to_string();
+        assert!(message.contains("ck_ai_runs_origin"), "{label}: {message}");
+    }
+}
+
+// Validates: Requirements 4.4: a trigger run found running or queued at boot is
+// left to the worker (its job lease owns it); a chat run is still failed or
+// re-executed by the sweep.
+#[tokio::test]
+async fn restart_recovery_leaves_trigger_runs_to_the_worker() {
+    let fx = setup("cpr_trigger_recover").await;
+    let ctx = fx.ctx(&["ledger:read", "ledger:write"]);
+    let (trigger_queued, _) = new_trigger(
+        &fx,
+        &ctx,
+        TriggerKind::DailySweep,
+        "agent.run:daily:queued",
+        json!({"date": "2026-11-19"}),
+    )
+    .await;
+    let (trigger_running, _) = new_trigger(
+        &fx,
+        &ctx,
+        TriggerKind::DailySweep,
+        "agent.run:daily:running",
+        json!({"date": "2026-11-20"}),
+    )
+    .await;
+    store::transition_run(
+        &fx.registry,
+        &ctx,
+        trigger_running.id,
+        &[RunStatus::Queued],
+        RunStatus::Running,
+        None,
+    )
+    .await
+    .unwrap()
+    .expect("queued to running");
+
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let mut chat_ids = Vec::new();
+    for key in ["chat-queued", "chat-running"] {
+        let (chat, _) = store::create_run_and_message(
+            &fx.registry,
+            &ctx,
+            convo.id,
+            store::NewRun {
+                profile: None,
+                mode: RunMode::Ask,
+                provider_id: None,
+                model_id: None,
+                step_budget: 16,
+                tool_call_budget: 8,
+                token_budget: None,
+                deadline: None,
+                idempotency_key: Some(key.to_string()),
+            },
+            store::NewMessage {
+                run_id: None,
+                role: "user",
+                content: json!({"type": "text", "text": key}),
+                context_refs: json!([]),
+                attachment_ids: json!([]),
+                model_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        chat_ids.push(chat.id);
+    }
+    store::transition_run(
+        &fx.registry,
+        &ctx,
+        chat_ids[1],
+        &[RunStatus::Queued],
+        RunStatus::Running,
+        None,
+    )
+    .await
+    .unwrap()
+    .expect("queued to running");
+
+    let dedicated = fx
+        .registry
+        .dedicated_tenant_pool_connection()
+        .await
+        .unwrap();
+    dedicated
+        .execute(Statement::from_string(
+            DbBackend::Postgres,
+            format!(
+                "UPDATE \"{}\".ai_runs SET started_at = NOW() - INTERVAL '1 hour', \
+                 updated_at = NOW() - INTERVAL '1 hour'",
+                fx.schema
+            ),
+        ))
+        .await
+        .unwrap();
+
+    let plan = store::recover_after_boot(&fx.registry, &ctx, chrono::Utc::now())
+        .await
+        .unwrap();
+    assert_eq!(
+        plan.queued.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        vec![chat_ids[0]],
+        "only the chat run is re-executed"
+    );
+    assert_eq!(plan.interrupted, vec![chat_ids[1]]);
+
+    let status = |id| {
+        let registry = fx.registry.clone();
+        let ctx = ctx.clone();
+        async move { store::get_run(&registry, &ctx, id).await.unwrap().status }
+    };
+    assert_eq!(status(trigger_queued.id).await, RunStatus::Queued);
+    assert_eq!(status(trigger_running.id).await, RunStatus::Running);
+    assert_eq!(status(chat_ids[1]).await, RunStatus::Failed);
+    assert_eq!(status(chat_ids[0]).await, RunStatus::Queued);
+}
+
+// ===========================================================================
+// 2c-8: the owner's review list of automatic runs
+// ===========================================================================
+
+/// Park a trigger run the way the runner does, with raw SQL so the test pins
+/// the listing and not the staging path: the run is `awaiting_approval` and
+/// carries one proposal in `proposal_status`, created `age_minutes` ago.
+async fn give_proposal(
+    fx: &Fixture,
+    run: &Run,
+    proposal_status: &str,
+    preview: Option<serde_json::Value>,
+    expires_in_minutes: i64,
+    age_minutes: i64,
+) -> uuid::Uuid {
+    let dedicated = fx
+        .registry
+        .dedicated_tenant_pool_connection()
+        .await
+        .unwrap();
+    let tool_call = uuid::Uuid::new_v4();
+    let proposal = uuid::Uuid::new_v4();
+    let target = preview
+        .map(|p| format!("'{}'::jsonb", json!({"preview": p})))
+        .unwrap_or_else(|| "NULL".to_string());
+    for sql in [
+        format!(
+            "INSERT INTO \"{s}\".ai_tool_calls (id, run_id, name, arguments, status) \
+             VALUES ('{tool_call}', '{}', 'ap.draft_bill', '{{}}'::jsonb, 'awaiting_approval')",
+            run.id,
+            s = fx.schema
+        ),
+        format!(
+            "INSERT INTO \"{s}\".ai_write_proposals (id, run_id, tool_call_id, tool, payload, \
+             target, status, proposed_by_user_id, expires_at, created_at) \
+             VALUES ('{proposal}', '{}', '{tool_call}', 'ap.draft_bill', '{{}}'::jsonb, {target}, \
+             '{proposal_status}', '{}', NOW() + INTERVAL '{expires_in_minutes} minutes', \
+             NOW() - INTERVAL '{age_minutes} minutes')",
+            run.id,
+            run.proposed_by_user_id,
+            s = fx.schema
+        ),
+    ] {
+        dedicated
+            .execute(Statement::from_string(DbBackend::Postgres, sql))
+            .await
+            .unwrap();
+    }
+    proposal
+}
+
+async fn set_run_state(fx: &Fixture, run: &Run, status: &str, error: Option<&str>) {
+    let dedicated = fx
+        .registry
+        .dedicated_tenant_pool_connection()
+        .await
+        .unwrap();
+    let error = error
+        .map(|code| format!("'{}'::jsonb", json!({"code": code, "message": "private detail"})))
+        .unwrap_or_else(|| "NULL".to_string());
+    let finished = if matches!(status, "completed" | "failed") {
+        "NOW()"
+    } else {
+        "NULL"
+    };
+    dedicated
+        .execute(Statement::from_string(
+            DbBackend::Postgres,
+            format!(
+                "UPDATE \"{}\".ai_runs SET status = '{status}', error = {error}, \
+                 finished_at = {finished}, updated_at = NOW() WHERE id = '{}'",
+                fx.schema, run.id
+            ),
+        ))
+        .await
+        .unwrap();
+}
+
+async fn trigger_list(
+    fx: &Fixture,
+    ctx: &TenantContext,
+    status: Option<RunStatus>,
+    proposal_status: Option<ProposalStatus>,
+) -> Vec<TriggerRunItem> {
+    store::list_trigger_runs(
+        &fx.registry,
+        ctx,
+        TriggerRunFilter {
+            status,
+            proposal_status,
+            since: None,
+        },
+        50,
+    )
+    .await
+    .unwrap()
+}
+
+// Validates: requirements 4.1 to 4.3 (visibility): the review list holds only
+// the caller's own trigger runs, never a chat run and never another member's;
+// the status and proposal-status filters narrow it; each row carries the kind,
+// the pinned subject, the failure code (not its message) and the newest
+// proposal's headline and expiry.
+#[tokio::test]
+async fn trigger_runs_list_is_owner_scoped_trigger_only_and_filterable() {
+    let fx = setup("cpr_trigger_list").await;
+    let ctx = fx.ctx(&["ledger:read"]);
+
+    let (waiting, _) = new_trigger(
+        &fx,
+        &ctx,
+        TriggerKind::DocumentRegistered,
+        "agent.run:document:waiting",
+        json!({"evidence_id": "e1", "evidence_version_id": "v1", "extraction_run_id": "x1"}),
+    )
+    .await;
+    set_run_state(&fx, &waiting, "awaiting_approval", None).await;
+    let waiting_proposal = give_proposal(
+        &fx,
+        &waiting,
+        "pending",
+        Some(json!({"headline": "Draft a bill for Acme", "amount": "10.0000"})),
+        120,
+        1,
+    )
+    .await;
+
+    let (failed, _) = new_trigger(
+        &fx,
+        &ctx,
+        TriggerKind::BankImportCommitted,
+        "agent.run:bank:failed",
+        json!({"import_id": "b1"}),
+    )
+    .await;
+    set_run_state(&fx, &failed, "failed", Some("provider_unavailable")).await;
+
+    let (lapsed, _) = new_trigger(
+        &fx,
+        &ctx,
+        TriggerKind::DocumentRegistered,
+        "agent.run:document:lapsed",
+        json!({"evidence_version_id": "v2"}),
+    )
+    .await;
+    set_run_state(&fx, &lapsed, "completed", None).await;
+    give_proposal(
+        &fx,
+        &lapsed,
+        "expired",
+        Some(json!({"headline": "Draft a bill for Beta"})),
+        -60,
+        90,
+    )
+    .await;
+
+    let (quiet, _) = new_trigger(
+        &fx,
+        &ctx,
+        TriggerKind::DailySweep,
+        "agent.run:daily:quiet",
+        json!({"date": "2026-11-19"}),
+    )
+    .await;
+    set_run_state(&fx, &quiet, "completed", None).await;
+
+    // A chat run in the same tenant, and another member's trigger run.
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    store::create_run_and_message(
+        &fx.registry,
+        &ctx,
+        convo.id,
+        store::NewRun {
+            profile: None,
+            mode: RunMode::Ask,
+            provider_id: None,
+            model_id: None,
+            step_budget: 16,
+            tool_call_budget: 8,
+            token_budget: None,
+            deadline: None,
+            idempotency_key: None,
+        },
+        store::NewMessage {
+            run_id: None,
+            role: "user",
+            content: json!({"type": "text", "text": "hello"}),
+            context_refs: json!([]),
+            attachment_ids: json!([]),
+            model_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let other = fx.other_ctx(&["ledger:read"]);
+    let (theirs, _) = new_trigger(
+        &fx,
+        &other,
+        TriggerKind::DailySweep,
+        "agent.run:daily:theirs",
+        json!({"date": "2026-11-19"}),
+    )
+    .await;
+    set_run_state(&fx, &theirs, "failed", Some("internal")).await;
+
+    // Everything of the owner's, trigger-only, newest first.
+    let all = trigger_list(&fx, &ctx, None, None).await;
+    let ids: Vec<_> = all.iter().map(|i| i.run_id).collect();
+    assert_eq!(ids, vec![quiet.id, lapsed.id, failed.id, waiting.id]);
+    assert!(!ids.contains(&theirs.id));
+    assert_eq!(fx.count("ai_runs").await, 6);
+
+    // The other member sees only their own.
+    let theirs_only = trigger_list(&fx, &other, None, None).await;
+    assert_eq!(
+        theirs_only.iter().map(|i| i.run_id).collect::<Vec<_>>(),
+        vec![theirs.id]
+    );
+
+    // awaiting_approval: the pending proposal's headline and expiry ride along.
+    let awaiting = trigger_list(&fx, &ctx, Some(RunStatus::AwaitingApproval), None).await;
+    assert_eq!(awaiting.len(), 1);
+    let item = &awaiting[0];
+    assert_eq!(item.run_id, waiting.id);
+    assert_eq!(item.conversation_id, waiting.conversation_id);
+    assert_eq!(item.kind, TriggerKind::DocumentRegistered);
+    assert_eq!(
+        item.subject,
+        Some(json!({"evidence_id": "e1", "evidence_version_id": "v1", "extraction_run_id": "x1"}))
+    );
+    let proposal = item.proposal.as_ref().expect("pending proposal");
+    assert_eq!(proposal.id, waiting_proposal);
+    assert_eq!(proposal.status, ProposalStatus::Pending);
+    assert_eq!(proposal.headline.as_deref(), Some("Draft a bill for Acme"));
+    let left = (proposal.expires_at.expect("expiry") - chrono::Utc::now()).num_minutes();
+    assert!((118..=120).contains(&left), "expires in {left} minutes");
+
+    // failed: the code is carried, the message is not.
+    let failed_rows = trigger_list(&fx, &ctx, Some(RunStatus::Failed), None).await;
+    assert_eq!(failed_rows.len(), 1);
+    assert_eq!(failed_rows[0].run_id, failed.id);
+    assert_eq!(failed_rows[0].error_code.as_deref(), Some("provider_unavailable"));
+    assert!(failed_rows[0].proposal.is_none());
+    assert!(
+        !serde_json::to_string(&failed_rows[0])
+            .unwrap()
+            .contains("private detail"),
+        "a failed run's message never leaves the server"
+    );
+
+    // completed lists both; narrowed to an expired proposal it is the lapsed one.
+    let completed = trigger_list(&fx, &ctx, Some(RunStatus::Completed), None).await;
+    assert_eq!(
+        completed.iter().map(|i| i.run_id).collect::<Vec<_>>(),
+        vec![quiet.id, lapsed.id]
+    );
+    let expired = trigger_list(
+        &fx,
+        &ctx,
+        Some(RunStatus::Completed),
+        Some(ProposalStatus::Expired),
+    )
+    .await;
+    assert_eq!(expired.len(), 1);
+    assert_eq!(expired[0].run_id, lapsed.id);
+    assert_eq!(
+        expired[0].proposal.as_ref().unwrap().headline.as_deref(),
+        Some("Draft a bill for Beta")
+    );
+
+    // `since` drops what last changed before it.
+    let later = store::list_trigger_runs(
+        &fx.registry,
+        &ctx,
+        TriggerRunFilter {
+            since: Some(chrono::Utc::now() + chrono::Duration::hours(1)),
+            ..TriggerRunFilter::default()
+        },
+        50,
+    )
+    .await
+    .unwrap();
+    assert!(later.is_empty());
+
+    // Only the NEWEST proposal counts: a later approved proposal clears the
+    // "expired unreviewed" reading of the same run.
+    give_proposal(&fx, &lapsed, "approved", None, -30, 0).await;
+    let expired_after = trigger_list(
+        &fx,
+        &ctx,
+        Some(RunStatus::Completed),
+        Some(ProposalStatus::Expired),
+    )
+    .await;
+    assert!(expired_after.is_empty());
+    let approved = trigger_list(&fx, &ctx, None, Some(ProposalStatus::Approved)).await;
+    assert_eq!(approved.len(), 1);
+    assert_eq!(approved[0].proposal.as_ref().unwrap().headline, None);
+}
+
+// Validates: a tool's preview headline is bounded before it reaches the list,
+// and the page limit is honoured and clamped.
+#[tokio::test]
+async fn trigger_runs_list_bounds_headlines_and_limits_the_page() {
+    let fx = setup("cpr_trigger_list_bound").await;
+    let ctx = fx.ctx(&["ledger:read"]);
+    for i in 0..3 {
+        let (run, _) = new_trigger(
+            &fx,
+            &ctx,
+            TriggerKind::DocumentRegistered,
+            &format!("agent.run:document:{i}"),
+            json!({"evidence_version_id": format!("v{i}")}),
+        )
+        .await;
+        set_run_state(&fx, &run, "awaiting_approval", None).await;
+        give_proposal(
+            &fx,
+            &run,
+            "pending",
+            Some(json!({"headline": format!("  {}  ", "x".repeat(500))})),
+            60,
+            1,
+        )
+        .await;
+    }
+    let page = store::list_trigger_runs(&fx.registry, &ctx, TriggerRunFilter::default(), 2)
+        .await
+        .unwrap();
+    assert_eq!(page.len(), 2);
+    for item in &page {
+        let headline = item.proposal.as_ref().unwrap().headline.clone().unwrap();
+        assert_eq!(headline.chars().count(), 200);
+        assert!(headline.chars().all(|c| c == 'x'));
+    }
+    // A zero or negative limit is clamped, not an error.
+    let one = store::list_trigger_runs(&fx.registry, &ctx, TriggerRunFilter::default(), 0)
+        .await
+        .unwrap();
+    assert_eq!(one.len(), 1);
 }

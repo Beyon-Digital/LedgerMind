@@ -29,6 +29,13 @@ export default defineConfig({
       },
     },
     environment: "jsdom",
+    // Node 25+ defines its own `localStorage` global, which shadows jsdom's and
+    // is undefined without --localstorage-file. Older Node rejects the flag.
+    poolOptions: {
+      forks: {
+        execArgv: Number(process.versions.node.split(".")[0]) >= 25 ? ["--no-experimental-webstorage"] : [],
+      },
+    },
     globals: true,
     setupFiles: ["./src/test/setup.ts"],
     include: ["src/**/*.{test,spec}.{ts,tsx}"],

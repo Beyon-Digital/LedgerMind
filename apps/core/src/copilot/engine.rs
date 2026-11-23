@@ -21,8 +21,9 @@ use crate::copilot::grounding::{build_grounding, GroundingOptions};
 use crate::copilot::models::*;
 use crate::copilot::modules::{self, ChatModule, ReconciliationModule, SuggestionModule};
 use crate::copilot::store;
+use crate::copilot::suggestions;
 use crate::db::DbRegistry;
-use crate::finance::copilot::act_gate::Origin;
+use crate::finance::copilot::act_gate::{self, Origin, PostRecord};
 
 /// The advisory suggestion kinds the engine can produce.
 pub const SUGGESTION_TYPE_CATEGORIZATION: &str = "CATEGORIZATION";
@@ -169,18 +170,40 @@ impl CopilotEngine {
 
     /// Enact acceptance of a JOURNAL_ENTRY suggestion via the gate — the ONLY
     /// path from a suggestion to the ledger (Requirement 11.3).
+    ///
+    /// A suggestion is accepted once (AI-first surface, requirement 2.6). The
+    /// suggestion's row is locked for the whole call ([`store::SuggestionLock`]),
+    /// so a second accept, from any person, waits and then finds it decided, and
+    /// a reject waits and then finds it accepted. One that is not `PENDING` is
+    /// refused before anything is submitted.
+    ///
+    /// The gate runs under [`suggestions::execution_id`] for the attempt the row
+    /// has reached, so a retry after a crash replays that run rather than
+    /// posting again; the suggestion moves `PENDING` to `ACCEPTED` only when the
+    /// journal posted. Any other result leaves it `PENDING` and open to the next
+    /// person who can accept it. The gate replays a recorded refusal or failure,
+    /// and a held write, to the actor who made it and no one else, so an attempt
+    /// the gate has closed that way is spent: the count on the row moves on and
+    /// the next accept is a new attempt, after a period is reopened or by an
+    /// authorised colleague. A committed-but-unconfirmed result is not spent,
+    /// since the journal may have landed, and a later accept replays it. A write
+    /// held for an approver the caller was not is withdrawn, so no second,
+    /// reject-only copy of it waits beside the suggestion.
     pub async fn accept_suggestion(
         &self,
         ctx: &TenantContext,
         suggestion_id: Uuid,
     ) -> Result<GateResult, CopilotFailure> {
-        let suggestions = store::read_suggestions(&self.registry, ctx).await?;
-        let suggestion = suggestions
-            .into_iter()
-            .find(|s| s.id == Some(suggestion_id))
+        let lock = store::lock_suggestion(&self.registry, ctx, suggestion_id)
+            .await
+            .map_err(CopilotFailure::Store)?
             .ok_or_else(|| CopilotStoreError::NotFound(suggestion_id.to_string()))
             .map_err(CopilotFailure::Store)?;
+        let suggestion = lock.suggestion().clone();
 
+        if suggestion.status != STATUS_PENDING {
+            return Err(CopilotFailure::SuggestionNotPending(suggestion.status));
+        }
         if suggestion.suggestion_type != SUGGESTION_TYPE_JOURNAL_ENTRY {
             return Err(CopilotFailure::Validation(format!(
                 "Only a JOURNAL_ENTRY suggestion can be accepted through the \
@@ -189,18 +212,47 @@ impl CopilotEngine {
             )));
         }
 
+        let execution = suggestions::execution_id(&ctx.tenant_id, suggestion_id, lock.attempt());
         let action = build_journal_entry_action(&suggestion);
-        command_gate::submit(
+        let result = command_gate::submit(
             &self.registry,
             ctx,
             action,
             CAPABILITY_SUGGESTION,
             None,
-            None,
+            Some(execution),
             Origin::Human,
         )
         .await
-        .map_err(CopilotFailure::from_gate_error)
+        .map_err(CopilotFailure::from_gate_error)?;
+
+        if result.settles_suggestion() {
+            lock.accepted().await.map_err(CopilotFailure::Store)?;
+            return Ok(result);
+        }
+        if !result.is_final_refusal() {
+            return Ok(result);
+        }
+        // The record of the post, not the caller's view of the run, decides
+        // whether the attempt is spent: a refusal the caller saw can sit on top
+        // of a journal that landed under this identity on a run cut short, and
+        // spending that attempt would post it twice.
+        let record = act_gate::journal_post_record(&self.registry, ctx, execution)
+            .await
+            .map_err(|e| CopilotFailure::Store(CopilotStoreError::Persistence(e)))?;
+        match record {
+            PostRecord::Posted => lock.accepted().await.map_err(CopilotFailure::Store)?,
+            PostRecord::Unsettled => {}
+            PostRecord::NotPosted => {
+                if let Some(held) = result.held.as_ref().and_then(|h| h.approval_id) {
+                    act_gate::withdraw_held(&self.registry, ctx, execution, held)
+                        .await
+                        .map_err(|e| CopilotFailure::Store(CopilotStoreError::Persistence(e)))?;
+                }
+                lock.attempt_spent().await.map_err(CopilotFailure::Store)?;
+            }
+        }
+        Ok(result)
     }
 
     /// Every suggestion resident in the acting tenant's scope.
@@ -473,6 +525,8 @@ pub enum CopilotFailure {
     ModelOutput(String),
     Store(CopilotStoreError),
     Validation(String),
+    /// The suggestion was already accepted or rejected; carries its status.
+    SuggestionNotPending(String),
 }
 
 impl CopilotFailure {
@@ -495,6 +549,10 @@ impl std::fmt::Display for CopilotFailure {
             CopilotFailure::ModelOutput(e) => write!(f, "model output rejected: {e}"),
             CopilotFailure::Store(e) => write!(f, "{e}"),
             CopilotFailure::Validation(msg) => write!(f, "{msg}"),
+            CopilotFailure::SuggestionNotPending(status) => write!(
+                f,
+                "SUGGESTION_NOT_PENDING: the suggestion was already decided ({status})"
+            ),
         }
     }
 }

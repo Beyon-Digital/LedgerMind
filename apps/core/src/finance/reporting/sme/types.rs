@@ -6,6 +6,8 @@
 //! Serde-free by convention: reports render through `serde_json::json!`
 //! in the service layer; specs are plain Rust structs.
 
+use std::collections::BTreeMap;
+
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
@@ -340,6 +342,15 @@ pub struct AgingTotals {
     pub bucket_totals: Vec<Decimal>,
     /// Items counted in this currency's aging.
     pub item_count: i64,
+}
+
+/// What is overdue on one side at a cutoff: how many open items are past
+/// their due date and what is still owed on them, per currency (never summed
+/// across currencies). Items due on or after the cutoff are not counted.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OverdueSummary {
+    pub items: i64,
+    pub totals: BTreeMap<String, Decimal>,
 }
 
 /// The aging report — paged rows plus whole-filter totals.

@@ -37,6 +37,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use tokio::sync::{Mutex, Notify, RwLock};
@@ -228,6 +229,39 @@ pub trait PerEntityLane: Send + Sync {
         registry: &'a DbRegistry,
         ctx: &'a ResolvedExecutionContext,
         spec: &'a ClaimSpec,
+        stop: &'a AtomicBool,
+    ) -> Pin<Box<dyn Future<Output = Result<LaneReport, JobsError>> + Send + 'a>>;
+
+    /// Let work this lane started in the background finish before the process
+    /// exits, for at most `grace`; work still unfinished then must be ended
+    /// visibly, and its job finalised, before this returns. Most lanes finish
+    /// what they claim inside `drive` and have nothing to drain.
+    fn drain<'a>(&'a self, _grace: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async {})
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pass sources — external intake that runs once per pass, before the tenants
+// ---------------------------------------------------------------------------
+
+/// External intake the worker pulls once per pass, before any tenant is
+/// driven, so work it queues (an extraction job, say) runs in the same pass.
+/// A source sees every served tenant at once because what it pulls (one
+/// shared mailbox) is only routed to a tenant after it has been read. It acts
+/// as the worker principal and must resolve each entity's own authority
+/// before it writes there. Email-in (`evidence::inbound_email`) is the one
+/// source today.
+pub trait PassSource: Send + Sync {
+    /// Stable name for reports.
+    fn name(&self) -> &'static str;
+    /// One pull. `tenants` are the served tenants (allowlist applied);
+    /// `stop` is the host's shutdown flag, checked between items.
+    fn pull<'a>(
+        &'a self,
+        registry: &'a DbRegistry,
+        principal: Uuid,
+        tenants: &'a [TenantScope],
         stop: &'a AtomicBool,
     ) -> Pin<Box<dyn Future<Output = Result<LaneReport, JobsError>> + Send + 'a>>;
 }
@@ -444,6 +478,10 @@ pub struct TenantPass {
 #[derive(Debug, Clone, Default)]
 pub struct HostPass {
     pub tenants: Vec<TenantPass>,
+    /// What each pass source pulled, by source name.
+    pub sources: Vec<(String, LaneReport)>,
+    /// Pass sources that failed this pass: `source:code:reason`.
+    pub source_errors: Vec<String>,
 }
 
 impl HostPass {
@@ -456,7 +494,7 @@ impl HostPass {
                 || t.effects.claimed > 0
                 || t.outbox.iter().any(|(_, r)| r.claimed > 0)
                 || t.lanes.iter().any(|(_, r)| r.processed > 0)
-        })
+        }) || self.sources.iter().any(|(_, r)| r.processed > 0)
     }
 }
 
@@ -507,6 +545,7 @@ pub struct WorkerHost {
     outbox: Vec<(String, Arc<dyn OutboxAdapter>)>,
     effects: EffectDispatcher,
     lanes: Vec<Arc<dyn PerEntityLane>>,
+    sources: Vec<Arc<dyn PassSource>>,
     stop: Arc<AtomicBool>,
     notify: Arc<Notify>,
     pass_count: Arc<AtomicU64>,
@@ -529,6 +568,7 @@ impl WorkerHost {
             outbox: vec![],
             effects: EffectDispatcher::new(),
             lanes: vec![],
+            sources: vec![],
         }
     }
 
@@ -547,9 +587,27 @@ impl WorkerHost {
         }
     }
 
+    /// Add a pass source to a host that is already built (the binary adds
+    /// email-in on top of the standard composition when it is configured).
+    pub fn with_source(mut self, source: Arc<dyn PassSource>) -> Self {
+        self.sources.push(source);
+        self
+    }
+
     /// Live status for a readiness/status endpoint.
     pub fn status(&self) -> Arc<RwLock<HostStatus>> {
         self.status.clone()
+    }
+
+    /// Wait up to `grace` for the background work the lanes started (a lane
+    /// claims a triggered agent run and returns; the run goes on without the
+    /// pass) and end whatever is still running visibly. The `--once` mode and a
+    /// stopping loop call it before the process exits, so no leased job is left
+    /// behind by this process.
+    pub async fn drain(&self, grace: Duration) {
+        for lane in &self.lanes {
+            lane.drain(grace).await;
+        }
     }
 
     /// One supervised pass over every served tenant — the unit the
@@ -559,7 +617,7 @@ impl WorkerHost {
         let scopes = self.scopes().await?;
         let mut tenants = tenant_scopes(&scopes, &self.cfg.tenant_allowlist);
         if tenants.is_empty() {
-            return Ok(HostPass { tenants: vec![] });
+            return Ok(HostPass::default());
         }
         // Round-robin: rotate the tenant list by pass number so a
         // flooded tenant never starves the rest.
@@ -567,6 +625,28 @@ impl WorkerHost {
         tenants.rotate_left(offset);
 
         let mut pass = HostPass::default();
+        for source in &self.sources {
+            if self.stop.load(Ordering::Relaxed) {
+                break;
+            }
+            match source
+                .pull(
+                    &self.registry,
+                    self.cfg.principal,
+                    &tenants,
+                    self.stop.as_ref(),
+                )
+                .await
+            {
+                Ok(report) => pass.sources.push((source.name().to_string(), report)),
+                Err(e) => {
+                    let line = format!("{}:{}:{}", source.name(), e.code(), e.reason());
+                    tracing::warn!(source = source.name(), error = %line, "pass source failed");
+                    self.status.write().await.last_error = Some(line.clone());
+                    pass.source_errors.push(line);
+                }
+            }
+        }
         for tenant in &tenants {
             if self.stop.load(Ordering::Relaxed) {
                 break;
@@ -902,6 +982,7 @@ impl WorkerHost {
         WorkerHandle {
             token,
             status,
+            host: host.clone(),
             join: tokio::spawn(host.run()),
         }
     }
@@ -917,6 +998,7 @@ pub struct HostBuilder {
     outbox: Vec<(String, Arc<dyn OutboxAdapter>)>,
     effects: EffectDispatcher,
     lanes: Vec<Arc<dyn PerEntityLane>>,
+    sources: Vec<Arc<dyn PassSource>>,
 }
 
 impl HostBuilder {
@@ -966,6 +1048,12 @@ impl HostBuilder {
         self
     }
 
+    /// Register a pass source (external intake pulled once per pass).
+    pub fn source(mut self, source: Arc<dyn PassSource>) -> Self {
+        self.sources.push(source);
+        self
+    }
+
     pub fn build(self) -> WorkerHost {
         WorkerHost {
             registry: self.registry,
@@ -975,6 +1063,7 @@ impl HostBuilder {
             outbox: self.outbox,
             effects: self.effects,
             lanes: self.lanes,
+            sources: self.sources,
             stop: Arc::new(AtomicBool::new(false)),
             notify: Arc::new(Notify::new()),
             pass_count: Arc::new(AtomicU64::new(0)),
@@ -1016,6 +1105,7 @@ impl ShutdownToken {
 pub struct WorkerHandle {
     token: ShutdownToken,
     status: Arc<RwLock<HostStatus>>,
+    host: Arc<WorkerHost>,
     join: tokio::task::JoinHandle<Result<HostSummary, JobsError>>,
 }
 
@@ -1037,5 +1127,15 @@ impl WorkerHandle {
         self.join
             .await
             .map_err(|e| JobsError::dependency(format!("worker_join:{e}")))?
+    }
+
+    /// [`join`](Self::join), then [`WorkerHost::drain`] with `grace`: the
+    /// loop has stopped claiming, and background work the lanes started gets
+    /// `grace` to finish before it is ended visibly. The summary is the loop's.
+    pub async fn join_and_drain(self, grace: Duration) -> Result<HostSummary, JobsError> {
+        let host = self.host.clone();
+        let summary = self.join().await;
+        host.drain(grace).await;
+        summary
     }
 }

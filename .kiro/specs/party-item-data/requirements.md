@@ -81,6 +81,8 @@ Constraints that bind every requirement: exact `Decimal` money; audit before for
 
 5.5 An item change SHALL never rewrite a posted or draft line: a document line keeps the description, quantity, price and item reference it was entered with. The HSN/SAC and tax category in force when a document is issued are stamped on its tax rows by the tax determination of roadmap Phase 5c, which reads them from the item.
 
+*Fulfilled 20 November 2026 by [india-tax-determination](../india-tax-determination/requirements.md) (Phase 5c, slices 1 and 5). Determination reads the item's HSN/SAC and tax category on every draft path and again at issue, and each issued `commercial_line_taxes` row carries them with the code, pack, registration and source. A later item edit changes only the next determination: a saved line is never rewritten, and issue refuses a draft whose determination changed until a person reviews it. Proof: `p1_stamp_fidelity` and `p12_issue_recheck_is_fail_closed_leaves_nothing_and_converges` in `tests/tax_determination_db.rs`, and in `docs/qa/india-tax-determination-e2e/` the rows of an invoice for item `CONSULT-18` (SAC 998314, `gst-18`).*
+
 ## 6. Authorization and audit
 
 6.1 Every new command SHALL require `party:write` (items: the existing catalog write scope), SHALL pass through `uow::execute` so its receipt and audit event exist before any effect is visible, and SHALL have exactly one reach decision, `Always` for party and item writes.

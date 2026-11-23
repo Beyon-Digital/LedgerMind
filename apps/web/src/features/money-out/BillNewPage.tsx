@@ -18,18 +18,26 @@ import {
   InlineError,
   Input,
   Select,
+  Skeleton,
   type PickerItem,
 } from "@finops/ui/primitives";
 
 import { usePrimaryBook } from "../../lib/finance";
 import { getPreferences } from "../../lib/preferences";
-import { stale, workspaceKeys } from "../../lib/query";
-import { navigate } from "../../lib/router";
+import { invalidateMoneyInWrites, stale, workspaceKeys } from "../../lib/query";
+import { navigate, useSearch } from "../../lib/router";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
+import { getDocumentHeader, listDocumentLines } from "../money-in/api";
+import { useTotalsPreview } from "../money-in/InvoiceTotalsPreview";
 import { PayeePicker, type PayeeOption } from "../suite/PayeePicker";
 import { failureMessage, succeeded } from "../suite/api";
 import { priceFor, trimPrice } from "../items/itemModel";
 import { ItemPicker } from "../suite/ItemPicker";
+import { LineTaxSection } from "../suite/LineTaxSection";
+import { describeTaxRefusal } from "../suite/lineTax";
+import { BillFromOrderDialog } from "../purchases/BillFromOrderDialog";
+import { loadOrderForBill, type OrderForBill } from "../purchases/billFromOrder";
+import { matchKeys } from "../purchases/matchApi";
 import { AddVendorDialog } from "./AddVendorDialog";
 import {
   draftHeaderId,
@@ -62,6 +70,80 @@ const COMMON_CURRENCIES = [
 ] as const;
 
 const BILLS_PATH = "/app/money/bills";
+
+/** The saved draft's tax by line, editable until the bill is registered: the
+ * way out when the tax rules refused to register it. */
+function DraftTaxPanel({
+  tenant,
+  headerId,
+  onChanged,
+}: {
+  tenant: string;
+  headerId: string;
+  onChanged: () => void;
+}): React.JSX.Element {
+  const queryClient = useQueryClient();
+  const documentKey = workspaceKeys.moneyDocument(headerId, tenant);
+  const header = useQuery({
+    queryKey: [...documentKey, "header"],
+    staleTime: stale.feed,
+    queryFn: ({ signal }) => getDocumentHeader(headerId, { signal }),
+  });
+  const lines = useQuery({
+    queryKey: [...documentKey, "lines"],
+    staleTime: stale.feed,
+    queryFn: ({ signal }) => listDocumentLines(headerId, { signal }),
+  });
+  const preview = useTotalsPreview(
+    tenant,
+    headerId,
+    header.data?.row_version ?? 0,
+    header.data != null,
+  );
+  if (header.isError || lines.isError) {
+    return (
+      <InlineError
+        message={`Couldn’t load the tax for this draft. ${queryError(header.error ?? lines.error)}`}
+        action={
+          <Button
+            size="compact"
+            onClick={() => {
+              void header.refetch();
+              void lines.refetch();
+            }}
+          >
+            Try again
+          </Button>
+        }
+      />
+    );
+  }
+  if (!header.data || !lines.data) {
+    return (
+      <div role="status" aria-label="Loading tax" className="flex flex-col gap-3">
+        <Skeleton className="h-6 w-full" />
+        <Skeleton className="h-10 w-full" />
+      </div>
+    );
+  }
+  return (
+    <LineTaxSection
+      target={{
+        headerId,
+        version: header.data.row_version,
+        bookId: header.data.book_id,
+      }}
+      currency={header.data.currency}
+      lines={lines.data}
+      query={preview}
+      action="register"
+      onChanged={async () => {
+        await invalidateMoneyInWrites(queryClient, tenant);
+        onChanged();
+      }}
+    />
+  );
+}
 
 /** What the last save attempt left the screen saying. */
 type Notice =
@@ -100,12 +182,18 @@ export function BillNewPage(): React.JSX.Element {
   const [memo, setMemo] = useState("");
   const [lines, setLines] = useState<BillLineValues[]>(() => [newLine()]);
   const [addingVendor, setAddingVendor] = useState(false);
+  const [pickingOrder, setPickingOrder] = useState(false);
+  const [chosenOrder, setChosenOrder] = useState<string | null>(null);
+  /** The order whose lines are in the form, once they have been filled in. */
+  const [filledFrom, setFilledFrom] = useState<OrderForBill | null>(null);
 
   const [submitted, setSubmitted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   /** The saved draft, once `commercial.document.draft` has succeeded. */
   const [draftId, setDraftId] = useState<string | null>(null);
+  /** The saved draft's tax is shown for choosing after the tax rules refused to register it. */
+  const [taxPanel, setTaxPanel] = useState(false);
   const draftEpoch = useRef(0);
   const registerEpoch = useRef(0);
   const referenceInput = useRef<HTMLInputElement>(null);
@@ -132,6 +220,39 @@ export function BillNewPage(): React.JSX.Element {
   const locked = draftId != null;
   const bookId = book.data ?? null;
   const noBook = !book.isLoading && !book.isError && bookId == null;
+
+  const orderParam = new URLSearchParams(useSearch()).get("po");
+  const orderId = chosenOrder ?? orderParam;
+  const fromOrder = useQuery({
+    queryKey: [...matchKeys.root(), "bill-from-order", orderId, bookId],
+    staleTime: stale.accounts,
+    enabled: orderId != null && !book.isLoading,
+    queryFn: ({ signal }) => loadOrderForBill(orderId as string, bookId, { signal }),
+  });
+  // Fill the form once for each order that is chosen: the first time its data is
+  // here, never again while the person edits.
+  if (fromOrder.data && filledFrom?.order.po_id !== fromOrder.data.order.po_id) {
+    const data = fromOrder.data;
+    setFilledFrom(data);
+    setVendor({ id: data.order.party_id, label: data.order.vendor_name ?? "Vendor" });
+    setPayee(null);
+    setCurrency(data.order.currency);
+    if (data.lines.length > 0) {
+      setLines(
+        data.lines.map((line) => ({
+          rowId: rowIds.current++,
+          description: line.description,
+          quantity: line.quantity,
+          unitPrice: line.unitPrice,
+          account: line.toGrni ? data.grni : null,
+          catalogItem: null,
+          catalogItemId: line.catalogItemId,
+          uomCode: line.uomCode,
+          sourceLineRef: line.sourceLineRef,
+        })),
+      );
+    }
+  }
 
   const updateLine = (rowId: number, patch: Partial<BillLineValues>) =>
     setLines((prev) => prev.map((l) => (l.rowId === rowId ? { ...l, ...patch } : l)));
@@ -165,9 +286,15 @@ export function BillNewPage(): React.JSX.Element {
     }
     if (!succeeded(result)) {
       registerEpoch.current += 1;
+      // A refusal of the tax rules says which line needs what, and the draft's
+      // tax can be chosen right here before trying again.
+      const refusal = describeTaxRefusal(failureMessage(result), { action: "register" });
+      if (refusal) setTaxPanel(true);
       setNotice({
         kind: "register-failed",
-        message: `Your draft is saved, but the bill isn't registered yet. ${failureMessage(result)}`,
+        message: `Your draft is saved, but the bill isn't registered yet. ${
+          refusal ? refusal.sentence : failureMessage(result)
+        }`,
       });
       return;
     }
@@ -252,6 +379,7 @@ export function BillNewPage(): React.JSX.Element {
   const editDetails = () => {
     setDraftId(null);
     setNotice(null);
+    setTaxPanel(false);
   };
 
   const disabled = busy;
@@ -274,6 +402,46 @@ export function BillNewPage(): React.JSX.Element {
           void save();
         }}
       >
+        <section aria-label="Bill from purchase order" className="flex flex-col gap-3">
+          <div>
+            <Button
+              variant="secondary"
+              disabled={disabled || locked}
+              onClick={() => setPickingOrder(true)}
+            >
+              Bill from purchase order
+            </Button>
+          </div>
+          {orderId != null && fromOrder.isPending ? (
+            <p role="status" className="m-0 text-sm text-text-2">
+              Loading the order…
+            </p>
+          ) : null}
+          {orderId != null && fromOrder.error ? (
+            <InlineError
+              message={`Couldn't fill in the bill from the order. ${queryError(fromOrder.error)}`}
+              action={
+                <Button size="compact" onClick={() => void fromOrder.refetch()}>
+                  Try again
+                </Button>
+              }
+            />
+          ) : null}
+          {filledFrom ? (
+            <p role="status" className="m-0 max-w-prose-spec text-sm text-text-2">
+              {filledFrom.lines.length === 0
+                ? `Everything received on ${filledFrom.order.po_ref ? `order ${filledFrom.order.po_ref}` : "this order"} has already been billed.`
+                : `Filled in from ${filledFrom.order.po_ref ? `order ${filledFrom.order.po_ref}` : "the order"}: what was received and not yet billed, at the order's price. Change anything that differs from the vendor's invoice.`}
+              {filledFrom.lines.some((line) => line.toGrni) && !filledFrom.grni
+                ? " No goods received not invoiced account is set, so choose an account on each line."
+                : ""}
+              {filledFrom.lines.some((line) => !line.toGrni)
+                ? " Lines for goods that were not booked to goods received not invoiced have no account; choose one."
+                : ""}
+            </p>
+          ) : null}
+        </section>
+
         <section aria-labelledby="bill-new-invoice" className="flex flex-col gap-4">
           <h2 id="bill-new-invoice" className="text-xl font-semibold text-text">
             Invoice
@@ -506,6 +674,10 @@ export function BillNewPage(): React.JSX.Element {
           </div>
         </section>
 
+        {taxPanel && draftId ? (
+          <DraftTaxPanel tenant={tenant} headerId={draftId} onChanged={() => setNotice(null)} />
+        ) : null}
+
         {book.isError ? (
           <InlineError
             message={`Couldn't check this workspace's books. ${queryError(book.error)}`}
@@ -563,6 +735,16 @@ export function BillNewPage(): React.JSX.Element {
         </div>
       </form>
 
+      {pickingOrder ? (
+        <BillFromOrderDialog
+          hasLines={lines.some((l) => l.description.trim() !== "" || l.unitPrice.trim() !== "")}
+          onChoose={(poId) => {
+            setFilledFrom(null);
+            setChosenOrder(poId);
+          }}
+          onOpenChange={setPickingOrder}
+        />
+      ) : null}
       <AddVendorDialog
         open={addingVendor}
         onOpenChange={setAddingVendor}

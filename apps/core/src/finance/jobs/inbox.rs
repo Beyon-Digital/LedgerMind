@@ -108,6 +108,71 @@ pub async fn record(
     }
 }
 
+/// Record one inbound event that its connector consumed synchronously:
+/// the row lands already terminal (`PROCESSED` or `REJECTED`) with its
+/// receipt, so the inbox dispatcher never claims it. Dedupe is the same as
+/// [`record`]: a replay under an existing id with the same envelope answers
+/// `Duplicate` with the stored row, a different envelope is an
+/// `IDEMPOTENCY_CONFLICT`. Email-in uses this: the connector runs the
+/// commands itself (as the worker principal) and then settles the message
+/// here, in the caller's transaction.
+pub async fn record_settled(
+    tx: &DatabaseTransaction,
+    new: &NewInboxMessage,
+    state: InboxState,
+    receipt: serde_json::Value,
+) -> Result<RecordOutcome, JobsError> {
+    if !matches!(state, InboxState::Processed | InboxState::Rejected) {
+        return Err(JobsError::forbidden("settled_state"));
+    }
+    check_token(&new.connector_id, "connector_id", MAX_NAME_LEN)?;
+    check_token(&new.external_event_id, "external_event_id", MAX_KEY_LEN)?;
+    if crate::finance::commands::digest::canonical_json(&new.payload).len() > MAX_JSON_BYTES {
+        return Err(JobsError::forbidden("payload_size_bound"));
+    }
+    if receipt.to_string().len() > MAX_JSON_BYTES {
+        return Err(JobsError::forbidden("receipt_bound"));
+    }
+    let message_id = digest::inbox_message_id(&new.connector_id, &new.external_event_id);
+    let envelope_hash = digest::payload_digest(&new.payload);
+    let inserted = tx
+        .query_one(rowutil::stmt(
+            "INSERT INTO inbox_messages \
+             (message_id, connector_id, external_event_id, envelope_hash, payload, \
+              payload_ref, handler, entity_id, correlation_id, max_attempts, \
+              state, receipt, processed_at) \
+             VALUES ($1::uuid, $2, $3, $4, $5::jsonb, $6, NULL, $7::uuid, $8, $9, \
+                     $10::inbox_state, $11::jsonb, NOW()) \
+             ON CONFLICT (connector_id, external_event_id) DO NOTHING \
+             RETURNING message_id::text AS message_id",
+            vec![
+                message_id.to_string().into(),
+                new.connector_id.clone().into(),
+                new.external_event_id.clone().into(),
+                envelope_hash.clone().into(),
+                new.payload.to_string().into(),
+                new.payload_ref.clone().into(),
+                new.entity_id.map(|u| u.to_string()).into(),
+                new.correlation_id.clone().into(),
+                new.max_attempts.clamp(1, MAX_ATTEMPTS_CAP).into(),
+                state.as_str().into(),
+                receipt.to_string().into(),
+            ],
+        ))
+        .await
+        .map_err(JobsError::storage)?;
+    let row = get(tx, &new.connector_id, &new.external_event_id)
+        .await?
+        .ok_or_else(|| JobsError::dependency("inbox_row_vanished"))?;
+    match inserted {
+        Some(_) => Ok(RecordOutcome::Recorded(row)),
+        None if row.envelope_hash != envelope_hash => {
+            Err(JobsError::idempotency_conflict("inbox_digest_mismatch"))
+        }
+        None => Ok(RecordOutcome::Duplicate(row)),
+    }
+}
+
 /// Claim up to `spec.limit` received messages under lease. Eligible:
 /// `RECEIVED` with `due_at <= now`, or `PROCESSING` with an expired lease
 /// (reclaim — fencing advances). Commit the lease before processing.

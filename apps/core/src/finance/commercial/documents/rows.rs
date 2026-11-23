@@ -7,6 +7,7 @@ use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use uuid::Uuid;
 
 use crate::finance::context::AccountingDate;
+use crate::finance::inventory::lock_trace::{self, LockEvent};
 
 use super::error::DocumentError;
 use super::rowutil as ru;
@@ -299,6 +300,7 @@ pub async fn insert_header_draft(
     entity_id: &Uuid,
     header_id: &Uuid,
     spec: &DraftSpec,
+    detail: &serde_json::Value,
     command_id: &Uuid,
     actor_kind: &str,
     actor_id: &Uuid,
@@ -337,7 +339,7 @@ pub async fn insert_header_draft(
             command_id.to_string().into(),
             actor_kind.to_string().into(),
             actor_id.to_string().into(),
-            serde_json::json!({}).to_string().into(),
+            detail.to_string().into(),
         ],
     ))
     .await
@@ -347,12 +349,15 @@ pub async fn insert_header_draft(
 
 /// Draft update — status stays DRAFT; the header guard bumps
 /// `row_version` exactly once. Caller's optimistic check happens on the
-/// `WHERE row_version =` compare below.
+/// `WHERE row_version =` compare below. `detail_patch` is merged into the
+/// header's detail key by key (`detail || patch`), so keys the patch does not
+/// name survive.
 pub async fn update_draft_header(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
     h: &DocumentHeader,
     expected_version: i64,
+    detail_patch: &serde_json::Value,
 ) -> Result<(), DocumentError> {
     let res = tx
         .execute(ru::stmt(
@@ -364,6 +369,7 @@ pub async fn update_draft_header(
                doc_discount_amount = $10::numeric, \
                series_id = $13::uuid, \
                independent_credit_reason = $11::varchar, memo = $12::text, \
+               detail = COALESCE(detail, '{}'::jsonb) || $14::jsonb, \
                updated_at = NOW(), row_version = row_version + 1 \
              WHERE header_id = $1::uuid AND entity_id = $2::uuid \
                AND status = 'DRAFT' AND row_version = $3",
@@ -381,6 +387,7 @@ pub async fn update_draft_header(
                 h.independent_credit_reason.clone().into(),
                 h.memo.clone().into(),
                 h.series_id.map(|v| v.to_string()).into(),
+                detail_patch.to_string().into(),
             ],
         ))
         .await
@@ -559,7 +566,19 @@ const LINE_COLS: &str = "line_id::text, header_id::text, entity_id::text, ordina
     line_discount::text, doc_discount_share::text, tax_base::text, \
     net_amount::text, tax_amount::text, gross_amount::text, tax_code, \
     tax_mode, uom_code, source_line_ref, dimension_set_id::text, \
-    detail::text, row_version::text";
+    detail::text, tax_source, determined_tax_code, tax_reason, \
+    tax_determination::text, row_version::text";
+
+fn tax_source_from(
+    row: &sea_orm::QueryResult,
+    col: &str,
+) -> Result<Option<TaxSource>, DocumentError> {
+    ru::opt_str(row, col)?
+        .map(|v| {
+            TaxSource::parse(&v).ok_or_else(|| DocumentError::dependency(format!("{col}_decode")))
+        })
+        .transpose()
+}
 
 fn line_from(row: &sea_orm::QueryResult) -> Result<DocumentLine, DocumentError> {
     Ok(DocumentLine {
@@ -591,6 +610,10 @@ fn line_from(row: &sea_orm::QueryResult) -> Result<DocumentLine, DocumentError> 
         source_line_ref: ru::opt_str(row, "source_line_ref")?,
         dimension_set_id: ru::opt_uuid(row, "dimension_set_id")?,
         detail: ru::opt_json(row, "detail")?.unwrap_or(serde_json::Value::Null),
+        tax_source: tax_source_from(row, "tax_source")?,
+        determined_tax_code: ru::opt_str(row, "determined_tax_code")?,
+        tax_reason: ru::opt_str(row, "tax_reason")?,
+        tax_determination: ru::opt_json(row, "tax_determination")?,
         row_version: ru::req_i64(row, "row_version")?,
     })
 }
@@ -636,7 +659,10 @@ pub async fn replace_lines(
     Ok(())
 }
 
-/// Insert one line with its computed columns filled.
+/// Insert one line with its computed columns filled and its tax settled: the
+/// tax code, source, determined code, reason and determination record come
+/// from `settlement` (a line of a tenant with no determining registration is
+/// `NOT_DETERMINED` with the caller's code, as before this phase).
 #[allow(clippy::too_many_arguments)]
 pub async fn insert_line(
     tx: &DatabaseTransaction,
@@ -644,6 +670,7 @@ pub async fn insert_line(
     header_id: &Uuid,
     ordinal: i32,
     spec: &DraftLineSpec,
+    settlement: &super::draft_tax::LineSettlement,
     calc: &super::calc::CalculatedLine,
     quantity: &Decimal,
     unit_price: &Decimal,
@@ -656,13 +683,14 @@ pub async fn insert_line(
           catalog_item_id, account_id, quantity, unit_price, \
           discount_percent, extended, line_discount, doc_discount_share, \
           tax_base, net_amount, tax_amount, gross_amount, tax_code, \
-          tax_mode, uom_code, source_line_ref, dimension_set_id, detail) \
+          tax_mode, uom_code, source_line_ref, dimension_set_id, detail, \
+          tax_source, determined_tax_code, tax_reason, tax_determination) \
          VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::text, $6::uuid, \
                  $7::uuid, $8::numeric, $9::numeric, $10::numeric, \
                  $11::numeric, $12::numeric, $13::numeric, $14::numeric, \
                  $15::numeric, $16::numeric, $17::numeric, $18::varchar, \
                  $19::varchar, $20::varchar, $21::varchar, $22::uuid, \
-                 $23::jsonb)",
+                 $23::jsonb, $24::varchar, $25::varchar, $26::text, $27::jsonb)",
         vec![
             line_id.to_string().into(),
             header_id.to_string().into(),
@@ -681,7 +709,7 @@ pub async fn insert_line(
             money(&calc.net),
             money(&calc.tax),
             money(&calc.gross),
-            spec.tax_code.clone().into(),
+            settlement.settled.code.clone().into(),
             calc.tax_mode_applied
                 .map(|m| match m {
                     crate::tax::types::TaxMode::Exclusive => "EXCLUSIVE",
@@ -692,6 +720,10 @@ pub async fn insert_line(
             spec.source_line_ref.clone().into(),
             spec.dimension_set_id.map(|v| v.to_string()).into(),
             serde_json::json!({}).to_string().into(),
+            settlement.settled.source.as_str().into(),
+            settlement.settled.determined_code.clone().into(),
+            settlement.settled.reason.clone().into(),
+            settlement.record.to_string().into(),
         ],
     ))
     .await
@@ -699,7 +731,53 @@ pub async fn insert_line(
     Ok(line_id)
 }
 
-/// The per-component tax snapshot for one line.
+/// Rewrite a saved draft line's tax in place after its settlement changed
+/// (requirement 3.9): the code, source, determined code, reason and record,
+/// and the computed columns the new code changes. Allowed while the parent is
+/// `DRAFT` (the line guard freezes an issued document's lines).
+pub async fn update_line_tax(
+    tx: &DatabaseTransaction,
+    line_id: &Uuid,
+    settlement: &super::draft_tax::LineSettlement,
+    calc: &super::calc::CalculatedLine,
+) -> Result<(), DocumentError> {
+    tx.execute(ru::stmt(
+        "UPDATE commercial_lines_v2 SET \
+           tax_code = $2::varchar, tax_source = $3::varchar, \
+           determined_tax_code = $4::varchar, tax_reason = $5::text, \
+           tax_determination = $6::jsonb, tax_mode = $7::varchar, \
+           tax_base = $8::numeric, net_amount = $9::numeric, \
+           tax_amount = $10::numeric, gross_amount = $11::numeric, \
+           row_version = row_version + 1 \
+         WHERE line_id = $1::uuid",
+        vec![
+            line_id.to_string().into(),
+            settlement.settled.code.clone().into(),
+            settlement.settled.source.as_str().into(),
+            settlement.settled.determined_code.clone().into(),
+            settlement.settled.reason.clone().into(),
+            settlement.record.to_string().into(),
+            calc.tax_mode_applied
+                .map(|m| match m {
+                    crate::tax::types::TaxMode::Exclusive => "EXCLUSIVE",
+                    crate::tax::types::TaxMode::Inclusive => "INCLUSIVE",
+                })
+                .into(),
+            money(&calc.tax_base),
+            money(&calc.net),
+            money(&calc.tax),
+            money(&calc.gross),
+        ],
+    ))
+    .await
+    .map_err(DocumentError::storage)?;
+    Ok(())
+}
+
+/// The per-component tax snapshot for one line, stamped with the code's
+/// identity and the line's provenance. `book_tax_amount` is the component's
+/// tax in `book_currency` (the posted figure): the document-currency amount
+/// itself for a functional-currency document.
 #[allow(clippy::too_many_arguments)]
 pub async fn insert_line_tax(
     tx: &DatabaseTransaction,
@@ -709,18 +787,25 @@ pub async fn insert_line_tax(
     component_ordinal: i32,
     tax_code: &str,
     component: &super::calc::TaxComponentCalc,
-    jurisdiction: Option<&str>,
-    registration_id: Option<&str>,
+    direction: &str,
+    stamp: &super::stamp::LineTaxStamp,
+    book_tax_amount: &Decimal,
+    book_currency: &str,
 ) -> Result<(), DocumentError> {
     let id = super::digest::line_tax_identity(line_id, component_ordinal);
     tx.execute(ru::stmt(
         "INSERT INTO commercial_line_taxes \
          (line_tax_id, line_id, header_id, entity_id, component_ordinal, \
           tax_code, component_name, rate, account_number, tax_amount, \
-          jurisdiction, registration_id) \
+          jurisdiction, registration_id, tax_code_id, pack_id, pack_version, \
+          direction, supply, place_of_supply, hsn_sac, tax_category, \
+          tax_source, book_tax_amount, book_currency) \
          VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6::varchar, \
                  $7::varchar, $8::varchar, $9::varchar, $10::numeric, \
-                 $11::varchar, $12::uuid)",
+                 $11::varchar, $12::uuid, $13::uuid, $14::varchar, \
+                 $15::varchar, $16::varchar, $17::varchar, $18::varchar, \
+                 $19::varchar, $20::varchar, $21::varchar, $22::numeric, \
+                 $23::varchar)",
         vec![
             id.to_string().into(),
             line_id.to_string().into(),
@@ -732,13 +817,79 @@ pub async fn insert_line_tax(
             component.rate.clone().into(),
             component.account_number.clone().into(),
             money(&component.tax_amount),
-            jurisdiction.into(),
-            registration_id.into(),
+            stamp.jurisdiction.clone().into(),
+            stamp.registration_id.clone().into(),
+            stamp.tax_code_id.clone().into(),
+            stamp.pack_id.clone().into(),
+            stamp.pack_version.clone().into(),
+            direction.into(),
+            stamp.supply.clone().into(),
+            stamp.place_of_supply.clone().into(),
+            stamp.hsn_sac.clone().into(),
+            stamp.tax_category.clone().into(),
+            stamp.tax_source.map(|s| s.as_str()).into(),
+            money(book_tax_amount),
+            book_currency.into(),
         ],
     ))
     .await
     .map_err(DocumentError::storage)?;
     Ok(())
+}
+
+const LINE_TAX_COLS: &str = "line_tax_id::text, line_id::text, header_id::text, \
+    entity_id::text, component_ordinal::text, tax_code, component_name, rate, \
+    account_number, tax_amount::text, jurisdiction, registration_id::text, \
+    tax_code_id::text, pack_id, pack_version, direction, supply, \
+    place_of_supply, hsn_sac, tax_category, tax_source, \
+    book_tax_amount::text, book_currency";
+
+fn line_tax_from(row: &sea_orm::QueryResult) -> Result<LineTax, DocumentError> {
+    Ok(LineTax {
+        line_tax_id: ru::req_uuid(row, "line_tax_id")?,
+        line_id: ru::req_uuid(row, "line_id")?,
+        header_id: ru::req_uuid(row, "header_id")?,
+        entity_id: ru::req_uuid(row, "entity_id")?,
+        component_ordinal: ru::req_i32(row, "component_ordinal")?,
+        tax_code: ru::req_str(row, "tax_code")?,
+        component_name: ru::req_str(row, "component_name")?,
+        rate: ru::req_str(row, "rate")?,
+        account_number: ru::req_str(row, "account_number")?,
+        tax_amount: dec(row, "tax_amount")?,
+        jurisdiction: ru::opt_str(row, "jurisdiction")?,
+        registration_id: ru::opt_uuid(row, "registration_id")?,
+        tax_code_id: ru::opt_uuid(row, "tax_code_id")?,
+        pack_id: ru::opt_str(row, "pack_id")?,
+        pack_version: ru::opt_str(row, "pack_version")?,
+        direction: ru::opt_str(row, "direction")?,
+        supply: ru::opt_str(row, "supply")?,
+        place_of_supply: ru::opt_str(row, "place_of_supply")?,
+        hsn_sac: ru::opt_str(row, "hsn_sac")?,
+        tax_category: ru::opt_str(row, "tax_category")?,
+        tax_source: tax_source_from(row, "tax_source")?,
+        book_tax_amount: opt_dec(row, "book_tax_amount")?,
+        book_currency: ru::opt_str(row, "book_currency")?,
+    })
+}
+
+/// The document's tax component rows, in line then component order.
+pub async fn list_line_taxes(
+    tx: &DatabaseTransaction,
+    header_id: &Uuid,
+) -> Result<Vec<LineTax>, DocumentError> {
+    let rows = tx
+        .query_all(ru::stmt(
+            &format!(
+                "SELECT {LINE_TAX_COLS} FROM commercial_line_taxes t \
+                 WHERE header_id = $1::uuid \
+                 ORDER BY (SELECT ordinal FROM commercial_lines_v2 l \
+                           WHERE l.line_id = t.line_id), component_ordinal"
+            ),
+            vec![header_id.to_string().into()],
+        ))
+        .await
+        .map_err(DocumentError::storage)?;
+    rows.iter().map(line_tax_from).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -958,6 +1109,12 @@ pub async fn get_fulfillment_for_update(
     entity_id: &Uuid,
     header_id: &Uuid,
 ) -> Result<Option<DocumentFulfillment>, DocumentError> {
+    // An invoice's fulfilment row is the first lock of every delivery against
+    // that invoice, as the order header is for a sales order.
+    lock_trace::note(LockEvent::Header {
+        table: "commercial_document_fulfillments",
+        id: *header_id,
+    });
     let row = tx
         .query_one(ru::stmt(
             "SELECT fulfillment_id::text, entity_id::text, header_id::text, \
@@ -1081,4 +1238,118 @@ pub async fn resolve_party_alias(
         Some(r) => Ok(ru::req_uuid(&r, "id")?),
         None => Ok(party_id),
     }
+}
+
+/// Whether this tenant has the sales-order tables (a tenant that applied only
+/// the document lane has not).
+pub async fn has_sales_orders(tx: &DatabaseTransaction) -> Result<bool, DocumentError> {
+    Ok(tx
+        .query_one(ru::stmt(
+            "SELECT to_regclass('sales_order_lines') IS NOT NULL AS has",
+            vec![],
+        ))
+        .await?
+        .map(|r| r.try_get::<bool>("", "has").unwrap_or(false))
+        .unwrap_or(false))
+}
+
+/// What the customer holds of each named sales-order line, delivered less
+/// returned, with the rows locked in the order every sales command takes them:
+/// per order (in id order) the order header `FOR UPDATE`, then that order's
+/// named lines by `seq`. An invoice issue therefore queues behind a delivery or
+/// return on the same order instead of deadlocking with it, and two invoices
+/// for one order line issue one after the other. A line of another entity, or
+/// an unknown one, is absent.
+pub async fn lock_sales_lines_held(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    sales_line_ids: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid, Decimal>, DocumentError> {
+    let ids: Vec<String> = sales_line_ids.iter().map(Uuid::to_string).collect();
+    let orders = tx
+        .query_all(ru::stmt(
+            "SELECT DISTINCT sales_order_id::text AS id FROM sales_order_lines \
+             WHERE entity_id = $1::uuid AND sales_line_id = ANY($2::uuid[]) ORDER BY id",
+            vec![entity_id.to_string().into(), ids.clone().into()],
+        ))
+        .await?;
+    let mut held = std::collections::HashMap::new();
+    for order in &orders {
+        let order_id = ru::req_uuid(order, "id")?;
+        lock_trace::note(LockEvent::Header {
+            table: "sales_orders",
+            id: order_id,
+        });
+        tx.execute(ru::stmt(
+            "SELECT 1 FROM sales_orders \
+             WHERE entity_id = $1::uuid AND sales_order_id = $2::uuid FOR UPDATE",
+            vec![entity_id.to_string().into(), order_id.to_string().into()],
+        ))
+        .await?;
+        let lines = tx
+            .query_all(ru::stmt(
+                "SELECT sales_line_id::text AS id, seq::text AS seq, \
+                        (delivered_qty - returned_qty)::text AS held \
+                 FROM sales_order_lines \
+                 WHERE entity_id = $1::uuid AND sales_order_id = $2::uuid \
+                   AND sales_line_id = ANY($3::uuid[]) \
+                 ORDER BY seq FOR UPDATE",
+                vec![
+                    entity_id.to_string().into(),
+                    order_id.to_string().into(),
+                    ids.clone().into(),
+                ],
+            ))
+            .await?;
+        for line in &lines {
+            let id = ru::req_uuid(line, "id")?;
+            lock_trace::note(LockEvent::Line {
+                table: "sales_order_lines",
+                id,
+                seq: ru::req_i32(line, "seq")?,
+            });
+            let qty = ru::req_str(line, "held")?
+                .parse()
+                .map_err(|_| DocumentError::dependency("held_decode"))?;
+            held.insert(id, qty);
+        }
+    }
+    Ok(held)
+}
+
+/// Per `source_line_ref`, the quantity other ISSUED invoices bill. A draft
+/// commits nothing, so it does not count here; it is checked when it issues.
+pub async fn issued_quantities_by_ref(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    except_header_id: &Uuid,
+    refs: &[String],
+) -> Result<std::collections::HashMap<String, Decimal>, DocumentError> {
+    let found = tx
+        .query_all(ru::stmt(
+            "SELECT l.source_line_ref AS source_line_ref, SUM(l.quantity)::text AS qty \
+             FROM commercial_lines_v2 l \
+             JOIN commercial_headers_v2 h ON h.header_id = l.header_id \
+             WHERE l.entity_id = $1::uuid \
+               AND l.source_line_ref LIKE 'sales-line:%' \
+               AND l.source_line_ref = ANY($2::text[]) \
+               AND h.document_kind = 'INVOICE' AND h.status = 'ISSUED' \
+               AND h.header_id <> $3::uuid \
+             GROUP BY l.source_line_ref",
+            vec![
+                entity_id.to_string().into(),
+                refs.to_vec().into(),
+                except_header_id.to_string().into(),
+            ],
+        ))
+        .await?;
+    found
+        .iter()
+        .map(|r| {
+            let qty = ru::req_str(r, "qty")?
+                .parse()
+                .map_err(|_| DocumentError::dependency("qty_decode"))?;
+            Ok((ru::req_str(r, "source_line_ref")?, qty))
+        })
+        .collect()
 }

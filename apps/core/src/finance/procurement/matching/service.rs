@@ -341,6 +341,8 @@ pub async fn decide_match(
 
 /// `procurement.match.receive` — fold a POSTED goods receipt into
 /// stock bound to a `PURCHASE_RECEIPT` source document (DR inventory
+/// / CR the offset account), and accrue the lines named in
+/// `accrue_only` to their purchase-order line's account (DR line account
 /// / CR the offset account). The only matching command that declares
 /// a posting scope. `journal:post`.
 pub async fn receive_stock(
@@ -350,28 +352,38 @@ pub async fn receive_stock(
     spec: StockReceiveSpec,
 ) -> Result<Execution, ProcurementError> {
     require(ctx, capability::JOURNAL_POST)?;
+    let mut payload = serde_json::json!({
+        "receipt_id": spec.receipt_id.to_string(),
+        "warehouse_id": opt_u(spec.warehouse_id),
+        "book_id": spec.book_id.to_string(),
+        "accounting_date": spec.accounting_date.to_db_string(),
+        "offset_account_number": spec.offset_account_number,
+        "lines": spec
+            .lines
+            .iter()
+            .map(|l| serde_json::json!({
+                "receipt_line_id": l.receipt_line_id.to_string(),
+                "item_id": l.item_id.to_string(),
+                "location_id": opt_u(l.location_id),
+                "uom": l.uom,
+                "unit_cost": l.unit_cost.map(|c| c.to_string()),
+            }))
+            .collect::<Vec<_>>(),
+    });
+    // Present only when used, so a command recorded before the field existed
+    // still replays under its request digest.
+    if !spec.accrue_only.is_empty() {
+        payload["accrue_only"] = serde_json::json!(spec
+            .accrue_only
+            .iter()
+            .map(Uuid::to_string)
+            .collect::<Vec<_>>());
+    }
     let env = envelope(
         ctx,
         OP_MATCH_RECEIVE,
         idempotency_key,
-        serde_json::json!({
-            "receipt_id": spec.receipt_id.to_string(),
-            "warehouse_id": spec.warehouse_id.to_string(),
-            "book_id": spec.book_id.to_string(),
-            "accounting_date": spec.accounting_date.to_db_string(),
-            "offset_account_number": spec.offset_account_number,
-            "lines": spec
-                .lines
-                .iter()
-                .map(|l| serde_json::json!({
-                    "receipt_line_id": l.receipt_line_id.to_string(),
-                    "item_id": l.item_id.to_string(),
-                    "location_id": opt_u(l.location_id),
-                    "uom": l.uom,
-                    "unit_cost": l.unit_cost.map(|c| c.to_string()),
-                }))
-                .collect::<Vec<_>>(),
-        }),
+        payload,
         Some(PostingScope {
             accounting_date: spec.accounting_date,
             book_ids: vec![spec.book_id],
@@ -379,7 +391,7 @@ pub async fn receive_stock(
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
-            let out = stock::receive(tx, &inv.context, &inv, &spec)
+            let out = stock::receive_and_accrue(tx, &inv.context, &inv, &spec)
                 .await
                 .map_err(ProcurementError::into_command)?;
             let mut bids = vec![
@@ -418,6 +430,12 @@ pub async fn receive_stock(
                             "source_line_id": sl.to_string(),
                         }))
                         .collect::<Vec<_>>(),
+                    "accrual_journal": out.accrual_journal.as_ref().map(|(id, number)| {
+                        serde_json::json!({
+                            "journal_id": id.to_string(),
+                            "journal_number": number,
+                        })
+                    }),
                 }),
                 bids,
                 effects,

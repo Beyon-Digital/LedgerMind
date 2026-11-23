@@ -1,5 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import {
   Keyboard,
   KeyboardAvoidingView,
@@ -22,6 +29,12 @@ import {
   Spinner,
   useTheme,
 } from "@finops/ui-native";
+import {
+  contextRefOf,
+  recordKindWords,
+  triggerMessageText,
+  type RecordRef,
+} from "@finops/api-client";
 
 import {
   useCancelRun,
@@ -42,31 +55,13 @@ import type {
 } from "../../lib/copilot-api";
 import { workspaceKeys } from "../../lib/query";
 import { activeTenantId } from "../../lib/workspace";
+import { askRecordFromParams } from "../../lib/ask-context";
 import { pickDocument, uploadDocument } from "../../lib/documents";
 import { queryError, shortDate } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
 import { Sheet } from "../../components/sheet";
-
-function messageText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (content && typeof content === "object") {
-    const record = content as Record<string, unknown>;
-    for (const key of ["text", "body", "content", "message"]) {
-      const value = record[key];
-      if (typeof value === "string") return value;
-    }
-  }
-  return "";
-}
-
-function runErrorText(error: unknown): string {
-  if (error && typeof error === "object") {
-    const e = error as Record<string, unknown>;
-    if (typeof e.message === "string" && e.message) return e.message;
-    if (typeof e.code === "string" && e.code) return e.code;
-  }
-  return "The run failed before finishing.";
-}
+import { messageText, streamedText } from "./stream-text";
+import { runErrorText } from "./runError";
 
 /** One event per tool-call phase (started/completed) — collapse onto the
  * call so a tool renders as a single row with its latest status. */
@@ -270,7 +265,44 @@ export function CopilotScreen(): React.JSX.Element {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const conversations = useCopilotConversations();
-  const [activeId, setActiveId] = useState<string | null>(null);
+  const router = useRouter();
+  // Tasks opens the conversation an automatic run lives in with
+  // `/ask?conversation=<id>`; a record screen opens Ask on that record with
+  // `/ask?context=kind:id&label=...` (requirement 9.4).
+  const {
+    conversation: requestedConversation,
+    context: requestedContext,
+    label: requestedLabel,
+  } = useLocalSearchParams<{
+    conversation?: string;
+    context?: string;
+    label?: string;
+  }>();
+  // The record in context: the one the route names until the person removes it.
+  // A removal is remembered for that record only, and only until the tab is
+  // opened again: opening the same record a second time carries the same route
+  // params, so the tab gaining focus is what offers the chip again.
+  const routedRecord = useMemo(
+    () =>
+      askRecordFromParams({ context: requestedContext, label: requestedLabel }),
+    [requestedContext, requestedLabel],
+  );
+  const [removedContext, setRemovedContext] = useState<string | null>(null);
+  useFocusEffect(
+    useCallback(() => {
+      setRemovedContext(null);
+    }, []),
+  );
+  const contextRecord: RecordRef | null =
+    routedRecord && removedContext !== `${routedRecord.kind}:${routedRecord.id}`
+      ? routedRecord
+      : null;
+  const [activeId, setActiveId] = useState<string | null>(
+    requestedConversation ?? null,
+  );
+  useEffect(() => {
+    if (requestedConversation) setActiveId(requestedConversation);
+  }, [requestedConversation]);
   const createConversation = useCreateConversation();
   const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useState("");
@@ -342,11 +374,17 @@ export function CopilotScreen(): React.JSX.Element {
     setSendError("");
     setDraft("");
     const attachment_ids = attachments.map((a) => a.id);
+    const context_refs = contextRecord ? [contextRefOf(contextRecord)] : [];
     setAttachments([]);
     const t = activeTenantId() ?? "default";
     const deliver = (conversationId: string) =>
       copilotApi
-        .startRun(conversationId, { message, mode, attachment_ids })
+        .startRun(conversationId, {
+          message,
+          mode,
+          attachment_ids,
+          context_refs,
+        })
         .then(({ run: started }) => {
           queryClient.setQueryData(workspaceKeys.copilotRun(started.id, t), {
             run: started,
@@ -362,7 +400,7 @@ export function CopilotScreen(): React.JSX.Element {
         .catch((error) => setSendError(queryError(error)));
     if (selectedId) {
       void send
-        .sendMode(message, mode, { attachment_ids })
+        .sendMode(message, mode, { attachment_ids, context_refs })
         .then(({ run: started }) => setPendingRunId(started.id))
         .catch((error) => setSendError(queryError(error)));
       return;
@@ -439,21 +477,22 @@ export function CopilotScreen(): React.JSX.Element {
   }, [settled, selectedId, queryClient]);
   const running = !!liveRunId && !settled;
   const busy = send.isPending || running;
-  const streamText = stream.events
-    .filter((e) => /delta|token/i.test(e.event_type))
-    .map((e) =>
-      messageText(
-        (e.data as Record<string, unknown> | undefined)?.delta ?? e.data,
-      ),
-    )
-    .join("");
+  const streamText = streamedText(stream.events);
 
   const activeTitle =
     items.find((i) => i.id === selectedId)?.title ?? "New conversation";
   const cancelled = run.data?.run?.status === "cancelled";
 
   return (
-    <ScreenShell title="Ask LedgerMind" scroll={false}>
+    <ScreenShell
+      title="Ask LedgerMind"
+      scroll={false}
+      headerAction={{
+        icon: "sparkles",
+        label: "AI settings",
+        onPress: () => router.push("/ask/settings" as never),
+      }}
+    >
       <View style={{ flexDirection: "row", gap: 10 }}>
         <Button
           size="sm"
@@ -532,6 +571,21 @@ export function CopilotScreen(): React.JSX.Element {
               />
             ) : null}
             {messages.map((message) => {
+              // A run the platform started opens with a fixed instruction the
+              // person never typed: say what started it, not their "words".
+              const started = triggerMessageText(message.content);
+              if (started) {
+                return (
+                  <NText
+                    key={message.id}
+                    variant="small"
+                    color={colors.textSecondary}
+                    style={{ textAlign: "center" }}
+                  >
+                    {started}
+                  </NText>
+                );
+              }
               const text = messageText(message.content);
               const role = message.role === "user" ? "user" : "assistant";
               const refs =
@@ -653,6 +707,43 @@ export function CopilotScreen(): React.JSX.Element {
             <NText variant="caption" color={colors.dangerDefault}>
               {sendError}
             </NText>
+          ) : null}
+          {contextRecord ? (
+            <View
+              style={{
+                flexDirection: "row",
+                flexWrap: "wrap",
+                gap: 6,
+                marginBottom: 8,
+              }}
+            >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Remove ${contextRecord.label} from this question`}
+                onPress={() =>
+                  setRemovedContext(`${contextRecord.kind}:${contextRecord.id}`)
+                }
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 5,
+                  minHeight: 32,
+                  borderRadius: 8,
+                  paddingHorizontal: 10,
+                  paddingVertical: 4,
+                  backgroundColor: colors.surfaceSecondary,
+                  borderWidth: 1,
+                  borderColor: colors.borderDefault,
+                }}
+              >
+                <NText variant="caption" color={colors.textSecondary}>
+                  {`${recordKindWords(contextRecord.kind)}: ${contextRecord.label}`}
+                </NText>
+                <NText variant="caption" color={colors.textTertiary}>
+                  ×
+                </NText>
+              </Pressable>
+            </View>
           ) : null}
           {attachments.length > 0 ? (
             <View

@@ -29,6 +29,7 @@ use crate::finance::commands::uow::Execution;
 use super::error::InventoryError;
 use super::master;
 use super::movements;
+use super::replenishment;
 use super::reservations;
 use super::rows;
 use super::stock;
@@ -39,6 +40,8 @@ use super::types::*;
 pub const OP_ITEM_CREATE: &str = "inventory.item.create";
 pub const OP_ITEM_UPDATE: &str = "inventory.item.update";
 pub const OP_WAREHOUSE_CREATE: &str = "inventory.warehouse.create";
+pub const OP_WAREHOUSE_DEACTIVATE: &str = "inventory.warehouse.deactivate";
+pub const OP_REPLENISHMENT_SET: &str = "inventory.replenishment.set";
 pub const OP_LOCATION_CREATE: &str = "inventory.location.create";
 pub const OP_POLICY_SET: &str = "inventory.costing_policy.set";
 pub const OP_SOURCE_DOC_REGISTER: &str = "inventory.source_document.register";
@@ -54,6 +57,7 @@ pub const OP_TRANSFER_CANCEL: &str = "inventory.transfer.cancel";
 const EFFECT_ITEM: &str = "INV_ITEM";
 const EFFECT_WAREHOUSE: &str = "INV_WAREHOUSE";
 const EFFECT_LOCATION: &str = "INV_LOCATION";
+const EFFECT_REPLENISHMENT: &str = "INV_REPLENISHMENT_RULE";
 const EFFECT_POLICY: &str = "INV_COSTING_POLICY";
 const EFFECT_SOURCE_DOC: &str = "INV_SOURCE_DOCUMENT";
 const EFFECT_MOVEMENT: &str = "INV_MOVEMENT";
@@ -471,6 +475,121 @@ pub async fn create_location(
     .map_err(InventoryError::from)
 }
 
+/// `inventory.warehouse.deactivate` — `entity:manage`. Terminal: there is
+/// no reactivate command, and the warehouse guard permits only
+/// `ACTIVE -> INACTIVE`.
+pub async fn deactivate_warehouse(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    spec: WarehouseDeactivateSpec,
+) -> Result<Execution, InventoryError> {
+    require(ctx, capability::ENTITY_MANAGE)?;
+    let env = envelope(
+        ctx,
+        OP_WAREHOUSE_DEACTIVATE,
+        idempotency_key,
+        serde_json::json!({ "warehouse_id": spec.warehouse_id.to_string() }),
+        Some(CommandTarget {
+            resource_kind: "warehouse".to_string(),
+            resource_id: spec.warehouse_id.to_string(),
+            expected_version: None,
+        }),
+        None,
+    );
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let w = master::deactivate_warehouse(tx, &inv.context, &spec)
+                .await
+                .map_err(InventoryError::into_command)?;
+            let bids = vec![bid(EFFECT_WAREHOUSE, w.warehouse_id)];
+            let effects = vec![effect(
+                EFFECT_WAREHOUSE,
+                "warehouse:0".into(),
+                None,
+                Some(w.warehouse_id.to_string()),
+            )];
+            Ok(uow::succeeded(
+                serde_json::json!({
+                    "warehouse_id": w.warehouse_id.to_string(),
+                    "code": w.code,
+                    "lifecycle": w.lifecycle.as_str(),
+                    "row_version": w.row_version,
+                }),
+                bids,
+                effects,
+            ))
+        })
+    })
+    .await
+    .map_err(InventoryError::from)
+}
+
+/// `inventory.replenishment.set` — `entity:manage`. Sets or clears the reorder
+/// rule of one item in one warehouse. The result carries the rule now in force
+/// and the one it replaced, so the receipt records the old values.
+pub async fn set_replenishment(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    spec: ReplenishmentSetSpec,
+) -> Result<Execution, InventoryError> {
+    require(ctx, capability::ENTITY_MANAGE)?;
+    let rule_json = spec.rule.as_ref().map(|r| {
+        serde_json::json!({
+            "reorder_point": r.reorder_point.normalize().to_string(),
+            "reorder_qty": r.reorder_qty.normalize().to_string(),
+            "lead_time_days": r.lead_time_days,
+            "preferred_vendor_party_id": opt_u(r.preferred_vendor_party_id),
+        })
+    });
+    let env = envelope(
+        ctx,
+        OP_REPLENISHMENT_SET,
+        idempotency_key,
+        serde_json::json!({
+            "item_id": spec.item_id.to_string(),
+            "warehouse_id": spec.warehouse_id.to_string(),
+            "expected_version": spec.expected_version,
+            "rule": rule_json,
+        }),
+        Some(CommandTarget {
+            resource_kind: "replenishment_rule".to_string(),
+            resource_id: format!("{}:{}", spec.item_id, spec.warehouse_id),
+            expected_version: Some(spec.expected_version),
+        }),
+        None,
+    );
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let out = replenishment::set_replenishment(tx, &inv.context, &inv, &spec)
+                .await
+                .map_err(InventoryError::into_command)?;
+            let key = format!("{}:{}", out.item_id, out.warehouse_id);
+            let bids = vec![bid(EFFECT_REPLENISHMENT, &key)];
+            let effects = vec![effect(
+                EFFECT_REPLENISHMENT,
+                "replenishment:0".into(),
+                None,
+                Some(key),
+            )];
+            Ok(uow::succeeded(
+                serde_json::json!({
+                    "item_id": out.item_id.to_string(),
+                    "warehouse_id": out.warehouse_id.to_string(),
+                    "cleared": out.rule.is_none(),
+                    "rule": out.rule.as_ref().map(replenishment::StoredRule::json),
+                    "previous": out.previous.as_ref().map(replenishment::StoredRule::json),
+                }),
+                bids,
+                effects,
+            ))
+        })
+    })
+    .await
+    .map_err(InventoryError::from)
+}
+
 /// `inventory.costing_policy.set` — `entity:manage`.
 pub async fn set_costing_policy(
     registry: &DbRegistry,
@@ -693,23 +812,35 @@ pub async fn adjust(
     spec: AdjustmentSpec,
 ) -> Result<Execution, InventoryError> {
     require(ctx, capability::JOURNAL_POST)?;
+    let mut payload = serde_json::json!({
+        "item_id": spec.item_id.to_string(),
+        "warehouse_id": spec.warehouse_id.to_string(),
+        "location_id": opt_u(spec.location_id),
+        "kind": spec.kind.as_str(),
+        "qty_delta": spec.qty_delta.map(|d| d.to_string()),
+        "value_delta": spec.value_delta.map(|d| d.to_string()),
+        "offset_account_number": spec.offset_account_number,
+        "accounting_date": spec.accounting_date.to_db_string(),
+        "book_id": spec.book_id.to_string(),
+        "source_document_id": opt_u(spec.source_document_id),
+        "source_movement_id": opt_u(spec.source_movement_id),
+    });
+    // Only a count carries the version it saw. The key is left out when
+    // absent so an adjustment recorded before it existed still replays under
+    // the same request digest.
+    if let Some(map) = payload.as_object_mut() {
+        if let Some(version) = spec.expected_balance_version {
+            map.insert("expected_balance_version".to_string(), version.into());
+        }
+        if let Some(reason) = &spec.reason {
+            map.insert("reason".to_string(), reason.clone().into());
+        }
+    }
     let env = envelope(
         ctx,
         OP_ADJUST,
         idempotency_key,
-        serde_json::json!({
-            "item_id": spec.item_id.to_string(),
-            "warehouse_id": spec.warehouse_id.to_string(),
-            "location_id": opt_u(spec.location_id),
-            "kind": spec.kind.as_str(),
-            "qty_delta": spec.qty_delta.map(|d| d.to_string()),
-            "value_delta": spec.value_delta.map(|d| d.to_string()),
-            "offset_account_number": spec.offset_account_number,
-            "accounting_date": spec.accounting_date.to_db_string(),
-            "book_id": spec.book_id.to_string(),
-            "source_document_id": opt_u(spec.source_document_id),
-            "source_movement_id": opt_u(spec.source_movement_id),
-        }),
+        payload,
         Some(CommandTarget {
             resource_kind: "stock_balance".to_string(),
             resource_id: format!("{}:{}", spec.item_id, spec.warehouse_id),

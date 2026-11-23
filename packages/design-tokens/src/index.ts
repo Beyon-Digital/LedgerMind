@@ -1,5 +1,5 @@
-export { primitives } from "./primitives";
-export type { PrimitiveColor } from "./primitives";
+export { lightPalette, darkPalette } from "./palette";
+export type { SpecPalette } from "./palette";
 export { lightColors, darkColors, themes } from "./themes";
 export type { SemanticColors, ThemeName } from "./themes";
 export { spacing } from "./spacing";

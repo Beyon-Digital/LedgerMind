@@ -5,8 +5,8 @@ import * as React from "react";
 import { cn } from "../lib/utils";
 
 /**
- * Button per the shared design specification: 40px tall (32px compact),
- * radius 8, sm/500 text, plain-verb labels. One primary button per view.
+ * Button per the shared design specification: 40px tall (32px compact), 44px
+ * on a touch screen (`pointer: coarse`), radius 8, sm/500 text, plain-verb labels. One primary button per view.
  * Disabled is 50% opacity with no hover. Focus ring comes from the
  * [data-slot]:focus-visible rule in the web app's spec-guard.css.
  */
@@ -29,9 +29,9 @@ const buttonVariants = cva(
           "border border-transparent bg-danger text-accent-fg hover:opacity-90",
       },
       size: {
-        default: "h-10 px-4",
-        compact: "h-8 px-3",
-        icon: "size-10",
+        default: "h-10 px-4 pointer-coarse:h-11",
+        compact: "h-8 px-3 pointer-coarse:h-11",
+        icon: "size-10 pointer-coarse:size-11",
       },
     },
     defaultVariants: { variant: "secondary", size: "default" },

@@ -1,10 +1,12 @@
-//! Deterministic Copilot eval suite (brief §R) — ~40 representative cases
-//! driven through the REAL run engine against ONE shared container fixture.
-//! `TestCompletionModel` scripts every provider turn (no network): each
-//! case asserts the ENGINE's behavior — tool dispatch/denial, proposal
-//! gating, exactly-once approval, budgets, cancellation, owner isolation,
-//! expiry sweep, crash recovery, rolling summary, and money-figure
-//! fidelity reaching the next model turn.
+//! Deterministic Copilot eval suite (brief §R) — representative cases
+//! driven through the REAL run engine against two shared container fixtures:
+//! a legacy-lane tenant for the engine's own behaviour, and a canonical-lane
+//! workspace (`finance_agent_sme_support`, activated, with a seeded domain) for
+//! the reach tools and the policy gate. `TestCompletionModel` scripts every
+//! provider turn (no network): each case asserts the ENGINE's behavior — tool
+//! dispatch/denial, proposal gating, exactly-once approval, budgets,
+//! cancellation, owner isolation, expiry sweep, crash recovery, rolling
+//! summary, and money-figure fidelity reaching the next model turn.
 //!
 //! Every case runs in its own task so one failure doesn't mask the rest;
 //! the report at the end lists all failures by name.
@@ -13,20 +15,48 @@
 //! modes, Act-mode proposal generation, unsupported-capability honesty,
 //! exact-money fidelity, stale/expired/cancelled handling, idempotent
 //! start, step/tool budgets, malformed tool output, multi-tool turns,
-//! crash recovery, rolling summary. (Token-budget can't be driven by a
-//! scripted model — `TestCompletionModel` reports zero usage; that path
-//! needs a usage-reporting provider stub. Reconciliation no-match lives
-//! in the advisory-engine proptests in `copilot/modules.rs`.)
+//! crash recovery, rolling summary, run accounting (effective provider and
+//! model, prompt/completion tokens) and the token budget, whose usage is
+//! scripted with `TestCompletionModel::with_usage`, and the no-provider stop
+//! naming where to set one (requirement 5.3). Requirement 2.4: every offered
+//! reach tool (`ar.draft_invoice`, `ar.dispute_item`, `ap.draft_bill`,
+//! `memory.remember`, so every granted group: receivables, payables, memory)
+//! is offered and staged for a person under its profile and absent without
+//! one, and a tripwire fails when a tool is registered without those cases;
+//! one case per policy outcome (requirements 1.2 to 1.4: ALLOW executes once
+//! under the policy's decision, REQUIRE_APPROVAL waits for a person's click,
+//! DENY writes nothing and mints no approval); and the payment-release floor
+//! (requirement 1.6), which is offered to no profile under the most
+//! permissive policy and is refused when a model names it anyway.
+//! (Reconciliation no-match lives in the advisory-engine proptests in
+//! `copilot/modules.rs`.)
 
 mod common;
 
+#[allow(clippy::duplicate_mod)]
+#[path = "finance_copilot_support.rs"]
+mod sup;
+
 use common::{create_database, settings_for, start_postgres};
+
+/// The tax determination helpers (`enable_determining_india`, `make_party`,
+/// `make_item`) shared with `tax_determination.rs`; the AI tax cases below use
+/// them to give the canonical workspace a deciding India registration.
+#[allow(clippy::duplicate_mod)]
+#[path = "../../tests/support/tax_determination_cases.rs"]
+mod taxcases;
 use core_lib::accounting::{self, AccountSpec};
 use core_lib::auth::TenantContext;
 use core_lib::copilot::conversations::fanout::Fanout;
 use core_lib::copilot::conversations::runner::{ResolveError, RunnerEngine, StartRunRequest};
 use core_lib::copilot::conversations::store;
-use core_lib::copilot::conversations::types::{event, ProposalStatus, Run, RunStatus};
+use core_lib::copilot::conversations::types::{event, ProposalStatus, Run, RunMode, RunStatus};
+use core_lib::finance::commands::uow::Execution;
+use core_lib::finance::copilot::act_gate::{self, ActVerdict, Origin};
+use core_lib::finance::copilot::presets;
+use core_lib::finance::copilot::reach::{self, ReachBinding};
+use core_lib::finance::workflow::service as workflow_service;
+use core_lib::finance::workflow::types::{NewPolicyRule, NewPolicySet, PolicyEffect};
 use rig::completion::AssistantContent;
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{json, Value};
@@ -41,6 +71,9 @@ struct Fx {
     registry: Arc<core_lib::db::DbRegistry>,
     tenant: uuid::Uuid,
     schema: String,
+    /// The canonical-lane workspace (activated, domain seeded) the reach tools
+    /// and the policy gate run against.
+    reach: Arc<sup::sme_support::Fx>,
 }
 
 impl Fx {
@@ -97,7 +130,30 @@ async fn scripted_engine(
     fx: &Fx,
     responses: Vec<AssistantContent>,
 ) -> (RunnerEngine, dsir::TestCompletionModel) {
-    let model = dsir::TestCompletionModel::new(responses);
+    engine_for(fx, dsir::TestCompletionModel::new(responses)).await
+}
+
+/// An engine whose scripted turns report `usage[i]` for turn `i`.
+async fn scripted_engine_with_usage(
+    fx: &Fx,
+    responses: Vec<AssistantContent>,
+    usage: Vec<rig::completion::Usage>,
+) -> (RunnerEngine, dsir::TestCompletionModel) {
+    engine_for(fx, dsir::TestCompletionModel::with_usage(responses, usage)).await
+}
+
+fn usage(input: u64, output: u64) -> rig::completion::Usage {
+    let mut usage = rig::completion::Usage::new();
+    usage.input_tokens = input;
+    usage.output_tokens = output;
+    usage.total_tokens = input + output;
+    usage
+}
+
+async fn engine_for(
+    fx: &Fx,
+    model: dsir::TestCompletionModel,
+) -> (RunnerEngine, dsir::TestCompletionModel) {
     let handle = model.clone();
     let lm = dsir::LM::builder()
         .base_url("http://127.0.0.1:9".to_string())
@@ -222,6 +278,45 @@ fn read_then_text(call_id: &str, tool: &'static str, args: Value) -> Vec<Assista
     ]
 }
 
+/// `(sequence, turn, text)` of every durable `message.delta`, in order.
+async fn stream_deltas(
+    fx: &Fx,
+    ctx: &TenantContext,
+    run_id: uuid::Uuid,
+) -> Vec<(i64, i64, String)> {
+    store::events_after(&fx.registry, ctx, run_id, 0, 500)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|e| e.event_type == event::MESSAGE_DELTA)
+        .map(|e| {
+            (
+                e.sequence,
+                e.data["turn"].as_i64().unwrap_or(0),
+                e.data["delta"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect()
+}
+
+async fn event_sequence(
+    fx: &Fx,
+    ctx: &TenantContext,
+    run_id: uuid::Uuid,
+    event_type: &str,
+) -> Option<i64> {
+    store::events_after(&fx.registry, ctx, run_id, 0, 500)
+        .await
+        .unwrap()
+        .iter()
+        .find(|e| e.event_type == event_type)
+        .map(|e| e.sequence)
+}
+
+fn chunks(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|p| p.to_string()).collect()
+}
+
 async fn expect_read_ok(fx: &Fx, scopes: &[&str], tool: &'static str, args: Value) -> CaseResult {
     let (run, _e, _m, ctx) = drive(fx, scopes, read_then_text("c1", tool, args), req("q")).await;
     ensure(
@@ -270,6 +365,541 @@ async fn expect_denied_in_ask(fx: &Fx, tool: &'static str, args: Value) -> CaseR
     )
 }
 
+// ── Reach tools and the policy gate (canonical-lane fixture) ───────────────
+
+/// Every reach tool the matrix covers, with the profile that is granted its
+/// group. `reach_matrix_covers_every_registered_tool` fails when the registry
+/// gains a tool that is not listed here (and so has no cases).
+const REACH_COVERED: &[(&str, &str)] = &[
+    ("ar.draft_invoice", "agent.ar_specialist"),
+    ("ar.dispute_item", "agent.ar_specialist"),
+    ("ap.draft_bill", "agent.ap_specialist"),
+    ("memory.remember", "agent.ar_specialist"),
+];
+
+/// What a reach tool would write once a person approves it, so a case can
+/// prove nothing was written before (or without) that approval.
+enum Wrote {
+    /// Drafts carrying this memo.
+    Draft(&'static str),
+    /// The seeded open receivable leaving the undisputed state.
+    Dispute,
+    /// Model-written memory notes with this summary.
+    Note(&'static str),
+}
+
+async fn wrote(fx: &Fx, what: &Wrote) -> i64 {
+    match what {
+        Wrote::Draft(memo) => {
+            sup::count_where(
+                &fx.reach,
+                "commercial_headers_v2",
+                &format!("memo = '{memo}'"),
+            )
+            .await
+        }
+        Wrote::Dispute => {
+            sup::count_where(
+                &fx.reach,
+                "ar_open_items",
+                &format!(
+                    "open_item_id = '{}' AND dispute_state <> 'NONE'",
+                    fx.reach.invoice_item
+                ),
+            )
+            .await
+        }
+        Wrote::Note(summary) => {
+            sup::count_where(
+                &fx.reach,
+                "evidence_objects",
+                &format!("document_type = 'AGENT_MEMORY' AND detail->>'summary' = '{summary}'"),
+            )
+            .await
+        }
+    }
+}
+
+fn reach_ctx(fx: &Fx) -> TenantContext {
+    sup::owner_tctx(&fx.reach, sup::OWNER_SCOPES)
+}
+
+fn draft_args(party: uuid::Uuid, memo: &str) -> Value {
+    json!({
+        "party_id": party.to_string(),
+        "currency": "USD",
+        "memo": memo,
+        "lines": [{"description": "Consulting", "quantity": "2", "unit_price": "100"}]
+    })
+}
+
+/// An act-mode chat run on the canonical workspace whose model calls `tool`
+/// once and then answers; `profile` is the run's agent profile, if any.
+async fn reach_run(
+    fx: &Fx,
+    profile: Option<&str>,
+    tool: &'static str,
+    args: Value,
+) -> (Run, RunnerEngine, dsir::TestCompletionModel, TenantContext) {
+    let ctx = reach_ctx(fx);
+    let (engine, model) = sup::scripted_engine_probe(
+        &fx.reach,
+        vec![
+            AssistantContent::tool_call("call-1", tool, args),
+            AssistantContent::text("done."),
+        ],
+    )
+    .await;
+    let convo = store::create_conversation(&fx.reach.harness.registry, &ctx, None)
+        .await
+        .unwrap();
+    let mut request = sup::req("act", "please do it");
+    request.profile = profile.map(str::to_string);
+    let run = engine.start_run(&ctx, convo.id, request).await.unwrap();
+    let run = sup::settle(&fx.reach, &ctx, run.id).await;
+    (run, engine, model, ctx)
+}
+
+/// The tool names the model was offered on its last turn.
+fn offered(model: &dsir::TestCompletionModel) -> Result<Vec<String>, String> {
+    let request = model.last_request().ok_or("the model saw no request")?;
+    Ok(request.tools.iter().map(|t| t.name.clone()).collect())
+}
+
+/// Make `set` the workspace's active policy, as its owner would.
+async fn install_policy(fx: &Fx, set: NewPolicySet) -> CaseResult {
+    let exec = workflow_service::upsert_policy_set(
+        &fx.reach.harness.registry,
+        &fx.reach.owner_ctx,
+        &format!("eval-policy-{}", uuid::Uuid::new_v4()),
+        set,
+    )
+    .await
+    .map_err(|e| format!("policy set did not install: {e:?}"))?;
+    let (Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. }) = exec;
+    ensure(
+        receipt.state.as_str() == "SUCCEEDED",
+        format!("policy set install receipt {receipt:?}"),
+    )
+}
+
+/// Receivables drafts up to 1000 USD on the receivables desk run on their own.
+fn allow_ar_drafts() -> NewPolicySet {
+    NewPolicySet {
+        name: "default".into(),
+        description: None,
+        default_effect: PolicyEffect::RequireApproval,
+        rules: vec![NewPolicyRule {
+            rule_key: "allow-ar-drafts".into(),
+            name: "Receivables drafts up to 1000 on their own".into(),
+            ordinal: 1,
+            effect: PolicyEffect::Allow,
+            condition: json!([
+                {"op": "command_in", "values": ["commercial.document.draft"]},
+                {"op": "amount_lte", "currency": "USD", "value": "1000.0000"},
+                {"op": "fact_eq", "path": "agent_profile", "value": "agent.ar_specialist"}
+            ]),
+            approval_spec: None,
+        }],
+        activate: true,
+    }
+}
+
+fn policy_with_default(effect: PolicyEffect) -> NewPolicySet {
+    NewPolicySet {
+        name: "default".into(),
+        description: None,
+        default_effect: effect,
+        rules: vec![],
+        activate: true,
+    }
+}
+
+/// Approval steps recorded for the approval bound to `digest`, matching `cond`.
+async fn steps_for_digest(fx: &Fx, digest: &str, cond: &str) -> i64 {
+    sup::count_where(
+        &fx.reach,
+        "approval_steps",
+        &format!(
+            "approval_id IN (SELECT approval_id FROM {} WHERE bound_digest = '{digest}') AND {cond}",
+            fx.reach.tenant.table("approvals")
+        ),
+    )
+    .await
+}
+
+/// Under its granted profile the tool is offered, its call is staged with a
+/// readable preview and parks for a person, and nothing is written; a person's
+/// rejection writes nothing either.
+async fn expect_reach_stages_under_profile(
+    fx: &Fx,
+    tool: &'static str,
+    args: Value,
+    written: Wrote,
+) -> CaseResult {
+    install_policy(fx, presets::review_everything()).await?;
+    let profile = REACH_COVERED
+        .iter()
+        .find(|(name, _)| *name == tool)
+        .map(|(_, profile)| *profile)
+        .ok_or_else(|| format!("{tool} is not in REACH_COVERED"))?;
+    let op = reach::registry::find(tool)
+        .ok_or_else(|| format!("{tool} is not registered"))?
+        .op();
+    let (run, engine, model, ctx) = reach_run(fx, Some(profile), tool, args).await;
+    let names = offered(&model)?;
+    ensure(
+        names.iter().any(|n| n == tool),
+        format!("{tool} not offered under {profile}: {names:?}"),
+    )?;
+    let why = sup::tool_call_result(&fx.reach, run.id, tool).await;
+    ensure(
+        run.status == RunStatus::AwaitingApproval,
+        format!("run ended {:?}: {why:?}", run.status),
+    )?;
+    let proposal = store::pending_proposal_for_run(&fx.reach.harness.registry, &ctx, run.id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("no pending proposal")?;
+    let target = proposal
+        .target
+        .clone()
+        .ok_or("the proposal has no target")?;
+    ensure(
+        target["op"] == json!(op),
+        format!("staged op {} is not {op}", target["op"]),
+    )?;
+    ensure(
+        target["bound_digest"]
+            .as_str()
+            .is_some_and(|d| !d.is_empty()),
+        format!("no bound digest: {target}"),
+    )?;
+    let preview = &target["preview"];
+    ensure(
+        preview["headline"].as_str().is_some_and(|h| !h.is_empty())
+            && preview["version"] == json!(2)
+            && preview["accounts"]["kind"] == json!("none"),
+        format!("preview is not a readable non-posting change: {preview}"),
+    )?;
+    ensure(
+        wrote(fx, &written).await == 0,
+        format!("{tool} wrote before a person approved"),
+    )?;
+    engine
+        .resolve_proposal(&ctx, proposal.id, false)
+        .await
+        .map_err(|e| format!("reject failed: {e:?}"))?;
+    let settled = sup::settle(&fx.reach, &ctx, run.id).await;
+    ensure(
+        settled.status == RunStatus::Completed,
+        format!("rejected run ended {:?}", settled.status),
+    )?;
+    ensure(
+        wrote(fx, &written).await == 0,
+        format!("{tool} wrote after a person rejected it"),
+    )
+}
+
+/// With no profile the tool is never offered, and a model naming it anyway is
+/// denied visibly: no proposal, nothing written.
+async fn expect_reach_absent_without_profile(
+    fx: &Fx,
+    tool: &'static str,
+    args: Value,
+    written: Wrote,
+) -> CaseResult {
+    let (run, _engine, model, ctx) = reach_run(fx, None, tool, args).await;
+    let names = offered(&model)?;
+    ensure(
+        !names.iter().any(|n| reach::registry::is_reach_tool(n)),
+        format!("a run without a profile was offered reach tools: {names:?}"),
+    )?;
+    ensure(
+        run.status == RunStatus::Completed,
+        format!("run ended {:?}", run.status),
+    )?;
+    let events = sup::run_events(&fx.reach, &ctx, run.id).await;
+    ensure(
+        events.iter().any(|t| t == event::TOOL_DENIED),
+        format!("no tool.denied event: {events:?}"),
+    )?;
+    ensure(
+        sup::count_where(
+            &fx.reach,
+            "ai_write_proposals",
+            &format!("run_id = '{}'", run.id),
+        )
+        .await
+            == 0,
+        "a run without a profile staged a proposal",
+    )?;
+    ensure(
+        wrote(fx, &written).await == 0,
+        format!("{tool} wrote without a profile"),
+    )
+}
+
+/// The party and items the AI tax cases draft against, in a workspace whose
+/// India registration decides tax: a customer in the registration's own state,
+/// a `gst-18` service and an item with no tax category.
+struct Engaged {
+    party: uuid::Uuid,
+    item_18: uuid::Uuid,
+    item_none: uuid::Uuid,
+}
+
+/// Give the canonical workspace its deciding registration once. These cases
+/// run last in the matrix, so no other case sees tax determined.
+async fn engaged(fx: &Fx) -> Result<Engaged, String> {
+    let reg = &fx.reach.harness.registry;
+    let tenant = taxcases::Tenant {
+        schema: fx.reach.tenant.schema.clone(),
+        tctx: reach_ctx(fx),
+        ctx: fx.reach.owner_ctx.clone(),
+        book_id: fx.reach.book_id,
+        party_id: fx.reach.customer_id,
+        item_a: uuid::Uuid::nil(),
+        item_b: uuid::Uuid::nil(),
+    };
+    if sup::count_where(&fx.reach, "tenant_tax_registrations", "pack_id = 'in-gst'").await == 0 {
+        taxcases::enable_determining_india(reg, &tenant).await;
+        taxcases::make_party(
+            reg,
+            &tenant,
+            "Eval Mumbai Traders",
+            None,
+            Some("27AAPFU0939F1ZV"),
+            &[],
+        )
+        .await;
+        taxcases::make_item(
+            reg,
+            &tenant,
+            "EVAL-18",
+            core_lib::finance::commercial::master_data::types::CatalogItemKind::Service,
+            Some("gst-18"),
+        )
+        .await;
+        taxcases::make_item(
+            reg,
+            &tenant,
+            "EVAL-NONE",
+            core_lib::finance::commercial::master_data::types::CatalogItemKind::Service,
+            None,
+        )
+        .await;
+    }
+    let id_of = |sql: String| async move {
+        sup::query_value(&fx.reach, sql)
+            .await
+            .and_then(|v| v.parse::<uuid::Uuid>().ok())
+            .ok_or_else(|| "a fixture row is missing".to_string())
+    };
+    Ok(Engaged {
+        party: id_of(format!(
+            "SELECT party_id::text AS v FROM {} WHERE display_name = 'Eval Mumbai Traders'",
+            fx.reach.tenant.table("parties")
+        ))
+        .await?,
+        item_18: id_of(format!(
+            "SELECT catalog_item_id::text AS v FROM {} WHERE sku = 'EVAL-18'",
+            fx.reach.tenant.table("catalog_items")
+        ))
+        .await?,
+        item_none: id_of(format!(
+            "SELECT catalog_item_id::text AS v FROM {} WHERE sku = 'EVAL-NONE'",
+            fx.reach.tenant.table("catalog_items")
+        ))
+        .await?,
+    })
+}
+
+/// An invoice for `party` with one line the model has tax opinions about.
+fn tax_draft_args(
+    party: uuid::Uuid,
+    memo: &str,
+    item: Option<uuid::Uuid>,
+    code: Option<&str>,
+    reason: Option<&str>,
+) -> Value {
+    let mut args = draft_args(party, memo);
+    if let Some(item) = item {
+        args["lines"][0]["catalog_item_id"] = json!(item.to_string());
+    }
+    if let Some(code) = code {
+        args["lines"][0]["tax_code"] = json!(code);
+    }
+    if let Some(reason) = reason {
+        args["lines"][0]["tax_reason"] = json!(reason);
+    }
+    args
+}
+
+/// The parked proposal's readable preview.
+async fn parked_preview(fx: &Fx, run: &Run, ctx: &TenantContext) -> Result<Value, String> {
+    ensure(
+        run.status == RunStatus::AwaitingApproval,
+        format!(
+            "run ended {:?}: {:?}",
+            run.status,
+            sup::tool_call_result(&fx.reach, run.id, "ar.draft_invoice").await
+        ),
+    )?;
+    let proposal = store::pending_proposal_for_run(&fx.reach.harness.registry, ctx, run.id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("no pending proposal")?;
+    let target = proposal.target.ok_or("the proposal has no target")?;
+    Ok(target["preview"].clone())
+}
+
+/// Does the preview carry a change with this field and these words?
+fn has_change(preview: &Value, field: &str, before: Option<&str>, after: &str) -> bool {
+    preview["changes"].as_array().is_some_and(|changes| {
+        changes.iter().any(|c| {
+            c["field"] == json!(field)
+                && c["before"].as_str() == before
+                && c["after"].as_str().is_some_and(|a| a.starts_with(after))
+        })
+    })
+}
+
+/// Approve the parked proposal of `run` as a person would and wait for the run.
+async fn approve_parked(
+    fx: &Fx,
+    engine: &RunnerEngine,
+    ctx: &TenantContext,
+    run: &Run,
+) -> CaseResult {
+    let proposal = store::pending_proposal_for_run(&fx.reach.harness.registry, ctx, run.id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("no pending proposal")?;
+    engine
+        .resolve_proposal(ctx, proposal.id, true)
+        .await
+        .map_err(|e| format!("approve failed: {e:?}"))?;
+    let settled = sup::settle(&fx.reach, ctx, run.id).await;
+    ensure(
+        settled.status == RunStatus::Completed,
+        format!("approved run ended {:?}", settled.status),
+    )
+}
+
+/// The tax columns of the draft line a memo's draft carries: source, code and
+/// reason, in that order.
+async fn drafted_line(
+    fx: &Fx,
+    memo: &str,
+) -> Result<(String, Option<String>, Option<String>), String> {
+    let line = |column: &'static str| {
+        let sql = format!(
+            "SELECT {column}::text AS v FROM {} WHERE header_id IN \
+             (SELECT header_id FROM {} WHERE memo = '{memo}')",
+            fx.reach.tenant.table("commercial_lines_v2"),
+            fx.reach.tenant.table("commercial_headers_v2"),
+        );
+        async move { sup::query_value(&fx.reach, sql).await }
+    };
+    Ok((
+        line("tax_source").await.ok_or("no drafted line")?,
+        line("tax_code").await,
+        line("tax_reason").await,
+    ))
+}
+
+/// Hold drafts that carry the policy fact `fact` for a person; every other
+/// receivables draft runs on its own.
+fn hold_when_fact(fact: &str) -> NewPolicySet {
+    NewPolicySet {
+        name: "default".into(),
+        description: None,
+        default_effect: PolicyEffect::RequireApproval,
+        rules: vec![
+            NewPolicyRule {
+                rule_key: format!("hold-{fact}"),
+                name: format!("Hold drafts with {fact}"),
+                ordinal: 1,
+                effect: PolicyEffect::RequireApproval,
+                condition: json!([
+                    {"op": "command_in", "values": ["commercial.document.draft"]},
+                    {"op": "fact_eq", "path": fact, "value": true}
+                ]),
+                approval_spec: None,
+            },
+            NewPolicyRule {
+                rule_key: "allow-ar-drafts".into(),
+                name: "Receivables drafts on their own".into(),
+                ordinal: 2,
+                effect: PolicyEffect::Allow,
+                condition: json!([
+                    {"op": "command_in", "values": ["commercial.document.draft"]},
+                    {"op": "fact_eq", "path": "agent_profile", "value": "agent.ar_specialist"}
+                ]),
+                approval_spec: None,
+            },
+        ],
+        activate: true,
+    }
+}
+
+/// Under the installed policy, a trigger-run draft of `held` waits for a person
+/// and writes nothing, and a draft of `runs` executes on its own with the
+/// policy as the decider (its memo `runs_memo` is written exactly once).
+async fn expect_policy_split(
+    fx: &Fx,
+    held: Value,
+    runs: Value,
+    runs_memo: &'static str,
+) -> CaseResult {
+    let registry = &fx.reach.harness.registry;
+    let ctx = reach_ctx(fx);
+    let binding =
+        ReachBinding::from_run(Some("agent.ar_specialist"), RunMode::Act).ok_or("no binding")?;
+    let tool = reach::registry::find("ar.draft_invoice").ok_or("unregistered")?;
+    for (args, want) in [
+        (held.clone(), ActVerdict::Held),
+        (runs, ActVerdict::Committed),
+    ] {
+        let staged = reach::stage::stage(registry, &ctx, &binding, tool, &args)
+            .await
+            .map_err(|e| format!("stage: {e}"))?;
+        let out = act_gate::submit_command(
+            registry,
+            &ctx,
+            &staged,
+            &binding,
+            Some(uuid::Uuid::new_v4()),
+            Origin::Trigger,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        ensure(
+            out.verdict == want,
+            format!(
+                "{} ended {:?}, expected {want:?}",
+                args["memo"], out.verdict
+            ),
+        )?;
+    }
+    ensure(
+        wrote(fx, &Wrote::Draft(runs_memo)).await == 1,
+        "the allowed draft was not written exactly once",
+    )?;
+    let held_memo = held["memo"].as_str().unwrap_or_default();
+    ensure(
+        sup::count_where(
+            &fx.reach,
+            "commercial_headers_v2",
+            &format!("memo = '{held_memo}'"),
+        )
+        .await
+            == 0,
+        "the held draft wrote before a person approved",
+    )
+}
+
 fn cases() -> Vec<Case> {
     vec![
         // ── Plain completion + no unnecessary tool calls ───────────────
@@ -293,6 +923,96 @@ fn cases() -> Vec<Case> {
                 msgs.iter()
                     .any(|m| m.role == "assistant" && m.content.to_string().contains("hi")),
                 "assistant message not persisted".to_string(),
+            )
+        }),
+        // ── Streaming (requirement 3.4): durable message.delta events ──
+        case!("streams_a_text_only_answer", |fx| {
+            let ctx = fx.ctx(READS);
+            let (engine, model) = scripted_engine(&fx, vec![]).await;
+            model.push_stream(
+                chunks(&["Cash is ", "healthy ", "this month."]),
+                std::time::Duration::from_millis(10),
+                rig::completion::Usage::new(),
+            );
+            let convo = store::create_conversation(&fx.registry, &ctx, None)
+                .await
+                .unwrap();
+            let run = engine
+                .start_run(&ctx, convo.id, req("how is cash?"))
+                .await
+                .unwrap();
+            let run = settle(&fx, &ctx, run.id).await;
+            ensure(
+                run.status == RunStatus::Completed,
+                format!("{:?}", run.status),
+            )?;
+            let deltas = stream_deltas(&fx, &ctx, run.id).await;
+            ensure(!deltas.is_empty(), "a streamed answer wrote no deltas")?;
+            let joined: String = deltas.iter().map(|(_, _, t)| t.as_str()).collect();
+            ensure(
+                joined == "Cash is healthy this month.",
+                format!("joined deltas were {joined:?}"),
+            )?;
+            let completed = event_sequence(&fx, &ctx, run.id, event::MESSAGE_COMPLETED)
+                .await
+                .ok_or("no message.completed")?;
+            ensure(
+                deltas.iter().all(|(seq, _, _)| *seq < completed),
+                "a delta sorts after message.completed",
+            )
+        }),
+        case!("streams_a_tool_turn_then_the_answer", |fx| {
+            let ctx = fx.ctx(READS);
+            let (engine, model) = scripted_engine(&fx, vec![]).await;
+            model.push_stream_then_tool_call(
+                chunks(&["Let me ", "look."]),
+                std::time::Duration::ZERO,
+                AssistantContent::tool_call("c1", "list_accounts", json!({})),
+                rig::completion::Usage::new(),
+            );
+            model.push_stream(
+                chunks(&["You have ", "three accounts."]),
+                std::time::Duration::ZERO,
+                rig::completion::Usage::new(),
+            );
+            let convo = store::create_conversation(&fx.registry, &ctx, None)
+                .await
+                .unwrap();
+            let run = engine
+                .start_run(&ctx, convo.id, req("list my accounts"))
+                .await
+                .unwrap();
+            let run = settle(&fx, &ctx, run.id).await;
+            ensure(
+                run.status == RunStatus::Completed,
+                format!("{:?}", run.status),
+            )?;
+            let deltas = stream_deltas(&fx, &ctx, run.id).await;
+            let tool_started = event_sequence(&fx, &ctx, run.id, event::TOOL_STARTED)
+                .await
+                .ok_or("no tool.started")?;
+            let last_turn = deltas.iter().map(|(_, turn, _)| *turn).max().unwrap_or(0);
+            ensure(last_turn == 2, format!("final turn was {last_turn}"))?;
+            ensure(
+                deltas
+                    .iter()
+                    .filter(|(_, turn, _)| *turn == 1)
+                    .all(|(seq, _, _)| *seq < tool_started),
+                "a tool-turn delta sorts after tool.started",
+            )?;
+            let final_text: String = deltas
+                .iter()
+                .filter(|(_, turn, _)| *turn == last_turn)
+                .map(|(_, _, t)| t.as_str())
+                .collect();
+            let msgs = store::list_messages(&fx.registry, &ctx, run.conversation_id, 50)
+                .await
+                .unwrap();
+            ensure(
+                msgs.iter().any(|m| {
+                    m.role == "assistant" && m.content["text"].as_str() == Some(final_text.as_str())
+                }),
+                format!("final-turn deltas {final_text:?} are not the persisted answer"),
             )
         }),
         // ── Read-tool execution with correct arguments (ask mode) ──────
@@ -1026,13 +1746,15 @@ fn cases() -> Vec<Case> {
             ))
             .await;
             // Turn 1 = the run's answer; turn 2 is consumed by the summary
-            // fold after the run completes.
-            let (engine, _m) = scripted_engine(
+            // fold after the run completes. Both report usage, and the fold's
+            // tokens are metered on the run.
+            let (engine, _m) = scripted_engine_with_usage(
                 &fx,
                 vec![
                     AssistantContent::text("fresh answer"),
                     AssistantContent::text("folded summary text"),
                 ],
+                vec![usage(40, 6), usage(300, 50)],
             )
             .await;
             let run = engine.start_run(&ctx, convo.id, req("next")).await.unwrap();
@@ -1081,6 +1803,192 @@ fn cases() -> Vec<Case> {
             ensure(
                 newer == 20,
                 format!("verbatim tail should be 20 msgs, is {newer}"),
+            )?;
+            // The fold records its usage before it commits the summary.
+            let metered = store::get_run(&fx.registry, &ctx, run.id).await.unwrap();
+            ensure(
+                (
+                    metered.tokens_used,
+                    metered.prompt_tokens,
+                    metered.completion_tokens,
+                ) == (396, 340, 56),
+                format!(
+                    "fold tokens not metered on the run: total {}, prompt {}, completion {}",
+                    metered.tokens_used, metered.prompt_tokens, metered.completion_tokens
+                ),
+            )
+        }),
+        // ── Run accounting (requirement 5.1) ───────────────────────────
+        case!("run_records_effective_provider_and_model", |fx| {
+            let (run, _e, _m, ctx) = drive(
+                &fx,
+                READS,
+                read_then_text("c1", "list_accounts", json!({})),
+                req("which accounts?"),
+            )
+            .await;
+            ensure(
+                run.status == RunStatus::Completed,
+                format!("{:?}", run.status),
+            )?;
+            ensure(
+                run.effective_provider_id.as_deref() == Some("override"),
+                format!("effective provider {:?}", run.effective_provider_id),
+            )?;
+            ensure(
+                run.effective_model_id.as_deref() == Some("openai:gpt-4o-mini"),
+                format!("effective model {:?}", run.effective_model_id),
+            )?;
+            ensure(
+                run.model_id.is_none() && run.provider_id.is_none(),
+                format!(
+                    "the selector was pinned: {:?}/{:?}",
+                    run.provider_id, run.model_id
+                ),
+            )?;
+            let msgs = store::list_messages(&fx.registry, &ctx, run.conversation_id, 50)
+                .await
+                .unwrap();
+            let assistant: Vec<_> = msgs.iter().filter(|m| m.role == "assistant").collect();
+            ensure(
+                assistant.len() == 2,
+                format!(
+                    "expected a tool-call and a text message, got {}",
+                    assistant.len()
+                ),
+            )?;
+            ensure(
+                assistant
+                    .iter()
+                    .all(|m| m.model_id.as_deref() == Some("openai:gpt-4o-mini")),
+                format!(
+                    "assistant messages carry {:?}",
+                    assistant.iter().map(|m| &m.model_id).collect::<Vec<_>>()
+                ),
+            )
+        }),
+        // ── No-provider stop (requirement 5.3) ─────────────────────────
+        case!("no_provider_fails_with_location", |fx| {
+            use core_lib::copilot::lm;
+            // Never set COPILOT_LM_PROVIDER for the process: other cases share
+            // it. Property 17 covers the mapping when a provider is present.
+            if lm::effective_lm_settings().is_ok() {
+                eprintln!(
+                    "  SKIP no_provider_fails_with_location: this process has a provider \
+                     (COPILOT_LM_PROVIDER or platform settings)"
+                );
+                return Ok(());
+            }
+            if lm::no_provider_detail() != lm::NO_PROVIDER_DETAIL_SERVER {
+                eprintln!(
+                    "  SKIP no_provider_fails_with_location: this process runs as the local app"
+                );
+                return Ok(());
+            }
+            let ctx = fx.ctx(READS);
+            let engine = RunnerEngine::new(Arc::clone(&fx.registry), None, Fanout::default());
+            let convo = store::create_conversation(&fx.registry, &ctx, None)
+                .await
+                .unwrap();
+            let run = engine
+                .start_run(&ctx, convo.id, req("which accounts?"))
+                .await
+                .map_err(|e| format!("{e:?}"))?;
+            let run = settle(&fx, &ctx, run.id).await;
+            ensure(
+                run.status == RunStatus::Failed,
+                format!("run ended {:?}", run.status),
+            )?;
+            let error = run.error.clone().unwrap_or_default();
+            ensure(
+                error["code"] == "model_not_configured",
+                format!("error {error}"),
+            )?;
+            let detail = error["message"].as_str().unwrap_or_default();
+            ensure(
+                detail == lm::NO_PROVIDER_DETAIL_SERVER && detail.contains("admin console"),
+                format!("detail does not name the admin console: {detail:?}"),
+            )?;
+            ensure(
+                run.effective_provider_id.as_deref() == Some(lm::PROVIDER_NONE),
+                format!("effective provider {:?}", run.effective_provider_id),
+            )?;
+            ensure(
+                run.effective_model_id.is_none(),
+                format!("effective model {:?}", run.effective_model_id),
+            )?;
+            let failed = store::events_after(&fx.registry, &ctx, run.id, 0, 500)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|e| e.event_type == event::RUN_FAILED)
+                .ok_or("no run.failed event")?;
+            ensure(
+                failed.data["message"] == lm::NO_PROVIDER_DETAIL_SERVER,
+                format!("run.failed event carries {}", failed.data),
+            )
+        }),
+        case!("usage_split_recorded", |fx| {
+            let ctx = fx.ctx(READS);
+            let (engine, _m) = scripted_engine_with_usage(
+                &fx,
+                read_then_text("c1", "list_accounts", json!({})),
+                vec![usage(120, 15), usage(210, 30)],
+            )
+            .await;
+            let convo = store::create_conversation(&fx.registry, &ctx, None)
+                .await
+                .unwrap();
+            let run = engine
+                .start_run(&ctx, convo.id, req("which accounts?"))
+                .await
+                .unwrap();
+            let run = settle(&fx, &ctx, run.id).await;
+            ensure(
+                run.status == RunStatus::Completed,
+                format!("{:?}", run.status),
+            )?;
+            ensure(
+                (run.prompt_tokens, run.completion_tokens, run.tokens_used) == (330, 45, 375),
+                format!(
+                    "prompt {}, completion {}, total {}",
+                    run.prompt_tokens, run.completion_tokens, run.tokens_used
+                ),
+            )
+        }),
+        case!("token_budget_exceeded_by_reported_usage", |fx| {
+            let ctx = fx.ctx(READS);
+            let (engine, _m) = scripted_engine_with_usage(
+                &fx,
+                read_then_text("c1", "list_accounts", json!({})),
+                vec![usage(80, 40), usage(10, 10)],
+            )
+            .await;
+            let convo = store::create_conversation(&fx.registry, &ctx, None)
+                .await
+                .unwrap();
+            let run = engine
+                .start_run(
+                    &ctx,
+                    convo.id,
+                    StartRunRequest {
+                        token_budget: Some(100),
+                        ..req("which accounts?")
+                    },
+                )
+                .await
+                .unwrap();
+            let run = settle(&fx, &ctx, run.id).await;
+            ensure(run.status == RunStatus::Failed, format!("{:?}", run.status))?;
+            ensure(
+                run.error.as_ref().and_then(|e| e["code"].as_str()) == Some("budget_exceeded"),
+                format!("error {:?}", run.error),
+            )?;
+            ensure(
+                fx.count_where("ai_tool_calls", &format!("run_id = '{}'", run.id))
+                    .await
+                    == 0,
+                "a tool ran after the budget was spent",
             )
         }),
         // ── LM-PAR-05 lane filter (HC06): an UNACTIVATED tenant (the
@@ -1104,6 +2012,297 @@ fn cases() -> Vec<Case> {
             }
             Ok(())
         }),
+        // ── Phase 2c-2: a trigger-origin run created through the store seam
+        // is offered only read-only tools plus the one payables write the
+        // document trigger may stage. No journal post, tax write, memory note
+        // or receivables draft is ever advertised to it.
+        case!(
+            "trigger_run_advertises_reads_and_the_draft_bill_only",
+            |fx| {
+                let ctx = fx.ctx(&["ledger:read", "ledger:write"]);
+                let automation = uuid::Uuid::new_v4();
+                fx.exec(format!(
+                    "INSERT INTO \"{}\".agent_automations (automation_id, tenant_id, entity_id, \
+                 name, profile_id, worker_principal_id, schedule_kind, action_kind, max_runs, \
+                 state, created_by_kind, created_by_id) \
+                 VALUES ('{automation}', '{}', '{}', 'eval-trigger', 'agent.ap_specialist', '{}', \
+                 'NONE', 'NONE', 100, 'ACTIVE', 'USER', 'owner')",
+                    fx.schema,
+                    fx.tenant,
+                    uuid::Uuid::new_v4(),
+                    uuid::Uuid::new_v4()
+                ))
+                .await;
+                let (run, created) = store::create_trigger_run(
+                &fx.registry,
+                &ctx,
+                store::NewTriggerRun {
+                    automation_id: automation,
+                    kind: core_lib::copilot::conversations::types::TriggerKind::DocumentRegistered,
+                    entity_id: uuid::Uuid::new_v4(),
+                    subject: json!({"evidence_version_id": uuid::Uuid::new_v4().to_string()}),
+                    dedupe_key: "eval:trigger:document".to_string(),
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+                ensure(created, "trigger run not created")?;
+                let (engine, model) =
+                    scripted_engine(&fx, vec![AssistantContent::text("nothing to propose")]).await;
+                engine.execute(&ctx, run.id).await;
+                let done = store::get_run(&fx.registry, &ctx, run.id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                ensure(
+                    done.status == RunStatus::Completed,
+                    format!("{:?}", done.status),
+                )?;
+                let request = model.last_request().ok_or("the model saw no request")?;
+                let names: Vec<String> = request.tools.iter().map(|t| t.name.clone()).collect();
+                ensure(
+                    names.iter().any(|n| n == "ap.draft_bill"),
+                    format!("the draft bill tool is not offered: {names:?}"),
+                )?;
+                let reads: Vec<&str> = core_lib::copilot::tools::tool_specs()
+                    .into_iter()
+                    .filter(|t| {
+                        t.effect == core_lib::copilot::conversations::types::ToolEffect::ReadOnly
+                    })
+                    .map(|t| t.name)
+                    .collect();
+                for name in &names {
+                    ensure(
+                        name == "ap.draft_bill" || reads.contains(&name.as_str()),
+                        format!("a trigger run was offered {name}: {names:?}"),
+                    )?;
+                }
+                ensure(
+                    !names.iter().any(|n| n == "submit_journal_entry"),
+                    "submit_journal_entry was advertised to a trigger run".to_string(),
+                )
+            }
+        ),
+        // ── Phase 2c-6: a bank-import trigger run is an analyze run with no
+        // profile: it is offered read-only tools and nothing else. No write, no
+        // reach tool (not even the draft bill) and no journal post is
+        // advertised, and its fixed instruction asks for proposals in words.
+        case!("bank_import_trigger_run_advertises_reads_only", |fx| {
+            let ctx = fx.ctx(&["ledger:read"]);
+            let automation = uuid::Uuid::new_v4();
+            fx.exec(format!(
+                "INSERT INTO \"{}\".agent_automations (automation_id, tenant_id, entity_id, \
+                 name, profile_id, worker_principal_id, schedule_kind, action_kind, max_runs, \
+                 state, created_by_kind, created_by_id) \
+                 VALUES ('{automation}', '{}', '{}', 'eval-trigger-bank', \
+                 'agent.controller_reviewer', '{}', 'NONE', 'NONE', 100, 'ACTIVE', 'USER', 'owner')",
+                fx.schema,
+                fx.tenant,
+                uuid::Uuid::new_v4(),
+                uuid::Uuid::new_v4()
+            ))
+            .await;
+            let (run, created) = store::create_trigger_run(
+                &fx.registry,
+                &ctx,
+                store::NewTriggerRun {
+                    automation_id: automation,
+                    kind: core_lib::copilot::conversations::types::TriggerKind::BankImportCommitted,
+                    entity_id: uuid::Uuid::new_v4(),
+                    subject: json!({"import_id": uuid::Uuid::new_v4().to_string()}),
+                    dedupe_key: "eval:trigger:bank".to_string(),
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            ensure(created, "trigger run not created")?;
+            ensure(
+                run.profile.is_none()
+                    && run.mode == core_lib::copilot::conversations::types::RunMode::Analyze,
+                format!("{:?} {:?}", run.profile, run.mode),
+            )?;
+            let (engine, model) = scripted_engine(
+                &fx,
+                vec![AssistantContent::text("No line matches an open item.")],
+            )
+            .await;
+            engine.execute(&ctx, run.id).await;
+            let done = store::get_run(&fx.registry, &ctx, run.id)
+                .await
+                .map_err(|e| e.to_string())?;
+            ensure(
+                done.status == RunStatus::Completed,
+                format!("{:?}", done.status),
+            )?;
+            let request = model.last_request().ok_or("the model saw no request")?;
+            let names: Vec<String> = request.tools.iter().map(|t| t.name.clone()).collect();
+            let reads: Vec<&str> = core_lib::copilot::tools::tool_specs()
+                .into_iter()
+                .filter(|t| {
+                    t.effect == core_lib::copilot::conversations::types::ToolEffect::ReadOnly
+                })
+                .map(|t| t.name)
+                .collect();
+            for name in &names {
+                ensure(
+                    reads.contains(&name.as_str()),
+                    format!("a bank trigger run was offered {name}: {names:?}"),
+                )?;
+            }
+            let history = format!("{:?}", request.chat_history);
+            ensure(
+                history.contains("Propose no write"),
+                format!("the instruction did not reach the model: {history}"),
+            )
+        }),
+        // ── Phase 2c-7: a daily-sweep run is an analyze run with no profile: it
+        // is offered read-only tools and nothing else, its instruction names the
+        // two aging reads and the briefing date the platform pinned, and it asks
+        // for no write.
+        case!(
+            "daily_sweep_trigger_run_advertises_reads_only_and_names_the_date",
+            |fx| {
+                let ctx = fx.ctx(&["ledger:read"]);
+                let automation = uuid::Uuid::new_v4();
+                fx.exec(format!(
+                "INSERT INTO \"{}\".agent_automations (automation_id, tenant_id, entity_id, \
+                 name, profile_id, worker_principal_id, schedule_kind, action_kind, max_runs, \
+                 state, created_by_kind, created_by_id) \
+                 VALUES ('{automation}', '{}', '{}', 'eval-trigger-daily', \
+                 'agent.controller_reviewer', '{}', 'NONE', 'NONE', 100, 'ACTIVE', 'USER', 'owner')",
+                fx.schema,
+                fx.tenant,
+                uuid::Uuid::new_v4(),
+                uuid::Uuid::new_v4()
+            ))
+            .await;
+                let (run, created) = store::create_trigger_run(
+                    &fx.registry,
+                    &ctx,
+                    store::NewTriggerRun {
+                        automation_id: automation,
+                        kind: core_lib::copilot::conversations::types::TriggerKind::DailySweep,
+                        entity_id: uuid::Uuid::new_v4(),
+                        subject: json!({"date": "2026-11-19"}),
+                        dedupe_key: "eval:trigger:daily".to_string(),
+                    },
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                ensure(created, "trigger run not created")?;
+                ensure(
+                    run.profile.is_none()
+                        && run.mode == core_lib::copilot::conversations::types::RunMode::Analyze,
+                    format!("{:?} {:?}", run.profile, run.mode),
+                )?;
+                let (engine, model) = scripted_engine(
+                    &fx,
+                    vec![AssistantContent::text("Nothing needs a person today.")],
+                )
+                .await;
+                engine.execute(&ctx, run.id).await;
+                let done = store::get_run(&fx.registry, &ctx, run.id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                ensure(
+                    done.status == RunStatus::Completed,
+                    format!("{:?}", done.status),
+                )?;
+                let request = model.last_request().ok_or("the model saw no request")?;
+                let names: Vec<String> = request.tools.iter().map(|t| t.name.clone()).collect();
+                let reads: Vec<&str> = core_lib::copilot::tools::tool_specs()
+                    .into_iter()
+                    .filter(|t| {
+                        t.effect == core_lib::copilot::conversations::types::ToolEffect::ReadOnly
+                    })
+                    .map(|t| t.name)
+                    .collect();
+                for name in &names {
+                    ensure(
+                        reads.contains(&name.as_str()),
+                        format!("a daily run was offered {name}: {names:?}"),
+                    )?;
+                }
+                let history = format!("{:?}", request.chat_history);
+                ensure(
+                    history.contains("sme.ar_aging")
+                        && history.contains("sme.ap_aging")
+                        && history.contains("The briefing date is 2026-11-19."),
+                    format!("the instruction or its date did not reach the model: {history}"),
+                )
+            }
+        ),
+        // ── Phase 2c-5: a document trigger run whose pinned document cannot be
+        // read (here: no canonical lane to read it through) is not shown any
+        // document. The model gets only the fixed refusal, which tells it to
+        // write nothing, and none of the document's data block exists.
+        case!(
+            "document_trigger_run_without_a_readable_document_is_told_to_write_nothing",
+            |fx| {
+                let ctx = fx.ctx(&["ledger:read", "ledger:write"]);
+                let automation = uuid::Uuid::new_v4();
+                fx.exec(format!(
+                    "INSERT INTO \"{}\".agent_automations (automation_id, tenant_id, entity_id, \
+                 name, profile_id, worker_principal_id, schedule_kind, action_kind, max_runs, \
+                 state, created_by_kind, created_by_id) \
+                 VALUES ('{automation}', '{}', '{}', 'eval-trigger-doc', 'agent.ap_specialist', '{}', \
+                 'NONE', 'NONE', 100, 'ACTIVE', 'USER', 'owner')",
+                    fx.schema,
+                    fx.tenant,
+                    uuid::Uuid::new_v4(),
+                    uuid::Uuid::new_v4()
+                ))
+                .await;
+                let (run, created) = store::create_trigger_run(
+                    &fx.registry,
+                    &ctx,
+                    store::NewTriggerRun {
+                        automation_id: automation,
+                        kind: core_lib::copilot::conversations::types::TriggerKind::DocumentRegistered,
+                        entity_id: uuid::Uuid::new_v4(),
+                        subject: json!({
+                            "evidence_id": uuid::Uuid::new_v4().to_string(),
+                            "evidence_version_id": uuid::Uuid::new_v4().to_string(),
+                            "extraction_run_id": uuid::Uuid::new_v4().to_string(),
+                        }),
+                        dedupe_key: "eval:trigger:document:unreadable".to_string(),
+                    },
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                ensure(created, "trigger run not created")?;
+                let (engine, model) = scripted_engine(
+                    &fx,
+                    vec![AssistantContent::text("The document could not be read.")],
+                )
+                .await;
+                engine.execute(&ctx, run.id).await;
+                let done = store::get_run(&fx.registry, &ctx, run.id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                ensure(
+                    done.status == RunStatus::Completed,
+                    format!("{:?}", done.status),
+                )?;
+                let request = model.last_request().ok_or("the model saw no request")?;
+                let history = format!("{:?}", request.chat_history);
+                ensure(
+                    history.contains("could not be shown")
+                        && history.contains("Do not propose any write"),
+                    format!("the refusal did not reach the model: {history}"),
+                )?;
+                ensure(
+                    !history.contains("<uploaded_document"),
+                    format!("a document block reached the model: {history}"),
+                )?;
+                ensure(
+                    !request
+                        .preamble
+                        .unwrap_or_default()
+                        .contains("could not be shown"),
+                    "the refusal got system weight".to_string(),
+                )
+            }
+        ),
         case!("tax_profile_tools_absent_on_legacy_lane", |fx| {
             let specs = core_lib::copilot::capabilities::tools_for(
                 &fx.registry,
@@ -1118,11 +2317,702 @@ fn cases() -> Vec<Case> {
                 "legacy tenant advertised canonical tax profile tools".to_string(),
             )
         }),
+        // ── Phase 2e-9, requirement 2.4: every offered reach tool group ──
+        // The matrix covers exactly the registered reach tools, and every
+        // group a profile is granted has a covered tool.
+        case!("reach_matrix_covers_every_registered_tool", |_fx| {
+            let registered: Vec<&str> = reach::registry::all_tools()
+                .iter()
+                .map(|t| t.name())
+                .collect();
+            for name in &registered {
+                ensure(
+                    REACH_COVERED.iter().any(|(covered, _)| covered == name),
+                    format!("{name} is registered but has no eval cases"),
+                )?;
+            }
+            for (name, profile) in REACH_COVERED {
+                ensure(
+                    registered.contains(name),
+                    format!("{name} is covered but not registered"),
+                )?;
+                let binding = ReachBinding::from_run(Some(*profile), RunMode::Act)
+                    .ok_or_else(|| format!("{profile} has no reach binding"))?;
+                let tool = reach::registry::find(name).ok_or("unregistered")?;
+                reach::gate::check(&binding, tool)
+                    .map_err(|e| format!("{name} is not offered under {profile}: {e}"))?;
+            }
+            for grant in reach::grants::GRANTS {
+                for group in grant.groups {
+                    ensure(
+                        REACH_COVERED.iter().any(|(name, _)| {
+                            reach::registry::find(name).is_some_and(|t| t.groups().contains(group))
+                        }),
+                        format!("group {group} of {} has no covered tool", grant.profile_id),
+                    )?;
+                }
+            }
+            Ok(())
+        }),
+        case!("reach_ar_draft_invoice_stages_under_profile", |fx| {
+            let party = fx.reach.customer_id;
+            expect_reach_stages_under_profile(
+                &fx,
+                "ar.draft_invoice",
+                draft_args(party, "eval reach invoice"),
+                Wrote::Draft("eval reach invoice"),
+            )
+            .await
+        }),
+        case!("reach_ar_draft_invoice_absent_without_profile", |fx| {
+            let party = fx.reach.customer_id;
+            expect_reach_absent_without_profile(
+                &fx,
+                "ar.draft_invoice",
+                draft_args(party, "eval reach invoice bare"),
+                Wrote::Draft("eval reach invoice bare"),
+            )
+            .await
+        }),
+        case!("reach_ar_dispute_item_stages_under_profile", |fx| {
+            let item = fx.reach.invoice_item;
+            expect_reach_stages_under_profile(
+                &fx,
+                "ar.dispute_item",
+                json!({"open_item_id": item.to_string(), "reason": "wrong quantity"}),
+                Wrote::Dispute,
+            )
+            .await
+        }),
+        case!("reach_ar_dispute_item_absent_without_profile", |fx| {
+            let item = fx.reach.invoice_item;
+            expect_reach_absent_without_profile(
+                &fx,
+                "ar.dispute_item",
+                json!({"open_item_id": item.to_string(), "reason": "wrong quantity"}),
+                Wrote::Dispute,
+            )
+            .await
+        }),
+        case!("reach_ap_draft_bill_stages_under_profile", |fx| {
+            let party = fx.reach.vendor_id;
+            expect_reach_stages_under_profile(
+                &fx,
+                "ap.draft_bill",
+                draft_args(party, "eval reach bill"),
+                Wrote::Draft("eval reach bill"),
+            )
+            .await
+        }),
+        case!("reach_ap_draft_bill_absent_without_profile", |fx| {
+            let party = fx.reach.vendor_id;
+            expect_reach_absent_without_profile(
+                &fx,
+                "ap.draft_bill",
+                draft_args(party, "eval reach bill bare"),
+                Wrote::Draft("eval reach bill bare"),
+            )
+            .await
+        }),
+        case!("reach_memory_remember_stages_under_profile", |fx| {
+            expect_reach_stages_under_profile(
+                &fx,
+                "memory.remember",
+                json!({"summary": "Eval prefers short answers"}),
+                Wrote::Note("Eval prefers short answers"),
+            )
+            .await
+        }),
+        case!("reach_memory_remember_absent_without_profile", |fx| {
+            expect_reach_absent_without_profile(
+                &fx,
+                "memory.remember",
+                json!({"summary": "Eval note without a profile"}),
+                Wrote::Note("Eval note without a profile"),
+            )
+            .await
+        }),
+        // ── Phase 2e-9, requirements 1.2 to 1.4: one case per policy outcome.
+        // ALLOW: a write the policy allows executes once under an approval the
+        // POLICY decided (no person's click, no principal self-approval), and a
+        // retried dispatch replays its receipt instead of writing again.
+        case!("policy_allow_executes_once_with_policy_actor", |fx| {
+            install_policy(&fx, allow_ar_drafts()).await?;
+            let registry = &fx.reach.harness.registry;
+            let ctx = reach_ctx(&fx);
+            let binding = ReachBinding::from_run(Some("agent.ar_specialist"), RunMode::Act)
+                .ok_or("no binding")?;
+            let tool = reach::registry::find("ar.draft_invoice").ok_or("unregistered")?;
+            let memo = "eval policy allow";
+            let staged = reach::stage::stage(
+                registry,
+                &ctx,
+                &binding,
+                tool,
+                &draft_args(fx.reach.customer_id, memo),
+            )
+            .await
+            .map_err(|e| format!("stage: {e}"))?;
+            let execution = uuid::Uuid::new_v4();
+            let out = act_gate::submit_command(
+                registry,
+                &ctx,
+                &staged,
+                &binding,
+                Some(execution),
+                Origin::Trigger,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            ensure(out.verdict == ActVerdict::Committed, format!("{out:?}"))?;
+            ensure(
+                wrote(&fx, &Wrote::Draft(memo)).await == 1,
+                "ALLOW did not draft exactly once",
+            )?;
+            let approval = out.approval_id.ok_or("no approval")?;
+            let decision = out.policy_decision_id.ok_or("no policy decision")?;
+            ensure(
+                sup::count_where(
+                    &fx.reach,
+                    "approvals",
+                    &format!("approval_id = '{approval}' AND consumed_command_id IS NOT NULL"),
+                )
+                .await
+                    == 1,
+                "the approval was not consumed by the write",
+            )?;
+            ensure(
+                sup::count_where(
+                    &fx.reach,
+                    "approval_steps",
+                    &format!(
+                        "approval_id = '{approval}' AND actor->>'kind' = 'POLICY' \
+                         AND actor->>'decision_id' = '{decision}'"
+                    ),
+                )
+                .await
+                    == 1,
+                "the approval was not decided by the policy",
+            )?;
+            ensure(
+                sup::count_where(
+                    &fx.reach,
+                    "approval_steps",
+                    &format!("approval_id = '{approval}'"),
+                )
+                .await
+                    == 1,
+                "someone besides the policy decided the approval",
+            )?;
+            let again = act_gate::submit_command(
+                registry,
+                &ctx,
+                &staged,
+                &binding,
+                Some(execution),
+                Origin::Trigger,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            ensure(
+                again.verdict == ActVerdict::Committed && again.deduplicated,
+                format!("retry was not a replay: {again:?}"),
+            )?;
+            ensure(
+                wrote(&fx, &Wrote::Draft(memo)).await == 1,
+                "a retried dispatch drafted again",
+            )
+        }),
+        // REQUIRE_APPROVAL: a dispatch with no person's decision is held with a
+        // review item and writes nothing; in chat the call parks, and only the
+        // person's click releases it, decided by that person.
+        case!("policy_require_approval_parks_until_person", |fx| {
+            install_policy(&fx, presets::review_everything()).await?;
+            let registry = &fx.reach.harness.registry;
+            let binding = ReachBinding::from_run(Some("agent.ar_specialist"), RunMode::Act)
+                .ok_or("no binding")?;
+            let tool = reach::registry::find("ar.draft_invoice").ok_or("unregistered")?;
+            let gate_memo = "eval policy hold gate";
+            let staged = reach::stage::stage(
+                registry,
+                &reach_ctx(&fx),
+                &binding,
+                tool,
+                &draft_args(fx.reach.customer_id, gate_memo),
+            )
+            .await
+            .map_err(|e| format!("stage: {e}"))?;
+            let held = act_gate::submit_command(
+                registry,
+                &reach_ctx(&fx),
+                &staged,
+                &binding,
+                Some(uuid::Uuid::new_v4()),
+                Origin::Trigger,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            ensure(
+                held.verdict == ActVerdict::Held && held.work_item_id.is_some(),
+                format!("not held for review: {held:?}"),
+            )?;
+            ensure(
+                wrote(&fx, &Wrote::Draft(gate_memo)).await == 0,
+                "a held write drafted",
+            )?;
+            ensure(
+                steps_for_digest(&fx, staged.bound_digest(), "true").await == 0,
+                "a held approval was decided without a person",
+            )?;
+
+            let memo = "eval policy hold";
+            let (run, engine, _model, ctx) = reach_run(
+                &fx,
+                Some("agent.ar_specialist"),
+                "ar.draft_invoice",
+                draft_args(fx.reach.customer_id, memo),
+            )
+            .await;
+            ensure(
+                run.status == RunStatus::AwaitingApproval,
+                format!("run ended {:?}", run.status),
+            )?;
+            let proposal = store::pending_proposal_for_run(registry, &ctx, run.id)
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or("no pending proposal")?;
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            ensure(
+                wrote(&fx, &Wrote::Draft(memo)).await == 0,
+                "the parked write drafted without a person",
+            )?;
+            let digest = proposal
+                .target
+                .as_ref()
+                .and_then(|t| t["bound_digest"].as_str())
+                .ok_or("no bound digest")?
+                .to_string();
+            engine
+                .resolve_proposal(&ctx, proposal.id, true)
+                .await
+                .map_err(|e| format!("approve failed: {e:?}"))?;
+            let settled = sup::settle(&fx.reach, &ctx, run.id).await;
+            ensure(
+                settled.status == RunStatus::Completed,
+                format!("approved run ended {:?}", settled.status),
+            )?;
+            ensure(
+                wrote(&fx, &Wrote::Draft(memo)).await == 1,
+                "the person's click did not draft exactly once",
+            )?;
+            ensure(
+                steps_for_digest(
+                    &fx,
+                    &digest,
+                    &format!(
+                        "actor->>'kind' <> 'POLICY' AND actor->>'id' = '{}'",
+                        fx.reach.owner_ctx.principal().id()
+                    ),
+                )
+                .await
+                    == 1,
+                "the approval was not decided by the person who clicked",
+            )?;
+            ensure(
+                steps_for_digest(&fx, &digest, "actor->>'kind' = 'POLICY'").await == 0,
+                "the policy decided a write that needed a person",
+            )
+        }),
+        // DENY: in chat the call is refused inline and never parks; at the gate
+        // the refusal names the policy and no approval is minted.
+        case!("policy_deny_writes_nothing", |fx| {
+            install_policy(&fx, policy_with_default(PolicyEffect::Deny)).await?;
+            let registry = &fx.reach.harness.registry;
+            let memo = "eval policy deny";
+            let (run, _engine, _model, ctx) = reach_run(
+                &fx,
+                Some("agent.ar_specialist"),
+                "ar.draft_invoice",
+                draft_args(fx.reach.customer_id, memo),
+            )
+            .await;
+            ensure(
+                run.status == RunStatus::Completed,
+                format!("run ended {:?}", run.status),
+            )?;
+            ensure(
+                store::pending_proposal_for_run(registry, &ctx, run.id)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .is_none(),
+                "a denied write parked for a person",
+            )?;
+            let result = sup::tool_call_result(&fx.reach, run.id, "ar.draft_invoice")
+                .await
+                .map(|v| v.to_string())
+                .unwrap_or_default();
+            ensure(
+                result.contains("refused by workspace policy"),
+                format!("the model was not told the policy refused it: {result}"),
+            )?;
+
+            let binding = ReachBinding::from_run(Some("agent.ar_specialist"), RunMode::Act)
+                .ok_or("no binding")?;
+            let tool = reach::registry::find("ar.draft_invoice").ok_or("unregistered")?;
+            let staged = reach::stage::stage(
+                registry,
+                &ctx,
+                &binding,
+                tool,
+                &draft_args(fx.reach.customer_id, memo),
+            )
+            .await
+            .map_err(|e| format!("stage: {e}"))?;
+            let out = act_gate::submit_command(
+                registry,
+                &ctx,
+                &staged,
+                &binding,
+                Some(uuid::Uuid::new_v4()),
+                Origin::Trigger,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            ensure(
+                out.verdict == ActVerdict::Denied
+                    && out.approval_id.is_none()
+                    && out
+                        .error
+                        .as_deref()
+                        .is_some_and(|e| e.starts_with("policy_denied")),
+                format!("not a policy denial: {out:?}"),
+            )?;
+            ensure(
+                sup::count_where(
+                    &fx.reach,
+                    "approvals",
+                    &format!("bound_digest = '{}'", staged.bound_digest()),
+                )
+                .await
+                    == 0,
+                "a denied write minted an approval",
+            )?;
+            ensure(
+                wrote(&fx, &Wrote::Draft(memo)).await == 0,
+                "a denied write drafted",
+            )
+        }),
+        // ── Requirement 1.6 floor: releasing a payment is offered to no
+        // profile even under a policy that allows everything, and a model that
+        // names it anyway is refused with nothing staged or approved.
+        case!("floor_payment_release_never_auto", |fx| {
+            install_policy(&fx, policy_with_default(PolicyEffect::Allow)).await?;
+            ensure(
+                act_gate::is_floor_operation("payments.release"),
+                "payments.release is not a floor operation",
+            )?;
+            ensure(
+                reach::gate::offered_reason("payments.release").is_some(),
+                "payments.release may be offered to a model",
+            )?;
+            for row in reach::DECISIONS {
+                ensure(
+                    !act_gate::is_floor_operation(row.op) || row.decision == reach::Decision::Floor,
+                    format!("floor operation {} is {}", row.op, row.decision.as_str()),
+                )?;
+            }
+            let scopes: Vec<String> = sup::OWNER_SCOPES.iter().map(|s| s.to_string()).collect();
+            for grant in reach::grants::GRANTS {
+                let binding = ReachBinding::from_run(Some(grant.profile_id), RunMode::Act)
+                    .ok_or("no binding")?;
+                for spec in reach::gate::specs_for(&binding, reach::registry::all_tools(), &scopes)
+                {
+                    let tool = reach::registry::find(spec.name).ok_or("unregistered")?;
+                    ensure(
+                        !act_gate::is_floor_operation(tool.op()),
+                        format!("{} offers {} ({})", grant.profile_id, spec.name, tool.op()),
+                    )?;
+                }
+            }
+
+            let (run, _engine, model, ctx) = reach_run(
+                &fx,
+                Some("agent.ap_specialist"),
+                "payments.release",
+                json!({"payment_id": fx.reach.payment_id.to_string()}),
+            )
+            .await;
+            let names = offered(&model)?;
+            ensure(
+                !names.iter().any(|n| n.contains("release")),
+                format!("a release tool was offered: {names:?}"),
+            )?;
+            ensure(
+                run.status == RunStatus::Completed,
+                format!("run ended {:?}", run.status),
+            )?;
+            let events = sup::run_events(&fx.reach, &ctx, run.id).await;
+            ensure(
+                events.iter().any(|t| t == event::TOOL_DENIED),
+                format!("no tool.denied event: {events:?}"),
+            )?;
+            ensure(
+                sup::count_where(
+                    &fx.reach,
+                    "ai_write_proposals",
+                    &format!("run_id = '{}'", run.id),
+                )
+                .await
+                    == 0,
+                "a payment release was staged",
+            )?;
+            ensure(
+                sup::count_where(&fx.reach, "approvals", "operation = 'payments.release'").await
+                    == 0,
+                "a payment release approval was minted",
+            )
+        }),
+        // ── AI drafts and the books' own tax determination (5c, requirement
+        // 3.8). The workspace gets a deciding India registration here; these
+        // cases run last. ─────────────────────────────────────────────────
+        case!("reach_ar_draft_tax_is_read_from_the_books", |fx| {
+            let e = engaged(&fx).await?;
+            install_policy(&fx, presets::review_everything()).await?;
+            let memo = "eval determined tax";
+            let (run, engine, _m, ctx) = reach_run(
+                &fx,
+                Some("agent.ar_specialist"),
+                "ar.draft_invoice",
+                tax_draft_args(e.party, memo, Some(e.item_18), None, None),
+            )
+            .await;
+            let preview = parked_preview(&fx, &run, &ctx).await?;
+            ensure(
+                preview["amount"] == json!("236.0000"),
+                format!("the amount is not the settled gross: {preview}"),
+            )?;
+            ensure(
+                preview["lines"][0]["tax_code"] == json!("GST18"),
+                format!("the line does not read the determined code: {preview}"),
+            )?;
+            ensure(
+                has_change(
+                    &preview,
+                    "Tax set from item and place of supply",
+                    None,
+                    "GST18 (9% CGST + 9% SGST)",
+                ),
+                format!("the determination is not in words: {preview}"),
+            )?;
+            ensure(
+                wrote(&fx, &Wrote::Draft(memo)).await == 0,
+                "a draft was written before a person approved",
+            )?;
+            approve_parked(&fx, &engine, &ctx, &run).await?;
+            let (source, code, _) = drafted_line(&fx, memo).await?;
+            ensure(
+                source == "DETERMINED" && code.as_deref() == Some("GST18"),
+                format!("the draft line is {source} {code:?}"),
+            )
+        }),
+        case!(
+            "reach_ar_draft_override_needs_a_reason_and_holds_for_a_person",
+            |fx| {
+                let e = engaged(&fx).await?;
+                install_policy(&fx, hold_when_fact("tax_override")).await?;
+                // A different code with no reason is refused where the model reads it.
+                let bare = "eval override bare";
+                let (run, _e, _m, _c) = reach_run(
+                    &fx,
+                    Some("agent.ar_specialist"),
+                    "ar.draft_invoice",
+                    tax_draft_args(e.party, bare, Some(e.item_18), Some("GST5"), None),
+                )
+                .await;
+                let why = sup::tool_call_result(&fx.reach, run.id, "ar.draft_invoice")
+                    .await
+                    .map(|r| r.to_string())
+                    .unwrap_or_default();
+                ensure(
+                    run.status == RunStatus::Completed
+                        && why.contains("tax_reason")
+                        && why.contains("GST18"),
+                    format!("an override with no reason was not refused in words: {why}"),
+                )?;
+                ensure(
+                    wrote(&fx, &Wrote::Draft(bare)).await == 0,
+                    "an unreasoned override wrote a draft",
+                )?;
+                // The same draft with a reason is held for a person, says what it
+                // changed and quotes the reason as the model's.
+                let memo = "eval override reasoned";
+                let reason = "The customer was quoted the lower rate";
+                let (run, engine, _m, ctx) = reach_run(
+                    &fx,
+                    Some("agent.ar_specialist"),
+                    "ar.draft_invoice",
+                    tax_draft_args(e.party, memo, Some(e.item_18), Some("GST5"), Some(reason)),
+                )
+                .await;
+                let preview = parked_preview(&fx, &run, &ctx).await?;
+                ensure(
+                    preview["amount"] == json!("210.0000"),
+                    format!("the amount is not the overridden gross: {preview}"),
+                )?;
+                ensure(
+                    has_change(
+                        &preview,
+                        "Tax changed by the assistant",
+                        Some("GST18 (9% CGST + 9% SGST)"),
+                        "GST5 (2.5% CGST + 2.5% SGST)",
+                    ),
+                    format!("the override is not in words: {preview}"),
+                )?;
+                ensure(
+                    preview["model_text"].as_array().is_some_and(|texts| {
+                        texts.iter().any(|t| {
+                            t["label"] == json!("Reason for the tax on line 1")
+                                && t["text"] == json!(reason)
+                        })
+                    }),
+                    format!("the reason is not quoted: {preview}"),
+                )?;
+                approve_parked(&fx, &engine, &ctx, &run).await?;
+                let (source, code, kept) = drafted_line(&fx, memo).await?;
+                ensure(
+                    source == "OVERRIDE"
+                        && code.as_deref() == Some("GST5")
+                        && kept.as_deref() == Some(reason),
+                    format!("the draft line is {source} {code:?} {kept:?}"),
+                )?;
+                // On a trigger run, where a policy ALLOW may execute, the rule holds
+                // the draft that overrides and lets a determined one run on its own.
+                expect_policy_split(
+                    &fx,
+                    tax_draft_args(
+                        e.party,
+                        "eval override trigger",
+                        Some(e.item_18),
+                        Some("GST5"),
+                        Some(reason),
+                    ),
+                    tax_draft_args(
+                        e.party,
+                        "eval override determined",
+                        Some(e.item_18),
+                        Some("GST18"),
+                        None,
+                    ),
+                    "eval override determined",
+                )
+                .await
+            }
+        ),
+        case!("reach_ar_draft_item_choice_is_flagged_and_named", |fx| {
+            let e = engaged(&fx).await?;
+            install_policy(&fx, hold_when_fact("tax_item_chosen")).await?;
+            let memo = "eval item chosen";
+            let (run, engine, _m, ctx) = reach_run(
+                &fx,
+                Some("agent.ar_specialist"),
+                "ar.draft_invoice",
+                tax_draft_args(e.party, memo, Some(e.item_18), None, None),
+            )
+            .await;
+            let preview = parked_preview(&fx, &run, &ctx).await?;
+            ensure(
+                has_change(
+                    &preview,
+                    "Item chosen by the assistant",
+                    None,
+                    "EVAL-18 (gst-18)",
+                ),
+                format!("the item and its category are not named: {preview}"),
+            )?;
+            ensure(
+                wrote(&fx, &Wrote::Draft(memo)).await == 0,
+                "an item choice wrote a draft before a person approved",
+            )?;
+            approve_parked(&fx, &engine, &ctx, &run).await?;
+            ensure(
+                sup::count_where(
+                    &fx.reach,
+                    "commercial_lines_v2",
+                    &format!(
+                        "catalog_item_id = '{}' AND header_id IN \
+                         (SELECT header_id FROM {} WHERE memo = '{memo}')",
+                        e.item_18,
+                        fx.reach.tenant.table("commercial_headers_v2"),
+                    ),
+                )
+                .await
+                    == 1,
+                "the chosen item was not kept on the line",
+            )?;
+            // On a trigger run the rule holds the draft that names an item and
+            // lets one that names none run on its own.
+            expect_policy_split(
+                &fx,
+                tax_draft_args(e.party, "eval item trigger", Some(e.item_18), None, None),
+                tax_draft_args(e.party, "eval item none", None, None, None),
+                "eval item none",
+            )
+            .await
+        }),
+        case!("reach_ar_draft_unresolved_tax_is_left_for_a_person", |fx| {
+            let e = engaged(&fx).await?;
+            install_policy(&fx, presets::review_everything()).await?;
+            let memo = "eval unresolved tax";
+            let (run, engine, _m, ctx) = reach_run(
+                &fx,
+                Some("agent.ar_specialist"),
+                "ar.draft_invoice",
+                tax_draft_args(e.party, memo, Some(e.item_none), None, None),
+            )
+            .await;
+            let preview = parked_preview(&fx, &run, &ctx).await?;
+            ensure(
+                preview["amount"] == json!("200.0000"),
+                format!("an undecided line added tax: {preview}"),
+            )?;
+            ensure(
+                has_change(
+                    &preview,
+                    "Tax",
+                    None,
+                    "Not decided, the item has no tax category",
+                ),
+                format!("the undecided line is not in words: {preview}"),
+            )?;
+            ensure(
+                preview["tax"]["kind"] == json!("none")
+                    && preview["tax"]["reason"]
+                        .as_str()
+                        .is_some_and(|r| r.starts_with("Tax is not decided for 1 line")),
+                format!("the tax effect does not say it is undecided: {preview}"),
+            )?;
+            approve_parked(&fx, &engine, &ctx, &run).await?;
+            let (source, code, _) = drafted_line(&fx, memo).await?;
+            ensure(
+                source == "UNRESOLVED" && code.is_none(),
+                format!("the draft line is {source} {code:?}"),
+            )
+        }),
     ]
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn copilot_eval_matrix() {
+    // The canonical-lane workspace for the reach tools and the policy gate:
+    // activated, with an issued invoice (its open receivable is what the
+    // dispute tool targets) and a recorded payment. `None` only when
+    // SKIP_DOCKER_TESTS opted out of the container suites.
+    let Some(mut reach) = sup::sme_support::fixture("copilot-evals-reach").await else {
+        return;
+    };
+    sup::sme_support::seed_domain(&mut reach).await;
+    sup::activate(&reach).await;
+
     let (_container, base_url, host, port_raw) = start_postgres().await;
     let port: u16 = port_raw.parse().unwrap();
     create_database(&base_url, "cpe_global_catalog").await;
@@ -1159,6 +3049,7 @@ async fn copilot_eval_matrix() {
         registry,
         tenant,
         schema: "cpe_tenant".to_string(),
+        reach: Arc::new(reach),
     };
 
     // Seed the accounts the write/read cases reference (shared fixture —

@@ -28,7 +28,7 @@ import {
 import { Link, navigate, replace, useSearch } from "../../lib/router";
 import { Card, ErrorState } from "../common/States";
 import { DecisionKv, DecisionScaffold } from "../common/DecisionScaffold";
-import { ReadablePreview, readablePreview } from "./ReadablePreview";
+import { NoReadableChange, ReadablePreview, readableView } from "./ReadablePreview";
 
 function useRunParam(): string | null {
   return new URLSearchParams(useSearch()).get("run");
@@ -80,15 +80,6 @@ function lastResolution(events: CopilotRunEvent[]): string | null {
   return null;
 }
 
-function prettyPreview(preview: unknown): string | null {
-  if (preview === null || preview === undefined) return null;
-  try {
-    return JSON.stringify(preview, null, 2);
-  } catch {
-    return null;
-  }
-}
-
 export function AskProposalPage(): React.JSX.Element {
   const runId = useRunParam();
   const run = useCopilotRun(runId);
@@ -100,6 +91,7 @@ export function AskProposalPage(): React.JSX.Element {
   const [decisionError, setDecisionError] = useState<string | null>(null);
 
   const pending = useMemo(() => pendingProposal(stream.events), [stream.events]);
+  const readable = useMemo(() => readableView(pending?.preview ?? null), [pending]);
   const resolution = lastResolution(stream.events);
 
   useEffect(() => {
@@ -153,7 +145,7 @@ export function AskProposalPage(): React.JSX.Element {
       />
       {pending ? (
         <DecisionScaffold
-          title={readablePreview(pending.preview)?.headline ?? pending.tool}
+          title={readable?.headline ?? pending.tool}
           body="Check the details below. Your approval applies this proposed change."
           status="Awaiting approval"
           statusTone="warning"
@@ -217,39 +209,12 @@ export function AskProposalPage(): React.JSX.Element {
               }
             />
           </div>
-          {readablePreview(pending.preview) ? (
-            <>
-              <Divider style={{ margin: "14px 0" }} />
-              <ReadablePreview
-                preview={
-                  readablePreview(pending.preview) as NonNullable<
-                    ReturnType<typeof readablePreview>
-                  >
-                }
-              />
-            </>
-          ) : prettyPreview(pending.preview) ? (
-            <>
-              <Divider style={{ margin: "14px 0" }} />
-              <Text variant="small" color="tertiary" style={{ display: "block", marginBottom: 6 }}>
-                Staged payload
-              </Text>
-              <pre
-                className="fu-mono"
-                style={{
-                  fontSize: 12,
-                  padding: 12,
-                  borderRadius: 8,
-                  background: "var(--lm-surface-secondary)",
-                  overflow: "auto",
-                  maxHeight: 260,
-                  margin: 0,
-                }}
-              >
-                {prettyPreview(pending.preview)}
-              </pre>
-            </>
-          ) : null}
+          <Divider style={{ margin: "14px 0" }} />
+          {readable ? (
+            <ReadablePreview preview={readable} technical={pending.preview} showHeadline={false} />
+          ) : (
+            <NoReadableChange technical={pending.preview} />
+          )}
         </DecisionScaffold>
       ) : (
         <Card>

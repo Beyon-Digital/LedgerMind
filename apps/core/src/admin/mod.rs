@@ -123,6 +123,10 @@ pub fn router() -> Router<AppState> {
         .route(&path("/tenants/{id}/suspend"), post(tenants::suspend))
         .route(&path("/tenants/{id}/reactivate"), post(tenants::reactivate))
         .route(
+            &path("/tenants/{id}/ai-usage"),
+            get(metrics::tenant_ai_usage_route),
+        )
+        .route(
             &path("/tenants/{id}/subscription"),
             put(subscriptions::put_for_tenant),
         )

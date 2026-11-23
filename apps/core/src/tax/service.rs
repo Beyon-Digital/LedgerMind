@@ -120,11 +120,14 @@ pub struct TaxedEntrySpec {
 #[derive(Debug, Clone, Serialize)]
 pub struct TaxReportRow {
     pub tax_code: String,
-    /// Sum of `base_amount` across postings in range.
+    /// The code's jurisdiction (`IN`, `US-CA`), null when none is recorded.
+    pub jurisdiction: Option<String>,
+    /// Signed sum of the taxable base across postings in range; lines that
+    /// reverse earlier tax count negatively.
     pub taxable_base: String,
-    /// Tax collected (`OUTPUT`).
+    /// Tax collected (`OUTPUT`), net of reversals.
     pub tax_collected: String,
-    /// Recoverable tax paid (`INPUT`).
+    /// Recoverable tax paid (`INPUT`), net of reversals.
     pub tax_paid: String,
     /// `collected − paid` — net payable for the period.
     pub net_payable: String,
@@ -524,6 +527,12 @@ pub fn expand_taxed_entry(
                         )
                     })?,
                 };
+                // Recoverable tax on a purchase posts to the component's input
+                // account when its pack declares one; amounts do not change.
+                let code = match direction {
+                    TaxDirection::Input => code.with_input_accounts(),
+                    TaxDirection::Output => code,
+                };
                 let mode = if code.inclusive {
                     TaxMode::Inclusive
                 } else {
@@ -549,6 +558,8 @@ pub fn expand_taxed_entry(
                         "code": comp.code,
                         "component": c.name,
                         "direction": direction.as_str(),
+                        // A hand-entered taxed journal is a forward entry.
+                        "reverses": false,
                         "base_amount": comp.base_amount,
                         "line_seq": base_line_seq,
                         "jurisdiction": jurisdiction,
@@ -589,94 +600,191 @@ pub fn expand_taxed_entry(
     })
 }
 
-/// Tax report over `tax_postings` — per code: taxable base, collected,
-/// paid, and net liability within `[start, end]` (YYYY-MM-DD or RFC3339).
+/// Which tax lines a report covers, besides its date range. Both filters are
+/// optional and combine: a line must match every filter that is set.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TaxReportFilters<'a> {
+    /// Only tax attributed to this tax registration (a uuid).
+    pub registration_id: Option<&'a str>,
+    /// Only tax in this jurisdiction (an id such as `IN` or `US-CA`).
+    pub jurisdiction: Option<&'a str>,
+}
+
+/// SQL for "this canonical tax line reverses earlier tax instead of adding to
+/// it": the explicit `reverses` marker, else the posting side. It is the SQL
+/// form of `documents::posting::effective_reverses`, the one rule the void
+/// mirror uses too.
+const CANONICAL_REVERSES_SQL: &str = "COALESCE((s.tax_snapshot->>'reverses')::boolean, \
+     CASE s.tax_snapshot->>'direction' \
+          WHEN 'OUTPUT' THEN s.debit_amount > 0 \
+          WHEN 'INPUT' THEN s.credit_amount > 0 \
+          ELSE FALSE END)";
+
+fn report_date(field: &str, raw: &str) -> Result<chrono::NaiveDate, TaxError> {
+    chrono::NaiveDate::parse_from_str(raw.trim(), "%Y-%m-%d").map_err(|_| {
+        TaxError::validation(
+            field,
+            format!("malformed date {raw:?}; expected YYYY-MM-DD"),
+        )
+    })
+}
+
+/// Tax report: per code, the taxable base, collected, paid and net payable
+/// within `[start, end]` (`YYYY-MM-DD`, both ends inclusive). See
+/// [`tax_report_tx`] for how amounts are signed and dated.
 pub async fn tax_report(
     registry: &DbRegistry,
     ctx: &TenantContext,
     range: &crate::accounting::ReportRange,
     registration_id: Option<&str>,
 ) -> Result<TaxReport, TaxError> {
+    let range = range.clone();
+    let registration_id = registration_id.map(str::to_string);
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            tax_report_tx(
+                tx,
+                &range,
+                &TaxReportFilters {
+                    registration_id: registration_id.as_deref(),
+                    jurisdiction: None,
+                },
+            )
+            .await
+        })
+    })
+    .await
+}
+
+/// The tax report inside an open tenant transaction.
+///
+/// On an activated tenant the report reads the tax attribution stored on each
+/// canonical journal line (`tax_snapshot`) and dates every line by its
+/// journal's accounting date. A line that reverses earlier tax (a credit
+/// note, a debit note, a void's mirror of a forward document) reduces the
+/// collected or paid tax and the taxable base instead of adding to them. The
+/// explicit `reverses` marker decides; a line posted before the marker existed
+/// is inferred from its posting side (output tax debited, input tax credited).
+/// A line without a jurisdiction of its own takes the jurisdiction of its tax
+/// code, which is unique per workspace. Nothing posted is rewritten.
+///
+/// A tenant that has not been activated still reads `tax_postings`, whose rows
+/// are all forward entries dated by their posting time (UTC).
+pub async fn tax_report_tx(
+    tx: &sea_orm::DatabaseTransaction,
+    range: &crate::accounting::ReportRange,
+    filters: &TaxReportFilters<'_>,
+) -> Result<TaxReport, TaxError> {
     let mut values: Vec<sea_orm::Value> = Vec::new();
     let mut clause = String::new();
-    if let Some(start) = &range.start {
-        let t = crate::accounting::reports::parse_date_bound(start, false)
-            .map_err(|e| TaxError::validation("start", e))?;
-        values.push(t.into());
-        clause.push_str(&format!(" AND posted_at >= ${}", values.len()));
+    let start = range
+        .start
+        .as_deref()
+        .map(|s| report_date("start", s))
+        .transpose()?;
+    let end = range
+        .end
+        .as_deref()
+        .map(|s| report_date("end", s))
+        .transpose()?;
+    if let (Some(start), Some(end)) = (start, end) {
+        if end < start {
+            return Err(TaxError::validation("end", "end is before start"));
+        }
     }
-    if let Some(end) = &range.end {
-        let t = crate::accounting::reports::parse_date_bound(end, true)
-            .map_err(|e| TaxError::validation("end", e))?;
-        values.push(t.into());
-        clause.push_str(&format!(" AND posted_at <= ${}", values.len()));
+    if let Some(start) = start {
+        values.push(start.into());
+        clause.push_str(&format!(" AND report_date >= ${}", values.len()));
     }
-    if let Some(reg) = registration_id.filter(|r| !r.trim().is_empty()) {
+    if let Some(end) = end {
+        values.push(end.into());
+        clause.push_str(&format!(" AND report_date <= ${}", values.len()));
+    }
+    if let Some(reg) = filters.registration_id.filter(|r| !r.trim().is_empty()) {
         uuid::Uuid::parse_str(reg.trim())
             .map_err(|_| TaxError::validation("registration_id", "not a uuid"))?;
         values.push(reg.trim().to_string().into());
         clause.push_str(&format!(" AND registration_id = ${}::uuid", values.len()));
     }
+    if let Some(jurisdiction) = filters
+        .jurisdiction
+        .map(str::trim)
+        .filter(|j| !j.is_empty())
+    {
+        if jurisdiction.chars().count() > 63 {
+            return Err(TaxError::validation(
+                "jurisdiction",
+                "at most 63 characters",
+            ));
+        }
+        values.push(jurisdiction.to_string().into());
+        clause.push_str(&format!(" AND jurisdiction = ${}", values.len()));
+    }
 
-    let rows = scoped(registry, ctx, move |tx| {
-        Box::pin(async move {
-            // HC03: on an activated tenant `tax_postings` is never written —
-            // the canonical runtime stores the same wire tax object verbatim
-            // as `tax_snapshot` on each book_journal_line. Decode it back into
-            // the tax_postings row shape (code, direction, base, per-line
-            // seq, registration) so the report's grouping/aggregates are
-            // byte-identical across lanes. No fallback: an activated tenant
-            // reads only its primary book.
-            let lane = crate::accounting::canonical::scope(tx)
-                .await
-                .map_err(db_err)?;
-            let tax_source = match lane {
-                crate::accounting::canonical::LaneScope::Legacy => {
-                    "tax_postings".to_string()
-                }
-                _ => format!(
-                    "(SELECT tax_snapshot->>'code' AS tax_code, \
-                            journal_id AS journal_entry_id, \
-                            COALESCE((tax_snapshot->>'line_seq')::int, 0) AS taxed_line_seq, \
-                            (tax_snapshot->>'base_amount')::numeric AS base_amount, \
-                            CASE WHEN debit_amount <> 0 THEN debit_amount \
-                                 ELSE credit_amount END AS tax_amount, \
-                            tax_snapshot->>'direction' AS direction, \
-                            NULLIF(tax_snapshot->>'registration_id', '')::uuid AS registration_id, \
-                            posted_at \
-                     FROM book_journal_lines \
-                     WHERE book_id = '{}' AND tax_snapshot IS NOT NULL) tax_postings",
-                    lane.canonical_book()
-                ),
-            };
-            // Each taxed input line posts one row per component carrying the
-            // same base — group by the line identity first so the base counts
-            // once per (entry, line), then aggregate per code.
-            crate::db::observe::query_all(tx, Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                format!(
-                    "SELECT tax_code, \
-                            SUM(base)::text AS taxable_base, \
-                            COALESCE(SUM(collected), 0)::text AS collected, \
-                            COALESCE(SUM(paid), 0)::text AS paid \
-                     FROM ( \
-                       SELECT tax_code, journal_entry_id, taxed_line_seq, \
-                              MAX(base_amount) AS base, \
-                              COALESCE(SUM(tax_amount) FILTER (WHERE direction = 'OUTPUT'), 0) AS collected, \
-                              COALESCE(SUM(tax_amount) FILTER (WHERE direction = 'INPUT'), 0) AS paid \
-                       FROM {tax_source} \
-                       WHERE TRUE {clause} \
-                       GROUP BY tax_code, journal_entry_id, taxed_line_seq \
-                     ) per_line \
-                     GROUP BY tax_code ORDER BY tax_code"
-                ),
-                values,
-            ))
-            .await
-            .map_err(db_err)
-        })
-    })
-    .await?;
+    // HC03: on an activated tenant `tax_postings` is never written; the
+    // canonical runtime stores the same wire tax object verbatim as
+    // `tax_snapshot` on each book_journal_line. Decode it back into the
+    // tax_postings row shape (code, direction, base, per-line seq,
+    // registration) plus the sign and the date the report needs. No
+    // fallback: an activated tenant reads only its primary book.
+    let lane = crate::accounting::canonical::scope(tx)
+        .await
+        .map_err(db_err)?;
+    let tax_source = match lane {
+        crate::accounting::canonical::LaneScope::Legacy => "(SELECT tax_code, \
+                    journal_entry_id, taxed_line_seq, base_amount, tax_amount, direction, \
+                    registration_id, NULLIF(jurisdiction, '') AS jurisdiction, \
+                    (posted_at AT TIME ZONE 'UTC')::date AS report_date, 1 AS sign \
+             FROM tax_postings) tax_postings"
+            .to_string(),
+        _ => format!(
+            "(SELECT s.tax_snapshot->>'code' AS tax_code, \
+                    s.journal_id AS journal_entry_id, \
+                    COALESCE((s.tax_snapshot->>'line_seq')::int, 0) AS taxed_line_seq, \
+                    (s.tax_snapshot->>'base_amount')::numeric AS base_amount, \
+                    s.debit_amount + s.credit_amount AS tax_amount, \
+                    s.tax_snapshot->>'direction' AS direction, \
+                    NULLIF(s.tax_snapshot->>'registration_id', '')::uuid AS registration_id, \
+                    COALESCE(NULLIF(s.tax_snapshot->>'jurisdiction', ''), \
+                             NULLIF(tc.jurisdiction, '')) AS jurisdiction, \
+                    s.accounting_date AS report_date, \
+                    CASE WHEN {CANONICAL_REVERSES_SQL} THEN -1 ELSE 1 END AS sign \
+             FROM book_journal_lines s \
+             LEFT JOIN tax_codes tc ON tc.code = s.tax_snapshot->>'code' \
+             WHERE s.book_id = '{}' AND s.tax_snapshot IS NOT NULL) tax_postings",
+            lane.canonical_book()
+        ),
+    };
+    // Each taxed input line posts one row per component carrying the same
+    // base: group by the line identity first so the base counts once per
+    // (entry, line), then aggregate per code. The components of one line all
+    // reverse or none does, so the line's sign is its most negative one.
+    let rows = crate::db::observe::query_all(
+        tx,
+        Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            format!(
+                "SELECT tax_code, MAX(jurisdiction) AS jurisdiction, \
+                        SUM(base)::text AS taxable_base, \
+                        COALESCE(SUM(collected), 0)::text AS collected, \
+                        COALESCE(SUM(paid), 0)::text AS paid \
+                 FROM ( \
+                   SELECT tax_code, journal_entry_id, taxed_line_seq, \
+                          MIN(sign) * MAX(base_amount) AS base, \
+                          MAX(jurisdiction) AS jurisdiction, \
+                          COALESCE(SUM(sign * tax_amount) FILTER (WHERE direction = 'OUTPUT'), 0) AS collected, \
+                          COALESCE(SUM(sign * tax_amount) FILTER (WHERE direction = 'INPUT'), 0) AS paid \
+                   FROM {tax_source} \
+                   WHERE TRUE {clause} \
+                   GROUP BY tax_code, journal_entry_id, taxed_line_seq \
+                 ) per_line \
+                 GROUP BY tax_code ORDER BY tax_code"
+            ),
+            values,
+        ),
+    )
+    .await
+    .map_err(db_err)?;
 
     let parse_money = |o: Option<String>| {
         o.and_then(|s| s.parse::<Decimal>().ok())
@@ -688,6 +796,8 @@ pub async fn tax_report(
     let mut total_paid = Decimal::ZERO;
     for r in &rows {
         let tax_code: String = r.try_get("", "tax_code").map_err(db::routing::db_err)?;
+        let jurisdiction: Option<String> =
+            r.try_get("", "jurisdiction").map_err(db::routing::db_err)?;
         let base = parse_money(r.try_get("", "taxable_base").map_err(db::routing::db_err)?);
         let collected = parse_money(r.try_get("", "collected").map_err(db::routing::db_err)?);
         let paid = parse_money(r.try_get("", "paid").map_err(db::routing::db_err)?);
@@ -695,6 +805,7 @@ pub async fn tax_report(
         total_paid += paid;
         out_rows.push(TaxReportRow {
             tax_code,
+            jurisdiction,
             taxable_base: crate::render::format_money(&base),
             tax_collected: crate::render::format_money(&collected),
             tax_paid: crate::render::format_money(&paid),
@@ -728,6 +839,8 @@ mod tests {
                 name: "T".into(),
                 rate: "18".into(),
                 account_number: "2100".into(),
+                input_account_number: None,
+                offset_account_number: None,
                 compound: false,
             }],
             is_active: true,

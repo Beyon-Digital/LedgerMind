@@ -35,6 +35,16 @@ export type {
   StatementSource,
 } from "./documents";
 export { copilotApi } from "./copilot";
+export {
+  triggerKindWords,
+  triggerStartedText,
+  triggerMessageText,
+  triggerFailureWords,
+  triggerRunAttention,
+  TRIGGER_RUN_TITLE,
+  TRIGGER_RUN_WINDOW_DAYS,
+} from "./copilot-triggers";
+export type { TriggerRunAttention } from "./copilot-triggers";
 export { SseFrameParser, subscribeRunEvents } from "./sse";
 export type { RunEventHandlers } from "./sse";
 export {
@@ -50,6 +60,48 @@ export * from "./copilot-types";
 export { sha256Hex, commandIdempotencyKey } from "./idempotency";
 export { financeV2Api, financeV2, unwrapV2Read } from "./finance-v2";
 export { taxV2Api } from "./tax-v2";
+export {
+  taxDateLabel,
+  ratesInWords,
+  codeWithRates,
+  taxSourceView,
+  taxSourceLabel,
+  notTaxableWords,
+  unresolvedWords,
+  canChangeLineTax,
+  parseTaxRefusal,
+  findTaxRefusal,
+  refusalSentence,
+  refusalAction,
+  describeTaxRefusal,
+  GST_STATES,
+  stateLabel,
+  placeWords,
+  headerPlace,
+  REASON_MAX,
+  choiceValue,
+  parseChoiceValue,
+  choiceModel,
+  reasonRequired,
+  reasonError,
+  carriedLineFields,
+  lineSetPayload,
+  codeWordsOf,
+} from "./line-tax";
+export type {
+  StoredDocumentLine,
+  TaxSourceIcon,
+  TaxSourceView,
+  TaxRefusalKind,
+  TaxRefusal,
+  RefusalContext,
+  RefusalAction,
+  DescribedRefusal,
+  HeaderPlace,
+  LineChoice,
+  ChoiceOption,
+  ChoiceModel,
+} from "./line-tax";
 export type {
   TaxEntityKind,
   TaxRuleComponent,
@@ -62,9 +114,20 @@ export type {
   TaxProfile,
   TaxPreviewQuery,
   TaxPreviewResult,
+  TaxAccountRole,
   TaxPack,
   TaxRegistration,
   EnableTaxRegistrationInput,
+  TaxReportQuery,
+  TaxReportRow,
+  TaxReport,
+  DocumentTaxSource,
+  DocumentTaxCodeOption,
+  DocumentPlaceOfSupply,
+  DraftLineTax,
+  DraftTaxHeader,
+  DraftTaxPreviewLine,
+  DraftTaxPreview,
 } from "./tax-v2";
 export type {
   CommandReceipt,
@@ -87,8 +150,140 @@ export type {
   FiscalPeriodRead,
   AccountRead,
   JournalRead,
+  JournalReverseInput,
   WatermarkRead,
 } from "./finance-v2";
+export {
+  readableChangeV2,
+  readableView,
+  ruleWords,
+  approvalWords,
+} from "./readable";
+export type {
+  ReadableChangeV2,
+  ReadableView,
+  ReadableChangeEntry,
+  ReadableAccounts,
+  ReadableAccountLine,
+  ReadableTax,
+  ReadableTaxByCode,
+  ReadableLineV2,
+  ReadableModelText,
+  TaxRole,
+  RuleWords,
+  ApprovalWords,
+} from "./readable";
+export { AI_ACTIVITY_CHANNELS, AI_ACTIVITY_OUTCOMES } from "./activity";
+export type {
+  AgentActivityAcknowledgeInput,
+  AgentActivityAcknowledgeResult,
+  AgentActivityUndoInput,
+  AgentActivityUndoResult,
+  AiActivityChannel,
+  AiActivityEntry,
+  AiActivityKind,
+  AiActivityOutcome,
+  AiActivityPage,
+  AiActivityParams,
+  DoneForYouAction,
+  DoneForYouItem,
+  DoneForYouPage,
+  DoneForYouPerson,
+  DoneForYouRecord,
+  DoneForYouState,
+  DoneForYouUndo,
+} from "./activity";
+export { COMING_UP_KINDS } from "./autonomy";
+export type {
+  AppliablePreset,
+  ApplyPresetInput,
+  ApplyPresetResult,
+  Autonomy,
+  AutonomyPreset,
+  AutonomyRule,
+  ComingUpItem,
+  ComingUpKind,
+  ComingUpPage,
+} from "./autonomy";
+export type { InboxState, MarkSeenInput, MarkSeenResult } from "./inbox";
+export type {
+  AgentSuggestionRejectInput,
+  AgentSuggestionRejectResult,
+  NeedAction,
+  NeedDecide,
+  NeedItem,
+  NeedKind,
+  NeedOpen,
+  NeedRecordRef,
+  NeedWaiting,
+  NeedsYouPage,
+} from "./needs-you";
+export {
+  ANY_FILTER,
+  CHANNEL_LABELS,
+  CHANNEL_OPTIONS,
+  OUTCOME_LABELS,
+  OUTCOME_OPTIONS,
+  absoluteWhen,
+  asDoneItem,
+  channelFilter,
+  channelLabel,
+  outcomeFilter,
+  outcomeTone,
+  rangeError,
+  undoNote,
+} from "./activity-words";
+export type { FilterOption } from "./activity-words";
+export {
+  actCopy,
+  applyRefusal,
+  canonicalCap,
+  capError,
+  changedLine,
+  confirmWords,
+  hasNoActivePolicy,
+} from "./autonomy-words";
+export type { PresetChoice, PresetRefusal } from "./autonomy-words";
+export { dayHeading, groupByDay } from "./coming-up-words";
+export {
+  compensationRecord,
+  dateInOpenPeriod,
+  dayBefore,
+  itemTitle,
+  lacksPermission,
+  memberName,
+  openBounds,
+  openPeriodsWords,
+  openableRecord,
+  orderForReview,
+  personName,
+  standing,
+  undoRefusal,
+  undoSentence,
+} from "./done-for-you-words";
+export type { MemberName, OpenPeriod, UndoRefusal } from "./done-for-you-words";
+export {
+  MAX_LABEL,
+  RECORD_KINDS,
+  contextRefOf,
+  contextSearch,
+  isRecordKind,
+  recordFromParams,
+  recordFromSearch,
+  recordKey,
+  recordKindWords,
+  recordLabel,
+} from "./copilot-record";
+export type { RecordKind, RecordRef } from "./copilot-record";
+export {
+  PERMISSION_TEXT,
+  decisionErrorText,
+  describePayload,
+  formatAmount,
+  needWhen,
+  relativeWords,
+} from "./surface-words";
+export type { DescribedField } from "./surface-words";
 export * from "./gst";
 export * from "./gmail";
 

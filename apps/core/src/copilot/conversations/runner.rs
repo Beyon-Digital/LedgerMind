@@ -31,8 +31,11 @@ use uuid::Uuid;
 use crate::auth::TenantContext;
 use crate::copilot::capabilities;
 use crate::copilot::conversations::attachments;
+use crate::copilot::conversations::dispatch::{self, Dispatch};
 use crate::copilot::conversations::fanout::Fanout;
+use crate::copilot::conversations::record_context;
 use crate::copilot::conversations::store;
+use crate::copilot::conversations::stream;
 use crate::copilot::conversations::types::{error_code, event, *};
 use crate::copilot::errors::CopilotStoreError;
 use crate::copilot::{lm, tools};
@@ -58,6 +61,23 @@ pub fn effective_token_budget(requested: Option<i64>) -> i64 {
         .unwrap_or(DEFAULT_TOKEN_BUDGET)
         .clamp(1, MAX_TOKEN_BUDGET)
 }
+
+/// How a run stops when it could not get a model: `None` when it has one
+/// (`outcome` is `None`), otherwise `model_not_configured` with the wording
+/// that names where to act, for a process whose
+/// [`crate::local::LOCAL_MODE_ENV`] holds `local`.
+pub fn resolve_failure(
+    outcome: Option<lm::ResolveFailure>,
+    local: Option<&str>,
+) -> Option<(&'static str, &'static str)> {
+    outcome.map(|failure| {
+        (
+            error_code::MODEL_NOT_CONFIGURED,
+            lm::resolve_failure_detail_for(failure, local),
+        )
+    })
+}
+
 /// Hard input bounds — a run row and its model context are sized by these,
 /// so they must be bounded before storage (SEC: unbounded run input).
 const MAX_MESSAGE_CHARS: usize = 8_000;
@@ -86,14 +106,27 @@ impl std::fmt::Display for RunError {
     }
 }
 
+/// Where an engine reads the provider settings each run resolves its model
+/// from; `None` means no provider is configured.
+pub type LmSettingsSource = Arc<dyn Fn() -> Option<lm::LMSettings> + Send + Sync>;
+
+/// The process's settings: the admin console's platform default, otherwise
+/// the environment.
+fn process_lm_settings() -> Option<lm::LMSettings> {
+    lm::effective_lm_settings().ok()
+}
+
 /// The run engine — one per process, shared across requests.
 pub struct RunnerEngine {
     registry: Arc<DbRegistry>,
     media_backend: Option<Arc<MediaBackend>>,
     fanout: Fanout,
-    /// Test/mock seam: a scripted LM. `None` resolves the provider from env
-    /// per run (provider-neutral — no process-global LM).
+    /// Test/mock seam: a scripted LM. `None` resolves the provider from
+    /// `lm_settings` per run (provider-neutral — no process-global LM).
     lm_override: Option<dsir::LM>,
+    /// Where provider settings come from when no LM was injected: the
+    /// process's by default.
+    lm_settings: LmSettingsSource,
     /// Process boot instant — recovery only sweeps rows older than this.
     booted_at: DateTime<Utc>,
     /// Tenant schemas already swept by restart recovery this process.
@@ -116,10 +149,19 @@ impl RunnerEngine {
             media_backend,
             fanout,
             lm_override: None,
+            lm_settings: Arc::new(process_lm_settings),
             booted_at: Utc::now(),
             recovered: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             reach_tools: reach::registry::all_tools().to_vec(),
         }
+    }
+
+    /// Read provider settings from `source` instead of the process's (a test
+    /// seam: a worker test configures or removes a provider for one engine
+    /// without touching the process environment or the platform default).
+    pub fn with_lm_settings(mut self, source: LmSettingsSource) -> Self {
+        self.lm_settings = source;
+        self
     }
 
     /// Replace the reach tools (a test seam; production uses the registry).
@@ -135,6 +177,100 @@ impl RunnerEngine {
 
     pub fn fanout(&self) -> Fanout {
         self.fanout.clone()
+    }
+
+    /// Expire the due proposals of one entity's trigger runs, in the caller's
+    /// task (the worker lane's per-pass sweep). Each expiry commits the
+    /// proposal's end, the run's resume and the continuation `agent.run` job
+    /// together; nothing is spawned. Returns how many expired.
+    pub async fn sweep_expired_trigger_runs(
+        &self,
+        ctx: &TenantContext,
+        entity_id: Uuid,
+    ) -> Result<usize, CopilotStoreError> {
+        let work = store::sweep_expired_proposals_in(
+            &self.registry,
+            ctx,
+            store::SweepScope::TriggerRunsOf(entity_id),
+        )
+        .await?;
+        for item in &work {
+            for event in &item.events {
+                self.fanout.publish(event);
+            }
+        }
+        Ok(work.len())
+    }
+
+    /// Fail a live run atomically with its `run.failed` event and publish it
+    /// (the worker lane's way to end a run it will not or cannot continue).
+    /// Returns whether this call ended it; a run already terminal is left as it
+    /// is and nothing is emitted.
+    pub async fn fail_run(
+        &self,
+        ctx: &TenantContext,
+        run_id: Uuid,
+        code: &'static str,
+        detail: &str,
+    ) -> Result<bool, CopilotStoreError> {
+        match store::fail_run_with_event(&self.registry, ctx, run_id, code, detail).await? {
+            Some((_run, event)) => {
+                self.fanout.publish(&event);
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Fail a run a worker segment left stranded (`queued` or `running` with no
+    /// `run.resumed` after `segment_start_sequence`) and publish the event.
+    /// Returns whether this call ended it; a run that was parked, finished or
+    /// resumed by a person in the meantime is left to whoever owns it now.
+    pub async fn fail_stranded_run(
+        &self,
+        ctx: &TenantContext,
+        run_id: Uuid,
+        segment_start_sequence: i64,
+        code: &'static str,
+        detail: &str,
+    ) -> Result<bool, CopilotStoreError> {
+        match store::fail_stranded_run_with_event(
+            &self.registry,
+            ctx,
+            run_id,
+            segment_start_sequence,
+            code,
+            detail,
+        )
+        .await?
+        {
+            Some((_run, event)) => {
+                self.fanout.publish(&event);
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Cancel a live run with `reason` on its `run.cancelled` event and publish
+    /// it. Returns whether the run is now cancelled.
+    pub async fn cancel_run_for(
+        &self,
+        ctx: &TenantContext,
+        run_id: Uuid,
+        reason: &str,
+    ) -> Result<bool, CopilotStoreError> {
+        match store::cancel_run_with_reason(&self.registry, ctx, run_id, reason).await? {
+            store::CancelOutcome::Cancelled(_run, event) => {
+                self.fanout.publish(&event);
+                Ok(true)
+            }
+            store::CancelOutcome::WriteInProgress(_run, event) => {
+                self.fanout.publish(&event);
+                Ok(false)
+            }
+            store::CancelOutcome::NotFound => Ok(false),
+        }
     }
 
     /// Lazy proposal-expiry sweep for this tenant schema — parked runs
@@ -156,8 +292,9 @@ impl RunnerEngine {
         conversation_id: Uuid,
         request: StartRunRequest,
     ) -> Result<Run, StartError> {
-        let mode = RunMode::parse(request.mode.as_deref().unwrap_or("ask"))
-            .ok_or_else(|| StartError::Invalid("mode must be ask|analyze|act".into()))?;
+        // The run's mode and profile come from the request's own fields, before and
+        // apart from anything about context (requirement 7.6).
+        let RunShape { mode, profile } = run_shape(&request)?;
         let text = request.message.trim().to_string();
         if text.is_empty() {
             return Err(StartError::Invalid("message must not be empty".into()));
@@ -170,8 +307,8 @@ impl RunnerEngine {
         // Refs are typed at the boundary (malformed shapes never reach
         // here); what remains is the item/byte bound, checked on the
         // canonical stored form.
-        let context_refs = serde_json::to_value(request.context_refs.unwrap_or_default())
-            .unwrap_or_else(|_| json!([]));
+        let refs = request.context_refs.unwrap_or_default();
+        let context_refs = serde_json::to_value(&refs).unwrap_or_else(|_| json!([]));
         let attachment_ids = serde_json::to_value(request.attachment_ids.unwrap_or_default())
             .unwrap_or_else(|_| json!([]));
         for (field, value) in [
@@ -192,6 +329,13 @@ impl RunnerEngine {
                 )));
             }
         }
+
+        // Records of a resolvable kind must be real, visible records of this
+        // workspace the caller may read; refs of any other kind are audit-only.
+        // Checked before any run row exists, and it returns data only: nothing
+        // below reads it, so context cannot choose the run's mode, profile or
+        // tools (requirement 7.6).
+        record_context::validate(&self.registry, ctx, &refs).await?;
 
         // Attachments must be real, visible media of this workspace, and the
         // caller must be allowed to read media at all. Checked before any run
@@ -219,7 +363,7 @@ impl RunnerEngine {
             .map(str::trim)
             .filter(|m| !m.is_empty())
         {
-            let settings = lm::effective_lm_settings().map_err(|_| {
+            let settings = (self.lm_settings)().ok_or_else(|| {
                 StartError::Invalid("model_id requires a configured LM provider".into())
             })?;
             if !lm::catalog_model_ids(&settings)
@@ -231,25 +375,6 @@ impl RunnerEngine {
                 ));
             }
         }
-
-        // A profile binds reach tools: it must be a declared profile with a
-        // reach grant, in act mode. Anything else is refused, never ignored.
-        let profile =
-            match request
-                .profile
-                .as_deref()
-                .map(str::trim)
-                .filter(|p| !p.is_empty())
-            {
-                None => None,
-                Some(p) => match ReachBinding::from_run(Some(p), mode) {
-                    Some(binding) if mode == RunMode::Act => Some(binding.profile_id.to_string()),
-                    _ => return Err(StartError::Invalid(
-                        "profile must be a declared agent profile with write access, in act mode"
-                            .into(),
-                    )),
-                },
-            };
 
         self.sweep_expired_once(ctx);
 
@@ -341,6 +466,9 @@ impl RunnerEngine {
         let run = store::get_run(registry, ctx, run_id)
             .await
             .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?;
+        // Each assistant message records the model that served its turn (the
+        // run's `model_id` is only the client's selector, possibly NULL).
+        let served_model = lm::model_label(lm);
 
         // Terminal or foreign → nothing to do.
         if run.status.is_terminal() {
@@ -397,8 +525,39 @@ impl RunnerEngine {
         // Phase 2b: reach tools come ONLY from the profile persisted on the run
         // row, filtered by the same predicate that gates staging and execution.
         let binding = ReachBinding::from_run(run.profile.as_deref(), run.mode);
-        if let Some(b) = &binding {
-            specs.extend(reach::gate::specs_for(b, reach_tools, &ctx.scopes));
+        // Phase 2c: a triggered run is offered only read-only tools and the one
+        // reach group its kind may stage from; every other write spec (for
+        // example submit_journal_entry) is dropped. The same kind bounds what
+        // may be staged below.
+        let trigger_kind = run
+            .trigger_kind
+            .filter(|_| run.origin == RunOrigin::Trigger);
+        match run.origin {
+            RunOrigin::Chat => {
+                if let Some(b) = &binding {
+                    specs.extend(reach::gate::specs_for(b, reach_tools, &ctx.scopes));
+                }
+            }
+            RunOrigin::Trigger => {
+                let Some(kind) = trigger_kind else {
+                    return fail_run(
+                        registry,
+                        ctx,
+                        fanout,
+                        run_id,
+                        error_code::INTERNAL,
+                        "a trigger run has no trigger kind",
+                    )
+                    .await;
+                };
+                specs = dispatch::trigger_tool_filter(
+                    kind,
+                    specs,
+                    reach_tools,
+                    binding.as_ref(),
+                    &ctx.scopes,
+                );
+            }
         }
         let adapters: Vec<Arc<dyn rig::tool::ToolDyn>> = specs
             .iter()
@@ -442,33 +601,56 @@ impl RunnerEngine {
             }
 
             // The deadline bounds EACH provider call, not just the pre-loop
-            // check — a hung or slow call can't outlive it.
-            let call = lm.call_with_tool_loop_mode(
+            // check — a hung or slow call can't outlive it. The call streams:
+            // text goes to a consumer that writes coalesced `message.delta`
+            // events (durable, sequenced) while the call is in flight.
+            let (delta_tx, delta_rx) =
+                tokio::sync::mpsc::channel::<String>(stream::CHANNEL_CAPACITY);
+            let consumer = tokio::spawn(stream::pump(
+                delta_rx,
+                stream::FLUSH_INTERVAL,
+                stream::FLUSH_BYTES,
+                delta_sink(registry, ctx, fanout, run_id, steps),
+            ));
+            let call = lm.stream_with_tool_loop_mode(
                 chat.clone(),
                 adapters.clone(),
                 dsir::ToolLoopMode::CallerManaged,
+                delta_tx,
             );
-            let response = match run.deadline {
-                Some(deadline) => {
-                    let remaining = (deadline - Utc::now())
-                        .to_std()
-                        .unwrap_or(std::time::Duration::ZERO);
-                    match tokio::time::timeout(remaining, call).await {
-                        Ok(result) => result,
-                        Err(_) => {
-                            return fail_run(
-                                registry,
-                                ctx,
-                                fanout,
-                                run_id,
-                                error_code::DEADLINE_EXCEEDED,
-                                "run deadline exceeded",
-                            )
-                            .await;
-                        }
-                    }
+            let remaining = run.deadline.map(|deadline| {
+                (deadline - Utc::now())
+                    .to_std()
+                    .unwrap_or(std::time::Duration::ZERO)
+            });
+            // Per-turn drain: the consumer's final flush lands BEFORE anything
+            // else is persisted for this turn, so every delta of the turn
+            // sorts below this turn's tool, proposal, completion and terminal
+            // events.
+            let response = match finish_turn(call, remaining, consumer).await {
+                TurnEnd::Finished(result) => result,
+                TurnEnd::ConsumerFailed => {
+                    return fail_run(
+                        registry,
+                        ctx,
+                        fanout,
+                        run_id,
+                        error_code::PROVIDER_UNAVAILABLE,
+                        "streaming consumer failed",
+                    )
+                    .await;
                 }
-                None => call.await,
+                TurnEnd::DeadlineExceeded => {
+                    return fail_run(
+                        registry,
+                        ctx,
+                        fanout,
+                        run_id,
+                        error_code::DEADLINE_EXCEEDED,
+                        "run deadline exceeded",
+                    )
+                    .await;
+                }
             }
             .map_err(|e| {
                 RunError::new(
@@ -478,11 +660,16 @@ impl RunnerEngine {
             })?;
             chat = response.chat.clone();
 
-            // Budget covers the run's CUMULATIVE usage, persisted per call.
-            let tokens_used =
-                store::add_tokens_used(registry, ctx, run_id, response.usage.total_tokens as i64)
-                    .await
-                    .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?;
+            // Budget covers the run's CUMULATIVE usage, persisted per call
+            // with its prompt/completion split (requirement 5.1).
+            let tokens_used = store::add_usage(
+                registry,
+                ctx,
+                run_id,
+                store::UsageDelta::from_lm(&response.usage),
+            )
+            .await
+            .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?;
             if let Some(budget) = run.token_budget {
                 if tokens_used > budget {
                     return fail_run(
@@ -526,7 +713,7 @@ impl RunnerEngine {
                         content: json!({"type": "text", "text": text}),
                         context_refs: json!([]),
                         attachment_ids: json!([]),
-                        model_id: run.model_id.clone(),
+                        model_id: Some(served_model.clone()),
                     },
                 )
                 .await
@@ -535,7 +722,7 @@ impl RunnerEngine {
                     fanout.publish(&message_event);
                     fanout.publish(&completed_event);
                     let _ = message;
-                    maybe_refresh_summary(registry, ctx, lm, run.conversation_id).await;
+                    maybe_refresh_summary(registry, ctx, lm, run_id, run.conversation_id).await;
                 }
                 // CAS lost → a cancel won during inference; it already
                 // committed run.cancelled — nothing more to emit.
@@ -594,7 +781,7 @@ impl RunnerEngine {
                     }),
                     context_refs: json!([]),
                     attachment_ids: json!([]),
-                    model_id: run.model_id.clone(),
+                    model_id: Some(served_model.clone()),
                 };
 
                 // Dispatch against the MODE-FILTERED spec list — a model can
@@ -610,6 +797,8 @@ impl RunnerEngine {
                         t.name() == name.as_str()
                             && reach::gate::check(b, *t).is_ok()
                             && ctx.scopes.iter().any(|s| s == t.required_scope())
+                            && trigger_kind
+                                .is_none_or(|kind| dispatch::trigger_reach_permits(kind, *t))
                     })
                 });
                 let reach_stage = match (&binding, reach_tool) {
@@ -628,7 +817,7 @@ impl RunnerEngine {
                             ctx,
                             staged,
                             b,
-                            crate::finance::copilot::act_gate::Origin::Human,
+                            dispatch::stage_origin(run.origin),
                         )
                         .await
                         {
@@ -764,7 +953,7 @@ impl RunnerEngine {
                                         }),
                                         context_refs: json!([]),
                                         attachment_ids: json!([]),
-                                        model_id: run.model_id.clone(),
+                                        model_id: Some(served_model.clone()),
                                     },
                                     denied_result_message: store::NewMessage {
                                         run_id: Some(run_id),
@@ -914,6 +1103,7 @@ impl RunnerEngine {
             media_backend: self.media_backend.clone(),
             fanout: self.fanout.clone(),
             lm_override: self.lm_override.clone(),
+            lm_settings: self.lm_settings.clone(),
             ctx,
             booted_at: self.booted_at,
             reach_tools: self.reach_tools.clone(),
@@ -1030,6 +1220,7 @@ impl RunnerEngine {
                         won.tool_call_id,
                         json!({"error": "denied", "scope": required}),
                         provider_call_id,
+                        dispatch::Event::Approve,
                     )
                     .await?;
                 return Err(ResolveError::Denied(required.to_string()));
@@ -1116,6 +1307,7 @@ impl RunnerEngine {
                     claimed.tool_call_id,
                     result_payload,
                     provider_call_id,
+                    dispatch::Event::Approve,
                 )
                 .await?;
         } else {
@@ -1129,6 +1321,7 @@ impl RunnerEngine {
                     won.tool_call_id,
                     json!({"error": "rejected_by_user"}),
                     provider_call_id,
+                    dispatch::Event::Reject,
                 )
                 .await?;
         }
@@ -1163,6 +1356,18 @@ async fn invoke_proposal(
         if let Err(e) = reach::gate::check(&binding, reach_tool) {
             return Err(tools::ToolError::Service(format!("refused: {e}")));
         }
+        // A triggered run may only execute what its kind may stage, whatever
+        // was parked: the origin and kind come from the RUN ROW.
+        if let Some(kind) = run
+            .trigger_kind
+            .filter(|_| run.origin == RunOrigin::Trigger)
+        {
+            if !dispatch::trigger_reach_permits(kind, reach_tool) {
+                return Err(tools::ToolError::Service(
+                    "refused: the trigger may not run this tool".to_string(),
+                ));
+            }
+        }
         let parked = tools::ParkedBinding::from_target(target);
         return tools::invoke_reach(
             registry,
@@ -1172,6 +1377,7 @@ async fn invoke_proposal(
             payload,
             parked.as_ref(),
             execution_id,
+            dispatch::execute_origin(run.origin),
         )
         .await;
     }
@@ -1309,6 +1515,7 @@ async fn maybe_refresh_summary(
     registry: &DbRegistry,
     ctx: &TenantContext,
     lm: &dsir::LM,
+    run_id: Uuid,
     conversation_id: Uuid,
 ) {
     let Ok(count) = store::message_count(registry, ctx, conversation_id).await else {
@@ -1381,6 +1588,18 @@ async fn maybe_refresh_summary(
         let Ok(resp) = lm.call(chat, vec![]).await else {
             return;
         };
+        // The fold is metered on the run that triggered it (no budget check:
+        // the run has already completed).
+        if let Err(error) = store::add_usage(
+            registry,
+            ctx,
+            run_id,
+            store::UsageDelta::from_lm(&resp.usage),
+        )
+        .await
+        {
+            tracing::warn!(%run_id, %error, "summary fold usage was not recorded");
+        }
         let summary = resp.output.text_content().trim().to_string();
         if summary.is_empty() {
             return;
@@ -1415,6 +1634,85 @@ fn truncate(s: &str, max: usize) -> String {
             end -= 1;
         }
         format!("{}…", &s[..end])
+    }
+}
+
+/// How one streamed provider call ended.
+#[derive(Debug)]
+enum TurnEnd<T> {
+    /// The call returned (its own success or failure) and the consumer drained.
+    Finished(T),
+    /// The run deadline dropped the call mid-stream; the consumer drained.
+    DeadlineExceeded,
+    /// The delta consumer task panicked or was aborted.
+    ConsumerFailed,
+}
+
+/// Await one streamed provider call under the run deadline, then wait for the
+/// delta consumer's final flush. The call owns the channel's sender, so once
+/// it has finished, failed or been dropped on the deadline the channel is
+/// closed and the consumer ends; awaiting it here means every delta of the
+/// turn is persisted before anything else for the turn.
+async fn finish_turn<T>(
+    call: impl std::future::Future<Output = T>,
+    remaining: Option<std::time::Duration>,
+    consumer: tokio::task::JoinHandle<()>,
+) -> TurnEnd<T> {
+    let outcome = match remaining {
+        Some(remaining) => tokio::time::timeout(remaining, call).await.ok(),
+        None => Some(call.await),
+    };
+    if consumer.await.is_err() {
+        return TurnEnd::ConsumerFailed;
+    }
+    match outcome {
+        Some(result) => TurnEnd::Finished(result),
+        None => TurnEnd::DeadlineExceeded,
+    }
+}
+
+/// The consumer's sink for one model turn: append a coalesced batch as a
+/// `message.delta` event, only while the run is still `running`, and publish
+/// it. A batch that cannot be written (the run left `running` under another
+/// actor, or the write failed) stops the turn's deltas: skipping one would
+/// leave a gap in the text a client joins. The durable assistant message
+/// still carries the whole answer.
+fn delta_sink(
+    registry: &Arc<DbRegistry>,
+    ctx: &TenantContext,
+    fanout: &Fanout,
+    run_id: Uuid,
+    turn: i32,
+) -> impl FnMut(String) -> std::pin::Pin<Box<dyn std::future::Future<Output = stream::Flush> + Send>>
+{
+    let registry = Arc::clone(registry);
+    let ctx = ctx.clone();
+    let fanout = fanout.clone();
+    move |delta: String| {
+        let registry = Arc::clone(&registry);
+        let ctx = ctx.clone();
+        let fanout = fanout.clone();
+        Box::pin(async move {
+            match store::append_run_event_if_running(
+                &registry,
+                &ctx,
+                run_id,
+                event::MESSAGE_DELTA,
+                json!({"delta": delta, "turn": turn}),
+            )
+            .await
+            {
+                Ok(Some(event)) => {
+                    fanout.publish(&event);
+                    stream::Flush::Continue
+                }
+                Ok(None) => stream::Flush::Stop,
+                Err(e) => {
+                    tracing::warn!(%run_id, error = %e, "message.delta append failed; streaming stops for this turn");
+                    stream::Flush::Stop
+                }
+            }
+        })
     }
 }
 
@@ -1455,6 +1753,40 @@ async fn fail_run(
     Err(err)
 }
 
+/// What fixes how a run behaves: its mode and its profile, read from the
+/// request's own fields. Context refs are not an input, so they cannot change
+/// either (requirement 7.6, property 26).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunShape {
+    pub mode: RunMode,
+    /// A profile binds reach tools: it must be a declared profile with a reach
+    /// grant, in act mode. Anything else is refused, never ignored.
+    pub profile: Option<String>,
+}
+
+pub fn run_shape(request: &StartRunRequest) -> Result<RunShape, StartError> {
+    let mode = RunMode::parse(request.mode.as_deref().unwrap_or("ask"))
+        .ok_or_else(|| StartError::Invalid("mode must be ask|analyze|act".into()))?;
+    let profile = match request
+        .profile
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        None => None,
+        Some(p) => match ReachBinding::from_run(Some(p), mode) {
+            Some(binding) if mode == RunMode::Act => Some(binding.profile_id.to_string()),
+            _ => {
+                return Err(StartError::Invalid(
+                    "profile must be a declared agent profile with write access, in act mode"
+                        .into(),
+                ))
+            }
+        },
+    };
+    Ok(RunShape { mode, profile })
+}
+
 /// Rebuild the provider-visible chat from durable messages + summary.
 /// Tool-call/tool-result turns round-trip through their JSONB payloads so a
 /// resumed run presents the provider a legal history.
@@ -1479,15 +1811,28 @@ async fn build_chat(
     // Model- or user-written context (the summary) rides in ONE leading user
     // turn as quoted data, never with system weight.
     let memory = super::context::memory_notes(registry, ctx).await;
-    if let Some(turn) = super::prompt::context_turn(&super::prompt::ContextParts {
-        summary: conversation.summary.as_deref(),
-        memory: memory.as_deref(),
-    }) {
-        messages.push(dsir::Message::user(turn));
-    }
+    // The records the person had open when they wrote this run's message, read
+    // again under their access now (a recovered run whose person lost access
+    // reads a status line). Only the run's own message is rendered.
     let recent = store::list_messages(registry, ctx, run.conversation_id, CONTEXT_MESSAGES)
         .await
         .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?;
+    let record = match recent.iter().find(|m| m.role == "user") {
+        Some(own) => record_context::render(registry, ctx, &own.context_refs).await,
+        None => None,
+    };
+    if let Some(turn) = super::prompt::context_turn(&super::prompt::ContextParts {
+        summary: conversation.summary.as_deref(),
+        memory: memory.as_deref(),
+        record: record.as_deref(),
+    }) {
+        messages.push(dsir::Message::user(turn));
+    }
+    // A document trigger run is shown the one document it was started for, as
+    // quoted data, before its fixed instruction. Other runs get nothing here.
+    if let Some(document) = super::trigger_context::render(registry, ctx, run).await {
+        messages.push(document);
+    }
     // list is newest-first — replay oldest→newest. Attachment text rides in the
     // user turn that attached it, as quoted data; only the run's own (newest
     // user) message may start an extraction, older ones read the cache.
@@ -1651,6 +1996,7 @@ struct Spawned {
     media_backend: Option<Arc<MediaBackend>>,
     fanout: Fanout,
     lm_override: Option<dsir::LM>,
+    lm_settings: LmSettingsSource,
     ctx: TenantContext,
     booted_at: DateTime<Utc>,
     reach_tools: Vec<&'static dyn ReachTool>,
@@ -1733,6 +2079,7 @@ impl Spawned {
                     proposal.tool_call_id,
                     json!({"error": error_code::INTERRUPTED, "detail": "write outcome was not recorded before restart — verify state before retrying"}),
                     None,
+                    dispatch::Event::StrandedApproval,
                 )
                 .await;
         }
@@ -1797,6 +2144,7 @@ impl Spawned {
                     execution.tool_call_id,
                     execution.result.clone().unwrap_or(Value::Null),
                     None,
+                    dispatch::Event::StrandedApproval,
                 )
                 .await?;
             }
@@ -1875,6 +2223,7 @@ impl Spawned {
                     execution.tool_call_id,
                     payload,
                     provider_call_id,
+                    dispatch::Event::StrandedApproval,
                 )
                 .await?;
             }
@@ -1899,12 +2248,14 @@ impl Spawned {
             for event in &item.events {
                 self.fanout.publish(event);
             }
-            let mut spawned = self.clone();
-            spawned.ctx = self.owner_ctx(item.owner_user_id);
-            let run_id = item.proposal.run_id;
-            tokio::spawn(async move {
-                spawned.execute(run_id).await;
-            });
+            if item.dispatch == Dispatch::Spawn {
+                let mut spawned = self.clone();
+                spawned.ctx = self.owner_ctx(item.owner_user_id);
+                let run_id = item.proposal.run_id;
+                tokio::spawn(async move {
+                    spawned.execute(run_id).await;
+                });
+            }
         }
         true
     }
@@ -1919,6 +2270,7 @@ impl Spawned {
         tool_call_id: Uuid,
         result: Value,
         provider_call_id: Option<String>,
+        why: dispatch::Event,
     ) -> Result<(), ResolveError> {
         let run = store::get_run(&self.registry, &self.ctx, run_id)
             .await
@@ -1941,16 +2293,21 @@ impl Spawned {
                 attachment_ids: json!([]),
                 model_id: None,
             },
+            why,
         )
         .await
         .map_err(ResolveError::Store)?
         {
-            store::ResumeOutcome::Resumed(_run, event) => {
+            store::ResumeOutcome::Resumed(_run, event, how) => {
                 self.fanout.publish(&event);
-                let engine = self.clone();
-                tokio::spawn(async move {
-                    engine.execute(run_id).await;
-                });
+                // A chat run's next turn runs here; a trigger run's job was
+                // enqueued with the resume and the worker lane runs it.
+                if how == Dispatch::Spawn {
+                    let engine = self.clone();
+                    tokio::spawn(async move {
+                        engine.execute(run_id).await;
+                    });
+                }
             }
             store::ResumeOutcome::CancelRequested(_run) => {
                 // Honor the recorded request: settle already committed the
@@ -1966,6 +2323,16 @@ impl Spawned {
         Ok(())
     }
 
+    /// Record the run's effective provider and model (first writer wins). A
+    /// failure is logged, never fatal: accounting must not stop a run.
+    async fn record_effective(&self, run_id: Uuid, provider: &str, model: Option<&str>) {
+        if let Err(error) =
+            store::record_run_effective(&self.registry, &self.ctx, run_id, provider, model).await
+        {
+            tracing::warn!(%run_id, %error, "effective provider and model were not recorded");
+        }
+    }
+
     async fn execute(self, run_id: Uuid) {
         // The run's recorded model_id drives inference — a per-run override
         // selects the deployment/model on providers that support it.
@@ -1973,38 +2340,63 @@ impl Spawned {
             .await
             .ok()
             .and_then(|r| r.model_id);
-        // Resolve the LM per run (provider-neutral — no process-global).
-        // The recorded model_id is re-checked against the CURRENT catalog:
-        // provider settings can change between start and execution, and the
-        // stored selector must never name a model the live config doesn't
-        // advertise.
         let lm = match self.lm_override.clone() {
-            Some(lm) => Some(lm),
-            None => match lm::effective_lm_settings() {
-                Ok(settings)
-                    if model_id
-                        .as_deref()
-                        .map(|m| lm::catalog_model_ids(&settings).iter().any(|c| c == m))
-                        .unwrap_or(true) =>
-                {
-                    lm::build_lm_for_model(&settings, model_id.as_deref())
-                        .await
-                        .ok()
+            Some(lm) => {
+                self.record_effective(run_id, lm::PROVIDER_OVERRIDE, Some(&lm::model_label(&lm)))
+                    .await;
+                lm
+            }
+            None => {
+                // Resolve the LM per run (provider-neutral — no process-global).
+                // The recorded model_id is re-checked against the CURRENT
+                // catalog: provider settings can change between start and
+                // execution, and the stored selector must never name a model
+                // the live config doesn't advertise.
+                let settings = (self.lm_settings)();
+                let built = match settings.as_ref() {
+                    Some(s) if lm::model_offered(s, model_id.as_deref()) => {
+                        lm::build_lm_for_model(s, model_id.as_deref()).await.ok()
+                    }
+                    _ => None,
+                };
+                // The provider is recorded whenever settings resolve, even
+                // when the catalog check or the build then fails.
+                let provider = settings
+                    .as_ref()
+                    .map_or_else(|| lm::PROVIDER_NONE.to_string(), lm::provider_label);
+                let model = built.as_ref().map(lm::model_label);
+                self.record_effective(run_id, &provider, model.as_deref())
+                    .await;
+                let failure = lm::classify_resolution(
+                    settings.as_ref(),
+                    model_id.as_deref(),
+                    model.is_some(),
+                );
+                // The stop names where to act: the admin console on a server,
+                // Workspace settings, Connections in the local app, or another
+                // model.
+                let local = std::env::var(crate::local::LOCAL_MODE_ENV).ok();
+                match (built, resolve_failure(failure, local.as_deref())) {
+                    (Some(lm), None) => lm,
+                    (_, stop) => {
+                        tracing::warn!(%run_id, ?failure, "run could not resolve a model");
+                        let (code, detail) = stop.unwrap_or((
+                            error_code::MODEL_NOT_CONFIGURED,
+                            lm::no_provider_detail_for(local.as_deref()),
+                        ));
+                        let _ = fail_run(
+                            &self.registry,
+                            &self.ctx,
+                            &self.fanout,
+                            run_id,
+                            code,
+                            detail,
+                        )
+                        .await;
+                        return;
+                    }
                 }
-                _ => None,
-            },
-        };
-        let Some(lm) = lm else {
-            let _ = fail_run(
-                &self.registry,
-                &self.ctx,
-                &self.fanout,
-                run_id,
-                error_code::MODEL_NOT_CONFIGURED,
-                "no LM provider configured",
-            )
-            .await;
-            return;
+            }
         };
         let result = RunnerEngine::execute_inner(
             &self.registry,
@@ -2078,14 +2470,15 @@ pub struct StartRunRequest {
     pub mode: Option<String>,
     #[serde(default)]
     pub model_id: Option<String>,
-    /// Typed refs — malformed shapes are rejected at deserialization.
-    /// Stored for audit only; NOT yet resolved into model context (see
-    /// [`types::ContextRef`] for the grounding contract).
+    /// Typed refs — malformed shapes are rejected at deserialization. Refs of a
+    /// resolvable kind are validated before the run starts and shown to the
+    /// model as quoted record data; refs of any other kind are stored for audit
+    /// only (see [`types::ContextRef`] and `record_context`).
     #[serde(default)]
     pub context_refs: Option<Vec<ContextRef>>,
     /// Media attachment ids. Each must be visible media of this workspace and the
     /// caller needs `media:read`; their text reaches the model as quoted data in
-    /// the user turn (`attachments.rs`). `context_refs` stay audit-only.
+    /// the user turn (`attachments.rs`).
     #[serde(default)]
     pub attachment_ids: Option<Vec<Uuid>>,
     #[serde(default)]
@@ -2139,6 +2532,9 @@ mod tests {
         }
         fn undo(&self) -> crate::finance::copilot::reach::Undo {
             crate::finance::copilot::reach::Undo::CreationOnly
+        }
+        fn compensator(&self) -> Option<&'static str> {
+            None
         }
         fn groups(&self) -> &'static [&'static str] {
             &[]
@@ -2234,6 +2630,73 @@ mod tests {
         }
     }
 
+    // Property 17: no-provider classifier. Over every resolution outcome
+    // (each `ResolveFailure` and a resolved run) and any value of the local
+    // mode marker, `resolve_failure` is `None` only for a resolved run; every
+    // failure stops with `model_not_configured` and a non-empty detail that
+    // names a place to act: the admin console on a server, the Cloud AI
+    // connect control under Workspace settings, Connections in the local app,
+    // or another model when the chosen one is gone. A trigger-started run
+    // stops the same way in the worker's `agent.run` lane, and its job then
+    // finishes once with that code as the reason, never a retry (2e-8,
+    // `lane::segment_outcome`).
+    // Validates: Requirements 5.3
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
+        #[test]
+        fn no_provider_stop_names_where_to_act(
+            outcome in proptest::option::of(proptest::prop_oneof![
+                proptest::strategy::Just(crate::copilot::lm::ResolveFailure::NoSettings),
+                proptest::strategy::Just(crate::copilot::lm::ResolveFailure::ModelNotOffered),
+                proptest::strategy::Just(crate::copilot::lm::ResolveFailure::BuildFailed),
+            ]),
+            local in proptest::option::of(proptest::prop_oneof![
+                proptest::strategy::Just(String::new()),
+                proptest::strategy::Just("0".to_string()),
+                proptest::strategy::Just("1".to_string()),
+                proptest::strategy::Just("false".to_string()),
+                "[ -~]{0,8}",
+            ]),
+        ) {
+            use crate::copilot::conversations::types::error_code;
+            use crate::copilot::lm::ResolveFailure;
+            let stop = super::resolve_failure(outcome, local.as_deref());
+            let local_app = local.as_deref().map(str::trim).is_some_and(|v| {
+                !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false")
+            });
+            match outcome {
+                None => proptest::prop_assert!(stop.is_none()),
+                Some(failure) => {
+                    let (code, detail) = stop.expect("a failure always stops the run");
+                    proptest::prop_assert_eq!(code, error_code::MODEL_NOT_CONFIGURED);
+                    proptest::prop_assert!(!detail.trim().is_empty());
+                    let places: &[&str] = match failure {
+                        ResolveFailure::ModelNotOffered => &["Pick another model"],
+                        _ if local_app => &crate::copilot::lm::NO_PROVIDER_LOCAL_PATH,
+                        _ => &["admin console"],
+                    };
+                    for place in places {
+                        proptest::prop_assert!(detail.contains(place), "{} lacks {}", detail, place);
+                    }
+                    let run_id = uuid::Uuid::nil();
+                    match crate::copilot::conversations::lane::segment_outcome(
+                        run_id,
+                        crate::copilot::conversations::types::RunStatus::Failed.as_str(),
+                        Some(code),
+                    ) {
+                        crate::copilot::conversations::lane::JobOutcome::Complete(result) => {
+                            proptest::prop_assert_eq!(&result["reason"], code);
+                            proptest::prop_assert_eq!(&result["status"], "failed");
+                        }
+                        crate::copilot::conversations::lane::JobOutcome::Fail(f) => {
+                            proptest::prop_assert!(false, "the trigger job was failed: {:?}", f);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn recovery_scopes_are_least_privilege() {
         let ledger = recovery_scopes("submit_journal_entry", &[]);
@@ -2255,5 +2718,88 @@ mod tests {
         let read = recovery_scopes("general_ledger", &[]);
         assert!(!read.iter().any(|s| s.ends_with(":write")));
         assert!(!read.iter().any(|s| s == "invoice:approve"));
+    }
+
+    // Property 3.4c: a streamed turn always drains its consumer before it
+    // reports an end — whether the call finishes, fails or is dropped on the
+    // deadline, every chunk the call sent is seen by the consumer.
+    // Validates: Requirements 3.4
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(128))]
+        #[test]
+        fn a_turn_drains_every_sent_chunk_before_it_ends(
+            chunks in proptest::collection::vec("[a-z]{1,6}", 0..12),
+            hang_after in proptest::prelude::any::<bool>(),
+        ) {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap();
+            let sent = chunks.concat();
+            let (seen, end) = runtime.block_on(async {
+                let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(4);
+                let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+                let consumer = {
+                    let seen = std::sync::Arc::clone(&seen);
+                    tokio::spawn(async move {
+                        while let Some(chunk) = rx.recv().await {
+                            seen.lock().unwrap().push_str(&chunk);
+                        }
+                    })
+                };
+                let call = async move {
+                    for chunk in chunks {
+                        tx.send(chunk).await.ok();
+                    }
+                    if hang_after {
+                        std::future::pending::<()>().await;
+                    }
+                    7_u8
+                };
+                let remaining = hang_after.then(|| std::time::Duration::from_millis(20));
+                let end = super::finish_turn(call, remaining, consumer).await;
+                let seen = seen.lock().unwrap().clone();
+                (seen, end)
+            });
+            proptest::prop_assert_eq!(seen, sent);
+            if hang_after {
+                proptest::prop_assert!(matches!(end, super::TurnEnd::DeadlineExceeded));
+            } else {
+                proptest::prop_assert!(matches!(end, super::TurnEnd::Finished(7)));
+            }
+        }
+    }
+
+    // A panicking consumer is reported, not swallowed, and it takes
+    // precedence over a call that finished normally.
+    #[tokio::test]
+    async fn a_panicking_consumer_fails_the_turn() {
+        let consumer = tokio::spawn(async { panic!("sink exploded") });
+        let end = super::finish_turn(async { 1_u8 }, None, consumer).await;
+        assert!(matches!(end, super::TurnEnd::ConsumerFailed), "{end:?}");
+
+        let consumer = tokio::spawn(async { panic!("sink exploded") });
+        let end = super::finish_turn(
+            std::future::pending::<u8>(),
+            Some(std::time::Duration::ZERO),
+            consumer,
+        )
+        .await;
+        assert!(matches!(end, super::TurnEnd::ConsumerFailed), "{end:?}");
+    }
+
+    // The deadline drops a hung call, which releases the channel's sender, so
+    // the consumer still drains and `finish_turn` returns instead of waiting.
+    #[tokio::test]
+    async fn the_deadline_drops_the_call_and_still_drains_the_consumer() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(4);
+        let consumer = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        let call = async move {
+            tx.send("partial".to_string()).await.ok();
+            std::future::pending::<u8>().await
+        };
+        let end =
+            super::finish_turn(call, Some(std::time::Duration::from_millis(50)), consumer).await;
+        assert!(matches!(end, super::TurnEnd::DeadlineExceeded), "{end:?}");
     }
 }

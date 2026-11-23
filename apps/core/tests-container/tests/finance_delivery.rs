@@ -503,6 +503,7 @@ fn series_spec() -> documents_spec::SeriesUpsertSpec {
 
 fn line(desc: &str, qty: &str, price: &str, tax: Option<&str>) -> documents_spec::DraftLineSpec {
     documents_spec::DraftLineSpec {
+        tax: Default::default(),
         catalog_item_id: None,
         description: desc.into(),
         quantity: qty.into(),
@@ -519,6 +520,7 @@ fn line(desc: &str, qty: &str, price: &str, tax: Option<&str>) -> documents_spec
 
 fn invoice_spec(fx: &Fx, party_id: Uuid) -> documents_spec::DraftSpec {
     documents_spec::DraftSpec {
+        tax: Default::default(),
         kind: documents_spec::DocumentKind::Invoice,
         party_id,
         book_id: fx.book_id,

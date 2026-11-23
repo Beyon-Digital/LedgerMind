@@ -5,7 +5,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureClientEnvironment, resetClientEnvironment } from "@finops/api-client";
 
 import { clearWorkspace, resolveActiveWorkspace } from "../../lib/active-workspace";
+import { GST18, GST5, docLine, draftPreview, taxLine } from "../suite/lineTaxFixtures";
 import { BillNewPage } from "./BillNewPage";
+
+const unresolvedLine = taxLine({
+  line_key: "line-1",
+  tax_source: "UNRESOLVED",
+  outcome: "unresolved",
+  outcome_reason: "missing_fact:item_category",
+  tax_code: null,
+  components: [],
+  tax: "0.0000",
+  candidates: [GST5, GST18],
+  determined_tax_code: null,
+});
 
 const TENANT = "bill-new-tenant";
 const json = (data: unknown, status = 200) =>
@@ -43,7 +56,19 @@ let vendors: ReturnType<typeof party>[];
 let draftReply: () => Response;
 let registerReply: () => Response;
 let createReply: () => Response;
+let updateReply: () => Response;
+let previewReply: () => ReturnType<typeof draftPreview>;
 let client: QueryClient;
+
+/** The saved bill draft the tax panel reads when the tax rules refuse to register it. */
+const DRAFT_HEADER = {
+  header_id: "hdr-1",
+  kind: "BILL",
+  status: "DRAFT",
+  book_id: "book-1",
+  currency: "INR",
+  row_version: 2,
+};
 
 const commands = (op: string) => calls.filter((c) => c.path.endsWith(`/commands/${op}`));
 const order = () =>
@@ -60,6 +85,8 @@ beforeEach(() => {
   draftReply = () => receipt("SUCCEEDED", { result: { header_id: "hdr-1" } });
   registerReply = () => registered();
   createReply = () => receipt("SUCCEEDED", { result: { party_id: "v-3" } });
+  updateReply = () => receipt("SUCCEEDED", { result: {} });
+  previewReply = () => draftPreview([unresolvedLine]);
   clearWorkspace();
   resolveActiveWorkspace({
     tenant_mappings: [{ tenant_id: TENANT }],
@@ -129,6 +156,16 @@ beforeEach(() => {
             ],
           },
         });
+      if (path.endsWith("/reads/commercial/get_header"))
+        return json({ ok: true, data: DRAFT_HEADER });
+      if (path.endsWith("/reads/commercial/list_lines"))
+        return json({
+          ok: true,
+          data: { items: [docLine({ line_id: "line-1", header_id: "hdr-1" })], next_cursor: null },
+        });
+      if (path.endsWith("/reads/commercial/preview_totals"))
+        return json({ ok: true, data: previewReply() });
+      if (path.endsWith("/commands/commercial.document.update")) return updateReply();
       if (path.endsWith("/commands/commercial.document.draft")) return draftReply();
       if (path.endsWith("/commands/payables.bill.register")) return registerReply();
       if (path.endsWith("/commands/commercial.party.create")) return createReply();
@@ -407,6 +444,62 @@ describe("failures", () => {
     expect(commands("commercial.document.draft")).toHaveLength(1);
     expect(commands("payables.bill.register")).toHaveLength(2);
     expect(commands("payables.bill.register")[1]!.body!.payload!.header_id).toBe("hdr-1");
+  });
+
+  it("says which line needs a tax code, lets the person choose it, and registers on the next try", async () => {
+    registerReply = () =>
+      receipt("FAILED", { error_code: "FORBIDDEN", error_reason: "tax_unresolved:1" });
+    const user = userEvent.setup();
+    mount();
+    await waitForBook();
+    await fillBill(user);
+    await user.click(saveButton());
+    expect(
+      await screen.findByText(
+        "Your draft is saved, but the bill isn't registered yet. Line 1 needs a tax code before you can register.",
+      ),
+    ).toBeVisible();
+    expect(screen.queryByText(/tax_unresolved/)).toBeNull();
+
+    // The saved draft's tax is open for choosing, right here.
+    const heading = await screen.findByRole("heading", { name: "Tax by line" });
+    const section = heading.closest("section")!;
+    await user.click(
+      await within(section).findByRole("button", { name: "Choose a tax code for line 1" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Choose a tax code for line 1" });
+    await user.click(within(dialog).getByRole("combobox", { name: /Tax code/ }));
+    await user.click(await screen.findByRole("option", { name: /^Suggested: GST18/ }));
+    previewReply = () =>
+      draftPreview([taxLine({ line_key: "line-1", tax_source: "MANUAL", tax_code: "GST18" })]);
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(commands("commercial.document.update")).toHaveLength(1));
+    expect(commands("commercial.document.update")[0]!.body!.payload).toMatchObject({
+      header_id: "hdr-1",
+      expected_version: 2,
+      lines: [{ tax_code: "GST18", description: "Consulting services" }],
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(within(section).queryByText(/needs a tax code/)).toBeNull();
+
+    registerReply = () => registered("bill-3");
+    await user.click(screen.getByRole("button", { name: "Register bill" }));
+    await waitFor(() => expect(window.location.pathname).toBe("/app/money/bills/bill-3"));
+    expect(commands("commercial.document.draft")).toHaveLength(1);
+    expect(commands("payables.bill.register")).toHaveLength(2);
+  });
+
+  it("keeps the tax panel out of the way when registering fails for any other reason", async () => {
+    registerReply = () =>
+      receipt("FAILED", { error_reason: "The invoice date is in a closed period." });
+    const user = userEvent.setup();
+    mount();
+    await waitForBook();
+    await fillBill(user);
+    await user.click(saveButton());
+    await screen.findByText(/closed period/);
+    expect(screen.queryByRole("heading", { name: "Tax by line" })).toBeNull();
+    expect(calls.some((c) => c.path.endsWith("/commercial/preview_totals"))).toBe(false);
   });
 
   it("replays the same keys after a lost response so no second bill is created", async () => {

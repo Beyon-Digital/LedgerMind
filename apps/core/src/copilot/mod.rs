@@ -20,6 +20,7 @@ pub mod models;
 pub mod modules;
 pub mod prompts;
 pub mod store;
+pub mod suggestions;
 pub mod tools;
 
 pub use command_gate::{GateHeld, GateOutcome, GateResult, ACTION_SCOPES};

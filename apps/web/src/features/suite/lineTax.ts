@@ -1,0 +1,46 @@
+//! The words and payloads for a draft's line tax live in `@finops/api-client`
+//! (`line-tax.ts`) so the native app shows the same sentences. This module
+//! keeps the web import path.
+
+export {
+  taxDateLabel,
+  ratesInWords,
+  codeWithRates,
+  taxSourceView,
+  taxSourceLabel,
+  notTaxableWords,
+  unresolvedWords,
+  canChangeLineTax,
+  parseTaxRefusal,
+  findTaxRefusal,
+  refusalSentence,
+  refusalAction,
+  describeTaxRefusal,
+  GST_STATES,
+  stateLabel,
+  placeWords,
+  headerPlace,
+  REASON_MAX,
+  choiceValue,
+  parseChoiceValue,
+  choiceModel,
+  reasonRequired,
+  reasonError,
+  carriedLineFields,
+  lineSetPayload,
+  codeWordsOf,
+} from "@finops/api-client";
+export type {
+  StoredDocumentLine,
+  TaxSourceIcon,
+  TaxSourceView,
+  TaxRefusalKind,
+  TaxRefusal,
+  RefusalContext,
+  RefusalAction,
+  DescribedRefusal,
+  HeaderPlace,
+  LineChoice,
+  ChoiceOption,
+  ChoiceModel,
+} from "@finops/api-client";

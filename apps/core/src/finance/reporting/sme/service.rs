@@ -28,7 +28,10 @@ use crate::finance::authorization::{
 
 use super::error::SmeReportError;
 use super::snapshot as snap;
-use super::types::{cursor, AgingSpec, CursorToken, MoneySnapshotSpec, StatementSpec, TieOutSpec};
+use super::types::{
+    cursor, AgingSpec, CursorToken, MoneySnapshotSpec, OverdueSummary, ReportSide, SnapshotToken,
+    StatementSpec, TieOutSpec,
+};
 
 fn require(ctx: &ResolvedExecutionContext, cap: &str) -> Result<(), SmeReportError> {
     if !ctx.has_capability(cap) {
@@ -156,6 +159,36 @@ pub async fn ap_aging(
                 spec,
             )
             .await
+        })
+    })
+    .await
+}
+
+/// How much is overdue on one side at `as_of`: the number of open items past
+/// their due date and what is still owed on them per currency, from the same
+/// residual fold `sme.aging` uses (one grouped statement, bounded by the number
+/// of currencies, never by the number of items). The daily sweep decides from
+/// this whether there is anything to brief.
+pub async fn overdue_summary(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    side: ReportSide,
+    as_of: crate::finance::context::AccountingDate,
+) -> Result<OverdueSummary, SmeReportError> {
+    require(ctx, capability::PARTY_READ)?;
+    let entity_id = ctx.entity_id();
+    let book_id = resolve_book(ctx, None)?;
+    let as_of = as_of.to_db_string();
+    with_snapshot_tx(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let cutoff = fresh_cutoff(tx, &as_of).await?;
+            let token = SnapshotToken::parse(&cutoff.snapshot)
+                .ok_or_else(|| SmeReportError::dependency("snapshot_cutoff_decode"))?;
+            let groups = super::rows::items_residual_groups(
+                tx, side, &entity_id, &token, book_id, None, None, &as_of, None, false,
+            )
+            .await?;
+            Ok(super::fold::fold_overdue(&groups))
         })
     })
     .await

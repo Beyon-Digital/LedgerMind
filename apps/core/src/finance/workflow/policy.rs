@@ -153,6 +153,46 @@ fn json_bound(v: &serde_json::Value, what: &str) -> Result<String, WorkflowError
 // Policy set management
 // ---------------------------------------------------------------------------
 
+/// The digest that binds a set's rules: SHA-256 over the canonical JSON of each
+/// rule's key, ordinal, effect, condition and approval spec, in the order given.
+/// `upsert_set` stores it on the set and every decision cites it; the preset
+/// classifier recomputes it to prove a set is exactly what a preset builds.
+pub fn rules_digest(rules: &[NewPolicyRule]) -> String {
+    let material = serde_json::json!(rules
+        .iter()
+        .map(|r| serde_json::json!({
+            "rule_key": r.rule_key,
+            "ordinal": r.ordinal,
+            "effect": r.effect.as_str(),
+            "condition": r.condition,
+            "approval_spec": r.approval_spec,
+        }))
+        .collect::<Vec<_>>());
+    digest::content_digest(&material)
+}
+
+/// Serialise every writer of one `(entity, name)` policy set for the rest of the
+/// transaction: a transaction-scoped advisory lock keyed on the pair.
+///
+/// `upsert_set` derives the next revision from the highest stored one, so two
+/// writers that both read the same highest revision would pick the same set
+/// identity, and the loser would graft its rules onto the winner's row. Every
+/// path that creates, activates or first-creates a revision of a set takes this
+/// lock before it reads, so the second writer sees the first one's revision.
+/// The lock is re-entrant within one transaction.
+pub async fn lock_set_name(
+    tx: &DatabaseTransaction,
+    entity_id: Uuid,
+    name: &str,
+) -> Result<(), WorkflowError> {
+    tx.query_one(stmt(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))::text AS locked",
+        vec![format!("policy-set:{entity_id}:{name}").into()],
+    ))
+    .await?;
+    Ok(())
+}
+
 /// Create a new revision of `(entity, name)` with its rules. When
 /// `input.activate`, the previous ACTIVE revision retires in the same tx —
 /// at most one ACTIVE revision per (entity, name), enforced by the unique
@@ -163,6 +203,7 @@ pub async fn upsert_set(
     input: &NewPolicySet,
 ) -> Result<PolicySetRow, WorkflowError> {
     let name = check_token(&input.name, "policy_set_name", MAX_NAME_LEN)?;
+    lock_set_name(tx, ctx.entity_id(), &name).await?;
     let revision: i32 = {
         let row = tx
             .query_one(stmt(
@@ -184,18 +225,7 @@ pub async fn upsert_set(
 
     // The rules digest binds the set's content — the decision row cites
     // it so an evaluator can prove which rule bytes produced an outcome.
-    let rules_material = serde_json::json!(input
-        .rules
-        .iter()
-        .map(|r| serde_json::json!({
-            "rule_key": r.rule_key,
-            "ordinal": r.ordinal,
-            "effect": r.effect.as_str(),
-            "condition": r.condition,
-            "approval_spec": r.approval_spec,
-        }))
-        .collect::<Vec<_>>());
-    let rules_digest = digest::content_digest(&rules_material);
+    let rules_digest = rules_digest(&input.rules);
 
     let set_id = digest::policy_set_identity(&ctx.entity_id(), &name, revision);
     let status = if input.activate {
@@ -340,6 +370,7 @@ async fn ensure_default_set(
     tx: &DatabaseTransaction,
     ctx: &ResolvedExecutionContext,
 ) -> Result<Option<PolicySetRow>, WorkflowError> {
+    lock_set_name(tx, ctx.entity_id(), DEFAULT_SET_NAME).await?;
     let ever = tx
         .query_one(stmt(
             "SELECT 1 AS one FROM policy_sets WHERE entity_id = $1::uuid AND name = $2 LIMIT 1",
@@ -411,6 +442,7 @@ pub async fn activate(
     name: &str,
     revision: i32,
 ) -> Result<PolicySetRow, WorkflowError> {
+    lock_set_name(tx, ctx.entity_id(), name).await?;
     let target = get_set(tx, ctx.entity_id(), name, revision)
         .await?
         .ok_or_else(|| WorkflowError::not_found("policy_sets", format!("{name}@{revision}")))?;
@@ -1003,6 +1035,58 @@ pub async fn get_decision(
         ))
         .await?;
     row.map(|r| decode_decision(&r)).transpose()
+}
+
+/// The recorded decisions with these ids in `entity_id`, for read-time words.
+pub async fn decisions_by_ids(
+    tx: &DatabaseTransaction,
+    entity_id: Uuid,
+    ids: &[Uuid],
+) -> Result<Vec<PolicyDecisionRow>, WorkflowError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = tx
+        .query_all(stmt(
+            &format!(
+                "SELECT {DECISION_COLUMNS} FROM policy_decisions \
+                 WHERE entity_id = $1::uuid AND decision_id = ANY($2::uuid[])"
+            ),
+            vec![entity_id.to_string().into(), uuid_array(ids)],
+        ))
+        .await?;
+    rows.iter().map(decode_decision).collect()
+}
+
+/// The ordered rules of several set revisions at once.
+pub async fn rules_for_sets(
+    tx: &DatabaseTransaction,
+    set_ids: &[Uuid],
+) -> Result<Vec<PolicyRuleRow>, WorkflowError> {
+    if set_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = tx
+        .query_all(stmt(
+            &format!(
+                "SELECT {RULE_COLUMNS} FROM policy_rules \
+                 WHERE policy_set_id = ANY($1::uuid[]) ORDER BY policy_set_id, ordinal, rule_key"
+            ),
+            vec![uuid_array(set_ids)],
+        ))
+        .await?;
+    rows.iter().map(decode_rule).collect()
+}
+
+fn uuid_array(ids: &[Uuid]) -> sea_orm::Value {
+    sea_orm::Value::Array(
+        sea_orm::sea_query::ArrayType::String,
+        Some(Box::new(
+            ids.iter()
+                .map(|i| sea_orm::Value::from(i.to_string()))
+                .collect(),
+        )),
+    )
 }
 
 pub async fn list_decisions(

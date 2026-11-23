@@ -20,6 +20,7 @@ import type {
   SubscriptionDetail,
   SubscriptionStatus,
   Tenant,
+  TenantAiUsage,
   TenantDetail,
   TenantStatus,
   UserDetail,
@@ -125,6 +126,8 @@ export const adminApi = {
     get<Page<Tenant>>("/tenants", { ...filters }, call),
   tenant: (id: string, call?: Call) =>
     get<TenantDetail>(`/tenants/${encodeURIComponent(id)}`, undefined, call),
+  tenantAiUsage: (id: string, days: number, call?: Call) =>
+    get<TenantAiUsage>(`/tenants/${encodeURIComponent(id)}/ai-usage`, { days }, call),
   suspendTenant: (id: string, reason: string) =>
     send<TenantDetail>("POST", `/tenants/${encodeURIComponent(id)}/suspend`, { reason }),
   reactivateTenant: (id: string, reason: string) =>

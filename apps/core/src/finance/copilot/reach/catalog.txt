@@ -1,3 +1,5 @@
+agent.activity.acknowledge	EXCLUDE
+agent.activity.undo	EXCLUDE
 agent.ap_specialist	NOT_FOR_MODEL
 agent.ar_specialist	NOT_FOR_MODEL
 agent.automation.activate	EXCLUDE
@@ -14,6 +16,7 @@ agent.eval.run	NOT_FOR_MODEL
 agent.eval.run.queue	EXCLUDE
 agent.memory.forget	EXCLUDE
 agent.memory.record	OFFER
+agent.suggestion.reject	EXCLUDE
 app.simulation_run	NOT_FOR_MODEL
 assets.asset.capitalize	ALWAYS
 assets.asset.dispose	EXCLUDE
@@ -105,6 +108,9 @@ document_delivery.dispatch	ALWAYS
 document_delivery.requeue	ALWAYS
 evidence.append_version	ALWAYS
 evidence.extract	PLANNED
+evidence.inbound.route.rotate	EXCLUDE
+evidence.inbound.sender.add	EXCLUDE
+evidence.inbound.sender.remove	EXCLUDE
 evidence.link	ALWAYS
 evidence.redact	EXCLUDE
 evidence.register	ALWAYS
@@ -155,6 +161,7 @@ inventory.item.create	ALWAYS
 inventory.item.update	ALWAYS
 inventory.location.create	ALWAYS
 inventory.receipt	ALWAYS
+inventory.replenishment.set	EXCLUDE
 inventory.reservation.release	PLANNED
 inventory.reserve	PLANNED
 inventory.source_document.register	ALWAYS
@@ -162,7 +169,9 @@ inventory.transfer.cancel	PLANNED
 inventory.transfer.dispatch	PLANNED
 inventory.transfer.receive	ALWAYS
 inventory.warehouse.create	ALWAYS
+inventory.warehouse.deactivate	ALWAYS
 journal.post	GATE_NATIVE
+journal.reverse	EXCLUDE
 migration.activate	EXCLUDE
 migration.approve	EXCLUDE
 migration.backfill.batch	NOT_FOR_MODEL
@@ -217,6 +226,7 @@ procurement.po.mark_paid	EXCLUDE
 procurement.po.retry_commit	PLANNED
 procurement.po.submit	PLANNED
 procurement.receipt.decide_tolerance	EXCLUDE
+procurement.receipt.receive	ALWAYS
 procurement.receipt.record	ALWAYS
 procurement.requisition.cancel	ALWAYS
 procurement.requisition.convert	ALWAYS
@@ -307,6 +317,14 @@ revenue.contract.position	PLANNED
 revenue.credit.issue	ALWAYS
 revenue.recognition.execute	ALWAYS
 revenue.schedule.scan	EXCLUDE
+sales.delivery.record	ALWAYS
+sales.delivery.return	ALWAYS
+sales.order.cancel	ALWAYS
+sales.order.close	ALWAYS
+sales.order.confirm	ALWAYS
+sales.order.create	PLANNED
+sales.order.invoice	PLANNED
+sales.order.update	PLANNED
 simulation.scenario.apply	EXCLUDE
 simulation.scenario.open	PLANNED
 simulation.scenario.post	PLANNED
@@ -330,7 +348,9 @@ workflow.approval.revoke	EXCLUDE
 workflow.approvals.expire_overdue	EXCLUDE
 workflow.dead_letter.resolve	EXCLUDE
 workflow.execute	EXCLUDE
+workflow.inbox.mark_seen	NOT_FOR_MODEL
 workflow.policy.activate	EXCLUDE
+workflow.policy.apply_preset	EXCLUDE
 workflow.policy.evaluate	EXCLUDE
 workflow.policy.upsert_set	EXCLUDE
 workflow.preview.create	EXCLUDE

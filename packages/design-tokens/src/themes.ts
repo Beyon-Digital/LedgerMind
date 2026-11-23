@@ -1,14 +1,20 @@
-import { primitives } from "./primitives";
+import { darkPalette, lightPalette, type SpecPalette } from "./palette";
 
 /**
- * Semantic color themes — verbatim aliases from the Figma `LM / Color`
- * variable collection (Light / Dark modes), design_version 2.0.1.
+ * Semantic color themes, built only from the shared specification's palette
+ * (`palette.ts`, ADR-0012). The specification has one accent and two status
+ * colours, so:
  *
- * v2.0.1 changes vs the legacy palette: light-mode primary actions bind
- * `action/default` → violet/600 and `action/pressed` → violet/700 (stronger
- * fill semantics), `border/strong` → neutral/500 in BOTH modes, light
- * status defaults move to the 600/700 scale for contrast, and dark-mode
- * status defaults use the 300 scale.
+ * - There are no tinted fills. `accentSubtle`, `positiveSubtle`,
+ *   `dangerSubtle`, `surfaceSelected` and the `*Subtle` neutrals are the
+ *   specification's `surface-2`; selected and active states pair it with the
+ *   accent text and icon, never colour alone.
+ * - Success and danger are the only status colours. `warning*` and `info*`
+ *   stay as keys so existing components keep their tones, but they resolve to
+ *   neutral text on `surface-2`: "needs review" and "held" are told apart by
+ *   their words and icon (ADR-0012 item 5), not by a third colour.
+ * - `accentStrong` is the specification's `accent-hover`, the darker (light)
+ *   or lighter (dark) accent that keeps text on `surface-2` above 4.5:1.
  */
 export interface SemanticColors {
   bgBase: string;
@@ -20,6 +26,7 @@ export interface SemanticColors {
   textPrimary: string;
   textSecondary: string;
   textTertiary: string;
+  /** Text and icons on an accent or danger fill. */
   textInverse: string;
   borderDefault: string;
   borderStrong: string;
@@ -40,63 +47,38 @@ export interface SemanticColors {
   actionPressed: string;
 }
 
-const { neutral, violet, blue, green, amber, red } = primitives;
+function themeFrom(p: SpecPalette): SemanticColors {
+  return {
+    bgBase: p.bg,
+    bgSubtle: p.surface2,
+    surfacePrimary: p.surface,
+    surfaceSecondary: p.surface2,
+    surfaceElevated: p.surface,
+    surfaceSelected: p.surface2,
+    textPrimary: p.text,
+    textSecondary: p.text2,
+    textTertiary: p.text3,
+    textInverse: p.accentFg,
+    borderDefault: p.border,
+    borderStrong: p.borderStrong,
+    accentDefault: p.accent,
+    accentStrong: p.accentHover,
+    accentSubtle: p.surface2,
+    infoDefault: p.text2,
+    infoSubtle: p.surface2,
+    positiveDefault: p.success,
+    positiveSubtle: p.surface2,
+    warningDefault: p.text,
+    warningSubtle: p.surface2,
+    dangerDefault: p.danger,
+    dangerSubtle: p.surface2,
+    actionDefault: p.accent,
+    actionPressed: p.accentHover,
+  };
+}
 
-export const lightColors: SemanticColors = {
-  bgBase: neutral[25],
-  bgSubtle: neutral[50],
-  surfacePrimary: neutral[0],
-  surfaceSecondary: neutral[50],
-  surfaceElevated: neutral[0],
-  surfaceSelected: violet[50],
-  textPrimary: neutral[900],
-  textSecondary: neutral[600],
-  textTertiary: neutral[600],
-  textInverse: neutral[0],
-  borderDefault: neutral[200],
-  borderStrong: neutral[500],
-  accentDefault: violet[500],
-  accentStrong: violet[600],
-  accentSubtle: violet[50],
-  infoDefault: blue[700],
-  infoSubtle: blue[50],
-  positiveDefault: green[600],
-  positiveSubtle: green[50],
-  warningDefault: amber[600],
-  warningSubtle: amber[50],
-  dangerDefault: red[600],
-  dangerSubtle: red[50],
-  actionDefault: violet[600],
-  actionPressed: violet[700],
-};
-
-export const darkColors: SemanticColors = {
-  bgBase: neutral[950],
-  bgSubtle: neutral[900],
-  surfacePrimary: neutral[900],
-  surfaceSecondary: neutral[800],
-  surfaceElevated: neutral[800],
-  surfaceSelected: neutral[800],
-  textPrimary: neutral[0],
-  textSecondary: neutral[300],
-  textTertiary: neutral[400],
-  textInverse: neutral[950],
-  borderDefault: neutral[700],
-  borderStrong: neutral[500],
-  accentDefault: violet[300],
-  accentStrong: violet[300],
-  accentSubtle: neutral[800],
-  infoDefault: blue[300],
-  infoSubtle: neutral[800],
-  positiveDefault: green[300],
-  positiveSubtle: neutral[800],
-  warningDefault: amber[300],
-  warningSubtle: neutral[800],
-  dangerDefault: red[300],
-  dangerSubtle: neutral[800],
-  actionDefault: violet[300],
-  actionPressed: violet[300],
-};
+export const lightColors: SemanticColors = themeFrom(lightPalette);
+export const darkColors: SemanticColors = themeFrom(darkPalette);
 
 export type ThemeName = "light" | "dark";
 export const themes: Record<ThemeName, SemanticColors> = {

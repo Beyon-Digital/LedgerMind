@@ -217,7 +217,18 @@ pub async fn invocable_for(registry: &DbRegistry, ctx: &TenantContext) -> Vec<To
 #[derive(Debug, Serialize)]
 pub struct CapabilityReport {
     pub domains: Vec<CapabilityDomain>,
+    /// Whether this workspace's document trigger is subscribed to the kind of
+    /// document the composer's "Add a document" registers (a supplier bill) and
+    /// still has budget today, so a document added there is already with Copilot
+    /// and the composer must not start a run for it as well. A trigger that has
+    /// spent its daily cap or its lifetime budget reports `false`. `null` when it cannot be established (the
+    /// workspace is not on the canonical lane, or the read failed); a client then
+    /// starts nothing itself.
+    pub document_trigger_active: Option<bool>,
 }
+
+/// The document kind the composer's "Add a document" registers.
+pub const COMPOSER_DOCUMENT_TYPE: &str = "SUPPLIER_BILL";
 
 #[derive(Debug, Serialize)]
 pub struct CapabilityDomain {
@@ -237,7 +248,7 @@ pub fn report(ctx: &TenantContext) -> CapabilityReport {
             .into_iter()
             .map(|t| t.name)
             .collect();
-    capability_report(visible)
+    capability_report(visible, None)
 }
 
 /// Canonical-gated report: unions every mode and applies the shared
@@ -255,10 +266,44 @@ pub async fn report_scoped(registry: &DbRegistry, ctx: &TenantContext) -> Capabi
                 .map(|t| t.name),
         );
     }
-    capability_report(visible)
+    let document_trigger_active = match fctx.as_ref() {
+        Some(fctx) => document_trigger_active(registry, fctx).await,
+        None => None,
+    };
+    capability_report(visible, document_trigger_active)
 }
 
-fn capability_report(visible: std::collections::HashSet<&'static str>) -> CapabilityReport {
+/// Whether the document trigger takes a composer document, or `None` when the
+/// read fails.
+async fn document_trigger_active(
+    registry: &DbRegistry,
+    fctx: &ResolvedExecutionContext,
+) -> Option<bool> {
+    let entity_id = fctx.entity_id();
+    crate::finance::copilot::grounding::resolver::read_tx(registry, fctx, move |tx| {
+        Box::pin(async move {
+            crate::finance::copilot::enterprise::document_trigger_admits(
+                tx,
+                &entity_id,
+                COMPOSER_DOCUMENT_TYPE,
+            )
+            .await
+            .map_err(|_| {
+                crate::finance::copilot::grounding::GroundingError::retryable(
+                    "document_trigger_read_failed",
+                )
+            })
+        })
+    })
+    .await
+    .ok()
+    .map(|(active, _)| active)
+}
+
+fn capability_report(
+    visible: std::collections::HashSet<&'static str>,
+    document_trigger_active: Option<bool>,
+) -> CapabilityReport {
     CapabilityReport {
         domains: capabilities()
             .into_iter()
@@ -273,5 +318,6 @@ fn capability_report(visible: std::collections::HashSet<&'static str>) -> Capabi
                     .collect(),
             })
             .collect(),
+        document_trigger_active,
     }
 }

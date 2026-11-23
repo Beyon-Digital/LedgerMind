@@ -17,6 +17,7 @@ import {
 
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
+import { AskCopilotButton } from "../../components/ask-copilot-button";
 import { ScreenShell } from "../../components/shell";
 import {
   getDocumentHeader,
@@ -148,6 +149,14 @@ export function InvoiceDetailScreen(): React.JSX.Element {
           Record payment
         </Button>
       ) : null}
+
+      <AskCopilotButton
+        record={{
+          kind: "invoice",
+          id: headerId,
+          label: documentRef(header),
+        }}
+      />
 
       <DataCard title="Invoice">
         <View style={styles.facts}>

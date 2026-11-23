@@ -28,18 +28,26 @@
 //! - **Lanes** — `automations.due` (due-dispatch emits
 //!   `agent.automation.run` jobs), `revenue.schedule.scan`,
 //!   `projects.recurring.scan`, `banking.import.process`,
-//!   `migration.backfill.batch`. Self-claiming lanes (banking,
-//!   migration) own their job names — those rows are never in the
-//!   JobBook's claim allowlist, so the generic dispatcher cannot steal
-//!   them.
+//!   `migration.backfill.batch`, `agent.run` (the conversation lane that
+//!   runs every model turn of a triggered agent run). Self-claiming lanes
+//!   (banking, migration, agent.run) own their job names — those rows are
+//!   never in the JobBook's claim allowlist, so the generic dispatcher
+//!   cannot steal them.
 
+use std::collections::HashSet;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
+use crate::config::AgentRunSettings;
+use crate::copilot::conversations::fanout::Fanout;
+use crate::copilot::conversations::lane::AgentRuns;
+use crate::copilot::conversations::runner::RunnerEngine;
 use crate::db::DbRegistry;
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::context::values::AccountingDate;
-use crate::finance::copilot::enterprise::{self, EvalCaseRow, ModelAdapter, ModelResponse};
+use crate::finance::copilot::enterprise::{
+    self, LiveModelAdapter, ModelAdapter, PlatformLmSource, RefusingAdapter,
+};
 use crate::finance::{banking, intercompany, migration, projects, revenue};
 
 use super::host;
@@ -50,33 +58,115 @@ use super::worker::{
 use super::{ClaimSpec, JobsError};
 
 // ---------------------------------------------------------------------------
-// The eval adapter seam — no provider-backed ModelAdapter exists in-tree
-// yet, so the composition binds an explicit "unbound" adapter: eval jobs
-// park truthfully (permanent FEATURE_UNAVAILABLE `eval_model_unbound`) in
-// dead-letters instead of silently skipping or half-executing.
+// The eval adapter binding. Unbound unless the worker opts in with
+// `LEDGERMIND_EVAL_LIVE`: then the live adapter asks the platform model for
+// the allowlisted workspaces (`LEDGERMIND_EVAL_LIVE_TENANTS`), or every run
+// is refused when the worker's lease is too short for a live case or the
+// allowlist does not parse. Every refusal ends the run FAILED with its reason
+// and completes the job; nothing is left QUEUED or RUNNING. Every book
+// registers `agent.eval.run` whatever its binding (so a fleet with evals off
+// still ends runs instead of leaving them queued), and the claim does not
+// choose by job type, so every worker that can claim a workspace's jobs must
+// carry the same eval settings (docs/finance-os/operations/live-evals.md).
 // ---------------------------------------------------------------------------
 
-struct UnboundModelAdapter;
+/// How a worker binds evals, decided from configuration alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EvalBinding {
+    /// Evals are off: every run ends FAILED `eval_model_unbound`.
+    Unbound,
+    /// Live evals were asked for but cannot run here: every run ends FAILED
+    /// with this reason.
+    Refusing(&'static str),
+    /// The live adapter, for these workspaces only (empty: none).
+    Live(HashSet<uuid::Uuid>),
+}
 
-impl ModelAdapter for UnboundModelAdapter {
-    fn evaluate<'a>(
-        &'a self,
-        _case: &'a EvalCaseRow,
-        _model: &'a str,
-        _max_tokens: i64,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = Result<ModelResponse, enterprise::EnterpriseError>>
-                + Send
-                + 'a,
-        >,
-    > {
-        Box::pin(async {
-            Err(enterprise::EnterpriseError::feature_unavailable(
-                "eval_model_unbound",
-            ))
-        })
+/// Whether the raw [`enterprise::EVAL_LIVE_ENV`] value turns live evals on.
+fn live_flag(raw: Option<&str>) -> bool {
+    raw.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
+/// The workspace allowlist from the raw [`enterprise::EVAL_LIVE_TENANTS_ENV`]
+/// value, a UUID CSV like `FINANCE_WORKER_TENANTS`: unset or blank is
+/// empty; one entry that is not a UUID makes the whole list invalid.
+fn live_tenants(raw: Option<&str>) -> Option<HashSet<uuid::Uuid>> {
+    match raw.map(str::trim).filter(|v| !v.is_empty()) {
+        None => Some(HashSet::new()),
+        Some(v) => v.split(',').map(|s| s.trim().parse().ok()).collect(),
     }
+}
+
+/// The eval binding for a worker: the live flag, the allowlist and the
+/// worker's configured lease (`FINANCE_WORKER_LEASE_MS`). The lease check is
+/// static: a live case needs [`enterprise::EVAL_MIN_LIVE_LEASE_MS`] to get
+/// its full timeout, whatever a claim batch later leaves.
+pub fn eval_adapter_for(live: Option<&str>, tenants: Option<&str>, lease_ms: i64) -> EvalBinding {
+    if !live_flag(live) {
+        return EvalBinding::Unbound;
+    }
+    if lease_ms < enterprise::EVAL_MIN_LIVE_LEASE_MS {
+        return EvalBinding::Refusing(enterprise::REFUSE_LEASE_TOO_SHORT);
+    }
+    match live_tenants(tenants) {
+        Some(set) => EvalBinding::Live(set),
+        None => EvalBinding::Refusing(enterprise::REFUSE_TENANTS_INVALID),
+    }
+}
+
+/// The adapter a binding stands for, with a startup log line for every live
+/// configuration (and a warning naming the setting to fix when it refuses).
+fn eval_adapter(binding: EvalBinding, lease_ms: i64) -> Arc<dyn ModelAdapter> {
+    match binding {
+        EvalBinding::Unbound => Arc::new(RefusingAdapter(enterprise::REFUSE_UNBOUND)),
+        EvalBinding::Refusing(reason) => {
+            if reason == enterprise::REFUSE_LEASE_TOO_SHORT {
+                tracing::warn!(
+                    lease_ms,
+                    minimum_ms = enterprise::EVAL_MIN_LIVE_LEASE_MS,
+                    "{} is on but {} is below the live eval minimum; every eval run will fail {reason}",
+                    enterprise::EVAL_LIVE_ENV,
+                    crate::config::WORKER_LEASE_MS_ENV,
+                );
+            } else {
+                tracing::warn!(
+                    "{} is not a list of workspace UUIDs; every eval run will fail {reason}",
+                    enterprise::EVAL_LIVE_TENANTS_ENV,
+                );
+            }
+            Arc::new(RefusingAdapter(reason))
+        }
+        EvalBinding::Live(tenants) => {
+            if tenants.is_empty() {
+                tracing::warn!(
+                    "{} is on but {} names no workspace; every eval run will fail {}",
+                    enterprise::EVAL_LIVE_ENV,
+                    enterprise::EVAL_LIVE_TENANTS_ENV,
+                    enterprise::REFUSE_TENANT_NOT_ENABLED,
+                );
+            } else {
+                tracing::info!(workspaces = tenants.len(), "live model evals bound");
+            }
+            Arc::new(LiveModelAdapter::new(Arc::new(PlatformLmSource), tenants))
+        }
+    }
+}
+
+/// The hosted worker's eval adapter, from its environment and lease.
+fn eval_adapter_from_env(lease_ms: i64) -> Arc<dyn ModelAdapter> {
+    let binding = eval_adapter_for(
+        std::env::var(enterprise::EVAL_LIVE_ENV).ok().as_deref(),
+        std::env::var(enterprise::EVAL_LIVE_TENANTS_ENV)
+            .ok()
+            .as_deref(),
+        lease_ms,
+    );
+    eval_adapter(binding, lease_ms)
 }
 
 // ---------------------------------------------------------------------------
@@ -299,12 +389,29 @@ pub fn standard_jobs_with_media_and_host(
     data_dir: Option<std::path::PathBuf>,
     trusted_parser_host: Option<std::path::PathBuf>,
 ) -> JobBook {
+    jobs_book(
+        registry,
+        media,
+        data_dir,
+        trusted_parser_host,
+        Arc::new(RefusingAdapter(enterprise::REFUSE_UNBOUND)),
+    )
+}
+
+/// The standard dispatch table with evals bound to `eval`.
+fn jobs_book(
+    registry: Arc<DbRegistry>,
+    media: Option<Arc<crate::media::MediaBackend>>,
+    data_dir: Option<std::path::PathBuf>,
+    trusted_parser_host: Option<std::path::PathBuf>,
+    eval: Arc<dyn ModelAdapter>,
+) -> JobBook {
     // `enterprise::register_handlers` still owns the lane's exact
     // registrations — we lift the two bound handlers into ctx-free
     // factories (`StaticJob`), keeping one source of truth for the
     // (name, version) contract.
     let mut reg = Registry::default();
-    enterprise::register_handlers(&mut reg, registry, Arc::new(UnboundModelAdapter));
+    enterprise::register_handlers(&mut reg, registry, eval);
     let mut book = JobBook::default();
     for (name, version) in [
         (
@@ -387,8 +494,38 @@ pub fn standard_host(
     cfg: host::HostConfig,
     disabled_connectors: &[String],
 ) -> host::WorkerHost {
-    let jobs = standard_jobs(registry.clone());
-    compose_host(registry, cfg, disabled_connectors, jobs)
+    standard_host_with_agent_runs(
+        registry,
+        cfg,
+        disabled_connectors,
+        AgentRunSettings::DEFAULT,
+    )
+}
+
+/// [`standard_host`] with the triggered-run lane's limits given (the
+/// `core-worker` binary validates them from the environment at boot). This
+/// is the hosted composition, so evals bind from the worker's environment
+/// and lease ([`eval_adapter_for`]).
+pub fn standard_host_with_agent_runs(
+    registry: Arc<DbRegistry>,
+    cfg: host::HostConfig,
+    disabled_connectors: &[String],
+    agent_runs: AgentRunSettings,
+) -> host::WorkerHost {
+    let media = crate::media::MediaBackend::from_env().ok().map(Arc::new);
+    let jobs = jobs_book(
+        registry.clone(),
+        media.clone(),
+        None,
+        None,
+        eval_adapter_from_env(cfg.claim.lease_ms),
+    );
+    let runner = Arc::new(RunnerEngine::new(
+        registry.clone(),
+        media,
+        Fanout::default(),
+    ));
+    compose_host(registry, cfg, disabled_connectors, jobs, runner, agent_runs)
 }
 
 /// Local runtimes pin their media backend and model data directory; inherited
@@ -400,8 +537,34 @@ pub fn standard_host_with_media(
     media: Arc<crate::media::MediaBackend>,
     data_dir: Option<std::path::PathBuf>,
 ) -> host::WorkerHost {
-    let jobs = standard_jobs_with_media(registry.clone(), Some(media), data_dir);
-    compose_host(registry, cfg, disabled_connectors, jobs)
+    let jobs = standard_jobs_with_media(registry.clone(), Some(media.clone()), data_dir);
+    let runner = Arc::new(RunnerEngine::new(
+        registry.clone(),
+        Some(media),
+        Fanout::default(),
+    ));
+    compose_host(
+        registry,
+        cfg,
+        disabled_connectors,
+        jobs,
+        runner,
+        AgentRunSettings::DEFAULT,
+    )
+}
+
+/// [`standard_host`] with the run engine given: the test seam for a scripted
+/// provider (`RunnerEngine::with_lm`). The triggered-run lane drives exactly
+/// this engine.
+pub fn standard_host_with_runner(
+    registry: Arc<DbRegistry>,
+    cfg: host::HostConfig,
+    disabled_connectors: &[String],
+    runner: Arc<RunnerEngine>,
+    agent_runs: AgentRunSettings,
+) -> host::WorkerHost {
+    let jobs = standard_jobs(registry.clone());
+    compose_host(registry, cfg, disabled_connectors, jobs, runner, agent_runs)
 }
 
 fn compose_host(
@@ -409,6 +572,8 @@ fn compose_host(
     cfg: host::HostConfig,
     disabled_connectors: &[String],
     jobs: JobBook,
+    runner: Arc<RunnerEngine>,
+    agent_runs: AgentRunSettings,
 ) -> host::WorkerHost {
     let mut builder = host::WorkerHost::builder(registry.clone(), cfg)
         .jobs(jobs)
@@ -427,9 +592,103 @@ fn compose_host(
         .lane(Arc::new(RevenueScheduleScan))
         .lane(Arc::new(RecurringScan))
         .lane(Arc::new(BankingImports))
-        .lane(Arc::new(MigrationBackfill));
+        .lane(Arc::new(MigrationBackfill))
+        .lane(Arc::new(AgentRuns::new(registry, runner, &agent_runs)));
     for connector in disabled_connectors {
         builder = builder.disabled_connector(connector);
     }
     builder.build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALLOWED: &str = "6f1c1d1e-6f0e-4bb5-9c1c-1e8f3b0b6a01";
+    const ALSO: &str = "0b2f8c6a-31d4-4a7e-8f0e-2d9c7a5b4e13";
+
+    #[test]
+    fn evals_stay_unbound_unless_the_flag_is_on() {
+        for off in [
+            None,
+            Some(""),
+            Some("  "),
+            Some("0"),
+            Some("false"),
+            Some("off"),
+            Some("no"),
+            Some("enabled"),
+        ] {
+            assert_eq!(
+                eval_adapter_for(off, Some(ALLOWED), 600_000),
+                EvalBinding::Unbound,
+                "{off:?}"
+            );
+        }
+        for on in ["1", "true", "TRUE", " yes ", "On"] {
+            assert!(
+                matches!(
+                    eval_adapter_for(Some(on), Some(ALLOWED), 600_000),
+                    EvalBinding::Live(_)
+                ),
+                "{on}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_live_worker_needs_the_minimum_lease() {
+        assert_eq!(
+            eval_adapter_for(Some("1"), Some(ALLOWED), 30_000),
+            EvalBinding::Refusing(enterprise::REFUSE_LEASE_TOO_SHORT)
+        );
+        assert_eq!(
+            eval_adapter_for(
+                Some("1"),
+                Some(ALLOWED),
+                enterprise::EVAL_MIN_LIVE_LEASE_MS - 1
+            ),
+            EvalBinding::Refusing(enterprise::REFUSE_LEASE_TOO_SHORT)
+        );
+        assert!(matches!(
+            eval_adapter_for(Some("1"), Some(ALLOWED), enterprise::EVAL_MIN_LIVE_LEASE_MS),
+            EvalBinding::Live(_)
+        ));
+        // The lease check comes first, so a bad allowlist on a short lease
+        // still names the lease.
+        assert_eq!(
+            eval_adapter_for(Some("1"), Some("nope"), 30_000),
+            EvalBinding::Refusing(enterprise::REFUSE_LEASE_TOO_SHORT)
+        );
+    }
+
+    #[test]
+    fn the_allowlist_is_a_uuid_csv() {
+        let lease = enterprise::EVAL_MIN_LIVE_LEASE_MS;
+        for empty in [None, Some(""), Some("   ")] {
+            assert_eq!(
+                eval_adapter_for(Some("1"), empty, lease),
+                EvalBinding::Live(HashSet::new()),
+                "{empty:?}"
+            );
+        }
+        let both: HashSet<uuid::Uuid> =
+            [ALLOWED, ALSO].iter().map(|s| s.parse().unwrap()).collect();
+        assert_eq!(
+            eval_adapter_for(Some("1"), Some(&format!(" {ALLOWED} , {ALSO} ")), lease),
+            EvalBinding::Live(both)
+        );
+        for invalid in [
+            "not-a-uuid".to_string(),
+            format!("{ALLOWED},"),
+            format!("{ALLOWED},,{ALSO}"),
+            format!("{ALLOWED};{ALSO}"),
+        ] {
+            assert_eq!(
+                eval_adapter_for(Some("1"), Some(&invalid), lease),
+                EvalBinding::Refusing(enterprise::REFUSE_TENANTS_INVALID),
+                "{invalid}"
+            );
+        }
+    }
 }

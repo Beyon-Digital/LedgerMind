@@ -9,6 +9,7 @@ import {
   type Message,
   type Tool,
 } from "@finops/ui/aiux";
+import { triggerMessageText } from "@finops/api-client";
 import type { ContextRef, CopilotMessage, CopilotRunEvent, RunStatus } from "../../lib/copilot-api";
 
 /** `CopilotMessage.content` is `unknown` JSON on the wire — extract the
@@ -88,6 +89,25 @@ export function pendingProposalId(events: CopilotRunEvent[]): string | null {
   return null;
 }
 
+/** The model turn a streamed delta belongs to. Events written before turns
+ * existed carry none, which counts as turn 0. */
+function deltaTurn(event: CopilotRunEvent): number {
+  const turn = (event.data as Record<string, unknown> | undefined)?.turn;
+  return typeof turn === "number" && Number.isFinite(turn) ? turn : 0;
+}
+
+/** Text streamed so far for the live answer: the deltas of the highest turn
+ * seen. A turn that ends in a tool call streams text that is never saved as
+ * an answer, so once a later turn starts, the earlier turn's text drops. */
+export function streamedText(events: CopilotRunEvent[]): string {
+  const deltas = events.filter((e) => /delta|token/i.test(e.event_type));
+  const latest = deltas.reduce((turn, e) => Math.max(turn, deltaTurn(e)), 0);
+  return deltas
+    .filter((e) => deltaTurn(e) === latest)
+    .map((e) => messageText((e.data as Record<string, unknown> | undefined)?.delta ?? e.data))
+    .join("");
+}
+
 export function contextRefsOf(raw: unknown): ContextRef[] {
   if (!Array.isArray(raw)) return [];
   return raw.filter(
@@ -97,6 +117,12 @@ export function contextRefsOf(raw: unknown): ContextRef[] {
       typeof (r as ContextRef).kind === "string" &&
       typeof (r as ContextRef).id === "string",
   );
+}
+
+/** The ids a message carries as attachments, in the order they were attached. */
+export function attachmentIdsOf(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((id): id is string => typeof id === "string" && id !== "");
 }
 
 function runErrorText(error: unknown): string {
@@ -120,6 +146,9 @@ export function toSnapshot(args: {
   running: boolean;
   pendingProposalId: string | null;
   pendingAttachments: ContextEntity[];
+  /** What each stored attachment is called, by media id. A sent message shows
+   * these; an id with no entry shows as a generic file. */
+  attachmentNames?: ReadonlyMap<string, { name: string; sizeBytes?: number }>;
 }): AiuxSnapshot {
   const {
     conversationId,
@@ -133,17 +162,61 @@ export function toSnapshot(args: {
     running,
     pendingProposalId,
     pendingAttachments,
+    attachmentNames,
   } = args;
 
   // Persisted tool/phase rows carry non-text content — they live on the
   // event stream, and rendering each as an empty "—" bubble reads as a
   // ghost column on multi-tool runs.
   const mapped: Message[] = messages
-    .filter((m) => messageText(m.content) !== "" || contextRefsOf(m.context_refs).length > 0)
-    .map((m) => {
+    .filter(
+      (m) =>
+        messageText(m.content) !== "" ||
+        contextRefsOf(m.context_refs).length > 0 ||
+        attachmentIdsOf(m.attachment_ids).length > 0,
+    )
+    .map((m): Message => {
+      // A run the platform started opens with a fixed instruction the person
+      // never typed: say what started it, not the instruction as their words.
+      const started = triggerMessageText(m.content);
+      if (started) {
+        return {
+          id: m.id,
+          role: "system",
+          status: "complete",
+          parts: [{ type: "status", id: `${m.id}-started`, text: started, level: "info" }],
+          createdAt: m.created_at,
+        };
+      }
       const parts: AiuxPart[] = [
         { type: "markdown", id: `${m.id}-md`, markdown: messageText(m.content) || "—" },
       ];
+      if (m.role === "user") {
+        attachmentIdsOf(m.attachment_ids).forEach((id, i) => {
+          const known = attachmentNames?.get(id);
+          parts.push({
+            type: "attachment",
+            id: `${m.id}-file-${i}`,
+            attachment: {
+              id,
+              name: known?.name ?? "Attached file",
+              ...(known?.sizeBytes ? { sizeBytes: known.sizeBytes } : {}),
+            },
+          });
+        });
+        // The records the person referenced, as text: what Copilot was shown.
+        const referenced = contextRefsOf(m.context_refs);
+        if (referenced.length > 0) {
+          parts.push({
+            type: "status",
+            id: `${m.id}-refs`,
+            level: "info",
+            text: `Referenced: ${referenced
+              .map((ref) => ref.label ?? `${ref.kind} ${ref.id.slice(0, 8)}`)
+              .join(", ")}`,
+          });
+        }
+      }
       if (m.role !== "user") {
         contextRefsOf(m.context_refs).forEach((ref, i) => {
           parts.push({
@@ -196,10 +269,7 @@ export function toSnapshot(args: {
         }
       : {}),
   }));
-  const streamText = streamEvents
-    .filter((e) => /delta|token/i.test(e.event_type))
-    .map((e) => messageText((e.data as Record<string, unknown> | undefined)?.delta ?? e.data))
-    .join("");
+  const streamText = streamedText(streamEvents);
 
   const cancelled = runStatus === "cancelled";
   const failed = runStatus === "failed";

@@ -125,6 +125,53 @@ describe("Copilot journeys", () => {
     await screen.findByRole("combobox", { name: "AI model" });
   });
 
+  it("shows the record named in the address as a chip and sends it, keeping it in the thread's address", async () => {
+    const id = "5b0d2d46-6a1c-4c4e-9f0e-1a2b3c4d5e6f";
+    window.history.replaceState({}, "", `/app/ask?context=invoice:${id}&label=INV-0007`);
+    mount();
+    const chip = screen.getByRole("group", { name: "Record in context" });
+    expect(chip).toHaveTextContent("Invoice");
+    expect(chip).toHaveTextContent("INV-0007");
+    fireEvent.change(screen.getByRole("textbox", { name: "Message Copilot" }), {
+      target: { value: "Why is this overdue?" },
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(copilotApi.startRun).toHaveBeenCalledOnce());
+    expect(vi.mocked(copilotApi.startRun).mock.calls[0]?.[1]).toMatchObject({
+      context_refs: [{ kind: "invoice", id, label: "INV-0007" }],
+    });
+    // The thread's address carries the record on, so the chip is still there.
+    await waitFor(() =>
+      expect(window.location.search).toBe(
+        `?conversation=conversation-1&context=invoice%3A${id}&label=INV-0007`,
+      ),
+    );
+    expect(screen.getByRole("group", { name: "Record in context" })).toBeVisible();
+  });
+
+  it("drops the chip and its address once the person removes it", async () => {
+    const id = "5b0d2d46-6a1c-4c4e-9f0e-1a2b3c4d5e6f";
+    window.history.replaceState({}, "", `/app/ask?context=bill:${id}&label=Harbour%20bill`);
+    mount();
+    fireEvent.click(screen.getByRole("button", { name: "Remove Harbour bill from this message" }));
+    expect(screen.queryByRole("group", { name: "Record in context" })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole("textbox", { name: "Message Copilot" }), {
+      target: { value: "Hello" },
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(copilotApi.startRun).toHaveBeenCalledOnce());
+    expect(vi.mocked(copilotApi.startRun).mock.calls[0]?.[1]).not.toHaveProperty("context_refs");
+    await waitFor(() => expect(window.location.search).toBe("?conversation=conversation-1"));
+  });
+
+  it("ignores an address that names no record Copilot can read", () => {
+    window.history.replaceState({}, "", "/app/ask?context=media:abc&label=A%20file");
+    mount();
+    expect(screen.queryByRole("group", { name: "Record in context" })).not.toBeInTheDocument();
+  });
+
   it("opens the exact history conversation and reacts to same-path navigation", async () => {
     window.history.replaceState({}, "", "/app/ask?conversation=conversation-1");
     mount();

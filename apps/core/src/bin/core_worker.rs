@@ -7,6 +7,10 @@
 //! SIGTERM/SIGINT — at which point it stops claiming, finishes the
 //! in-flight row, stamps STOPPED heartbeats, and exits. Rows already
 //! leased carry their committed leases for the successor to reclaim.
+//! Triggered agent runs (`agent.run`) are the exception: they run in the
+//! background of a pass, so a stopping process (and `--once`) waits up to
+//! `FINANCE_AGENT_RUN_DRAIN_SECS` for them and then fails what is still
+//! running as `interrupted`, finalising its jobs, before it exits.
 //!
 //! Modes:
 //!   `core-worker`                   — the supervised loop
@@ -19,6 +23,11 @@
 //!     registers the `dev-worker` service principal and prints its UUID for
 //!     `FINANCE_WORKER_PRINCIPAL_ID`. Needs none of the `FINANCE_WORKER_*` envs.
 //!
+//! Email-in: with `INBOUND_EMAIL_IMAP_HOST` set (and the rest of the
+//! `INBOUND_EMAIL_*` block valid), every pass first pulls the shared mailbox
+//! (at most once per `INBOUND_EMAIL_POLL_SECS`) and registers verified
+//! senders' attachments; unset, no mailbox is read.
+//!
 //! Fleet topology (deployment contract — `hc05-worker-host.md`):
 //! one or more `core-worker` replicas share one fleet
 //! `service_principals` row; claims are `FOR UPDATE SKIP LOCKED` +
@@ -27,7 +36,7 @@
 
 use std::sync::Arc;
 
-use core_lib::config::{Settings, WorkerSettings};
+use core_lib::config::{AgentRunSettings, InboundEmailSettings, Settings, WorkerSettings};
 use core_lib::db::{self, DbRegistry};
 use core_lib::finance::jobs::{self, host};
 
@@ -37,7 +46,11 @@ use core_lib::finance::jobs::{self, host};
 // local/desktop runtime). This binary only maps env config → HostConfig.
 // ---------------------------------------------------------------------------
 
-fn compose(registry: Arc<DbRegistry>, ws: &WorkerSettings) -> host::WorkerHost {
+fn compose(
+    registry: Arc<DbRegistry>,
+    ws: &WorkerSettings,
+    agent_runs: AgentRunSettings,
+) -> host::WorkerHost {
     let cfg = host::HostConfig {
         worker_id: ws.worker_id.clone(),
         principal: ws.principal_id,
@@ -53,7 +66,43 @@ fn compose(registry: Arc<DbRegistry>, ws: &WorkerSettings) -> host::WorkerHost {
         tenant_allowlist: ws.tenant_allowlist.clone(),
         schema_epoch: host::WORKER_SCHEMA_EPOCH,
     };
-    jobs::standard_host(registry, cfg, &ws.disabled_connectors)
+    jobs::standard_host_with_agent_runs(registry, cfg, &ws.disabled_connectors, agent_runs)
+}
+
+/// Email-in (`INBOUND_EMAIL_*`): the IMAP pass source, or `None` when the
+/// mailbox is not configured. It needs the media backend (attachments are
+/// stored there) and a fleet that serves every tenant: one shared mailbox
+/// cannot be split by a tenant allowlist, so the two together refuse to start.
+fn inbound_email(
+    settings: Option<InboundEmailSettings>,
+    ws: &WorkerSettings,
+) -> Result<Option<Arc<dyn host::PassSource>>, String> {
+    use core_lib::finance::evidence::inbound_email::{connector, imap};
+    let Some(settings) = settings else {
+        return Ok(None);
+    };
+    if ws.tenant_allowlist.is_some() {
+        return Err(
+            "INBOUND_EMAIL_IMAP_HOST cannot be combined with FINANCE_WORKER_TENANTS: \
+             one shared mailbox must be read by a fleet that serves every tenant"
+                .into(),
+        );
+    }
+    let backend = core_lib::media::MediaBackend::from_env()
+        .map_err(|e| format!("email-in needs the media backend: {e}"))?;
+    let media_cap = core_lib::media::backend::max_bytes().map_err(|e| e.to_string())?;
+    let source = imap::ImapSource::new(settings.imap).map_err(|e| e.to_string())?;
+    let policy = connector::IntakePolicy::new(
+        settings.address,
+        settings.authserv_id,
+        std::time::Duration::from_secs(settings.poll_secs),
+        media_cap,
+    );
+    Ok(Some(Arc::new(connector::InboundMail::new(
+        Arc::new(source),
+        Arc::new(backend),
+        policy,
+    ))))
 }
 
 // ---------------------------------------------------------------------------
@@ -269,6 +318,8 @@ async fn run() {
         )
         .init();
 
+    core_lib::ocr::log_boot_status("core-worker");
+
     // Optional AI field suggestions use the same configured dsir provider.
     let _ = core_lib::copilot::lm::bind_from_env_lenient().await;
 
@@ -309,6 +360,17 @@ async fn run() {
         eprintln!("core-worker config: {e}");
         std::process::exit(2);
     });
+    let agent_runs = AgentRunSettings::from_env().unwrap_or_else(|e| {
+        eprintln!("core-worker config: {e}");
+        std::process::exit(2);
+    });
+    let email_in = InboundEmailSettings::from_env()
+        .map_err(|e| e.to_string())
+        .and_then(|s| inbound_email(s, &worker_settings))
+        .unwrap_or_else(|e| {
+            eprintln!("core-worker config: {e}");
+            std::process::exit(2);
+        });
     let registry = DbRegistry::from_settings(&settings)
         .await
         .unwrap_or_else(|e| {
@@ -331,14 +393,21 @@ async fn run() {
     let mut lm_stamp = None;
     core_lib::admin::lm_sync::sync_once(&registry, &mut lm_stamp).await;
 
-    let host = compose(registry.clone(), &worker_settings);
+    let mut host = compose(registry.clone(), &worker_settings, agent_runs);
+    if let Some(source) = email_in {
+        host = host.with_source(source);
+    }
     if let Err(e) = host.validate() {
         eprintln!("core-worker config: {e}");
         std::process::exit(2);
     }
 
     if once {
-        match host.run_pass().await {
+        let passed = host.run_pass().await;
+        // A pass hands triggered agent runs to the lane and returns; give them
+        // the grace period, then end what is left visibly, before exiting.
+        host.drain(agent_runs.drain()).await;
+        match passed {
             Ok(pass) => {
                 for t in &pass.tenants {
                     println!(
@@ -350,6 +419,18 @@ async fn run() {
                         t.effects.claimed,
                         t.skipped.as_deref().unwrap_or("none"),
                     );
+                }
+                for (name, report) in &pass.sources {
+                    println!(
+                        "source={name} fetched={} settled={} deferred={} {}",
+                        report.processed,
+                        report.completed,
+                        report.failed,
+                        report.detail.as_deref().unwrap_or("")
+                    );
+                }
+                for line in &pass.source_errors {
+                    println!("source.error={line}");
                 }
                 if pass.tenants.is_empty() {
                     println!(
@@ -380,7 +461,7 @@ async fn run() {
         }
         token.shutdown();
     });
-    match handle.join().await {
+    match handle.join_and_drain(agent_runs.drain()).await {
         Ok(summary) => {
             println!(
                 "core-worker stopped: passes={} tenants_served={}",

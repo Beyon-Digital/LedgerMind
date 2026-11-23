@@ -46,6 +46,11 @@ export interface BillLineValues {
   account: PickerItem | null;
   /** The catalog item the line was picked from, if any. */
   catalogItem?: ItemChoice | null;
+  /** A line raised from a purchase order carries the order line it bills
+   * (`po-line:<id>`), and the item and unit of that order line. */
+  sourceLineRef?: string | null;
+  catalogItemId?: string | null;
+  uomCode?: string | null;
 }
 
 export interface BillFormValues {
@@ -192,17 +197,17 @@ function draftPayload(values: BillFormValues, bookId: string): JsonRecord {
     memo: values.memo.trim() || `Vendor bill ${reference}`,
     source_channel: "WEB",
     lines: values.lines.map((line) => ({
-      catalog_item_id: line.catalogItem?.item.catalog_item_id ?? null,
+      catalog_item_id: line.catalogItem?.item.catalog_item_id ?? line.catalogItemId ?? null,
       description: line.description.trim(),
       quantity: line.quantity.trim(),
       unit_price: line.unitPrice.trim(),
-      uom_code: line.catalogItem?.item.uom_code ?? null,
+      uom_code: line.catalogItem?.item.uom_code ?? line.uomCode ?? null,
       discount_percent: null,
       tax_code: null,
       tax_mode: null,
       account_id: line.account?.id ?? null,
       dimension_set_id: null,
-      source_line_ref: null,
+      source_line_ref: line.sourceLineRef ?? null,
     })),
   };
 }

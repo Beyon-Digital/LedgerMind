@@ -525,9 +525,12 @@ html.reduce-motion[data-vt]::view-transition-group(*) {
   padding: var(--space-4) 0;
 }
 
-/* Tables bleed to the content edge sideways, but never up into the filters above them. */
+/*
+ * Tables bleed to the content edge sideways, but never up into the filters above them nor,
+ * as a last child, down over the heading of the next group of a section.
+ */
 .astryx-table-scroll-wrapper {
-  margin-block-start: 0;
+  margin-block: 0;
 }
 
 /* First rows fade in one after another: at most eight, 12 ms apart, so under 240 ms in all. */

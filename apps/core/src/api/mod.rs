@@ -303,6 +303,12 @@ fn copilot_failure(e: copilot::CopilotFailure) -> Response {
             error(StatusCode::SERVICE_UNAVAILABLE, m.to_string())
         }
         CopilotFailure::Store(s) => copilot_store_error(s),
+        refused @ CopilotFailure::SuggestionNotPending(_) => error_with_field(
+            StatusCode::CONFLICT,
+            "SUGGESTION_NOT_PENDING",
+            refused.to_string(),
+            None,
+        ),
         other => error(StatusCode::INTERNAL_SERVER_ERROR, other.to_string()),
     }
 }
@@ -1270,6 +1276,7 @@ pub fn api_router(media_max_bytes: u64) -> Router<AppState> {
             "/api/v1/copilot/conversations/{id}/runs",
             post(conversations_start_run),
         )
+        .route("/api/v1/copilot/trigger-runs", get(trigger_runs_list))
         .route("/api/v1/copilot/runs/{id}", get(runs_get))
         .route("/api/v1/copilot/runs/{id}/events", get(runs_events))
         .route("/api/v1/copilot/runs/{id}/cancel", post(runs_cancel))
@@ -1348,6 +1355,7 @@ use crate::copilot::conversations::runner::{
     ResolveError, RunnerEngine, StartError, StartRunRequest,
 };
 use crate::copilot::conversations::store as conv_store;
+use crate::copilot::conversations::types::{ProposalStatus, RunStatus, TriggerRunFilter};
 
 #[allow(clippy::result_large_err)]
 fn runner_engine(state: &AppState) -> Result<std::sync::Arc<RunnerEngine>, Response> {
@@ -1528,6 +1536,87 @@ async fn conversations_start_run(
             Some("message".into()),
         ),
         Err(StartError::Store(e)) => copilot_store_error(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct TriggerRunsParams {
+    /// `awaiting_approval`, `failed` or `completed`.
+    #[serde(default)]
+    status: Option<String>,
+    /// Only runs whose newest proposal is in this status (for example
+    /// `expired`: a draft nobody reviewed in time).
+    #[serde(default)]
+    proposal_status: Option<String>,
+    /// RFC 3339; only runs that last changed at or after it.
+    #[serde(default)]
+    since: Option<String>,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+/// The listing's filters, validated: a bad value names the field and says why.
+fn trigger_run_filter(
+    params: &TriggerRunsParams,
+) -> Result<TriggerRunFilter, (&'static str, &'static str)> {
+    let status = match params.status.as_deref().map(RunStatus::parse) {
+        None => None,
+        Some(Some(
+            s @ (RunStatus::AwaitingApproval | RunStatus::Failed | RunStatus::Completed),
+        )) => Some(s),
+        Some(_) => return Err(("must be awaiting_approval, failed or completed", "status")),
+    };
+    let proposal_status = match params.proposal_status.as_deref().map(ProposalStatus::parse) {
+        None => None,
+        Some(Some(s)) => Some(s),
+        Some(None) => return Err(("not a proposal status", "proposal_status")),
+    };
+    let since = match params
+        .since
+        .as_deref()
+        .map(chrono::DateTime::parse_from_rfc3339)
+    {
+        None => None,
+        Some(Ok(t)) => Some(t.with_timezone(&chrono::Utc)),
+        Some(Err(_)) => return Err(("must be RFC3339", "since")),
+    };
+    Ok(TriggerRunFilter {
+        status,
+        proposal_status,
+        since,
+    })
+}
+
+/// `GET /api/v1/copilot/trigger-runs` — the caller's own automatic runs (the
+/// ones a trigger started and acts for them), newest first, for the Tasks
+/// list. Owner-scoped like every conversation read; chat runs are never listed.
+async fn trigger_runs_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<TriggerRunsParams>,
+) -> Response {
+    let (ctx, _) = match run_scope(&state, &headers).await {
+        Ok(pair) => pair,
+        Err(r) => return r,
+    };
+    let registry = match conv_registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let filter = match trigger_run_filter(&params) {
+        Ok(f) => f,
+        Err((message, field)) => {
+            return error_with_field(
+                StatusCode::BAD_REQUEST,
+                status_code_label(StatusCode::BAD_REQUEST),
+                message,
+                Some(field.into()),
+            )
+        }
+    };
+    match conv_store::list_trigger_runs(&registry, &ctx, filter, params.limit.unwrap_or(50)).await {
+        Ok(trigger_runs) => Json(serde_json::json!({"trigger_runs": trigger_runs})).into_response(),
+        Err(e) => copilot_store_error(e),
     }
 }
 
@@ -1840,38 +1929,9 @@ async fn copilot_models(State(state): State<AppState>, headers: HeaderMap) -> Re
         Ok(pair) => pair,
         Err(r) => return r,
     };
-    let configured = copilot::lm::effective_lm_settings().ok();
-    let mut models = Vec::new();
-    if let Some(settings) = &configured {
-        match settings.provider.as_str() {
-            copilot::lm::PROVIDER_MOCK => models.push(serde_json::json!({
-                "provider_id": "mock", "model_id": "openai:gpt-4o-mini",
-                "tools": true, "structured_output": true, "vision": false,
-                "available": true, "auto_default": true,
-            })),
-            copilot::lm::PROVIDER_AZURE_OPENAI => {
-                let deployment = settings
-                    .param(copilot::lm::AZURE_OPENAI_DEPLOYMENT_ENV)
-                    .unwrap_or("deployment");
-                models.push(serde_json::json!({
-                    "provider_id": "azure_openai", "model_id": deployment,
-                    "tools": true, "structured_output": true, "vision": false,
-                    "available": true, "auto_default": true,
-                }));
-            }
-            copilot::lm::PROVIDER_HOSTED => {
-                let model = settings
-                    .param(copilot::lm::HOSTED_MODEL)
-                    .unwrap_or("ledgermind-copilot");
-                models.push(serde_json::json!({
-                    "provider_id": "hosted", "model_id": model,
-                    "tools": true, "structured_output": true, "vision": false,
-                    "available": true, "auto_default": true,
-                }));
-            }
-            _ => {}
-        }
-    }
+    let models = copilot::lm::effective_lm_settings()
+        .map(|settings| copilot::lm::advertised_models(&settings))
+        .unwrap_or_default();
     Json(serde_json::json!({
         "models": models,
         "auto": models.first().cloned().unwrap_or(serde_json::Value::Null),
@@ -1900,6 +1960,47 @@ async fn copilot_capabilities(State(state): State<AppState>, headers: HeaderMap)
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn the_trigger_run_filter_accepts_the_three_review_statuses_and_names_a_bad_field() {
+        let params =
+            |status: Option<&str>, proposal: Option<&str>, since: Option<&str>| TriggerRunsParams {
+                status: status.map(str::to_string),
+                proposal_status: proposal.map(str::to_string),
+                since: since.map(str::to_string),
+                limit: None,
+            };
+        for ok in ["awaiting_approval", "failed", "completed"] {
+            let f = trigger_run_filter(&params(Some(ok), None, None)).unwrap();
+            assert_eq!(f.status.map(|s| s.as_str()), Some(ok));
+        }
+        let f = trigger_run_filter(&params(None, Some("expired"), Some("2026-11-19T00:00:00Z")))
+            .unwrap();
+        assert_eq!(f.proposal_status, Some(ProposalStatus::Expired));
+        assert!(f.since.is_some() && f.status.is_none());
+        assert!(trigger_run_filter(&params(None, None, None)).is_ok());
+        // A real run status that is not a review state, and a typo, both refuse.
+        for bad in ["running", "queued", "cancelled", "nonsense", ""] {
+            assert_eq!(
+                trigger_run_filter(&params(Some(bad), None, None))
+                    .unwrap_err()
+                    .1,
+                "status"
+            );
+        }
+        assert_eq!(
+            trigger_run_filter(&params(None, Some("nope"), None))
+                .unwrap_err()
+                .1,
+            "proposal_status"
+        );
+        assert_eq!(
+            trigger_run_filter(&params(None, None, Some("yesterday")))
+                .unwrap_err()
+                .1,
+            "since"
+        );
+    }
 
     #[test]
     // Validates: Requirements 7.1

@@ -52,6 +52,9 @@ pub const OP_PREVIEW_CREATE: &str = "workflow.preview.create";
 pub const OP_PREVIEWS_EXPIRE: &str = "workflow.previews.expire_overdue";
 pub const OP_EXECUTE: &str = "workflow.execute";
 
+/// The refusal reason for approving a held AI approval over the API.
+pub const AI_WRITE_HAS_NO_EXECUTOR: &str = "ai_write_has_no_executor";
+
 pub const EFFECT_POLICY_SET: &str = "POLICY_SET";
 pub const EFFECT_POLICY_DECISION: &str = "POLICY_DECISION";
 pub const EFFECT_APPROVAL: &str = "APPROVAL";
@@ -59,7 +62,7 @@ pub const EFFECT_APPROVAL_STEP: &str = "APPROVAL_STEP";
 pub const EFFECT_WORK_ITEM: &str = "WORK_ITEM";
 pub const EFFECT_ACTION_PREVIEW: &str = "ACTION_PREVIEW";
 
-fn envelope(
+pub(super) fn envelope(
     ctx: &ResolvedExecutionContext,
     operation: &str,
     idempotency_key: &str,
@@ -86,7 +89,12 @@ fn envelope(
     }
 }
 
-fn effect(kind: &str, key: String, book: Option<Uuid>, result_ref: Option<String>) -> NewEffect {
+pub(super) fn effect(
+    kind: &str,
+    key: String,
+    book: Option<Uuid>,
+    result_ref: Option<String>,
+) -> NewEffect {
     NewEffect {
         effect_kind: kind.to_string(),
         effect_key: key,
@@ -98,7 +106,7 @@ fn effect(kind: &str, key: String, book: Option<Uuid>, result_ref: Option<String
     }
 }
 
-fn bid(kind: &str, id: impl std::fmt::Display) -> BusinessId {
+pub(super) fn bid(kind: &str, id: impl std::fmt::Display) -> BusinessId {
     BusinessId {
         kind: kind.to_string(),
         id: id.to_string(),
@@ -541,6 +549,41 @@ pub async fn decide_approval(
             }
         })
     })
+    .await
+}
+
+/// `workflow.approval.decide` as a person's command over the API (AI-first
+/// surface, requirement 2.9). It is [`decide_approval`] behind one guard: an
+/// APPROVE of a held AI approval is refused `FORBIDDEN ai_write_has_no_executor`
+/// before anything is read for the decision or written, because approving it
+/// would record a decision that nothing then runs (the executor that releases a
+/// held AI write does not exist yet). REJECT is unaffected. The gate's own
+/// decide calls go through [`decide_approval`] and never through this entry, so
+/// a chat click that the gate decides is unchanged.
+pub async fn decide_approval_command(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    approval_id: Uuid,
+    decision: ApprovalStepDecision,
+    reason: Option<String>,
+) -> Result<Execution, CommandError> {
+    if decision == ApprovalStepDecision::Approve {
+        let held_ai = get_approval(registry, ctx, approval_id)
+            .await?
+            .is_some_and(|row| row.entity_id == ctx.entity_id() && approval::is_held_ai(&row));
+        if held_ai {
+            return Err(CommandError::forbidden(AI_WRITE_HAS_NO_EXECUTOR));
+        }
+    }
+    decide_approval(
+        registry,
+        ctx,
+        idempotency_key,
+        approval_id,
+        decision,
+        reason,
+    )
     .await
 }
 
@@ -1334,6 +1377,41 @@ pub async fn list_approvals(
     let entity = ctx.entity_id();
     with_tenant_tx(registry, ctx, move |tx| {
         Box::pin(async move { approval::list(tx, entity, state, limit).await })
+    })
+    .await
+}
+
+/// Everything needed to put the rule in words for approvals judged by these
+/// decisions: the decisions, and the rules of each set they were judged by.
+pub struct DecisionWords {
+    pub decisions: std::collections::BTreeMap<Uuid, PolicyDecisionRow>,
+    pub rules: std::collections::BTreeMap<Uuid, Vec<PolicyRuleRow>>,
+}
+
+/// Read the recorded decisions and their sets' rules in one transaction (two
+/// statements, whatever the number of approvals).
+pub async fn decision_words(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    decision_ids: Vec<Uuid>,
+) -> Result<DecisionWords, WorkflowError> {
+    let entity = ctx.entity_id();
+    with_tenant_tx(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let decisions = policy::decisions_by_ids(tx, entity, &decision_ids).await?;
+            let mut set_ids: Vec<Uuid> = decisions.iter().filter_map(|d| d.policy_set_id).collect();
+            set_ids.sort();
+            set_ids.dedup();
+            let mut rules: std::collections::BTreeMap<Uuid, Vec<PolicyRuleRow>> =
+                std::collections::BTreeMap::new();
+            for rule in policy::rules_for_sets(tx, &set_ids).await? {
+                rules.entry(rule.policy_set_id).or_default().push(rule);
+            }
+            Ok(DecisionWords {
+                decisions: decisions.into_iter().map(|d| (d.decision_id, d)).collect(),
+                rules,
+            })
+        })
     })
     .await
 }

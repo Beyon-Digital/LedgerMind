@@ -836,8 +836,12 @@ export function Step({
       : state === "current"
         ? { bg: colors.accentSubtle, fg: colors.accentStrong }
         : { bg: colors.surfaceSecondary, fg: colors.textTertiary };
+  const stateLabel =
+    state === "done" ? "done" : state === "current" ? "current" : "to do";
   return (
     <View
+      accessible
+      accessibilityLabel={`Step ${index}, ${title}, ${stateLabel}${meta ? `, ${meta}` : ""}`}
       style={[
         { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 48 },
         style,
@@ -848,6 +852,9 @@ export function Step({
           width: 32,
           height: 32,
           borderRadius: 16,
+          borderWidth: 2,
+          borderColor:
+            state === "current" ? colors.accentStrong : "transparent",
           backgroundColor: ring.bg,
           alignItems: "center",
           justifyContent: "center",

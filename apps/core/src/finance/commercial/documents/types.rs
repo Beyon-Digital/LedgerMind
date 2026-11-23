@@ -18,10 +18,17 @@ use uuid::Uuid;
 use crate::finance::context::AccountingDate;
 use crate::tax::types::TaxMode;
 
+use super::determine::TaxCarry;
+
 /// The calculator/policy version stamped on every issued snapshot
 /// (§10.3 freeze). Bump when `calc` semantics change — issued documents
 /// keep the version they were computed under.
 pub const CALC_VERSION: &str = "commercial-doccalc/1";
+
+/// The determination version stamped on every issued snapshot beside
+/// [`CALC_VERSION`]: the shape of the per-line tax determination the snapshot
+/// freezes (roadmap Phase 5c, requirement 5.4).
+pub const TAXDET_VERSION: &str = "commercial-taxdet/1";
 
 /// `evidence_objects.document_type` for the issued snapshot.
 pub const SNAPSHOT_DOCUMENT_TYPE: &str = "COMMERCIAL_DOCUMENT_SNAPSHOT";
@@ -117,7 +124,63 @@ impl DocumentSide {
             DocumentSide::Payable => "PAYABLE",
         }
     }
+
+    /// The tax direction the side posts under: receivable-side documents
+    /// collect `OUTPUT` tax, payable-side documents pay `INPUT` tax.
+    pub fn tax_direction(&self) -> &'static str {
+        match self {
+            DocumentSide::Receivable => "OUTPUT",
+            DocumentSide::Payable => "INPUT",
+        }
+    }
 }
+
+/// How a line's tax was settled (`commercial_lines_v2.tax_source`). A line
+/// saved before the determination migration has no source at all (`None`
+/// on the row) and issues exactly as it did then. Issued line-tax rows only
+/// ever carry the five sources that produce tax rows; a line with no tax
+/// writes none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaxSource {
+    Determined,
+    Override,
+    Manual,
+    Original,
+    NotTaxable,
+    Unresolved,
+    NotDetermined,
+}
+
+impl TaxSource {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TaxSource::Determined => "DETERMINED",
+            TaxSource::Override => "OVERRIDE",
+            TaxSource::Manual => "MANUAL",
+            TaxSource::Original => "ORIGINAL",
+            TaxSource::NotTaxable => "NOT_TAXABLE",
+            TaxSource::Unresolved => "UNRESOLVED",
+            TaxSource::NotDetermined => "NOT_DETERMINED",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "DETERMINED" => Some(TaxSource::Determined),
+            "OVERRIDE" => Some(TaxSource::Override),
+            "MANUAL" => Some(TaxSource::Manual),
+            "ORIGINAL" => Some(TaxSource::Original),
+            "NOT_TAXABLE" => Some(TaxSource::NotTaxable),
+            "UNRESOLVED" => Some(TaxSource::Unresolved),
+            "NOT_DETERMINED" => Some(TaxSource::NotDetermined),
+            _ => None,
+        }
+    }
+}
+
+/// The reason a line is `NOT_DETERMINED`: the entity has no determining
+/// registration, so the caller's tax code (or none) is used as it always was.
+pub const NO_DETERMINING_REGISTRATION: &str = "no_determining_registration";
 
 /// Header lifecycle (§10.4). Three states only — settlement, delivery,
 /// and fulfillment live in their own tables (§10.2).
@@ -407,11 +470,23 @@ pub struct DocumentLine {
     pub source_line_ref: Option<String>,
     pub dimension_set_id: Option<Uuid>,
     pub detail: serde_json::Value,
+    /// How the line's tax was settled; `None` marks a legacy line saved
+    /// before the determination migration.
+    pub tax_source: Option<TaxSource>,
+    /// The code determination chose, when it chose one (kept when a person
+    /// then picked another, so the change stays visible).
+    pub determined_tax_code: Option<String>,
+    /// The written reason for an override or a source-attested choice.
+    pub tax_reason: Option<String>,
+    /// The determination record: facts used, facts unknown, candidates and
+    /// the outcome reason.
+    pub tax_determination: Option<serde_json::Value>,
     pub row_version: i64,
 }
 
 /// `commercial_line_taxes` — the per-component tax breakdown snapshot
-/// (real rows, not a JSON blob — §10.2).
+/// (real rows, not a JSON blob — §10.2). The provenance columns are written
+/// at issue and frozen with the row.
 #[derive(Debug, Clone)]
 pub struct LineTax {
     pub line_tax_id: Uuid,
@@ -423,9 +498,23 @@ pub struct LineTax {
     pub component_name: String,
     pub rate: String,
     pub account_number: String,
+    /// The component's tax in the document currency.
     pub tax_amount: Decimal,
     pub jurisdiction: Option<String>,
     pub registration_id: Option<Uuid>,
+    pub tax_code_id: Option<Uuid>,
+    pub pack_id: Option<String>,
+    pub pack_version: Option<String>,
+    /// `OUTPUT` or `INPUT`.
+    pub direction: Option<String>,
+    pub supply: Option<String>,
+    pub place_of_supply: Option<String>,
+    pub hsn_sac: Option<String>,
+    pub tax_category: Option<String>,
+    pub tax_source: Option<TaxSource>,
+    /// The component's tax in the book's functional currency, as posted.
+    pub book_tax_amount: Option<Decimal>,
+    pub book_currency: Option<String>,
 }
 
 /// `commercial_document_schedules` — the due schedule (from payment
@@ -495,6 +584,59 @@ pub struct SeriesUpsertSpec {
     pub is_active: bool,
 }
 
+/// An explicit "no tax" on a line. An explicit tax code stays in
+/// `DraftLineSpec::tax_code`; the absence of both is "automatic".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaxChoiceSpec {
+    NoTax,
+}
+
+impl TaxChoiceSpec {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TaxChoiceSpec::NoTax => "NO_TAX",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "NO_TAX" => Some(TaxChoiceSpec::NoTax),
+            _ => None,
+        }
+    }
+}
+
+/// What a caller says about one line's tax beyond the code (requirements 3.1
+/// and 2.11). Grouped so each struct literal gains one field.
+#[derive(Debug, Clone, Default)]
+pub struct LineTaxIntent {
+    /// `None` is automatic (or the explicit `tax_code`); `Some(NoTax)` is an
+    /// explicit "no tax".
+    pub choice: Option<TaxChoiceSpec>,
+    /// Why the choice differs from determination: 1 to 500 characters.
+    pub reason: Option<String>,
+    /// Where a derived draft's choice comes from. Internal only: never
+    /// decoded from a payload.
+    pub carry: Option<TaxCarry>,
+}
+
+/// A place-of-supply override on a draft (requirement 3.7): India's two-digit
+/// GST state code or `export`, with the reason it was set. The value `auto`
+/// on an update removes an earlier override.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PosOverrideSpec {
+    pub value: String,
+    pub reason: Option<String>,
+}
+
+/// What a caller says about a draft's tax as a whole (requirements 3.7, 3.9).
+#[derive(Debug, Clone, Default)]
+pub struct HeaderTaxIntent {
+    /// The date determination runs for, instead of today's.
+    pub tax_date: Option<AccountingDate>,
+    pub place_of_supply: Option<PosOverrideSpec>,
+}
+
 /// One line of a draft create/update — the calculator inputs.
 #[derive(Debug, Clone)]
 pub struct DraftLineSpec {
@@ -515,6 +657,7 @@ pub struct DraftLineSpec {
     pub account_id: Option<Uuid>,
     pub dimension_set_id: Option<Uuid>,
     pub source_line_ref: Option<String>,
+    pub tax: LineTaxIntent,
 }
 
 /// `commercial.document.create` input.
@@ -542,6 +685,7 @@ pub struct DraftSpec {
     pub memo: String,
     pub source_channel: String,
     pub lines: Vec<DraftLineSpec>,
+    pub tax: HeaderTaxIntent,
 }
 
 /// `commercial.document.update` input — `None` fields keep the draft's
@@ -561,6 +705,7 @@ pub struct UpdateDraftSpec {
     pub doc_discount_amount: Option<Option<String>>,
     pub memo: Option<String>,
     pub lines: Option<Vec<DraftLineSpec>>,
+    pub tax: HeaderTaxIntent,
 }
 
 /// `commercial.document.discard` input — drafts only; the row is deleted
@@ -672,7 +817,25 @@ pub struct CancelReplaceSpec {
     pub approval_id: Option<Uuid>,
 }
 
+/// One stock line of an invoice a fulfil call delivers, in the invoice line's
+/// unit.
+#[derive(Debug, Clone)]
+pub struct FulfillLineSpec {
+    pub line_id: Uuid,
+    pub qty: Decimal,
+}
+
 /// `commercial.document.fulfill` input — the fulfillment-axis write.
+///
+/// For an invoice with stock-linked lines (lines whose catalog item links a
+/// stock item and that no sales order sourced) the call delivers stock: `lines`
+/// names what is delivered now, `warehouse_id` (and optionally `location_id`)
+/// where it leaves from, `delivery_date` when, and `book_id` (the invoice's own
+/// book by default) where cost of goods sold posts. The state is then derived
+/// from the quantities delivered, gross of returns, and `state` must be the
+/// derived one; `quantity_fulfilled` is derived too and not read. For any other
+/// document the call is the plain state write it always was, and the four
+/// delivery fields are not used.
 #[derive(Debug, Clone)]
 pub struct FulfillSpec {
     pub header_id: Uuid,
@@ -681,6 +844,12 @@ pub struct FulfillSpec {
     /// Target state — PARTIAL or FULFILLED (CANCELLED is `void`'s shadow
     /// for unstarted deliveries; NOT_STARTED cannot be re-entered).
     pub state: FulfillmentState,
-    /// Fulfilled-quantity progress (s8); ignored for CANCELLED.
+    /// Fulfilled-quantity progress (s8); ignored for CANCELLED, and derived
+    /// when the call delivers stock.
     pub quantity_fulfilled: Decimal,
+    pub lines: Vec<FulfillLineSpec>,
+    pub warehouse_id: Option<Uuid>,
+    pub location_id: Option<Uuid>,
+    pub delivery_date: Option<AccountingDate>,
+    pub book_id: Option<Uuid>,
 }

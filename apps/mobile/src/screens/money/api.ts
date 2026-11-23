@@ -12,9 +12,12 @@ import {
   sha256Hex,
   financeV2,
   financeV2Api,
+  lineSetPayload,
   requestJson,
+  taxV2Api,
   unwrapV2Read,
   type CallOptions,
+  type DraftTaxPreview,
   type ExecutionResult,
   type JsonRecord,
   type JsonValue,
@@ -72,6 +75,10 @@ export interface DocumentLine {
   tax_code: string | null;
   tax_mode: string | null;
   uom_code: string | null;
+  account_id: string | null;
+  dimension_set_id: string | null;
+  /** Where the line came from; a correction names the original's line here. */
+  source_line_ref: string | null;
 }
 
 /** receivables OpenItem — one issued receivable waiting on money. */
@@ -274,6 +281,16 @@ export async function listDocumentLines(
     ),
   );
   return (res.items ?? []).sort((a, b) => a.ordinal - b.ordinal);
+}
+
+/** `reads/commercial/preview_totals` — what the books settled for each draft
+ * line's tax, the candidates and other codes a person may choose, and whether
+ * working it out again now would change it. Read-only. */
+export async function getDraftTaxPreview(
+  headerId: string,
+  options: CallOptions = {},
+): Promise<DraftTaxPreview> {
+  return taxV2Api.draftTaxPreview(headerId, options);
 }
 
 /** `reads/receivables/list_open_items` — open receivables, keyset-paged. */
@@ -559,7 +576,17 @@ export async function updateInvoiceDraft(
     currency: string;
     due_date: string | null;
     memo: string;
-    lines: { description: string; quantity: string; unit_price: string }[];
+    lines: {
+      description: string;
+      quantity: string;
+      unit_price: string;
+      catalog_item_id?: string | null;
+      uom_code?: string | null;
+      /** What a stored line already carries (discount, tax mode, account,
+       * dimension set, source reference and how its tax was settled), kept
+       * so an edit of the words or amounts never drops it. */
+      carried?: JsonRecord;
+    }[];
   },
   bookId: string | null,
   options: CallOptions = {},
@@ -576,18 +603,53 @@ export async function updateInvoiceDraft(
     doc_discount_amount: null,
     memo: input.memo,
     lines: input.lines.map((line) => ({
-      catalog_item_id: null,
+      catalog_item_id: line.catalog_item_id ?? null,
       description: line.description,
       quantity: line.quantity,
       unit_price: line.unit_price,
-      uom_code: null,
+      uom_code: line.uom_code ?? null,
       discount_percent: null,
       tax_code: null,
       tax_mode: null,
       account_id: null,
       dimension_set_id: null,
       source_line_ref: null,
+      ...line.carried,
     })),
+  };
+  const key = laneKey(`commercial.document.update:${tenantId}`, payload);
+  return financeV2Api.commandWithRecovery(
+    "commercial.document.update",
+    payload,
+    key,
+    scopeHeaders(bookId, options),
+  );
+}
+
+/** `commercial.document.update` with only a line set: a person picked a tax
+ * code for an unresolved line. Every other line keeps what it carries, so the
+ * save changes that one line's choice and nothing else. */
+export async function saveLineTaxChoice(
+  tenantId: string,
+  input: {
+    header_id: string;
+    expected_version: number;
+    lines: readonly DocumentLine[];
+    preview: DraftTaxPreview;
+    ordinal: number;
+    code: string;
+  },
+  bookId: string | null,
+  options: CallOptions = {},
+): Promise<ExecutionResult> {
+  const payload: JsonRecord = {
+    header_id: input.header_id,
+    expected_version: input.expected_version,
+    lines: lineSetPayload(input.lines, input.preview, {
+      ordinal: input.ordinal,
+      choice: { kind: "code", code: input.code },
+      reason: "",
+    }),
   };
   const key = laneKey(`commercial.document.update:${tenantId}`, payload);
   return financeV2Api.commandWithRecovery(

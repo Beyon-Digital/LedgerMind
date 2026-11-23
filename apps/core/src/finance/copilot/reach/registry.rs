@@ -7,7 +7,7 @@
 //! reach tool is reachable only from a chat run that carries a server-side
 //! binding (`ReachBinding`).
 
-use super::tool::ReachTool;
+use super::tool::{ReachTool, Review};
 
 static TOOLS: &[&dyn ReachTool] = &[
     &super::tools::AR_DRAFT_INVOICE,
@@ -30,4 +30,19 @@ pub fn find(name: &str) -> Option<&'static dyn ReachTool> {
 /// Is `name` a registered reach tool?
 pub fn is_reach_tool(name: &str) -> bool {
     find(name).is_some()
+}
+
+/// The review class of the operation `op`: `Review::Always` when any registered
+/// tool that runs it is never allowed without a person, else `Review::Policy`
+/// (the class of every operation that is not a reach tool, the journal path
+/// included).
+pub fn review_for_op(op: &str) -> Review {
+    if all_tools()
+        .iter()
+        .any(|t| t.op() == op && t.review() == Review::Always)
+    {
+        Review::Always
+    } else {
+        Review::Policy
+    }
 }

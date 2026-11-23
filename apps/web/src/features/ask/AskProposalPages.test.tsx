@@ -33,7 +33,7 @@ describe("AskProposalPage", () => {
     events.list = [];
   });
 
-  it("shows a reach write as a readable change, never raw JSON", () => {
+  it("shows an older reach preview as a readable change, never raw JSON by default", () => {
     events.list = [
       {
         sequence: 3,
@@ -56,8 +56,74 @@ describe("AskProposalPage", () => {
     const { container } = render(<AskProposalPage />);
     expect(screen.getAllByText("Draft invoice for Acme Ltd").length).toBeGreaterThan(0);
     expect(screen.getByText("200.0000 USD")).toBeTruthy();
-    expect(screen.getByText(/Nothing is posted/)).toBeTruthy();
-    expect(container.querySelector("pre")).toBeNull();
+    expect(screen.getAllByText(/Nothing is posted/).length).toBeGreaterThan(0);
+    expect(container.querySelector("details")?.hasAttribute("open")).toBe(false);
+    expect(screen.getByText("Technical details")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Approve/ })).toBeTruthy();
+  });
+
+  it("shows a v2 journal proposal with its accounts, tax and quoted description", () => {
+    events.list = [
+      {
+        sequence: 3,
+        event_type: "tool.approval_required",
+        data: {
+          proposal_id: "p-3",
+          tool: "submit_journal_entry",
+          tool_call_id: "tc-3",
+          preview: {
+            version: 2,
+            headline: "Post a journal of 25.0000 USD dated 2026-06-15",
+            amount: "25.0000",
+            currency: "USD",
+            changes: [],
+            accounts: {
+              kind: "touched",
+              lines: [
+                {
+                  number: "1400",
+                  name: "Tax receivable",
+                  debit: "25.0000",
+                  credit: "0.0000",
+                  tax_role: "TAX_RECEIVABLE",
+                },
+              ],
+              total_debit: "25.0000",
+              total_credit: "25.0000",
+              more: null,
+            },
+            tax: { kind: "none", reason: "No tax is recorded on this journal." },
+            lines: [],
+            model_text: [{ label: "Description", text: "copilot gate journal" }],
+            undo: "A person can undo it by posting a reversing journal.",
+          },
+        },
+      },
+    ];
+    render(<AskProposalPage />);
+    expect(screen.getByRole("table", { name: "Accounts touched" })).toBeTruthy();
+    expect(screen.getByText("Tax receivable account")).toBeTruthy();
+    expect(screen.getByText("Description written by Copilot")).toBeTruthy();
+    expect(screen.getByText("“copilot gate journal”")).toBeTruthy();
+  });
+
+  it("says the change cannot be shown in words when the preview is unusable", () => {
+    events.list = [
+      {
+        sequence: 3,
+        event_type: "tool.approval_required",
+        data: {
+          proposal_id: "p-4",
+          tool: "submit_journal_entry",
+          tool_call_id: "tc-4",
+          preview: { account_ids: ["a-1"], total: "5.0000" },
+        },
+      },
+    ];
+    const { container } = render(<AskProposalPage />);
+    expect(screen.getByText("This change cannot be shown in words.")).toBeTruthy();
+    expect(container.querySelector("details")?.hasAttribute("open")).toBe(false);
+    expect(screen.queryByText("Staged payload")).toBeNull();
     expect(screen.getByRole("button", { name: /Approve/ })).toBeTruthy();
   });
 
@@ -74,7 +140,10 @@ describe("AskProposalPage", () => {
         },
       },
     ];
-    render(<AskProposalPage />);
+    const { container } = render(<AskProposalPage />);
     expect(screen.getAllByText("submit_journal_entry").length).toBeGreaterThan(0);
+    expect(screen.getByText("This change cannot be shown in words.")).toBeTruthy();
+    expect(container.querySelector("details")).toBeNull();
+    expect(container.querySelector("pre")).toBeNull();
   });
 });

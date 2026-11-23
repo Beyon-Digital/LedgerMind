@@ -10,6 +10,7 @@ import {
 } from "react-native";
 import type { IconName } from "@finops/icons";
 import { displayMoney, scaledMoney } from "@finops/api-client";
+import type { ReadableView, RuleWords } from "@finops/api-client";
 
 import {
   Badge,
@@ -546,6 +547,370 @@ export function CopilotApprovalCard({
   );
 }
 
+// ---------- Readable change ----------
+
+const TAX_ROLE_WORDS = {
+  TAX_PAYABLE: "Tax payable account",
+  TAX_RECEIVABLE: "Tax receivable account",
+} as const;
+
+/** An amount exactly as the server wrote it, then the currency code. It is
+ * never parsed, rounded or grouped: the digits on screen are the digits sent. */
+function exactMoney(value: string, currency: string | null): string {
+  return currency ? `${value} ${currency}` : value;
+}
+
+function stringifyPayload(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.keys(value).length === 0
+  ) {
+    return null;
+  }
+  try {
+    return JSON.stringify(value, null, 2) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function ReadableBlock({
+  title,
+  children,
+}: {
+  title: string;
+  children: React.ReactNode;
+}): React.JSX.Element {
+  const { colors } = useTheme();
+  return (
+    <View style={{ gap: 6 }}>
+      <NText
+        variant="label"
+        color={colors.textPrimary}
+        accessibilityRole="header"
+      >
+        {title}
+      </NText>
+      {children}
+    </View>
+  );
+}
+
+function ReadableAmountRow({
+  label,
+  value,
+  strong = false,
+  small = false,
+}: {
+  label: string;
+  value: string;
+  strong?: boolean;
+  small?: boolean;
+}): React.JSX.Element {
+  const { colors } = useTheme();
+  return (
+    <View style={styles.readableRow}>
+      <NText
+        variant={small ? "small" : "label"}
+        color={strong ? colors.textPrimary : colors.textSecondary}
+        style={{ flex: 1 }}
+      >
+        {label}
+      </NText>
+      <NText
+        variant={small ? "small" : strong ? "strong" : "label"}
+        color={colors.textPrimary}
+        style={{ textAlign: "right" }}
+      >
+        {value}
+      </NText>
+    </View>
+  );
+}
+
+function ReadableTechnical({ payload }: { payload: unknown }) {
+  const { colors } = useTheme();
+  const [open, setOpen] = React.useState(false);
+  const json = stringifyPayload(payload);
+  if (json === null) return null;
+  return (
+    <View style={{ gap: 6 }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen((v) => !v)}
+        style={{ minHeight: 44, justifyContent: "center" }}
+      >
+        <NText variant="label" color={colors.textSecondary}>
+          Technical details
+        </NText>
+      </Pressable>
+      {open ? (
+        <View
+          style={[
+            styles.readableCode,
+            { backgroundColor: colors.surfaceSecondary },
+          ]}
+        >
+          <NText variant="mono" color={colors.textPrimary}>
+            {json}
+          </NText>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+/**
+ * What an AI write does, in words: before and after, the ledger accounts and
+ * the tax effect, the rule that decided it, any text the model wrote (quoted
+ * and labelled) and how to undo it. Never raw JSON: the staged payload sits
+ * behind a closed "Technical details" control. With no readable change it says
+ * so in one sentence. Mirrors the web `ReadablePreview`.
+ */
+export function ReadableChange({
+  change,
+  rule,
+  technical,
+  showHeadline = true,
+}: {
+  /** The parsed change; `null` when the preview cannot be shown in words. */
+  change: ReadableView | null;
+  /** The rule that allowed, held or refused the write; people only. */
+  rule?: RuleWords | null;
+  /** The staged payload, shown only when the person opens it. */
+  technical?: unknown;
+  /** A row that already names the change leaves the heading out. */
+  showHeadline?: boolean;
+}): React.JSX.Element {
+  const { colors } = useTheme();
+  if (change === null) {
+    return (
+      <View style={{ gap: 8 }}>
+        <NText variant="body" color={colors.textPrimary}>
+          This change cannot be shown in words.
+        </NText>
+        <ReadableTechnical payload={technical} />
+      </View>
+    );
+  }
+  const { currency, tax, accounts } = change;
+  const unit = currency ?? "";
+  return (
+    <View style={{ gap: 16 }}>
+      {showHeadline ? (
+        <NText
+          variant="heading"
+          color={colors.textPrimary}
+          accessibilityRole="header"
+        >
+          {change.headline}
+        </NText>
+      ) : null}
+
+      {rule ? (
+        <NText variant="label" color={colors.textPrimary}>
+          {rule.text}
+        </NText>
+      ) : null}
+
+      {tax?.kind === "effect" ? (
+        <View style={{ gap: 4 }}>
+          <ReadableAmountRow
+            label="Before tax"
+            value={exactMoney(tax.net, currency)}
+          />
+          <ReadableAmountRow
+            label="Tax"
+            value={exactMoney(tax.tax, currency)}
+          />
+          {tax.by_code.map((entry) => (
+            <ReadableAmountRow
+              key={entry.code}
+              small
+              label={
+                entry.rate ? `${entry.code} at ${entry.rate}%` : entry.code
+              }
+              value={exactMoney(entry.tax, currency)}
+            />
+          ))}
+          <ReadableAmountRow
+            strong
+            label="Total"
+            value={exactMoney(tax.total, currency)}
+          />
+        </View>
+      ) : change.amount !== null ? (
+        <ReadableAmountRow
+          strong
+          label="Total"
+          value={exactMoney(change.amount, currency)}
+        />
+      ) : null}
+
+      {tax?.kind === "none" ? (
+        <NText variant="label" color={colors.textSecondary}>
+          {tax.reason}
+        </NText>
+      ) : null}
+
+      {change.changes.length > 0 ? (
+        <ReadableBlock title="What changes">
+          {change.changes.map((entry, i) => (
+            <View
+              key={i}
+              style={[
+                styles.readableItem,
+                { borderBottomColor: colors.borderDefault },
+              ]}
+            >
+              <NText variant="label" color={colors.textPrimary}>
+                {entry.subject}
+              </NText>
+              <NText variant="small" color={colors.textTertiary}>
+                {entry.field}
+              </NText>
+              <ReadableAmountRow
+                small
+                label="Before"
+                value={entry.before ?? "Empty"}
+              />
+              <ReadableAmountRow
+                small
+                label="After"
+                value={entry.after ?? "Empty"}
+              />
+            </View>
+          ))}
+        </ReadableBlock>
+      ) : null}
+
+      {accounts?.kind === "none" ? (
+        <NText variant="label" color={colors.textSecondary}>
+          {accounts.reason}
+        </NText>
+      ) : null}
+      {accounts?.kind === "touched" ? (
+        <ReadableBlock title="Ledger accounts">
+          {accounts.lines.map((line, i) => (
+            <View
+              key={i}
+              style={[
+                styles.readableItem,
+                { borderBottomColor: colors.borderDefault },
+              ]}
+            >
+              <NText variant="label" color={colors.textPrimary}>
+                {`${line.number} ${line.name}`}
+              </NText>
+              {line.tax_role ? (
+                <NText variant="small" color={colors.textTertiary}>
+                  {TAX_ROLE_WORDS[line.tax_role]}
+                </NText>
+              ) : null}
+              <ReadableAmountRow
+                small
+                label={`Debit ${unit}`.trim()}
+                value={line.debit}
+              />
+              <ReadableAmountRow
+                small
+                label={`Credit ${unit}`.trim()}
+                value={line.credit}
+              />
+            </View>
+          ))}
+          {accounts.more ? (
+            <NText variant="small" color={colors.textSecondary}>
+              {accounts.more}
+            </NText>
+          ) : null}
+          <ReadableAmountRow
+            strong
+            label={`Total debit ${unit}`.trim()}
+            value={accounts.total_debit}
+          />
+          <ReadableAmountRow
+            strong
+            label={`Total credit ${unit}`.trim()}
+            value={accounts.total_credit}
+          />
+        </ReadableBlock>
+      ) : null}
+
+      {change.lines.length > 0 ? (
+        <ReadableBlock title="Lines">
+          <NText variant="small" color={colors.textTertiary}>
+            Descriptions written by Copilot
+          </NText>
+          {change.lines.map((line, i) => (
+            <View
+              key={i}
+              style={[
+                styles.readableItem,
+                { borderBottomColor: colors.borderDefault },
+              ]}
+            >
+              <NText variant="label" color={colors.textPrimary}>
+                {`\u201C${line.description}\u201D`}
+              </NText>
+              <ReadableAmountRow small label="Quantity" value={line.quantity} />
+              <ReadableAmountRow
+                small
+                label="Unit price"
+                value={exactMoney(line.unit_price, currency)}
+              />
+              {line.tax_code ? (
+                <NText variant="small" color={colors.textTertiary}>
+                  {`Tax code ${line.tax_code}`}
+                </NText>
+              ) : null}
+              {line.discount_percent ? (
+                <NText variant="small" color={colors.textTertiary}>
+                  {`${line.discount_percent}% discount`}
+                </NText>
+              ) : null}
+            </View>
+          ))}
+        </ReadableBlock>
+      ) : null}
+
+      {change.model_text.map((entry, i) => (
+        <View key={i} style={{ gap: 4 }}>
+          <NText variant="small" color={colors.textTertiary}>
+            {`${entry.label} written by Copilot`}
+          </NText>
+          <View
+            style={[
+              styles.readableQuote,
+              { borderLeftColor: colors.borderDefault },
+            ]}
+          >
+            <NText variant="label" color={colors.textPrimary}>
+              {`\u201C${entry.text}\u201D`}
+            </NText>
+          </View>
+        </View>
+      ))}
+
+      {change.effect ? (
+        <NText variant="label" color={colors.textPrimary}>
+          {change.effect}
+        </NText>
+      ) : null}
+      {change.undo ? (
+        <NText variant="label" color={colors.textSecondary}>
+          {change.undo}
+        </NText>
+      ) : null}
+
+      <ReadableTechnical payload={technical} />
+    </View>
+  );
+}
+
 export function CopilotComposer({
   value,
   onChange,
@@ -666,6 +1031,25 @@ export function CopilotComposer({
 }
 
 const styles = StyleSheet.create({
+  readableRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+    gap: 16,
+  },
+  readableItem: {
+    gap: 2,
+    paddingBottom: 8,
+    borderBottomWidth: 1,
+  },
+  readableQuote: {
+    borderLeftWidth: 2,
+    paddingLeft: 12,
+  },
+  readableCode: {
+    borderRadius: 8,
+    padding: 12,
+  },
   chart: {
     flexDirection: "row",
     alignItems: "flex-end",

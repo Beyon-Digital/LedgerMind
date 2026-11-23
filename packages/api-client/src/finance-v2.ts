@@ -14,6 +14,16 @@ import { requestJson } from "./http";
 import type { CallOptions } from "./http";
 import { financeV2 } from "./finance-v2.generated";
 import type {
+  AgentActivityAcknowledgeInput,
+  AgentActivityUndoInput,
+  AiActivityPage,
+  AiActivityParams,
+  DoneForYouPage,
+} from "./activity";
+import type { ApplyPresetInput, Autonomy, ComingUpPage } from "./autonomy";
+import type { InboxState, MarkSeenInput } from "./inbox";
+import type { AgentSuggestionRejectInput, NeedsYouPage } from "./needs-you";
+import type {
   ExecutionResult,
   JsonRecord,
   JsonValue,
@@ -179,6 +189,18 @@ export interface JournalPostInput {
   causation_id?: string | null;
 }
 
+/** journal.reverse — the exact mirror of one posted journal, reversed at most
+ * once (requirement 1.4). A journal carrying tax is refused ("undo it with
+ * Correct"). `accounting_date` must fall in an open period; left out, the server
+ * uses the original's date when its period is open, else today. The server
+ * mints the claim; the client supplies the idempotency key, and a retry after a
+ * refused date uses a new one. */
+export interface JournalReverseInput {
+  journal_id: UuidString;
+  accounting_date?: string | null;
+  description?: string | null;
+}
+
 export const financeV2Api = {
   /** POST /commands/journal.post — claim-minted server-side. */
   journalPost: (
@@ -188,6 +210,123 @@ export const financeV2Api = {
   ) =>
     requestJson<ExecutionResult>(
       "/api/v2/finance/commands/journal.post",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          idempotency_key: idempotencyKey,
+          payload: input,
+        }),
+      },
+      options,
+    ),
+
+  /** POST /commands/journal.reverse — claim-minted server-side (`journal:adjust`). */
+  journalReverse: (
+    input: JournalReverseInput,
+    idempotencyKey: string,
+    options: CallOptions = {},
+  ) =>
+    requestJson<ExecutionResult>(
+      "/api/v2/finance/commands/journal.reverse",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          idempotency_key: idempotencyKey,
+          payload: input,
+        }),
+      },
+      options,
+    ),
+
+  /** POST /commands/agent.activity.undo — person-only: undoes one thing
+   * Copilot did on its own by running the write's compensator as the caller. */
+  agentActivityUndo: (
+    input: AgentActivityUndoInput,
+    idempotencyKey: string,
+    options: CallOptions = {},
+  ) =>
+    requestJson<ExecutionResult>(
+      "/api/v2/finance/commands/agent.activity.undo",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          idempotency_key: idempotencyKey,
+          payload: input,
+        }),
+      },
+      options,
+    ),
+
+  /** POST /commands/agent.activity.acknowledge — person-only: "Looks right". */
+  agentActivityAcknowledge: (
+    input: AgentActivityAcknowledgeInput,
+    idempotencyKey: string,
+    options: CallOptions = {},
+  ) =>
+    requestJson<ExecutionResult>(
+      "/api/v2/finance/commands/agent.activity.acknowledge",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          idempotency_key: idempotencyKey,
+          payload: input,
+        }),
+      },
+      options,
+    ),
+
+  /** POST /commands/agent.suggestion.reject — person-only: passes on a pending
+   * AI suggestion, once. A suggestion already rejected answers success with
+   * `already: true`; one already accepted is refused `suggestion_not_pending`. */
+  agentSuggestionReject: (
+    input: AgentSuggestionRejectInput,
+    idempotencyKey: string,
+    options: CallOptions = {},
+  ) =>
+    requestJson<ExecutionResult>(
+      "/api/v2/finance/commands/agent.suggestion.reject",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          idempotency_key: idempotencyKey,
+          payload: input,
+        }),
+      },
+      options,
+    ),
+
+  /** POST /commands/workflow.inbox.mark_seen — person-only: moves the caller's
+   * notification cursor to the newest listed item's time. The server clamps it
+   * to its own time and never moves it back; it resolves and hides no item. */
+  workflowInboxMarkSeen: (
+    input: MarkSeenInput,
+    idempotencyKey: string,
+    options: CallOptions = {},
+  ) =>
+    requestJson<ExecutionResult>(
+      "/api/v2/finance/commands/workflow.inbox.mark_seen",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          idempotency_key: idempotencyKey,
+          payload: input,
+        }),
+      },
+      options,
+    ),
+
+  /** POST /commands/workflow.policy.apply_preset — person-only, needs
+   * `policy:manage`: activates "Review everything" or "Routine on its own" (with
+   * a cap as text in the base currency) as the workspace's default policy. The
+   * revision the person was looking at is required; a stale or missing one is a
+   * 409 and nothing changes. */
+  workflowPolicyApplyPreset: (
+    input: ApplyPresetInput,
+    idempotencyKey: string,
+    options: CallOptions = {},
+  ) =>
+    requestJson<ExecutionResult>(
+      "/api/v2/finance/commands/workflow.policy.apply_preset",
       {
         method: "POST",
         body: JSON.stringify({
@@ -279,6 +418,83 @@ export const financeV2Api = {
   // ---- canonical core read models (committed state + watermark) ----
   // Every /reads/* handler responds via `wrap_read` → `{ok:true,data:…}`.
   reads: {
+    /** Everything waiting for the caller: approvals they may decide, work they
+     * can act on, their own chat and automatic-run proposals and pending AI
+     * suggestions, newest first. */
+    needsYou: async (
+      params: { limit?: number; cursor?: string } = {},
+      options: CallOptions = {},
+    ) =>
+      unwrapV2Read<NeedsYouPage>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/workflow/needs_you${q(params)}`,
+          {},
+          options,
+        ),
+      ),
+    /** How many Needs-you items arrived since the caller last looked, and the
+     * newest ten. Polled on focus and at most once a minute. */
+    inboxState: async (options: CallOptions = {}) =>
+      unwrapV2Read<InboxState>(
+        await requestJson<JsonValue>(
+          "/api/v2/finance/reads/workflow/inbox_state",
+          {},
+          options,
+        ),
+      ),
+    /** Which preset is active and what it lets the AI do on its own, in words:
+     * what always needs a person, what the AI can never do, who set it and
+     * whether the caller may change it. */
+    autonomy: async (options: CallOptions = {}) =>
+      unwrapV2Read<Autonomy>(
+        await requestJson<JsonValue>(
+          "/api/v2/finance/reads/workflow/autonomy",
+          {},
+          options,
+        ),
+      ),
+    /** Dated things ahead (default 14 days, at most 90) and anything overdue:
+     * invoices and bills falling due, approvals and proposals about to lapse,
+     * the end of the open period, and documents the books expect. */
+    comingUp: async (
+      params: { days?: number } = {},
+      options: CallOptions = {},
+    ) =>
+      unwrapV2Read<ComingUpPage>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/reporting/coming_up${q(params)}`,
+          {},
+          options,
+        ),
+      ),
+    /** The last 30 days of AI writes the workspace policy let through on
+     * their own, newest first, for what the caller may see. */
+    doneForYou: async (
+      params: { limit?: number; cursor?: string } = {},
+      options: CallOptions = {},
+    ) =>
+      unwrapV2Read<DoneForYouPage>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/copilot/done_for_you${q(params)}`,
+          {},
+          options,
+        ),
+      ),
+    /** What the AI tried to change in this workspace, newest first, for what
+     * the caller may see: governed writes, refused or stopped attempts and
+     * ungated tool calls. Filter by outcome, channel and day range; follow
+     * `next_cursor` until it is `null`. */
+    aiActivity: async (
+      params: AiActivityParams = {},
+      options: CallOptions = {},
+    ) =>
+      unwrapV2Read<AiActivityPage>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/copilot/ai_activity${q(params)}`,
+          {},
+          options,
+        ),
+      ),
     books: async (options: CallOptions = {}) =>
       unwrapV2Read<{ items: BookRead[] }>(
         await requestJson<JsonValue>(

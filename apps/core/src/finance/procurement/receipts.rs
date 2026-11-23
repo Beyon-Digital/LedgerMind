@@ -613,8 +613,10 @@ pub async fn decide_tolerance(
                 )
                 .await?;
             }
-            // Raise the ceiling to the approved received quantity and
-            // mark the breach approved.
+            // Raise the ceiling to the approved received quantity and mark
+            // the breach approved. Only a line the receipt flagged has a
+            // breach to resolve: a line of the same receipt that stayed
+            // inside its ceiling keeps its state.
             rows::apply_po_line_counters(
                 tx,
                 &rl.po_line_id,
@@ -624,7 +626,7 @@ pub async fn decide_tolerance(
                 Decimal::ZERO,
                 Decimal::ZERO,
                 Decimal::ZERO,
-                Some(BreachState::Approved),
+                (po_line.breach_state == BreachState::Flagged).then_some(BreachState::Approved),
                 None,
                 Some(new_received),
             )
@@ -641,6 +643,10 @@ pub async fn decide_tolerance(
     } else {
         // Rejected — flagged lines resolve REJECTED; nothing applied.
         for rl in &lines {
+            let flagged = po_lines
+                .iter()
+                .find(|p| p.po_line_id == rl.po_line_id)
+                .is_some_and(|p| p.breach_state == BreachState::Flagged);
             rows::apply_po_line_counters(
                 tx,
                 &rl.po_line_id,
@@ -650,7 +656,7 @@ pub async fn decide_tolerance(
                 Decimal::ZERO,
                 Decimal::ZERO,
                 Decimal::ZERO,
-                Some(BreachState::Rejected),
+                flagged.then_some(BreachState::Rejected),
                 None,
                 None,
             )

@@ -4,19 +4,28 @@ import { Button } from "@astryxdesign/core/Button";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Link } from "@astryxdesign/core/Link";
 import { MetadataList, MetadataListItem } from "@astryxdesign/core/MetadataList";
+import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
+import { Skeleton } from "@astryxdesign/core/Skeleton";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 
 import { ActionDialog } from "@/components/ActionDialog";
+import { EvalUsageTable, UsageTable } from "@/components/AiUsageTables";
 import { DataTable } from "@/components/DataTable";
 import { EmptyBlock, ErrorNotice, PanelSkeleton } from "@/components/Feedback";
 import { PageHeader } from "@/components/PageHeader";
+import { Stat } from "@/components/Stat";
 import { StatusBadge } from "@/components/StatusBadge";
 import { useTouchSize } from "@/lib/breakpoint";
-import { formatDate, formatDateTime, intervalLabel, sentenceCase } from "@/lib/format";
+import { formatCount, formatDate, formatDateTime, intervalLabel, sentenceCase } from "@/lib/format";
 import { formatMoney } from "@/lib/money";
-import { useTenant, useTenantStatusChange } from "@/lib/queries";
-import type { SubscriptionDetail, TenantDetail } from "@/lib/types";
+import { useTenant, useTenantAiUsage, useTenantStatusChange } from "@/lib/queries";
+import type {
+  SubscriptionDetail,
+  TenantAiUsage,
+  TenantDetail,
+  WorkspaceUnavailableReason,
+} from "@/lib/types";
 import {
   AssignPlanDialog,
   CancelSubscriptionDialog,
@@ -177,6 +186,8 @@ function TenantDetailBody({ tenant }: { tenant: TenantDetail }) {
         )}
       </VStack>
 
+      <TenantAiUsageSection id={tenant.id} />
+
       {dialog === "suspend" || dialog === "reactivate" ? (
         <ActionDialog
           title={dialog === "suspend" ? "Suspend tenant" : "Reactivate tenant"}
@@ -211,6 +222,116 @@ function TenantDetailBody({ tenant }: { tenant: TenantDetail }) {
           onClose={() => setDialog(null)}
         />
       ) : null}
+    </VStack>
+  );
+}
+
+const AI_RANGES = [7, 30, 90] as const;
+
+const UNAVAILABLE_WORDS: Record<WorkspaceUnavailableReason, string> = {
+  workspace_provisioning: "This workspace is still being set up, so its AI usage cannot be read.",
+  workspace_failed: "This workspace failed to set up, so its AI usage cannot be read.",
+  workspace_unavailable: "This workspace's database cannot be reached, so its AI usage is unknown.",
+};
+
+function TenantAiUsageSection({ id }: { id: string }) {
+  const touch = useTouchSize();
+  const [days, setDays] = useState<number>(30);
+  const query = useTenantAiUsage(id, days);
+
+  return (
+    <VStack gap={3} as="section" aria-labelledby="tenant-ai-heading">
+      <HStack gap={3} hAlign="between" vAlign="center" wrap="wrap">
+        <Heading level={2} id="tenant-ai-heading">
+          AI usage
+        </Heading>
+        <SegmentedControl
+          label="AI usage range"
+          size={touch}
+          value={String(days)}
+          onChange={(value) => setDays(Number(value))}
+        >
+          {AI_RANGES.map((range) => (
+            <SegmentedControlItem key={range} value={String(range)} label={`${range} days`} />
+          ))}
+        </SegmentedControl>
+      </HStack>
+      {query.isPending ? (
+        <TenantAiUsageSkeleton />
+      ) : query.isError ? (
+        <ErrorNotice
+          error={query.error}
+          title="Could not load AI usage"
+          onRetry={() => void query.refetch()}
+        />
+      ) : (
+        <TenantAiUsageBody usage={query.data} />
+      )}
+    </VStack>
+  );
+}
+
+/** The loaded layout's stat tiles and table rows, so nothing moves when data arrives. */
+function TenantAiUsageSkeleton() {
+  return (
+    <VStack gap={6} role="status" aria-label="Loading AI usage" aria-busy="true">
+      <div className="stat-grid stat-grid-auto">
+        {Array.from({ length: 4 }, (_, index) => (
+          <VStack key={index} gap={1} className="stat">
+            <Skeleton height="var(--spacing-5)" width="55%" index={index} />
+            <Skeleton height="var(--stat-value-h)" width="35%" index={index} />
+          </VStack>
+        ))}
+      </div>
+      <PanelSkeleton lines={4} />
+    </VStack>
+  );
+}
+
+function TenantAiUsageBody({ usage }: { usage: TenantAiUsage }) {
+  if (!usage.available) {
+    return (
+      <EmptyBlock
+        title={
+          UNAVAILABLE_WORDS[usage.unavailable_reason ?? "workspace_unavailable"] ??
+          UNAVAILABLE_WORDS.workspace_unavailable
+        }
+      />
+    );
+  }
+  if (usage.runs === 0 && usage.eval.runs === 0) {
+    return <EmptyBlock title="No AI runs in this period." />;
+  }
+  const range = `Last ${usage.range_days} days`;
+  return (
+    <VStack gap={6}>
+      {/* Token totals run long, so on a phone each figure takes the full width. */}
+      <div className="stat-grid stat-grid-auto">
+        <Stat label="Runs" value={formatCount(usage.runs)} hint={range} />
+        <Stat label="Tokens" value={formatCount(usage.tokens)} />
+        <Stat label="Prompt tokens" value={formatCount(usage.prompt_tokens)} />
+        <Stat label="Completion tokens" value={formatCount(usage.completion_tokens)} />
+      </div>
+      <VStack gap={3}>
+        <Heading level={3}>By provider and model</Heading>
+        <UsageTable
+          label="AI usage by provider and model"
+          rows={usage.by_provider_model}
+          empty="No chat runs in this period."
+        />
+      </VStack>
+      <VStack gap={3}>
+        <Heading level={3}>Eval runs</Heading>
+        <div className="stat-grid stat-grid-auto">
+          <Stat label="Eval runs" value={formatCount(usage.eval.runs)} />
+          <Stat label="Eval tokens" value={formatCount(usage.eval.tokens)} />
+        </div>
+        <EvalUsageTable
+          label="Eval runs"
+          rows={usage.eval.by_provider_model}
+          empty="No eval runs in this period."
+        />
+      </VStack>
     </VStack>
   );
 }

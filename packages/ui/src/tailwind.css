@@ -94,6 +94,9 @@
   --container-lg: 512px;
   --container-xl: 576px;
   --container-2xl: 672px;
+  /* Also the container-query width (@3xl:) at which a list of rows with five or
+   * more figures lays out as a table instead of stacked blocks. */
+  --container-3xl: 832px;
 }
 
 /* Elevation: borders, not shadows. Only overlays (menu, popover, modal) lift. */
@@ -124,6 +127,18 @@
 }
 @utility max-h-dialog {
   max-height: calc(100dvh - 32px);
+}
+
+/* Overlay widths that keep the specification's 16px gutter on phones: a
+ * popover is at most 384px wide, a menu at least 224px. */
+@utility w-popover {
+  width: min(384px, calc(100vw - 32px));
+}
+@utility min-w-menu {
+  min-width: 224px;
+}
+@utility max-w-menu {
+  max-width: calc(100vw - 32px);
 }
 
 /* Motion: 120 to 200ms, ease-out, opacity and transform only; none when the

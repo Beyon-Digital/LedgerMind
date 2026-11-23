@@ -827,6 +827,7 @@ async fn po_line_row(fx: &Fx, po_line_id: Uuid) -> (Decimal, Decimal, Decimal) {
 
 fn bill_line(desc: &str, qty: &str, price: &str, acct: Option<Uuid>) -> dty::DraftLineSpec {
     dty::DraftLineSpec {
+        tax: Default::default(),
         catalog_item_id: None,
         description: desc.into(),
         quantity: qty.into(),
@@ -855,6 +856,7 @@ async fn registered_bill(
         &fx.owner_ctx,
         &format!("d-{tag}"),
         dty::DraftSpec {
+            tax: Default::default(),
             kind: dty::DocumentKind::Bill,
             party_id: party,
             book_id: fx.book_id,
@@ -1666,7 +1668,7 @@ async fn receive_stock_folds_goods_and_binds_source() {
         let key = key.to_string();
         let spec = mty::StockReceiveSpec {
             receipt_id,
-            warehouse_id: fx.warehouse_id,
+            warehouse_id: Some(fx.warehouse_id),
             book_id: fx.book_id,
             accounting_date: context::AccountingDate::parse(POST_DATE).unwrap(),
             offset_account_number: GRNI.into(),
@@ -1677,6 +1679,7 @@ async fn receive_stock_folds_goods_and_binds_source() {
                 uom: None,
                 unit_cost: None,
             }],
+            accrue_only: vec![],
         };
         async move { msvc::receive_stock(registry, owner_ctx, &key, spec).await }
     };
@@ -1757,7 +1760,7 @@ async fn inventory_ap_tie_out_agrees() {
             "ti-st",
             mty::StockReceiveSpec {
                 receipt_id,
-                warehouse_id: fx.warehouse_id,
+                warehouse_id: Some(fx.warehouse_id),
                 book_id: fx.book_id,
                 accounting_date: context::AccountingDate::parse(POST_DATE).unwrap(),
                 offset_account_number: GRNI.into(),
@@ -1768,6 +1771,7 @@ async fn inventory_ap_tie_out_agrees() {
                     uom: None,
                     unit_cost: None,
                 }],
+                accrue_only: vec![],
             },
         )
         .await,
@@ -1914,6 +1918,74 @@ async fn apply_replay_converges_without_double_consume() {
         1,
         "replay wrote a second consumption"
     );
+    teardown(&fx).await;
+}
+
+/// One apply cannot fund the same received quantity twice: two bill lines
+/// on one order line, or one receipt line named twice, are refused before
+/// anything is written, and a correct apply on the same bill still works.
+#[tokio::test]
+async fn apply_refuses_funding_one_order_line_or_receipt_line_twice() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("o04-twice").await else {
+        return;
+    };
+    committed(&set_policy(&fx, "pol", "2.000000", "0.000000").await);
+
+    let (po_id, po_lines) = approved_po(&fx, "du", vec![("w", "10.0", "100.00")]).await;
+    let pl: Uuid = po_lines[0]["po_line_id"].as_str().unwrap().parse().unwrap();
+    let r = committed(
+        &record_receipt(&fx, "du-rc1", po_id, "RECEIPT", "GRN-1", vec![(pl, "10.0")]).await,
+    );
+    let rl = receipt_lines(&fx, get_uuid(&r, &["receipt", "receipt_id"])).await[0].0;
+
+    let (b1, _h, _v, bl) = registered_bill(
+        &fx,
+        "du",
+        fx.party_id,
+        vec![
+            ("w", "10.00000000", "100.0000", Some(acct(&fx, GRNI))),
+            ("w", "10.00000000", "100.0000", Some(acct(&fx, GRNI))),
+        ],
+    )
+    .await;
+
+    let twice_lines = apply(
+        &fx,
+        "du-m1",
+        b1,
+        vec![
+            three_way(bl[0], pl, vec![(rl, "10.0")]),
+            three_way(bl[1], pl, vec![(rl, "10.0")]),
+        ],
+    )
+    .await;
+    assert!(
+        denied(&twice_lines).contains("po_line_duplicated"),
+        "{twice_lines:?}"
+    );
+
+    let twice_alloc = apply(
+        &fx,
+        "du-m2",
+        b1,
+        vec![three_way(bl[0], pl, vec![(rl, "6.0"), (rl, "6.0")])],
+    )
+    .await;
+    assert!(
+        denied(&twice_alloc).contains("receipt_allocation_duplicated"),
+        "{twice_alloc:?}"
+    );
+    assert_eq!(
+        count_where(&fx, "proc_match_consumptions", "").await,
+        0,
+        "a refused apply wrote a consumption"
+    );
+
+    committed(&apply(&fx, "du-m3", b1, vec![three_way(bl[0], pl, vec![(rl, "10.0")])]).await);
+    assert_eq!(count_where(&fx, "proc_match_consumptions", "").await, 1);
     teardown(&fx).await;
 }
 

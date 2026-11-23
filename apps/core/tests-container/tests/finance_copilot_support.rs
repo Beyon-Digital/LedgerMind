@@ -161,7 +161,18 @@ pub async fn count_where(fx: &Fx, table: &str, cond: &str) -> i64 {
 /// A run engine whose provider is fully scripted — every completion comes
 /// from `TestCompletionModel`, no network, no stubbed dispatcher.
 pub async fn scripted_engine(fx: &Fx, responses: Vec<AssistantContent>) -> RunnerEngine {
+    scripted_engine_probe(fx, responses).await.0
+}
+
+/// [`scripted_engine`] plus a handle on the scripted model, so a test can prove
+/// the engine did (or never did) ask it for a completion: the handle shares the
+/// model's request record.
+pub async fn scripted_engine_probe(
+    fx: &Fx,
+    responses: Vec<AssistantContent>,
+) -> (RunnerEngine, dsir::TestCompletionModel) {
     let model = dsir::TestCompletionModel::new(responses);
+    let probe = model.clone();
     let lm = dsir::LM::builder()
         .base_url("http://127.0.0.1:9".to_string())
         .api_key("unused".to_string())
@@ -171,7 +182,10 @@ pub async fn scripted_engine(fx: &Fx, responses: Vec<AssistantContent>) -> Runne
         .with_client(dsir::LMClient::Test(model))
         .await
         .expect("scripted lm");
-    RunnerEngine::new(Arc::clone(&fx.harness.registry), None, Fanout::default()).with_lm(lm)
+    (
+        RunnerEngine::new(Arc::clone(&fx.harness.registry), None, Fanout::default()).with_lm(lm),
+        probe,
+    )
 }
 
 pub fn req(mode: &str, message: &str) -> StartRunRequest {

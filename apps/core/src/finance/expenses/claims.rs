@@ -22,11 +22,15 @@ use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::commands::envelope::{CommandEnvelope, CommandTarget};
 use crate::finance::commands::uow::Invocation;
 use crate::finance::commercial::documents::corrections;
+use crate::finance::commercial::documents::determine::TaxCarry;
 use crate::finance::commercial::documents::digest as doc_digest;
+use crate::finance::commercial::documents::draft_tax::{HeaderTax, TaxDoc};
+use crate::finance::commercial::documents::drafts;
 use crate::finance::commercial::documents::issue;
 use crate::finance::commercial::documents::rows as doc_rows;
 use crate::finance::commercial::documents::types::{
     DocumentHeader, DocumentKind, DocumentStatus, DraftLineSpec, DraftSpec, IssueSpec,
+    LineTaxIntent,
 };
 use crate::finance::commercial::master_data::types::{PartyRoleKind, PartyStatus};
 use crate::finance::commercial::master_data::{beneficiaries, parties};
@@ -125,7 +129,7 @@ fn parse_money(raw: &str, field: &str) -> Result<Decimal, ExpenseError> {
         .map_err(|_| ExpenseError::forbidden(format!("{field}_malformed")))
 }
 
-fn doc_line(line: &ClaimLine) -> DraftLineSpec {
+fn doc_line(claim_reference: &str, line: &ClaimLine) -> DraftLineSpec {
     DraftLineSpec {
         catalog_item_id: None,
         description: format!("{}: {}", line.category, line.description),
@@ -138,6 +142,15 @@ fn doc_line(line: &ClaimLine) -> DraftLineSpec {
         account_id: line.account_id,
         dimension_set_id: None,
         source_line_ref: Some(line.line_id.to_string()),
+        // A claim line is source-attested: its code (or none) is what the
+        // claim says, never determined against the employee or the card
+        // provider (requirement 2.11.4).
+        tax: LineTaxIntent {
+            carry: Some(TaxCarry::Attested {
+                label: format!("From expense claim {claim_reference}"),
+            }),
+            ..Default::default()
+        },
     }
 }
 
@@ -161,7 +174,11 @@ fn employee_draft(claim: &ExpenseClaim, lines: &[ClaimLine]) -> DraftSpec {
             claim.claim_reference, claim.claim_id
         ),
         source_channel: DOC_SOURCE_CHANNEL.to_string(),
-        lines: lines.iter().map(doc_line).collect(),
+        lines: lines
+            .iter()
+            .map(|l| doc_line(&claim.claim_reference, l))
+            .collect(),
+        tax: Default::default(),
     }
 }
 
@@ -224,22 +241,33 @@ async fn bound_draft_get_or_create(
     if spec.lines.is_empty() {
         return Err(ExpenseError::forbidden("bound_draft_requires_lines"));
     }
+    let header_tax = HeaderTax::default();
     doc_rows::insert_header_draft(
         tx,
         &entity_id,
         &identity,
         spec,
+        &header_tax.detail(),
         &inv.command_id,
         ctx.principal().kind_str(),
         &ctx.principal().id(),
     )
     .await
     .map_err(ExpenseError::from)?;
-    for (i, ls) in spec.lines.iter().enumerate() {
-        corrections::insert_draft_line(tx, &entity_id, &identity, i as i32 + 1, ls)
-            .await
-            .map_err(ExpenseError::from)?;
-    }
+    drafts::write_lines(
+        tx,
+        ctx,
+        &TaxDoc {
+            header_id: identity,
+            kind: spec.kind,
+            party_id: Some(spec.party_id),
+            original_header_id: None,
+            tax: &header_tax,
+        },
+        &spec.lines,
+    )
+    .await
+    .map_err(ExpenseError::from)?;
     doc_rows::get_header(tx, &entity_id, &identity)
         .await
         .map_err(ExpenseError::from)?

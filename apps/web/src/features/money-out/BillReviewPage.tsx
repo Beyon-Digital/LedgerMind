@@ -14,10 +14,19 @@ import {
   TextField,
 } from "@finops/ui";
 import { accountingApi } from "../../lib/accounting-api";
+import { useCopilotRecord } from "../../app/copilot-context";
 import { usePrimaryBook } from "../../lib/finance";
 import { Link, navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
+import { getDocumentHeader, listDocumentLines } from "../money-in/api";
+import { useTotalsPreview } from "../money-in/InvoiceTotalsPreview";
+import { LineTaxSection } from "../suite/LineTaxSection";
+import type { ExecutionResult } from "@finops/api-client";
+import { failureMessage, succeeded } from "../suite/api";
+import { BillMatchSection } from "../purchases/BillMatchSection";
+import { postRefusal } from "../purchases/matchErrors";
+import { useBillMatch } from "../purchases/matchData";
 import {
   cancelBill,
   decideBill,
@@ -27,6 +36,10 @@ import {
   submitBill,
   type BillEvent,
 } from "./api";
+
+function isRecordedResult(value: unknown): value is ExecutionResult {
+  return typeof value === "object" && value !== null && "receipt" in value;
+}
 
 function today(): string {
   return new Date().toISOString().slice(0, 10);
@@ -84,8 +97,43 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
     staleTime: stale.accounts,
   });
   const bill = detail.data?.bill ?? null;
+  const documentKey = workspaceKeys.moneyDocument(bill?.header_id ?? "none", tenant);
+  const headerQuery = useQuery({
+    queryKey: [...documentKey, "header"],
+    enabled: bill != null,
+    staleTime: stale.feed,
+    queryFn: ({ signal }) => getDocumentHeader(bill?.header_id ?? "", { signal }),
+  });
+  const linesQuery = useQuery({
+    queryKey: [...documentKey, "lines"],
+    enabled: bill != null,
+    staleTime: stale.feed,
+    queryFn: ({ signal }) => listDocumentLines(bill?.header_id ?? "", { signal }),
+  });
+  const taxHeader = headerQuery.data ?? null;
+  // The tax of a bill still waiting to be posted. Once posted its figures are
+  // the document's own, not a fresh calculation.
+  const showTax = bill != null && taxHeader?.status === "DRAFT";
+  const taxPreview = useTotalsPreview(
+    tenant,
+    bill?.header_id ?? "none",
+    taxHeader?.row_version ?? 0,
+    showTax,
+  );
+  const match = useBillMatch(billId);
+  const matchPending = match.data?.status === "PENDING_TOLERANCE";
   const vendorName =
     vendors.data?.contacts.find((c) => c.party_id === bill?.party_id)?.name ?? "Vendor on file";
+  // Copilot can be asked about this bill once it has loaded (requirement 7.3).
+  useCopilotRecord(
+    bill
+      ? {
+          kind: "bill",
+          id: billId,
+          label: `${bill.document_number ?? bill.vendor_reference} from ${vendorName}`,
+        }
+      : null,
+  );
   const [accountingDate, setAccountingDate] = useState(today());
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState("");
@@ -102,10 +150,15 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
     setBusy(label);
     setNotice("");
     try {
-      await fn();
+      const outcome = await fn();
+      // A command can answer with a recorded refusal (DENIED or FAILED); that is
+      // not a success, so say why instead of reloading as if it had worked.
+      if (isRecordedResult(outcome) && !succeeded(outcome)) {
+        throw new Error(failureMessage(outcome));
+      }
       await refresh();
     } catch (e) {
-      setNotice(queryError(e));
+      setNotice(postRefusal(e, queryError(e)));
     } finally {
       setBusy("");
     }
@@ -240,6 +293,7 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
               ))
             )}
           </CardShell>
+          <BillMatchSection bill={bill} />
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           <CardShell
@@ -328,7 +382,7 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
                     />
                   </FormField>
                   <Button
-                    disabled={!book.data}
+                    disabled={!book.data || matchPending}
                     onClick={() =>
                       void act("post", async () => {
                         // `payables.bill.post` validates expected_version
@@ -360,8 +414,9 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
                     Post to the books
                   </Button>
                   <Text variant="caption" color="tertiary">
-                    Posting issues the bill document and opens the payable — payment stays a
-                    separate step.
+                    {matchPending
+                      ? "This bill's match to the purchase order is waiting for a decision. Approve or reject the match before posting."
+                      : "Posting issues the bill document and opens the payable — payment stays a separate step."}
                   </Text>
                 </>
               ) : null}
@@ -406,6 +461,24 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
           </CardShell>
         </div>
       </div>
+      {showTax && taxHeader && linesQuery.data ? (
+        <div className="max-w-reading">
+          <LineTaxSection
+            target={{
+              headerId: taxHeader.header_id,
+              version: taxHeader.row_version,
+              bookId: taxHeader.book_id,
+            }}
+            currency={taxHeader.currency}
+            lines={linesQuery.data}
+            query={taxPreview}
+            action="register"
+            readOnly
+            readOnlyNote="This bill is registered. To change its tax, cancel it and enter it again."
+            onChanged={() => taxPreview.refetch().then(() => undefined)}
+          />
+        </div>
+      ) : null}
       <Text variant="caption" color="tertiary">
         <Link href="/app/money/bills">← All bills</Link>
       </Text>

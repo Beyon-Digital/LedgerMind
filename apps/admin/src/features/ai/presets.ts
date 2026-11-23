@@ -3,6 +3,7 @@ import type { Preset, PresetKeyMode, Provider, ProviderKind, WireApi } from "@/l
 export const WIRE_API_LABEL: Record<WireApi, string> = {
   responses: "Responses",
   chat_completions: "Chat Completions",
+  anthropic_messages: "Anthropic Messages",
 };
 
 export const KIND_LABEL: Record<ProviderKind, string> = {
@@ -24,9 +25,8 @@ export function modelsRequired(kind: ProviderKind): boolean {
 
 /** API styles the form may offer when no preset says (an edited provider without a known preset). */
 export function wireChoicesForKind(kind: ProviderKind): WireApi[] {
-  return kind === "openai" || kind === "azure_openai"
-    ? ["responses", "chat_completions"]
-    : ["chat_completions"];
+  if (kind === "openai") return ["responses", "chat_completions", "anthropic_messages"];
+  return kind === "azure_openai" ? ["responses", "chat_completions"] : ["chat_completions"];
 }
 
 /** Two letters from the label, for the neutral tile. "Azure OpenAI" gives AO, "OpenRouter" gives OR, "Groq" gives GR. */

@@ -23,6 +23,7 @@ import {
 import { StatementReview } from "./StatementReview";
 import { GstAdvanceAdd, GstAdvanceEditor, GstAdvanceSummary } from "./GstAdvanceEditor";
 import { SourceReview } from "./SourceReview";
+import { useCopilotRecord } from "../../app/copilot-context";
 import { accountingApi } from "../../lib/accounting-api";
 import { GmailImport } from "./GmailImport";
 
@@ -77,6 +78,17 @@ function GstEditor({
   const [input, setInput] = useState<GstDraftInput>(() => blankGstDraft(period));
   const entryCount = input.records.length + (input.advances?.length ?? 0);
   const [saved, setSaved] = useState<GstDraft | null>(null);
+  // Copilot can be asked about this return once a revision is saved: the server
+  // reads the saved draft, under the registration it was saved with (requirement 7.3).
+  useCopilotRecord(
+    saved
+      ? {
+          kind: "gst_return",
+          id: saved.input.gstin ? `${period}:${saved.input.gstin}` : period,
+          label: `GST return for ${period}`,
+        }
+      : null,
+  );
   const [step, setStep] = useState(0);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);

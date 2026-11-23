@@ -22,6 +22,20 @@ export const TAX_CATEGORY_SUGGESTIONS: readonly string[] = [
   "non-gst",
 ];
 
+/** The Indian GST rate slabs an item can be categorised by. The India pack
+ * picks CGST and SGST, or IGST, from the slab and the place of supply. */
+export const INDIA_SLAB_CATEGORIES: readonly string[] = ["gst-0", "gst-5", "gst-18", "gst-40"];
+
+/** The categories to suggest for a workspace: the India slabs first when its
+ * country is India. Any other slug is still allowed. Changing an item never
+ * changes a saved draft line or an issued document; it changes the next
+ * determination. */
+export function taxCategorySuggestions(country: string | null | undefined): readonly string[] {
+  return country?.toUpperCase() === "IN"
+    ? [...INDIA_SLAB_CATEGORIES, ...TAX_CATEGORY_SUGGESTIONS]
+    : TAX_CATEGORY_SUGGESTIONS;
+}
+
 export function taxCategoryError(value: string): string | null {
   const v = value.trim();
   if (!v) return null;

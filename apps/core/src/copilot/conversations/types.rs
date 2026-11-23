@@ -40,6 +40,71 @@ impl RunMode {
     }
 }
 
+/// Where a run came from. A chat run starts from a person's message and its
+/// continuations are driven by the API process that handled the click; a
+/// trigger run is started by the platform and every model turn of it runs in
+/// the worker (Phase 2c).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunOrigin {
+    Chat,
+    Trigger,
+}
+
+impl RunOrigin {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RunOrigin::Chat => "chat",
+            RunOrigin::Trigger => "trigger",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "chat" => Some(RunOrigin::Chat),
+            "trigger" => Some(RunOrigin::Trigger),
+            _ => None,
+        }
+    }
+}
+
+/// What started a trigger run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TriggerKind {
+    /// A document was parsed into a supplier bill or receipt.
+    DocumentRegistered,
+    /// A bank import committed.
+    BankImportCommitted,
+    /// The daily sweep of overdue and aging work.
+    DailySweep,
+}
+
+impl TriggerKind {
+    pub const ALL: [TriggerKind; 3] = [
+        TriggerKind::DocumentRegistered,
+        TriggerKind::BankImportCommitted,
+        TriggerKind::DailySweep,
+    ];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TriggerKind::DocumentRegistered => "DOCUMENT_REGISTERED",
+            TriggerKind::BankImportCommitted => "BANK_IMPORT_COMMITTED",
+            TriggerKind::DailySweep => "DAILY_SWEEP",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "DOCUMENT_REGISTERED" => Some(TriggerKind::DocumentRegistered),
+            "BANK_IMPORT_COMMITTED" => Some(TriggerKind::BankImportCommitted),
+            "DAILY_SWEEP" => Some(TriggerKind::DailySweep),
+            _ => None,
+        }
+    }
+}
+
 /// Durable run lifecycle. A run is terminal iff `finished_at` is set;
 /// `status` mirrors that rule (terminal vocab below).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,16 +260,22 @@ pub struct Conversation {
 
 /// A client-supplied grounding reference attached to a user message.
 ///
-/// CONTRACT: refs are validated for shape/bounds and persisted on the
-/// message for audit — they are NOT yet resolved into model context.
-/// Follow-up work: resolve each ref with tenant + owner checks and feed the
-/// materialized content into the run's prompt assembly. Nothing in the API
-/// may advertise grounding as operational until that lands.
+/// CONTRACT: every ref is validated for shape and bounds and persisted on the
+/// message. Refs of a resolvable kind (`invoice`, `bill`, `party`, `item`,
+/// `bank_line`, `gst_return`, `ai_action`, see `record_context`) are also
+/// resolved: before the run starts the record must exist in the active
+/// workspace and the caller must be allowed to read it, and the run's model then
+/// reads it as a quoted data block in the user-role context turn. Refs of any
+/// other kind stay audit-only: stored, never resolved and never shown to the
+/// model. A resolved ref is read-only grounding; it never selects a tool or
+/// changes the run's mode or profile.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ContextRef {
-    /// What is referenced — e.g. "journal_entry", "account", "media", "conversation".
+    /// What is referenced: a resolvable kind (see above), or any other label an
+    /// audit trail wants, e.g. "media" or "evidence_version".
     pub kind: String,
-    /// Identifier inside the referenced domain.
+    /// Identifier inside the referenced domain. For a `gst_return`, `YYYY-MM`
+    /// with an optional `:GSTIN`; otherwise the record's id.
     pub id: String,
     /// Optional display label for audit/UI echo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -249,11 +320,41 @@ pub struct Run {
     pub error: Option<Value>,
     pub idempotency_key: Option<String>,
     pub proposed_by_user_id: Uuid,
+    /// Where the run came from. Decides who drives its continuations: the API
+    /// process for chat, the worker (through an `agent.run` job) for trigger.
+    pub origin: RunOrigin,
+    /// The automation row that authorised a trigger run; `None` for chat.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automation_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger_kind: Option<TriggerKind>,
+    /// The entity a trigger run is scoped to (the job's entity).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger_entity_id: Option<Uuid>,
+    /// The ids the trigger pinned (for example the evidence version and the
+    /// parser's extraction run). Never model output.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger_subject: Option<Value>,
     /// The agent profile this run executes under (Phase 2b). Chosen when the
     /// run starts, persisted, and the only source reach tools are offered,
     /// staged, approved and executed against. `None` = no reach tools.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// The provider that actually served the run (requirement 5.1): the admin
+    /// console's provider code, the provider kind, `override` for an engine
+    /// given its LM directly, or `none` when no settings resolved. Unlike
+    /// `provider_id` and `model_id` (the client's selector, re-read on every
+    /// execution), the effective columns are accounting only and first-writer:
+    /// a resume after the default provider changed keeps the first turn's
+    /// values. Per-turn truth is each assistant message's `model_id`.
+    pub effective_provider_id: Option<String>,
+    /// The model that actually served the run (`lm.model`); `None` until a
+    /// model was built.
+    pub effective_model_id: Option<String>,
+    /// Prompt (input) tokens across the run, summary folds included.
+    pub prompt_tokens: i64,
+    /// Completion (output) tokens across the run, summary folds included.
+    pub completion_tokens: i64,
     /// Set when a cancel arrived while an approved write was dispatching —
     /// the run stays `executing` until the write settles, then honours it.
     pub cancellation_requested_at: Option<DateTime<Utc>>,
@@ -309,6 +410,51 @@ pub struct WriteProposal {
     pub execution_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// The newest write proposal of a trigger run, as the review list shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TriggerRunProposal {
+    pub id: Uuid,
+    pub status: ProposalStatus,
+    /// The readable headline the tool wrote for its preview (for example
+    /// "Draft a bill for Acme"); `None` when the write carries no preview.
+    pub headline: Option<String>,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+/// One trigger-origin run in the owner's review list. It carries only what the
+/// platform recorded (the kind, the ids the trigger pinned, the run's status,
+/// the failure code and the newest proposal), never model text beyond the
+/// preview headline a tool built from its own payload.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TriggerRunItem {
+    pub run_id: Uuid,
+    pub conversation_id: Uuid,
+    pub kind: TriggerKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<Value>,
+    pub status: RunStatus,
+    pub created_at: DateTime<Utc>,
+    /// When the run last changed state: the failure time of a failed run, the
+    /// moment a parked run was parked.
+    pub updated_at: DateTime<Utc>,
+    /// The `code` of a failed run's error (`provider_unavailable`,
+    /// `deadline_exceeded`, ...); never its message.
+    pub error_code: Option<String>,
+    pub proposal: Option<TriggerRunProposal>,
+}
+
+/// What [`crate::copilot::conversations::store::list_trigger_runs`] may filter
+/// on. Every field narrows; none widens beyond the caller's own runs.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TriggerRunFilter {
+    /// Only runs in this status.
+    pub status: Option<RunStatus>,
+    /// Only runs whose newest proposal is in this status.
+    pub proposal_status: Option<ProposalStatus>,
+    /// Only runs that last changed at or after this instant.
+    pub since: Option<DateTime<Utc>>,
 }
 
 /// `ai_executions` row — the durable receipt of one effect dispatch.
@@ -386,5 +532,11 @@ pub mod error_code {
     pub const PROPOSAL_EXPIRED: &str = "proposal_expired";
     /// Cancel arrived while an approved write was dispatching.
     pub const WRITE_IN_PROGRESS: &str = "write_in_progress";
+    /// The person a trigger acts as is no longer allowed to: their membership
+    /// is gone or no longer covers the run.
+    pub const TRIGGER_OWNER_UNAUTHORIZED: &str = "trigger_owner_unauthorized";
+    /// The workspace's data plane is a dedicated database, which the worker
+    /// lane does not run model turns against.
+    pub const TRIGGER_TENANT_UNSUPPORTED: &str = "trigger_tenant_unsupported";
     pub const INTERNAL: &str = "internal";
 }
