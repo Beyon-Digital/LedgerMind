@@ -1505,9 +1505,18 @@ async fn conversations_get(
         Ok(conversation) => match conv_store::list_messages(&registry, &ctx, id, 50).await {
             Ok(mut messages) => {
                 messages.reverse(); // oldest → newest for clients
+
+                // What each write proposal was and how it ended, so the chat
+                // keeps showing them after they are decided.
+                let proposals =
+                    match conv_store::list_proposals_for_conversation(&registry, &ctx, id).await {
+                        Ok(proposals) => proposals,
+                        Err(e) => return copilot_store_error(e),
+                    };
                 Json(serde_json::json!({
                     "conversation": conversation,
                     "messages": messages,
+                    "proposals": proposals,
                 }))
                 .into_response()
             }

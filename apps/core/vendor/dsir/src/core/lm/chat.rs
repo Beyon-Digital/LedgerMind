@@ -13,10 +13,24 @@ use rig::message::{
 // ContentBlock — one piece of content within a message
 // ---------------------------------------------------------------------------
 
+/// A file's bytes as base64. Its `Debug` shows the length only, so a prompt or
+/// a log line never carries a document.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct FileData(pub String);
+
+impl std::fmt::Debug for FileData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "FileData({} chars)", self.0.len())
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentBlock {
     Text { text: String },
+    /// A PDF or image the provider reads as the file itself (user turns only).
+    File { media_type: String, data: FileData },
     ToolCall { tool_call: ToolCall },
     ToolResult { tool_result: ToolResult },
     Reasoning { reasoning: Reasoning },
@@ -25,6 +39,14 @@ pub enum ContentBlock {
 impl ContentBlock {
     pub fn text(t: impl Into<String>) -> Self {
         ContentBlock::Text { text: t.into() }
+    }
+
+    /// A file for the provider to read natively; `base64` is its content.
+    pub fn file(media_type: impl Into<String>, base64: impl Into<String>) -> Self {
+        ContentBlock::File {
+            media_type: media_type.into(),
+            data: FileData(base64.into()),
+        }
     }
 
     pub fn tool_call(tc: ToolCall) -> Self {
@@ -167,6 +189,7 @@ impl Message {
             .iter()
             .map(|block| match block {
                 ContentBlock::Text { text } => text.clone(),
+                ContentBlock::File { media_type, .. } => format!("[file: {media_type}]"),
                 ContentBlock::ToolCall { tool_call } => {
                     format!(
                         "{}({})",
@@ -249,6 +272,9 @@ impl Message {
                     .iter()
                     .filter_map(|block| match block {
                         ContentBlock::Text { text } => Some(UserContent::text(text.clone())),
+                        ContentBlock::File { media_type, data } => {
+                            file_content(media_type, &data.0)
+                        }
                         ContentBlock::ToolResult { tool_result } => {
                             Some(UserContent::ToolResult(tool_result.clone()))
                         }
@@ -300,6 +326,10 @@ impl Message {
             .iter()
             .map(|block| match block {
                 ContentBlock::Text { text } => json!({ "type": "text", "text": text }),
+                // The bytes stay out of any dump: type and size only.
+                ContentBlock::File { media_type, data } => {
+                    json!({ "type": "file", "media_type": media_type, "chars": data.0.len() })
+                }
                 ContentBlock::ToolCall { tool_call } => {
                     json!({ "type": "tool_call", "tool_call": tool_call })
                 }
@@ -378,6 +408,23 @@ impl Message {
 
         Ok(Self { role, content, id })
     }
+}
+
+/// A file as the provider library's user content: a PDF as a document, a known
+/// image type as an image, anything else not at all.
+fn file_content(media_type: &str, base64: &str) -> Option<UserContent> {
+    use rig::message::{
+        Document, DocumentMediaType, DocumentSourceKind, ImageMediaType, MimeType,
+    };
+    if media_type == "application/pdf" {
+        return Some(UserContent::Document(Document {
+            data: DocumentSourceKind::Base64(base64.to_string()),
+            media_type: Some(DocumentMediaType::PDF),
+            additional_params: None,
+        }));
+    }
+    ImageMediaType::from_mime_type(media_type)
+        .map(|kind| UserContent::image_base64(base64.to_string(), Some(kind), None))
 }
 
 fn parse_content_block(value: &Value) -> Result<ContentBlock> {

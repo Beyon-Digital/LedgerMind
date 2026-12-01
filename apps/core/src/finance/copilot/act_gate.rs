@@ -38,6 +38,7 @@
 //! recorded DENIED receipts) and failures (domain/infrastructure errors after
 //! dispatch began) are distinct: `denied` is the refuse-without-write case.
 
+use chrono::Utc;
 use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{json, Value};
@@ -1194,26 +1195,67 @@ enum Bound<'a> {
 /// The readable change (v2) a journal approval carries, built from the bridged
 /// intent and the books. A failure is infrastructure or an unreadable payload
 /// and stops the write: a journal is never proposed without its preview.
+/// `dated` is false only for a description of a journal that has no date yet.
 async fn journal_preview(
     registry: &DbRegistry,
     fctx: &ResolvedExecutionContext,
     intent: &BridgedIntent,
+    dated: bool,
 ) -> Result<Value, String> {
     let book_id = intent.book_id;
     let date = intent.accounting_date.to_db_string();
     let numbers = readable::touched_accounts(&intent.payload);
-    let (facts, _) = grounding::resolver::read_tx(registry, fctx, move |tx| {
+    let (mut facts, _) = grounding::resolver::read_tx(registry, fctx, move |tx| {
         Box::pin(async move { readable::journal_facts(tx, book_id, &date, &numbers).await })
     })
     .await
     .map_err(|e| format!("preview_unavailable:{}", e.reason()))?;
+    let mut payload = intent.payload.clone();
+    if !dated {
+        // The stand-in date is never shown: no date and no period.
+        facts.period_name = None;
+        if let Some(fields) = payload.as_object_mut() {
+            fields.remove("accounting_date");
+        }
+    }
     readable::journal(
-        &intent.payload,
+        &payload,
         intent.currency.as_deref().unwrap_or_default(),
         &facts,
     )
     .map(|change| change.to_value())
     .map_err(|e| format!("preview_unreadable:{e}"))
+}
+
+/// What a person reads about a journal a chat or run has proposed, built before
+/// anything is submitted so every client can show it. It only describes: nothing
+/// is judged, recorded or staged, and approving still sends the parked
+/// arguments through [`submit_journal`], which judges them then. `None` when the
+/// caller may not read the books or the journal cannot be read faithfully.
+pub async fn proposal_preview(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    tool: &str,
+    payload: &Value,
+) -> Option<Value> {
+    if !ctx.scopes.iter().any(|scope| scope == "ledger:read") {
+        return None;
+    }
+    let fctx = resolve_lane(registry, ctx).await.ok()?.ok()?;
+    // A journal with no date cannot post, but a person still has to be able to
+    // read it: it is checked as of today and described as undated.
+    let dated = payload
+        .get("value_date")
+        .and_then(Value::as_str)
+        .is_some_and(|date| !date.trim().is_empty());
+    let mut payload = payload.clone();
+    if !dated {
+        payload["value_date"] = json!(Utc::now().date_naive().to_string());
+    }
+    let intent = grounding::journal_intent_for(registry, &fctx, tool, &payload)
+        .await
+        .ok()?;
+    journal_preview(registry, &fctx, &intent, dated).await.ok()
 }
 
 /// Request the bound approval for a staged command. Mirrors
@@ -1468,7 +1510,7 @@ async fn drive(
     // transaction before the approval exists, so the row carries it from the
     // start and a later change to the books cannot rewrite it.
     let journal_preview = match bound {
-        Bound::Journal(intent) => match journal_preview(registry, fctx, intent).await {
+        Bound::Journal(intent) => match journal_preview(registry, fctx, intent, true).await {
             Ok(preview) => Some(preview),
             Err(reason) => return failed(reason, None, None, None),
         },

@@ -19,6 +19,7 @@
 
 use chrono::{DateTime, Utc};
 use sea_orm::{DbBackend, Statement};
+use serde::Serialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -1533,6 +1534,82 @@ pub struct PendingProposal {
     pub preview: Option<Value>,
     pub expires_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
+}
+
+/// One write proposal of a conversation, as the chat keeps showing it: what it
+/// was and how it ended, with the readable change it was parked with. The staged
+/// payload stays out: the thread needs the words, not the arguments.
+#[derive(Debug, Clone, Serialize)]
+pub struct ConversationProposal {
+    pub id: Uuid,
+    pub run_id: Uuid,
+    pub tool_call_id: Uuid,
+    pub tool: String,
+    /// `pending`, `approved`, `rejected`, `executing`, `executed`, `stale`,
+    /// `expired`, `failed` or `execution_unknown`.
+    pub status: String,
+    /// The readable change (`target.preview`) as stored; absent on a proposal
+    /// parked before previews were kept for every write.
+    pub preview: Option<Value>,
+    pub resolved_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// The conversation's write proposals, oldest first, newest 50 at most
+/// (owner-scoped: another member's conversation reads as empty).
+pub async fn list_proposals_for_conversation(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    conversation_id: Uuid,
+) -> Result<Vec<ConversationProposal>> {
+    let owner = owner_uuid(ctx)?;
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let rows = crate::db::observe::query_all(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT p.id::text AS id, p.run_id::text AS run_id, \
+                            p.tool_call_id::text AS tool_call_id, p.tool, p.status, \
+                            p.target -> 'preview' AS preview, p.resolved_at, p.expires_at, \
+                            p.created_at \
+                     FROM ai_write_proposals p \
+                     JOIN ai_runs r ON r.id = p.run_id \
+                     JOIN ai_conversations c ON c.id = r.conversation_id \
+                     WHERE r.conversation_id = $1::uuid AND c.owner_user_id = $2::uuid \
+                     ORDER BY p.created_at DESC, p.id DESC LIMIT 50"
+                        .to_string(),
+                    [conversation_id.to_string().into(), owner.to_string().into()],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            let mut proposals = rows
+                .iter()
+                .map(|row| {
+                    let uuid = |key: &str| -> Result<Uuid> {
+                        Uuid::parse_str(&row.try_get::<String>("", key).map_err(db_err)?)
+                            .map_err(|e| storage_err(e.to_string()))
+                    };
+                    Ok(ConversationProposal {
+                        id: uuid("id")?,
+                        run_id: uuid("run_id")?,
+                        tool_call_id: uuid("tool_call_id")?,
+                        tool: row.try_get("", "tool").map_err(db_err)?,
+                        status: row.try_get("", "status").map_err(db_err)?,
+                        preview: opt_json(row, "preview")?,
+                        resolved_at: opt_ts_col(row, "resolved_at")?,
+                        expires_at: opt_ts_col(row, "expires_at")?,
+                        created_at: ts(row, "created_at")?,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            proposals.reverse();
+            Ok(proposals)
+        })
+    })
+    .await
 }
 
 /// The caller's own proposals from their chats that still wait for them,

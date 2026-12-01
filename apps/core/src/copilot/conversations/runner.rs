@@ -454,11 +454,14 @@ impl RunnerEngine {
     /// Execute run steps until terminal or awaiting approval. Errors are
     /// persisted as structured `run.failed` events — this never panics the
     /// caller's task.
+    #[allow(clippy::too_many_arguments)]
     async fn execute_inner(
         registry: &Arc<DbRegistry>,
         media_backend: Option<&Arc<MediaBackend>>,
         fanout: &Fanout,
         lm: &dsir::LM,
+        // What the provider says it reads as the file itself (PDFs, images).
+        provider_caps: &lm::ProviderCapabilities,
         ctx: &TenantContext,
         run_id: Uuid,
         reach_tools: &[&'static dyn ReachTool],
@@ -517,7 +520,15 @@ impl RunnerEngine {
             }
         }
 
-        let mut chat = build_chat(registry, ctx, &conversation, &run, media_backend).await?;
+        let mut chat = build_chat(
+            registry,
+            ctx,
+            &conversation,
+            &run,
+            media_backend,
+            provider_caps,
+        )
+        .await?;
         // LM-PAR-05: capability-gated advertised set — `sme.*` tools only
         // reach the model when this context canonically resolves and holds
         // their declared capabilities.
@@ -913,7 +924,7 @@ impl RunnerEngine {
                                 content: rig::OneOrMany::one(
                                     rig::completion::message::ToolResultContent::text(truncate(
                                         &result.to_string(),
-                                        8000,
+                                        tool_result_cap(&name),
                                     )),
                                 ),
                             },
@@ -975,6 +986,16 @@ impl RunnerEngine {
                                 }
                             })
                             .collect();
+                        // A proposed journal carries its readable change too,
+                        // so every client can show it before anyone approves.
+                        // Reach writes carry their own.
+                        let journal_preview = match &reach_stage {
+                            Some(Ok(_)) => None,
+                            _ => {
+                                tools::journal_proposal_preview(registry, ctx, &name, &arguments)
+                                    .await
+                            }
+                        };
                         let parked = store::park_run_with_proposal(
                             registry,
                             ctx,
@@ -1004,7 +1025,13 @@ impl RunnerEngine {
                                             "kind": s.kind, "id": s.id, "version": s.version,
                                         })),
                                     }),
-                                    _ => json!({"effect": format!("{effect:?}")}),
+                                    _ => {
+                                        let mut target = json!({"effect": format!("{effect:?}")});
+                                        if let Some(preview) = journal_preview {
+                                            target["preview"] = preview;
+                                        }
+                                        target
+                                    }
                                 }),
                                 expires_at: Utc::now() + chrono::Duration::hours(24),
                                 skipped,
@@ -1623,6 +1650,16 @@ async fn maybe_refresh_summary(
     }
 }
 
+/// How much of one tool result the model is shown. A document's words come in
+/// windows the model pages through, so that result is shown whole.
+fn tool_result_cap(tool: &str) -> usize {
+    if tool == "extract_document_text" {
+        tools::EXTRACT_RESULT_CAP
+    } else {
+        8000
+    }
+}
+
 fn truncate(s: &str, max: usize) -> String {
     if s.len() <= max {
         s.to_string()
@@ -1796,6 +1833,7 @@ async fn build_chat(
     conversation: &Conversation,
     run: &Run,
     media_backend: Option<&Arc<MediaBackend>>,
+    provider_caps: &lm::ProviderCapabilities,
 ) -> Result<dsir::Chat, RunError> {
     // ONE system string (rules, mode, workspace profile). dsir keeps only the
     // first system message, so nothing else may be a system message.
@@ -1851,6 +1889,11 @@ async fn build_chat(
     // text one prompt carries is bounded, so a long conversation of attachment
     // turns cannot grow the request (or the reads before it) without limit.
     let mut sections: std::collections::HashMap<Uuid, String> = std::collections::HashMap::new();
+    // Files sent as themselves ride beside the text of the message that attached
+    // them, within one budget for the whole prompt.
+    let mut native_files: std::collections::HashMap<Uuid, Vec<attachments::NativeFile>> =
+        std::collections::HashMap::new();
+    let mut native_budget = attachments::NativeBudget::default();
     let mut spent = 0usize;
     let mut read_messages = 0usize;
     for msg in recent.iter().filter(|m| m.role == "user") {
@@ -1873,29 +1916,36 @@ async fn build_chat(
             continue;
         }
         read_messages += 1;
-        let rendered = match &extractor {
+        let (rendered, files) = match &extractor {
             Some(extractor) => {
-                attachments::attachment_texts(
+                attachments::attachment_parts(
                     &ctx.tenant_id,
                     extractor,
                     &ids,
                     can_read,
                     own_message == Some(msg.id),
                     attachments::EXTRACT_TIMEOUT,
+                    provider_caps,
+                    &mut native_budget,
                 )
                 .await
             }
             // No media backend wired: say so rather than pretend.
-            None => ids
-                .iter()
-                .map(|id| attachments::Rendered {
-                    id: id.clone(),
-                    name: String::new(),
-                    content_type: String::new(),
-                    body: attachments::NOT_READABLE.to_string(),
-                })
-                .collect(),
+            None => (
+                ids.iter()
+                    .map(|id| attachments::Rendered {
+                        id: id.clone(),
+                        name: String::new(),
+                        content_type: String::new(),
+                        body: attachments::NOT_READABLE.to_string(),
+                    })
+                    .collect(),
+                Vec::new(),
+            ),
         };
+        if !files.is_empty() {
+            native_files.insert(msg.id, files);
+        }
         if let Some(section) = attachments::render_attachments(&rendered) {
             spent += section.len();
             sections.insert(msg.id, section);
@@ -1911,7 +1961,17 @@ async fn build_chat(
                 .unwrap_or_default()
                 .to_string();
             with.content = json!({"type": "text", "text": format!("{text}\n\n{section}")});
-            messages.extend(message_to_chat(&with));
+            let mut turn = message_to_chat(&with);
+            // The files themselves follow the words of the message that attached them.
+            if let (Some(files), Some(last)) = (native_files.get(&msg.id), turn.last_mut()) {
+                for file in files {
+                    last.content.push(dsir::ContentBlock::file(
+                        file.media_type,
+                        file.base64.clone(),
+                    ));
+                }
+            }
+            messages.extend(turn);
         } else {
             messages.extend(message_to_chat(msg));
         }
@@ -1978,7 +2038,10 @@ fn message_to_chat(msg: &Message) -> Vec<dsir::Message> {
                 content: rig::OneOrMany::one(rig::completion::message::ToolResultContent::text(
                     msg.content
                         .get("result")
-                        .map(|r| truncate(&r.to_string(), 8000))
+                        .map(|r| {
+                            let name = msg.content.get("name").and_then(Value::as_str);
+                            truncate(&r.to_string(), tool_result_cap(name.unwrap_or_default()))
+                        })
                         .unwrap_or_default(),
                 )),
             },
@@ -2398,11 +2461,15 @@ impl Spawned {
                 }
             }
         };
+        let provider_caps = (self.lm_settings)()
+            .map(|settings| settings.capabilities())
+            .unwrap_or_default();
         let result = RunnerEngine::execute_inner(
             &self.registry,
             self.media_backend.as_ref(),
             &self.fanout,
             &lm,
+            &provider_caps,
             &self.ctx,
             run_id,
             &self.reach_tools,

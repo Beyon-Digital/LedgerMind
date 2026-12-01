@@ -233,6 +233,36 @@ fn a_long_journal_is_shortened_with_exact_totals_and_fits_the_approval_row() {
 }
 
 #[test]
+fn an_undated_journal_says_so_and_names_an_account_that_is_not_in_the_chart() {
+    let payload = json!({"description": "Advance received", "lines": [
+        {"account_number": "1200", "debit": "200000.0000", "credit": "0.0000"},
+        {"account_number": "2200", "debit": "0.0000", "credit": "200000.0000"},
+    ]});
+    let mut facts = JournalFacts::default();
+    facts.accounts.insert(
+        "1200".into(),
+        AccountFacts {
+            name: "Bank".into(),
+            balance_before: Decimal::ZERO,
+            tax_role: None,
+        },
+    );
+    let change = journal(&payload, "INR", &facts).unwrap();
+    assert_eq!(
+        change.headline,
+        "Post a journal of 200000.0000 INR with no date"
+    );
+    let Accounts::Touched { lines, .. } = &change.accounts else {
+        panic!("touched");
+    };
+    assert_eq!(lines[1].name, "account not in the chart");
+    assert!(change
+        .changes
+        .iter()
+        .all(|c| c.subject != "Accounting period"));
+}
+
+#[test]
 fn model_text_is_quoted_whole_up_to_the_largest_a_tool_accepts() {
     // The memory note's own bound is 4000 characters; the preview shows all of it.
     let note: String = "n".repeat(4000);

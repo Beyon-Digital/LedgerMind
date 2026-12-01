@@ -396,11 +396,15 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             name: "extract_document_text",
             description: "Extract local source text from images, text or scanned PDFs, XLSX, DOCX and UTF-8 text/CSV/JSON media. \
                           Returns text, source provenance and the media object; results are cached per content checksum. \
+                          A long document comes in windows: when `window.next_offset` is not null, call again with that `offset` to read on, until it is null. \
                           Formula caches and OCR text require review. This does not verify invoice fields, establish tax eligibility, or post financial records.",
             required_scope: "media:read",
             effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
             parameters: params(
-                serde_json::json!({"id": {"type": "string", "format": "uuid"}}),
+                serde_json::json!({
+                    "id": {"type": "string", "format": "uuid"},
+                    "offset": {"type": "integer", "minimum": 0, "description": "character to continue reading from; the previous window's next_offset"},
+                }),
                 &["id"],
             ),
         },
@@ -936,8 +940,7 @@ async fn dispatch(
         }
 
         "submit_journal_entry" => {
-            let spec = parse_journal_spec(args)?;
-            let payload = accounting::journal_payload(&spec);
+            let payload = submitted_journal_payload(args)?;
             gate_forward(
                 registry,
                 ctx,
@@ -950,34 +953,7 @@ async fn dispatch(
         }
 
         "post_taxed_entry" => {
-            let spec: tax::TaxedEntrySpec = serde_json::from_value(args.clone())
-                .map_err(|e| ToolError::Arguments(format!("taxed entry: {e}")))?;
-            // Resolve the referenced codes, expand to a plain journal payload,
-            // then forward through the gate as `postTaxedEntry`.
-            let mut codes = std::collections::HashMap::new();
-            for l in &spec.lines {
-                if let Some(n) = &l.tax_code {
-                    if !codes.contains_key(n) {
-                        let code = tax::get_tax_code(registry, ctx, n)
-                            .await
-                            .map_err(|e| ToolError::Service(e.to_string()))?;
-                        codes.insert(n.clone(), code);
-                    }
-                }
-            }
-            let journal = tax::expand_taxed_entry(&spec, &|name| {
-                codes
-                    .get(name)
-                    .cloned()
-                    .ok_or_else(|| tax::TaxError::NotFound(format!("tax code '{name}'")))
-            })
-            .map_err(|e| ToolError::Service(e.to_string()))?;
-            // Same contract as the REST path: the expanded journal must
-            // balance BEFORE it reaches the gate — the gate scope-checks but
-            // does not validate totals.
-            let journal = accounting::validate_journal_entry(&journal)
-                .map_err(|e| ToolError::Arguments(e.to_string()))?;
-            let payload = accounting::journal_payload(&journal);
+            let payload = taxed_journal_payload(registry, ctx, args).await?;
             gate_forward(
                 registry,
                 ctx,
@@ -1254,13 +1230,27 @@ async fn dispatch(
             let backend = media_backend
                 .ok_or_else(|| ToolError::Service("media backend not configured".into()))?;
             let id = arg_str(args, "id")?;
+            let offset = match args.get("offset") {
+                None | Some(Value::Null) => 0,
+                Some(value) => value
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or_else(|| {
+                        ToolError::Arguments("argument \"offset\" must be a whole number".into())
+                    })?,
+            };
             let data_dir = std::env::var(crate::local::DATA_DIR_ENV)
                 .ok()
                 .map(std::path::PathBuf::from);
             crate::ocr::extract_media_text(registry, ctx, backend, id, data_dir.as_deref())
                 .await
                 .map_err(|error| ToolError::Service(error.to_string()))
-                .map(|extraction| serde_json::to_value(extraction).unwrap_or(Value::Null))
+                .map(|extraction| {
+                    window_extraction(
+                        serde_json::to_value(extraction).unwrap_or(Value::Null),
+                        offset,
+                    )
+                })
         }
 
         other if crate::tax::profile::copilot::is_tool(other) => {
@@ -1446,6 +1436,113 @@ async fn gate_forward(
     }))
 }
 
+/// Bytes of a document's words returned by one `extract_document_text` call.
+pub const EXTRACT_WINDOW_BYTES: usize = 24_000;
+/// What the model is shown of that result: the window, JSON escaping, and the
+/// object's own fields fit inside it.
+pub const EXTRACT_RESULT_CAP: usize = 60_000;
+
+/// One window of an extraction's words, from character `offset`, with where the
+/// next one starts. The per-page copy of the words is dropped (the page count
+/// stays): it would carry the same words a second time.
+fn window_extraction(mut extraction: Value, offset: usize) -> Value {
+    let Some(fields) = extraction.as_object_mut() else {
+        return extraction;
+    };
+    let text = fields
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let total = text.chars().count();
+    let start = text
+        .char_indices()
+        .nth(offset)
+        .map_or(text.len(), |(at, _)| at);
+    let mut end = (start + EXTRACT_WINDOW_BYTES).min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let shown = &text[start..end];
+    let shown_chars = shown.chars().count();
+    let next = (end < text.len()).then(|| offset + shown_chars);
+    if let Some(pages) = fields.remove("pages") {
+        fields.insert(
+            "page_count".into(),
+            Value::from(pages.as_array().map_or(0, Vec::len)),
+        );
+    }
+    fields.insert("text".into(), Value::String(shown.to_string()));
+    fields.insert(
+        "window".into(),
+        serde_json::json!({
+            "offset": offset.min(total),
+            "chars": shown_chars,
+            "total_chars": total,
+            "next_offset": next,
+        }),
+    );
+    extraction
+}
+
+/// The payload `submit_journal_entry` hands the gate.
+fn submitted_journal_payload(args: &Value) -> Result<Value, ToolError> {
+    Ok(accounting::journal_payload(&parse_journal_spec(args)?))
+}
+
+/// The payload `post_taxed_entry` hands the gate: the referenced codes resolved
+/// and expanded to a plain journal.
+async fn taxed_journal_payload(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let spec: tax::TaxedEntrySpec = serde_json::from_value(args.clone())
+        .map_err(|e| ToolError::Arguments(format!("taxed entry: {e}")))?;
+    let mut codes = std::collections::HashMap::new();
+    for l in &spec.lines {
+        if let Some(n) = &l.tax_code {
+            if !codes.contains_key(n) {
+                let code = tax::get_tax_code(registry, ctx, n)
+                    .await
+                    .map_err(|e| ToolError::Service(e.to_string()))?;
+                codes.insert(n.clone(), code);
+            }
+        }
+    }
+    let journal = tax::expand_taxed_entry(&spec, &|name| {
+        codes
+            .get(name)
+            .cloned()
+            .ok_or_else(|| tax::TaxError::NotFound(format!("tax code '{name}'")))
+    })
+    .map_err(|e| ToolError::Service(e.to_string()))?;
+    // Same contract as the REST path: the expanded journal must balance BEFORE
+    // it reaches the gate — the gate scope-checks but does not validate totals.
+    let journal = accounting::validate_journal_entry(&journal)
+        .map_err(|e| ToolError::Arguments(e.to_string()))?;
+    Ok(accounting::journal_payload(&journal))
+}
+
+/// The readable change a proposed journal is parked with, from the same payload
+/// dispatch would send. `None` for any other tool, and for a journal that
+/// cannot be read faithfully.
+pub async fn journal_proposal_preview(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    name: &str,
+    args: &Value,
+) -> Option<Value> {
+    let payload = if name == "submit_journal_entry" {
+        submitted_journal_payload(args).ok()?
+    } else if name == "post_taxed_entry" {
+        taxed_journal_payload(registry, ctx, args).await.ok()?
+    } else {
+        return None;
+    };
+    crate::finance::copilot::act_gate::proposal_preview(registry, ctx, name, &payload).await
+}
+
 /// Deserialize a `submit_journal_entry` argument object into a validated spec.
 fn parse_journal_spec(args: &Value) -> Result<accounting::JournalEntrySpec, ToolError> {
     let spec: accounting::JournalEntrySpec = serde_json::from_value(args.clone())
@@ -1594,5 +1691,59 @@ mod tests {
                 None => prop_assert!(!tool_specs().iter().any(|t| t.name == name)),
             }
         }
+    }
+
+    fn extraction(text: &str) -> Value {
+        serde_json::json!({
+            "text": text,
+            "cached": false,
+            "engine": "test",
+            "pages": [{"page": 1, "text": text}, {"page": 2, "text": ""}],
+            "warnings": [],
+        })
+    }
+
+    #[test]
+    fn a_short_document_comes_whole_with_no_next_window() {
+        let value = window_extraction(extraction("Invoice 42"), 0);
+        assert_eq!(value["text"], "Invoice 42");
+        assert_eq!(value["window"]["next_offset"], Value::Null);
+        assert_eq!(value["window"]["total_chars"], 10);
+        // The words are not carried twice.
+        assert_eq!(value["page_count"], 2);
+        assert!(value.get("pages").is_none());
+    }
+
+    #[test]
+    fn a_long_document_is_read_in_windows_that_join_back_into_all_of_it() {
+        // Multi-byte characters, so a window must stop on a character boundary.
+        let original: String = "₹1,69,491.53 IGST row\n".repeat(3000);
+        assert!(original.len() > 2 * EXTRACT_WINDOW_BYTES);
+        let mut rebuilt = String::new();
+        let mut offset = 0;
+        let mut windows = 0;
+        loop {
+            let value = window_extraction(extraction(&original), offset);
+            let shown = value["text"].as_str().unwrap();
+            assert!(shown.len() <= EXTRACT_WINDOW_BYTES);
+            // Whatever the escaping adds, the model still sees the whole window.
+            assert!(value.to_string().len() <= EXTRACT_RESULT_CAP);
+            rebuilt.push_str(shown);
+            windows += 1;
+            match value["window"]["next_offset"].as_u64() {
+                Some(next) => offset = next as usize,
+                None => break,
+            }
+        }
+        assert_eq!(rebuilt, original);
+        assert!(windows >= 3);
+    }
+
+    #[test]
+    fn reading_past_the_end_is_empty_and_ends() {
+        let value = window_extraction(extraction("short"), 500);
+        assert_eq!(value["text"], "");
+        assert_eq!(value["window"]["next_offset"], Value::Null);
+        assert_eq!(value["window"]["offset"], 5);
     }
 }
