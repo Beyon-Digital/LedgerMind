@@ -31,7 +31,6 @@ export function BankingPage(): React.JSX.Element {
     queryFn: ({ signal }) => accountingApi.mediaStats({ signal }),
   });
   const registered = accounts.data ?? [];
-  const loading = accounts.isLoading || stats.isLoading;
   return (
     <div className="lm-page">
       <PageHeader
@@ -47,23 +46,12 @@ export function BankingPage(): React.JSX.Element {
           ) : null
         }
       />
-      <KPIGrid>
-        <MetricCard
-          label="Bank accounts"
-          value={accounts.data ? String(registered.length) : "—"}
-          loading={loading}
-        />
-        <MetricCard
-          label="Documents in vault"
-          value={stats.data ? String(stats.data.total_objects) : "—"}
-          loading={loading}
-        />
-        <MetricCard
-          label="Last imported"
-          value={stats.data?.latest_created_at ? shortDate(stats.data.latest_created_at) : "—"}
-          loading={loading}
-        />
-      </KPIGrid>
+      {stats.data?.latest_created_at ? (
+        <KPIGrid>
+          <MetricCard label="Documents in vault" value={String(stats.data.total_objects)} />
+          <MetricCard label="Last imported" value={shortDate(stats.data.latest_created_at)} />
+        </KPIGrid>
+      ) : null}
       <BankAccountsSection
         accounts={registered}
         loading={accounts.isLoading}

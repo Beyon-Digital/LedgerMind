@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { FilePlus, Plus } from "lucide-react";
 
-import { Button, EmptyState, Icon, MoneyText, PageHeader, Skeleton, Text } from "@finops/ui";
+import { Button, Icon, MoneyText, PageHeader, Skeleton, Text } from "@finops/ui";
 import { rollupJournalLines, scaledMoney } from "@finops/api-client";
 import { HeaderAction } from "../../app/HeaderAction";
 import { accountingApi } from "../../lib/accounting-api";
@@ -14,9 +14,10 @@ import { Card, ErrorState } from "../common/States";
 import { ExactAmount } from "../common/ExactAmount";
 
 /** Money — separates recorded assets, money customers owe and money owed to
- * suppliers (handoff §2). Entry actions distinguish "record money
- * already received" from "prepare a payment". Reads the reporting
- * overview aggregate — Monetary_Strings verbatim. */
+ * suppliers (handoff §2). The entry actions (record money received, prepare
+ * a payment, add a document) live in the suggested-actions row and on the
+ * pages these cards link to. Reads the reporting overview aggregate —
+ * Monetary_Strings verbatim. */
 export function MoneyPage(): React.JSX.Element {
   const overview = useQuery({
     queryKey: workspaceKeys.overview(),
@@ -84,7 +85,7 @@ export function MoneyPage(): React.JSX.Element {
           icon="receipt"
           label="Customers owe you"
           amount={displayMoney(data?.receivables)}
-          caption={`${receivableCount} open`}
+          caption={receivableCount > 0 ? `${receivableCount} open` : undefined}
           href="/app/money/incoming"
           cta="View incoming"
         />
@@ -92,101 +93,47 @@ export function MoneyPage(): React.JSX.Element {
           icon="document"
           label="You owe suppliers"
           amount={displayMoney(data?.payables)}
-          caption={`${payableCount} open`}
+          caption={payableCount > 0 ? `${payableCount} open` : undefined}
           href="/app/money/outgoing"
           cta="View outgoing"
         />
       </div>
 
-      <Card>
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
-            gap: 12,
-          }}
-        >
-          <Button
-            variant="secondary"
-            size="lg"
-            icon="receipt"
-            onClick={() => navigate("/app/money/receipts/new")}
-          >
-            Record money received
-          </Button>
-          <Button
-            variant="secondary"
-            size="lg"
-            icon="payments"
-            onClick={() => navigate("/app/tools/payments")}
-          >
-            Prepare a payment
-          </Button>
-          <Button
-            variant="secondary"
-            size="lg"
-            icon="upload"
-            onClick={() => navigate("/app/money/documents/new")}
-          >
-            Add a document
-          </Button>
-          <Button
-            variant="secondary"
-            size="lg"
-            icon="reports"
-            onClick={() => navigate("/app/tools/reports")}
-          >
-            View a report
-          </Button>
-        </div>
-      </Card>
-
-      <section>
-        <Text variant="heading" color="primary" style={{ marginBottom: 12 }}>
-          Recent activity
-        </Text>
-        <Card>
-          {overview.isLoading ? (
-            <Skeleton height={64} />
-          ) : activity.length === 0 ? (
-            <EmptyState
-              title="No posted activity yet"
-              action={
-                <Button
-                  variant="secondary"
-                  icon="upload"
-                  onClick={() => navigate("/app/money/documents/new")}
-                >
-                  Add a document
-                </Button>
-              }
-            />
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              {activity.slice(0, 6).map((a) => (
-                <div
-                  key={a.journal_entry_id}
-                  style={{
-                    display: "flex",
-                    alignItems: "baseline",
-                    gap: 12,
-                    paddingBottom: 12,
-                    borderBottom: "1px solid var(--lm-border-default)",
-                  }}
-                >
-                  <Text variant="small" color="tertiary" style={{ width: 90, flex: "none" }}>
-                    {new Date(a.posted_at).toLocaleDateString()}
-                  </Text>
-                  <Text variant="label" color="primary" style={{ flex: 1, minWidth: 0 }} truncate>
-                    {a.description}
-                  </Text>
-                  <MoneyText amount={displayMoney(a.amount)} variant="label" />
-                </div>
-              ))}
-            </div>
-          )}
-        </Card>
-      </section>
+      {overview.isLoading || activity.length > 0 ? (
+        <section>
+          <Text variant="heading" color="primary" style={{ marginBottom: 12 }}>
+            Recent activity
+          </Text>
+          <Card>
+            {overview.isLoading ? (
+              <Skeleton height={64} />
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                {activity.slice(0, 6).map((a) => (
+                  <div
+                    key={a.journal_entry_id}
+                    style={{
+                      display: "flex",
+                      alignItems: "baseline",
+                      gap: 12,
+                      paddingBottom: 12,
+                      borderBottom: "1px solid var(--lm-border-default)",
+                    }}
+                  >
+                    <Text variant="small" color="tertiary" style={{ width: 90, flex: "none" }}>
+                      {new Date(a.posted_at).toLocaleDateString()}
+                    </Text>
+                    <Text variant="label" color="primary" style={{ flex: 1, minWidth: 0 }} truncate>
+                      {a.description}
+                    </Text>
+                    <MoneyText amount={displayMoney(a.amount)} variant="label" />
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+        </section>
+      ) : null}
     </div>
   );
 }

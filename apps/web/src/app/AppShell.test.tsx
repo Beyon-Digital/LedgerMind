@@ -227,7 +227,7 @@ describe("the shell header", () => {
       within(primary)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Tax & rules", "Accounting", "Documents", "Bank activity", "Reports", "More tools"]);
+    ).toEqual(["Tax & rules", "More tools"]);
   });
 
   it("shows the open page's title and actions in the shared header", async () => {

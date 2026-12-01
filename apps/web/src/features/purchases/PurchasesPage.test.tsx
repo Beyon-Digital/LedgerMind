@@ -260,6 +260,7 @@ describe("the purchase order list", () => {
     const user = userEvent.setup();
     mount();
     await screen.findByRole("list", { name: "Purchase orders" });
+    await user.click(screen.getByRole("button", { name: /^Filters/ }));
     await user.click(screen.getByRole("combobox", { name: "Status" }));
     await user.click(await screen.findByRole("option", { name: "Waiting for approval" }));
     await waitFor(() =>
@@ -272,6 +273,7 @@ describe("the purchase order list", () => {
     const user = userEvent.setup();
     mount();
     await screen.findByRole("list", { name: "Purchase orders" });
+    await user.click(screen.getByRole("button", { name: /^Filters/ }));
     await user.click(screen.getByRole("combobox", { name: "Vendor" }));
     await user.click(await screen.findByRole("option", { name: /Globex/ }));
     await waitFor(() => expect(listCalls().at(-1)!.url.searchParams.get("party_id")).toBe(GLOBEX));
@@ -287,6 +289,7 @@ describe("the purchase order list", () => {
     orders = (url) => (url.searchParams.get("lifecycle") ? page([]) : page([ORDER_A]));
     mount();
     await screen.findByRole("list", { name: "Purchase orders" });
+    await user.click(screen.getByRole("button", { name: /^Filters/ }));
     await user.click(screen.getByRole("combobox", { name: "Status" }));
     await user.click(await screen.findByRole("option", { name: "Closed" }));
     expect(await screen.findByText("No orders match these filters.")).toBeInTheDocument();

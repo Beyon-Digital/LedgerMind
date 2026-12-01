@@ -218,6 +218,9 @@ describe("bill from a purchase order, opened from the order", () => {
     // The line billed in full is left out.
     expect(screen.queryByRole("group", { name: "Line 3" })).toBeNull();
     expect(screen.getByRole("combobox", { name: /Vendor/ })).toHaveTextContent("Acme Supplies");
+    // The order's currency shows on the price; the currency field is behind "More details".
+    expect(lineBlock(1).getByLabelText(/Unit price \(EUR\)/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "More details" }));
     expect(screen.getByRole("combobox", { name: /Currency/ })).toHaveTextContent("EUR");
     // Goods booked to goods received not invoiced post there; the other line has
     // no account, and the page says so.

@@ -19,6 +19,7 @@ import {
   Surface,
   TextField,
 } from "@finops/ui";
+import { Disclosure } from "@finops/ui/primitives";
 
 import { navigate } from "../../lib/router";
 import { activeTenantId } from "../../lib/active-workspace";
@@ -218,6 +219,8 @@ export function InvoiceNewPage({
   const [lines, setLines] = useState<Line[]>([blankLine()]);
   const [hydrated, setHydrated] = useState(false);
   const [error, setError] = useState("");
+  /** A save found a problem in the details that start folded: open them and keep them open. */
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [customerModal, setCustomerModal] = useState(false);
   const queryClient = useQueryClient();
 
@@ -307,6 +310,7 @@ export function InvoiceNewPage({
       lines,
     });
     if (invalid) {
+      if (partyId && (!effectiveCurrency.trim() || /^Due date/.test(invalid))) setDetailsOpen(true);
       setError(invalid);
       return;
     }
@@ -373,69 +377,33 @@ export function InvoiceNewPage({
         />
       ) : (
         <>
-          <DataCard title="Customer & terms">
-            <div className="lm-form">
-              <FormField label="Customer" required>
-                <div style={{ display: "flex", gap: 10 }}>
-                  <Select
-                    value={partyId}
-                    onChange={(e) => setPartyId(e.currentTarget.value)}
-                    style={{ flex: 1 }}
-                  >
-                    <option value="">Choose a customer…</option>
-                    {customers.map((c) => (
-                      <option key={c.party_id} value={c.party_id ?? c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </Select>
-                  <Button variant="secondary" icon="plus" onClick={() => setCustomerModal(true)}>
-                    New
-                  </Button>
-                </div>
-              </FormField>
-              <div className="lm-form-grid">
-                <FormField label="Currency" required>
-                  <TextField
-                    value={effectiveCurrency}
-                    onChange={(e) => setCurrency(e.currentTarget.value.toUpperCase())}
-                    placeholder={profileQuery.data?.functional_currency ?? "INR"}
-                    maxLength={8}
-                  />
-                </FormField>
-                <FormField label="Due date">
-                  <TextField
-                    value={dueDate}
-                    onChange={(e) => setDueDate(e.currentTarget.value)}
-                    placeholder={todayIsoDate()}
-                  />
-                </FormField>
+          <div className="lm-form">
+            <FormField label="Customer" required>
+              <div style={{ display: "flex", gap: 10 }}>
+                <Select
+                  value={partyId}
+                  onChange={(e) => setPartyId(e.currentTarget.value)}
+                  style={{ flex: 1 }}
+                >
+                  <option value="">Choose a customer…</option>
+                  {customers.map((c) => (
+                    <option key={c.party_id} value={c.party_id ?? c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </Select>
+                <Button variant="ghost" icon="plus" onClick={() => setCustomerModal(true)}>
+                  New
+                </Button>
               </div>
-              <FormField label="Memo">
-                <TextField
-                  value={memo}
-                  onChange={(e) => setMemo(e.currentTarget.value)}
-                  placeholder="March services, PO 4471…"
-                />
-              </FormField>
-            </div>
-          </DataCard>
+            </FormField>
+          </div>
 
           <DataCard title="Lines">
             <div className="lm-form">
               {lines.map((line, index) => (
                 <Surface key={index} tone="secondary" radius="md" style={{ padding: 12 }}>
                   <div className="lm-form">
-                    <ItemPicker
-                      value={line.item ?? null}
-                      onChange={(choice) =>
-                        setLines((prev) =>
-                          prev.map((l, i) =>
-                            i === index ? withItem(l, choice, effectiveCurrency) : l,
-                          ),
-                        )
-                      }
-                    />
                     <FormField label={`Line ${index + 1}`} required>
                       <TextField
                         value={line.description}
@@ -498,6 +466,49 @@ export function InvoiceNewPage({
               </Button>
             </div>
           </DataCard>
+
+          <Disclosure
+            key={detailsOpen ? "open" : "folded"}
+            summary="More details"
+            defaultOpen={detailsOpen}
+          >
+            <div className="lm-form-grid">
+              <FormField label="Currency" required>
+                <TextField
+                  value={effectiveCurrency}
+                  onChange={(e) => setCurrency(e.currentTarget.value.toUpperCase())}
+                  placeholder={profileQuery.data?.functional_currency ?? "INR"}
+                  maxLength={8}
+                />
+              </FormField>
+              <FormField label="Due date">
+                <TextField
+                  value={dueDate}
+                  onChange={(e) => setDueDate(e.currentTarget.value)}
+                  placeholder={todayIsoDate()}
+                />
+              </FormField>
+            </div>
+            <FormField label="Memo">
+              <TextField
+                value={memo}
+                onChange={(e) => setMemo(e.currentTarget.value)}
+                placeholder="March services, PO 4471…"
+              />
+            </FormField>
+            {lines.map((line, index) => (
+              <ItemPicker
+                key={index}
+                label={lines.length > 1 ? `Item for line ${index + 1}` : "Item"}
+                value={line.item ?? null}
+                onChange={(choice) =>
+                  setLines((prev) =>
+                    prev.map((l, i) => (i === index ? withItem(l, choice, effectiveCurrency) : l)),
+                  )
+                }
+              />
+            ))}
+          </Disclosure>
 
           {error ? <LaneNotice>{error}</LaneNotice> : null}
 

@@ -277,11 +277,21 @@ export function TableCard<T>({
   filter,
   footer,
 }: TableCardProps<T>): React.JSX.Element {
+  // A search box over a list with nothing in it has nothing to search. Other
+  // controls stay: they may be what emptied the list.
+  const onlySearch =
+    filter != null &&
+    filter.onSearchChange != null &&
+    !filter.extra &&
+    !filter.onFilters &&
+    !filter.onPeriodChange;
+  const idleSearch =
+    onlySearch && !filter.search?.trim() && !loading && !error && rows.length === 0;
   return (
     <DataCard
       title={title}
       subtitle={subtitle}
-      filter={filter}
+      filter={idleSearch ? undefined : filter}
       loading={loading}
       error={error ? { message: error } : null}
       onRetry={onRetry}

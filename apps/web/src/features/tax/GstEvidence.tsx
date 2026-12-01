@@ -6,7 +6,7 @@ import {
   type GstDraftInput,
   type GstRecord,
 } from "@finops/api-client";
-import { Button } from "@finops/ui";
+import { Button, FilePicker } from "@finops/ui/primitives";
 import { accountingApi } from "../../lib/accounting-api";
 import { useEffect, useRef, useState } from "react";
 import { Download } from "lucide-react";
@@ -32,7 +32,7 @@ export function GstTreatmentFields({
 }): React.JSX.Element {
   const purchase = r.kind.startsWith("PURCHASE");
   return (
-    <details className="lm-tax-card">
+    <details>
       <summary>{purchase ? "Check credit eligibility" : "Choose the return section"}</summary>
       <div className="lm-gst-fields">
         <label>
@@ -234,47 +234,40 @@ export function Gstr2bImport({
       live.current = false;
     };
   }, []);
+  async function importStatement(file?: File) {
+    if (!file) return;
+    onBusy(true);
+    try {
+      if (file.size > 1_000_000) throw new Error("Choose a GSTR-2B file under 1 MB.");
+      const parsed = parseGstr2b(await file.text(), `file:${file.name}`);
+      if (!live.current) return;
+      if (parsed.statement.period !== input.period || parsed.statement.gstin !== input.gstin)
+        throw new Error("This GSTR-2B belongs to another month or GSTIN.");
+      const media = await accountingApi.uploadMedia(file);
+      if (!live.current) return;
+      const source_ref = `media:${media.id}`;
+      onChange({
+        gstr2b: {
+          ...parsed.statement,
+          source_ref,
+          records: parsed.statement.records.map((record) => ({ ...record, source_ref })),
+        },
+      });
+      setMessages(parsed.warnings);
+    } catch (error) {
+      if (live.current) setMessages([queryError(error)]);
+    } finally {
+      if (live.current) onBusy(false);
+    }
+  }
   return (
-    <section className="lm-tax-card" aria-label="GSTR-2B matching">
-      <h4>Match your purchase bills</h4>
-      <label>
-        Import GSTR-2B JSON
-        <input
-          type="file"
-          accept=".json,application/json"
-          onChange={async (e) => {
-            const file = e.target.files?.[0];
-            e.target.value = "";
-            if (!file) return;
-            onBusy(true);
-            try {
-              if (file.size > 1_000_000) throw new Error("Choose a GSTR-2B file under 1 MB.");
-              const parsed = parseGstr2b(await file.text(), `file:${file.name}`);
-              if (!live.current) return;
-              if (
-                parsed.statement.period !== input.period ||
-                parsed.statement.gstin !== input.gstin
-              )
-                throw new Error("This GSTR-2B belongs to another month or GSTIN.");
-              const media = await accountingApi.uploadMedia(file);
-              if (!live.current) return;
-              const source_ref = `media:${media.id}`;
-              onChange({
-                gstr2b: {
-                  ...parsed.statement,
-                  source_ref,
-                  records: parsed.statement.records.map((record) => ({ ...record, source_ref })),
-                },
-              });
-              setMessages(parsed.warnings);
-            } catch (error) {
-              if (live.current) setMessages([queryError(error)]);
-            } finally {
-              if (live.current) onBusy(false);
-            }
-          }}
-        />
-      </label>
+    <section aria-label="GSTR-2B matching">
+      <FilePicker
+        label="Import GSTR-2B JSON"
+        accept=".json,application/json"
+        className="w-fit"
+        onFiles={([file]) => void importStatement(file)}
+      />
       {input.gstr2b && (
         <>
           <p role="status">
@@ -291,7 +284,7 @@ export function Gstr2bImport({
             />
             I compared all relevant GSTR-2B tables and included every record
           </label>
-          <Button variant="secondary" onClick={() => onChange({ gstr2b: null })}>
+          <Button variant="ghost" onClick={() => onChange({ gstr2b: null })}>
             Remove statement from draft
           </Button>
         </>

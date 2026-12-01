@@ -15,7 +15,12 @@ export const TabsList = React.forwardRef<
     <TabsPrimitive.List
       ref={ref}
       data-slot="tabs-list"
-      className={cn("flex gap-6 border-b border-border", className)}
+      // A row wider than its screen scrolls sideways; labels never wrap. The 1px
+      // bottom padding holds the open tab's overlap so the scroll box does not clip it.
+      className={cn(
+        "flex gap-6 overflow-x-auto overflow-y-hidden border-b border-border pb-px",
+        className,
+      )}
       {...props}
     />
   );

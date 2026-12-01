@@ -108,6 +108,25 @@ describe("ItemsPage", () => {
     expect(screen.getByText("WID-1 · HSN 8471 · goods")).toBeTruthy();
   });
 
+  it("opens the folded details when one of them needs fixing", async () => {
+    const user = userEvent.setup();
+    mount();
+    await user.click(
+      (await screen.findAllByRole("button", { name: "New item" }))[0] as HTMLElement,
+    );
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText(/^Code/), "SVC-9");
+    await user.type(within(dialog).getByLabelText(/^Name/), "Consulting");
+    await user.click(within(dialog).getByRole("button", { name: "More details" }));
+    await user.type(within(dialog).getByLabelText(/HSN code/), "99831");
+    await user.click(within(dialog).getByRole("button", { name: "More details" }));
+    expect(within(dialog).queryByLabelText(/HSN code/)).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "Create item" }));
+    expect(await within(dialog).findByText("Use 4, 6 or 8 digits.")).toBeTruthy();
+    expect(within(dialog).getByLabelText(/HSN code/)).toHaveProperty("value", "99831");
+    expect(sent).toHaveLength(0);
+  });
+
   it("creates an item, and refuses a malformed HSN before sending anything", async () => {
     const user = userEvent.setup();
     mount();
@@ -117,6 +136,9 @@ describe("ItemsPage", () => {
     const dialog = await screen.findByRole("dialog");
     await user.type(within(dialog).getByLabelText(/^Code/), "SVC-9");
     await user.type(within(dialog).getByLabelText(/^Name/), "Consulting");
+    // The tax details and unit are one tap away, not in the way.
+    expect(within(dialog).queryByLabelText(/HSN code/)).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "More details" }));
     await user.type(within(dialog).getByLabelText(/HSN code/), "99831");
     await user.click(within(dialog).getByRole("button", { name: "Create item" }));
     expect(await within(dialog).findByText("Use 4, 6 or 8 digits.")).toBeTruthy();
@@ -151,6 +173,7 @@ describe("ItemsPage", () => {
       (await screen.findAllByRole("button", { name: "New item" }))[0] as HTMLElement,
     );
     const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "More details" }));
     await waitFor(() =>
       expect(categoryOptions(dialog).slice(0, 4)).toEqual(["gst-0", "gst-5", "gst-18", "gst-40"]),
     );
@@ -165,6 +188,7 @@ describe("ItemsPage", () => {
       (await screen.findAllByRole("button", { name: "New item" }))[0] as HTMLElement,
     );
     const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "More details" }));
     await waitFor(() => expect(categoryOptions(dialog)).toContain("services"));
     expect(categoryOptions(dialog).some((c) => c?.startsWith("gst-"))).toBe(false);
   });

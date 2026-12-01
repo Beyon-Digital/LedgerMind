@@ -527,6 +527,8 @@ it("shows an expired request in plain words", async () => {
 // ---------------------------------------------------------------------------
 
 async function openFiscalYearDialog(user: ReturnType<typeof userEvent.setup>) {
+  // Fiscal years are one disclosure below the close, not a section of their own.
+  await user.click(await screen.findByRole("button", { name: "Fiscal years" }));
   await user.click(await screen.findByRole("button", { name: "Open next fiscal year" }));
   return screen.findByRole("dialog");
 }
@@ -536,8 +538,11 @@ it("confirms what opening the next year does, then opens it from the latest peri
   world.commands["close.fiscal_year.open"] = () =>
     succeededReceipt({ code: "FY2027", start_date: "2027-01-01", end_date: "2028-01-01" });
   renderPage();
-  expect(await screen.findByRole("heading", { name: "Fiscal years" })).toBeInTheDocument();
+  const toggle = await screen.findByRole("button", { name: "Fiscal years" });
+  expect(screen.queryByText("FY2026")).toBeNull();
+  await user.click(toggle);
   expect(screen.getByText("FY2026")).toBeInTheDocument();
+  await user.click(toggle);
   const dialog = await openFiscalYearDialog(user);
   expect(
     within(dialog).getByText("Opens FY2027 with 12 monthly periods starting Jan 1, 2027."),

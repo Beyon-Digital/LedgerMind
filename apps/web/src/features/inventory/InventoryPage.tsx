@@ -9,7 +9,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowLeftRight, Gauge, PackagePlus, Warehouse } from "lucide-react";
 
 import { Badge, Select } from "@finops/ui";
-import { EmptyState, EntityPicker, Field } from "@finops/ui/primitives";
+import { Disclosure, EmptyState, EntityPicker, Field } from "@finops/ui/primitives";
 import { HeaderAction, HeaderOverflow } from "../../app/HeaderAction";
 import { stale, workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
@@ -144,13 +144,15 @@ export function InventoryPage(): React.JSX.Element {
     >
       {notice ? <MovementNotice message={notice} onDismiss={() => setNotice(null)} /> : null}
       {policy ? (
-        <FactGrid
-          facts={[
-            { label: "Costing method", value: titleCase(policy.method) },
-            { label: "Effective from", value: fmtDate(policy.effective_from) },
-            { label: "Version", value: String(policy.version) },
-          ]}
-        />
+        <Disclosure summary={`Costing: ${titleCase(policy.method)}`}>
+          <FactGrid
+            facts={[
+              { label: "Costing method", value: titleCase(policy.method) },
+              { label: "Effective from", value: fmtDate(policy.effective_from) },
+              { label: "Version", value: String(policy.version) },
+            ]}
+          />
+        </Disclosure>
       ) : null}
       {tab === "items" ? <ItemsList /> : null}
       {tab !== "items" ? (

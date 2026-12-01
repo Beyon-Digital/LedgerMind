@@ -30,13 +30,17 @@ it("reuses the uploaded media and complete registration after lost responses and
   const registrations: string[] = [];
   let uploads = 0;
   let connected = false;
+  let bookReads = 0;
   configureClientEnvironment({
     apiBaseUrl: "http://finance.test",
     getAccessToken: () => "test",
     getTenantId: () => TENANT,
     fetchImpl: vi.fn(async (input, init = {}) => {
       const path = new URL(String(input)).pathname;
-      if (path.endsWith("/context/active_primary_book")) return json({ ok: true, data: null });
+      if (path.endsWith("/context/active_primary_book")) {
+        bookReads += 1;
+        return json({ ok: true, data: null });
+      }
       if (path === "/api/v1/media") {
         uploads += 1;
         return json({
@@ -67,7 +71,11 @@ it("reuses the uploaded media and complete registration after lost responses and
       <UploadPage />
     </QueryClientProvider>,
   );
-  await screen.findByText(/No active book/);
+  await waitFor(() => expect(bookReads).toBeGreaterThan(0));
+  // Nothing about the book is shown: the page only asks for the file, its type and consent.
+  expect(screen.queryByText(/Recording to|No active book/)).toBeNull();
+  expect(screen.getByLabelText("Send extracted text to your AI provider")).not.toBeChecked();
+  expect(screen.queryByText(/document automation is on/)).toBeNull();
   fireEvent.change(view.container.querySelector('input[type="file"]')!, {
     target: { files: [new File(["source"], "invoice.pdf", { type: "application/pdf" })] },
   });
@@ -77,7 +85,6 @@ it("reuses the uploaded media and complete registration after lost responses and
   await act(async () =>
     client.setQueryData(workspaceKeys.financeBook(TENANT), "book-resolved-later"),
   );
-  expect(screen.getByText(/No active book/)).toBeVisible();
   connected = true;
   fireEvent.click(screen.getByRole("button", { name: "Upload and extract details" }));
   await waitFor(() =>

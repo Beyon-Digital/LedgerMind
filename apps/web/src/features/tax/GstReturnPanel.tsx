@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download } from "lucide-react";
+import { Download, Plus, Upload } from "lucide-react";
 import {
   blankGstDraft,
   blankGstRecord,
@@ -12,7 +12,7 @@ import {
   type GstDraftInput,
   type GstRecord,
 } from "@finops/api-client";
-import { Button } from "@finops/ui";
+import { Button, Disclosure, FilePicker } from "@finops/ui/primitives";
 import { queryError } from "../../lib/ui-hooks";
 import {
   GstTreatmentFields,
@@ -29,6 +29,16 @@ import { accountingApi } from "../../lib/accounting-api";
 import { GmailImport } from "./GmailImport";
 
 const STEPS = ["Add records", "Check questions", "Review totals", "Export"];
+const DOCUMENT_TYPES =
+  ".pdf,.png,.jpg,.jpeg,.csv,.ofx,.qfx,.xlsx,.docx,.txt,.json,application/json";
+const isRegister = (file: File) => /\.json$/i.test(file.name) || file.type === "application/json";
+const amountLabel = (
+  field: "taxable_amount" | "cgst" | "sgst" | "igst" | "cess",
+  currency: string,
+) =>
+  field === "taxable_amount"
+    ? `Taxable value (${currency})`
+    : `${field.toUpperCase()} (${currency})`;
 function currentMonth(): string {
   return new Date()
     .toLocaleDateString("en-CA", { year: "numeric", month: "2-digit", timeZone: "Asia/Kolkata" })
@@ -172,42 +182,61 @@ function GstEditor({
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
+  async function addFiles(files: File[]) {
+    setBusy(true);
+    setError("");
+    const rows: GstRecord[] = [];
+    let failure = "";
+    try {
+      for (const file of files) {
+        const used = entryCount + rows.length;
+        if (used >= 100)
+          throw new Error("This draft supports 100 invoice and advance entries in total.");
+        if (isRegister(file)) {
+          if (file.size > 65536) throw new Error("Choose a register smaller than 64 KB.");
+          const parsed = parseGstRecords(await file.text());
+          if (parsed.length + used > 100)
+            throw new Error(
+              "This draft supports 100 invoice and advance entries in total. Split larger registers for review.",
+            );
+          rows.push(...parsed);
+        } else {
+          const object = await accountingApi.uploadMedia(file);
+          if (!mounted.current) return;
+          rows.push({
+            ...blankGstRecord(),
+            source_ref: `media:${object.id}`,
+            notes: `Original: ${file.name}. Check invoice number, date and amounts.`,
+          });
+        }
+      }
+    } catch (e) {
+      failure = queryError(e);
+    }
+    if (!mounted.current) return;
+    if (rows.length > 0) edit({ records: [...input.records, ...rows] });
+    if (failure) setError(failure);
+    setBusy(false);
+  }
   if (query.isPending) return <p role="status">Loading…</p>;
   if (query.error)
     return (
       <div className="lm-tax-card" role="alert">
         <h2>We couldn’t load this month</h2>
         <p>{queryError(query.error)}</p>
-        <Button onClick={() => void query.refetch()}>Try again</Button>
+        <Button variant="primary" onClick={() => void query.refetch()}>
+          Try again
+        </Button>
       </div>
     );
   return (
     <div className="lm-gst-workspace">
-      <div className="lm-tax-card lm-gst-intro">
-        <span className="lm-gst-label">GST · Monthly · Draft</span>
-        <h2>Let’s prepare your GST</h2>
-        {period >= new Date().toISOString().slice(0, 7) && (
-          <p className="lm-tax-muted">Month still open</p>
-        )}
-      </div>
-      <nav aria-label="GST preparation steps" className="lm-gst-steps">
-        {STEPS.map((label, i) => (
-          <button
-            key={label}
-            type="button"
-            disabled={busy}
-            aria-current={step === i ? "step" : undefined}
-            onClick={() => setStep(i)}
-          >
-            <span aria-hidden="true">{i + 1}</span>
-            {label}
-          </button>
-        ))}
-      </nav>
+      <h2 className="lm-gst-step">
+        Step {step + 1} of {STEPS.length} · {STEPS[step]}
+      </h2>
       <fieldset disabled={busy} className="lm-gst-body">
         {step === 0 && (
-          <div className="lm-tax-card">
-            <h3>Start with your business and records</h3>
+          <div className="lm-gst-panel">
             <div className="lm-gst-fields">
               <label>
                 Business name
@@ -230,91 +259,46 @@ function GstEditor({
               </label>
             </div>
             <GmailImport period={period} onRecords={appendRecords} onBusyChange={setBusy} />
-            <div className="lm-gst-imports">
-              <label className="lm-gst-file">
-                Upload bills or statements
-                <input
-                  type="file"
-                  accept=".pdf,.png,.jpg,.jpeg,.csv,.ofx,.qfx,.xlsx,.docx,.txt"
-                  disabled={busy}
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    e.target.value = "";
-                    if (!file) return;
-                    setBusy(true);
-                    setError("");
-                    try {
-                      if (entryCount >= 100)
-                        throw new Error(
-                          "This draft supports 100 invoice and advance entries in total.",
-                        );
-                      const object = await accountingApi.uploadMedia(file);
-                      if (mounted.current)
-                        edit({
-                          records: [
-                            ...input.records,
-                            {
-                              ...blankGstRecord(),
-                              source_ref: `media:${object.id}`,
-                              notes: `Original: ${file.name}. Check invoice number, date and amounts.`,
-                            },
-                          ],
-                        });
-                    } catch (e) {
-                      if (mounted.current) setError(queryError(e));
-                    } finally {
-                      if (mounted.current) setBusy(false);
-                    }
-                  }}
-                />
-              </label>
-              <label className="lm-gst-file">
-                Import prepared JSON register
-                <input
-                  type="file"
-                  accept=".json,application/json"
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    e.target.value = "";
-                    if (!file) return;
-                    try {
-                      if (file.size > 65536)
-                        throw new Error("Choose a register smaller than 64 KB.");
-                      const rows = parseGstRecords(await file.text());
-                      if (rows.length + entryCount > 100)
-                        throw new Error(
-                          "This draft supports 100 invoice and advance entries in total. Split larger registers for review.",
-                        );
-                      edit({ records: [...input.records, ...rows] });
-                    } catch (e) {
-                      setError(queryError(e));
-                    }
-                  }}
-                />
-              </label>
+            <div className="lm-gst-actions">
+              <FilePicker
+                label="Add documents"
+                icon={Upload}
+                multiple
+                accept={DOCUMENT_TYPES}
+                disabled={busy}
+                onFiles={(files) => void addFiles(files)}
+              />
+              <Button
+                variant="ghost"
+                disabled={entryCount >= 100}
+                onClick={() => edit({ records: [...input.records, blankGstRecord()] })}
+              >
+                <Plus aria-hidden="true" />
+                Add manually
+              </Button>
+              <GstAdvanceAdd
+                advances={input.advances ?? []}
+                recordCount={input.records.length}
+                disabled={busy}
+                onChange={(advances) => edit({ advances, sales_complete: false })}
+              />
             </div>
-            <Button
-              variant="secondary"
-              icon="plus"
-              disabled={entryCount >= 100}
-              onClick={() => edit({ records: [...input.records, blankGstRecord()] })}
-            >
-              Add a document manually
-            </Button>
-            <p role="status">
-              {input.records.length} document{input.records.length === 1 ? "" : "s"} added
-            </p>
-            <GstAdvanceAdd
-              advances={input.advances ?? []}
-              recordCount={input.records.length}
-              disabled={busy}
-              onChange={(advances) => edit({ advances, sales_complete: false })}
-            />
+            {entryCount > 0 && (
+              <p role="status" className="lm-tax-muted">
+                {[
+                  input.records.length > 0 &&
+                    `${input.records.length} document${input.records.length === 1 ? "" : "s"}`,
+                  (input.advances?.length ?? 0) > 0 &&
+                    `${input.advances?.length} advance${input.advances?.length === 1 ? "" : "s"}`,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+            )}
           </div>
         )}
         {step === 1 && (
-          <div className="lm-tax-card">
-            <h3>Check your documents</h3>
+          <div className="lm-gst-panel">
             {input.records.length === 0 && (input.advances?.length ?? 0) === 0 && (
               <p>No documents yet.</p>
             )}
@@ -340,84 +324,98 @@ function GstEditor({
                     source={r.source_ref}
                     onFields={(patch) => rowEdit(i, patch)}
                   />
-                  <div className="lm-gst-fields">
-                    <label>
-                      Document type
-                      <select
-                        value={r.kind}
-                        onChange={(e) => rowEdit(i, { kind: e.target.value as GstRecord["kind"] })}
-                      >
-                        <option value="PURCHASE">Purchase bill</option>
-                        <option value="SALE">Sales invoice</option>
-                        <option value="PURCHASE_CREDIT">Purchase credit note</option>
-                        <option value="SALE_CREDIT">Sales credit note</option>
-                      </select>
-                    </label>
-                    <label>
-                      Currency
-                      <input
-                        value={r.currency}
-                        maxLength={3}
-                        onChange={(e) => rowEdit(i, { currency: e.target.value.toUpperCase() })}
-                      />
-                    </label>
-                    <label className="lm-gst-check">
-                      <input
-                        type="checkbox"
-                        checked={r.reverse_charge}
-                        onChange={(e) => rowEdit(i, { reverse_charge: e.target.checked })}
-                      />
-                      Reverse charge applies
-                    </label>
-                    <label>
-                      Invoice number
-                      <input
-                        value={r.invoice_number}
-                        onChange={(e) => rowEdit(i, { invoice_number: e.target.value })}
-                      />
-                    </label>
-                    <label>
-                      Invoice date
-                      <input
-                        type="date"
-                        value={r.document_date}
-                        onChange={(e) => rowEdit(i, { document_date: e.target.value })}
-                      />
-                    </label>
-                    <label>
-                      Supplier or customer
-                      <input
-                        value={r.counterparty}
-                        onChange={(e) => rowEdit(i, { counterparty: e.target.value })}
-                      />
-                    </label>
-                    {(["taxable_amount", "cgst", "sgst", "igst", "cess"] as const).map((field) => (
-                      <label key={field}>
-                        {field === "taxable_amount"
-                          ? `Taxable value (${r.currency})`
-                          : `${field.toUpperCase()} (${r.currency})`}
+                  <div className="lm-gst-form">
+                    <div className="lm-gst-fields">
+                      <label>
+                        Document type
+                        <select
+                          value={r.kind}
+                          onChange={(e) =>
+                            rowEdit(i, { kind: e.target.value as GstRecord["kind"] })
+                          }
+                        >
+                          <option value="PURCHASE">Purchase bill</option>
+                          <option value="SALE">Sales invoice</option>
+                          <option value="PURCHASE_CREDIT">Purchase credit note</option>
+                          <option value="SALE_CREDIT">Sales credit note</option>
+                        </select>
+                      </label>
+                      <label>
+                        Invoice number
                         <input
-                          inputMode="decimal"
-                          value={r[field]}
-                          onChange={(e) => rowEdit(i, { [field]: e.target.value })}
+                          value={r.invoice_number}
+                          onChange={(e) => rowEdit(i, { invoice_number: e.target.value })}
                         />
                       </label>
-                    ))}
-                    <label>
-                      Source reference
-                      <input
-                        value={r.source_ref}
-                        placeholder="ID, link, or reference"
-                        onChange={(e) => rowEdit(i, { source_ref: e.target.value })}
-                      />
-                    </label>
-                    <label>
-                      Review notes
-                      <textarea
-                        value={r.notes}
-                        onChange={(e) => rowEdit(i, { notes: e.target.value })}
-                      />
-                    </label>
+                      <label>
+                        Invoice date
+                        <input
+                          type="date"
+                          value={r.document_date}
+                          onChange={(e) => rowEdit(i, { document_date: e.target.value })}
+                        />
+                      </label>
+                      <label>
+                        Supplier or customer
+                        <input
+                          value={r.counterparty}
+                          onChange={(e) => rowEdit(i, { counterparty: e.target.value })}
+                        />
+                      </label>
+                      {(["taxable_amount", "cgst", "sgst", "igst"] as const).map((field) => (
+                        <label key={field}>
+                          {amountLabel(field, r.currency)}
+                          <input
+                            inputMode="decimal"
+                            value={r[field]}
+                            onChange={(e) => rowEdit(i, { [field]: e.target.value })}
+                          />
+                        </label>
+                      ))}
+                    </div>
+                    <Disclosure summary="More details">
+                      <div className="lm-gst-fields">
+                        <label>
+                          Currency
+                          <input
+                            value={r.currency}
+                            maxLength={3}
+                            onChange={(e) => rowEdit(i, { currency: e.target.value.toUpperCase() })}
+                          />
+                        </label>
+                        <label>
+                          {amountLabel("cess", r.currency)}
+                          <input
+                            inputMode="decimal"
+                            value={r.cess}
+                            onChange={(e) => rowEdit(i, { cess: e.target.value })}
+                          />
+                        </label>
+                        <label>
+                          Source reference
+                          <input
+                            value={r.source_ref}
+                            placeholder="ID, link, or reference"
+                            onChange={(e) => rowEdit(i, { source_ref: e.target.value })}
+                          />
+                        </label>
+                        <label className="lm-gst-check">
+                          <input
+                            type="checkbox"
+                            checked={r.reverse_charge}
+                            onChange={(e) => rowEdit(i, { reverse_charge: e.target.checked })}
+                          />
+                          Reverse charge applies
+                        </label>
+                        <label>
+                          Review notes
+                          <textarea
+                            value={r.notes}
+                            onChange={(e) => rowEdit(i, { notes: e.target.value })}
+                          />
+                        </label>
+                      </div>
+                    </Disclosure>
                   </div>
                 </div>
                 <GstTreatmentFields record={r} onChange={(patch) => rowEdit(i, patch)} />
@@ -442,7 +440,9 @@ function GstEditor({
                 </label>
               </details>
             ))}
-            <Gstr2bImport input={input} onChange={edit} onBusy={setBusy} />
+            <Disclosure summary="Match purchase bills with GSTR-2B" defaultOpen={!!input.gstr2b}>
+              <Gstr2bImport input={input} onChange={edit} onBusy={setBusy} />
+            </Disclosure>
             <StatementReview records={input.records} onBusyChange={setBusy} />
             <h3>Anything missing?</h3>
             {(
@@ -464,8 +464,7 @@ function GstEditor({
           </div>
         )}
         {step === 2 && (
-          <div className="lm-tax-card">
-            <h3>Review the saved totals</h3>
+          <div className="lm-gst-panel">
             {saved ? (
               <>
                 <p>
@@ -516,10 +515,9 @@ function GstEditor({
           </div>
         )}
         {step === 3 && (
-          <div className="lm-tax-card">
-            <h3>Your review package</h3>
+          <div className="lm-gst-panel">
             <p>Draft, not filed</p>
-            <Button disabled={!saved || dirty} onClick={exportDraft}>
+            <Button variant="primary" disabled={!saved || dirty} onClick={exportDraft}>
               <Download aria-hidden="true" size={16} strokeWidth={1.5} />
               Download draft working papers
             </Button>
@@ -537,30 +535,24 @@ function GstEditor({
         )}
       </fieldset>
       {error && (
-        <p role="alert" className="lm-tax-card">
+        <p role="alert" className="lm-tax-error">
           {error}
         </p>
       )}
       <div className="lm-gst-footer">
-        <span role="status">
-          {busy
-            ? "Saving…"
-            : dirty
-              ? "Unsaved changes"
-              : saved
-                ? `Saved · revision ${saved.version}`
-                : "No saved draft yet"}
-        </span>
-        <Button
-          variant="secondary"
-          disabled={busy || !input.business_name.trim()}
-          onClick={() => void save()}
-        >
-          {busy ? "Saving…" : "Save draft"}
-        </Button>
+        {(dirty || saved) && !busy && (
+          <span role="status">
+            {dirty ? "Unsaved changes" : `Saved · revision ${saved?.version}`}
+          </span>
+        )}
+        {step > 0 && (
+          <Button variant="ghost" disabled={busy} onClick={() => setStep(step - 1)}>
+            Back
+          </Button>
+        )}
         {dirty && (
           <Button
-            variant="secondary"
+            variant="ghost"
             disabled={busy}
             onClick={() => {
               setInput(
@@ -576,9 +568,16 @@ function GstEditor({
             Discard unsaved changes
           </Button>
         )}
-        {step < 3 && (
-          <Button disabled={busy} onClick={() => setStep(step + 1)}>
-            Continue to {STEPS[step + 1]?.toLowerCase()}
+        <Button
+          variant="secondary"
+          disabled={busy || !input.business_name.trim()}
+          onClick={() => void save()}
+        >
+          {busy ? "Saving…" : "Save draft"}
+        </Button>
+        {step < STEPS.length - 1 && (
+          <Button variant="primary" disabled={busy} onClick={() => setStep(step + 1)}>
+            Continue
           </Button>
         )}
       </div>

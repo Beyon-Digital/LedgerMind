@@ -8,11 +8,10 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Sparkles } from "lucide-react";
 
-import { Badge, Button, Modal } from "@finops/ui";
+import { Badge, Modal } from "@finops/ui";
 import { HeaderAction } from "../../app/HeaderAction";
 import { listAutomations, type AutomationRead } from "../../lib/finance";
 import { stale, workspaceKeys } from "../../lib/query";
-import { navigate } from "../../lib/router";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import {
   FactGrid,
@@ -122,34 +121,37 @@ export function AutomationsPage(): React.JSX.Element {
       actions={<HeaderAction icon={Sparkles} label="Ask LedgerMind" href="/app/ask" primary />}
     >
       <TriggersPanel />
-      <TableCard<AutomationRead>
-        title="Rules"
-        columns={[
-          { label: "Name", width: "2fr", render: (a) => a.name },
-          { label: "Schedule", width: "1fr", render: (a) => titleCase(a.schedule_kind) },
-          { label: "Approval", width: "1fr", render: (a) => titleCase(a.approval_mode) },
-          {
-            label: "State",
-            width: "100px",
-            render: (a) => <Badge tone={statusTone(a.state)}>{titleCase(a.state)}</Badge>,
-          },
-          { label: "Next due", width: "140px", render: (a) => fmtDateTime(a.next_due_at) },
-          { label: "Runs", width: "60px", align: "right", render: (a) => String(a.runs_count) },
-        ]}
-        rows={rows}
-        getKey={(a, i) => a.automation_id ?? i}
-        onRowClick={(a) => a.automation_id && setSelected(a.automation_id)}
-        filter={{ search, onSearchChange: setSearch, searchPlaceholder: "Search rules…" }}
-        loading={automations.isLoading}
-        error={automations.error ? queryError(automations.error) : null}
-        onRetry={() => void automations.refetch()}
-        emptyTitle="No automations yet"
-        emptyAction={
-          <Button variant="secondary" icon="sparkles" onClick={() => navigate("/app/ask")}>
-            Ask LedgerMind
-          </Button>
-        }
-      />
+      {/* With no rules and nothing wrong, there is no empty table: the triggers
+          above are the page. */}
+      {automations.isLoading || automations.error || (automations.data ?? []).length > 0 ? (
+        <TableCard<AutomationRead>
+          title="Rules"
+          columns={[
+            { label: "Name", width: "2fr", render: (a) => a.name },
+            { label: "Schedule", width: "1fr", render: (a) => titleCase(a.schedule_kind) },
+            { label: "Approval", width: "1fr", render: (a) => titleCase(a.approval_mode) },
+            {
+              label: "State",
+              width: "100px",
+              render: (a) => <Badge tone={statusTone(a.state)}>{titleCase(a.state)}</Badge>,
+            },
+            { label: "Next due", width: "140px", render: (a) => fmtDateTime(a.next_due_at) },
+            { label: "Runs", width: "60px", align: "right", render: (a) => String(a.runs_count) },
+          ]}
+          rows={rows}
+          getKey={(a, i) => a.automation_id ?? i}
+          onRowClick={(a) => a.automation_id && setSelected(a.automation_id)}
+          filter={
+            (automations.data ?? []).length > 0
+              ? { search, onSearchChange: setSearch, searchPlaceholder: "Search rules…" }
+              : undefined
+          }
+          loading={automations.isLoading}
+          error={automations.error ? queryError(automations.error) : null}
+          onRetry={() => void automations.refetch()}
+          emptyTitle="No automations yet"
+        />
+      ) : null}
       {selected ? (
         <AutomationDetail automationId={selected} onClose={() => setSelected(null)} />
       ) : null}

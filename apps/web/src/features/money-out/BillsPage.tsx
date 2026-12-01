@@ -85,18 +85,11 @@ export function BillsPage(): React.JSX.Element {
       />
       <DataCard
         title="Registered bills"
-        subtitle={`${items.length} shown`}
+        subtitle={items.length > 0 ? `${items.length} shown` : undefined}
         loading={bills.isLoading}
         error={bills.error ? { message: queryError(bills.error) } : null}
         onRetry={() => void bills.refetch()}
-        empty={{
-          title: "No bills here yet",
-          action: (
-            <Button icon="upload" onClick={() => navigate("/app/money/documents/new")}>
-              Add a document
-            </Button>
-          ),
-        }}
+        empty={{ title: "No bills here yet" }}
         footer={
           bills.hasNextPage ? (
             <Button

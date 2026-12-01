@@ -2,37 +2,23 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookOpen, ListPlus, Plus } from "lucide-react";
 
+import { Button, FormField, Modal, MoneyText, Select, Surface, Text, TextField } from "@finops/ui";
 import {
   Badge,
-  Button,
-  FormField,
-  Modal,
-  MoneyText,
-  Select,
-  Surface,
-  Text,
-  TextField,
-} from "@finops/ui";
+  Button as QuietButton,
+  EmptyState,
+  InlineError,
+  Input,
+  Skeleton,
+} from "@finops/ui/primitives";
 import { HeaderAction } from "../../app/HeaderAction";
 import { accountingApi } from "../../lib/accounting-api";
 import { activeTenantId } from "../../lib/active-workspace";
-import {
-  displayMoney,
-  journalTotals,
-  listBookAccounts,
-  postJournalEntry,
-  type BookAccount,
-} from "../../lib/finance";
+import { displayMoney, journalTotals, listBookAccounts, postJournalEntry } from "../../lib/finance";
 import { invalidateLedgerWrites, stale, workspaceKeys } from "../../lib/query";
-import { navigate } from "../../lib/router";
+import { Link } from "../../lib/router";
 import { useActiveTenant, queryError } from "../../lib/ui-hooks";
-import {
-  BookScopeSelect,
-  TableCard,
-  Workbench,
-  titleCase,
-  useBookScope,
-} from "../workbench/Workbench";
+import { BookScopeSelect, Workbench, titleCase, useBookScope } from "../workbench/Workbench";
 
 function NewAccountModal({
   open,
@@ -309,10 +295,10 @@ export function JournalEntryModal({
 }
 
 /** AccountsPage — `screen.accounting` (expert-workbench): the book-scoped
- * chart of accounts as a dense table plus the two ledger mutations that
- * have v2 commands (accounts.upsert, journal.post). The v1 record-row list
- * becomes the workbench table; detail rows land on
- * `/app/tools/accounting/accounts/<number>` (the routed v2 detail). */
+ * chart of accounts, one row per account (number and name, type beneath, the
+ * balance on the right), plus the two ledger mutations that have v2 commands
+ * (accounts.upsert, journal.post). A row opens the routed v2 detail at
+ * `/app/tools/accounting/accounts/<number>`. */
 export function AccountsPage(): React.JSX.Element {
   const tenant = useActiveTenant();
   const queryClient = useQueryClient();
@@ -340,6 +326,8 @@ export function AccountsPage(): React.JSX.Element {
     entryTrigger.current = event?.currentTarget ?? null;
     setEntryOpen(true);
   };
+  const loadError =
+    scope.error || accountsQuery.error ? (scope.error ?? queryError(accountsQuery.error)) : null;
   const accounts = (accountsQuery.data ?? []).filter(
     (account) =>
       !search.trim() ||
@@ -365,53 +353,70 @@ export function AccountsPage(): React.JSX.Element {
       }
       scope={<BookScopeSelect scope={scope} />}
     >
-      <TableCard<BookAccount>
-        title="Accounts"
-        columns={[
-          { label: "Number", width: "100px", render: (a) => a.account_number },
-          { label: "Name", width: "2fr", render: (a) => a.account_name },
-          { label: "Type", width: "110px", render: (a) => titleCase(a.account_type) },
-          {
-            label: "Status",
-            width: "90px",
-            render: (a) => (
-              <Badge tone={a.is_active ? "success" : "neutral"}>
-                {a.is_active ? "Active" : "Inactive"}
-              </Badge>
-            ),
-          },
-          {
-            label: "Balance",
-            width: "140px",
-            align: "right",
-            render: (a) => <MoneyText amount={displayMoney(a.balance)} variant="small" />,
-          },
-        ]}
-        rows={accounts}
-        getKey={(a) => a.id}
-        onRowClick={(a) =>
-          navigate(`/app/tools/accounting/accounts/${encodeURIComponent(a.account_number)}`)
-        }
-        filter={{
-          search,
-          onSearchChange: setSearch,
-          searchPlaceholder: "Search accounts…",
-          extra: <BookScopeSelect scope={scope} />,
-        }}
-        loading={scope.loading || accountsQuery.isLoading}
-        error={
-          scope.error || accountsQuery.error
-            ? (scope.error ?? queryError(accountsQuery.error))
-            : null
-        }
-        onRetry={() => void accountsQuery.refetch()}
-        emptyTitle="Your chart is empty"
-        emptyAction={
-          <Button variant="secondary" icon="plus" onClick={openNewAccount}>
-            New account
-          </Button>
-        }
-      />
+      <div className="flex max-w-reading flex-col gap-4">
+        <Input
+          type="search"
+          aria-label="Search accounts"
+          placeholder="Search accounts"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+        />
+        {loadError ? (
+          <InlineError
+            message={`The accounts could not be loaded. ${loadError}`}
+            action={
+              <QuietButton size="compact" onClick={() => void accountsQuery.refetch()}>
+                Try again
+              </QuietButton>
+            }
+          />
+        ) : scope.loading || accountsQuery.isLoading ? (
+          <div role="status" aria-label="Loading accounts" className="flex flex-col gap-2">
+            <Skeleton className="h-11 w-full" />
+            <Skeleton className="h-11 w-full" />
+            <Skeleton className="h-11 w-full" />
+          </div>
+        ) : accounts.length === 0 ? (
+          search.trim() ? (
+            <EmptyState message="No accounts match." />
+          ) : (
+            <EmptyState
+              message="Your chart is empty."
+              action={
+                <QuietButton variant="secondary" onClick={openNewAccount}>
+                  <Plus aria-hidden="true" />
+                  New account
+                </QuietButton>
+              }
+            />
+          )
+        ) : (
+          <ul
+            aria-label="Accounts"
+            className="m-0 flex list-none flex-col border-t border-border p-0"
+          >
+            {accounts.map((account) => (
+              <li key={account.id} className="border-b border-border">
+                <Link
+                  href={`/app/tools/accounting/accounts/${encodeURIComponent(account.account_number)}`}
+                  className="flex min-h-11 items-center justify-between gap-4 py-2 text-text"
+                >
+                  <span className="flex min-w-0 flex-col">
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span className="min-w-0 break-words text-base font-medium">
+                        {account.account_number} {account.account_name}
+                      </span>
+                      {account.is_active ? null : <Badge>Inactive</Badge>}
+                    </span>
+                    <span className="text-xs text-text-3">{titleCase(account.account_type)}</span>
+                  </span>
+                  <MoneyText amount={displayMoney(account.balance)} variant="label" />
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
       <NewAccountModal
         returnFocusRef={newAccountTrigger}
         open={newAccountOpen}

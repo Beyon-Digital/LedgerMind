@@ -13,6 +13,7 @@ import {
   DialogClose,
   DialogContent,
   DialogTrigger,
+  Disclosure,
   InlineError,
 } from "@finops/ui/primitives";
 
@@ -71,11 +72,7 @@ export function FiscalYearsSection({
   const failure = openYear.isError ? fiscalYearFailure(openYear.error) : null;
 
   return (
-    <section aria-labelledby="fiscal-years-heading" className="mt-8 flex flex-col gap-3">
-      <h2 id="fiscal-years-heading" className="text-xl font-semibold text-text">
-        Fiscal years
-      </h2>
-
+    <Disclosure summary="Fiscal years" className="mt-4">
       {years.length === 0 ? (
         <p className="text-base text-text-2">No fiscal calendar yet</p>
       ) : (
@@ -151,6 +148,6 @@ export function FiscalYearsSection({
           </Dialog>
         </div>
       ) : null}
-    </section>
+    </Disclosure>
   );
 }

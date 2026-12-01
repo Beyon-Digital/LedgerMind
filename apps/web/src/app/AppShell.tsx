@@ -127,13 +127,6 @@ function ActionRow({
 /** How many destinations a phone shows as bottom tabs. */
 const PHONE_TABS = 4;
 
-const WORK_LINKS = [
-  { label: "Accounting", href: "/app/tools/accounting", icon: "book" },
-  { label: "Documents", href: "/app/money/evidence", icon: "document" },
-  { label: "Bank activity", href: "/app/money/bank", icon: "bank" },
-  { label: "Reports", href: "/app/tools/reports", icon: "chart" },
-] as const;
-
 export function AppShell({ children }: { children: React.ReactNode }): React.JSX.Element {
   return (
     <CopilotContextProvider>
@@ -344,7 +337,7 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
     : [];
 
   /** What the drawer lists: everything the bottom tabs do not already cover. */
-  const listed = [...DESTINATIONS.slice(PHONE_TABS), ...WORK_LINKS];
+  const listed = DESTINATIONS.slice(PHONE_TABS);
   const drawerLinks = [
     ...listed.map((entry) => ({
       label: entry.label,
@@ -384,21 +377,6 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
           <Icon name="tools" size={18} />
           <span>More tools</span>
         </Link>
-      </nav>
-      <nav className="lm-work-nav" aria-label="Workspaces">
-        <h2>Workspaces</h2>
-        {WORK_LINKS.map((entry) => (
-          <Link
-            key={entry.href}
-            href={entry.href}
-            onClick={closeNavigation}
-            className={`lm-navlink${path === entry.href ? " lm-navlink--active" : ""}`}
-            aria-current={path === entry.href ? "page" : undefined}
-          >
-            <Icon name={entry.icon} size={18} />
-            <span>{entry.label}</span>
-          </Link>
-        ))}
       </nav>
       <section className="lm-chat-history" aria-labelledby="sidebar-chats-title">
         <div className="lm-sidebar-section-head">

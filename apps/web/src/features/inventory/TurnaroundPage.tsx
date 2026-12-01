@@ -6,7 +6,19 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { PageHeader } from "@finops/ui";
-import { Button, EntityPicker, Field, InlineError, Select, Skeleton } from "@finops/ui/primitives";
+import {
+  Button,
+  Disclosure,
+  EntityPicker,
+  Field,
+  InlineError,
+  Select,
+  Skeleton,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@finops/ui/primitives";
 
 import { displayMoney } from "../../lib/finance";
 import { stale } from "../../lib/query";
@@ -32,29 +44,14 @@ export const TURNAROUND_PATH = "/app/tools/inventory/turnaround";
 
 const ALL = "__all__";
 
-function Section({
-  id,
-  title,
-  description,
-  children,
-}: {
-  id: string;
-  title: string;
-  description?: string;
-  children: React.ReactNode;
-}): React.JSX.Element {
-  return (
-    <section aria-labelledby={id} className="flex flex-col gap-4">
-      <div className="flex flex-col gap-1">
-        <h2 id={id} className="m-0 text-xl font-semibold text-text">
-          {title}
-        </h2>
-        {description ? <p className="m-0 text-sm text-text-2">{description}</p> : null}
-      </div>
-      {children}
-    </section>
-  );
-}
+/** The five reads, one open at a time. */
+const REPORTS = [
+  { value: "reorder", label: "Needs reordering" },
+  { value: "turns", label: "Stock turns" },
+  { value: "orders", label: "Order to delivery" },
+  { value: "purchases", label: "Purchase order to receipt" },
+  { value: "age", label: "Stock by age" },
+] as const;
 
 function Measure({
   label,
@@ -127,122 +124,138 @@ export function TurnaroundPage(): React.JSX.Element {
     ...[...warehouses.values()].map((w) => ({ value: w.warehouse_id, label: w.name })),
   ];
   const f = figures.data;
+  const filtersSummary = [
+    PERIODS.find((p) => p.value === period)?.label ?? "",
+    warehouse === ALL ? "" : (warehouses.get(warehouse)?.name ?? ""),
+    item?.label ?? "",
+  ]
+    .filter(Boolean)
+    .join(", ");
 
   return (
     <div className="lm-page">
       <PageHeader title="Turnaround" />
-      <div className="mt-4 flex max-w-app flex-col gap-12 px-2">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <Field label="Period">
-            {(c) => (
-              <Select
-                {...c}
-                value={period}
-                onValueChange={(next) => setPeriod(next as Period)}
-                options={PERIODS.map((p) => ({ value: p.value, label: p.label }))}
-              />
-            )}
-          </Field>
-          <Field label="Warehouse">
-            {(c) => (
-              <Select
-                {...c}
-                value={warehouse}
-                onValueChange={setWarehouse}
-                options={warehouseOptions}
-              />
-            )}
-          </Field>
-          <Field label="Item">
-            {(c) => (
-              <EntityPicker<ItemChoice>
-                {...c}
-                value={item}
-                onChange={setItem}
-                search={searchItemChoices}
-                placeholder="All items"
-                searchPlaceholder="Search by name or SKU"
-                emptyText="No items match"
-                clearable
-              />
-            )}
-          </Field>
-        </div>
+      <div className="mt-4 flex max-w-app flex-col gap-6 px-2">
+        <Disclosure summary={`Filters: ${filtersSummary}`}>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <Field label="Period">
+              {(c) => (
+                <Select
+                  {...c}
+                  value={period}
+                  onValueChange={(next) => setPeriod(next as Period)}
+                  options={PERIODS.map((p) => ({ value: p.value, label: p.label }))}
+                />
+              )}
+            </Field>
+            <Field label="Warehouse">
+              {(c) => (
+                <Select
+                  {...c}
+                  value={warehouse}
+                  onValueChange={setWarehouse}
+                  options={warehouseOptions}
+                />
+              )}
+            </Field>
+            <Field label="Item">
+              {(c) => (
+                <EntityPicker<ItemChoice>
+                  {...c}
+                  value={item}
+                  onChange={setItem}
+                  search={searchItemChoices}
+                  placeholder="All items"
+                  searchPlaceholder="Search by name or SKU"
+                  emptyText="No items match"
+                  clearable
+                />
+              )}
+            </Field>
+          </div>
+        </Disclosure>
 
-        <Section id="reorder-heading" title="Needs reordering">
-          <ReorderList
-            data={suggestions.data}
-            loading={suggestions.isPending}
-            error={suggestions.error}
-            onRetry={() => void suggestions.refetch()}
-          />
-        </Section>
+        <Tabs defaultValue="reorder" className="flex flex-col gap-6">
+          <TabsList aria-label="Turnaround reports" className="overflow-x-auto">
+            {REPORTS.map((report) => (
+              <TabsTrigger key={report.value} value={report.value}>
+                {report.label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
 
-        <Section
-          id="turns-heading"
-          title="Stock turns"
-          description={f ? `${f.from} to ${f.to}` : undefined}
-        >
-          {figures.isPending ? (
-            <div role="status" aria-label="Loading stock turns" className="flex flex-col gap-2">
-              <Skeleton className="h-6 w-full" />
-              <Skeleton className="h-6 w-full" />
-            </div>
-          ) : figures.error ? (
-            <InlineError
-              message={`Stock turns could not be loaded. ${queryError(figures.error)}`}
-              action={
-                <Button size="compact" onClick={() => void figures.refetch()}>
-                  Try again
-                </Button>
-              }
+          <TabsContent value="reorder">
+            <ReorderList
+              data={suggestions.data}
+              loading={suggestions.isPending}
+              error={suggestions.error}
+              onRetry={() => void suggestions.refetch()}
             />
-          ) : f ? (
-            <dl className="m-0 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <Measure label="Stock turns" value={turnsText(f.turns)} muted={f.turns === null} />
-              <Measure
-                label="Days on hand"
-                value={daysOnHandText(f.days_on_hand)}
-                muted={f.days_on_hand === null}
+          </TabsContent>
+
+          <TabsContent value="turns">
+            {f ? <p className="m-0 text-sm text-text-2">{`${f.from} to ${f.to}`}</p> : null}
+            {figures.isPending ? (
+              <div role="status" aria-label="Loading stock turns" className="flex flex-col gap-2">
+                <Skeleton className="h-6 w-full" />
+                <Skeleton className="h-6 w-full" />
+              </div>
+            ) : figures.error ? (
+              <InlineError
+                message={`Stock turns could not be loaded. ${queryError(figures.error)}`}
+                action={
+                  <Button size="compact" onClick={() => void figures.refetch()}>
+                    Try again
+                  </Button>
+                }
               />
-              <Measure label="Cost of goods sold" value={displayMoney(f.cogs)} />
-              <Measure label="Average stock value" value={displayMoney(f.average_value)} />
-            </dl>
-          ) : null}
-        </Section>
+            ) : f ? (
+              <dl className="m-0 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <Measure label="Stock turns" value={turnsText(f.turns)} muted={f.turns === null} />
+                <Measure
+                  label="Days on hand"
+                  value={daysOnHandText(f.days_on_hand)}
+                  muted={f.days_on_hand === null}
+                />
+                <Measure label="Cost of goods sold" value={displayMoney(f.cogs)} />
+                <Measure label="Average stock value" value={displayMoney(f.average_value)} />
+              </dl>
+            ) : null}
+          </TabsContent>
 
-        <Section id="order-cycle-heading" title="Order to delivery">
-          <CycleSection
-            label="Order to delivery"
-            data={orderCycle.data}
-            loading={orderCycle.isPending}
-            error={orderCycle.error}
-            onRetry={() => void orderCycle.refetch()}
-            withLead={false}
-            emptyMessage="No completed sales lines."
-          />
-        </Section>
+          <TabsContent value="orders">
+            <CycleSection
+              label="Order to delivery"
+              data={orderCycle.data}
+              loading={orderCycle.isPending}
+              error={orderCycle.error}
+              onRetry={() => void orderCycle.refetch()}
+              withLead={false}
+              emptyMessage="No completed sales lines."
+            />
+          </TabsContent>
 
-        <Section id="po-cycle-heading" title="Purchase order to receipt">
-          <CycleSection
-            label="Purchase order to receipt"
-            data={poCycle.data}
-            loading={poCycle.isPending}
-            error={poCycle.error}
-            onRetry={() => void poCycle.refetch()}
-            withLead
-            emptyMessage="No completed purchase lines."
-          />
-        </Section>
+          <TabsContent value="purchases">
+            <CycleSection
+              label="Purchase order to receipt"
+              data={poCycle.data}
+              loading={poCycle.isPending}
+              error={poCycle.error}
+              onRetry={() => void poCycle.refetch()}
+              withLead
+              emptyMessage="No completed purchase lines."
+            />
+          </TabsContent>
 
-        <Section id="aging-heading" title="Stock by age">
-          <AgingSection
-            data={aging.data}
-            loading={aging.isPending}
-            error={aging.error}
-            onRetry={() => void aging.refetch()}
-          />
-        </Section>
+          <TabsContent value="age">
+            <AgingSection
+              data={aging.data}
+              loading={aging.isPending}
+              error={aging.error}
+              onRetry={() => void aging.refetch()}
+            />
+          </TabsContent>
+        </Tabs>
       </div>
     </div>
   );

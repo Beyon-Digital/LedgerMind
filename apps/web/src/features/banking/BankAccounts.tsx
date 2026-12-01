@@ -11,6 +11,7 @@ import {
   Dialog,
   DialogClose,
   DialogContent,
+  Disclosure,
   EmptyState,
   EntityPicker,
   Field,
@@ -196,16 +197,6 @@ export function OpenAccountDialog({
               />
             )}
           </Field>
-          <Field label="Institution">
-            {(c) => (
-              <Input
-                {...c}
-                value={institution}
-                onChange={(e) => setInstitution(e.target.value)}
-                autoComplete="off"
-              />
-            )}
-          </Field>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field label="Currency" required error={submitted ? errors.currency : null}>
               {(c) => (
@@ -235,16 +226,6 @@ export function OpenAccountDialog({
               )}
             </Field>
           </div>
-          <Field label="Import format">
-            {(c) => (
-              <Select
-                {...c}
-                value={connector}
-                onValueChange={(v) => setConnector(v as Connector)}
-                options={CONNECTOR_OPTIONS}
-              />
-            )}
-          </Field>
           <Field label="Ledger account" required error={submitted ? errors.ledger : null}>
             {(c) => (
               <EntityPicker<AccountItem>
@@ -258,6 +239,28 @@ export function OpenAccountDialog({
               />
             )}
           </Field>
+          <Disclosure summary="More details">
+            <Field label="Institution">
+              {(c) => (
+                <Input
+                  {...c}
+                  value={institution}
+                  onChange={(e) => setInstitution(e.target.value)}
+                  autoComplete="off"
+                />
+              )}
+            </Field>
+            <Field label="Import format">
+              {(c) => (
+                <Select
+                  {...c}
+                  value={connector}
+                  onValueChange={(v) => setConnector(v as Connector)}
+                  options={CONNECTOR_OPTIONS}
+                />
+              )}
+            </Field>
+          </Disclosure>
           {mutation.isError ? (
             <InlineError
               message={
@@ -314,18 +317,18 @@ export function BankAccountsSection({
 }): React.JSX.Element {
   const hasAccounts = accounts.length > 0;
   return (
-    <section aria-labelledby="bank-accounts-heading" className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 id="bank-accounts-heading" className="text-xl font-semibold text-text">
-          Bank accounts
-        </h2>
-        {hasAccounts ? (
-          <Button onClick={onOpen}>
-            <Plus aria-hidden="true" />
-            Open account
-          </Button>
-        ) : null}
-      </div>
+    <section aria-label="Bank accounts" className="flex flex-col gap-3">
+      {loading || error || hasAccounts ? (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-xl font-semibold text-text">Bank accounts</h2>
+          {hasAccounts ? (
+            <Button variant="ghost" onClick={onOpen}>
+              <Plus aria-hidden="true" />
+              Open account
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       {loading ? (
         <div className="flex flex-col gap-2" role="status" aria-label="Loading bank accounts">
           <Skeleton className="h-11" />

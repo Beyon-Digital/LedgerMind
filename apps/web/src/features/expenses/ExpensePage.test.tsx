@@ -35,7 +35,7 @@ const commandCalls = (op: string) => calls.filter((c) => c.path.endsWith(`/comma
 
 beforeEach(() => {
   calls = [];
-  employees = [party("emp-1", "Asha Rao")];
+  employees = [party("emp-1", "Asha Rao"), party("emp-3", "Meera Nair")];
   submitState = "SUCCEEDED";
   createState = "SUCCEEDED";
   clearWorkspace();
@@ -112,6 +112,40 @@ async function fillLine(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("claim form", () => {
+  it("shows only the claimant, the line and the receipt, with the rest one tap away", async () => {
+    const user = userEvent.setup();
+    mount();
+    await screen.findByRole("combobox", { name: /Claimant/ });
+    expect(screen.queryByLabelText(/Claim reference/)).toBeNull();
+    expect(screen.queryByLabelText(/Report date/)).toBeNull();
+    expect(screen.queryByLabelText(/^Memo/)).toBeNull();
+    expect(screen.getByLabelText("Add a receipt")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "More details" }));
+    expect((screen.getByLabelText(/Claim reference/) as HTMLInputElement).value).toMatch(/^EXP-/);
+    expect(screen.getByLabelText(/Report date/)).toHaveValue(new Date().toISOString().slice(0, 10));
+    expect(screen.getByLabelText(/^Memo/)).toBeInTheDocument();
+  });
+
+  it("claims for the only employee without asking, and keeps the claimant under more details", async () => {
+    const user = userEvent.setup();
+    employees = [party("emp-1", "Asha Rao")];
+    mount();
+    await fillLine(user);
+    expect(screen.queryByRole("combobox", { name: /Claimant/ })).toBeNull();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Submit expense" })).toBeEnabled(),
+    );
+    await user.click(screen.getByRole("button", { name: "More details" }));
+    expect(screen.getByRole("combobox", { name: /Claimant/ })).toHaveTextContent("Asha Rao");
+    await user.click(screen.getByRole("button", { name: "Submit expense" }));
+    await waitFor(() =>
+      expect(window.location.pathname).toBe("/app/tools/expense/claim-77/submitted"),
+    );
+    expect(commandCalls("expenses.claim.register")[0]!.body!.payload).toMatchObject({
+      employee_party_id: "emp-1",
+    });
+  });
+
   it("picks the claimant by name, with no id field", async () => {
     const user = userEvent.setup();
     mount();

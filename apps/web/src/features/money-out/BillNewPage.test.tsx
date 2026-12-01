@@ -212,6 +212,10 @@ async function fillBill(user: ReturnType<typeof userEvent.setup>) {
   await user.type(line.getByLabelText(/Unit price/), "12.50");
 }
 
+async function openDetails(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("button", { name: "More details" }));
+}
+
 async function waitForBook() {
   await waitFor(() => expect(saveButton()).toBeEnabled());
 }
@@ -225,6 +229,7 @@ describe("bill entry form", () => {
     const line = within(screen.getByRole("group", { name: "Line 1" }));
     await user.click(line.getByRole("combobox", { name: /Expense account/ }));
     await user.click(await screen.findByRole("option", { name: /Office supplies/ }));
+    await openDetails(user);
     await user.click(screen.getByRole("combobox", { name: /Payee bank account/ }));
     await user.click(await screen.findByRole("option", { name: /Main account/ }));
     fireEvent.change(screen.getByLabelText(/Due date/), { target: { value: "2026-12-10" } });
@@ -269,6 +274,10 @@ describe("bill entry form", () => {
     const user = userEvent.setup();
     mount();
     await waitForBook();
+    // Only what the next decision needs is shown; the rest is one tap away.
+    expect(screen.queryByLabelText(/Due date/)).toBeNull();
+    expect(screen.queryByRole("combobox", { name: /Currency/ })).toBeNull();
+    await openDetails(user);
     await waitFor(() =>
       expect(screen.getByRole("combobox", { name: /Currency/ })).toHaveTextContent("INR"),
     );
@@ -340,9 +349,41 @@ describe("validation", () => {
     ).toBeVisible();
     await user.clear(price);
     await user.type(price, "10");
+    await openDetails(user);
     fireEvent.change(screen.getByLabelText(/Due date/), { target: { value: "2026-11-01" } });
     expect(await screen.findByText("The due date can't be before the invoice date.")).toBeVisible();
     expect(order()).toEqual([]);
+  });
+});
+
+describe("folded details", () => {
+  it("opens them on save when one of them needs fixing, keeping the value", async () => {
+    const user = userEvent.setup();
+    mount();
+    await waitForBook();
+    await fillBill(user);
+    await openDetails(user);
+    fireEvent.change(screen.getByLabelText(/Due date/), { target: { value: "2026-11-01" } });
+    await openDetails(user);
+    expect(screen.queryByLabelText(/Due date/)).toBeNull();
+    await user.click(saveButton());
+    expect(await screen.findByText("The due date can't be before the invoice date.")).toBeVisible();
+    expect(screen.getByLabelText(/Due date/)).toHaveValue("2026-11-01");
+    expect(order()).toEqual([]);
+  });
+
+  it("offers the payee bank account only once a vendor is chosen, and an item for each line", async () => {
+    const user = userEvent.setup();
+    mount();
+    await waitForBook();
+    await openDetails(user);
+    expect(screen.queryByRole("combobox", { name: /Payee bank account/ })).toBeNull();
+    expect(screen.queryByText("Choose a vendor first")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Add line" }));
+    expect(screen.getByRole("combobox", { name: "Item for line 1" })).toBeVisible();
+    expect(screen.getByRole("combobox", { name: "Item for line 2" })).toBeVisible();
+    await pickVendor(user);
+    expect(await screen.findByRole("combobox", { name: /Payee bank account/ })).toBeVisible();
   });
 });
 

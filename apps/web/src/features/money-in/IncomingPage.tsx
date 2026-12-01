@@ -7,7 +7,6 @@ import { useQuery } from "@tanstack/react-query";
 import { Plus, Receipt } from "lucide-react";
 
 import {
-  Button,
   DataCard,
   KPIGrid,
   MetricCard,
@@ -129,7 +128,7 @@ export function IncomingPage({ tenant }: { tenant: string }): React.JSX.Element 
             Receivables snapshot unavailable — {queryError(snapshotQuery.error)}
           </Text>
         </Surface>
-      ) : (
+      ) : outstanding.length === 0 && overdue.length === 0 && !snapshotQuery.isLoading ? null : (
         <KPIGrid>
           {(outstanding.length ? outstanding : [null]).map((f, i) => (
             <MetricCard
@@ -157,7 +156,7 @@ export function IncomingPage({ tenant }: { tenant: string }): React.JSX.Element 
 
       <DataCard
         title="Receivables"
-        subtitle={`${items.length} invoices`}
+        subtitle={items.length > 0 ? `${items.length} invoices` : undefined}
         filter={{
           search,
           onSearchChange: setSearch,
@@ -181,15 +180,6 @@ export function IncomingPage({ tenant }: { tenant: string }): React.JSX.Element 
               : segment === "part"
                 ? "No part-paid invoices"
                 : "Nothing owed",
-          action: (
-            <Button
-              variant="secondary"
-              icon="plus"
-              onClick={() => navigate("/app/money/invoices/new")}
-            >
-              New invoice
-            </Button>
-          ),
         }}
       >
         {items.map((item: OpenItem) => {

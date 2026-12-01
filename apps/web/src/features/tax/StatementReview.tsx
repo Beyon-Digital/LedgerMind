@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Download } from "lucide-react";
+import { Download, Search } from "lucide-react";
 import {
   parseStatement,
   reconcileStatement,
@@ -10,7 +10,7 @@ import {
   type StatementImport,
   type StatementImportOptions,
 } from "@finops/api-client";
-import { Button } from "@finops/ui";
+import { Button, FilePicker } from "@finops/ui/primitives";
 import { accountingApi } from "../../lib/accounting-api";
 import { queryError } from "../../lib/ui-hooks";
 
@@ -170,18 +170,12 @@ export function StatementReview({
     <details className="lm-gst-record">
       <summary>Check bank or card payments</summary>
       <section aria-label="Payment evidence review">
-        <label>
-          Bank or card statement
-          <input
-            type="file"
-            accept=".csv,.ofx,.qfx,.txt,.pdf,.xlsx"
-            disabled={busy}
-            onChange={(event) => {
-              void load(event.target.files?.[0]);
-              event.target.value = "";
-            }}
-          />
-        </label>
+        <FilePicker
+          label="Bank or card statement"
+          accept=".csv,.ofx,.qfx,.txt,.pdf,.xlsx"
+          disabled={busy}
+          onFiles={(files) => void load(files[0])}
+        />
         {busy && <p role="status">Saving…</p>}
         {source && (
           <>
@@ -320,7 +314,8 @@ export function StatementReview({
               <summary>Read extracted text</summary>
               <pre className="lm-gst-source-text">{text}</pre>
             </details>
-            <Button variant="secondary" icon="search" disabled={busy} onClick={parse}>
+            <Button variant="primary" disabled={busy} onClick={parse}>
+              <Search aria-hidden="true" />
               Find payment matches
             </Button>
           </>

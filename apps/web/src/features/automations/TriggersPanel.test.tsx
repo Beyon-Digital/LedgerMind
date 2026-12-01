@@ -85,7 +85,7 @@ describe("TriggersPanel", () => {
     expect(screen.getByRole("button", { name: "Turn on Daily review" })).toBeVisible();
   });
 
-  it("shows who it acts as and today's count against the cap", async () => {
+  it("shows who it acts as and today's count against the cap once there is a count", async () => {
     api.list.mockResolvedValue([
       row({ trigger: "DOCUMENT_REGISTERED", run_as_user_id: "user-me", runs_today: 12 }),
       row({
@@ -103,11 +103,11 @@ describe("TriggersPanel", () => {
     expect(within(documents).getByText("12 of 50 today")).toBeVisible();
     const bank = item("Bank imports");
     expect(within(bank).getByText("Acts as Another team member")).toBeVisible();
-    // A counter from an earlier day reads as zero today.
-    expect(within(bank).getByText("0 of 20 today")).toBeVisible();
+    // A counter from an earlier day is zero today, and a zero counter is not shown.
+    expect(within(bank).queryByText(/of 20 today/)).not.toBeInTheDocument();
     // A trigger nobody has set up names nobody.
     expect(within(item("Daily review")).queryByText(/Acts as/)).not.toBeInTheDocument();
-    expect(within(item("Daily review")).getByText("0 of 1 today")).toBeVisible();
+    expect(within(item("Daily review")).queryByText(/today/)).not.toBeInTheDocument();
   });
 
   it("turning on a new trigger registers it then activates it with the row version", async () => {

@@ -218,18 +218,24 @@ describe("Home", () => {
     expect(within(needsYou).queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
   });
 
-  it("gives each empty section one sentence and repeats no button across them", async () => {
+  it("says once that nothing needs you, and leaves the empty sections out", async () => {
     renderHome(makeWorld());
-    await screen.findByText("Nothing waiting.");
-    await screen.findByText("Nothing yet.");
-    await screen.findByText("Nothing due in 14 days.");
-    // What to do next is suggested once, above the page, from the data and the
-    // person's habits (app/SuggestedActions).
+    expect(await screen.findByText("Nothing needs you.")).toBeVisible();
     for (const name of ["Needs you", "Done for you", "Coming up"]) {
-      expect(
-        within(section(name)).queryByRole("button", { name: "Hand Copilot a document" }),
-      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("heading", { name })).not.toBeInTheDocument();
     }
+    expect(screen.getByRole("heading", { name: "Your books" })).toBeVisible();
+  });
+
+  it("shows only the sections that have something in them", async () => {
+    renderHome(makeWorld({ needs: [needItem()] }));
+    expect(await screen.findByRole("heading", { name: "Needs you" })).toBeVisible();
+    expect(screen.queryByText("Nothing needs you.")).not.toBeInTheDocument();
+    // The other two show while they load, then leave when they turn out empty.
+    await waitFor(() => {
+      expect(screen.queryByRole("heading", { name: "Done for you" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("heading", { name: "Coming up" })).not.toBeInTheDocument();
+    });
   });
 
   it("shows a skeleton and then a specific error with a retry in each section on its own", async () => {

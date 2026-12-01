@@ -8,6 +8,7 @@ import {
   type TaxRuleDefinition,
 } from "@finops/api-client";
 import { Badge, Button, FormField, Select, Skeleton, TextField } from "@finops/ui";
+import { Disclosure } from "@finops/ui/primitives";
 import { useBackStep } from "../../app/back-step";
 import { getPreferences } from "../../lib/preferences";
 import { navigate } from "../../lib/router";
@@ -374,14 +375,9 @@ function TaxProfileEditor({
           </Button>
         )}
       </div>
-      <ol className="lm-tax-steps" aria-label="Setup progress">
-        {stepLabels.map((label, index) => (
-          <li key={label} aria-current={index === step ? "step" : undefined}>
-            <span>{index + 1}</span>
-            {label}
-          </li>
-        ))}
-      </ol>
+      <p className="lm-tax-muted">
+        Step {step + 1} of {stepLabels.length} · {stepLabels[step]}
+      </p>
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -563,7 +559,6 @@ function TaxProfileEditor({
           )}
           {step === 2 && (
             <div className="lm-tax-review">
-              <h3>Review your setup</h3>
               <dl className="lm-tax-facts">
                 <div>
                   <dt>Country</dt>
@@ -691,11 +686,7 @@ function TaxPreviewCard({
   if (!profile.codes.length) return null;
   const result = preview.data;
   return (
-    <section className="lm-tax-card">
-      <div className="lm-tax-row">
-        <h2>Preview a calculation</h2>
-        <Badge tone="neutral">Draft</Badge>
-      </div>
+    <Disclosure summary="Preview a calculation">
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -814,6 +805,6 @@ function TaxPreviewCard({
           </div>
         )}
       </form>
-    </section>
+    </Disclosure>
   );
 }

@@ -5,7 +5,8 @@ import {
   type GstDraft,
   type GstRecord,
 } from "@finops/api-client";
-import { Button } from "@finops/ui";
+import { Plus } from "lucide-react";
+import { Button, FilePicker } from "@finops/ui/primitives";
 import { accountingApi } from "../../lib/accounting-api";
 import { queryError } from "../../lib/ui-hooks";
 import { SourceReview } from "./SourceReview";
@@ -38,22 +39,19 @@ export function GstAdvanceAdd({
   onChange: (rows: GstAdvance[]) => void;
   disabled?: boolean;
 }): React.JSX.Element {
+  const full = advances.length + recordCount >= 100;
   return (
-    <section className="lm-tax-card" aria-label="Advances received">
-      <h4>Advances received</h4>
+    <>
       <Button
-        variant="secondary"
-        icon="plus"
-        disabled={disabled || advances.length + recordCount >= 100}
+        variant="ghost"
+        disabled={disabled || full}
         onClick={() => onChange([...advances, blankGstAdvance()])}
       >
-        Add an advance (no invoice yet)
+        <Plus aria-hidden="true" />
+        Add an advance
       </Button>
-      {advances.length + recordCount >= 100 && <p>Draft limit of 100 entries reached</p>}
-      <p role="status">
-        {advances.length} advance{advances.length === 1 ? "" : "s"} recorded
-      </p>
-    </section>
+      {full && <p className="lm-tax-muted">Draft limit of 100 entries reached</p>}
+    </>
   );
 }
 
@@ -224,20 +222,14 @@ export function GstAdvanceEditor({
                 onChange={(e) => edit(i, { source_ref: e.target.value })}
               />
             </label>
-            <label>
-              Attach payment evidence
-              <input
-                disabled={disabled}
-                type="file"
-                accept=".pdf,.png,.jpg,.jpeg,.csv,.ofx,.qfx,.xlsx,.docx,.txt,.json"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  e.target.value = "";
-                  void attach(i, file);
-                }}
-              />
-            </label>
           </div>
+          <FilePicker
+            label="Attach payment evidence"
+            accept=".pdf,.png,.jpg,.jpeg,.csv,.ofx,.qfx,.xlsx,.docx,.txt,.json"
+            disabled={disabled}
+            className="w-fit"
+            onFiles={(files) => void attach(i, files[0])}
+          />
           {a.source_ref.startsWith("media:") && (
             <SourceReview key={a.source_ref} source={a.source_ref} />
           )}

@@ -13,6 +13,7 @@ import {
   Dialog,
   DialogClose,
   DialogContent,
+  Disclosure,
   EmptyState,
   Field,
   InlineError,
@@ -45,9 +46,8 @@ const problemOf = (e: unknown): string =>
 
 const isForbidden = (e: unknown): boolean => e instanceof ApiError && e.status === 403;
 
-export function InboundEmailPanel(): React.JSX.Element {
+function useInboundEmailSettings() {
   const tenant = useActiveTenant();
-  const queryClient = useQueryClient();
   const queryKey = workspaceKeys.inboundEmail(tenant);
   const settings = useQuery({
     queryKey,
@@ -55,6 +55,25 @@ export function InboundEmailPanel(): React.JSX.Element {
     queryFn: ({ signal }) => getInboundEmail({ signal }),
     retry: false,
   });
+  return { settings, queryKey };
+}
+
+/** Email-in as one closed disclosure. Where it cannot work (the mailbox is not
+ * set up here, or this person may not change it) there is nothing to open. */
+export function EmailInSection(): React.JSX.Element | null {
+  const { settings } = useInboundEmailSettings();
+  if (settings.isError && isForbidden(settings.error)) return null;
+  if (settings.data && !settings.data.enabled) return null;
+  return (
+    <Disclosure summary="Email-in">
+      <InboundEmailPanel />
+    </Disclosure>
+  );
+}
+
+export function InboundEmailPanel(): React.JSX.Element {
+  const queryClient = useQueryClient();
+  const { settings, queryKey } = useInboundEmailSettings();
   const [draft, setDraft] = useState("");
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [problem, setProblem] = useState("");

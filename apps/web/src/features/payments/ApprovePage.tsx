@@ -49,18 +49,31 @@ function params(): URLSearchParams {
 
 /** The approver's queue — requested approvals for the payments flow. Rows
  * deep-link back into this screen with the intent+approval ids. */
-export function PaymentApprovalQueue({ limit = 50 }: { limit?: number }): React.JSX.Element {
+export function usePaymentApprovals(limit = 50) {
   const queue = useQuery({
     queryKey: workspaceKeys.approvals("requested"),
     queryFn: ({ signal }) => listApprovals("REQUESTED", { signal }),
     staleTime: stale.feed,
   });
   const rows = (queue.data?.items ?? []).filter(isPaymentApproval).slice(0, limit);
+  return { queue, rows };
+}
+
+/** With `quietWhenEmpty`, an empty queue shows nothing at all: the caller has
+ * no heading to leave over an empty list. */
+export function PaymentApprovalQueue({
+  limit = 50,
+  quietWhenEmpty = false,
+}: {
+  limit?: number;
+  quietWhenEmpty?: boolean;
+}): React.JSX.Element | null {
+  const { queue, rows } = usePaymentApprovals(limit);
 
   if (queue.isLoading) return <RowSkeleton />;
   if (queue.error) return <ErrorState error={queue.error} onRetry={() => queue.refetch()} />;
   if (!rows.length) {
-    return <EmptyState icon="check" title="Nothing waiting for approval" />;
+    return quietWhenEmpty ? null : <EmptyState icon="check" title="Nothing waiting for approval" />;
   }
   return (
     <>

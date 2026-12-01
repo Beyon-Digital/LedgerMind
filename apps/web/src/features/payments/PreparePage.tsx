@@ -25,6 +25,7 @@ import {
   TextField,
 } from "@finops/ui";
 import type { JsonRecord } from "@finops/api-client";
+import { Disclosure } from "@finops/ui/primitives";
 
 import { navigate } from "../../lib/router";
 import { displayMoney, usePrimaryBook } from "../../lib/finance";
@@ -78,7 +79,7 @@ export function PreparePaymentPage(): React.JSX.Element {
     const oi = initial.get("open_item");
     return oi ? { [oi]: { amount: "", picked: true } } : {};
   });
-  const [fundingAccountId, setFundingAccountId] = useState("");
+  const [chosenFundingAccountId, setFundingAccountId] = useState("");
   const [valueDate, setValueDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [connector, setConnector] = useState<"SANDBOX" | "LIVE">("SANDBOX");
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -93,6 +94,11 @@ export function PreparePaymentPage(): React.JSX.Element {
     queryFn: ({ signal }) => listCashAccounts(bookId, { signal }),
     staleTime: stale.feed,
   });
+
+  // With one account to pay from there is nothing to choose.
+  const fundingAccountId =
+    chosenFundingAccountId ||
+    (cashAccounts.data?.length === 1 ? cashAccounts.data[0]!.account_id : "");
 
   const vendors = useMemo(
     () => (contacts.data?.items ?? []).filter((c) => c.is_active),
@@ -334,27 +340,37 @@ export function PreparePaymentPage(): React.JSX.Element {
               ))}
             </Select>
           </FormField>
-          <FormField label="Value date" required>
-            <TextField
-              type="date"
-              size="lg"
-              value={valueDate}
-              onChange={(e) => setValueDate(e.target.value)}
-              aria-label="Value date"
-            />
-          </FormField>
-          <FormField label="Connector">
-            <Select
-              size="lg"
-              value={connector}
-              onChange={(e) => setConnector(e.target.value as "SANDBOX" | "LIVE")}
-              aria-label="Connector"
-            >
-              <option value="SANDBOX">Sandbox</option>
-              <option value="LIVE">Live</option>
-            </Select>
-          </FormField>
         </div>
+        <Disclosure summary="More details" className="mt-3">
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
+              gap: 14,
+            }}
+          >
+            <FormField label="Value date" required>
+              <TextField
+                type="date"
+                size="lg"
+                value={valueDate}
+                onChange={(e) => setValueDate(e.target.value)}
+                aria-label="Value date"
+              />
+            </FormField>
+            <FormField label="Connector">
+              <Select
+                size="lg"
+                value={connector}
+                onChange={(e) => setConnector(e.target.value as "SANDBOX" | "LIVE")}
+                aria-label="Connector"
+              >
+                <option value="SANDBOX">Sandbox</option>
+                <option value="LIVE">Live</option>
+              </Select>
+            </FormField>
+          </div>
+        </Disclosure>
         {pickedItems.length ? (
           <div style={{ marginTop: 14 }}>
             <Text variant="small" color="tertiary" style={{ display: "block" }}>
@@ -369,7 +385,7 @@ export function PreparePaymentPage(): React.JSX.Element {
           </div>
         ) : null}
         <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 16 }}>
-          <Button variant="secondary" size="md" onClick={() => navigate("/app/tools/payments")}>
+          <Button variant="ghost" size="md" onClick={() => navigate("/app/tools/payments")}>
             Cancel
           </Button>
           <Button

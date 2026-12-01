@@ -129,9 +129,11 @@ export function TriggersPanel(): React.JSX.Element {
                   </p>
                   <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-3">
                     {person ? <span>Acts as {person}</span> : null}
-                    <span className="tabular-nums">
-                      {runsToday(row)} of {dailyCap(row, def)} today
-                    </span>
+                    {runsToday(row) > 0 ? (
+                      <span className="tabular-nums">
+                        {runsToday(row)} of {dailyCap(row, def)} today
+                      </span>
+                    ) : null}
                   </p>
                   {status === "limit_reached" ? (
                     <p className="text-sm text-text-2">Run limit reached. Turn on to restart.</p>

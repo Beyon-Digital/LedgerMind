@@ -134,7 +134,7 @@ export function SourceReview({
         </Button>
       </details>
       {onFields && Object.keys(fields).some((k) => k !== "reviewed" && k !== "notes") && (
-        <div className="lm-tax-card">
+        <div>
           <h5>Suggested fields</h5>
           <dl>
             {Object.entries(fields)

@@ -1,15 +1,8 @@
 import { useRef, useState } from "react";
+import { Upload } from "lucide-react";
 
-import {
-  Button,
-  CardShell,
-  Checkbox,
-  FormField,
-  PageHeader,
-  Select,
-  Surface,
-  Text,
-} from "@finops/ui";
+import { Button, Checkbox, FormField, PageHeader, Select, Surface, Text } from "@finops/ui";
+import { FilePicker } from "@finops/ui/primitives";
 import { commandIdempotencyKey, documentApi, type MediaObject } from "@finops/api-client";
 import { accountingApi } from "../../lib/accounting-api";
 import { usePrimaryBook } from "../../lib/finance";
@@ -29,7 +22,6 @@ const DOCUMENT_TYPES = [
  * Uploads to the media vault, registers the evidence object (P09), then
  * hands off to document-review. Recording a document is not posting it. */
 export function UploadPage(): React.JSX.Element {
-  const inputRef = useRef<HTMLInputElement>(null);
   const book = usePrimaryBook();
   const [file, setFile] = useState<File | null>(null);
   const [documentType, setDocumentType] = useState<string>(DOCUMENT_TYPES[0].value);
@@ -39,7 +31,6 @@ export function UploadPage(): React.JSX.Element {
   const [assistWithAi, setAssistWithAi] = useState(false);
   const savedMedia = useRef<MediaObject | null>(null);
   const savedRegistration = useRef<Parameters<typeof registerEvidence>[0] | null>(null);
-  const recordingBook = savedRegistration.current ? savedRegistration.current.book_id : book.data;
 
   const upload = async () => {
     if (!file) return;
@@ -97,82 +88,56 @@ export function UploadPage(): React.JSX.Element {
           </Text>
         </Surface>
       ) : null}
-      <div className="lm-grid-2">
-        <CardShell title="Document">
-          <div className="lm-form">
-            <input
-              ref={inputRef}
-              type="file"
-              hidden
-              accept=".pdf,image/*,.csv,.ofx,.qfx,.txt"
-              onChange={(event) => {
-                setFile(event.target.files?.[0] ?? null);
-                savedMedia.current = null;
-                savedRegistration.current = null;
-              }}
-            />
-            <FormField
-              label="File"
-              hint={
-                file ? `${file.name} · ${Math.max(1, Math.round(file.size / 1024))} KB` : undefined
-              }
-            >
-              <Button
-                variant="secondary"
-                icon="upload"
-                disabled={busy}
-                onClick={() => inputRef.current?.click()}
-              >
-                {file ? "Choose a different file" : "Choose a file"}
-              </Button>
-            </FormField>
-            <FormField label="Document type">
-              <Select
-                aria-label="Document type"
-                value={documentType}
-                disabled={busy || !!savedMedia.current}
-                onChange={(event) => setDocumentType(event.target.value)}
-              >
-                {DOCUMENT_TYPES.map((type) => (
-                  <option key={type.value} value={type.value}>
-                    {type.label}
-                  </option>
-                ))}
-              </Select>
-            </FormField>
-            <label style={{ display: "flex", gap: 10, alignItems: "center" }}>
-              <Checkbox
-                checked={assistWithAi}
-                onChange={(event) => setAssistWithAi(event.target.checked)}
-                disabled={busy}
-              />
-              Send extracted text to your AI provider
-            </label>
-            <Text variant="caption" color="secondary">
-              If document automation is on, AI reads bills and receipts anyway.
+      <div className="flex max-w-reading flex-col gap-6">
+        <div className="flex flex-wrap items-center gap-3">
+          <FilePicker
+            label={file ? "Choose a different file" : "Choose a file"}
+            icon={Upload}
+            accept=".pdf,image/*,.csv,.ofx,.qfx,.txt"
+            disabled={busy}
+            onFiles={(files) => {
+              setFile(files[0] ?? null);
+              savedMedia.current = null;
+              savedRegistration.current = null;
+            }}
+          />
+          {file ? (
+            <Text variant="small" color="secondary">
+              {file.name} · {Math.max(1, Math.round(file.size / 1024))} KB
             </Text>
-            {stage && busy ? (
-              <Text variant="small" role="status">
-                {stage}
-              </Text>
-            ) : null}
-            <Button icon="upload" onClick={() => void upload()} loading={busy} disabled={!file}>
-              Upload and extract details
-            </Button>
-          </div>
-        </CardShell>
-        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <CardShell title="Recording to">
-            <div className="lm-form">
-              <Text variant="small" color="secondary">
-                {book.isLoading && !savedRegistration.current
-                  ? "Loading…"
-                  : recordingBook
-                    ? `Primary book · ${recordingBook.slice(0, 8)}…`
-                    : "No active book"}
-              </Text>
-            </div>
-          </CardShell>
+          ) : null}
+        </div>
+        <FormField label="Document type">
+          <Select
+            aria-label="Document type"
+            value={documentType}
+            disabled={busy || !!savedMedia.current}
+            onChange={(event) => setDocumentType(event.target.value)}
+          >
+            {DOCUMENT_TYPES.map((type) => (
+              <option key={type.value} value={type.value}>
+                {type.label}
+              </option>
+            ))}
+          </Select>
+        </FormField>
+        <label style={{ display: "flex", gap: 10, alignItems: "center" }}>
+          <Checkbox
+            checked={assistWithAi}
+            onChange={(event) => setAssistWithAi(event.target.checked)}
+            disabled={busy}
+          />
+          Send extracted text to your AI provider
+        </label>
+        {stage && busy ? (
+          <Text variant="small" role="status">
+            {stage}
+          </Text>
+        ) : null}
+        <div>
+          <Button icon="upload" onClick={() => void upload()} loading={busy} disabled={!file}>
+            Upload and extract details
+          </Button>
         </div>
       </div>
     </div>

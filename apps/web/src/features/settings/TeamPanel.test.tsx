@@ -394,9 +394,22 @@ describe("invite links", () => {
     );
   });
 
-  it("shows a quiet empty state when there are no links", async () => {
+  it("shows nothing about links until there is one", async () => {
     mount();
-    expect(await screen.findByText("No invite links yet.")).toBeVisible();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Invite someone" })).toBeEnabled(),
+    );
+    expect(screen.queryByText("Invite links")).not.toBeInTheDocument();
+    expect(screen.queryByText("No invite links yet.")).not.toBeInTheDocument();
+  });
+
+  it("keeps links that were used or ended behind one disclosure", async () => {
+    const user = userEvent.setup();
+    world.links = [LINK({ id: "l-2", status: "ACCEPTED", note: "Old link" })];
+    mount();
+    expect(screen.queryByRole("list", { name: "Invite links" })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Invite links" }));
+    expect(await screen.findByRole("list", { name: "Invite links" })).toBeVisible();
   });
 
   it("shows a revoke failure inline", async () => {

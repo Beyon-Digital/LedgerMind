@@ -213,3 +213,36 @@ it("saves nothing when the tax already set on the lines cannot be read", async (
   ).toBeVisible();
   expect(commands).toHaveLength(0);
 });
+
+it("keeps the currency, due date and memo behind more details, and still sends them", async () => {
+  mount();
+  await screen.findAllByLabelText(/^Qty/);
+  expect(screen.queryByLabelText(/^Currency/)).toBeNull();
+  expect(screen.queryByLabelText(/^Due date/)).toBeNull();
+  expect(screen.queryByLabelText(/^Memo/)).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "More details" }));
+  expect(screen.getByLabelText(/^Currency/)).toHaveValue("INR");
+  expect(screen.getByLabelText(/^Memo/)).toHaveValue("March");
+  expect(screen.getByRole("combobox", { name: "Item for line 1" })).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: /Save/ }));
+  await waitFor(() =>
+    expect(commands.find((c) => c.op === "commercial.document.update")).toBeDefined(),
+  );
+  expect(commands.find((c) => c.op === "commercial.document.update")!.payload).toMatchObject({
+    currency: "INR",
+    memo: "March",
+    due_date: null,
+  });
+});
+
+it("opens the details when the currency is missing, so it can be filled in", async () => {
+  mount();
+  await screen.findAllByLabelText(/^Qty/);
+  await userEvent.click(screen.getByRole("button", { name: "More details" }));
+  await userEvent.clear(screen.getByLabelText(/^Currency/));
+  await userEvent.click(screen.getByRole("button", { name: "More details" }));
+  expect(screen.queryByLabelText(/^Currency/)).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: /Save/ }));
+  expect(await screen.findByText("A currency is required.")).toBeVisible();
+  expect(screen.getByLabelText(/^Currency/)).toHaveValue("");
+});

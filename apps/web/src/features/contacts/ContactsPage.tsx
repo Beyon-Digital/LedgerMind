@@ -13,6 +13,7 @@ import {
   Text,
   TextField,
 } from "@finops/ui";
+import { Disclosure } from "@finops/ui/primitives";
 import { HeaderAction } from "../../app/HeaderAction";
 import { activeTenantId } from "../../lib/active-workspace";
 import { stale, workspaceKeys } from "../../lib/query";
@@ -104,15 +105,15 @@ function ContactEditor({
             autoFocus
           />
         </FormField>
-        <div className="lm-form-grid">
-          <FormField label="Email">
-            <TextField
-              type="email"
-              value={email ?? ""}
-              onChange={(e) => setEmail(e.currentTarget.value)}
-              placeholder="billing@example.com"
-            />
-          </FormField>
+        <FormField label="Email">
+          <TextField
+            type="email"
+            value={email ?? ""}
+            onChange={(e) => setEmail(e.currentTarget.value)}
+            placeholder="billing@example.com"
+          />
+        </FormField>
+        <Disclosure summary="More details">
           <FormField label="Phone">
             <TextField
               value={phone ?? ""}
@@ -120,14 +121,14 @@ function ContactEditor({
               placeholder="+1 555 0100"
             />
           </FormField>
-        </div>
-        <FormField label="Notes">
-          <TextField
-            value={notes}
-            onChange={(e) => setNotes(e.currentTarget.value)}
-            placeholder="Payment terms, context…"
-          />
-        </FormField>
+          <FormField label="Notes">
+            <TextField
+              value={notes}
+              onChange={(e) => setNotes(e.currentTarget.value)}
+              placeholder="Payment terms, context…"
+            />
+          </FormField>
+        </Disclosure>
         {similar.data && similar.data.length > 0 ? (
           <div role="status" className="flex flex-col gap-2">
             <Text variant="small">Similar records already exist.</Text>
@@ -237,7 +238,7 @@ export function ContactsPage({
       ) : null}
       <DataCard
         title={title}
-        subtitle={`${contacts.length} records`}
+        subtitle={contacts.length > 0 ? `${contacts.length} records` : undefined}
         filter={{
           search,
           onSearchChange: setSearch,
@@ -246,14 +247,7 @@ export function ContactsPage({
         loading={contactsQuery.isLoading}
         error={contactsQuery.error ? { message: queryError(contactsQuery.error) } : null}
         onRetry={() => void contactsQuery.refetch()}
-        empty={{
-          title: `No ${title.toLowerCase()} yet`,
-          action: (
-            <Button variant="secondary" icon="plus" onClick={() => setCreating(true)}>
-              New {singular.toLowerCase()}
-            </Button>
-          ),
-        }}
+        empty={{ title: `No ${title.toLowerCase()} yet` }}
       >
         {contacts.map((contact) => (
           <RecordRow
@@ -261,10 +255,7 @@ export function ContactsPage({
             initials={contact.name.slice(0, 1).toUpperCase()}
             title={contact.name}
             subtitle={[contact.email, contact.phone].filter(Boolean).join(" · ") || "—"}
-            status={{
-              label: contact.is_active ? "Active" : "Inactive",
-              tone: contact.is_active ? "success" : "neutral",
-            }}
+            status={contact.is_active ? undefined : { label: "Inactive", tone: "neutral" }}
             trailingTop={
               selecting && contact.party_id != null ? (
                 <input

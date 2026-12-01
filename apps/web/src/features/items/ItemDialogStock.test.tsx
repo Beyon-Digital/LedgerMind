@@ -154,6 +154,10 @@ function mount(item: CatalogItem | null = null, onOpenChange: (open: boolean) =>
 async function fillItem(user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement) {
   await user.type(within(dialog).getByLabelText(/^Code/), "WID-9");
   await user.type(within(dialog).getByLabelText(/^Name/), "Widget nine");
+  // The unit is under "More details", which opens itself once stock is tracked.
+  if (!within(dialog).queryByLabelText(/^Unit/)) {
+    await user.click(within(dialog).getByRole("button", { name: "More details" }));
+  }
   await user.type(within(dialog).getByLabelText(/^Unit/), "ea");
 }
 

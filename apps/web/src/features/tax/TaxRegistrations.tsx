@@ -299,7 +299,9 @@ export function TaxRegistrations({
                 <Badge tone={r.is_active ? "success" : "neutral"}>
                   {r.is_active ? "On" : "Off"}
                 </Badge>
-                {r.update_available ? <Badge tone="neutral">Update available</Badge> : null}
+                {r.update_available && !(canConfigure && r.is_active) ? (
+                  <Badge tone="neutral">Update available</Badge>
+                ) : null}
                 {canConfigure && r.is_active && r.update_available ? (
                   <Button
                     size="compact"

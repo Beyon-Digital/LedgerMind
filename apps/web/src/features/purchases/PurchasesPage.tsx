@@ -9,6 +9,7 @@ import { Plus } from "lucide-react";
 import { PageHeader } from "@finops/ui";
 import {
   Button,
+  Disclosure,
   EmptyState,
   EntityPicker,
   Field,
@@ -209,6 +210,19 @@ export function PurchasesPage(): React.JSX.Element {
   const filtered = status !== ALL || vendor !== null;
   // With no orders at all, the empty state carries the one primary action.
   const knownEmpty = orders.isSuccess && rows.length === 0 && !filtered;
+  // Nothing to narrow until there is something listed.
+  const showFilters = filtered || rows.length > 0;
+  const filtersSummary = [
+    "Filters",
+    [
+      status === ALL ? "" : (STATUS_OPTIONS.find((option) => option.value === status)?.label ?? ""),
+      vendor?.label ?? "",
+    ]
+      .filter(Boolean)
+      .join(", "),
+  ]
+    .filter(Boolean)
+    .join(": ");
 
   return (
     <div className="lm-page">
@@ -232,32 +246,36 @@ export function PurchasesPage(): React.JSX.Element {
             <TabsTrigger value="requests">Requests</TabsTrigger>
           </TabsList>
           <TabsContent value="orders" className="mt-6">
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Field label="Status">
-                {(c) => (
-                  <Select
-                    {...c}
-                    value={status}
-                    onValueChange={setStatus}
-                    options={STATUS_OPTIONS}
-                  />
-                )}
-              </Field>
-              <Field label="Vendor">
-                {(c) => (
-                  <EntityPicker<PickerItem>
-                    {...c}
-                    value={vendor}
-                    onChange={setVendor}
-                    search={(query, signal) => searchVendors(query, { signal })}
-                    placeholder="All vendors"
-                    searchPlaceholder="Search vendors"
-                    emptyText="No vendors found"
-                    clearable
-                  />
-                )}
-              </Field>
-            </div>
+            {showFilters ? (
+              <Disclosure summary={filtersSummary} className="mb-4">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <Field label="Status">
+                    {(c) => (
+                      <Select
+                        {...c}
+                        value={status}
+                        onValueChange={setStatus}
+                        options={STATUS_OPTIONS}
+                      />
+                    )}
+                  </Field>
+                  <Field label="Vendor">
+                    {(c) => (
+                      <EntityPicker<PickerItem>
+                        {...c}
+                        value={vendor}
+                        onChange={setVendor}
+                        search={(query, signal) => searchVendors(query, { signal })}
+                        placeholder="All vendors"
+                        searchPlaceholder="Search vendors"
+                        emptyText="No vendors found"
+                        clearable
+                      />
+                    )}
+                  </Field>
+                </div>
+              </Disclosure>
+            ) : null}
             <OrdersList
               query={orders}
               rows={rows}

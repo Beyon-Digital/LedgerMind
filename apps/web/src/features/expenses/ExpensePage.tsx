@@ -1,23 +1,21 @@
 import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { List } from "lucide-react";
+import { List, Upload } from "lucide-react";
 
+import { Button, ErrorState, FormField, PageHeader, Select, Text, TextField } from "@finops/ui";
 import {
-  Button,
-  CardShell,
-  ErrorState,
-  FormField,
-  PageHeader,
-  Select,
-  Text,
-  TextField,
-} from "@finops/ui";
-import { Button as PrimitiveButton, Field, InlineError } from "@finops/ui/primitives";
+  Button as PrimitiveButton,
+  Disclosure,
+  Field,
+  FilePicker,
+  InlineError,
+} from "@finops/ui/primitives";
 import { HeaderAction } from "../../app/HeaderAction";
 import { accountingApi } from "../../lib/accounting-api";
 import { usePrimaryBook } from "../../lib/finance";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
+import { suiteKeys } from "../suite/api";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import {
   moneyOutReads,
@@ -27,7 +25,7 @@ import {
   type ClaimLineInput,
   type ClaimReceiptInput,
 } from "../money-out/api";
-import { outcomeOf, type EmployeeOption } from "./api";
+import { outcomeOf, searchEmployees, type EmployeeOption } from "./api";
 import { EmployeePicker } from "./EmployeePicker";
 
 const CATEGORIES = [
@@ -61,7 +59,16 @@ export function ExpensePage(): React.JSX.Element {
     queryFn: () => moneyOutReads.entityProfile(),
     staleTime: stale.accounts,
   });
-  const [employee, setEmployee] = useState<EmployeeOption | null>(null);
+  // Who is claiming: asked for, unless the workspace has exactly one employee,
+  // in which case the claim is theirs and the field moves behind "More details".
+  const employees = useQuery({
+    queryKey: [...suiteKeys.root(), "employees", "sole"],
+    queryFn: ({ signal }) => searchEmployees("", { signal }),
+    staleTime: stale.accounts,
+  });
+  const soleEmployee = employees.data?.length === 1 ? employees.data[0]! : null;
+  const [chosenEmployee, setEmployee] = useState<EmployeeOption | null>(null);
+  const employee = chosenEmployee ?? soleEmployee;
   // A claim that registered but did not submit stays a draft: retrying only
   // submits it, so the claim is never registered twice.
   const registeredClaim = useRef<string | null>(null);
@@ -167,6 +174,20 @@ export function ExpensePage(): React.JSX.Element {
     }
   };
 
+  const claimantField = (
+    <Field label="Claimant" required>
+      {(control) => (
+        <EmployeePicker
+          id={control.id}
+          value={employee}
+          onChange={setEmployee}
+          invalid={control.invalid}
+          aria-describedby={control["aria-describedby"]}
+        />
+      )}
+    </Field>
+  );
+
   return (
     <div className="lm-page">
       <PageHeader
@@ -194,102 +215,77 @@ export function ExpensePage(): React.JSX.Element {
       {!book.data ? (
         <ErrorState title="No primary book" />
       ) : (
-        <div className="lm-grid-2">
-          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-            <CardShell title="The claim">
-              <div className="lm-form-grid">
-                <Field label="Claimant" required>
-                  {(control) => (
-                    <EmployeePicker
-                      id={control.id}
-                      value={employee}
-                      onChange={setEmployee}
-                      invalid={control.invalid}
-                      aria-describedby={control["aria-describedby"]}
-                    />
-                  )}
-                </Field>
-                <FormField label="Claim reference" required>
+        <div className="flex max-w-reading flex-col gap-6">
+          {soleEmployee ? null : claimantField}
+          <section aria-label="Lines" className="flex flex-col gap-4">
+            {lines.map((line, index) => (
+              <div
+                key={index}
+                role="group"
+                aria-label={lines.length > 1 ? `Line ${index + 1}` : "Line"}
+                className="lm-form-grid"
+              >
+                <FormField label="Description" required>
                   <TextField
-                    value={claimReference}
-                    onChange={(event) => setClaimReference(event.target.value)}
+                    value={line.description}
+                    placeholder="Taxi to client site"
+                    onChange={(event) => setLine(index, { description: event.target.value })}
                   />
                 </FormField>
-                <FormField label="Report date" required>
+                <FormField label={`Amount (${currency})`} required>
+                  <TextField
+                    value={line.amount}
+                    inputMode="decimal"
+                    placeholder="0.00"
+                    onChange={(event) => setLine(index, { amount: event.target.value })}
+                  />
+                </FormField>
+                <FormField label="Category" required>
+                  <Select
+                    value={line.category}
+                    onChange={(event) => setLine(index, { category: event.target.value })}
+                  >
+                    {CATEGORIES.map((category) => (
+                      <option key={category.value} value={category.value}>
+                        {category.label}
+                      </option>
+                    ))}
+                  </Select>
+                </FormField>
+                <FormField label="Date" required>
                   <TextField
                     type="date"
-                    value={reportDate}
-                    onChange={(event) => setReportDate(event.target.value)}
+                    value={line.expense_date}
+                    onChange={(event) => setLine(index, { expense_date: event.target.value })}
                   />
                 </FormField>
-                <FormField label="Memo">
-                  <TextField value={memo} onChange={(event) => setMemo(event.target.value)} />
+                <FormField label="Paid by" required>
+                  <Select
+                    value={line.paid_by}
+                    onChange={(event) =>
+                      setLine(index, {
+                        paid_by: event.target.value as DraftLine["paid_by"],
+                      })
+                    }
+                  >
+                    <option value="PERSONAL">Personal (reimbursable)</option>
+                    <option value="COMPANY_CARD">Company card</option>
+                  </Select>
                 </FormField>
+                {lines.length > 1 ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setLines((prev) => prev.filter((_, i) => i !== index))}
+                  >
+                    Remove line
+                  </Button>
+                ) : null}
               </div>
-            </CardShell>
-            <CardShell title="Lines">
-              {lines.map((line, index) => (
-                <div key={index} className="lm-form-grid" style={{ marginBottom: 12 }}>
-                  <FormField label="Description" required>
-                    <TextField
-                      value={line.description}
-                      placeholder="Taxi to client site"
-                      onChange={(event) => setLine(index, { description: event.target.value })}
-                    />
-                  </FormField>
-                  <FormField label="Date" required>
-                    <TextField
-                      type="date"
-                      value={line.expense_date}
-                      onChange={(event) => setLine(index, { expense_date: event.target.value })}
-                    />
-                  </FormField>
-                  <FormField label="Category" required>
-                    <Select
-                      value={line.category}
-                      onChange={(event) => setLine(index, { category: event.target.value })}
-                    >
-                      {CATEGORIES.map((category) => (
-                        <option key={category.value} value={category.value}>
-                          {category.label}
-                        </option>
-                      ))}
-                    </Select>
-                  </FormField>
-                  <FormField label="Paid by" required>
-                    <Select
-                      value={line.paid_by}
-                      onChange={(event) =>
-                        setLine(index, {
-                          paid_by: event.target.value as DraftLine["paid_by"],
-                        })
-                      }
-                    >
-                      <option value="PERSONAL">Personal (reimbursable)</option>
-                      <option value="COMPANY_CARD">Company card</option>
-                    </Select>
-                  </FormField>
-                  <FormField label={`Amount (${currency})`} required>
-                    <TextField
-                      value={line.amount}
-                      inputMode="decimal"
-                      placeholder="0.00"
-                      onChange={(event) => setLine(index, { amount: event.target.value })}
-                    />
-                  </FormField>
-                  {lines.length > 1 ? (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setLines((prev) => prev.filter((_, i) => i !== index))}
-                    >
-                      Remove line
-                    </Button>
-                  ) : null}
-                </div>
-              ))}
+            ))}
+            <div className="flex flex-wrap items-center gap-3">
               <Button
-                variant="secondary"
+                variant="ghost"
                 icon="plus"
                 onClick={() =>
                   setLines((prev) => [
@@ -306,31 +302,50 @@ export function ExpensePage(): React.JSX.Element {
               >
                 Add a line
               </Button>
-            </CardShell>
-          </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-            <CardShell title="Receipt">
-              <input
-                type="file"
+              <FilePicker
+                label={receiptFile ? "Choose a different receipt" : "Add a receipt"}
+                icon={Upload}
+                variant="ghost"
                 accept="image/*,application/pdf"
-                onChange={(event) => setReceiptFile(event.target.files?.[0] ?? null)}
+                onFiles={(files) => setReceiptFile(files[0] ?? null)}
               />
               {receiptFile ? (
-                <Text variant="caption" color="tertiary">
-                  {receiptFile.name} · {receiptFile.size} bytes
-                </Text>
-              ) : null}
-            </CardShell>
-            <div className="lm-sticky-cta">
-              <Button onClick={() => void submit()} loading={busy} disabled={!canSubmit}>
-                Submit expense
-              </Button>
-              {!canSubmit && !busy && missing.length > 0 ? (
-                <Text variant="caption" color="warning">
-                  Still needed: {missing.join("; ")}
+                <Text variant="small" color="secondary">
+                  {receiptFile.name}
                 </Text>
               ) : null}
             </div>
+          </section>
+          <Disclosure summary="More details">
+            {soleEmployee ? claimantField : null}
+            <div className="lm-form-grid">
+              <FormField label="Report date" required>
+                <TextField
+                  type="date"
+                  value={reportDate}
+                  onChange={(event) => setReportDate(event.target.value)}
+                />
+              </FormField>
+              <FormField label="Claim reference" required>
+                <TextField
+                  value={claimReference}
+                  onChange={(event) => setClaimReference(event.target.value)}
+                />
+              </FormField>
+              <FormField label="Memo">
+                <TextField value={memo} onChange={(event) => setMemo(event.target.value)} />
+              </FormField>
+            </div>
+          </Disclosure>
+          <div className="lm-sticky-cta">
+            <Button onClick={() => void submit()} loading={busy} disabled={!canSubmit}>
+              Submit expense
+            </Button>
+            {!canSubmit && !busy && missing.length > 0 ? (
+              <Text variant="caption" color="warning">
+                Still needed: {missing.join("; ")}
+              </Text>
+            ) : null}
           </div>
         </div>
       )}

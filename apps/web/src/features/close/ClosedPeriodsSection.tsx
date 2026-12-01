@@ -3,7 +3,7 @@
 
 import type { FiscalPeriodRead } from "@finops/api-client";
 
-import { Badge } from "@finops/ui/primitives";
+import { Badge, Disclosure } from "@finops/ui/primitives";
 
 import { plainDate } from "./close-messages";
 import { ReopenPeriodDialog } from "./ReopenPeriodDialog";
@@ -28,10 +28,7 @@ export function ClosedPeriodsSection({
   const closed = closedPeriodsOf(periods).slice(0, SHOWN_PERIODS);
   if (closed.length === 0) return null;
   return (
-    <section aria-labelledby="closed-periods-heading" className="mt-8 flex flex-col gap-3">
-      <h2 id="closed-periods-heading" className="text-xl font-semibold text-text">
-        Closed periods
-      </h2>
+    <Disclosure summary="Closed periods" className="mt-8">
       <ul className="flex flex-col">
         {closed.map((period) => (
           <li
@@ -58,6 +55,6 @@ export function ClosedPeriodsSection({
           </li>
         ))}
       </ul>
-    </section>
+    </Disclosure>
   );
 }

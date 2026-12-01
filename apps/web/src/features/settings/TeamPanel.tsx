@@ -16,6 +16,7 @@ import {
   Dialog,
   DialogClose,
   DialogContent,
+  Disclosure,
   EmptyState,
   Field,
   InlineError,
@@ -346,8 +347,7 @@ export function TeamPanel(): React.JSX.Element {
 
   return (
     <div className="lm-team">
-      <section className="lm-team-section" aria-labelledby="team-people">
-        <h3 id="team-people">People</h3>
+      <section className="lm-team-section" aria-label="Team members">
         {members.isPending ? (
           <div className="flex flex-col gap-2" aria-busy="true">
             <Skeleton className="h-12" />
@@ -386,19 +386,13 @@ export function TeamPanel(): React.JSX.Element {
             ))}
           </ul>
         )}
-      </section>
-
-      <section className="lm-team-section" aria-labelledby="team-links">
-        <div className="lm-team-head">
-          <h3 id="team-links">Invite links</h3>
+        <div>
           <Button variant="secondary" disabled={!links.data} onClick={() => setInviteOpen(true)}>
             <UserPlus aria-hidden="true" />
             Invite someone
           </Button>
         </div>
-        {links.isPending ? (
-          <Skeleton className="h-12" />
-        ) : links.isError ? (
+        {links.isError ? (
           <InlineError
             message="We couldn't load the invite links. Try again."
             action={
@@ -407,50 +401,54 @@ export function TeamPanel(): React.JSX.Element {
               </Button>
             }
           />
-        ) : links.data.items.length === 0 ? (
-          <EmptyState message="No invite links yet." />
-        ) : (
-          <ul className="lm-team-list" aria-label="Invite links">
-            {links.data.items.map((link) => (
-              <li key={link.id} className="lm-team-row">
-                <div className="lm-team-main">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-base font-medium text-text">
-                      {link.note?.trim() || "No note"}
-                    </span>
-                    <Badge tone={link.status === "ACCEPTED" ? "success" : "neutral"}>
-                      {STATUS_COPY[link.status] ?? link.status}
-                    </Badge>
+        ) : links.data && links.data.items.length > 0 ? (
+          // Open while a link is waiting to be used; otherwise it is history.
+          <Disclosure
+            summary="Invite links"
+            defaultOpen={links.data.items.some((link) => link.status === "PENDING")}
+          >
+            <ul className="lm-team-list" aria-label="Invite links">
+              {links.data.items.map((link) => (
+                <li key={link.id} className="lm-team-row">
+                  <div className="lm-team-main">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-base font-medium text-text">
+                        {link.note?.trim() || "No note"}
+                      </span>
+                      <Badge tone={link.status === "ACCEPTED" ? "success" : "neutral"}>
+                        {STATUS_COPY[link.status] ?? link.status}
+                      </Badge>
+                    </div>
+                    <p className="text-sm text-text-2">
+                      {roleLabel(link.role)}
+                      {" · "}
+                      {link.status === "ACCEPTED"
+                        ? `Accepted ${formatWhen(link.accepted_at)}`
+                        : link.status === "PENDING"
+                          ? `Expires ${formatWhen(link.expires_at)}`
+                          : link.status === "EXPIRED"
+                            ? `Expired ${formatWhen(link.expires_at)}`
+                            : `Created ${formatWhen(link.created_at)}`}
+                    </p>
+                    {linkError?.id === link.id ? <InlineError message={linkError.message} /> : null}
                   </div>
-                  <p className="text-sm text-text-2">
-                    {roleLabel(link.role)}
-                    {" · "}
-                    {link.status === "ACCEPTED"
-                      ? `Accepted ${formatWhen(link.accepted_at)}`
-                      : link.status === "PENDING"
-                        ? `Expires ${formatWhen(link.expires_at)}`
-                        : link.status === "EXPIRED"
-                          ? `Expired ${formatWhen(link.expires_at)}`
-                          : `Created ${formatWhen(link.created_at)}`}
-                  </p>
-                  {linkError?.id === link.id ? <InlineError message={linkError.message} /> : null}
-                </div>
-                {link.status === "PENDING" ? (
-                  <div className="lm-team-actions">
-                    <Button
-                      variant="destructive"
-                      aria-label={`Revoke link for ${link.note?.trim() || roleLabel(link.role)}`}
-                      disabled={revoke.isPending && revoke.variables.id === link.id}
-                      onClick={() => revoke.mutate(link)}
-                    >
-                      Revoke
-                    </Button>
-                  </div>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        )}
+                  {link.status === "PENDING" ? (
+                    <div className="lm-team-actions">
+                      <Button
+                        variant="destructive"
+                        aria-label={`Revoke link for ${link.note?.trim() || roleLabel(link.role)}`}
+                        disabled={revoke.isPending && revoke.variables.id === link.id}
+                        onClick={() => revoke.mutate(link)}
+                      >
+                        Revoke
+                      </Button>
+                    </div>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          </Disclosure>
+        ) : null}
       </section>
 
       <Dialog open={inviteOpen} onOpenChange={setInviteOpen}>
