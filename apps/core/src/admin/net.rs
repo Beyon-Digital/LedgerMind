@@ -258,12 +258,30 @@ pub async fn resolve_target(url: &Url) -> Result<Target, NetError> {
 pub struct Fetched {
     pub status: u16,
     pub body: Vec<u8>,
+    /// The `Content-Type` header, if the upstream sent one.
+    pub content_type: Option<String>,
+    /// The `Location` header of a redirect, if the upstream sent one.
+    pub location: Option<String>,
 }
 
 /// `GET` the validated target with the given headers. The connection is
 /// pinned to the validated addresses, redirects are refused, and the body is
 /// capped while streaming. Header values (credentials) are never logged.
 pub async fn get(target: &Target, headers: &[(&'static str, String)]) -> Result<Fetched, NetError> {
+    let page = get_page(target, headers).await?;
+    if (300..400).contains(&page.status) {
+        return Err(NetError::Redirect);
+    }
+    Ok(page)
+}
+
+/// Like [`get`], but a redirect is an answer, not an error: its status and
+/// `Location` come back so a caller that follows redirects can validate every
+/// hop (resolve, classify, pin) before it connects, exactly as for the first.
+pub async fn get_page(
+    target: &Target,
+    headers: &[(&'static str, String)],
+) -> Result<Fetched, NetError> {
     let mut builder = reqwest::Client::builder()
         .redirect(Policy::none())
         .no_proxy()
@@ -281,9 +299,15 @@ pub async fn get(target: &Target, headers: &[(&'static str, String)]) -> Result<
     let work = async {
         let mut response = request.send().await.map_err(map_reqwest_error)?;
         let status = response.status();
-        if status.is_redirection() {
-            return Err(NetError::Redirect);
-        }
+        let header = |name: reqwest::header::HeaderName| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string)
+        };
+        let content_type = header(reqwest::header::CONTENT_TYPE);
+        let location = header(reqwest::header::LOCATION);
         if response
             .content_length()
             .is_some_and(|len| len > MAX_BODY_BYTES as u64)
@@ -300,6 +324,8 @@ pub async fn get(target: &Target, headers: &[(&'static str, String)]) -> Result<
         Ok(Fetched {
             status: status.as_u16(),
             body,
+            content_type,
+            location,
         })
     };
     match tokio::time::timeout(TOTAL_TIMEOUT, work).await {

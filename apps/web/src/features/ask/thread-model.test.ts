@@ -102,6 +102,9 @@ describe("Copilot outcome rendering", () => {
   it("reads a tool's name in words and keeps the operation for the detail", () => {
     expect(toolTitle("reporting.overview")).toBe("Financial overview");
     expect(toolTitle("ap.draft_bill")).toBe("Draft bill");
+    expect(toolTitle("web_search")).toBe("Web search");
+    expect(toolTitle("web_fetch")).toBe("Web page");
+    expect(toolTitle("current_datetime")).toBe("Today's date");
     expect(toSteps([tool(1, "tool.started", "a")], "run-1", false)[0]).toMatchObject({
       title: "Trial balance",
       operation: "reporting.trial_balance",

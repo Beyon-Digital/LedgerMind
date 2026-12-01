@@ -9,6 +9,9 @@ export interface SavedMode {
   afterRun: string | null;
 }
 
+/** A new chat opens as the agent, which can look things up and prepare changes. */
+export const DEFAULT_MODE: RunMode = "act";
+
 const key = (tenant: string, conversationId: string) =>
   `lm.copilot.mode:${tenant}:${conversationId}`;
 

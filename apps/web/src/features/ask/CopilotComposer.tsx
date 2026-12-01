@@ -2,9 +2,12 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "re
 import {
   ArrowUp,
   ArrowUpRight,
+  Bot,
+  ChartColumn,
   FilePlus,
   FileText,
   LoaderCircle,
+  MessageCircle,
   Paperclip,
   Plus,
   Square,
@@ -78,13 +81,13 @@ export interface CopilotComposerProps {
 const MODE_HINTS: Record<RunMode, string> = {
   ask: "Answers and explanations from your records.",
   analyze: "A closer look at your money and source records.",
-  act: "Prepare a change for you to review and approve.",
+  act: "Looks things up, reads the web and prepares changes for you to review and approve.",
 };
 
 const MODE_OPTIONS = [
-  { value: "ask", label: "Ask" },
-  { value: "analyze", label: "Analyze" },
-  { value: "act", label: "Prepare action" },
+  { value: "ask", label: "Ask", icon: <MessageCircle /> },
+  { value: "analyze", label: "Analyze", icon: <ChartColumn /> },
+  { value: "act", label: "Agent", icon: <Bot /> },
 ];
 
 /** A select item cannot carry an empty value; this stands for "send no model". */
@@ -206,7 +209,7 @@ export function CopilotComposer({
         ref={inputRef}
         placeholder={
           mode === "act"
-            ? "Describe the change…"
+            ? "Ask, or tell me what to do…"
             : mode === "analyze"
               ? "What should I analyze?"
               : "Ask about your books…"

@@ -84,6 +84,19 @@ pub fn capabilities() -> Vec<Capability> {
                 "extract_document_text",
             ],
         },
+        // Live data: the internet tools share one switch (`COPILOT_WEB_TOOLS`),
+        // checked where the visible set is built; the date needs no network.
+        Capability {
+            domain: "web",
+            version: "1",
+            tools: vec![
+                "current_datetime",
+                "app_screens",
+                "web_search",
+                "web_fetch",
+                "exchange_rate",
+            ],
+        },
         // §16.1 SME lane — registered under its own contract version; the
         // per-context filter (modes ∩ canonical capabilities) applies in
         // `tools_for`, mirroring `sme::invoke`'s gates so discovery can
@@ -178,6 +191,9 @@ fn visible_for(
         })
         .filter(|spec| !spec.name.starts_with("sme.") || sme_allowed.contains(spec.name))
         .filter(|spec| !crate::tax::profile::copilot::is_tool(spec.name) || tax_read)
+        .filter(|spec| {
+            !crate::copilot::web::is_web_tool(spec.name) || crate::copilot::web::enabled()
+        })
         .collect()
 }
 

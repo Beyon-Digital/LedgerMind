@@ -48,6 +48,10 @@ const CONTEXT_MESSAGES: i64 = 20;
 /// When a conversation exceeds this many messages post-completion, a rolling
 /// summary refresh is attempted (best-effort — never fails a run).
 const SUMMARY_THRESHOLD: i64 = 40;
+/// Steps and tool calls a chat run gets when the client sends none. Looking
+/// something up on the web takes a search and a few pages, on top of the books.
+pub const DEFAULT_STEP_BUDGET: i32 = 24;
+pub const DEFAULT_TOOL_CALL_BUDGET: i32 = 20;
 /// Default wall-clock budget for one run (seconds).
 const DEFAULT_DEADLINE_SECS: i64 = 300;
 /// Server-side token budget for a run when the client sends none, and the most
@@ -390,8 +394,14 @@ impl RunnerEngine {
                 mode,
                 provider_id: None,
                 model_id: request.model_id.clone(),
-                step_budget: request.step_budget.unwrap_or(16).clamp(1, 64),
-                tool_call_budget: request.tool_call_budget.unwrap_or(8).clamp(1, 32),
+                step_budget: request
+                    .step_budget
+                    .unwrap_or(DEFAULT_STEP_BUDGET)
+                    .clamp(1, 64),
+                tool_call_budget: request
+                    .tool_call_budget
+                    .unwrap_or(DEFAULT_TOOL_CALL_BUDGET)
+                    .clamp(1, 32),
                 token_budget: Some(effective_token_budget(request.token_budget)),
                 deadline: Some(Utc::now() + chrono::Duration::seconds(DEFAULT_DEADLINE_SECS)),
                 idempotency_key: request.idempotency_key,
@@ -1653,7 +1663,7 @@ async fn maybe_refresh_summary(
 /// How much of one tool result the model is shown. A document's words come in
 /// windows the model pages through, so that result is shown whole.
 fn tool_result_cap(tool: &str) -> usize {
-    if tool == "extract_document_text" {
+    if tool == "extract_document_text" || tool == "web_fetch" {
         tools::EXTRACT_RESULT_CAP
     } else {
         8000

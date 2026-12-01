@@ -32,7 +32,7 @@ import { HeaderAction } from "../../app/HeaderAction";
 import { addDocument } from "./addDocument";
 import { screenFiles } from "./attachmentRules";
 import { CopilotComposer } from "./CopilotComposer";
-import { readMode, saveMode } from "./chatMode";
+import { DEFAULT_MODE, readMode, saveMode } from "./chatMode";
 import { CopilotGreeting, CopilotSuggestions } from "./CopilotWelcome";
 import { ProposalEntryCard } from "./ProposalEntry";
 import { ProposalSummary } from "./ProposalSummary";
@@ -113,7 +113,7 @@ export function CopilotPanel({
   const sendBlocked = sendBlockedByConnection(connection);
   const [draft, setDraft] = useState(initialPrompt);
   const [mode, setModeState] = useState<RunMode>(
-    () => readMode(tenant, conversationId)?.mode ?? "ask",
+    () => readMode(tenant, conversationId)?.mode ?? DEFAULT_MODE,
   );
   const [modelId, setModelId] = useState("");
   const activeModel =

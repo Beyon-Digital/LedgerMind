@@ -357,7 +357,7 @@ describe("each chat keeps its mode", () => {
   it("opens a returning chat in the mode its latest run used", async () => {
     returning();
     mount("docked", () => undefined, "conversation-1");
-    await waitFor(() => expect(modeBox()).toHaveTextContent("Prepare action"));
+    await waitFor(() => expect(modeBox()).toHaveTextContent("Agent"));
   });
 
   it("keeps a mode picked since, until a newer run", async () => {
@@ -370,14 +370,19 @@ describe("each chat keeps its mode", () => {
 
     returning("run-2");
     mount("docked", () => undefined, "conversation-1");
-    await waitFor(() => expect(modeBox()).toHaveTextContent("Prepare action"));
+    await waitFor(() => expect(modeBox()).toHaveTextContent("Agent"));
+  });
+
+  it("opens a new chat as the agent", async () => {
+    mount("docked");
+    expect(modeBox()).toHaveTextContent("Agent");
   });
 
   it("remembers the mode of a new chat's first message under the chat", async () => {
     mount("docked");
     await send("Explain the overdue invoice");
     await waitFor(() =>
-      expect(readMode("tenant-a", "conversation-1")).toEqual({ mode: "ask", afterRun: "run-1" }),
+      expect(readMode("tenant-a", "conversation-1")).toEqual({ mode: "act", afterRun: "run-1" }),
     );
   });
 });
@@ -409,9 +414,7 @@ describe("Add a document from the composer", () => {
     expect(chips).toHaveTextContent("harbour-bill.pdf");
     // Nothing is written into the box, and nothing is sent for the person.
     expect(screen.getByRole("textbox", { name: "Message Copilot" })).toHaveValue("");
-    expect(screen.getByRole("combobox", { name: "Copilot mode" })).toHaveTextContent(
-      "Prepare action",
-    );
+    expect(screen.getByRole("combobox", { name: "Copilot mode" })).toHaveTextContent("Agent");
     expect(copilotApi.createConversation).not.toHaveBeenCalled();
     expect(copilotApi.startRun).not.toHaveBeenCalled();
   });

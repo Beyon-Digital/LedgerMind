@@ -135,8 +135,18 @@ const refName = (ref: ContextRef) => ref.label ?? `${ref.kind} ${ref.id.slice(0,
 
 /** `reporting.overview` reads as "Financial overview", `ap.draft_bill` as
  * "Draft bill". */
+const TOOL_TITLES: Record<string, string> = {
+  "reporting.overview": "Financial overview",
+  web_search: "Web search",
+  web_fetch: "Web page",
+  exchange_rate: "Exchange rate",
+  current_datetime: "Today's date",
+  app_screens: "App screens",
+};
+
 export function toolTitle(operation: string): string {
-  if (operation === "reporting.overview") return "Financial overview";
+  const titled = TOOL_TITLES[operation];
+  if (titled) return titled;
   const last = operation.split(".").pop() ?? operation;
   const words = last.replace(/_/g, " ").trim();
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : operation;
