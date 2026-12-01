@@ -84,11 +84,7 @@ export function ItemsList(): React.JSX.Element {
         />
       ) : rows.length === 0 ? (
         <EmptyState
-          message={
-            q
-              ? `No items match “${q}”. Try a different name or SKU.`
-              : "No stock items yet. Items appear here once they are set up."
-          }
+          message={q ? `No items match “${q}”.` : "No stock items yet."}
           action={q ? <Button onClick={() => setSearch("")}>Clear search</Button> : undefined}
         />
       ) : (

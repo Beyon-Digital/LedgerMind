@@ -41,7 +41,7 @@
   padding: 28px;
   border: 1px solid var(--lm-border-default);
   background: var(--lm-surface-primary);
-  border-radius: 18px;
+  border-radius: 12px;
   min-width: 0;
 }
 .lm-tax-card h2 {
@@ -91,7 +91,7 @@
   color: var(--lm-text-primary);
   margin: 0;
   font-size: 15px;
-  font-weight: 550;
+  font-weight: 500;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
@@ -116,7 +116,7 @@
   padding: 14px 16px;
   background: var(--lm-surface-secondary);
   border: 1px solid var(--lm-border-default);
-  border-radius: 10px;
+  border-radius: 8px;
   color: var(--lm-text-secondary);
   font-size: 13px;
   line-height: 1.6;
@@ -247,7 +247,7 @@
   min-height: 90px;
   padding: 12px;
   border: 1px solid var(--lm-border-default);
-  border-radius: 10px;
+  border-radius: 8px;
   color: var(--lm-text-primary);
   background: var(--lm-surface-primary);
   font: inherit;
@@ -334,7 +334,7 @@
 @media (max-width: 680px) {
   .lm-tax-card {
     padding: 18px;
-    border-radius: 14px;
+    border-radius: 12px;
   }
   .lm-tax-fields,
   .lm-tax-fields--three {
@@ -402,7 +402,7 @@
   border: 1px solid var(--lm-border-default);
   background: var(--lm-surface-primary);
   color: var(--lm-text-secondary);
-  border-radius: 10px;
+  border-radius: 8px;
   font: inherit;
   cursor: pointer;
 }
@@ -446,7 +446,7 @@
 .lm-tax-field input {
   border: 1px solid var(--lm-border-default);
   padding: 10px;
-  border-radius: 7px;
+  border-radius: 8px;
   font: inherit;
   background: var(--lm-surface-primary);
   color: var(--lm-text-primary);
@@ -474,7 +474,7 @@
 }
 .lm-gst-record {
   border: 1px solid var(--lm-border-default);
-  border-radius: 10px;
+  border-radius: 8px;
   padding: 16px;
   margin: 16px 0;
 }

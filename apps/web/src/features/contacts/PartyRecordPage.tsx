@@ -4,6 +4,7 @@
 //! `reads/commercial/get_party`, so the page shows exactly what is stored.
 
 import { useState } from "react";
+import { Pencil, Plus, RotateCcw } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { PageHeader } from "@finops/ui";
 import { Badge, Button, EmptyState, InlineError, Skeleton } from "@finops/ui/primitives";
@@ -22,6 +23,7 @@ import {
 } from "../suite/api";
 import { AddPayeeDialog } from "../suite/AddPayeeDialog";
 import { useCopilotRecord } from "../../app/copilot-context";
+import { HeaderAction } from "../../app/HeaderAction";
 import { getPreferences } from "../../lib/preferences";
 import { stale, workspaceKeys } from "../../lib/query";
 import { Link } from "../../lib/router";
@@ -90,13 +92,12 @@ function Row({ children, actions }: { children: React.ReactNode; actions?: React
 function ReactivateButton({ party }: { party: PartyRecord }) {
   const update = usePartyUpdate(party);
   return (
-    <Button
-      variant="secondary"
+    <HeaderAction
+      icon={RotateCcw}
+      label={update.isPending ? "Reactivating…" : "Reactivate"}
       disabled={update.isPending}
       onClick={() => update.mutate({ status: "ACTIVE" })}
-    >
-      {update.isPending ? "Reactivating…" : "Reactivate"}
-    </Button>
+    />
   );
 }
 
@@ -110,8 +111,6 @@ export function PartyRecordPage({
   const tenant = useActiveTenant();
   const client = useQueryClient();
   const [editor, setEditor] = useState<Editor | null>(null);
-  const listHref = kind === "CUSTOMER" ? "/app/tools/customers" : "/app/tools/vendors";
-  const listLabel = kind === "CUSTOMER" ? "Customers" : "Vendors";
 
   const party = useQuery({
     queryKey: suiteKeys.party(partyId),
@@ -146,30 +145,24 @@ export function PartyRecordPage({
   const header = (
     <PageHeader
       title={p?.display_name ?? (party.error ? "Not found" : "Loading…")}
-      subtitle={p ? p.roles.map((r) => ROLE_LABEL[r]).join(" · ") : undefined}
       actions={
         p && !p.merged_into ? (
-          <div className="flex flex-wrap gap-2">
+          <>
             {p.status === "INACTIVE" ? <ReactivateButton party={p} /> : null}
-            <Button variant="secondary" onClick={() => open({ kind: "details" })}>
-              Edit details
-            </Button>
-          </div>
+            <HeaderAction
+              icon={Pencil}
+              label="Edit details"
+              onClick={() => open({ kind: "details" })}
+            />
+          </>
         ) : undefined
       }
     />
   );
 
-  const back = (
-    <Link href={listHref} className="px-2 text-sm text-accent hover:underline">
-      ← {listLabel}
-    </Link>
-  );
-
   if (party.isPending) {
     return (
       <div className="lm-page">
-        {back}
         {header}
         <div role="status" aria-label="Loading record" className="flex flex-col gap-3">
           <Skeleton className="h-10 w-full" />
@@ -182,7 +175,6 @@ export function PartyRecordPage({
   if (party.error || !p) {
     return (
       <div className="lm-page">
-        {back}
         {header}
         <InlineError
           message={queryError(party.error)}
@@ -202,7 +194,6 @@ export function PartyRecordPage({
 
   return (
     <div className="lm-page">
-      {back}
       {header}
       <div className="mt-6 flex max-w-reading flex-col gap-12 px-2">
         {p.merged_into ? (
@@ -210,14 +201,13 @@ export function PartyRecordPage({
             role="status"
             className="m-0 border border-border-strong p-4 text-sm text-text rounded-md"
           >
-            This record was merged into{" "}
+            Merged into{" "}
             <Link
               href={recordHref(kind, p.merged_into.party_id)}
               className="font-medium text-accent hover:underline"
             >
               {p.merged_into.display_name}
             </Link>
-            . Open that record to make changes.
           </p>
         ) : null}
 
@@ -319,6 +309,7 @@ export function PartyRecordPage({
                 variant="secondary"
                 onClick={() => open({ kind: "channel", channelKind: "EMAIL" })}
               >
+                <Plus aria-hidden="true" />
                 Add email
               </Button>
               <Button
@@ -326,6 +317,7 @@ export function PartyRecordPage({
                 variant="secondary"
                 onClick={() => open({ kind: "channel", channelKind: "PHONE" })}
               >
+                <Plus aria-hidden="true" />
                 Add phone
               </Button>
             </>
@@ -362,7 +354,7 @@ export function PartyRecordPage({
                           open({
                             kind: "remove",
                             title: `Remove ${c.channel === "EMAIL" ? "email address" : "phone number"}?`,
-                            description: `${c.channel_value} is removed from this record. Documents already issued keep what they were sent to.`,
+                            description: `${c.channel_value} is removed from this record.`,
                             patch: { remove_channel_ids: [c.channel_id] },
                           })
                         }
@@ -388,6 +380,7 @@ export function PartyRecordPage({
           title="Addresses"
           actions={
             <Button size="compact" variant="secondary" onClick={() => open({ kind: "address" })}>
+              <Plus aria-hidden="true" />
               Add address
             </Button>
           }
@@ -420,7 +413,7 @@ export function PartyRecordPage({
                               open({
                                 kind: "remove",
                                 title: "Remove this address?",
-                                description: `${a.line1} is removed from this record. Issued documents keep the address they were issued with.`,
+                                description: `${a.line1} is removed from this record.`,
                                 patch: { remove_address_ids: [a.address_id] },
                               })
                             }
@@ -456,6 +449,7 @@ export function PartyRecordPage({
           title="Tax numbers"
           actions={
             <Button size="compact" variant="secondary" onClick={() => open({ kind: "tax" })}>
+              <Plus aria-hidden="true" />
               Add tax number
             </Button>
           }
@@ -485,7 +479,7 @@ export function PartyRecordPage({
                           open({
                             kind: "remove",
                             title: "Remove this tax number?",
-                            description: `${t.identity_value} is removed from this record. Issued documents keep the number they were issued with.`,
+                            description: `${t.identity_value} is removed from this record.`,
                             patch: {
                               remove_tax_identities: [
                                 { jurisdiction: t.jurisdiction, identity_type: t.identity_type },
@@ -519,6 +513,7 @@ export function PartyRecordPage({
             title="Bank details"
             actions={
               <Button size="compact" variant="secondary" onClick={() => open({ kind: "bank" })}>
+                <Plus aria-hidden="true" />
                 Add bank details
               </Button>
             }
@@ -535,7 +530,7 @@ export function PartyRecordPage({
                 }
               />
             ) : (banks.data ?? []).length === 0 ? (
-              <EmptyState message="No bank details yet. Payments to this party need one." />
+              <EmptyState message="No bank details yet." />
             ) : (
               <ul className="m-0 flex list-none flex-col p-0">
                 {(banks.data ?? []).map((b) => (

@@ -164,11 +164,6 @@ export function SalesOrderDialog({ open, onOpenChange, onSaved, draft }: Props):
         <DialogContent
           size="lg"
           title={editing ? "Edit sales order" : "New sales order"}
-          description={
-            editing
-              ? "Changing a draft replaces its terms and lines."
-              : "It is saved as a draft. You confirm it from the order page."
-          }
           footer={
             <>
               <DialogClose asChild>
@@ -234,11 +229,7 @@ export function SalesOrderDialog({ open, onOpenChange, onSaved, draft }: Props):
                     />
                   )}
                 </Field>
-                <Field
-                  label="Delivery wanted by"
-                  help="Optional."
-                  error={submitted ? errors.requestedDate : null}
-                >
+                <Field label="Delivery wanted by" error={submitted ? errors.requestedDate : null}>
                   {(c) => (
                     <Input
                       {...c}
@@ -250,27 +241,20 @@ export function SalesOrderDialog({ open, onOpenChange, onSaved, draft }: Props):
                     />
                   )}
                 </Field>
-                <Field
-                  label="Customer's reference"
-                  help="Optional. Each reference can be used once per customer."
-                  error={submitted ? errors.reference : null}
-                >
+                <Field label="Customer's reference" error={submitted ? errors.reference : null}>
                   {(c) => (
                     <Input
                       {...c}
                       value={reference}
                       maxLength={ORDER_REF_MAX}
                       autoComplete="off"
+                      placeholder="Unique per customer"
                       disabled={locked}
                       onChange={(e) => setReference(e.target.value)}
                     />
                   )}
                 </Field>
-                <Field
-                  label="Warehouse"
-                  help="Optional. Needed to reserve stock. You can still deliver from another warehouse."
-                  error={submitted ? errors.warehouse : null}
-                >
+                <Field label="Warehouse" error={submitted ? errors.warehouse : null}>
                   {(c) => (
                     <Select
                       {...c}
@@ -293,14 +277,9 @@ export function SalesOrderDialog({ open, onOpenChange, onSaved, draft }: Props):
                   disabled={locked}
                   onChange={(e) => setReserveStock(e.target.checked)}
                 />
-                <span className="flex flex-col">
-                  <span className="font-medium">Reserve stock when the order is confirmed</span>
-                  <span className="text-xs text-text-3">
-                    Holds the stock lines at the warehouse so it cannot be sold twice.
-                  </span>
-                </span>
+                <span className="font-medium">Reserve stock when the order is confirmed</span>
               </label>
-              <Field label="Note" help="Optional." error={submitted ? errors.memo : null}>
+              <Field label="Note" error={submitted ? errors.memo : null}>
                 {(c) => (
                   <Textarea
                     {...c}
@@ -332,7 +311,6 @@ export function SalesOrderDialog({ open, onOpenChange, onSaved, draft }: Props):
                       <ItemPicker
                         value={line.item}
                         disabled={locked}
-                        help="Optional. Fills the description, unit and price."
                         onChange={(choice) =>
                           setLines((prev) =>
                             prev.map((l) =>
@@ -384,7 +362,7 @@ export function SalesOrderDialog({ open, onOpenChange, onSaved, draft }: Props):
                             />
                           )}
                         </Field>
-                        <Field label="Unit" help="For example EA or KG." error={lineErrors?.uom}>
+                        <Field label="Unit" error={lineErrors?.uom}>
                           {(c) => (
                             <Input
                               {...c}
@@ -412,13 +390,14 @@ export function SalesOrderDialog({ open, onOpenChange, onSaved, draft }: Props):
                             />
                           )}
                         </Field>
-                        <Field label="Discount (%)" help="Optional." error={lineErrors?.discount}>
+                        <Field label="Discount (%)" error={lineErrors?.discount}>
                           {(c) => (
                             <Input
                               {...c}
                               inputMode="decimal"
                               value={line.discount}
                               autoComplete="off"
+                              placeholder="0 to 100"
                               disabled={locked}
                               className="tabular-nums"
                               onChange={(e) => update(line.rowId, { discount: e.target.value })}
@@ -427,9 +406,7 @@ export function SalesOrderDialog({ open, onOpenChange, onSaved, draft }: Props):
                         </Field>
                       </div>
                       {line.stock ? (
-                        <p className="m-0 text-xs text-text-3">
-                          Tracked in stock. It is delivered from a warehouse.
-                        </p>
+                        <p className="m-0 text-xs text-text-3">Tracked in stock</p>
                       ) : null}
                       {amount ? (
                         <p className="m-0 text-right text-sm text-text-2">
@@ -473,9 +450,7 @@ export function SalesOrderDialog({ open, onOpenChange, onSaved, draft }: Props):
                 }
               />
             ) : null}
-            {noBook ? (
-              <InlineError message="This workspace has no accounting book yet, so orders cannot be saved." />
-            ) : null}
+            {noBook ? <InlineError message="No accounting book yet." /> : null}
             {error ? <InlineError message={error} /> : null}
           </form>
         </DialogContent>

@@ -77,11 +77,10 @@ describe("status in words", () => {
     "CANCELLED",
   ];
 
-  it("gives every status a label, an icon name and a sentence, never the raw code", () => {
+  it("gives every status a label and an icon name, never the raw code", () => {
     for (const lifecycle of ALL) {
       const view = lifecycleView(lifecycle);
       expect(view.label).not.toMatch(/_|[A-Z]{3}/);
-      expect(view.summary.length).toBeGreaterThan(10);
       expect(view.icon).toBeTruthy();
     }
   });
@@ -117,8 +116,8 @@ describe("status in words", () => {
   });
 
   it("says what cancelling does for a part-received order and for one with nothing received", () => {
-    expect(cancelConsequence("PARTIALLY_RECEIVED")).toMatch(/already been received stays received/);
-    expect(cancelConsequence("DRAFT")).toMatch(/Nothing has been received/);
+    expect(cancelConsequence("PARTIALLY_RECEIVED")).toMatch(/not yet received/);
+    expect(cancelConsequence("DRAFT")).toMatch(/whole order is cancelled/);
   });
 
   it("names history events and falls back to a plain word", () => {

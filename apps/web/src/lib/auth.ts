@@ -53,10 +53,15 @@ export function rememberAuthReturnPath(value: string): void {
   if (path) sessionStorage.setItem(returnKey, path);
 }
 
-export function consumeAuthReturnPath(fallback = "/app/onboarding"): string {
+const chooseWorkspacePath = "/app/choose-workspace";
+
+/** Where a finished sign-in lands. Onboarding is never a destination in itself:
+ * the workspace choice sends only an account with no workspace on to it. */
+export function consumeAuthReturnPath(fallback = chooseWorkspacePath): string {
   const path = safeAuthReturnPath(sessionStorage.getItem(returnKey));
   sessionStorage.removeItem(returnKey);
-  return path ?? safeAuthReturnPath(fallback) ?? "/app/onboarding";
+  const destination = path ?? safeAuthReturnPath(fallback) ?? chooseWorkspacePath;
+  return /^\/app\/onboarding(?:\/|$|[?#])/.test(destination) ? chooseWorkspacePath : destination;
 }
 
 export function readAccessToken(): string | null {

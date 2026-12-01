@@ -5,6 +5,7 @@
 
 import { useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
+import { Plus } from "lucide-react";
 import { PageHeader } from "@finops/ui";
 import {
   Button,
@@ -21,6 +22,7 @@ import {
   type PickerItem,
 } from "@finops/ui/primitives";
 
+import { HeaderAction } from "../../app/HeaderAction";
 import { displayMoney } from "../../lib/finance";
 import { stale } from "../../lib/query";
 import { Link, navigate } from "../../lib/router";
@@ -144,9 +146,10 @@ function OrdersList({
       />
     ) : (
       <EmptyState
-        message="No purchase orders yet. Create one to order from a vendor."
+        message="No purchase orders yet."
         action={
           <Button variant="primary" onClick={onNew}>
+            <Plus aria-hidden="true" />
             New purchase order
           </Button>
         }
@@ -211,12 +214,14 @@ export function PurchasesPage(): React.JSX.Element {
     <div className="lm-page">
       <PageHeader
         title="Purchases"
-        subtitle="Orders to your vendors, and requests to buy."
         actions={
           tab === "orders" && !knownEmpty ? (
-            <Button variant="primary" onClick={() => setCreating(true)}>
-              New purchase order
-            </Button>
+            <HeaderAction
+              icon={Plus}
+              label="New purchase order"
+              primary
+              onClick={() => setCreating(true)}
+            />
           ) : null
         }
       />

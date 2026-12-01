@@ -225,10 +225,9 @@ function AdjustValueDialog({
         }
       >
         <p className="m-0 text-sm text-text-2">
-          This cannot be undone. The stock leaves {warehouseLabel} and{" "}
-          <span className="tabular-nums">{formatMoney(negate(outcome.valueChange))}</span> is posted
-          to {offset ? `${offset.account_number} ${offset.account_name}` : "the adjustment account"}
-          . To bring stock back later you would have to receive it again.
+          This cannot be undone:{" "}
+          <span className="tabular-nums">{formatMoney(negate(outcome.valueChange))}</span> posts to{" "}
+          {offset ? `${offset.account_number} ${offset.account_name}` : "the adjustment account"}.
         </p>
         <p className="m-0 text-sm text-text-2">
           Dated <span className="whitespace-nowrap tabular-nums">{date}</span>. Reason:{" "}
@@ -241,11 +240,7 @@ function AdjustValueDialog({
   return (
     <MovementDialog
       title={writeOff ? "Write off stock" : "Revalue stock"}
-      description={
-        writeOff
-          ? `${item.name}, ${item.sku}. Remove stock that is lost, damaged or expired.`
-          : `${item.name}, ${item.sku}. Change what the stock on hand is worth. The quantity stays the same.`
-      }
+      description={`${item.name}, ${item.sku}`}
       formId="adjust-stock-form"
       submitLabel={writeOff ? "Review write-off" : "Post revaluation"}
       submitVariant={writeOff ? "secondary" : "primary"}
@@ -260,21 +255,21 @@ function AdjustValueDialog({
       {setup.failed ? <SetupFailed onRetry={setup.retry} /> : null}
       {blocked ? (
         <CannotMove
-          message="Stock cannot move until you choose how it is valued."
+          message="Choose a costing method first."
           actionLabel="Open warehouses"
           onAction={() => navigate(WAREHOUSES_PATH)}
         />
       ) : null}
       {noAccount ? (
         <CannotMove
-          message="No stock adjustment account is set for this workspace or this item, so this has nowhere to post."
+          message="No stock adjustment account set."
           actionLabel="Open warehouses"
           onAction={() => navigate(WAREHOUSES_PATH)}
         />
       ) : null}
       {noWarehouse ? (
         <CannotMove
-          message="There is no active warehouse holding this stock."
+          message="No active warehouse."
           actionLabel="Open warehouses"
           onAction={() => navigate(WAREHOUSES_PATH)}
         />
@@ -294,11 +289,6 @@ function AdjustValueDialog({
       <Field
         label={writeOff ? `Quantity to write off (${item.base_uom})` : "Change in value"}
         required
-        help={
-          writeOff
-            ? "Written off at the current unit cost."
-            : "A plus amount adds value and a minus amount takes it off."
-        }
         error={submitted ? (errors.amount ?? problem) : null}
       >
         {(c) => (
@@ -307,21 +297,13 @@ function AdjustValueDialog({
             value={amount}
             inputMode="decimal"
             autoComplete="off"
+            placeholder={writeOff ? undefined : "Minus lowers value"}
             className="tabular-nums"
             onChange={(e) => setAmount(e.target.value)}
           />
         )}
       </Field>
-      <Field
-        label="Reason"
-        required
-        help={
-          offset
-            ? `Written on the journal entry, which posts to ${offset.account_number} ${offset.account_name}.`
-            : undefined
-        }
-        error={submitted ? errors.reason : null}
-      >
+      <Field label="Reason" required error={submitted ? errors.reason : null}>
         {(c) => (
           <Input
             {...c}

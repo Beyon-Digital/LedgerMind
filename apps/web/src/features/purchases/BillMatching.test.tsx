@@ -285,11 +285,7 @@ describe("Match to purchase order", () => {
     expect(await screen.findByRole("combobox", { name: /Order line/ })).toHaveTextContent(
       "Widgets · 6 EA to bill",
     );
-    expect(
-      screen.getByText(
-        "The tolerance is 5% on price and 0% on quantity. A line outside it waits for an approver.",
-      ),
-    ).toBeInTheDocument();
+    expect(screen.getByText("Tolerance: 5% price, 0% quantity")).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/l-widgets|bl-1|cat-widget/);
   });
 
@@ -312,11 +308,7 @@ describe("Match to purchase order", () => {
   it("says in words how a bill's price and quantity differ from the order, inside the tolerance", async () => {
     billLines = [billLine({ unit_price: "12.9000" })];
     mount(dialog());
-    expect(
-      await screen.findByText(
-        "The bill charges 12.90 a unit against 12.50 on the order, more by 0.4 (3.2%).",
-      ),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Price 12.90, order 12.50: +0.4 (3.2%)")).toBeInTheDocument();
     expect(screen.getByText("Receipts fund all 6 billed.")).toBeInTheDocument();
     expect(screen.getByText("Inside the tolerance")).toBeInTheDocument();
     expect(screen.queryByText(/will wait for an approver/)).toBeNull();
@@ -326,20 +318,14 @@ describe("Match to purchase order", () => {
     billLines = [billLine({ unit_price: "14.0000" })];
     mount(dialog());
     expect(await screen.findByText("Outside the tolerance")).toBeInTheDocument();
-    expect(
-      screen.getByText(/A line is outside the tolerance, so this match will wait for an approver/),
-    ).toBeInTheDocument();
+    expect(screen.getByText("This match will wait for an approver.")).toBeInTheDocument();
     expect(sent).toHaveLength(0);
   });
 
   it("says when there is no tolerance policy, so every difference waits", async () => {
     policy = null;
     mount(dialog());
-    expect(
-      await screen.findByText(
-        "No tolerance is set for this book, so any difference from the order waits for an approver.",
-      ),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("No tolerance set")).toBeInTheDocument();
   });
 
   it("sends the matched lines two-way and tells the person the bill is inside the tolerance", async () => {
@@ -354,11 +340,7 @@ describe("Match to purchase order", () => {
       bill_id: "b-1",
       lines: [{ bill_line_id: "bl-1", po_line_id: "l-widgets", mode: "TWO_WAY", allocations: [] }],
     });
-    await waitFor(() =>
-      expect(onDone).toHaveBeenCalledWith(
-        "The bill is matched to the order and is inside the tolerance.",
-      ),
-    );
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith("Bill matched."));
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
@@ -368,11 +350,7 @@ describe("Match to purchase order", () => {
     mount(dialog({ onDone }));
     await screen.findByText("Receipts fund all 6 billed.");
     await userEvent.click(screen.getByRole("button", { name: "Match bill" }));
-    await waitFor(() =>
-      expect(onDone).toHaveBeenCalledWith(
-        "The bill is matched, but a line is outside the tolerance. An approver has to approve or reject the match before the bill can be posted.",
-      ),
-    );
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith("Bill matched, waiting for approval."));
   });
 
   it("matches three-way against named receipt lines with exact quantities", async () => {
@@ -393,7 +371,7 @@ describe("Match to purchase order", () => {
     await choose(/How to check it/, /Three-way/);
     await userEvent.type(await screen.findByLabelText(/Receipt GRN-1/), "2");
     await userEvent.type(screen.getByLabelText(/Receipt GRN-2/), "4");
-    expect(screen.getByText("2 left to bill, of 2 received.")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Up to 2")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Match bill" }));
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]?.payload).toEqual({
@@ -418,12 +396,10 @@ describe("Match to purchase order", () => {
     await screen.findByText("Receipts fund all 4 billed.");
     await choose(/How to check it/, /Three-way/);
     await userEvent.type(await screen.findByLabelText(/Receipt GRN-1/), "6");
-    expect(
-      await screen.findByText("Receipts fund 6, which is 2 more than the 4 billed (50% over)."),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Receipts fund 6, billed 4 (50% over).")).toBeInTheDocument();
     expect(screen.getByText("Outside the tolerance")).toBeInTheDocument();
     expect(screen.queryByText("Inside the tolerance")).toBeNull();
-    expect(screen.getByText(/this match will wait for an approver/)).toBeInTheDocument();
+    expect(screen.getByText("This match will wait for an approver.")).toBeInTheDocument();
   });
 
   it("says why a three-way entry cannot be sent and sends nothing", async () => {
@@ -497,11 +473,7 @@ describe("Match to purchase order", () => {
   it("says when the vendor has no order with goods received", async () => {
     orders = [order({ lifecycle: "APPROVED" })];
     mount(dialog());
-    expect(
-      await screen.findByText(
-        "This vendor has no purchase order in EUR with goods received. Receive the goods against the order first, then match the bill.",
-      ),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("No EUR orders to match.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Match bill" })).toBeDisabled();
   });
 
@@ -524,9 +496,7 @@ describe("the match on a bill", () => {
 
   it("offers Match to purchase order for a bill that has none", async () => {
     mount(section());
-    expect(
-      await screen.findByText(/This bill is not matched to a purchase order/),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/No purchase order match/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Match to purchase order" }));
     expect(
       await screen.findByRole("dialog", { name: "Match to purchase order" }),
@@ -535,9 +505,7 @@ describe("the match on a bill", () => {
 
   it("does not offer a match once the bill is posted", async () => {
     mount(section("POSTED"));
-    expect(
-      await screen.findByText("This bill was not matched to a purchase order."),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("No purchase order match.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Match to purchase order" })).toBeNull();
   });
 
@@ -565,11 +533,7 @@ describe("the match on a bill", () => {
     matches = [matchRow({ status: "PENDING_TOLERANCE", breach_count: 1 })];
     mount(section("APPROVED"));
     expect(await screen.findByText("Waiting for a decision")).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        /One line is outside the tolerance, so this match waits for an approver\. The bill cannot be posted until the match is approved or rejected\./,
-      ),
-    ).toBeInTheDocument();
+    expect(screen.getByText("One line is outside the tolerance.")).toBeInTheDocument();
     expect(await screen.findByText("Outside the tolerance")).toBeInTheDocument();
   });
 
@@ -591,7 +555,7 @@ describe("the match on a bill", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Reject match" }));
     const confirm = within(await screen.findByRole("dialog"));
     expect(confirm.getByText("Reject the match on bill INV-77?")).toBeInTheDocument();
-    expect(confirm.getByText("You cannot undo this.")).toBeInTheDocument();
+    expect(confirm.getByText("This bill cannot be matched again.")).toBeInTheDocument();
     expect(sent).toHaveLength(0);
     await userEvent.type(confirm.getByLabelText("Reason"), "Wrong price");
     await userEvent.click(confirm.getByRole("button", { name: "Reject match" }));
@@ -625,13 +589,12 @@ describe("the match on a bill", () => {
     expect(document.body.textContent).not.toMatch(/match_not_pending/);
   });
 
-  it("says a rejected match took nothing off the order", async () => {
+  it("shows a rejected match with no decision left to make", async () => {
     matches = [matchRow({ status: "REJECTED", breach_count: 1 })];
     mount(section("APPROVED"));
     expect(await screen.findByText("Match rejected")).toBeInTheDocument();
-    expect(
-      screen.getByText("The match was rejected. Nothing on this bill was taken off the order."),
-    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve match" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reject match" })).toBeNull();
   });
 
   it("keeps the page when the match cannot be read and offers a retry", async () => {
@@ -642,9 +605,7 @@ describe("the match on a bill", () => {
     const alert = await screen.findByRole("alert");
     fail = false;
     await userEvent.click(within(alert).getByRole("button", { name: "Try again" }));
-    expect(
-      await screen.findByText(/This bill is not matched to a purchase order/),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/No purchase order match/)).toBeInTheDocument();
   });
 
   it("shows the match lines' own error and a retry", async () => {

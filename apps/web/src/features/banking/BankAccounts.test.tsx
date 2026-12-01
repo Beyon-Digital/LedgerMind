@@ -184,7 +184,7 @@ describe("BankingPage accounts", () => {
     const user = userEvent.setup();
     render(wrap(<BankingPage />));
 
-    expect(await screen.findByText("You have not opened a bank account yet.")).toBeInTheDocument();
+    expect(await screen.findByText("No bank accounts yet")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Open account" })).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "Import statement" })).not.toBeInTheDocument();
     expect(screen.queryByText(/chart of accounts/i)).not.toBeInTheDocument();

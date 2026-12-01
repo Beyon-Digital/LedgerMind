@@ -144,6 +144,8 @@ export function useResolveProposal(runId: string | null) {
     void queryClient.invalidateQueries({
       queryKey: workspaceKeys.copilotRun(runId ?? "none", t),
     });
+    // The chat keeps the proposal, now showing how it was decided.
+    void queryClient.invalidateQueries({ queryKey: workspaceKeys.copilotConversations(t) });
     // A decided draft is no longer waiting in Needs you, and the bell counts one less.
     void queryClient.invalidateQueries({ queryKey: workspaceKeys.needsYou(t) });
     void queryClient.invalidateQueries({ queryKey: workspaceKeys.inboxState(t) });

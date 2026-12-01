@@ -1,8 +1,9 @@
 import { useEffect, useSyncExternalStore } from "react";
 
+import { ChooseWorkspacePage } from "../features/workspace/ChooseWorkspacePage";
 import { readAccessToken } from "../lib/auth";
 import { subscribeSession } from "../lib/auth-session";
-import { navigate, usePathname } from "../lib/router";
+import { replace, usePathname } from "../lib/router";
 import { isLocalRuntime } from "../lib/runtime-config";
 import { AppShell } from "./AppShell";
 import {
@@ -17,8 +18,9 @@ import {
 import { RoutePage } from "./routes";
 
 function Redirect({ to }: { to: string }): null {
+  // Replaced, not pushed: Back must not land on an address that sends it on again.
   useEffect(() => {
-    navigate(to);
+    replace(to);
   }, [to]);
   return null;
 }
@@ -34,6 +36,9 @@ export function App(): React.JSX.Element {
     if (path === "/app/sign-in") return <SignInPage />;
     if (path === "/app/verify-code") return <VerifyCodePage />;
     return <SignInGate />;
+  }
+  if (path === "/app/choose-workspace") {
+    return isLocalRuntime() ? <Redirect to="/app/ask" /> : <ChooseWorkspacePage />;
   }
   if (path === "/app/onboarding") {
     // Local mode is single-tenant: the workspace is provisioned at boot, so

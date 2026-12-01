@@ -266,9 +266,7 @@ describe("TurnaroundPage", () => {
       within(list).getByText("12 on hand, less 2 reserved, less 4 promised to customers."),
     ).toBeTruthy();
     expect(
-      within(list).getByText(
-        /Acme Supplies, last approved price 12\.5000 EUR each\. Lead time 7 days\./,
-      ),
+      within(list).getByText(/Acme Supplies · approved price 12\.5000 EUR · lead time 7 days/),
     ).toBeTruthy();
 
     // The figures of the range, exact and in words.
@@ -276,7 +274,7 @@ describe("TurnaroundPage", () => {
     expect(screen.getByText("93.5 days")).toBeTruthy();
     expect(screen.getByText("300.0000")).toBeTruthy();
     expect(screen.getByText("935.0000")).toBeTruthy();
-    expect(screen.getByText(/From 2026-06-01 to 2026-06-30, 30 days/)).toBeTruthy();
+    expect(screen.getByText("2026-06-01 to 2026-06-30")).toBeTruthy();
 
     // The cycles.
     expect(
@@ -352,14 +350,11 @@ describe("TurnaroundPage", () => {
     mount();
     expect(await screen.findAllByText("Not enough activity")).toHaveLength(2);
     expect(screen.queryByText("0.00")).toBeNull();
-    expect(screen.getByText(/nothing was sold from stock in this range/)).toBeTruthy();
-    expect(screen.getByText("Nothing is at or below its reorder point.")).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Choose an item to set a reorder rule" }),
-    ).toBeTruthy();
-    expect(screen.getByText("No sales order line was completed in this range.")).toBeTruthy();
-    expect(screen.getByText("No purchase order line was completed in this range.")).toBeTruthy();
-    expect(screen.getByText("No stock is on hand, so there is nothing to age.")).toBeTruthy();
+    expect(screen.getByText("Nothing to reorder.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Set a reorder rule" })).toBeTruthy();
+    expect(screen.getByText("No completed sales lines.")).toBeTruthy();
+    expect(screen.getByText("No completed purchase lines.")).toBeTruthy();
+    expect(screen.getByText("No stock is on hand.")).toBeTruthy();
   });
 
   it("lists a rule that could not be judged, with what to do, never skipping it", async () => {
@@ -412,8 +407,7 @@ describe("TurnaroundPage", () => {
     const dialog = await screen.findByRole("dialog", { name: "New purchase order" });
     // The catalog entry of the stock item was looked up by its code.
     expect(reads("/commercial/list_catalog_items")[0]?.url.searchParams.get("q")).toBe("WID-1");
-    expect(within(dialog).getByText(/For Widget at Main warehouse\./)).toBeTruthy();
-    expect(within(dialog).getByText(/nothing is sent to the vendor/)).toBeTruthy();
+    expect(within(dialog).getByText("For Widget at Main warehouse")).toBeTruthy();
     // The vendor, the quantity, the unit and the approved price are filled in.
     expect(within(dialog).getByText("Acme Supplies")).toBeTruthy();
     expect((within(dialog).getByLabelText(/^Quantity/) as HTMLInputElement).value).toBe("24");
@@ -422,9 +416,7 @@ describe("TurnaroundPage", () => {
     expect((within(dialog).getByLabelText(/^Description/) as HTMLInputElement).value).toBe(
       "Widget",
     );
-    expect(
-      within(dialog).getByText("Tracked in stock. The stock account comes from the item."),
-    ).toBeTruthy();
+    expect(within(dialog).getByText("Tracked in stock")).toBeTruthy();
 
     await user.click(within(dialog).getByRole("button", { name: "Create order" }));
     await waitFor(() =>

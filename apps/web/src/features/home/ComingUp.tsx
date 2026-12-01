@@ -75,7 +75,6 @@ export function ComingRow({ item }: { item: ComingUpItem }): React.JSX.Element {
 
 export function ComingUp(): React.JSX.Element {
   const query = useComingUp();
-  const { handDocument } = useHandToCopilot();
   const items = query.data?.items ?? [];
   return (
     <section aria-labelledby="coming-up-title" className="flex flex-col gap-4">
@@ -97,14 +96,7 @@ export function ComingUp(): React.JSX.Element {
           <Skeleton className="h-12 w-full" />
         </div>
       ) : items.length === 0 ? (
-        <EmptyState
-          message={`Nothing is due in the next ${COMING_UP_DAYS} days.`}
-          action={
-            <Button size="compact" onClick={handDocument}>
-              Hand Copilot a document
-            </Button>
-          }
-        />
+        <EmptyState message={`Nothing due in ${COMING_UP_DAYS} days.`} />
       ) : (
         <div className="flex flex-col gap-4">
           {groupByDay(items).map((group) => (

@@ -156,9 +156,7 @@ describe("WarehousesPage", () => {
   it("explains an empty list in one sentence with one action", async () => {
     warehouses = () => page([]);
     mount();
-    expect(
-      await screen.findByText("No warehouses yet. Create one to start recording stock."),
-    ).toBeTruthy();
+    expect(await screen.findByText("No warehouses yet.")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "New warehouse" })).toHaveLength(1);
   });
 
@@ -293,7 +291,7 @@ describe("the costing method chooser", () => {
   it("shows the chosen method and no chooser once one is active", async () => {
     mount();
     await screen.findByText("Main warehouse");
-    expect(await screen.findByText(/Stock is valued by weighted average/)).toBeTruthy();
+    expect(await screen.findByText(/Weighted average from/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Set costing method" })).toBeNull();
   });
 

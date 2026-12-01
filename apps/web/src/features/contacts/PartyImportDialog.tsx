@@ -5,6 +5,7 @@
 
 import { useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Download } from "lucide-react";
 import {
   Badge,
   Button,
@@ -61,7 +62,7 @@ function describe(item: ImportPreviewItem): string {
       ? `Already up to date: ${item.matched_name ?? item.name}`
       : `Changes ${item.matched_name ?? item.name}: ${item.changes.join(", ")}`;
   }
-  if (item.action === "create") return item.warnings.join(" ") || "Creates a new record.";
+  if (item.action === "create") return item.warnings.join(" ");
   return item.errors.join(" ");
 }
 
@@ -149,13 +150,6 @@ export function PartyImportDialog({
         <DialogContent
           size="lg"
           title="Import from a CSV file"
-          description={
-            step.name === "file"
-              ? "You review every row before anything is saved."
-              : step.name === "preview"
-                ? "Nothing is saved until you import."
-                : undefined
-          }
           footer={
             step.name === "done" ? (
               <Button variant="primary" onClick={() => close(false)}>
@@ -217,18 +211,15 @@ export function PartyImportDialog({
                   }}
                 />
               </label>
-              <p className="m-0 text-sm text-text-2">
-                One party per row, up to 500 rows. Only a name is required. A blank cell never
-                overwrites a saved value.
-              </p>
               <div>
                 <Button variant="ghost" size="compact" onClick={downloadTemplate}>
+                  <Download aria-hidden="true" />
                   Download a template
                 </Button>
               </div>
               {preview.isPending ? (
                 <p role="status" className="m-0 text-sm text-text-2">
-                  Checking the file…
+                  Checking…
                 </p>
               ) : null}
             </div>
@@ -284,7 +275,9 @@ export function PartyImportDialog({
                           </Badge>
                           <span className="text-xs text-text-3">Row {item.row}</span>
                         </div>
-                        <span className="text-xs text-text-2">{describe(item)}</span>
+                        {describe(item) ? (
+                          <span className="text-xs text-text-2">{describe(item)}</span>
+                        ) : null}
                       </div>
                     </li>
                   );
@@ -299,8 +292,7 @@ export function PartyImportDialog({
               <span className="tabular-nums">{step.result.updated}</span>
               {step.result.unchanged > 0 ? (
                 <>
-                  ; <span className="tabular-nums">{step.result.unchanged}</span> were already up to
-                  date
+                  ; <span className="tabular-nums">{step.result.unchanged}</span> already up to date
                 </>
               ) : null}
               .

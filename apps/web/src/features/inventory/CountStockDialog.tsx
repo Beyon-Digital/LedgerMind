@@ -166,7 +166,7 @@ export function CountStockDialog({
   return (
     <MovementDialog
       title="Count stock"
-      description={`${item.name}, ${item.sku}. Enter what you counted on the shelf.`}
+      description={`${item.name}, ${item.sku}`}
       formId="count-stock-form"
       submitLabel="Post count"
       pendingLabel="Posting…"
@@ -188,21 +188,21 @@ export function CountStockDialog({
       {setup.failed ? <SetupFailed onRetry={setup.retry} /> : null}
       {blocked ? (
         <CannotMove
-          message="Stock cannot move until you choose how it is valued."
+          message="Choose a costing method first."
           actionLabel="Open warehouses"
           onAction={() => navigate(WAREHOUSES_PATH)}
         />
       ) : null}
       {noAccount ? (
         <CannotMove
-          message="No stock adjustment account is set for this workspace or this item, so a count has nowhere to post."
+          message="No stock adjustment account set."
           actionLabel="Open warehouses"
           onAction={() => navigate(WAREHOUSES_PATH)}
         />
       ) : null}
       {noWarehouse ? (
         <CannotMove
-          message="There is no active warehouse to count."
+          message="No active warehouse."
           actionLabel="Open warehouses"
           onAction={() => navigate(WAREHOUSES_PATH)}
         />
@@ -222,11 +222,6 @@ export function CountStockDialog({
       <Field
         label={`Counted quantity (${item.base_uom})`}
         required
-        help={
-          offset
-            ? `The difference posts to ${offset.account_number} ${offset.account_name}.`
-            : undefined
-        }
         error={submitted ? errors.counted : null}
       >
         {(c) => (
@@ -254,13 +249,7 @@ export function CountStockDialog({
       <Preview
         balance={balance}
         rows={rows}
-        note={
-          matches
-            ? "The count matches the balance, so there is nothing to post."
-            : zeroCost
-              ? "This stock has no unit cost yet, so the count adds it at zero cost. To add stock at a price, receive it instead."
-              : null
-        }
+        note={matches ? "Count matches the balance." : zeroCost ? "Adds stock at zero cost." : null}
       />
     </MovementDialog>
   );

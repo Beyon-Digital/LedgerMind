@@ -73,7 +73,7 @@ function SourceContent({ binding, tenant }: { binding: DocumentSourceBinding; te
   if (!url || !source.data)
     return (
       <Text variant="small" role="status">
-        Loading the original document…
+        Loading…
       </Text>
     );
   const mime = source.data.contentType.split(";")[0]?.trim().toLowerCase() ?? "";
@@ -87,7 +87,7 @@ function SourceContent({ binding, tenant }: { binding: DocumentSourceBinding; te
           height="480"
           aria-label="Original PDF"
         >
-          <Text variant="small">Use Download original to view this PDF.</Text>
+          <Text variant="small">Preview unavailable</Text>
         </object>
       ) : /^image\/(png|jpeg|webp|gif|bmp)$/.test(mime) ? (
         <img
@@ -96,7 +96,7 @@ function SourceContent({ binding, tenant }: { binding: DocumentSourceBinding; te
           style={{ width: "100%", maxHeight: 480, objectFit: "contain" }}
         />
       ) : (
-        <Text variant="small">Download the original to view this file type.</Text>
+        <Text variant="small">Preview unavailable</Text>
       )}
       <a href={url} download={source.data.name}>
         Download original

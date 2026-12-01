@@ -154,5 +154,5 @@ it("shares the 100-entry limit with invoice records", () => {
   expect(add).toBeDisabled();
   fireEvent.click(add);
   expect(change).not.toHaveBeenCalled();
-  expect(screen.getByText("This draft already has 100 invoice and advance entries.")).toBeVisible();
+  expect(screen.getByText("Draft limit of 100 entries reached")).toBeVisible();
 });

@@ -58,14 +58,10 @@ export function BillApprovedPage({ billId }: { billId: string }): React.JSX.Elem
 
   return (
     <div className="lm-page">
-      <PageHeader
-        title="Bill approved"
-        subtitle="On the books — approval is not settlement."
-        actions={<Badge tone="success">{bill.lifecycle}</Badge>}
-      />
+      <PageHeader title="Bill approved" actions={<Badge tone="success">{bill.lifecycle}</Badge>} />
       <div className="lm-grid-2">
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <CardShell title="Approved bill" subtitle={bill.document_number ?? undefined}>
+          <CardShell title="Approved bill">
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               {[
                 ["Vendor reference", bill.vendor_reference],
@@ -96,10 +92,7 @@ export function BillApprovedPage({ billId }: { billId: string }): React.JSX.Elem
               </div>
             </div>
           </CardShell>
-          <CardShell
-            title="Payment schedule"
-            subtitle="Due dates and states from the posted schedule"
-          >
+          <CardShell title="Payment schedule">
             {schedule.isLoading ? (
               <Text variant="small" color="tertiary">
                 Loading schedule…
@@ -113,7 +106,7 @@ export function BillApprovedPage({ billId }: { billId: string }): React.JSX.Elem
               />
             ) : rows.length === 0 ? (
               <Text variant="small" color="tertiary">
-                No schedule yet — the payable materialises on the next projection pass.
+                No schedule yet.
               </Text>
             ) : (
               rows.map((row) => (
@@ -150,19 +143,11 @@ export function BillApprovedPage({ billId }: { billId: string }): React.JSX.Elem
           </CardShell>
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <CardShell title="What's next" subtitle="This lane stops at approval">
-            <div className="lm-form">
-              <Text variant="small" color="secondary">
-                Paying a bill is a separate, guarded step — the payments lane handles bank runs,
-                allocations, and releases.
-              </Text>
-              <div className="lm-sticky-cta">
-                <Button icon="wallet" onClick={() => navigate("/app/money/payments")}>
-                  Go to payments
-                </Button>
-              </div>
-            </div>
-          </CardShell>
+          <div className="lm-sticky-cta">
+            <Button icon="wallet" onClick={() => navigate("/app/money/payments")}>
+              Go to payments
+            </Button>
+          </div>
           {bill.evidence_id ? (
             <Surface tone="secondary" radius="md" style={{ padding: 12 }}>
               <Button

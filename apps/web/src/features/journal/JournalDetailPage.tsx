@@ -5,7 +5,6 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { Badge, Button, CardShell, MoneyText, Text } from "@finops/ui";
-import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import {
@@ -62,11 +61,11 @@ export function JournalDetailPage({ id }: { id: string }): React.JSX.Element {
   const j = journal.data;
   const recorded = !commandId ? (
     <Text variant="small" color="secondary">
-      Unavailable — no posting command receipt.
+      Unavailable
     </Text>
   ) : receipt.isPending ? (
     <Text variant="small" color="secondary" role="status">
-      Loading posting receipt…
+      Loading…
     </Text>
   ) : receipt.isError ? (
     <div>
@@ -78,18 +77,13 @@ export function JournalDetailPage({ id }: { id: string }): React.JSX.Element {
       </Button>
     </div>
   ) : receipt.data?.completed_at ? (
-    <div>
-      <Text as="div" variant="smallMedium">
-        <time dateTime={receipt.data.completed_at}>{fmtDateTime(receipt.data.completed_at)}</time>
-      </Text>
-      <Text as="div" variant="caption" color="tertiary">
-        Posting command completed
-      </Text>
-    </div>
+    <Text as="div" variant="smallMedium">
+      <time dateTime={receipt.data.completed_at}>{fmtDateTime(receipt.data.completed_at)}</time>
+    </Text>
   ) : (
     <div>
       <Text as="div" variant="small" color="secondary">
-        Completion time unavailable in the posting receipt.
+        Unavailable
       </Text>
       <Button variant="ghost" size="sm" onClick={() => void receipt.refetch()}>
         Refresh posting receipt
@@ -100,14 +94,7 @@ export function JournalDetailPage({ id }: { id: string }): React.JSX.Element {
     <Workbench
       title={j ? `Journal #${j.head_seq}` : "Journal"}
       subtitle={
-        j
-          ? `${j.description || "Committed posting"} · ${fmtDate(j.accounting_date)}`
-          : "Loading journal…"
-      }
-      actions={
-        <Button variant="ghost" onClick={() => navigate("/app/tools/journal")}>
-          ← Journal
-        </Button>
+        j ? `${j.description || "Committed posting"} · ${fmtDate(j.accounting_date)}` : undefined
       }
     >
       {j ? (
@@ -138,7 +125,6 @@ export function JournalDetailPage({ id }: { id: string }): React.JSX.Element {
           void lines.refetch();
         }}
         emptyTitle="No lines"
-        emptyBody="This journal has no posted lines."
         columns={[
           { label: "#", width: "40px", align: "right", render: (l) => String(l.ordinal) },
           { label: "Account", width: "100px", render: (l) => l.account_number },
@@ -162,7 +148,6 @@ export function JournalDetailPage({ id }: { id: string }): React.JSX.Element {
       {commandId ? (
         <TableCard
           title="Command audit"
-          subtitle={`Recorded events for ${shortId(commandId)}`}
           columns={[
             { label: "Phase", width: "110px", render: (a) => titleCase(a.phase) },
             {
@@ -180,7 +165,6 @@ export function JournalDetailPage({ id }: { id: string }): React.JSX.Element {
           error={audit.error ? queryError(audit.error) : null}
           onRetry={() => void audit.refetch()}
           emptyTitle="No audit events"
-          emptyBody="The kernel recorded no audit events for this command."
         />
       ) : null}
       {commandId ? (
@@ -203,7 +187,6 @@ export function JournalDetailPage({ id }: { id: string }): React.JSX.Element {
           error={effects.error ? queryError(effects.error) : null}
           onRetry={() => void effects.refetch()}
           emptyTitle="No effects"
-          emptyBody="This command produced no recorded external effects."
         />
       ) : null}
     </Workbench>

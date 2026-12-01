@@ -1,6 +1,5 @@
 import {
   GST_ITC_CONDITIONS,
-  gstr2bExpectedDate,
   gstSectionsCsv,
   parseGstr2b,
   type GstDraft,
@@ -10,6 +9,7 @@ import {
 import { Button } from "@finops/ui";
 import { accountingApi } from "../../lib/accounting-api";
 import { useEffect, useRef, useState } from "react";
+import { Download } from "lucide-react";
 import { queryError } from "../../lib/ui-hooks";
 export const OUTWARD_LABELS = {
   UNCLASSIFIED: "Choose the sales treatment",
@@ -33,13 +33,7 @@ export function GstTreatmentFields({
   const purchase = r.kind.startsWith("PURCHASE");
   return (
     <details className="lm-tax-card">
-      <summary>
-        {purchase ? "Check credit eligibility" : "Choose the return section"} · additional questions
-      </summary>
-      <p>
-        These answers affect the return schedules. Leave an answer unconfirmed when the evidence is
-        missing.
-      </p>
+      <summary>{purchase ? "Check credit eligibility" : "Choose the return section"}</summary>
       <div className="lm-gst-fields">
         <label>
           {purchase ? "Supplier" : "Customer"} GSTIN
@@ -50,10 +44,11 @@ export function GstTreatmentFields({
           />
         </label>
         <label>
-          Place of supply (2-digit state code)
+          Place of supply
           <input
             value={r.place_of_supply ?? ""}
             maxLength={2}
+            placeholder="2-digit state code"
             onChange={(e) => onChange({ place_of_supply: e.target.value })}
           />
         </label>
@@ -137,10 +132,6 @@ export function GstTreatmentFields({
       {r.currency !== "INR" && (
         <details>
           <summary>Record an evidenced INR valuation</summary>
-          <p>
-            Use the applicable valuation and tax basis. Keep the exchange-rate source with the
-            original.
-          </p>
           <div className="lm-gst-fields">
             {(
               [
@@ -246,14 +237,6 @@ export function Gstr2bImport({
   return (
     <section className="lm-tax-card" aria-label="GSTR-2B matching">
       <h4>Match your purchase bills</h4>
-      <p>
-        Add the GSTR-2B JSON downloaded from GST, or a normalized invoice register. Your GSTIN and
-        month must match.
-      </p>
-      <p>
-        For this month, draft GSTR-2B is normally generated on {gstr2bExpectedDate(input.period)}.
-        If you change IMS actions afterwards, recompute and download the updated statement.
-      </p>
       <label>
         Import GSTR-2B JSON
         <input
@@ -306,7 +289,7 @@ export function Gstr2bImport({
                 onChange({ gstr2b: { ...input.gstr2b!, complete: e.target.checked } })
               }
             />
-            I compared every relevant GSTR-2B table with the original and included all records
+            I compared all relevant GSTR-2B tables and included every record
           </label>
           <Button variant="secondary" onClick={() => onChange({ gstr2b: null })}>
             Remove statement from draft
@@ -345,10 +328,6 @@ export function GstEvidenceSummary({ draft }: { draft: GstDraft }): React.JSX.El
         </>
       )}
       <h4>{credit_eligible ? "Credit after confirmed checks" : "Provisional credit candidates"}</h4>
-      <p>
-        Review these amounts and the unresolved items before submitting a return. Tax offsets are
-        not allocated here.
-      </p>
       {credit_candidate &&
         draft.input.records.some((record) => record.reviewed && !record.excluded) && (
           <dl>
@@ -414,7 +393,6 @@ export function GstOfflineExport({ draft }: { draft: GstDraft }): React.JSX.Elem
   return (
     <section>
       <h4>GST Returns Offline Tool files</h4>
-      <p>{pack.instructions}</p>
       <p>
         Template version {pack.tool_version}. <a href={pack.source_url}>Official tool download</a>
       </p>
@@ -442,6 +420,7 @@ export function GstOfflineExport({ draft }: { draft: GstDraft }): React.JSX.Elem
             setTimeout(() => URL.revokeObjectURL(url), 1000);
           }}
         >
+          <Download aria-hidden="true" size={16} strokeWidth={1.5} />
           Download {file.section.toUpperCase()} CSV · {file.records} records
         </Button>
       ))}

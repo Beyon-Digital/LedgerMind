@@ -4,6 +4,7 @@
 
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Plus } from "lucide-react";
 import {
   Badge,
   Button,
@@ -159,7 +160,6 @@ export function OpenAccountDialog({
     >
       <DialogContent
         title="Open a bank account"
-        description="Register an account so you can import its statements and match activity."
         footer={
           <>
             <DialogClose asChild>
@@ -196,7 +196,7 @@ export function OpenAccountDialog({
               />
             )}
           </Field>
-          <Field label="Institution" help="Optional. The bank or card issuer.">
+          <Field label="Institution">
             {(c) => (
               <Input
                 {...c}
@@ -245,12 +245,7 @@ export function OpenAccountDialog({
               />
             )}
           </Field>
-          <Field
-            label="Ledger account"
-            required
-            help="Asset account in your chart of accounts that this bank account posts to."
-            error={submitted ? errors.ledger : null}
-          >
+          <Field label="Ledger account" required error={submitted ? errors.ledger : null}>
             {(c) => (
               <EntityPicker<AccountItem>
                 {...c}
@@ -258,7 +253,7 @@ export function OpenAccountDialog({
                 onChange={setLedger}
                 search={searchLedger}
                 placeholder="Choose an account"
-                searchPlaceholder="Search by number or name"
+                searchPlaceholder="Search accounts"
                 emptyText="No asset accounts match."
               />
             )}
@@ -324,7 +319,12 @@ export function BankAccountsSection({
         <h2 id="bank-accounts-heading" className="text-xl font-semibold text-text">
           Bank accounts
         </h2>
-        {hasAccounts ? <Button onClick={onOpen}>Open account</Button> : null}
+        {hasAccounts ? (
+          <Button onClick={onOpen}>
+            <Plus aria-hidden="true" />
+            Open account
+          </Button>
+        ) : null}
       </div>
       {loading ? (
         <div className="flex flex-col gap-2" role="status" aria-label="Loading bank accounts">
@@ -348,9 +348,10 @@ export function BankAccountsSection({
         </ul>
       ) : (
         <EmptyState
-          message="You have not opened a bank account yet."
+          message="No bank accounts yet"
           action={
             <Button variant="primary" onClick={onOpen}>
+              <Plus aria-hidden="true" />
               Open account
             </Button>
           }

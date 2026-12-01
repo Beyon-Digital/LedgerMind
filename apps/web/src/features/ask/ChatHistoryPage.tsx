@@ -1,73 +1,77 @@
-import { Button, EmptyState, PageHeader, RecordRow, Spinner, Text } from "@finops/ui";
+import { ChevronRight, SquarePen } from "lucide-react";
+import { PageHeader } from "@finops/ui";
+import { Badge, Button, EmptyState, InlineError, Skeleton } from "@finops/ui/primitives";
 
+import { HeaderAction } from "../../app/HeaderAction";
 import { useCopilotConversations } from "../../lib/copilot-hooks";
-import { navigate } from "../../lib/router";
-import { shortDate } from "../../lib/ui-hooks";
-import { Card, ErrorState } from "../common/States";
+import { Link, navigate } from "../../lib/router";
+import { queryError, shortDate } from "../../lib/ui-hooks";
 
-/** screen.chat-history — workspace layout. The conversations ledger:
- * every Ask thread with its last activity, opening the thread back at /app/ask. */
+/** screen.chat-history: every Copilot thread with its last activity, opening
+ * the thread back at /app/ask. */
 export function ChatHistoryPage(): React.JSX.Element {
   const conversations = useCopilotConversations(50);
   const items = conversations.data?.pages.flatMap((p) => p.conversations) ?? [];
+  const newChat = () => navigate("/app/ask");
 
   return (
-    <div className="lm-page">
+    <div className="font-spec mx-auto flex w-full max-w-reading flex-col gap-6 text-text">
       <PageHeader
         title="Chat history"
-        subtitle="Every Ask conversation — reopen one to keep going."
-        actions={
-          <Button size="sm" icon="sparkles" onClick={() => navigate("/app/ask")}>
-            New conversation
-          </Button>
-        }
+        actions={<HeaderAction icon={SquarePen} label="New chat" onClick={newChat} primary />}
       />
-      {conversations.isLoading ? <Spinner /> : null}
-      {conversations.error ? <ErrorState error={conversations.error} /> : null}
+      {conversations.isLoading ? (
+        <div role="status" aria-label="Loading chats" className="flex flex-col gap-2">
+          <Skeleton className="h-11" />
+          <Skeleton className="h-11" />
+          <Skeleton className="h-11" />
+        </div>
+      ) : null}
+      {conversations.error ? (
+        <InlineError
+          message={`Chats could not load. ${queryError(conversations.error)}`}
+          action={
+            <Button size="compact" onClick={() => void conversations.refetch()}>
+              Try again
+            </Button>
+          }
+        />
+      ) : null}
       {!conversations.isLoading && !conversations.error && items.length === 0 ? (
-        <Card>
-          <EmptyState
-            icon="sparkles"
-            title="No conversations yet"
-            body="Ask LedgerMind about money in, money out, or what needs your decision — the thread lands here."
-            action={
-              <Button size="sm" onClick={() => navigate("/app/ask")}>
-                Ask LedgerMind
-              </Button>
-            }
-          />
-        </Card>
+        <EmptyState message="No chats yet." />
       ) : null}
       {items.length > 0 ? (
-        <Card style={{ padding: 8 }}>
+        <ul className="flex flex-col">
           {items.map((item) => (
-            <RecordRow
-              key={item.id}
-              icon="sparkles"
-              title={item.title ?? "Conversation"}
-              subtitle={item.updated_at ? `Updated ${shortDate(item.updated_at)}` : undefined}
-              status={item.archived_at ? { label: "Archived", tone: "neutral" } : undefined}
-              style={{ minHeight: 48 }}
-              onClick={() => navigate(`/app/ask?conversation=${encodeURIComponent(item.id)}`)}
-            />
-          ))}
-          {conversations.hasNextPage ? (
-            <div style={{ padding: "8px 4px" }}>
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => void conversations.fetchNextPage()}
+            <li key={item.id} className="border-b border-border">
+              <Link
+                href={`/app/ask?conversation=${encodeURIComponent(item.id)}`}
+                data-slot="chat-row"
+                className="flex min-h-11 items-center gap-3 rounded-md px-3 py-2 hover:bg-surface-2"
               >
-                Load older
-              </Button>
-            </div>
-          ) : null}
-        </Card>
+                <span className="min-w-0 flex-1 truncate text-sm">
+                  {item.title ?? "Conversation"}
+                </span>
+                {item.archived_at ? <Badge>Archived</Badge> : null}
+                {item.updated_at ? (
+                  <span className="shrink-0 text-xs text-text-3">
+                    Updated {shortDate(item.updated_at)}
+                  </span>
+                ) : null}
+                <ChevronRight aria-hidden="true" className="size-4 shrink-0 stroke-icon" />
+              </Link>
+            </li>
+          ))}
+        </ul>
       ) : null}
-      {items.length > 0 ? (
-        <Text variant="caption" color="tertiary">
-          Conversations are workspace-scoped — switching workspaces switches this list too.
-        </Text>
+      {conversations.hasNextPage ? (
+        <Button
+          className="self-start"
+          disabled={conversations.isFetchingNextPage}
+          onClick={() => void conversations.fetchNextPage()}
+        >
+          Load older
+        </Button>
       ) : null}
     </div>
   );

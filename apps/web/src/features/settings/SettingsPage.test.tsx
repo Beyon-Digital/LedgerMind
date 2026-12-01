@@ -150,7 +150,7 @@ describe("preference draft concurrency", () => {
 });
 
 describe("access and team", () => {
-  it("names the role in words and points owners to the Team section", async () => {
+  it("names the role in words", async () => {
     vi.mocked(preferences.getCapabilityScope).mockResolvedValue({
       role: "FINANCE_MANAGER",
       granted_capabilities: ["ledger:read"],
@@ -159,9 +159,6 @@ describe("access and team", () => {
     expect(await screen.findByText("Finance manager")).toBeVisible();
     expect(screen.queryByText("FINANCE_MANAGER")).not.toBeInTheDocument();
     expect(screen.queryByText(/identity provider/i)).not.toBeInTheDocument();
-    expect(
-      screen.getByText("Workspace owners change roles and invite people in Team below."),
-    ).toBeVisible();
   });
 
   it("renders the Team section with its navigation link", () => {

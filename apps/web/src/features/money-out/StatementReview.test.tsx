@@ -151,7 +151,7 @@ async function selectAccountAndReview() {
   fireEvent.change(screen.getByRole("combobox", { name: "Import to bank account" }), {
     target: { value: "bank-1" },
   });
-  fireEvent.click(screen.getByRole("checkbox", { name: /I checked these rows/ }));
+  fireEvent.click(screen.getByRole("checkbox", { name: /I checked rows/ }));
 }
 const csvOf = (command: { payload: Record<string, unknown> }) =>
   new TextDecoder().decode(Uint8Array.from(command.payload.content as number[]));
@@ -161,7 +161,7 @@ describe("statement review through the canonical shared importer", () => {
     mount();
     const button = await screen.findByRole("button", { name: "Import reviewed transactions" });
     expect(button).toBeDisabled();
-    fireEvent.click(screen.getByRole("checkbox", { name: /I checked these rows/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /I checked rows/ }));
     expect(button).toBeDisabled();
     await screen.findByRole("option", { name: /Operating bank/ });
     fireEvent.change(screen.getByRole("combobox", { name: "Import to bank account" }), {
@@ -190,7 +190,7 @@ describe("statement review through the canonical shared importer", () => {
         amount_mode: "SIGNED",
       },
     });
-    expect(screen.getByRole("status")).toHaveTextContent("no journal entries were posted");
+    expect(screen.getByRole("status")).toHaveTextContent("Transactions imported");
   });
 
   it.each([{ runId: undefined }, { bookId: null }])(
@@ -198,7 +198,7 @@ describe("statement review through the canonical shared importer", () => {
     async (props) => {
       mount(props);
       if (props.bookId === null) {
-        fireEvent.click(await screen.findByRole("checkbox", { name: /I checked these rows/ }));
+        fireEvent.click(await screen.findByRole("checkbox", { name: /I checked rows/ }));
       } else {
         await selectAccountAndReview();
       }

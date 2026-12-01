@@ -223,10 +223,10 @@ export function receivedSentence(
   result: { lifecycle: string; deduplicated: boolean },
 ): string {
   if (result.deduplicated) {
-    return `${reference} was already recorded, so nothing was added.`;
+    return `${reference} was already recorded.`;
   }
   if (result.lifecycle === "PENDING_TOLERANCE") {
-    return `Recorded ${reference}. It is more than the order allows, so it waits for a decision before anything goes into stock or the books.`;
+    return `Recorded ${reference}: waiting for approval.`;
   }
   return `Received ${reference}: ${stockPhrase(plan)}.`;
 }

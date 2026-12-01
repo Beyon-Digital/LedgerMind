@@ -151,6 +151,22 @@ export async function getOperationAvailability(
   return null;
 }
 
+/** The operations the report says this person may not run. An unreadable report
+ * denies nothing: the server still decides. */
+export async function getDeniedOperations(options: CallOptions = {}): Promise<Set<string>> {
+  const body = unwrapV2Read<JsonValue>((await financeV2Api.capabilities(options)) as JsonValue);
+  const denied = new Set<string>();
+  if (body == null || typeof body !== "object" || Array.isArray(body)) return denied;
+  const rows = (body as JsonRecord).operations;
+  if (!Array.isArray(rows)) return denied;
+  for (const row of rows) {
+    if (row == null || typeof row !== "object" || Array.isArray(row)) continue;
+    const r = row as JsonRecord;
+    if (r.available === false && typeof r.operation === "string") denied.add(r.operation);
+  }
+  return denied;
+}
+
 export async function getCapabilityScope(
   options: CallOptions = {},
 ): Promise<CapabilityScope | null> {

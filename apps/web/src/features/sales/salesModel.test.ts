@@ -237,14 +237,12 @@ describe("the actions an order offers", () => {
 
   it("tells what cancelling and closing do before they are confirmed", () => {
     expect(cancelConsequence("DRAFT")).toMatch(/cannot be reopened/);
-    expect(cancelConsequence("CONFIRMED")).toMatch(/Stock reserved for it is released/);
+    expect(cancelConsequence("CONFIRMED")).toMatch(/whole order is cancelled/);
     expect(
       closeConsequence("PARTIALLY_DELIVERED", [row({ outstanding: "6", uom_code: "BOX" })]),
-    ).toBe(
-      "What has not been delivered (6 BOX of Widgets) is cancelled and cannot be delivered later. Stock reserved for it is released. What was delivered stays delivered.",
-    );
+    ).toBe("Undelivered 6 BOX of Widgets will be cancelled permanently.");
     expect(closeConsequence("DELIVERED", [row({ outstanding: "0" })])).toMatch(
-      /Nothing is left to deliver/,
+      /order is closed and cannot be reopened/,
     );
   });
 });
@@ -264,11 +262,11 @@ describe("delivering an order", () => {
     row({ sales_line_id: "c", seq: 3, description: "Done", outstanding: "0" }),
   ];
 
-  it("offers a box for each line with something outstanding and the exact figure as help", () => {
+  it("offers a box for each line with something outstanding and the exact figure in it", () => {
     const rows = deliveryRows(lines);
     expect(rows.map((r) => r.label)).toEqual(["Widgets", "Cable"]);
-    expect(rows[0]?.help).toBe("10 EA still to deliver. Leave it empty to deliver none of it.");
-    expect(rows[1]?.help).toBe("5.5 still to deliver. Leave it empty to deliver none of it.");
+    expect(rows[0]?.placeholder).toBe("Up to 10 EA");
+    expect(rows[1]?.placeholder).toBe("Up to 5.5");
     expect(rows[0]?.over("10")).toBe("Only 10 is left to deliver.");
   });
 
@@ -342,7 +340,7 @@ describe("delivering an order", () => {
       "Return SO-000001-R1 recorded: 2 lines. Cost of goods sold of 30.1250 was reversed.",
     );
     expect(deliveredSentence(result({ deduplicated: true }), "delivery")).toBe(
-      "SO-000001-D1 was already recorded, so nothing was added.",
+      "SO-000001-D1 was already recorded.",
     );
   });
 });
@@ -382,7 +380,7 @@ describe("returning a delivery", () => {
       }),
     ]);
     expect(rows.map((r) => r.label)).toEqual(["Widgets", "Boxes"]);
-    expect(rows[1]?.help).toBe("1.5 BOX can come back. Leave it empty to return none of it.");
+    expect(rows[1]?.placeholder).toBe("Up to 1.5 BOX");
     expect(rows[1]?.over("1.5")).toBe("Only 1.5 can come back.");
   });
 

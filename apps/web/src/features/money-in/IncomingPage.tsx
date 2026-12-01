@@ -4,6 +4,7 @@
 
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { Plus, Receipt } from "lucide-react";
 
 import {
   Button,
@@ -17,6 +18,7 @@ import {
   Text,
 } from "@finops/ui";
 
+import { HeaderAction } from "../../app/HeaderAction";
 import { navigate } from "../../lib/router";
 import { usePrimaryBook } from "../../lib/finance";
 import { stale, workspaceKeys } from "../../lib/query";
@@ -104,19 +106,19 @@ export function IncomingPage({ tenant }: { tenant: string }): React.JSX.Element 
     <div className="lm-page">
       <PageHeader
         title="Money coming in"
-        subtitle="Invoices out, what customers owe, and what has landed."
         actions={
           <>
-            <Button
-              variant="secondary"
-              icon="receipt"
+            <HeaderAction
+              icon={Receipt}
+              label="Record receipt"
               onClick={() => navigate("/app/money/receipts/new")}
-            >
-              Record receipt
-            </Button>
-            <Button icon="plus" onClick={() => navigate("/app/money/invoices/new")}>
-              New invoice
-            </Button>
+            />
+            <HeaderAction
+              icon={Plus}
+              label="New invoice"
+              primary
+              onClick={() => navigate("/app/money/invoices/new")}
+            />
           </>
         }
       />
@@ -136,8 +138,6 @@ export function IncomingPage({ tenant }: { tenant: string }): React.JSX.Element 
               value={f?.amount ?? "0.0000"}
               currency={currencySymbol(f?.currency)}
               loading={snapshotQuery.isLoading || book.isLoading}
-              footer="Across open invoices"
-              footerIcon="receipt"
               tone="accent"
             />
           ))}
@@ -148,8 +148,6 @@ export function IncomingPage({ tenant }: { tenant: string }): React.JSX.Element 
               value={f?.amount ?? "0.0000"}
               currency={currencySymbol(f?.currency)}
               loading={snapshotQuery.isLoading || book.isLoading}
-              footer="Past due date"
-              footerIcon="calendar"
             />
           ))}
         </KPIGrid>
@@ -177,13 +175,12 @@ export function IncomingPage({ tenant }: { tenant: string }): React.JSX.Element 
         error={itemsQuery.error ? { message: queryError(itemsQuery.error) } : null}
         onRetry={() => void itemsQuery.refetch()}
         empty={{
-          title: segment === "settled" ? "Nothing settled yet" : "Nothing owed",
-          body:
-            segment === "open"
-              ? "Issue an invoice and it lands here the moment the customer owes you."
+          title:
+            segment === "settled"
+              ? "Nothing settled yet"
               : segment === "part"
-                ? "Invoices with a partial payment show up here."
-                : "Paid invoices appear here for the record.",
+                ? "No part-paid invoices"
+                : "Nothing owed",
           action: (
             <Button
               variant="secondary"

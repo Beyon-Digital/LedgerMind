@@ -21,7 +21,6 @@ import type { DraftTaxPreview, DraftTaxPreviewLine } from "@finops/api-client";
 
 import type { DocumentLine } from "../money-in/api";
 import {
-  REASON_MAX,
   choiceModel,
   choiceValue,
   codeWordsOf,
@@ -48,11 +47,9 @@ export interface TaxChoiceDialogProps {
   onClose: () => void;
 }
 
-/** What the books did with the line, in one sentence above the choice. */
+/** Why this line needs attention, in one sentence above the choice. */
 function situation(tax: DraftTaxPreviewLine): string {
   switch (tax.outcome) {
-    case "determined":
-      return "The books set this from the item and the place of supply.";
     case "not_taxable":
       return notTaxableWords(tax.outcome_reason);
     case "unresolved":
@@ -164,12 +161,7 @@ export function TaxChoiceDialog({
             )}
           </Field>
           {needsReason ? (
-            <Field
-              label="Reason"
-              required
-              help={`${REASON_MAX} characters at most. It is kept in the audit history.`}
-              error={touched ? whyError : null}
-            >
+            <Field label="Reason" required error={touched ? whyError : null}>
               {(control) => (
                 <Textarea
                   {...control}

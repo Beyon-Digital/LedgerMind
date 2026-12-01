@@ -5,6 +5,7 @@
 //! from here. An accepted suggestion first shows what will happen.
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowUpRight, MessageSquare } from "lucide-react";
 import { useId, useState } from "react";
 import {
   decisionErrorText,
@@ -32,6 +33,7 @@ import { dropNeed } from "../../lib/needs-you-hooks";
 import { stale, workspaceKeys } from "../../lib/query";
 import { Link } from "../../lib/router";
 import { useActiveTenant } from "../../lib/ui-hooks";
+import { ChatProposalChange } from "../ask/ChatProposalChange";
 import { ReadablePreview } from "../ask/ReadablePreview";
 import { decideNeed, type Verdict } from "./decisions";
 
@@ -56,6 +58,11 @@ export function NeedRow({
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [lastVerdict, setLastVerdict] = useState<Verdict | null>(null);
+  const [headline, setHeadline] = useState<string | null>(null);
+  const chat =
+    item.kind === "chat_proposal" && !item.readable && item.open?.href_kind === "conversation"
+      ? item.open.id
+      : null;
 
   const decide = item.decide;
   const accepting = isSuggestionAccept(item);
@@ -128,8 +135,8 @@ export function NeedRow({
     <li className="flex flex-col gap-3 border-b border-border py-4 last:border-b-0">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="flex min-w-0 flex-col gap-1">
-          <p id={titleId} className="m-0 text-sm font-medium text-text">
-            {item.title}
+          <p id={titleId} className="m-0 break-words text-sm font-medium text-text">
+            {headline ?? item.title}
           </p>
           {item.detail ? <p className="m-0 text-sm text-text-2">{item.detail}</p> : null}
           <p className="m-0 text-xs text-text-3">{[item.who, when].filter(Boolean).join(" · ")}</p>
@@ -141,7 +148,12 @@ export function NeedRow({
         ) : null}
       </div>
 
-      <p className="m-0 text-sm text-text-2">{item.waiting_reason.words}</p>
+      {/* A change shown in words says more than the general reason. */}
+      {headline ? null : <p className="m-0 text-sm text-text-2">{item.waiting_reason.words}</p>}
+
+      {chat ? (
+        <ChatProposalChange proposalId={item.id} conversationId={chat} onHeadline={setHeadline} />
+      ) : null}
 
       {readable && compact ? (
         <details className="text-sm text-text-2">
@@ -207,6 +219,7 @@ export function NeedRow({
                 disabled={busy}
                 onClick={askCopilot}
               >
+                <MessageSquare aria-hidden="true" />
                 Ask Copilot to do it
               </Button>
             ) : null}
@@ -219,6 +232,7 @@ export function NeedRow({
             aria-describedby={titleId}
             className={buttonVariants({ variant: "ghost", size: "compact" })}
           >
+            <ArrowUpRight aria-hidden="true" />
             {decide.kind === "open_record" ? "Review" : "Open"}
           </Link>
         ) : null}
@@ -252,7 +266,7 @@ export function NeedRow({
         >
           <DialogContent
             title="Accept this suggestion?"
-            description="This posts a journal entry to your books. Check the details first."
+            description="This posts a journal entry to your books."
             footer={
               <>
                 <DialogClose asChild>

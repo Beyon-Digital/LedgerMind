@@ -1,7 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
+import { FilePlus, Plus } from "lucide-react";
 
-import { Button, EmptyState, Icon, MoneyText, Skeleton, Text } from "@finops/ui";
+import { Button, EmptyState, Icon, MoneyText, PageHeader, Skeleton, Text } from "@finops/ui";
 import { rollupJournalLines, scaledMoney } from "@finops/api-client";
+import { HeaderAction } from "../../app/HeaderAction";
 import { accountingApi } from "../../lib/accounting-api";
 import { stale, workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
@@ -52,14 +54,31 @@ export function MoneyPage(): React.JSX.Element {
 
   return (
     <div className="lm-page">
+      <PageHeader
+        title="Money"
+        actions={
+          <>
+            <HeaderAction
+              icon={FilePlus}
+              label="New bill"
+              onClick={() => navigate("/app/money/bills/new")}
+            />
+            <HeaderAction
+              icon={Plus}
+              label="New invoice"
+              primary
+              onClick={() => navigate("/app/money/invoices/new")}
+            />
+          </>
+        }
+      />
       <div className="lm-grid-3">
         <MoneyCard
           icon="bank"
           label="Total assets"
           amount={displayMoney(data?.total_assets)}
-          caption="Assets across the active book"
           href="/app/tools/accounting"
-          cta="Explore accounts"
+          cta="View accounts"
         />
         <MoneyCard
           icon="receipt"
@@ -67,7 +86,7 @@ export function MoneyPage(): React.JSX.Element {
           amount={displayMoney(data?.receivables)}
           caption={`${receivableCount} open`}
           href="/app/money/incoming"
-          cta="See what's coming in"
+          cta="View incoming"
         />
         <MoneyCard
           icon="document"
@@ -75,36 +94,48 @@ export function MoneyPage(): React.JSX.Element {
           amount={displayMoney(data?.payables)}
           caption={`${payableCount} open`}
           href="/app/money/outgoing"
-          cta="See what's going out"
+          cta="View outgoing"
         />
       </div>
 
       <Card>
-        <Text variant="heading" color="primary">
-          What do you want to do?
-        </Text>
         <div
           style={{
             display: "grid",
             gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
             gap: 12,
-            marginTop: 14,
           }}
         >
-          <Button variant="secondary" size="lg" onClick={() => navigate("/app/money/receipts/new")}>
+          <Button
+            variant="secondary"
+            size="lg"
+            icon="receipt"
+            onClick={() => navigate("/app/money/receipts/new")}
+          >
             Record money received
           </Button>
-          <Button variant="secondary" size="lg" onClick={() => navigate("/app/tools/payments")}>
+          <Button
+            variant="secondary"
+            size="lg"
+            icon="payments"
+            onClick={() => navigate("/app/tools/payments")}
+          >
             Prepare a payment
           </Button>
           <Button
             variant="secondary"
             size="lg"
+            icon="upload"
             onClick={() => navigate("/app/money/documents/new")}
           >
             Add a document
           </Button>
-          <Button variant="secondary" size="lg" onClick={() => navigate("/app/tools/reports")}>
+          <Button
+            variant="secondary"
+            size="lg"
+            icon="reports"
+            onClick={() => navigate("/app/tools/reports")}
+          >
             View a report
           </Button>
         </div>
@@ -119,11 +150,13 @@ export function MoneyPage(): React.JSX.Element {
             <Skeleton height={64} />
           ) : activity.length === 0 ? (
             <EmptyState
-              illustration="banking"
-              title="Your money story starts here"
-              body="Posted activity appears here with its source. Add your first invoice or document to begin."
+              title="No posted activity yet"
               action={
-                <Button variant="secondary" onClick={() => navigate("/app/money/documents/new")}>
+                <Button
+                  variant="secondary"
+                  icon="upload"
+                  onClick={() => navigate("/app/money/documents/new")}
+                >
                   Add a document
                 </Button>
               }
@@ -169,7 +202,7 @@ function MoneyCard({
   icon: "bank" | "receipt" | "document";
   label: string;
   amount: string;
-  caption: string;
+  caption?: string;
   href: string;
   cta: string;
 }): React.JSX.Element {
@@ -190,9 +223,11 @@ function MoneyCard({
         </Text>
       </div>
       <ExactAmount amount={amount} variant="title" style={{ display: "block", marginTop: 6 }} />
-      <Text variant="small" color="tertiary" style={{ marginTop: 4 }}>
-        {caption}
-      </Text>
+      {caption ? (
+        <Text as="p" variant="small" color="tertiary" style={{ margin: "4px 0 0" }}>
+          {caption}
+        </Text>
+      ) : null}
       <Button
         variant="ghost"
         size="sm"

@@ -148,20 +148,11 @@ function MatchDecision({ matchId }: { matchId: string }): React.JSX.Element {
   return (
     <DecisionScaffold
       title={matchTitle(m)}
-      body={
-        open
-          ? "Confirming writes the match to the ledger — the line stops counting as unexplained."
-          : `This match is ${m.state.toLowerCase()}.`
-      }
+      body={open ? "Confirming writes the match to the ledger." : undefined}
       status={m.state}
       statusTone={open ? "accent" : m.state === "COMMITTED" ? "success" : "neutral"}
       notice={error ? { tone: "danger", title: "Not recorded", body: error } : null}
       actions={[
-        {
-          label: "Back",
-          onPress: () => navigate(`/app/money/bank?session=${m.session_id}`),
-          variant: "ghost",
-        },
         {
           label: rejecting ? "Confirm rejection" : "Reject match",
           onPress: () => (rejecting ? reject.mutate() : setRejecting(true)),
@@ -240,7 +231,7 @@ function MatchDecision({ matchId }: { matchId: string }): React.JSX.Element {
       ))}
 
       {rejecting ? (
-        <FormField label="Reason" hint="Recorded on the match." style={{ marginTop: 12 }}>
+        <FormField label="Reason" style={{ marginTop: 12 }}>
           <TextField
             value={reason}
             onChange={(e) => setReason(e.target.value)}
@@ -333,16 +324,10 @@ function LineDecision({
   return (
     <DecisionScaffold
       title="Unmatched bank line"
-      body="Pick a suggested match, park this line for later, or ignore it with a reason."
       status="Pending"
       statusTone="warning"
       notice={error ? { tone: "danger", title: "Not recorded", body: error } : null}
       actions={[
-        {
-          label: "Back",
-          onPress: () => navigate(`/app/money/bank?session=${sessionId}`),
-          variant: "ghost",
-        },
         {
           label: disposition === "park" ? "Confirm park" : "Park for review",
           onPress: () => (disposition === "park" ? park.mutate() : setDisposition("park")),
@@ -378,7 +363,7 @@ function LineDecision({
         <>
           <Divider style={{ margin: "14px 0" }} />
           <Text variant="small" color="tertiary" style={{ display: "block", marginBottom: 6 }}>
-            Suggested matches covering this line
+            Suggested matches
           </Text>
           {covering.map((m) => (
             <RecordRow
@@ -399,11 +384,7 @@ function LineDecision({
       {disposition ? (
         <FormField
           label={disposition === "ignore" ? "Reason (required)" : "Reason"}
-          hint={
-            disposition === "park"
-              ? "Parked lines become work items for review."
-              : "Ignored lines close the balance without a ledger entry."
-          }
+          hint={disposition === "ignore" ? "Ignoring posts no ledger entry." : undefined}
           style={{ marginTop: 12 }}
         >
           <TextField
@@ -425,10 +406,7 @@ export function BankMatchPage(): React.JSX.Element {
 
   return (
     <div className="lm-page">
-      <PageHeader
-        title="Match a bank transfer"
-        subtitle="Match imported bank lines to the ledger — the statement explains itself."
-      />
+      <PageHeader title="Match a bank transfer" />
       {matchId ? (
         <MatchDecision matchId={matchId} />
       ) : sessionId && lineId ? (
@@ -438,7 +416,6 @@ export function BankMatchPage(): React.JSX.Element {
           <EmptyState
             icon="bank"
             title="Nothing to match"
-            body="Open a session from Bank activity and pick a pending line or a suggested match."
             action={
               <Button size="sm" onClick={() => navigate("/app/money/bank")}>
                 Open bank activity

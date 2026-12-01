@@ -8,6 +8,7 @@ import {
   type TaxRuleDefinition,
 } from "@finops/api-client";
 import { Badge, Button, FormField, Select, Skeleton, TextField } from "@finops/ui";
+import { useBackStep } from "../../app/back-step";
 import { getPreferences } from "../../lib/preferences";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
@@ -32,7 +33,7 @@ import {
 } from "./tax-model";
 
 function SourceList({ sources }: { sources: string[] }): React.JSX.Element {
-  if (!sources.length) return <p className="lm-tax-muted">No sources attached yet.</p>;
+  if (!sources.length) return <p className="lm-tax-muted">No sources attached</p>;
   return (
     <ul className="lm-tax-sources">
       {sources.map((source) => {
@@ -111,11 +112,9 @@ export function TaxSetupPanel({ tenant }: { tenant: string }): React.JSX.Element
     <div className="lm-tax-layout">
       {saved && (
         <div role="status" className="lm-tax-notice">
-          {current.readiness === "NEEDS_RULES"
-            ? "Tax profile saved. Choose your rules when you are ready."
-            : current.plugin_id === "custom-rules"
-              ? "Tax profile saved. You can now review the rules and preview a calculation."
-              : "Tax profile saved and its registration is on. Review the rules and preview a calculation."}
+          {current.readiness === "NEEDS_RULES" || current.plugin_id === "custom-rules"
+            ? "Tax profile saved."
+            : "Tax profile saved and its registration is on."}
         </div>
       )}
       <div className="lm-tax-card">
@@ -148,18 +147,9 @@ export function TaxSetupPanel({ tenant }: { tenant: string }): React.JSX.Element
           </div>
         </dl>
         <div className="lm-tax-next">
-          <h3>
-            {current.readiness === "NEEDS_RULES"
-              ? "Next: choose your tax rules"
-              : "Next: review your rules"}
-          </h3>
-          <p>
-            {current.readiness === "NEEDS_RULES"
-              ? "Your profile is saved. Add a supported rule pack or the custom rules your accountant provides."
-              : "Check eligibility, dates and rule sources with your accountant before relying on a calculation."}
-          </p>
           <div className="lm-tax-actions">
             <Button
+              icon="settings"
               onClick={() => {
                 setSaved(false);
                 setEditing(true);
@@ -169,6 +159,7 @@ export function TaxSetupPanel({ tenant }: { tenant: string }): React.JSX.Element
             </Button>
             <Button
               variant="secondary"
+              icon="ask"
               onClick={() =>
                 navigate(
                   "/app/ask?prompt=" +
@@ -204,10 +195,6 @@ export function TaxSetupPanel({ tenant }: { tenant: string }): React.JSX.Element
         tenant={tenant}
         country={current.country}
       />
-      <p className="lm-tax-muted">
-        This workspace prepares tax rules and draft calculations. Income-tax filing is not
-        available.
-      </p>
     </div>
   );
 }
@@ -255,6 +242,14 @@ function TaxProfileEditor({
   );
   const [registrationNumber, setRegistrationNumber] = useState("");
   const [error, setError] = useState("");
+  useBackStep(
+    step > 0
+      ? () => {
+          setError("");
+          setStep((value) => value - 1);
+        }
+      : null,
+  );
   const [saving, setSaving] = useState(false);
   const alive = useRef(true);
   const inFlight = useRef(false);
@@ -372,10 +367,7 @@ function TaxProfileEditor({
   return (
     <div className="lm-tax-card lm-tax-editor">
       <div className="lm-tax-row">
-        <div>
-          <h2>{profile ? "Edit tax setup" : "Let's set up your taxes"}</h2>
-          <p className="lm-tax-muted">A few details help find the rules that fit.</p>
-        </div>
+        <h2>{profile ? "Edit tax setup" : "Let's set up your taxes"}</h2>
         {onCancel && (
           <Button variant="ghost" disabled={saving} onClick={onCancel}>
             Cancel
@@ -423,16 +415,12 @@ function TaxProfileEditor({
                 </Select>
               </FormField>
               {otherCountry && (
-                <FormField
-                  label="Country code"
-                  htmlFor={id + "-country-code"}
-                  required
-                  hint="Two-letter code, such as TH."
-                >
+                <FormField label="Country code" htmlFor={id + "-country-code"} required>
                   <TextField
                     id={id + "-country-code"}
                     size="md"
                     maxLength={2}
+                    placeholder="e.g. TH"
                     value={country}
                     onChange={(event) => {
                       countryTouched.current = true;
@@ -442,12 +430,7 @@ function TaxProfileEditor({
                   />
                 </FormField>
               )}
-              <FormField
-                label="Accounting profile"
-                htmlFor={id + "-kind"}
-                required
-                hint="Choose how you account for money."
-              >
+              <FormField label="Accounting profile" htmlFor={id + "-kind"} required>
                 <Select
                   id={id + "-kind"}
                   size="md"
@@ -465,12 +448,7 @@ function TaxProfileEditor({
                   ))}
                 </Select>
               </FormField>
-              <FormField
-                label="Period starts"
-                htmlFor={id + "-start"}
-                required
-                hint="Use your reporting period's actual dates."
-              >
+              <FormField label="Period starts" htmlFor={id + "-start"} required>
                 <TextField
                   id={id + "-start"}
                   size="md"
@@ -493,11 +471,7 @@ function TaxProfileEditor({
           )}
           {step === 1 && (
             <div className="lm-tax-rule-selection">
-              <p className="lm-tax-muted">
-                {countryName(country)} · {kind ? entityLabel(kind) : ""} · Rules available on{" "}
-                {start}
-              </p>
-              {catalog.isFetching && <p role="status">Finding rule engines…</p>}
+              {catalog.isFetching && <p role="status">Loading…</p>}
               {catalog.error && (
                 <div role="alert">
                   <p>{queryError(catalog.error)}</p>
@@ -509,9 +483,7 @@ function TaxProfileEditor({
               {catalog.data && (
                 <>
                   {!catalog.data.can_configure && (
-                    <p className="lm-tax-notice">
-                      You can review this setup. A workspace owner must save changes.
-                    </p>
+                    <p className="lm-tax-notice">A workspace owner must save changes.</p>
                   )}
                   <fieldset className="lm-tax-engine-list">
                     <legend>Choose a rule engine</legend>
@@ -524,9 +496,6 @@ function TaxProfileEditor({
                       />
                       <span>
                         <strong>Set up rules later</strong>
-                        <span>
-                          Save your country and profile now. Add rules when you are ready.
-                        </span>
                       </span>
                     </label>
                     {catalog.data.engines.map((entry) => (
@@ -548,7 +517,6 @@ function TaxProfileEditor({
                               {entry.jurisdiction} · v{entry.plugin_version}
                             </small>
                           </strong>
-                          <span>{entry.reason}</span>
                           <small>
                             {entry.readiness === "UNSUPPORTED"
                               ? "Unavailable for this profile"
@@ -562,17 +530,13 @@ function TaxProfileEditor({
                   </fieldset>
                   {custom && (
                     <>
-                      <FormField
-                        label="Tax jurisdiction"
-                        htmlFor={id + "-jurisdiction"}
-                        hint="Use the country code or a subdivision, such as US-CA."
-                      >
+                      <FormField label="Tax jurisdiction" htmlFor={id + "-jurisdiction"}>
                         <TextField
                           id={id + "-jurisdiction"}
                           size="md"
                           maxLength={16}
                           value={customJurisdiction}
-                          placeholder={country}
+                          placeholder={country + " or " + country + "-XX"}
                           onChange={(event) =>
                             setCustomJurisdiction(event.target.value.toUpperCase())
                           }
@@ -582,16 +546,12 @@ function TaxProfileEditor({
                     </>
                   )}
                   {selected && (
-                    <FormField
-                      label="Rule sources"
-                      htmlFor={id + "-sources"}
-                      required={custom}
-                      hint="Add an official URL or accountant's document reference, one per line."
-                    >
+                    <FormField label="Rule sources" htmlFor={id + "-sources"} required={custom}>
                       <textarea
                         id={id + "-sources"}
                         className="lm-tax-textarea"
                         rows={3}
+                        placeholder="One source per line"
                         value={sources}
                         onChange={(event) => setSources(event.target.value)}
                       />
@@ -630,16 +590,15 @@ function TaxProfileEditor({
               </dl>
               {custom && (
                 <p>
-                  {rules.length} custom {rules.length === 1 ? "rule" : "rules"} with{" "}
-                  {sourcesList.length} source{" "}
-                  {sourcesList.length === 1 ? "reference" : "references"}.
+                  {rules.length} custom {rules.length === 1 ? "rule" : "rules"} ·{" "}
+                  {sourcesList.length} {sourcesList.length === 1 ? "source" : "sources"}
                 </p>
               )}
               {engine && !custom && (
                 <FormField
                   label={engine.registration_label || "Registration number"}
                   htmlFor={id + "-registration"}
-                  hint="Optional. Saving turns on this registration and creates its tax codes."
+                  hint="Saving turns on this registration."
                 >
                   <TextField
                     id={id + "-registration"}
@@ -650,10 +609,6 @@ function TaxProfileEditor({
                   />
                 </FormField>
               )}
-              <p className="lm-tax-notice">
-                Save this setup as a draft. Review rules and eligibility before using a calculation.
-                Filing is not enabled.
-              </p>
               {sourcesList.length > 0 && <SourceList sources={sourcesList} />}
             </div>
           )}
@@ -738,10 +693,7 @@ function TaxPreviewCard({
   return (
     <section className="lm-tax-card">
       <div className="lm-tax-row">
-        <div>
-          <h2>Preview a calculation</h2>
-          <p className="lm-tax-muted">Try the saved rules before using them.</p>
-        </div>
+        <h2>Preview a calculation</h2>
         <Badge tone="neutral">Draft</Badge>
       </div>
       <form
@@ -813,13 +765,16 @@ function TaxPreviewCard({
           </FormField>
         </div>
         {!dateRange.available && (
-          <p className="lm-tax-notice">
-            This rule has no active dates in your reporting period. Review your setup to choose an
-            applicable rule.
-          </p>
+          <p className="lm-tax-notice">Rule inactive in this reporting period</p>
         )}
         <div className="lm-tax-actions">
-          <Button type="submit" variant="secondary" loading={preview.isFetching} disabled={!valid}>
+          <Button
+            type="submit"
+            variant="secondary"
+            icon="tax"
+            loading={preview.isFetching}
+            disabled={!valid}
+          >
             Calculate preview
           </Button>
         </div>

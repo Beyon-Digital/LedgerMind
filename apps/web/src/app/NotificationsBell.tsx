@@ -151,7 +151,7 @@ export function NotificationsBell(): React.JSX.Element {
             ) : (
               <EmptyState
                 className="px-4 py-6"
-                message="Nothing is waiting for you."
+                message="No notifications."
                 action={
                   <Link
                     href="/app/tasks"

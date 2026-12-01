@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
+import { FilePlus, Upload } from "lucide-react";
 
 import { Button, DataCard, MoneyText, PageHeader, RecordRow, Segmented, Text } from "@finops/ui";
+import { HeaderAction } from "../../app/HeaderAction";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
@@ -59,16 +61,20 @@ export function BillsPage(): React.JSX.Element {
     <div className="lm-page">
       <PageHeader
         title="Bills"
-        subtitle="Vendor bills from document to posting — approval is not settlement."
         actions={
-          <div style={{ display: "flex", gap: 8 }}>
-            <Button variant="secondary" onClick={() => navigate("/app/money/bills/new")}>
-              Enter a bill
-            </Button>
-            <Button icon="plus" onClick={() => navigate("/app/money/documents/new")}>
-              Add a bill document
-            </Button>
-          </div>
+          <>
+            <HeaderAction
+              icon={FilePlus}
+              label="Enter a bill"
+              onClick={() => navigate("/app/money/bills/new")}
+            />
+            <HeaderAction
+              icon={Upload}
+              label="Add a bill document"
+              primary
+              onClick={() => navigate("/app/money/documents/new")}
+            />
+          </>
         }
       />
       <Segmented
@@ -85,7 +91,6 @@ export function BillsPage(): React.JSX.Element {
         onRetry={() => void bills.refetch()}
         empty={{
           title: "No bills here yet",
-          body: "Upload a supplier bill document, or enter a bill by hand. Either way you review it before it goes for approval.",
           action: (
             <Button icon="upload" onClick={() => navigate("/app/money/documents/new")}>
               Add a document

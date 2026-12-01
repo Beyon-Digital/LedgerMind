@@ -6,8 +6,10 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { Sparkles } from "lucide-react";
 
 import { Badge, Button, Modal } from "@finops/ui";
+import { HeaderAction } from "../../app/HeaderAction";
 import { listAutomations, type AutomationRead } from "../../lib/finance";
 import { stale, workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
@@ -48,7 +50,6 @@ function AutomationDetail({
     <Modal
       open
       title={typeof d.name === "string" ? d.name : "Automation"}
-      description="Registered policy and recent runs."
       onClose={onClose}
       width={640}
     >
@@ -81,7 +82,6 @@ function AutomationDetail({
           void jobs.refetch();
         }}
         emptyTitle="No jobs yet"
-        emptyBody="This automation has not run any jobs."
         columns={[
           { label: "Job", width: "90px", render: (j) => shortId(j.job_id) },
           { label: "Kind", width: "1fr", render: (j) => pick(j.kind) },
@@ -119,12 +119,7 @@ export function AutomationsPage(): React.JSX.Element {
   return (
     <Workbench
       title="Review your automations"
-      subtitle="Rules, reminders and agent activity — review before they act."
-      actions={
-        <Button icon="sparkles" onClick={() => navigate("/app/ask")}>
-          Ask LedgerMind
-        </Button>
-      }
+      actions={<HeaderAction icon={Sparkles} label="Ask LedgerMind" href="/app/ask" primary />}
     >
       <TriggersPanel />
       <TableCard<AutomationRead>
@@ -149,9 +144,8 @@ export function AutomationsPage(): React.JSX.Element {
         error={automations.error ? queryError(automations.error) : null}
         onRetry={() => void automations.refetch()}
         emptyTitle="No automations yet"
-        emptyBody="Ask LedgerMind to draft a rule — every automation it proposes lands here."
         emptyAction={
-          <Button variant="secondary" onClick={() => navigate("/app/ask")}>
+          <Button variant="secondary" icon="sparkles" onClick={() => navigate("/app/ask")}>
             Ask LedgerMind
           </Button>
         }

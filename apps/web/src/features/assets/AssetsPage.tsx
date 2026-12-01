@@ -89,13 +89,9 @@ export function AssetsPage(): React.JSX.Element {
   const activeError = lookup?.kind === "schedule" ? schedule.error : profile.error;
 
   return (
-    <Workbench
-      title="Assets & schedules"
-      subtitle="Depreciation schedules and lease-adapter profiles — pick a row to inspect."
-    >
+    <Workbench title="Assets & schedules">
       <TableCard<AssetScheduleRow>
         title="Schedules"
-        subtitle="Depreciation schedules on this entity — pick one for its live version."
         columns={[
           { label: "Schedule", width: "130px", render: (r) => shortId(r.schedule_id) },
           { label: "Subject", width: "130px", render: (r) => titleCase(r.subject_kind) },
@@ -120,17 +116,15 @@ export function AssetsPage(): React.JSX.Element {
         error={schedules.error ? queryError(schedules.error) : null}
         onRetry={() => void schedules.refetch()}
         emptyTitle="No schedules"
-        emptyBody="No depreciation schedules are registered for this entity — setup commands create them."
         filter={{
           search: schedFilter,
           onSearchChange: setSchedFilter,
-          searchPlaceholder: "Filter by id, subject or status…",
+          searchPlaceholder: "Filter schedules…",
         }}
       />
 
       <TableCard<AssetProfileRow>
         title="Adapter profiles"
-        subtitle="Lease/valuation adapters — pick one to inspect its capabilities."
         columns={[
           { label: "Code", width: "130px", render: (r) => r.code },
           { label: "Adapter", width: "1fr", render: (r) => titleCase(r.adapter) },
@@ -148,11 +142,10 @@ export function AssetsPage(): React.JSX.Element {
         error={profiles.error ? queryError(profiles.error) : null}
         onRetry={() => void profiles.refetch()}
         emptyTitle="No adapter profiles"
-        emptyBody="No adapter profiles are registered for this entity."
         filter={{
           search: profFilter,
           onSearchChange: setProfFilter,
-          searchPlaceholder: "Filter by code, adapter or id…",
+          searchPlaceholder: "Filter profiles…",
         }}
       />
 
@@ -168,7 +161,6 @@ export function AssetsPage(): React.JSX.Element {
         <>
           <CardShell
             title={`Schedule ${shortId(s.schedule_id)}`}
-            subtitle={`Version ${s.version} · effective ${fmtDate(s.effective_from)}`}
             aside={<Badge tone="neutral">v{s.version}</Badge>}
           >
             <FactGrid
@@ -184,7 +176,6 @@ export function AssetsPage(): React.JSX.Element {
           </CardShell>
           <TableCard
             title="Schedule spec"
-            subtitle="Depreciation parameters carried by this version."
             columns={[
               { label: "Field", width: "180px", render: (r: [string, string]) => r[0] },
               { label: "Value", width: "2fr", render: (r: [string, string]) => r[1] },
@@ -192,7 +183,6 @@ export function AssetsPage(): React.JSX.Element {
             rows={specLines(s.spec)}
             getKey={(r) => r[0]}
             emptyTitle="No spec"
-            emptyBody="This schedule version carries no spec payload."
           />
         </>
       ) : null}

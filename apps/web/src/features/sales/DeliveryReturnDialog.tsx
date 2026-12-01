@@ -84,7 +84,7 @@ export function DeliveryReturnDialog({
   return (
     <MovementDialog
       title="Return goods"
-      description={`From ${delivery.delivery_ref}. Stock goes back where it left from, at the cost it left with.`}
+      description={`From ${delivery.delivery_ref}`}
       formId="return-delivery-form"
       submitLabel="Return goods"
       pendingLabel="Returning…"
@@ -109,18 +109,10 @@ export function DeliveryReturnDialog({
       {detail.isSuccess && detail.data === null ? (
         <InlineError message="This delivery could not be found. Reload the page and try again." />
       ) : null}
-      {nothingLeft ? (
-        <p className="m-0 text-sm text-text-2">
-          Everything on this delivery has already come back.
-        </p>
-      ) : null}
+      {nothingLeft ? <p className="m-0 text-sm text-text-2">Everything already returned.</p> : null}
       {rows.length > 0 ? (
         <>
-          <Field
-            label="Return note reference"
-            help="Optional. Left empty, the return is numbered after the delivery."
-            error={submitted ? refError : null}
-          >
+          <Field label="Return note reference" error={submitted ? refError : null}>
             {(c) => (
               <Input
                 {...c}
@@ -159,10 +151,7 @@ export function DeliveryReturnDialog({
             </p>
           ) : null}
           {chosen.length > 0 ? (
-            <PreviewPanel
-              rows={[{ label: "Lines coming back", value: String(chosen.length) }]}
-              note={`Cost of goods sold is reversed on ${date}. The delivery stays as it was recorded.`}
-            />
+            <PreviewPanel rows={[{ label: "Lines coming back", value: String(chosen.length) }]} />
           ) : null}
         </>
       ) : null}

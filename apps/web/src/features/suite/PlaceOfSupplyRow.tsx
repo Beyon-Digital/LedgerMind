@@ -18,7 +18,7 @@ import {
 } from "@finops/ui/primitives";
 import type { DraftTaxHeader, DraftTaxPreviewLine } from "@finops/api-client";
 
-import { GST_STATES, REASON_MAX, headerPlace, reasonError, stateLabel } from "./lineTax";
+import { GST_STATES, headerPlace, reasonError, stateLabel } from "./lineTax";
 import { saveDraftTax, type DraftTarget, TaxSaveError } from "./lineTaxApi";
 
 const AUTO = "auto";
@@ -90,7 +90,6 @@ function PlaceDialog({
       </DialogTrigger>
       <DialogContent
         title="Change place of supply"
-        description="It decides whether the tax is CGST and SGST, IGST, or zero-rated as an export."
         footer={
           <>
             <DialogClose asChild>
@@ -124,12 +123,7 @@ function PlaceDialog({
             )}
           </Field>
           {needsReason ? (
-            <Field
-              label="Reason"
-              required
-              help={`${REASON_MAX} characters at most. It is kept in the audit history.`}
-              error={touched ? whyError : null}
-            >
+            <Field label="Reason" required error={touched ? whyError : null}>
               {(control) => (
                 <Textarea
                   {...control}
@@ -190,9 +184,9 @@ export function PlaceOfSupplyRow({
               {place.source ? `, ${place.source}` : ""}
             </>
           ) : place.kind === "varies" ? (
-            "Place of supply: differs by line, shown under each line."
+            "Place of supply: differs by line."
           ) : (
-            "Place of supply: not known. Add an address for the party, or set it here."
+            "Place of supply: not known."
           )}
         </p>
         {place.kind === "known" && place.reason ? (

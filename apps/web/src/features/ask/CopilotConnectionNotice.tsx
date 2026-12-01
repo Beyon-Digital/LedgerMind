@@ -15,10 +15,8 @@ export type CopilotConnection =
   | "unknown"
   | "ready";
 
-export const NO_MODEL_MESSAGE =
-  "Copilot isn't connected to a language model yet. A platform administrator connects one in the admin console.";
-export const DEMO_MODE_MESSAGE =
-  "Copilot is in demo mode with scripted replies, so real questions won't be answered. A platform administrator can connect a real model.";
+export const NO_MODEL_MESSAGE = "No AI model is connected.";
+export const DEMO_MODE_MESSAGE = "Demo mode: replies are scripted.";
 export const CHECK_FAILED_MESSAGE = "Couldn't check whether Copilot is connected.";
 
 /** Classify the models query. Only models the server marks available can run. */
@@ -54,7 +52,7 @@ export function CopilotConnectionNotice({
   if (connection === "checking")
     return (
       <p id={CONNECTION_NOTICE_ID} role="status" className="px-1 text-sm text-text-2">
-        Checking whether Copilot is connected.
+        Checking connection…
       </p>
     );
   if (connection === "unknown")

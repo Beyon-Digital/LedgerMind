@@ -215,16 +215,12 @@ export function roleDiff(
   };
 }
 
-export const TAX_TREATMENTS: ReadonlyArray<{ value: TaxTreatment; label: string; help: string }> = [
-  { value: "REGISTERED", label: "Registered", help: "Has a GSTIN or equivalent and charges tax." },
-  { value: "UNREGISTERED", label: "Unregistered", help: "Not registered for GST or VAT." },
-  {
-    value: "COMPOSITION",
-    label: "Composition scheme",
-    help: "Pays tax at a flat rate and cannot pass on credit.",
-  },
-  { value: "SEZ", label: "Special economic zone", help: "Supplies to or from an SEZ unit." },
-  { value: "OVERSEAS", label: "Overseas", help: "Based outside the country." },
+export const TAX_TREATMENTS: ReadonlyArray<{ value: TaxTreatment; label: string }> = [
+  { value: "REGISTERED", label: "Registered" },
+  { value: "UNREGISTERED", label: "Unregistered" },
+  { value: "COMPOSITION", label: "Composition scheme" },
+  { value: "SEZ", label: "Special economic zone" },
+  { value: "OVERSEAS", label: "Overseas" },
 ];
 
 export function taxTreatmentLabel(value: TaxTreatment | null | undefined): string {

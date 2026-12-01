@@ -298,9 +298,7 @@ describe("Receive stock", () => {
     mount(
       <ReceiveStockDialog item={ITEM} onOpenChange={() => undefined} onDone={() => undefined} />,
     );
-    expect(
-      await screen.findByText(/Stock cannot move until you choose how it is valued/),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Choose a costing method first.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Open warehouses" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Receive stock" })).toBeDisabled();
   });
@@ -363,7 +361,7 @@ describe("Count stock", () => {
     mount(dialog());
     await userEvent.type(await screen.findByLabelText(/^Counted quantity/), "3");
     expect(await screen.findByText("+3 EA")).toBeInTheDocument();
-    expect(screen.getByText(/no unit cost yet/)).toBeInTheDocument();
+    expect(screen.getByText("Adds stock at zero cost.")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Post count" }));
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]?.payload).toMatchObject({ qty_delta: "3", expected_balance_version: 0 });
@@ -373,7 +371,7 @@ describe("Count stock", () => {
     balances = ONE_WAREHOUSE_BALANCE;
     mount(dialog());
     await userEvent.type(await screen.findByLabelText(/^Counted quantity/), "10");
-    expect(await screen.findByText(/nothing to post/)).toBeInTheDocument();
+    expect(await screen.findByText("Count matches the balance.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Post count" })).toBeDisabled();
     expect(sent).toHaveLength(0);
   });
@@ -448,7 +446,8 @@ describe("Count stock", () => {
     stockDefaults = { ...DEFAULTS, accounts: { ...DEFAULTS.accounts, stock_adjustment: null } };
     mount(dialog({ adjustmentFallback: ACCOUNT("5555", "Shrinkage") }));
     await userEvent.type(await screen.findByLabelText(/^Counted quantity/), "9");
-    expect(await screen.findByText(/5555 Shrinkage/)).toBeInTheDocument();
+    expect(await screen.findByText("-1 EA")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Post count" })).toBeEnabled());
     await userEvent.click(screen.getByRole("button", { name: "Post count" }));
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]?.payload).toMatchObject({ offset_account_number: "5555" });
@@ -457,7 +456,7 @@ describe("Count stock", () => {
   it("says there is nowhere to post when no adjustment account exists", async () => {
     stockDefaults = { ...DEFAULTS, accounts: { ...DEFAULTS.accounts, stock_adjustment: null } };
     mount(dialog());
-    expect(await screen.findByText(/No stock adjustment account is set/)).toBeInTheDocument();
+    expect(await screen.findByText("No stock adjustment account set.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Post count" })).toBeDisabled();
   });
 });
@@ -634,8 +633,8 @@ describe("When the stock settings cannot be read", () => {
       />,
     );
     expect(await screen.findByText(/stock settings could not be read/)).toBeInTheDocument();
-    expect(document.body.textContent).not.toMatch(/Stock cannot move until you choose/);
-    expect(document.body.textContent).not.toMatch(/No stock adjustment account is set/);
+    expect(document.body.textContent).not.toMatch(/Choose a costing method first/);
+    expect(document.body.textContent).not.toMatch(/No stock adjustment account set/);
     expect(screen.getByRole("button", { name: "Post count" })).toBeDisabled();
 
     defaultsReply = () => ok(stockDefaults);
@@ -730,7 +729,7 @@ describe("Move stock", () => {
     });
     await waitFor(() =>
       expect(onDone).toHaveBeenCalledWith(
-        "4 EA of Blue widget left Main warehouse for North warehouse. It is in transit until it is received.",
+        "4 EA of Blue widget left Main warehouse for North warehouse.",
       ),
     );
   });

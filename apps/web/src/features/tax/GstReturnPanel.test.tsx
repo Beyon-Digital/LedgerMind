@@ -26,7 +26,7 @@ it("offers a guided draft and never suggests an empty register is a nil return",
   mount();
   await screen.findByRole("heading", { name: "Let’s prepare your GST" });
   fireEvent.click(screen.getByRole("button", { name: /Review totals/ }));
-  expect(screen.getByText(/empty register does not mean a nil return/)).toBeVisible();
+  expect(screen.getByText("Not a nil return")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: /Export/ }));
   expect(screen.getByRole("button", { name: "Download draft working papers" })).toBeDisabled();
 });

@@ -244,7 +244,7 @@ describe("AI activity, the list", () => {
 describe("AI activity, states", () => {
   it("says there is nothing yet and offers the autonomy settings", async () => {
     renderLog(makeWorld());
-    expect(await screen.findByText(/Nothing yet\./)).toBeVisible();
+    expect(await screen.findByText("No AI activity yet.")).toBeVisible();
     expect(screen.getByRole("link", { name: "Review autonomy settings" })).toHaveAttribute(
       "href",
       "/app/ask/settings",
@@ -306,9 +306,6 @@ describe("AI activity, filters", () => {
     expect(screen.getByText("Journal C")).toBeVisible();
     expect(world.activityReads.at(-1)?.get("channel")).toBe("MCP");
 
-    expect(
-      screen.getByText(/From and To are days in UTC\. The times in the log are in your time zone/),
-    ).toBeVisible();
     await user.type(screen.getByLabelText("From (UTC)"), "2026-01-01");
     await user.type(screen.getByLabelText("To (UTC)"), "2026-01-31");
     expect(await screen.findByText("Nothing matches these filters.")).toBeVisible();

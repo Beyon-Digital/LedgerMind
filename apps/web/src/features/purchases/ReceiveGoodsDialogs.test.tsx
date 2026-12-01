@@ -323,7 +323,7 @@ describe("Receive goods", () => {
     await reference("GRN-2");
     await userEvent.clear(screen.getByLabelText(/^Cable/));
     await userEvent.type(screen.getByLabelText(/^Cable/), "6");
-    expect(await screen.findByText(/more than is on order/)).toBeInTheDocument();
+    expect(await screen.findByText(/needs approval/)).toBeInTheDocument();
   });
 
   it("reports a receipt that waits for a decision, with nothing in stock", async () => {
@@ -334,9 +334,7 @@ describe("Receive goods", () => {
     await reference("GRN-3");
     await userEvent.click(screen.getByRole("button", { name: "Receive goods" }));
     await waitFor(() => expect(onDone).toHaveBeenCalled());
-    expect(onDone.mock.calls[0]?.[0]).toMatch(
-      /waits for a decision before anything goes into stock/,
-    );
+    expect(onDone.mock.calls[0]?.[0]).toMatch(/waiting for approval/);
   });
 
   it("keeps the dialog open and says so when the reference belongs to a different document", async () => {
@@ -357,9 +355,7 @@ describe("Receive goods", () => {
     mount(receiveDialog({ onDone }));
     await reference("GRN-5");
     await userEvent.click(screen.getByRole("button", { name: "Receive goods" }));
-    await waitFor(() =>
-      expect(onDone).toHaveBeenCalledWith("GRN-5 was already recorded, so nothing was added."),
-    );
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith("GRN-5 was already recorded."));
   });
 
   it.each([
@@ -403,9 +399,7 @@ describe("Receive goods", () => {
   it("blocks stock lines until the costing method is chosen", async () => {
     stockDefaults = { ...DEFAULTS, costing_policy: null };
     mount(receiveDialog());
-    expect(
-      await screen.findByText("Stock cannot move until you choose how it is valued."),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Choose a costing method first.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Receive goods" })).toBeDisabled();
   });
 
@@ -473,9 +467,7 @@ describe("Return goods", () => {
   it("offers only goods that are held and not billed, with how much can go back", async () => {
     mount(returnDialog());
     expect(await screen.findByLabelText(/^Widgets/)).toBeInTheDocument();
-    expect(
-      screen.getByText("6 EA can go back. Leave it empty to return none of it."),
-    ).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Up to 6 EA")).toBeInTheDocument();
     expect(screen.getByLabelText(/^Cable/)).toBeInTheDocument();
     expect(screen.queryByLabelText(/^Installation/)).toBeNull();
     expect(screen.queryByLabelText(/^Billed goods/)).toBeNull();

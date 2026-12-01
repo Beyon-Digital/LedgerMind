@@ -6,6 +6,7 @@
 
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { ArrowRight } from "lucide-react";
 import { ApiError } from "@finops/api-client";
 import { Button, InlineError } from "@finops/ui/primitives";
 
@@ -117,6 +118,7 @@ export function JoinPage(): React.JSX.Element {
             <h1>You&rsquo;ve joined {state.workspace.name}</h1>
             <div>
               <Button variant="primary" onClick={openWorkspace}>
+                <ArrowRight aria-hidden="true" />
                 Open workspace
               </Button>
             </div>

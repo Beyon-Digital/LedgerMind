@@ -62,61 +62,44 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** The section has read the setting: its lists are there. */
-const loaded = () => screen.findByRole("heading", { name: "Always needs a person" });
+/** The section has read the setting: the choice is there. */
+const loaded = () => screen.findByRole("group", { name: "Autonomy" });
+const capField = () => screen.getByRole("textbox", { name: "Journal cap" });
 const radio = (name: RegExp) => screen.getByRole("radio", { name });
 const save = () => screen.getByRole("button", { name: "Save" });
 const applyCalls = (world: World) =>
   world.calls.filter((call) => call.path.endsWith("/workflow.policy.apply_preset"));
 
 describe("Autonomy, reading it", () => {
-  it("says in words which preset is active, what always needs a person and what Copilot can never do", async () => {
+  it("shows the preset in force as the checked choice, with nothing to save", async () => {
     renderSection(makeWorld());
     await loaded();
-    const section = screen
-      .getByRole("heading", { name: "Autonomy" })
-      .closest("section") as HTMLElement;
-    expect(
-      within(section).getByText("Review everything", { selector: "[data-slot=badge]" }),
-    ).toBeVisible();
-    expect(
-      within(section).getByText(/every change Copilot proposes waits for a person/),
-    ).toBeVisible();
-    expect(within(section).getByText(/Last changed by Asha Rao, 2 days ago/)).toBeVisible();
-    expect(within(section).getByRole("heading", { name: "Always needs a person" })).toBeVisible();
-    expect(within(section).getByText("Releasing a payment always needs a person")).toBeVisible();
-    expect(within(section).getByRole("heading", { name: "Copilot can never" })).toBeVisible();
-    expect(within(section).getByText("Copilot can never change these settings")).toBeVisible();
+    expect(radio(/Review everything/)).toBeChecked();
+    expect(radio(/Routine on its own/)).not.toBeChecked();
+    expect(screen.queryByRole("textbox", { name: "Journal cap" })).not.toBeInTheDocument();
+    expect(save()).toBeDisabled();
   });
 
-  it("links to the activity log", async () => {
-    renderSection(makeWorld());
-    const link = await screen.findByRole("link", { name: "See what Copilot has done" });
-    expect(link).toHaveAttribute("href", "/app/ask/activity");
-  });
-
-  it("shows Routine with its exact cap as text", async () => {
+  it("shows Routine with its exact cap in the cap field", async () => {
     renderSection(makeWorld({ autonomy: routineRead("5000.5000") }));
-    expect(
-      await screen.findByText(/Journals up to 5000.5000 INR dated in an open period/),
-    ).toBeVisible();
+    await loaded();
     expect(radio(/Routine on its own/)).toBeChecked();
-    expect(screen.getByLabelText("Cap for each journal")).toHaveValue("5000.5000");
+    expect(capField()).toHaveValue("5000.5000");
     expect(screen.getByText("INR", { selector: "span" })).toBeVisible();
     expect(save()).toBeDisabled();
   });
 
-  it("shows a person without permission the settings, who can change them, and no way to change them", async () => {
+  it("shows a person without permission the setting, who can change it, and no way to change it", async () => {
     renderSection(makeWorld({ autonomy: routineRead("5000.0000", { can_change: false }) }));
     expect(
-      await screen.findByText(/You can read these settings but not change them/),
+      await screen.findByText("Routine on its own", { selector: "[data-slot=badge]" }),
     ).toBeVisible();
-    expect(screen.getByText(/Only the company owner can change this\./)).toBeVisible();
+    expect(screen.getByText("Only the company owner can change this")).toBeVisible();
     expect(screen.queryByRole("radio")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
   });
 
-  it("lists a custom set's rules in words, read-only, and says a preset replaces it", async () => {
+  it("lists a custom set's rules in words, read-only, with neither preset chosen", async () => {
     renderSection(
       makeWorld({
         autonomy: autonomyRead({
@@ -133,11 +116,6 @@ describe("Autonomy, reading it", () => {
     expect(await screen.findByRole("heading", { name: "Custom rules" })).toBeVisible();
     expect(screen.getByText("Post journals up to 10.0000 INR")).toBeVisible();
     expect(screen.getByText("Refuse journals over 90000.0000 INR")).toBeVisible();
-    expect(
-      screen.getByText(
-        /Custom rules can’t be edited here\. Choosing a preset below replaces them\./,
-      ),
-    ).toBeVisible();
     expect(screen.getByRole("radio", { name: /Review everything/ })).not.toBeChecked();
     expect(screen.getByRole("radio", { name: /Routine on its own/ })).not.toBeChecked();
     expect(save()).toBeDisabled();
@@ -167,16 +145,16 @@ describe("Autonomy, changing it", () => {
 
     await user.click(radio(/Routine on its own/));
     expect(save()).toBeDisabled();
-    await user.type(screen.getByLabelText("Cap for each journal"), "5000.5");
+    await user.type(capField(), "5000.5");
     expect(save()).toBeEnabled();
     await user.click(save());
 
     const dialog = await screen.findByRole("dialog", {
       name: "Let Copilot do routine work on its own?",
     });
-    expect(within(dialog).getByText(/journals up to INR 5000.5000 on its own/)).toBeVisible();
-    expect(within(dialog).getByText(/No one approves them first/)).toBeVisible();
-    expect(within(dialog).getByText(/Paying and filing always need a person/)).toBeVisible();
+    expect(
+      within(dialog).getByText("Copilot posts journals up to INR 5000.5000 without approval."),
+    ).toBeVisible();
     expect(applyCalls(world)).toHaveLength(0);
 
     await user.click(within(dialog).getByRole("button", { name: "Change autonomy" }));
@@ -192,10 +170,10 @@ describe("Autonomy, changing it", () => {
       },
     });
     expect(await screen.findByRole("status")).toHaveTextContent(
-      "Routine on its own is on. Copilot posts journals up to INR 5000.5000 on its own.",
+      "Routine on its own is on, up to INR 5000.5000.",
     );
-    // The section reads the new setting, at its new revision.
-    expect(await screen.findByText(/Last changed by Me/)).toBeVisible();
+    // The section reads the new setting: the cap shows as the server holds it.
+    await waitFor(() => expect(capField()).toHaveValue("5000.5000"));
     expect(radio(/Routine on its own/)).toBeChecked();
     expect(save()).toBeDisabled();
   });
@@ -211,8 +189,7 @@ describe("Autonomy, changing it", () => {
     const dialog = await screen.findByRole("dialog", {
       name: "Review everything Copilot proposes?",
     });
-    expect(within(dialog).getByText(/Nothing is done on its own/)).toBeVisible();
-    expect(within(dialog).getByText(/already made are not touched/)).toBeVisible();
+    expect(within(dialog).getByText("Every change will wait for approval.")).toBeVisible();
     await user.click(within(dialog).getByRole("button", { name: "Change autonomy" }));
     await waitFor(() => expect(applyCalls(world)).toHaveLength(1));
     expect(applyCalls(world)[0]?.body).toEqual({
@@ -228,7 +205,7 @@ describe("Autonomy, changing it", () => {
     renderSection(world);
     await loaded();
     await user.click(radio(/Routine on its own/));
-    await user.type(screen.getByLabelText("Cap for each journal"), "100");
+    await user.type(capField(), "100");
     await user.click(save());
     await screen.findByRole("dialog");
     await user.click(screen.getByRole("button", { name: "Cancel" }));
@@ -246,7 +223,7 @@ describe("Autonomy, changing it", () => {
     renderSection(makeWorld());
     await loaded();
     await user.click(radio(/Routine on its own/));
-    const cap = screen.getByLabelText("Cap for each journal");
+    const cap = capField();
     await user.type(cap, "0");
     expect(screen.getByRole("alert")).toHaveTextContent("Enter an amount above zero, in INR.");
     expect(cap).toHaveAttribute("aria-invalid", "true");
@@ -267,7 +244,7 @@ describe("Autonomy, changing it", () => {
     const user = userEvent.setup();
     renderSection(makeWorld({ autonomy: routineRead("5000.0000") }));
     await loaded();
-    const cap = screen.getByLabelText("Cap for each journal");
+    const cap = capField();
     await user.clear(cap);
     await user.type(cap, "5000");
     expect(save()).toBeDisabled();
@@ -281,7 +258,7 @@ describe("Autonomy, changing it", () => {
     renderSection(world);
     await loaded();
     await user.click(radio(/Routine on its own/));
-    await user.type(screen.getByLabelText("Cap for each journal"), "900");
+    await user.type(capField(), "900");
     // Another person applied Routine with another cap while this one looked.
     world.autonomy = routineRead("100.0000", { revision: 4, changed_by_name: "Asha Rao" });
     world.commands["workflow.policy.apply_preset"] = () =>
@@ -294,10 +271,8 @@ describe("Autonomy, changing it", () => {
     expect(alert).toHaveTextContent("Nothing was changed");
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     // The form shows what is in force now, not the person's unsaved choice.
-    await waitFor(() =>
-      expect(screen.getByLabelText("Cap for each journal")).toHaveValue("100.0000"),
-    );
-    expect(screen.getByText(/Journals up to 100.0000 INR dated in an open period/)).toBeVisible();
+    await waitFor(() => expect(capField()).toHaveValue("100.0000"));
+    expect(radio(/Routine on its own/)).toBeChecked();
     expect(save()).toBeDisabled();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
@@ -310,7 +285,7 @@ describe("Autonomy, changing it", () => {
     renderSection(world);
     await loaded();
     await user.click(radio(/Routine on its own/));
-    await user.type(screen.getByLabelText("Cap for each journal"), "100");
+    await user.type(capField(), "100");
     await user.click(save());
     await user.click(await screen.findByRole("button", { name: "Change autonomy" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -331,7 +306,7 @@ describe("Autonomy, changing it", () => {
     renderSection(world);
     await loaded();
     await user.click(radio(/Routine on its own/));
-    await user.type(screen.getByLabelText("Cap for each journal"), "100");
+    await user.type(capField(), "100");
     await user.click(save());
     await user.click(await screen.findByRole("button", { name: "Change autonomy" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("at most four digits");
@@ -344,7 +319,7 @@ describe("Autonomy, changing it", () => {
     expect(new Set(keys).size).toBe(2);
   });
 
-  it("says no policy is active, without custom rules, a default or a starting setting", async () => {
+  it("says no policy is active, without custom rules, and starts one at revision 0", async () => {
     const user = userEvent.setup();
     const world = makeWorld({
       autonomy: autonomyRead({
@@ -361,13 +336,8 @@ describe("Autonomy, changing it", () => {
     });
     world.commands["workflow.policy.apply_preset"] = applying(world);
     renderSection(world);
-    expect(await screen.findByRole("heading", { name: "No policy is active" })).toBeVisible();
-    expect(screen.getByText(/every change Copilot proposes is refused/)).toBeVisible();
-    expect(screen.getByText("Choose a preset below to start one.")).toBeVisible();
+    expect(await screen.findByText("No policy is active")).toBeVisible();
     expect(screen.queryByRole("heading", { name: "Custom rules" })).not.toBeInTheDocument();
-    expect(screen.queryByText(/Anything no rule covers/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/replaces them/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/starting setting/)).not.toBeInTheDocument();
     await user.click(radio(/Review everything/));
     await user.click(save());
     const dialog = await screen.findByRole("dialog");
@@ -405,7 +375,7 @@ describe("Autonomy, changing it", () => {
     renderSection(world);
     await loaded();
     await user.click(radio(/Routine on its own/));
-    await user.type(screen.getByLabelText("Cap for each journal"), "100");
+    await user.type(capField(), "100");
     await user.click(save());
     await user.click(await screen.findByRole("button", { name: "Change autonomy" }));
     expect(await screen.findByRole("button", { name: "Saving" })).toBeDisabled();
@@ -413,6 +383,8 @@ describe("Autonomy, changing it", () => {
     expect(screen.getByRole("dialog")).toBeVisible();
     release();
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(await screen.findByRole("status")).toHaveTextContent("Routine on its own is on.");
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Routine on its own is on, up to INR 100.0000.",
+    );
   });
 });

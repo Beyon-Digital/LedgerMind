@@ -148,7 +148,7 @@ function OpenSessionForm({ onOpened }: { onOpened: (sessionId: string) => void }
         <FormField label="Statement end" required>
           <TextField type="date" value={windowEnd} onChange={(e) => setWindowEnd(e.target.value)} />
         </FormField>
-        <FormField label="Opening balance" required hint="As printed on the statement.">
+        <FormField label="Opening balance" required>
           <TextField
             inputMode="decimal"
             value={opening}
@@ -166,18 +166,19 @@ function OpenSessionForm({ onOpened }: { onOpened: (sessionId: string) => void }
             error={!!closing && !MONEY_RE.test(closing)}
           />
         </FormField>
-        <FormField label="Statement reference" hint="Optional">
+        <FormField label="Statement reference">
           <TextField value={reference} onChange={(e) => setReference(e.target.value)} />
         </FormField>
       </div>
       {bankAccounts.length === 0 && !cash.isLoading ? (
         <Notice tone="info" style={{ marginTop: 10 }}>
-          Open a bank account above first. A matching session needs one to reconcile.
+          Open a bank account first.
         </Notice>
       ) : null}
       <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>
         <Button
           size="md"
+          icon="plus"
           onClick={() => open.mutate()}
           disabled={!valid || open.isPending}
           loading={open.isPending}
@@ -255,7 +256,6 @@ function SessionDashboard({ sessionId }: { sessionId: string }) {
   });
 
   const s = session.data;
-  const pending = (lines.data?.items ?? []).filter((l) => l.resolution === "PENDING");
   const openMatches = matches.data?.items ?? [];
   const closeReady = s ? sessionCloseReady(s) : false;
 
@@ -276,7 +276,7 @@ function SessionDashboard({ sessionId }: { sessionId: string }) {
           </div>
           {s.conclusion ? (
             <Notice tone="positive" title="Session closed" style={{ marginBottom: 10 }}>
-              {`Balanced against the statement — ${s.lines_total} lines accounted for.`}
+              {`Balanced · ${s.lines_total} lines`}
             </Notice>
           ) : null}
           {actionError ? (
@@ -288,6 +288,7 @@ function SessionDashboard({ sessionId }: { sessionId: string }) {
             <Button
               variant="secondary"
               size="sm"
+              icon="search"
               onClick={() => generate.mutate()}
               disabled={s.status !== "OPEN" || generate.isPending}
               loading={generate.isPending}
@@ -308,7 +309,7 @@ function SessionDashboard({ sessionId }: { sessionId: string }) {
         </>
       ) : session.isLoading ? (
         <Text variant="small" color="tertiary">
-          Loading session…
+          Loading…
         </Text>
       ) : null}
       {session.error ? (
@@ -364,16 +365,7 @@ function SessionDashboard({ sessionId }: { sessionId: string }) {
         />
       ))}
       {s && (lines.data?.items ?? []).length === 0 ? (
-        <EmptyState
-          icon="bank"
-          title="No lines in this window"
-          body="Import a statement covering the window, then rerun Find matches."
-        />
-      ) : null}
-      {pending.length === 0 && (lines.data?.items ?? []).length > 0 ? (
-        <Text variant="small" color="tertiary" style={{ display: "block", marginTop: 8 }}>
-          Every line is resolved — close the session to write the conclusion.
-        </Text>
+        <EmptyState icon="bank" title="No lines in this window" />
       ) : null}
     </>
   );
@@ -388,11 +380,6 @@ export function BankSessionPanel(): React.JSX.Element {
   return (
     <DataCard
       title="Transaction inbox"
-      subtitle={
-        sessionId
-          ? "A matching session is open — pending lines and suggested matches appear below."
-          : "Open a matching session to reconcile a statement window."
-      }
       loading={false}
       error={null}
       empty={null}

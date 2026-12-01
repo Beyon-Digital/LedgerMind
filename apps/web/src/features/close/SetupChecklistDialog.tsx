@@ -4,6 +4,7 @@
 
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { ListPlus } from "lucide-react";
 
 import {
   Badge,
@@ -104,11 +105,13 @@ export function SetupChecklistDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogTrigger asChild>
-        <Button variant={triggerVariant}>Set up checklist</Button>
+        <Button variant={triggerVariant}>
+          <ListPlus aria-hidden="true" />
+          Set up checklist
+        </Button>
       </DialogTrigger>
       <DialogContent
         title="Set up your close checklist"
-        description="Choose the checks that run before a month can close."
         size="lg"
         footer={
           <>
@@ -156,11 +159,7 @@ export function SetupChecklistDialog({
           ) : null}
         </fieldset>
 
-        <Field
-          label="Required sign-offs"
-          help="How many people must sign off before a month closes. Leave it at 0 if you work alone."
-          error={signoffError}
-        >
+        <Field label="Required sign-offs" error={signoffError}>
           {(control) => (
             <Input
               {...control}

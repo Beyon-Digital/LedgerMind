@@ -245,6 +245,6 @@ export function reorderPrefill(line: ReorderLine, catalog: CatalogItem): Purchas
       unitPrice: line.last_price ? qty(line.last_price) : "",
       account: null,
     },
-    note: `For ${line.item_name} at ${line.warehouse_name}. ${projectionSentence(line)}`,
+    note: `For ${line.item_name} at ${line.warehouse_name}`,
   };
 }

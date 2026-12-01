@@ -5,6 +5,7 @@
 
 import { useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
+import { Plus } from "lucide-react";
 import { PageHeader } from "@finops/ui";
 import {
   Button,
@@ -17,6 +18,7 @@ import {
   type PickerItem,
 } from "@finops/ui/primitives";
 
+import { HeaderAction } from "../../app/HeaderAction";
 import { displayMoney } from "../../lib/finance";
 import { stale } from "../../lib/query";
 import { Link, navigate } from "../../lib/router";
@@ -137,9 +139,10 @@ function OrdersList({
       />
     ) : (
       <EmptyState
-        message="No sales orders yet. Create one to sell to a customer."
+        message="No sales orders yet."
         action={
           <Button variant="primary" onClick={onNew}>
+            <Plus aria-hidden="true" />
             New sales order
           </Button>
         }
@@ -202,12 +205,14 @@ export function SalesOrdersPage(): React.JSX.Element {
     <div className="lm-page">
       <PageHeader
         title="Sales"
-        subtitle="Orders from your customers, what has been delivered and what to invoice."
         actions={
           knownEmpty ? null : (
-            <Button variant="primary" onClick={() => setCreating(true)}>
-              New sales order
-            </Button>
+            <HeaderAction
+              icon={Plus}
+              label="New sales order"
+              primary
+              onClick={() => setCreating(true)}
+            />
           )
         }
       />

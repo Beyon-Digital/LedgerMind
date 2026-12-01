@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { Upload } from "lucide-react";
 
-import { Button, KPIGrid, MetricCard, PageHeader } from "@finops/ui";
+import { KPIGrid, MetricCard, PageHeader } from "@finops/ui";
+import { HeaderAction } from "../../app/HeaderAction";
 import { accountingApi } from "../../lib/accounting-api";
 import { stale, workspaceKeys } from "../../lib/query";
 import { useActiveTenant, queryError, shortDate } from "../../lib/ui-hooks";
@@ -34,12 +36,14 @@ export function BankingPage(): React.JSX.Element {
     <div className="lm-page">
       <PageHeader
         title="Banking"
-        subtitle="Import statements, match activity, and reconcile without spreadsheet drift."
         actions={
           registered.length > 0 ? (
-            <Button icon="upload" onClick={() => setImportOpen(true)}>
-              Import statement
-            </Button>
+            <HeaderAction
+              icon={Upload}
+              label="Import statement"
+              primary
+              onClick={() => setImportOpen(true)}
+            />
           ) : null
         }
       />
@@ -47,19 +51,16 @@ export function BankingPage(): React.JSX.Element {
         <MetricCard
           label="Bank accounts"
           value={accounts.data ? String(registered.length) : "—"}
-          footer="Registered"
           loading={loading}
         />
         <MetricCard
           label="Documents in vault"
           value={stats.data ? String(stats.data.total_objects) : "—"}
-          footer="Uploaded files"
           loading={loading}
         />
         <MetricCard
           label="Last imported"
           value={stats.data?.latest_created_at ? shortDate(stats.data.latest_created_at) : "—"}
-          footer="Media vault"
           loading={loading}
         />
       </KPIGrid>

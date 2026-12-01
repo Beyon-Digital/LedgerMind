@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Download } from "lucide-react";
 import {
   blankGstDraft,
   blankGstRecord,
@@ -48,7 +49,7 @@ export function GstReturnPanel({ tenant }: { tenant: string }): React.JSX.Elemen
           onChange={(e) => setPeriod(e.target.value)}
         />
       </label>
-      {monthLocked && <p>Save or discard changes before changing the month.</p>}
+      {monthLocked && <p>Save or discard changes first.</p>}
       {/^\d{4}-\d{2}$/.test(period) && (
         <GstEditor
           key={`${tenant}:${period}`}
@@ -171,7 +172,7 @@ function GstEditor({
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
-  if (query.isPending) return <p role="status">Loading your GST draft…</p>;
+  if (query.isPending) return <p role="status">Loading…</p>;
   if (query.error)
     return (
       <div className="lm-tax-card" role="alert">
@@ -185,15 +186,9 @@ function GstEditor({
       <div className="lm-tax-card lm-gst-intro">
         <span className="lm-gst-label">GST · Monthly · Draft</span>
         <h2>Let’s prepare your GST</h2>
-        <p>
-          Add your documents, answer a few questions, and review the working papers for GSTR-1 and
-          GSTR-3B.
-        </p>
-        <p className="lm-tax-muted">
-          {period >= new Date().toISOString().slice(0, 7)
-            ? "This month is still open. Your draft will need the remaining records after month end."
-            : "Check that you have every record for this month."}
-        </p>
+        {period >= new Date().toISOString().slice(0, 7) && (
+          <p className="lm-tax-muted">Month still open</p>
+        )}
       </div>
       <nav aria-label="GST preparation steps" className="lm-gst-steps">
         {STEPS.map((label, i) => (
@@ -230,7 +225,7 @@ function GstEditor({
                   onChange={(e) =>
                     edit({ gstin: e.target.value.toUpperCase(), registration_confirmed: false })
                   }
-                  placeholder="Your 15-character GSTIN"
+                  placeholder="15 characters"
                 />
               </label>
             </div>
@@ -298,12 +293,9 @@ function GstEditor({
                 />
               </label>
             </div>
-            <p>
-              Keep bank statements for reconciliation. Payments alone do not establish GST credit.
-              Imported documents need your review before their amounts count.
-            </p>
             <Button
               variant="secondary"
+              icon="plus"
               disabled={entryCount >= 100}
               onClick={() => edit({ records: [...input.records, blankGstRecord()] })}
             >
@@ -323,12 +315,8 @@ function GstEditor({
         {step === 1 && (
           <div className="lm-tax-card">
             <h3>Check your documents</h3>
-            <p>
-              Compare every amount with the original. Invoice date and service period can differ.
-              Add a note when the return treatment needs advice.
-            </p>
             {input.records.length === 0 && (input.advances?.length ?? 0) === 0 && (
-              <p>No documents yet. Go back to Add records to get started.</p>
+              <p>No documents yet.</p>
             )}
             <GstAdvanceEditor
               advances={input.advances ?? []}
@@ -419,7 +407,7 @@ function GstEditor({
                       Source reference
                       <input
                         value={r.source_ref}
-                        placeholder="Document ID, email link, or file reference"
+                        placeholder="ID, link, or reference"
                         onChange={(e) => rowEdit(i, { source_ref: e.target.value })}
                       />
                     </label>
@@ -434,10 +422,7 @@ function GstEditor({
                 </div>
                 <GstTreatmentFields record={r} onChange={(patch) => rowEdit(i, patch)} />
                 {r.document_date && !r.document_date.startsWith(period) && (
-                  <p role="status">
-                    This invoice is dated outside {period}. It will not count in this month’s
-                    totals.
-                  </p>
+                  <p role="status">Outside {period}, not counted</p>
                 )}
                 <label className="lm-gst-check">
                   <input
@@ -481,16 +466,13 @@ function GstEditor({
         {step === 2 && (
           <div className="lm-tax-card">
             <h3>Review the saved totals</h3>
-            {dirty && <p role="status">Save your changes to refresh the totals below.</p>}
             {saved ? (
               <>
                 <p>
                   Revision {saved.version} · As of {saved.summary.as_of} · {saved.summary.included}{" "}
                   reviewed documents included
                 </p>
-                <p role="status">
-                  {saved.summary.needs_review} documents need review or separate tax treatment.
-                </p>
+                <p role="status">{saved.summary.needs_review} documents need review</p>
                 {saved.summary.included > 0 ? (
                   <div className="lm-gst-fields">
                     {(
@@ -515,14 +497,11 @@ function GstEditor({
                 ) : (
                   <p>
                     {(saved.summary.advance_review?.included ?? 0) > 0
-                      ? "No reviewed invoice amounts yet. Advance schedules are shown separately below."
-                      : "No reviewed amounts yet. Check your documents to see totals. This does not establish a nil return."}
+                      ? "No reviewed invoice amounts yet"
+                      : "Not a nil return"}
                   </p>
                 )}
-                <p>
-                  Recorded purchase tax needs an eligibility check. Input tax credit and net tax
-                  payable still need review.
-                </p>
+                <p>Tax credit unreviewed</p>
                 <GstAdvanceSummary draft={saved} />
                 <GstEvidenceSummary draft={saved} />
                 <ul>
@@ -532,25 +511,16 @@ function GstEditor({
                 </ul>
               </>
             ) : (
-              <p>
-                Save a draft to calculate totals from your reviewed documents. An empty register
-                does not mean a nil return.
-              </p>
+              <p>Not a nil return</p>
             )}
           </div>
         )}
         {step === 3 && (
           <div className="lm-tax-card">
             <h3>Your review package</h3>
-            <p>
-              Download the saved records, provisional totals, source references and unresolved
-              questions to review with your accountant.
-            </p>
-            <p>
-              This is a draft. Supported sales can be exported to the official GST Returns Offline
-              Tool below. Validate the complete return there before any portal submission.
-            </p>
+            <p>Draft, not filed</p>
             <Button disabled={!saved || dirty} onClick={exportDraft}>
+              <Download aria-hidden="true" size={16} strokeWidth={1.5} />
               Download draft working papers
             </Button>
             <Button
@@ -558,6 +528,7 @@ function GstEditor({
               disabled={!saved || dirty}
               onClick={() => saved && downloadGstSchedules(saved)}
             >
+              <Download aria-hidden="true" size={16} strokeWidth={1.5} />
               Download section schedules (CSV)
             </Button>
             {!dirty && saved && <GstOfflineExport draft={saved} />}

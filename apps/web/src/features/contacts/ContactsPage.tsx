@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ListChecks, Plus, Upload, X } from "lucide-react";
 
 import {
   Button,
@@ -12,6 +13,7 @@ import {
   Text,
   TextField,
 } from "@finops/ui";
+import { HeaderAction } from "../../app/HeaderAction";
 import { activeTenantId } from "../../lib/active-workspace";
 import { stale, workspaceKeys } from "../../lib/query";
 import { accountingApi, type Contact } from "../../lib/accounting-api";
@@ -80,7 +82,6 @@ function ContactEditor({
     <Modal
       open={open}
       title={`New ${singular.toLowerCase()}`}
-      description={`Adds a ${singular.toLowerCase()} to this workspace. You can add addresses, tax numbers and terms next.`}
       onClose={onClose}
       footer={
         <>
@@ -129,9 +130,7 @@ function ContactEditor({
         </FormField>
         {similar.data && similar.data.length > 0 ? (
           <div role="status" className="flex flex-col gap-2">
-            <Text variant="small">
-              Similar records already exist. Check before creating another.
-            </Text>
+            <Text variant="small">Similar records already exist.</Text>
             <DuplicateList items={similar.data} kind={kind} />
           </div>
         ) : null}
@@ -153,13 +152,13 @@ export function ContactsPage({
   tenant,
   kind,
   title,
-  description,
   singular,
 }: {
   tenant: string;
   kind: "CUSTOMER" | "VENDOR";
   title: string;
-  description: string;
+  /** Still passed by the router; not shown. */
+  description?: string;
   singular: string;
 }): React.JSX.Element {
   const [creating, setCreating] = useState(false);
@@ -193,25 +192,24 @@ export function ContactsPage({
     <div className="lm-page">
       <PageHeader
         title={title}
-        subtitle={description}
         actions={
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <Button
-              variant="secondary"
+          <>
+            <HeaderAction
+              icon={selecting ? X : ListChecks}
+              label={selecting ? "Stop selecting" : "Select"}
               onClick={() => {
                 setSelecting((on) => !on);
                 setSelected(new Set());
               }}
-            >
-              {selecting ? "Stop selecting" : "Select"}
-            </Button>
-            <Button variant="secondary" onClick={() => setImporting(true)}>
-              Import CSV
-            </Button>
-            <Button icon="plus" onClick={() => setCreating(true)}>
-              New {singular.toLowerCase()}
-            </Button>
-          </div>
+            />
+            <HeaderAction icon={Upload} label="Import CSV" onClick={() => setImporting(true)} />
+            <HeaderAction
+              icon={Plus}
+              label={`New ${singular.toLowerCase()}`}
+              primary
+              onClick={() => setCreating(true)}
+            />
+          </>
         }
       />
       {selecting ? (
@@ -250,9 +248,8 @@ export function ContactsPage({
         onRetry={() => void contactsQuery.refetch()}
         empty={{
           title: `No ${title.toLowerCase()} yet`,
-          body: `Create your first ${singular.toLowerCase()} to start building the book.`,
           action: (
-            <Button variant="secondary" onClick={() => setCreating(true)}>
+            <Button variant="secondary" icon="plus" onClick={() => setCreating(true)}>
               New {singular.toLowerCase()}
             </Button>
           ),

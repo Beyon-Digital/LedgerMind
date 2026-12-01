@@ -115,9 +115,18 @@ describe("secure sign-in completion", () => {
     const auth = await import("./auth");
     expect(auth.safeAuthReturnPath(path)).toBeNull();
     sessionStorage.setItem("ledgermind.after_sign_in", path);
-    expect(auth.consumeAuthReturnPath()).toBe("/app/onboarding");
+    expect(auth.consumeAuthReturnPath()).toBe("/app/choose-workspace");
     expect(sessionStorage.getItem("ledgermind.after_sign_in")).toBeNull();
   });
+
+  it.each(["/app/onboarding", "/app/onboarding?from=marketing"])(
+    "sends a sign-in that was headed for %s through the workspace choice",
+    async (path) => {
+      const auth = await import("./auth");
+      auth.rememberAuthReturnPath(path);
+      expect(auth.consumeAuthReturnPath()).toBe("/app/choose-workspace");
+    },
+  );
 
   it("connects cloud AI without replacing the local session bearer", async () => {
     callback();
@@ -176,7 +185,7 @@ describe("secure sign-in completion", () => {
     const auth = await import("./auth");
     await expect(auth.finishAuthCallback()).rejects.toThrow("expired or was already used");
     callback("code=fresh-code&state=expected");
-    await expect(auth.finishAuthCallback()).resolves.toBe("/app/onboarding");
+    await expect(auth.finishAuthCallback()).resolves.toBe("/app/choose-workspace");
     expect(auth.readAccessToken()).toBe(token);
   });
 });

@@ -20,17 +20,13 @@
   color: var(--lm-accent-strong);
   padding: 4px 0;
 }
-.lm-exact-inspector p {
-  margin-top: 5px;
-  font-size: 11px;
-}
 .lm-exact-inspector output {
   display: block;
   margin-top: 5px;
   padding: 9px;
   background: var(--lm-surface-primary);
   border: 1px solid var(--lm-border-strong);
-  border-radius: 6px;
+  border-radius: 8px;
   color: var(--lm-text-primary);
   user-select: all;
   overflow-wrap: anywhere;

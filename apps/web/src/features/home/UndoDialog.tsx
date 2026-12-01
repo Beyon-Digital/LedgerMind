@@ -11,13 +11,13 @@ import {
   itemTitle,
   memberName,
   openBounds,
-  openPeriodsWords,
   relativeWords,
   undoRefusal,
   undoSentence,
   type AgentActivityUndoResult,
   type DoneForYouItem,
   type UndoRefusal,
+  openPeriodsWords,
 } from "@finops/api-client";
 import {
   Button,
@@ -51,12 +51,10 @@ export function UndoDialog({
   const openPeriods = periods.data ?? null;
   const dateError =
     choosesDate && date && openPeriods && !dateInOpenPeriod(date, openPeriods)
-      ? "That date is not in an open period. Choose a date in an open period."
+      ? "That date is not in an open period."
       : null;
   const bounds = openPeriods ? openBounds(openPeriods) : null;
-  const help = openPeriods
-    ? openPeriodsWords(openPeriods)
-    : "Leave it empty to use the date of the original entry, or today if its period is closed.";
+  const openWords = (openPeriods && openPeriodsWords(openPeriods)) || undefined;
   const finalRefusal = refusal !== null && !refusal.retry;
   const amount = item.amount ? formatAmount(item.amount, item.currency) : null;
 
@@ -135,7 +133,7 @@ export function UndoDialog({
           ) : (
             <>
               {choosesDate && !finalRefusal ? (
-                <Field label="Date of the reversal" help={help ?? undefined} error={dateError}>
+                <Field label="Date of the reversal" help={openWords} error={dateError}>
                   {(control) => (
                     <Input
                       {...control}

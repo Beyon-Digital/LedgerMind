@@ -143,7 +143,9 @@ it("discards a draft only after confirmation, sending the row version", async ()
   view();
   await screen.findByRole("link", { name: /Harbour Cafe/ });
   await userEvent.click(screen.getByRole("button", { name: "Discard draft DRAFT-0007" }));
-  expect(await screen.findByRole("dialog", { name: "Discard this draft?" })).toBeInTheDocument();
+  expect(
+    await screen.findByRole("dialog", { name: "Permanently discard this draft?" }),
+  ).toBeInTheDocument();
   expect(bodies).toHaveLength(0);
   await userEvent.click(screen.getByRole("button", { name: "Discard draft" }));
   await waitFor(() => expect(bodies).toHaveLength(1));

@@ -37,9 +37,7 @@ export function BillFromOrderDialog({
     <MovementDialog
       title="Bill from purchase order"
       description={
-        hasLines
-          ? "Choose an order. The lines you entered are replaced by what was received and not yet billed."
-          : "Choose an order. The bill is filled in with what was received and not yet billed."
+        hasLines ? "The lines you entered are replaced by what was received." : undefined
       }
       formId="bill-from-order-form"
       submitLabel="Use this order"
@@ -69,7 +67,7 @@ export function BillFromOrderDialog({
           }
         />
       ) : rows.length === 0 ? (
-        <EmptyState message="No order has goods received yet. Receive goods against an order first." />
+        <EmptyState message="No orders with goods received." />
       ) : (
         <Field
           label="Purchase order"

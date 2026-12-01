@@ -99,10 +99,7 @@ export function DuplicatePage({ billId }: { billId: string }): React.JSX.Element
 
   return (
     <div className="lm-page">
-      <PageHeader
-        title="Possible duplicate"
-        subtitle="This bill looks like one already on file — decide before anything posts."
-      />
+      <PageHeader title="Possible duplicate" />
       {notice ? (
         <Surface tone="secondary" radius="md" style={{ padding: 12 }} role="alert">
           <Text variant="small" color="primary">
@@ -130,13 +127,10 @@ export function DuplicatePage({ billId }: { billId: string }): React.JSX.Element
             ) : null}
           </CardShell>
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-            <CardShell
-              title="Look-alikes on file"
-              subtitle="Same vendor, same amount, nearby invoice date"
-            >
+            <CardShell title="Look-alikes on file">
               {candidates.isLoading ? (
                 <Text variant="small" color="tertiary">
-                  Checking registered bills…
+                  Checking…
                 </Text>
               ) : candidates.error ? (
                 <ErrorState
@@ -145,11 +139,7 @@ export function DuplicatePage({ billId }: { billId: string }): React.JSX.Element
                   onRetry={() => void candidates.refetch()}
                 />
               ) : rows.length === 0 ? (
-                <EmptyState
-                  icon="check"
-                  title="No matching bills"
-                  body="Nothing else on file shares these details — safe to continue."
-                />
+                <EmptyState icon="check" title="No matching bills" />
               ) : (
                 rows.map((candidate) => (
                   <RecordRow
@@ -171,7 +161,7 @@ export function DuplicatePage({ billId }: { billId: string }): React.JSX.Element
               )}
             </CardShell>
             {bill.duplicate_state === "SUSPECT" ? (
-              <CardShell title="Decision" subtitle="Confirmed duplicates never post">
+              <CardShell title="Decision">
                 <div className="lm-form">
                   <div className="lm-sticky-cta">
                     <Button
@@ -197,10 +187,7 @@ export function DuplicatePage({ billId }: { billId: string }): React.JSX.Element
                 </div>
               </CardShell>
             ) : (
-              <Badge tone="neutral">
-                This bill is {bill.duplicate_state.toLowerCase()} — decisions are only open while a
-                bill is flagged as a suspect.
-              </Badge>
+              <Badge tone="neutral">This bill is {bill.duplicate_state.toLowerCase()}</Badge>
             )}
           </div>
         </div>

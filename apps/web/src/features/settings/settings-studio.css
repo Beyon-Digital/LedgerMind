@@ -22,7 +22,7 @@
   align-items: center;
   font-size: 13px;
   padding: 11px 12px;
-  border-radius: 9px;
+  border-radius: 8px;
 }
 .lm-settings-nav a:hover {
   background: var(--lm-accent-subtle);
@@ -47,7 +47,7 @@
 .lm-settings-sections .lm-settings-card {
   box-shadow: none;
   padding: 16px 22px 24px !important;
-  border-radius: 16px;
+  border-radius: 12px;
 }
 .lm-settings-sections .lm-settings-card > .fu-reset:not([role="tablist"]) {
   padding: 3px 0 20px !important;
@@ -85,6 +85,8 @@
   font-size: 12px;
   padding-top: 8px;
 }
+/* Each swatch shows one theme whatever the active one is, so these are the
+ * specification's own values for that theme, written out. */
 .lm-theme-preview {
   display: flex;
   gap: 14px;
@@ -93,8 +95,8 @@
 .lm-theme-preview > div {
   width: 142px;
   height: 88px;
-  border-radius: 10px;
-  border: 1px solid #dcdbe6;
+  border-radius: 8px;
+  border: 1px solid #e6e3dc;
   display: grid;
   gap: 7px;
   align-content: start;
@@ -103,32 +105,32 @@
   overflow: hidden;
 }
 .lm-theme-preview-light {
-  background: #f8f8fc;
+  background: #faf9f7;
 }
 .lm-theme-preview-dark {
-  background: #29273c;
-  border-color: #46435e !important;
+  background: #1a1917;
+  border-color: #3a3835 !important;
 }
 .lm-theme-preview i {
   position: absolute;
   inset: 0 auto 0 0;
   width: 26px;
-  background: #e7e2fa;
-  border-right: 1px solid #d8d2ef;
+  background: #f3f1ec;
+  border-right: 1px solid #e6e3dc;
 }
 .lm-theme-preview-dark i {
-  background: #353148;
-  border-color: #494360;
+  background: #2c2b28;
+  border-color: #3a3835;
 }
 .lm-theme-preview span {
   background: #ffffff;
-  border: 1px solid #dedde8;
+  border: 1px solid #e6e3dc;
   height: 22px;
-  border-radius: 4px;
+  border-radius: 8px;
 }
 .lm-theme-preview-dark span {
-  background: #353148;
-  border-color: #494360;
+  background: #2c2b28;
+  border-color: #3a3835;
 }
 .lm-settings-connection {
   display: flex;
@@ -139,7 +141,7 @@
 .lm-settings-connection-icon {
   display: flex;
   padding: 10px;
-  border-radius: 10px;
+  border-radius: 8px;
   color: var(--lm-accent-strong);
   background: var(--lm-accent-subtle);
 }
@@ -149,7 +151,7 @@
 }
 .lm-settings-connection strong {
   font-size: 13px;
-  font-weight: 550;
+  font-weight: 500;
 }
 .lm-settings-connection p {
   color: var(--lm-text-tertiary);

@@ -28,6 +28,7 @@ import { ApiError, type FiscalPeriodRead } from "@finops/api-client";
 import { EmptyState as ActionEmptyState } from "@finops/ui/primitives";
 
 import { routeCommandError } from "../common/RecoveryPages";
+import { useBackStep } from "../../app/back-step";
 import { usePrimaryBook } from "../../lib/finance";
 import {
   advisoryChecks,
@@ -171,6 +172,7 @@ function CheckRow({
         <Button
           variant="secondary"
           size="sm"
+          icon="arrow"
           onClick={() => onResolve(resolution.href)}
           style={{ flex: "none" }}
         >
@@ -183,20 +185,18 @@ function CheckRow({
 
 function ResultsCard({
   title,
-  subtitle,
   results,
   onResolve,
 }: {
   title: string;
-  subtitle?: string;
   results: CheckOutcome[];
   onResolve?: (href: string) => void;
 }) {
   return (
-    <CardShell title={title} subtitle={subtitle}>
+    <CardShell title={title}>
       {results.length === 0 ? (
         <Text variant="small" color="tertiary" style={{ padding: "4px 12px 8px" }}>
-          No checks were recorded in this evaluation.
+          No checks recorded
         </Text>
       ) : (
         <div className="fu-reset" style={{ margin: "0 -4px" }}>
@@ -253,6 +253,14 @@ export function ClosePage(): React.JSX.Element {
   const [denial, setDenial] = useState<string | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const [busy, setBusy] = useState<"evaluate" | "commit" | null>(null);
+  // Back leaves the confirm step first, and does nothing while a close commits.
+  useBackStep(
+    view === "confirm"
+      ? () => {
+          if (busy !== "commit") setView("overview");
+        }
+      : null,
+  );
   const [commitStep, setCommitStep] = useState(0);
   const [reopenedNotice, setReopenedNotice] = useState<string | null>(null);
   const autoRan = useRef<string | null>(null);
@@ -378,7 +386,7 @@ export function ClosePage(): React.JSX.Element {
   const handleReopened = useCallback(
     (reopenedId: string) => {
       const name = periods.data?.find((p) => p.id === reopenedId)?.name ?? "The period";
-      setReopenedNotice(`${name} is open again. Postings into it are possible.`);
+      setReopenedNotice(`${name} is open again.`);
       setPeriodId(reopenedId);
       setView("overview");
       setError(null);
@@ -409,12 +417,8 @@ export function ClosePage(): React.JSX.Element {
   if (!bookId) {
     return (
       <div className="fu-reset" style={{ maxWidth: 920 }}>
-        <PageHeader title="Close the month" subtitle="Month-end close for the primary book" />
-        <EmptyState
-          icon="book"
-          title="No accounting book yet"
-          body="This workspace has no primary book — close becomes available once the ledger is provisioned."
-        />
+        <PageHeader title="Close the month" />
+        <EmptyState icon="book" title="No accounting book yet" />
       </div>
     );
   }
@@ -422,7 +426,7 @@ export function ClosePage(): React.JSX.Element {
   if (scopeError) {
     return (
       <div className="fu-reset" style={{ maxWidth: 920 }}>
-        <PageHeader title="Close the month" subtitle="Month-end close for the primary book" />
+        <PageHeader title="Close the month" />
         <Notice tone="danger" title="Couldn't load the close workspace">
           {queryError(scopeError)}
         </Notice>
@@ -433,9 +437,9 @@ export function ClosePage(): React.JSX.Element {
   if (!definition) {
     return (
       <div className="fu-reset" style={{ maxWidth: 920 }}>
-        <PageHeader title="Close the month" subtitle="Month-end close for the primary book" />
+        <PageHeader title="Close the month" />
         <ActionEmptyState
-          message="This book has no close checklist yet. Set one up and the month can close."
+          message="No close checklist yet."
           action={<SetupChecklistDialog bookId={bookId} />}
         />
         <FiscalYearsSection bookId={bookId} periods={periods.data ?? []} />
@@ -456,7 +460,7 @@ export function ClosePage(): React.JSX.Element {
     const shown = view === "closed" ? period : closedPeriod;
     return (
       <div className="fu-reset" style={{ maxWidth: 920 }}>
-        <PageHeader title="Close the month" subtitle="Month-end close for the primary book" />
+        <PageHeader title="Close the month" />
         <Surface tone="primary" radius="xl" bordered elevation="md" style={{ padding: 28 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
             <span
@@ -479,10 +483,6 @@ export function ClosePage(): React.JSX.Element {
               <Text variant="headingSm" color="primary">
                 {shown ? `${shown.name} is closed` : "The period is closed"}
               </Text>
-              <Text variant="small" color="secondary" style={{ marginTop: 2 }}>
-                Postings into this period are now locked. Reports and the audit trail stay available
-                read-only.
-              </Text>
             </div>
           </div>
           <div
@@ -498,25 +498,17 @@ export function ClosePage(): React.JSX.Element {
             {run ? <Kv label="Close run" value={run.run_id} /> : null}
           </div>
           <div style={{ display: "flex", gap: 10, marginTop: 20, flexWrap: "wrap" }}>
-            <Button variant="primary" onClick={() => navigate("/app/tools")}>
-              Back to tools
-            </Button>
             <Button variant="secondary" onClick={() => navigate("/app/home")}>
               Go home
             </Button>
           </div>
         </Surface>
         {shown && shown.state === "CLOSED" ? (
-          <div className="mt-4 flex flex-col items-start gap-2">
-            <p className="text-sm text-text-2">
-              Reopening needs an approval from someone with permission.
-            </p>
+          <div className="mt-4">
             <ReopenPeriodDialog bookId={bookId} period={shown} onReopened={handleReopened} />
           </div>
         ) : shown && shown.state === "LOCKED" ? (
-          <p className="mt-4 text-sm text-text-2">
-            {shown.name} is locked. Locked periods are final and cannot be reopened.
-          </p>
+          <p className="mt-4 text-sm text-text-2">{shown.name} is locked and cannot be reopened.</p>
         ) : null}
         <FiscalYearsSection bookId={bookId} periods={periods.data ?? []} />
       </div>
@@ -526,12 +518,8 @@ export function ClosePage(): React.JSX.Element {
   if (!period) {
     return (
       <div className="fu-reset" style={{ maxWidth: 920 }}>
-        <PageHeader title="Close the month" subtitle="Month-end close for the primary book" />
-        <EmptyState
-          icon="check"
-          title="Nothing waiting to close"
-          body="No open or soft-closed period exists on the primary book. Open the next fiscal year to add more."
-        />
+        <PageHeader title="Close the month" />
+        <EmptyState icon="check" title="Nothing waiting to close" />
         <FiscalYearsSection bookId={bookId} periods={periods.data ?? []} />
       </div>
     );
@@ -547,22 +535,9 @@ export function ClosePage(): React.JSX.Element {
         <PageHeader
           title="Close confirm"
           subtitle={`${period.name} · ${period.start_date} → ${period.end_date}`}
-          actions={
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setView("overview")}
-              disabled={busy === "commit"}
-            >
-              Back
-            </Button>
-          }
         />
         {busy === "commit" ? (
-          <CardShell
-            title="Closing the period"
-            subtitle="The gate re-checks every rule under the period lock."
-          >
+          <CardShell title="Closing the period">
             <div style={{ padding: "4px 12px 10px" }}>
               {stages.map((stage, index) => (
                 <Step
@@ -570,11 +545,7 @@ export function ClosePage(): React.JSX.Element {
                   index={index + 1}
                   title={stage === "SOFT_CLOSED" ? "Soft-close the period" : "Close the period"}
                   meta={
-                    index < commitStep
-                      ? "Done"
-                      : index === commitStep
-                        ? "Evaluating under lock…"
-                        : "Waiting"
+                    index < commitStep ? "Done" : index === commitStep ? "Evaluating…" : "Waiting"
                   }
                   state={index < commitStep ? "done" : index === commitStep ? "current" : "todo"}
                 />
@@ -584,26 +555,25 @@ export function ClosePage(): React.JSX.Element {
         ) : evaluation ? (
           <>
             {confirmBlockers.length > 0 ? (
-              <Notice tone="warning" title="This preview found blockers">
-                The period cannot close while these checks fail — the commit will be denied.
-              </Notice>
+              <Notice tone="warning" title="This preview found blockers" />
             ) : (
               <Notice tone="positive" title="Fresh close preview is clear">
-                Every check passed on the latest evaluation. Closing {period.name} is final —
-                postings into the period stop after this.
+                Closing {period.name} is final.
               </Notice>
             )}
-            <ResultsCard
-              title="Close preview"
-              subtitle="The exact check set the commit gate re-evaluates"
-              results={evaluation.results}
-            />
+            <ResultsCard title="Close preview" results={evaluation.results} />
             {error ? (
               <Notice tone="danger" title="The close didn't complete">
                 {queryError(error)}
               </Notice>
             ) : null}
-            <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+          </>
+        ) : (
+          <Spinner size={18} />
+        )}
+        <div style={{ display: "flex", gap: 8, marginTop: 16, flexWrap: "wrap" }}>
+          {busy !== "commit" && evaluation ? (
+            <>
               <Button
                 variant="primary"
                 onClick={() => void commitPeriod()}
@@ -611,20 +581,16 @@ export function ClosePage(): React.JSX.Element {
               >
                 Close {period.name}
               </Button>
-              <Button variant="secondary" onClick={() => void runEvaluation()}>
+              <Button variant="secondary" icon="refresh" onClick={() => void runEvaluation()}>
                 Refresh preview
               </Button>
-              {busy === "evaluate" ? <Spinner size={18} /> : null}
-            </div>
-          </>
-        ) : (
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <Spinner size={18} />
-            <Text variant="body" color="secondary">
-              Running a fresh close preview…
-            </Text>
-          </div>
-        )}
+            </>
+          ) : null}
+          <Button variant="ghost" onClick={() => setView("overview")} disabled={busy === "commit"}>
+            Back
+          </Button>
+          {busy === "evaluate" && evaluation ? <Spinner size={18} /> : null}
+        </div>
       </div>
     );
   }
@@ -648,26 +614,27 @@ export function ClosePage(): React.JSX.Element {
       <PageHeader
         title={blocked ? "Close needs attention" : "Close the month"}
         subtitle={`${period.name} · ${period.start_date} → ${period.end_date}`}
-        actions={
-          closablePeriods.length > 1 ? (
-            <Select
-              aria-label="Period"
-              value={period.id}
-              onChange={(e) => {
-                setPeriodId(e.target.value);
-                resetRun();
-              }}
-              style={{ minWidth: 180 }}
-            >
-              {closablePeriods.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} ({p.state === "SOFT_CLOSED" ? "soft-closed" : "open"})
-                </option>
-              ))}
-            </Select>
-          ) : undefined
-        }
       />
+
+      {closablePeriods.length > 1 ? (
+        <div className="mb-3">
+          <Select
+            aria-label="Period"
+            value={period.id}
+            onChange={(e) => {
+              setPeriodId(e.target.value);
+              resetRun();
+            }}
+            style={{ minWidth: 180 }}
+          >
+            {closablePeriods.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} ({p.state === "SOFT_CLOSED" ? "soft-closed" : "open"})
+              </option>
+            ))}
+          </Select>
+        </div>
+      ) : null}
 
       {reopenedNotice ? (
         <Notice tone="positive" title="Period reopened" style={{ marginBottom: 12 }}>
@@ -684,23 +651,17 @@ export function ClosePage(): React.JSX.Element {
       {blocked ? (
         <Notice tone="warning" title="Period stays open" style={{ marginBottom: 12 }}>
           {blockers.length === 1
-            ? "One blocking check failed — resolve the exception before a new close preview."
-            : `${blockers.length} blocking checks failed — resolve the exceptions before a new close preview.`}
+            ? "Resolve one blocking check before closing."
+            : `Resolve ${blockers.length} blocking checks before closing.`}
         </Notice>
       ) : null}
 
       {advisories.length > 0 && !blocked ? (
-        <Notice tone="warning" title="Advisory findings" style={{ marginBottom: 12 }}>
-          {advisories.length === 1
-            ? "One advisory check needs a look — it won't stop the close."
-            : `${advisories.length} advisory checks need a look — they won't stop the close.`}
-        </Notice>
+        <Notice tone="warning" title="Advisory findings" style={{ marginBottom: 12 }} />
       ) : null}
 
       {evaluation && !blocked ? (
-        <Notice tone="positive" title="Close ready" style={{ marginBottom: 12 }}>
-          All checks pass for {period.name}. Review the preview and confirm to close the month.
-        </Notice>
+        <Notice tone="positive" title="Close ready" style={{ marginBottom: 12 }} />
       ) : null}
 
       {error ? (
@@ -716,11 +677,6 @@ export function ClosePage(): React.JSX.Element {
         {evaluation ? (
           <ResultsCard
             title={blocked ? "Blocking checks" : "Check results"}
-            subtitle={
-              blocked
-                ? "Every blocker the gate reported, verbatim"
-                : "The latest evaluation of every check"
-            }
             results={evaluation.results}
             onResolve={(href) => navigate(href)}
           />
@@ -746,18 +702,8 @@ export function ClosePage(): React.JSX.Element {
               </div>
             ))}
             {busy === "evaluate" || !checks.data ? (
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 10,
-                  padding: "16px 12px",
-                }}
-              >
+              <div style={{ padding: "16px 12px" }}>
                 <Spinner size={18} />
-                <Text variant="body" color="secondary">
-                  {checks.data ? "Running the close checks…" : "Loading the checklist…"}
-                </Text>
               </div>
             ) : null}
           </div>
@@ -766,12 +712,18 @@ export function ClosePage(): React.JSX.Element {
 
       <div style={{ display: "flex", gap: 10, marginTop: 16, flexWrap: "wrap" }}>
         {evaluation && !blocked ? (
-          <Button variant="primary" onClick={confirmEntry} disabled={busy !== null}>
+          <Button
+            variant="primary"
+            icon="close-period"
+            onClick={confirmEntry}
+            disabled={busy !== null}
+          >
             Review and close
           </Button>
         ) : null}
         <Button
           variant={evaluation && !blocked ? "secondary" : "primary"}
+          icon={evaluation ? "refresh" : "tasks"}
           onClick={() => void runEvaluation()}
           disabled={busy !== null}
         >
@@ -779,13 +731,6 @@ export function ClosePage(): React.JSX.Element {
         </Button>
         {busy === "evaluate" ? <Spinner size={18} /> : null}
       </div>
-
-      {blocked ? (
-        <Text variant="small" color="tertiary" style={{ marginTop: 12, display: "block" }}>
-          Close stays unavailable until every blocking check passes — resolving a blocker opens the
-          surface it lives on.
-        </Text>
-      ) : null}
 
       <ClosedPeriodsSection
         bookId={bookId}

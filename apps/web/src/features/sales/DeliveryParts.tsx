@@ -1,6 +1,7 @@
 //! Pieces the delivery, return and invoice-delivery dialogs share: one quantity
 //! box for each line, a wrong entry named under its box once the form is sent.
 
+import { Undo2 } from "lucide-react";
 import { Button, Field, Input } from "@finops/ui/primitives";
 
 import { displayMoney } from "../../lib/finance";
@@ -9,8 +10,8 @@ import { fmtDate } from "../workbench/helpers";
 import type { DeliveryRow } from "./salesApi";
 import { deliveryTitle, quantityError, type Entries, type QuantityRow } from "./salesModel";
 
-/** One quantity box per row. The label is the line and the help says how much it
- * can take. */
+/** One quantity box per row. The label is the line and the empty box says how
+ * much it can take. */
 export function QuantityBoxes({
   rows,
   entries,
@@ -30,7 +31,6 @@ export function QuantityBoxes({
           <li key={row.id}>
             <Field
               label={`${row.label}${row.unit ? ` (${row.unit})` : ""}`}
-              help={row.help}
               error={showErrors ? quantityError(text, row.ceiling, row.over) : null}
             >
               {(c) => (
@@ -39,6 +39,7 @@ export function QuantityBoxes({
                   value={text}
                   inputMode="decimal"
                   autoComplete="off"
+                  placeholder={row.placeholder}
                   className="tabular-nums"
                   onChange={(e) => onChange(row.id, e.target.value)}
                 />
@@ -95,6 +96,7 @@ export function DeliveryList({
             </div>
             {delivery.doc_kind === "DELIVERY" && returnable ? (
               <Button size="compact" variant="secondary" onClick={() => onReturn(delivery)}>
+                <Undo2 aria-hidden="true" />
                 Return goods
               </Button>
             ) : null}

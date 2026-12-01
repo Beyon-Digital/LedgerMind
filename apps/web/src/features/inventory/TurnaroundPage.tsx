@@ -10,7 +10,6 @@ import { Button, EntityPicker, Field, InlineError, Select, Skeleton } from "@fin
 
 import { displayMoney } from "../../lib/finance";
 import { stale } from "../../lib/query";
-import { navigate } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
 import { AgingSection } from "./AgingSection";
 import { CycleSection } from "./CycleSection";
@@ -26,14 +25,7 @@ import {
   type Range,
   type Scope,
 } from "./turnaroundApi";
-import {
-  PERIODS,
-  daysOnHandText,
-  periodRange,
-  turnsText,
-  NOT_ENOUGH_ACTIVITY,
-  type Period,
-} from "./turnaroundModel";
+import { PERIODS, daysOnHandText, periodRange, turnsText, type Period } from "./turnaroundModel";
 import { useWarehouseNames } from "./warehouses";
 
 export const TURNAROUND_PATH = "/app/tools/inventory/turnaround";
@@ -138,15 +130,7 @@ export function TurnaroundPage(): React.JSX.Element {
 
   return (
     <div className="lm-page">
-      <PageHeader
-        title="Turnaround"
-        subtitle="What to reorder, how fast stock sells, how old it is and how long orders take."
-        actions={
-          <Button variant="ghost" onClick={() => navigate("/app/tools/inventory")}>
-            Inventory
-          </Button>
-        }
-      />
+      <PageHeader title="Turnaround" />
       <div className="mt-4 flex max-w-app flex-col gap-12 px-2">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <Field label="Period">
@@ -185,11 +169,7 @@ export function TurnaroundPage(): React.JSX.Element {
           </Field>
         </div>
 
-        <Section
-          id="reorder-heading"
-          title="Needs reordering"
-          description="Items whose projected available quantity (on hand, less reserved, plus on order, less promised to customers) is at or below the reorder point."
-        >
+        <Section id="reorder-heading" title="Needs reordering">
           <ReorderList
             data={suggestions.data}
             loading={suggestions.isPending}
@@ -201,11 +181,7 @@ export function TurnaroundPage(): React.JSX.Element {
         <Section
           id="turns-heading"
           title="Stock turns"
-          description={
-            f
-              ? `From ${f.from} to ${f.to}, ${f.days} ${f.days === 1 ? "day" : "days"}. Cost of goods sold over the average of the stock value at the start and the end.`
-              : undefined
-          }
+          description={f ? `${f.from} to ${f.to}` : undefined}
         >
           {figures.isPending ? (
             <div role="status" aria-label="Loading stock turns" className="flex flex-col gap-2">
@@ -222,32 +198,20 @@ export function TurnaroundPage(): React.JSX.Element {
               }
             />
           ) : f ? (
-            <>
-              <dl className="m-0 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                <Measure label="Stock turns" value={turnsText(f.turns)} muted={f.turns === null} />
-                <Measure
-                  label="Days on hand"
-                  value={daysOnHandText(f.days_on_hand)}
-                  muted={f.days_on_hand === null}
-                />
-                <Measure label="Cost of goods sold" value={displayMoney(f.cogs)} />
-                <Measure label="Average stock value" value={displayMoney(f.average_value)} />
-              </dl>
-              {f.status === "not_enough_activity" ? (
-                <p className="m-0 text-sm text-text-2">
-                  {NOT_ENOUGH_ACTIVITY}: nothing was sold from stock in this range, or no stock was
-                  held, so turns cannot be stated.
-                </p>
-              ) : null}
-            </>
+            <dl className="m-0 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <Measure label="Stock turns" value={turnsText(f.turns)} muted={f.turns === null} />
+              <Measure
+                label="Days on hand"
+                value={daysOnHandText(f.days_on_hand)}
+                muted={f.days_on_hand === null}
+              />
+              <Measure label="Cost of goods sold" value={displayMoney(f.cogs)} />
+              <Measure label="Average stock value" value={displayMoney(f.average_value)} />
+            </dl>
           ) : null}
         </Section>
 
-        <Section
-          id="order-cycle-heading"
-          title="Order to delivery"
-          description="Days from the sales order to the delivery that completed each line."
-        >
+        <Section id="order-cycle-heading" title="Order to delivery">
           <CycleSection
             label="Order to delivery"
             data={orderCycle.data}
@@ -255,15 +219,11 @@ export function TurnaroundPage(): React.JSX.Element {
             error={orderCycle.error}
             onRetry={() => void orderCycle.refetch()}
             withLead={false}
-            emptyMessage="No sales order line was completed in this range."
+            emptyMessage="No completed sales lines."
           />
         </Section>
 
-        <Section
-          id="po-cycle-heading"
-          title="Purchase order to receipt"
-          description="Days from approval of the purchase order to the receipt that completed each line, next to the lead time you declared."
-        >
+        <Section id="po-cycle-heading" title="Purchase order to receipt">
           <CycleSection
             label="Purchase order to receipt"
             data={poCycle.data}
@@ -271,15 +231,11 @@ export function TurnaroundPage(): React.JSX.Element {
             error={poCycle.error}
             onRetry={() => void poCycle.refetch()}
             withLead
-            emptyMessage="No purchase order line was completed in this range."
+            emptyMessage="No completed purchase lines."
           />
         </Section>
 
-        <Section
-          id="aging-heading"
-          title="Stock by age"
-          description="Stock on hand today, newest receipts first."
-        >
+        <Section id="aging-heading" title="Stock by age">
           <AgingSection
             data={aging.data}
             loading={aging.isPending}

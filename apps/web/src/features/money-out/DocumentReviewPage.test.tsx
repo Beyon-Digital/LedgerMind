@@ -562,9 +562,6 @@ describe("document review against the shared REST transport", () => {
     object = evidence("OTHER");
     mount();
     expect(await screen.findByText("Document saved")).toBeVisible();
-    expect(screen.getByText(/This document type does not/)).toHaveTextContent(
-      "does not create a supplier bill",
-    );
     expect(await screen.findByText("Source document text")).toBeVisible();
     expect(screen.getByRole("button", { name: "Open Documents" })).toBeEnabled();
     expect(screen.queryByText("Bill details")).not.toBeInTheDocument();
@@ -815,7 +812,7 @@ describe("document review against the shared REST transport", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Vendor" }), {
       target: { value: "vendor-1" },
     });
-    expect(screen.getByText("Needed to pay this bill")).toBeVisible();
+    expect(screen.getByRole("combobox", { name: /Payee bank account/ })).toBeEnabled();
     await userEvent.click(screen.getByRole("combobox", { name: /Payee bank account/ }));
     await userEvent.click(await screen.findByText("Main account, ****7890, INR"));
     const confirm = screen.getByRole("button", { name: "Confirm details" });

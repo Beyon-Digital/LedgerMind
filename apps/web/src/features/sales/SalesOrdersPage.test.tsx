@@ -288,9 +288,7 @@ describe("the sales orders list", () => {
   it("says there are no orders in one sentence, and the empty state carries the one action", async () => {
     orders = () => page([]);
     mount();
-    expect(
-      await screen.findByText("No sales orders yet. Create one to sell to a customer."),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("No sales orders yet.")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "New sales order" })).toHaveLength(1);
   });
 

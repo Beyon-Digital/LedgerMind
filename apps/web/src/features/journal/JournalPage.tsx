@@ -40,19 +40,9 @@ export function JournalPage(): React.JSX.Element {
       `${j.description} ${j.id} ${j.head_seq}`.toLowerCase().includes(search.trim().toLowerCase()),
   );
   return (
-    <Workbench
-      title="Journal"
-      subtitle="Committed postings and their lines."
-      scope={<BookScopeSelect scope={scope} />}
-      actions={
-        <Button variant="secondary" onClick={() => navigate("/app/tools/accounting")}>
-          Chart of accounts
-        </Button>
-      }
-    >
+    <Workbench title="Journal" scope={<BookScopeSelect scope={scope} />}>
       <TableCard<JournalEntryRow>
         title="Committed journals"
-        subtitle="Head sequence order — the ledger's own chronology."
         columns={[
           { label: "Seq", width: "70px", align: "right", render: (j) => `#${j.head_seq}` },
           { label: "Date", width: "110px", render: (j) => fmtDate(j.accounting_date) },
@@ -78,7 +68,6 @@ export function JournalPage(): React.JSX.Element {
         error={scope.error || journals.error ? (scope.error ?? queryError(journals.error)) : null}
         onRetry={() => void journals.refetch()}
         emptyTitle="No journals yet"
-        emptyBody="Post your first journal entry from the accounting workbench."
         footer={
           journals.hasNextPage ? (
             <Button

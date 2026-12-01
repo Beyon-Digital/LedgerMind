@@ -171,11 +171,7 @@ describe("ReorderRules", () => {
   it("explains an empty list in one sentence with one action", async () => {
     suggestions = () => ok({ items: [], exceptions: [] } satisfies ReorderSuggestions);
     mount();
-    expect(
-      await screen.findByText(
-        "No reorder rules for this item yet. Add one to be told when stock runs low.",
-      ),
-    ).toBeTruthy();
+    expect(await screen.findByText("No reorder rules yet.")).toBeTruthy();
     expect(await screen.findAllByRole("button", { name: "Add a reorder rule" })).toHaveLength(1);
   });
 
@@ -331,7 +327,7 @@ describe("ReorderRules", () => {
       name: "Remove the reorder rule for Widget at Main warehouse?",
     });
     expect(sent).toHaveLength(0);
-    expect(within(dialog).getByText(/You can add the rule again at any time/)).toBeTruthy();
+    expect(within(dialog).getByText("The reorder point and quantity are deleted.")).toBeTruthy();
     // Keep is the way out.
     await user.click(within(dialog).getByRole("button", { name: "Keep rule" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

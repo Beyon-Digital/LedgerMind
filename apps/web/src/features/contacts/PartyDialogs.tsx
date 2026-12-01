@@ -5,6 +5,7 @@
 
 import { useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Plus } from "lucide-react";
 import {
   Button,
   Dialog,
@@ -81,7 +82,6 @@ function FormDialog({
   open,
   onOpenChange,
   title,
-  description,
   formId,
   submitLabel,
   pending,
@@ -92,7 +92,6 @@ function FormDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
-  description?: string;
   formId: string;
   submitLabel: string;
   pending: boolean;
@@ -105,7 +104,6 @@ function FormDialog({
       {open ? (
         <DialogContent
           title={title}
-          description={description}
           footer={
             <>
               <DialogClose asChild>
@@ -247,7 +245,6 @@ export function DetailsDialog({
       open={open}
       onOpenChange={onOpenChange}
       title="Edit details"
-      description={`Changes how ${party.display_name} appears and which terms new documents start with.`}
       formId="party-details-form"
       submitLabel="Save"
       pending={update.isPending}
@@ -329,7 +326,7 @@ export function DetailsDialog({
         </div>
       ) : (
         <div className="flex flex-col gap-2">
-          <Field label="Default payment terms" help="New invoices and bills start with these.">
+          <Field label="Default payment terms">
             {(c) => (
               <Select
                 id={c.id}
@@ -346,18 +343,13 @@ export function DetailsDialog({
           </Field>
           <div>
             <Button variant="ghost" size="compact" onClick={() => setCreating(true)}>
+              <Plus aria-hidden="true" />
               New payment terms
             </Button>
           </div>
         </div>
       )}
-      <Field
-        label="Tax treatment"
-        help={
-          TAX_TREATMENTS.find((t) => t.value === treatment)?.help ??
-          "How this party is registered for tax."
-        }
-      >
+      <Field label="Tax treatment">
         {(c) => (
           <Select
             id={c.id}
@@ -391,16 +383,13 @@ export function DetailsDialog({
             />
           )}
         </Field>
-        <Field
-          label="Credit limit"
-          help="Leave empty for no limit."
-          error={submitted ? limitError : null}
-        >
+        <Field label="Credit limit" error={submitted ? limitError : null}>
           {(c) => (
             <Input
               {...c}
               inputMode="decimal"
               className="tabular-nums"
+              placeholder="No limit"
               value={limit}
               onChange={(e) => setLimit(e.target.value)}
             />
@@ -467,9 +456,6 @@ export function AddressDialog({
       open={open}
       onOpenChange={onOpenChange}
       title={address ? "Edit address" : "Add an address"}
-      description={
-        address ? "Changes this address in place." : "Invoices and bills can pick it by kind."
-      }
       formId="party-address-form"
       submitLabel={address ? "Save" : "Add address"}
       pending={update.isPending}
@@ -720,7 +706,6 @@ export function TaxIdentityDialog({
       open={open}
       onOpenChange={onOpenChange}
       title={identity ? "Edit tax number" : "Add a tax number"}
-      description="One number per country and type. Saving the same country and type replaces it."
       formId="party-tax-form"
       submitLabel={identity ? "Save" : "Add"}
       pending={update.isPending}
@@ -753,7 +738,12 @@ export function TaxIdentityDialog({
           )}
         </Field>
       </div>
-      <Field label="Number" required error={submitted ? valueError : null}>
+      <Field
+        label="Number"
+        required
+        help={identity ? undefined : "Replaces any number of this type."}
+        error={submitted ? valueError : null}
+      >
         {(c) => (
           <Input
             {...c}

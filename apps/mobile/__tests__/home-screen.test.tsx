@@ -371,7 +371,7 @@ describe("Home: Undo", () => {
       );
     await openUndo();
     expect(
-      screen.getByText(/This posts a reversing journal: every line is swapped/),
+      screen.getByText(/This posts a reversing journal/),
     ).toBeTruthy();
     expect(undo).not.toHaveBeenCalled();
     fireEvent.press(screen.getByText("Undo this change"));

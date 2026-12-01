@@ -1,12 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AtSign } from "lucide-react";
-import {
-  Button,
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@finops/ui/primitives";
+import { Button, Input, Popover, PopoverContent, PopoverTrigger } from "@finops/ui/primitives";
 
 import type { RecordRef } from "../../app/copilot-record";
 import { accountingApi } from "../../lib/accounting-api";
@@ -110,7 +105,9 @@ export function ReferencePicker({
         .filter((c) => c.party_id && c.is_active)
         .map((c) => ({
           record: { kind: "party" as const, id: c.party_id as string, label: c.name },
-          detail: [c.kind === "VENDOR" ? "Supplier" : "Customer", c.email].filter(Boolean).join(" · "),
+          detail: [c.kind === "VENDOR" ? "Supplier" : "Customer", c.email]
+            .filter(Boolean)
+            .join(" · "),
         }));
     return bills.data ?? [];
   }, [tab, parties.data, bills.data]);
@@ -131,21 +128,27 @@ export function ReferencePicker({
           <AtSign />
         </Button>
       </PopoverTrigger>
-      <PopoverContent aria-label="Reference a record" className="lm-reference-picker">
-        <div role="tablist" aria-label="Record kind" className="lm-reference-tabs">
+      <PopoverContent
+        aria-label="Reference a record"
+        align="start"
+        className="flex flex-col gap-2 p-2"
+      >
+        <div role="tablist" aria-label="Record kind" className="flex gap-1">
           {TABS.map((item) => (
-            <button
+            <Button
               key={item.kind}
-              type="button"
+              size="compact"
+              variant="ghost"
               role="tab"
               aria-selected={tab === item.kind}
+              className={tab === item.kind ? "bg-surface-2" : "text-text-2"}
               onClick={() => setTab(item.kind)}
             >
               {item.label}
-            </button>
+            </Button>
           ))}
         </div>
-        <input
+        <Input
           ref={search}
           type="search"
           aria-label="Search records"
@@ -153,28 +156,43 @@ export function ReferencePicker({
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
-        <div className="lm-reference-list" role="listbox" aria-label="Records">
+        <div
+          className="flex max-h-list flex-col gap-1 overflow-y-auto"
+          role="listbox"
+          aria-label="Records"
+        >
           {active.isLoading ? (
-            <p role="status">Loading…</p>
+            <p role="status" className="px-2 py-2 text-sm text-text-2">
+              Loading…
+            </p>
           ) : active.error ? (
-            <p role="alert">Records could not be loaded. Close this and try again.</p>
+            <p role="alert" className="px-2 py-2 text-sm text-danger">
+              Records could not be loaded. Close this and try again.
+            </p>
           ) : shown.length === 0 ? (
-            <p role="status">{query ? "No record matches that search." : "No records yet."}</p>
+            <p role="status" className="px-2 py-2 text-sm text-text-2">
+              {query ? "No record matches that search." : "No records yet."}
+            </p>
           ) : (
             shown.map((option) => (
-              <button
+              <Button
                 key={`${option.record.kind}:${option.record.id}`}
-                type="button"
+                variant="ghost"
                 role="option"
                 aria-selected={false}
+                className="h-auto flex-col items-start gap-0 py-2 text-left pointer-coarse:h-auto"
                 onClick={() => {
                   onAdd(option.record);
                   setOpen(false);
                 }}
               >
-                <span>{option.record.label}</span>
-                {option.detail ? <small>{option.detail}</small> : null}
-              </button>
+                <span className="max-w-full truncate">{option.record.label}</span>
+                {option.detail ? (
+                  <span className="max-w-full truncate text-xs font-normal text-text-3">
+                    {option.detail}
+                  </span>
+                ) : null}
+              </Button>
             ))
           )}
         </div>

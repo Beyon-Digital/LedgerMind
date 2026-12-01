@@ -13,6 +13,7 @@ import {
   CircleDashed,
   PackageCheck,
   PackageOpen,
+  Truck,
   type LucideIcon,
 } from "lucide-react";
 import { DataCard } from "@finops/ui";
@@ -200,7 +201,7 @@ function InvoiceDeliverDialog({
   return (
     <MovementDialog
       title="Deliver goods"
-      description={`Against ${name}. Each line leaves the warehouse at cost, and cost of goods sold is posted.`}
+      description={`Against ${name}`}
       formId="deliver-invoice-form"
       submitLabel="Deliver goods"
       pendingLabel="Delivering…"
@@ -218,14 +219,14 @@ function InvoiceDeliverDialog({
       {setup.failed ? <SetupFailed onRetry={setup.retry} /> : null}
       {blocked ? (
         <CannotMove
-          message="Stock cannot move until you choose how it is valued."
+          message="Choose a costing method first."
           actionLabel="Open warehouses"
           onAction={() => navigate(WAREHOUSES_PATH)}
         />
       ) : null}
       {noWarehouse ? (
         <CannotMove
-          message="There is no active warehouse to deliver from."
+          message="No active warehouse."
           actionLabel="Open warehouses"
           onAction={() => navigate(WAREHOUSES_PATH)}
         />
@@ -271,12 +272,10 @@ function InvoiceDeliverDialog({
       <LocationField warehouseId={warehouse} value={locationId} onChange={setLocationId} />
       {chosen.length > 0 ? (
         <PreviewPanel
-          rows={[{ label: "Lines delivered", value: String(chosen.length) }]}
-          note={`Stock leaves at its current cost. Cost of goods sold is posted on ${date}. ${
-            stateAfter(fulfilment.lines, entries) === "FULFILLED"
-              ? "This completes the delivery of the invoice."
-              : "Some of the invoice is still to deliver afterwards."
-          }`}
+          rows={[
+            { label: "Lines delivered", value: String(chosen.length) },
+            { label: "Afterwards", value: fulfilmentWords(stateAfter(fulfilment.lines, entries)) },
+          ]}
         />
       ) : null}
     </MovementDialog>
@@ -331,6 +330,7 @@ export function InvoiceDeliveryPanel({ headerId }: { headerId: string }): React.
           <StateBadge state={data.state} />
           {canDeliver ? (
             <Button variant="secondary" onClick={() => setDelivering(true)}>
+              <Truck aria-hidden="true" />
               Deliver goods
             </Button>
           ) : null}

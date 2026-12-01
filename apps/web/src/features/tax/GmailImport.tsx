@@ -98,25 +98,15 @@ export function GmailImport({
   return (
     <section className="lm-gst-record" aria-label="Gmail document import">
       <h4>Find documents in Gmail</h4>
-      <p>
-        Preview invoice emails and choose attachments to add. Gmail access is read-only. Imported
-        fields stay unreviewed.
-      </p>
       {!local ? (
-        <p>
-          Gmail connection is currently available in the local desktop app. Upload files here to
-          continue.
-        </p>
+        <p>Gmail connects only in the local desktop app.</p>
       ) : (
         <>
-          {status?.configured === false && (
-            <p>
-              Gmail has not been enabled for this installation yet. Upload documents to continue.
-            </p>
-          )}
+          {status?.configured === false && <p>Gmail is not enabled for this installation.</p>}
           <div className="lm-gst-imports">
             <Button
               variant="secondary"
+              icon="link"
               disabled={busy || !status?.configured}
               onClick={() =>
                 void run(async () => {
@@ -129,6 +119,7 @@ export function GmailImport({
             </Button>
             <Button
               variant="secondary"
+              icon="refresh"
               disabled={busy}
               onClick={() => void run(async () => setStatus(await gmailApi.status()))}
             >
@@ -136,11 +127,12 @@ export function GmailImport({
             </Button>
             {status?.connected && (
               <>
-                <Button disabled={busy} onClick={() => void run(() => search())}>
+                <Button icon="search" disabled={busy} onClick={() => void run(() => search())}>
                   Find this month’s documents
                 </Button>
                 <Button
                   variant="secondary"
+                  icon="close"
                   disabled={busy}
                   onClick={() =>
                     void run(async () => {
@@ -169,6 +161,7 @@ export function GmailImport({
                 <div key={i}>
                   <Button
                     variant="secondary"
+                    icon={imported.has(`${m.id}:${part.filename}`) ? "check" : "plus"}
                     disabled={busy || imported.has(`${m.id}:${part.filename}`)}
                     onClick={() => void run(() => add(m, part))}
                   >
@@ -189,7 +182,7 @@ export function GmailImport({
           )}
         </>
       )}
-      {busy && <p role="status">Working on your Gmail request…</p>}
+      {busy && <p role="status">Working…</p>}
       {error && <p role="alert">{error}</p>}
     </section>
   );

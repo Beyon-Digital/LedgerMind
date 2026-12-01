@@ -252,9 +252,7 @@ describe("the purchase order list", () => {
   it("says an empty workspace has no orders, with the one action in the empty state", async () => {
     orders = () => page([]);
     mount();
-    expect(
-      await screen.findByText("No purchase orders yet. Create one to order from a vendor."),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("No purchase orders yet.")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "New purchase order" })).toHaveLength(1);
   });
 

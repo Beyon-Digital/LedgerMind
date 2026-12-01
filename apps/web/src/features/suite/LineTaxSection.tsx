@@ -158,7 +158,7 @@ function LineRow({
       {tax.stale ? (
         <p className="flex items-center gap-2 text-sm text-text-2">
           <CircleAlert aria-hidden="true" className="size-4 shrink-0 stroke-icon" />
-          <span>Out of date. Working it out again would give a different tax.</span>
+          <span>Tax is out of date.</span>
         </p>
       ) : null}
     </li>
@@ -286,9 +286,7 @@ export function LineTaxSection({
       ) : null}
       {stale && !readOnly ? (
         <div className="flex flex-wrap items-center gap-3 py-2">
-          <p className="text-sm text-text-2">
-            Something the tax depends on changed since the lines were saved.
-          </p>
+          <p className="text-sm text-text-2">Tax inputs changed.</p>
           <Button size="compact" disabled={rechecking || refreshing} onClick={() => void recheck()}>
             {rechecking ? "Working" : "Work it out again"}
           </Button>

@@ -344,11 +344,10 @@ describe("a sales order page", () => {
     const customer = screen.getByRole("link", { name: "Northwind Retail" });
     expect(customer).toHaveAttribute("href", `/app/tools/customers/${NORTHWIND}`);
     expect(screen.getByText("Part delivered")).toBeInTheDocument();
-    expect(screen.getByText(/Some of the goods have been delivered/)).toBeInTheDocument();
     const summary = within(screen.getByRole("region", { name: "Order summary" }));
     expect(summary.getByText("33.5000")).toBeInTheDocument();
     expect(summary.getByText("PO-7731")).toBeInTheDocument();
-    expect(summary.getByText(/Main warehouse · stock is reserved here/)).toBeInTheDocument();
+    expect(summary.getByText(/Main warehouse · stock reserved/)).toBeInTheDocument();
     expect(summary.getByText("Leave at the dock.")).toBeInTheDocument();
     expect(summary.getByText("Nothing delivered yet")).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/11111111|aaaaaaaa|sl-1|eeeeeeee/);
@@ -429,15 +428,13 @@ describe("a sales order page", () => {
   it("says nothing has been delivered in one sentence", async () => {
     deliveries = [];
     mount();
-    expect(
-      await screen.findByText("Nothing has been delivered against this order yet."),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("No deliveries yet.")).toBeInTheDocument();
   });
 
   it("explains a missing order and offers the way back", async () => {
     orderReply = () => json({ error: { code: "RESOURCE_NOT_FOUND", message: "no" } }, 404);
     mount();
-    expect(await screen.findByText(/This order could not be found/)).toBeInTheDocument();
+    expect(await screen.findByText("Order not found.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Go to sales" })).toBeInTheDocument();
   });
 
@@ -546,7 +543,7 @@ describe("confirming and invoicing", () => {
     expect(sent.key).toMatch(/^so-confirm-/);
     expect(
       await screen.findByText(
-        "Order SO-000009 is confirmed. Stock was reserved for 2 lines. This customer now owes or has ordered 140.0000, which is over their credit limit of 100.0000.",
+        "Order SO-000009 is confirmed. Stock reserved for 2 lines. Over credit limit: 140.0000 of 100.0000.",
       ),
     ).toBeInTheDocument();
   });
@@ -595,8 +592,9 @@ describe("cancelling and closing an order", () => {
     mount();
     await user.click(await screen.findByRole("button", { name: "Cancel order" }));
     const dialog = await screen.findByRole("dialog", { name: "Cancel order SO-000001?" });
-    expect(within(dialog).getByText("You cannot undo this.")).toBeInTheDocument();
-    expect(within(dialog).getByText(/Stock reserved for it is released/)).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("The whole order is cancelled and cannot be reopened."),
+    ).toBeInTheDocument();
     // Only the dialog's final button is filled danger.
     expect(within(dialog).getByRole("button", { name: "Cancel order" }).className).toContain(
       "bg-danger",
@@ -632,7 +630,7 @@ describe("cancelling and closing an order", () => {
     const dialog = await screen.findByRole("dialog", { name: "Close short on order SO-000001?" });
     expect(
       within(dialog).getByText(
-        /What has not been delivered \(7 EA of Widgets, 5.5 of Installation\) is cancelled/,
+        /Undelivered 7 EA of Widgets, 5.5 of Installation will be cancelled/,
       ),
     ).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Close short" }));
@@ -718,7 +716,7 @@ describe("delivering goods", () => {
     const dialog = await open(user);
     expect(await within(dialog).findByLabelText(/^Widgets/)).toHaveValue("7");
     expect(within(dialog).getByLabelText(/^Installation/)).toHaveValue("5.5");
-    expect(within(dialog).getByText(/7 EA still to deliver/)).toBeInTheDocument();
+    expect(within(dialog).getByPlaceholderText("Up to 7 EA")).toBeInTheDocument();
     expect(within(dialog).getByRole("combobox", { name: /Deliver from/ })).toHaveTextContent(
       "Main warehouse",
     );
@@ -791,9 +789,7 @@ describe("delivering goods", () => {
     stockDefaults = { ...DEFAULTS, costing_policy: null };
     const user = userEvent.setup();
     const dialog = await open(user);
-    expect(
-      await within(dialog).findByText("Stock cannot move until you choose how it is valued."),
-    ).toBeInTheDocument();
+    expect(await within(dialog).findByText("Choose a costing method first.")).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Deliver goods" })).toBeDisabled();
     // A quantity-only delivery moves no stock, so it can go ahead.
     await user.clear(within(dialog).getByLabelText(/^Widgets/));
@@ -806,9 +802,7 @@ describe("delivering goods", () => {
     warehouses = [];
     const user = userEvent.setup();
     const dialog = await open(user);
-    expect(
-      await within(dialog).findByText("There is no active warehouse to deliver from."),
-    ).toBeInTheDocument();
+    expect(await within(dialog).findByText("No active warehouse.")).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Deliver goods" })).toBeDisabled();
   });
 
@@ -866,7 +860,7 @@ describe("a delivery from somewhere other than where the stock is reserved", () 
   it("offers no choice while it leaves from the reserved warehouse", async () => {
     const user = userEvent.setup();
     const dialog = await open(user);
-    expect(within(dialog).queryByRole("group", { name: /is reserved at/ })).toBeNull();
+    expect(within(dialog).queryByRole("group", { name: /reserved at/ })).toBeNull();
     expect(within(dialog).queryByRole("radio")).toBeNull();
   });
 
@@ -875,13 +869,13 @@ describe("a delivery from somewhere other than where the stock is reserved", () 
     const dialog = await open(user);
     await chooseNorth(dialog, user);
     const group = await within(dialog).findByRole("group", {
-      name: "Stock for this order is reserved at Main warehouse",
+      name: "Stock reserved at Main warehouse",
     });
     expect(
       within(group).getByRole("radio", { name: /Deliver from Main warehouse/ }),
     ).toBeInTheDocument();
     expect(
-      within(group).getByRole("radio", { name: /Release the reservation and deliver from here/ }),
+      within(group).getByRole("radio", { name: /Release reservation, deliver here/ }),
     ).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Deliver goods" }));
     expect(
@@ -896,7 +890,7 @@ describe("a delivery from somewhere other than where the stock is reserved", () 
     await chooseNorth(dialog, user);
     await user.click(
       await within(dialog).findByRole("radio", {
-        name: /Release the reservation and deliver from here/,
+        name: /Release reservation, deliver here/,
       }),
     );
     await user.click(within(dialog).getByRole("button", { name: "Deliver goods" }));
@@ -939,12 +933,12 @@ describe("a delivery from somewhere other than where the stock is reserved", () 
     ).toBeInTheDocument();
     expect(
       await within(dialog).findByRole("radio", {
-        name: /Release the reservation and deliver from here/,
+        name: /Release reservation, deliver here/,
       }),
     ).toBeInTheDocument();
     commandReply = () => delivered({ released: ["r-1"] });
     await user.click(
-      within(dialog).getByRole("radio", { name: /Release the reservation and deliver from here/ }),
+      within(dialog).getByRole("radio", { name: /Release reservation, deliver here/ }),
     );
     await user.click(within(dialog).getByRole("button", { name: "Deliver goods" }));
     await waitFor(() => expect(commandsOf("sales.delivery.record")).toHaveLength(2));
@@ -962,7 +956,7 @@ describe("a delivery from somewhere other than where the stock is reserved", () 
     await user.click(await screen.findByRole("option", { name: "BIN-2" }));
     expect(
       await within(dialog).findByRole("group", {
-        name: "Stock for this order is reserved at Main warehouse",
+        name: "Stock reserved at Main warehouse",
       }),
     ).toBeInTheDocument();
   });
@@ -979,7 +973,7 @@ describe("returning goods from a delivery", () => {
     const user = userEvent.setup();
     const dialog = await open(user);
     expect(await within(dialog).findByLabelText(/^Widgets/)).toHaveValue("");
-    expect(within(dialog).getByText(/3 EA can come back/)).toBeInTheDocument();
+    expect(within(dialog).getByPlaceholderText("Up to 3 EA")).toBeInTheDocument();
     expect(within(dialog).getByText(/From SO-000001-D1/)).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/dl-1|d-1\b/);
   });
@@ -1032,9 +1026,7 @@ describe("returning goods from a delivery", () => {
     });
     const user = userEvent.setup();
     const dialog = await open(user);
-    expect(
-      await within(dialog).findByText("Everything on this delivery has already come back."),
-    ).toBeInTheDocument();
+    expect(await within(dialog).findByText("Everything already returned.")).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Return goods" })).toBeDisabled();
   });
 

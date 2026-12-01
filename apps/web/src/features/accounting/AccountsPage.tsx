@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { BookOpen, ListPlus, Plus } from "lucide-react";
 
 import {
   Badge,
@@ -12,6 +13,7 @@ import {
   Text,
   TextField,
 } from "@finops/ui";
+import { HeaderAction } from "../../app/HeaderAction";
 import { accountingApi } from "../../lib/accounting-api";
 import { activeTenantId } from "../../lib/active-workspace";
 import {
@@ -74,7 +76,6 @@ function NewAccountModal({
     <Modal
       open={open}
       title="New account"
-      description="Adds a live account to the chart of accounts."
       onClose={onClose}
       returnFocusRef={returnFocusRef}
       footer={
@@ -210,7 +211,7 @@ export function JournalEntryModal({
     <Modal
       open={open}
       title="Journal entry"
-      description="Posts to the ledger immediately once debits equal credits."
+      description="Posts to the ledger immediately."
       onClose={onClose}
       returnFocusRef={returnFocusRef}
       width={560}
@@ -280,12 +281,12 @@ export function JournalEntryModal({
         ))}
         <button
           type="button"
-          className="fu-link fu-reset"
+          className="fu-link fu-reset inline-flex items-center gap-1"
           onClick={() =>
             setLines((current) => [...current, { account: "", debit: "", credit: "" }])
           }
         >
-          + Add line
+          <Plus aria-hidden="true" size={16} strokeWidth={1.5} /> Add line
         </button>
         <Text
           variant="small"
@@ -329,12 +330,14 @@ export function AccountsPage(): React.JSX.Element {
   const [newAccountOpen, setNewAccountOpen] = useState(false);
   const [entryOpen, setEntryOpen] = useState(false);
   const [search, setSearch] = useState("");
-  const openNewAccount = (event: React.MouseEvent<HTMLButtonElement>) => {
-    newAccountTrigger.current = event.currentTarget;
+  // The event is optional so a header action can pass these as its handler; the
+  // pressed button is still what focus returns to.
+  const openNewAccount = (event?: React.MouseEvent<HTMLElement>) => {
+    newAccountTrigger.current = event?.currentTarget ?? null;
     setNewAccountOpen(true);
   };
-  const openEntry = (event: React.MouseEvent<HTMLButtonElement>) => {
-    entryTrigger.current = event.currentTarget;
+  const openEntry = (event?: React.MouseEvent<HTMLElement>) => {
+    entryTrigger.current = event?.currentTarget ?? null;
     setEntryOpen(true);
   };
   const accounts = (accountsQuery.data ?? []).filter(
@@ -347,18 +350,17 @@ export function AccountsPage(): React.JSX.Element {
   return (
     <Workbench
       title="Accounting"
-      subtitle="Chart of accounts, journal and periods."
       actions={
         <>
-          <Button variant="ghost" onClick={() => navigate("/app/tools/journal")}>
-            Journal
-          </Button>
-          <Button variant="secondary" icon="plus" onClick={openNewAccount}>
-            New account
-          </Button>
-          <Button icon="plus" disabled={scope.loading || bookId == null} onClick={openEntry}>
-            Journal entry
-          </Button>
+          <HeaderAction icon={BookOpen} label="Journal" href="/app/tools/journal" />
+          <HeaderAction icon={ListPlus} label="New account" onClick={openNewAccount} />
+          <HeaderAction
+            icon={Plus}
+            label="Journal entry"
+            primary
+            disabled={scope.loading || bookId == null}
+            onClick={openEntry}
+          />
         </>
       }
       scope={<BookScopeSelect scope={scope} />}
@@ -404,9 +406,8 @@ export function AccountsPage(): React.JSX.Element {
         }
         onRetry={() => void accountsQuery.refetch()}
         emptyTitle="Your chart is empty"
-        emptyBody="Create an account or post your first journal entry to begin."
         emptyAction={
-          <Button variant="secondary" onClick={openNewAccount}>
+          <Button variant="secondary" icon="plus" onClick={openNewAccount}>
             New account
           </Button>
         }

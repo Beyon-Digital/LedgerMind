@@ -8,7 +8,7 @@
 
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, X } from "lucide-react";
+import { ClipboardList, Plus, X } from "lucide-react";
 
 import { PageHeader } from "@finops/ui";
 import {
@@ -387,10 +387,7 @@ export function BillNewPage(): React.JSX.Element {
 
   return (
     <div className="lm-page">
-      <PageHeader
-        title="Enter a bill"
-        subtitle="Record a vendor invoice by hand. You review it before it goes for approval."
-      />
+      <PageHeader title="Enter a bill" />
 
       <form
         noValidate
@@ -409,12 +406,13 @@ export function BillNewPage(): React.JSX.Element {
               disabled={disabled || locked}
               onClick={() => setPickingOrder(true)}
             >
+              <ClipboardList aria-hidden="true" />
               Bill from purchase order
             </Button>
           </div>
           {orderId != null && fromOrder.isPending ? (
             <p role="status" className="m-0 text-sm text-text-2">
-              Loading the order…
+              Loading…
             </p>
           ) : null}
           {orderId != null && fromOrder.error ? (
@@ -430,13 +428,10 @@ export function BillNewPage(): React.JSX.Element {
           {filledFrom ? (
             <p role="status" className="m-0 max-w-prose-spec text-sm text-text-2">
               {filledFrom.lines.length === 0
-                ? `Everything received on ${filledFrom.order.po_ref ? `order ${filledFrom.order.po_ref}` : "this order"} has already been billed.`
-                : `Filled in from ${filledFrom.order.po_ref ? `order ${filledFrom.order.po_ref}` : "the order"}: what was received and not yet billed, at the order's price. Change anything that differs from the vendor's invoice.`}
-              {filledFrom.lines.some((line) => line.toGrni) && !filledFrom.grni
-                ? " No goods received not invoiced account is set, so choose an account on each line."
-                : ""}
-              {filledFrom.lines.some((line) => !line.toGrni)
-                ? " Lines for goods that were not booked to goods received not invoiced have no account; choose one."
+                ? `${filledFrom.order.po_ref ? `Order ${filledFrom.order.po_ref}` : "Order"} fully billed`
+                : `Filled in from ${filledFrom.order.po_ref ? `order ${filledFrom.order.po_ref}` : "the order"}`}
+              {filledFrom.lines.some((line) => !line.toGrni || !filledFrom.grni)
+                ? " · Some lines have no account"
                 : ""}
             </p>
           ) : null}
@@ -502,7 +497,7 @@ export function BillNewPage(): React.JSX.Element {
                 />
               )}
             </Field>
-            <Field label="Due date" help="Optional." error={show ? errors.dueDate : null}>
+            <Field label="Due date" error={show ? errors.dueDate : null}>
               {(control) => (
                 <Input
                   {...control}
@@ -532,9 +527,8 @@ export function BillNewPage(): React.JSX.Element {
             value={payee}
             onChange={setPayee}
             disabled={disabled}
-            help="Optional. Needed before this bill can be paid."
           />
-          <Field label="Memo" help="Optional.">
+          <Field label="Memo">
             {(control) => (
               <Input
                 {...control}
@@ -639,7 +633,7 @@ export function BillNewPage(): React.JSX.Element {
                         />
                       )}
                     </Field>
-                    <Field label="Expense account" help="Optional.">
+                    <Field label="Expense account">
                       {(control) => (
                         <EntityPicker<PickerItem>
                           {...control}
@@ -688,9 +682,7 @@ export function BillNewPage(): React.JSX.Element {
             }
           />
         ) : null}
-        {noBook ? (
-          <InlineError message="This workspace has no accounting book yet, so bills can't be saved." />
-        ) : null}
+        {noBook ? <InlineError message="No accounting book yet." /> : null}
         {notice ? (
           <InlineError
             message={notice.message}

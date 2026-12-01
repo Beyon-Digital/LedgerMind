@@ -79,7 +79,7 @@ function HistoryMenu({
               />
             </div>
           ) : chats.length === 0 ? (
-            <p className="px-3 py-3 text-sm text-text-2">Your conversations will appear here.</p>
+            <p className="px-3 py-3 text-sm text-text-2">No chats yet.</p>
           ) : (
             <ul className="flex flex-col">
               {chats.map((chat) => (

@@ -1,65 +1,26 @@
-import { actCopy } from "@finops/api-client";
+import { Activity } from "lucide-react";
 import { PageHeader, RecordRow, Spinner, Text } from "@finops/ui";
 
-import { useAutonomy } from "../../lib/autonomy-hooks";
+import { HeaderAction } from "../../app/HeaderAction";
 import { useCopilotCapabilities, useCopilotModels } from "../../lib/copilot-hooks";
 import { Card, ErrorState } from "../common/States";
 import { AutonomySection } from "./AutonomySection";
 import { MemoryNotesCard } from "./MemoryNotesCard";
 
-/** screen.ai-settings — workspace layout. Inspect what Ask can do (real
- * capability catalog) and which model serves it. */
+/** screen.ai-settings: autonomy, the model that answers, and saved notes. */
 export function AiSettingsPage(): React.JSX.Element {
   const capabilities = useCopilotCapabilities();
   const models = useCopilotModels();
-  const autonomy = useAutonomy();
-  const copy = actCopy(autonomy.data);
-  const modes = [
-    { label: "Ask", body: "Answers questions from your books — read-only." },
-    { label: "Analyze", body: "Reads wider sources and explains what it finds — read-only." },
-    { label: "Act", body: copy.act },
-  ];
+  const domains = capabilities.data?.domains ?? [];
 
   return (
     <div className="lm-page">
       <PageHeader
         title="AI settings"
-        subtitle="What Copilot may do on its own, what it can read and which model answers."
+        actions={<HeaderAction icon={Activity} label="AI activity" href="/app/ask/activity" />}
       />
 
       <AutonomySection />
-
-      <Card style={{ marginBottom: 16 }}>
-        <Text variant="headingSm" color="primary" style={{ display: "block", marginBottom: 4 }}>
-          Modes
-        </Text>
-        <Text variant="small" color="secondary" style={{ display: "block", marginBottom: 12 }}>
-          {copy.intro}
-        </Text>
-        {modes.map((m) => (
-          <RecordRow key={m.label} icon="sparkles" title={m.label} subtitle={m.body} />
-        ))}
-      </Card>
-
-      <Card style={{ marginBottom: 16 }}>
-        <Text variant="headingSm" color="primary" style={{ display: "block", marginBottom: 12 }}>
-          What Ask can reach
-        </Text>
-        {capabilities.isLoading ? <Spinner /> : null}
-        {capabilities.error ? <ErrorState error={capabilities.error} /> : null}
-        {capabilities.data?.domains.map((domain) => (
-          <RecordRow
-            key={domain.domain}
-            icon="book"
-            title={domain.domain}
-            subtitle={`v${domain.version} · ${domain.tools.length} tools`}
-            status={{
-              label: domain.tools.length === 0 ? "none enabled" : "enabled",
-              tone: domain.tools.length === 0 ? "neutral" : "info",
-            }}
-          />
-        ))}
-      </Card>
 
       <Card style={{ marginBottom: 16 }}>
         <Text variant="headingSm" color="primary" style={{ display: "block", marginBottom: 12 }}>
@@ -80,9 +41,26 @@ export function AiSettingsPage(): React.JSX.Element {
         ))}
       </Card>
 
-      <Card>
+      <Card style={{ marginBottom: 16 }}>
         <MemoryNotesCard />
       </Card>
+
+      {capabilities.error ? <ErrorState error={capabilities.error} /> : null}
+      {domains.length > 0 ? (
+        // The tool catalog is for whoever is checking reach: closed by default.
+        <details>
+          <summary className="text-sm text-text-2">
+            Available tools ({domains.reduce((total, domain) => total + domain.tools.length, 0)})
+          </summary>
+          <ul className="mt-2 flex flex-col gap-1 text-sm text-text-2">
+            {domains.map((domain) => (
+              <li key={domain.domain}>
+                {domain.domain} · {domain.tools.length}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
     </div>
   );
 }

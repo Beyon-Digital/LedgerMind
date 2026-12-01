@@ -4,6 +4,7 @@
 
 import { useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Upload } from "lucide-react";
 import {
   Button,
   Dialog,
@@ -54,8 +55,8 @@ const NONE = "__none";
 const SHOWN_ROWS = 25;
 
 const AMOUNT_STYLE_OPTIONS: readonly SelectOption[] = [
-  { value: "SIGNED", label: "One amount column, negative means money out" },
-  { value: "SPLIT", label: "Separate debit and credit columns" },
+  { value: "SIGNED", label: "One amount column (negative = out)" },
+  { value: "SPLIT", label: "Debit and credit columns" },
 ];
 
 const OFX_VERSION_OPTIONS: readonly SelectOption[] = [
@@ -242,12 +243,7 @@ export function ImportDialog({
       : step === "review"
         ? "Check the lines"
         : "Statement imported";
-  const description =
-    step === "setup"
-      ? "Nothing reaches your books until you have checked the lines and committed them."
-      : step === "review"
-        ? file?.name
-        : undefined;
+  const description = step === "review" ? file?.name : undefined;
 
   const footer =
     step === "setup" ? (
@@ -311,7 +307,7 @@ export function ImportDialog({
                 />
               )}
             </Field>
-            <Field label="Statement file" help="Files up to 4 MB" required>
+            <Field label="Statement file" required>
               {(c) => (
                 <div className="flex flex-wrap items-center gap-3">
                   <input
@@ -324,6 +320,7 @@ export function ImportDialog({
                     onChange={(event) => void pickFile(event.target.files?.[0])}
                   />
                   <Button disabled={busy} onClick={() => inputRef.current?.click()}>
+                    <Upload aria-hidden="true" />
                     {file ? "Choose a different file" : "Choose file"}
                   </Button>
                   {file ? (
@@ -349,7 +346,7 @@ export function ImportDialog({
               )}
             </Field>
             {format !== "CSV" ? (
-              <Field label="OFX version" help="Declared by you, never guessed from the file.">
+              <Field label="OFX version">
                 {(c) => (
                   <Select
                     {...c}
@@ -396,13 +393,10 @@ export function ImportDialog({
             error={review.isError ? review.error.message : null}
             onRetry={() => void review.refetch()}
             rows={review.data?.rows ?? []}
-            truncated={review.data?.truncated ?? false}
             counts={counts}
             onlyProblems={onlyProblems}
             onToggleProblems={() => setOnlyProblems((v) => !v)}
             commitError={commit.isError ? commit.error.message : null}
-            csv={format === "CSV"}
-            discarded={format === "CSV" && columnChanges > 0}
             limitReached={format === "CSV" && !canChangeColumns}
           />
         ) : null}
@@ -411,21 +405,19 @@ export function ImportDialog({
           <div className="flex flex-col gap-2 text-sm text-text">
             <p>
               {committed?.committed != null
-                ? `${plural(committed.committed, "line was", "lines were")} committed from ${file?.name ?? "the file"}.`
-                : `The lines from ${file?.name ?? "the file"} were committed.`}
+                ? `${plural(committed.committed, "line", "lines")} committed from ${file?.name ?? "the file"}`
+                : `Lines committed from ${file?.name ?? "the file"}`}
             </p>
             {committed?.deduplicated ? (
               <p className="text-text-2">
-                {plural(committed.deduplicated, "line was", "lines were")} already imported and
-                skipped.
+                {plural(committed.deduplicated, "line", "lines")} already imported, skipped
               </p>
             ) : null}
             {committed?.malformed ? (
               <p className="text-text-2">
-                {plural(committed.malformed, "row was", "rows were")} unreadable and skipped.
+                {plural(committed.malformed, "row", "rows")} unreadable, skipped
               </p>
             ) : null}
-            <p className="text-text-2">Open a matching session to reconcile them.</p>
           </div>
         ) : null}
       </DialogContent>
@@ -466,7 +458,6 @@ function CsvMapping({
   return (
     <fieldset className="flex flex-col gap-4 border-t border-border pt-4">
       <legend className="sr-only">CSV columns</legend>
-      <p className="text-sm text-text-2">Tell us which column holds what.</p>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <Field label="Delimiter">
           {(c) => (
@@ -527,10 +518,7 @@ function CsvMapping({
         <Field label="Which column is the payee?">
           {(c) => <Select {...c} {...optionalCol("payee")} />}
         </Field>
-        <Field
-          label="Which column is the currency?"
-          help="Optional. Otherwise the account currency."
-        >
+        <Field label="Which column is the currency?">
           {(c) => <Select {...c} {...optionalCol("currency")} />}
         </Field>
       </div>
@@ -550,26 +538,20 @@ function ReviewStep({
   error,
   onRetry,
   rows,
-  truncated,
   counts,
   onlyProblems,
   onToggleProblems,
   commitError,
-  csv,
-  discarded,
   limitReached,
 }: {
   loading: boolean;
   error: string | null;
   onRetry: () => void;
   rows: StagedRow[];
-  truncated: boolean;
   counts: { parsed: number; malformed: number; duplicate: number } | null;
   onlyProblems: boolean;
   onToggleProblems: () => void;
   commitError: string | null;
-  csv: boolean;
-  discarded: boolean;
   limitReached: boolean;
 }) {
   if (loading) {
@@ -596,22 +578,9 @@ function ReviewStep({
   const problems = (counts?.malformed ?? 0) + (counts?.duplicate ?? 0);
   const filtered = onlyProblems ? rows.filter((r) => r.status !== "PARSED") : rows;
   const shown = filtered.slice(0, SHOWN_ROWS);
-  const hint = csv
-    ? "Choose Change columns and check the column choices."
-    : "Start over and check the file.";
   return (
     <div className="flex flex-col gap-4">
-      {discarded ? (
-        <p className="text-sm text-text-2">
-          Your earlier check was discarded. Only these lines can be committed.
-        </p>
-      ) : null}
-      {limitReached ? (
-        <p className="text-sm text-text-2">
-          You have changed the columns {MAX_COLUMN_CHANGES} times for this file. Choose a different
-          file to keep going.
-        </p>
-      ) : null}
+      {limitReached ? <p className="text-sm text-text-2">Column change limit reached</p> : null}
       <dl className="grid grid-cols-3 gap-3">
         <div>
           <dt className="text-xs text-text-3">Ready to commit</dt>
@@ -627,11 +596,11 @@ function ReviewStep({
         </div>
       </dl>
       {rows.length === 0 ? (
-        <p className="text-sm text-text-2">The file produced no lines. {hint}</p>
+        <p className="text-sm text-text-2">No lines in file</p>
       ) : (
         <>
           {counts && counts.parsed === 0 ? (
-            <p className="text-sm text-text-2">Nothing is ready to commit. {hint}</p>
+            <p className="text-sm text-text-2">Nothing is ready to commit</p>
           ) : null}
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-sm">
@@ -687,11 +656,8 @@ function ReviewStep({
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-3">
             <span>
               {filtered.length > SHOWN_ROWS
-                ? `Showing the first ${SHOWN_ROWS} of ${filtered.length.toLocaleString("en-US")} rows.`
-                : `Showing ${plural(shown.length, "row", "rows")}.`}
-              {truncated
-                ? " Counts cover the whole file; the list stops at the first 2,000 rows."
-                : ""}
+                ? `First ${SHOWN_ROWS} of ${filtered.length.toLocaleString("en-US")} rows`
+                : plural(shown.length, "row", "rows")}
             </span>
             {problems > 0 ? (
               <Button size="compact" variant="ghost" onClick={onToggleProblems}>

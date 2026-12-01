@@ -336,10 +336,27 @@ it("puts the print button on the issued confirmation too", async () => {
   expect(await screen.findByRole("button", { name: "Print or save as PDF" })).toBeInTheDocument();
 });
 
-it("states each accounting effect and requires a reason before sending anything", async () => {
+it("hands focus back to the header action when the change dialog closes", async () => {
+  await openChangeDialog();
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Change this invoice" })).toHaveFocus(),
+  );
+});
+
+it("replaces the review step of an issued invoice, so Back does not bounce forward", async () => {
+  window.history.pushState({}, "", `/app/money/invoices/${HEADER_ID}/review`);
+  const entries = window.history.length;
+  wrap(<InvoiceReviewPage tenant={TENANT} headerId={HEADER_ID} />);
+  await waitFor(() => expect(window.location.pathname).toBe(`/app/money/invoices/${HEADER_ID}`));
+  expect(window.history.length).toBe(entries);
+});
+
+it("offers each correction and requires a reason before sending anything", async () => {
   const dialog = await openChangeDialog();
-  expect(within(dialog).getByText(/Reverses the journal entry/)).toBeInTheDocument();
-  expect(within(dialog).getByText(/The invoice number stays used/)).toBeInTheDocument();
+  expect(within(dialog).getByText(/can’t be undone/)).toBeInTheDocument();
+  expect(within(dialog).getByRole("radio", { name: "Void it" })).toBeChecked();
   expect(within(dialog).getByRole("radio", { name: /Issue a credit note/ })).toBeInTheDocument();
   expect(within(dialog).getByRole("radio", { name: /Cancel and replace/ })).toBeInTheDocument();
   expect(within(dialog).getByLabelText(/Accounting date/)).toHaveValue(todayIsoDate());

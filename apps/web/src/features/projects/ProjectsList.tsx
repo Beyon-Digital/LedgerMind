@@ -4,6 +4,7 @@
 
 import { useState } from "react";
 import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
+import { FilterX } from "lucide-react";
 
 import {
   Badge,
@@ -81,7 +82,7 @@ export function ProjectsList({
         <Input
           type="search"
           aria-label="Search projects by code or name"
-          placeholder="Search by code or name"
+          placeholder="Code or name"
           value={search}
           onChange={(e) => setSearch(e.currentTarget.value)}
           className="sm:max-w-sm"
@@ -112,11 +113,7 @@ export function ProjectsList({
         />
       ) : rows.length === 0 ? (
         <EmptyState
-          message={
-            filtered
-              ? "No projects match these filters. Try a different search or status."
-              : "No projects yet. Projects appear here once they are created."
-          }
+          message={filtered ? "No projects match these filters." : "No projects yet."}
           action={
             filtered ? (
               <Button
@@ -125,6 +122,7 @@ export function ProjectsList({
                   setStatus(ALL);
                 }}
               >
+                <FilterX aria-hidden="true" />
                 Clear filters
               </Button>
             ) : undefined

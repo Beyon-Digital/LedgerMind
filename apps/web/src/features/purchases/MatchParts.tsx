@@ -85,7 +85,7 @@ export function MatchLines({ lines }: { lines: readonly MatchLineRow[] }): React
               </span>
               <span className="text-xs text-text-3">
                 {`Matched to ${line.po_ref ? `order ${line.po_ref}` : "the order"}, line ${line.po_line_seq}: ${line.po_description}`}
-                {line.mode === "THREE_WAY" ? " · three-way, with receipt lines" : " · two-way"}
+                {line.mode === "THREE_WAY" ? " · three-way" : " · two-way"}
               </span>
             </div>
             <ToleranceBadge outside={line.tolerance_state === "BREACH"} />

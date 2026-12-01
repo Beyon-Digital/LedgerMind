@@ -138,13 +138,10 @@ export function ReceiptPage({
 
   return (
     <div className="lm-page">
-      <PageHeader
-        title="Record receipt"
-        subtitle="Money that landed — books the receipt and applies it to the invoice in one step."
-      />
+      <PageHeader title="Record receipt" />
 
       {loading ? (
-        <LaneLoading label="Loading open invoices…" />
+        <LaneLoading />
       ) : itemsQuery.isError ? (
         <ErrorState
           title="Open invoices unavailable"
@@ -155,7 +152,6 @@ export function ReceiptPage({
         <EmptyState
           icon="receipt"
           title="Nothing owed"
-          body="No open receivables — issue an invoice first, then record what lands."
           action={
             <Button
               variant="secondary"
@@ -228,11 +224,7 @@ export function ReceiptPage({
           <DataCard title="Receipt details">
             <div className="lm-form">
               <div className="lm-form-grid">
-                <FormField
-                  label={`Amount received (${selectedItem?.currency ?? "—"})`}
-                  required
-                  hint="Full or partial — what actually landed."
-                >
+                <FormField label={`Amount received (${selectedItem?.currency ?? "—"})`} required>
                   <TextField
                     value={amount}
                     onChange={(e) => setAmount(e.currentTarget.value)}
@@ -240,7 +232,7 @@ export function ReceiptPage({
                     placeholder="0.0000"
                   />
                 </FormField>
-                <FormField label="Reference" required hint="Bank/transfer reference, e.g. REC-040">
+                <FormField label="Reference" required>
                   <TextField
                     value={sourceRef}
                     onChange={(e) => setSourceRef(e.currentTarget.value)}
@@ -283,7 +275,7 @@ export function ReceiptPage({
 
           {error ? <LaneNotice>{error}</LaneNotice> : null}
 
-          <DecisionBar note="Books the receipt and applies it to the invoice — retrying is safe.">
+          <DecisionBar>
             <Button variant="ghost" onClick={() => navigate("/app/money/incoming")}>
               Cancel
             </Button>

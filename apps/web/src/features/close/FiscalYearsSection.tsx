@@ -4,6 +4,7 @@
 
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { CalendarPlus } from "lucide-react";
 import type { FiscalPeriodRead } from "@finops/api-client";
 
 import {
@@ -52,9 +53,7 @@ export function FiscalYearsSection({
   const openYear = useMutation({
     mutationFn: (start: string) => openNextFiscalYear(bookId, start),
     onSuccess: async (year) => {
-      setOpened(
-        `${fiscalYearLabel(year.start_date || nextStart || "")} is open with 12 monthly periods.`,
-      );
+      setOpened(`${fiscalYearLabel(year.start_date || nextStart || "")} is open.`);
       setOpen(false);
       await reload();
     },
@@ -78,7 +77,7 @@ export function FiscalYearsSection({
       </h2>
 
       {years.length === 0 ? (
-        <p className="text-base text-text-2">This book has no fiscal calendar yet.</p>
+        <p className="text-base text-text-2">No fiscal calendar yet</p>
       ) : (
         <ul className="flex flex-col">
           {years.slice(0, SHOWN_YEARS).map((year) => (
@@ -105,11 +104,14 @@ export function FiscalYearsSection({
         <div>
           <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogTrigger asChild>
-              <Button variant="secondary">Open next fiscal year</Button>
+              <Button variant="secondary">
+                <CalendarPlus aria-hidden="true" />
+                Open next fiscal year
+              </Button>
             </DialogTrigger>
             <DialogContent
               title="Open next fiscal year"
-              description={`Opens ${label} with 12 monthly periods starting ${plainDate(nextStart)}. Nothing is posted.`}
+              description={`Opens ${label} with 12 monthly periods starting ${plainDate(nextStart)}.`}
               footer={
                 <>
                   <DialogClose asChild>

@@ -1,14 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight } from "lucide-react";
 import { formatAmount, rollupJournalLines } from "@finops/api-client";
-import { MoneyText } from "@finops/ui";
+import { MoneyText, PageHeader } from "@finops/ui";
 import { Button, buttonVariants, EmptyState, InlineError, Skeleton } from "@finops/ui/primitives";
 
 import { accountingApi } from "../../lib/accounting-api";
 import { getEntityProfile } from "../../lib/preferences";
 import { stale, workspaceKeys } from "../../lib/query";
-import { Link, navigate } from "../../lib/router";
-import { queryError, shortDate, todayLabel } from "../../lib/ui-hooks";
+import { Link } from "../../lib/router";
+import { queryError, shortDate } from "../../lib/ui-hooks";
 import { ComingUp } from "./ComingUp";
 import { DoneForYou } from "./DoneForYou";
 import { NeedsYou } from "./NeedsYou";
@@ -101,15 +101,7 @@ function YourBooks(): React.JSX.Element {
                 <Skeleton className="h-10 w-full" />
               </div>
             ) : activity.length === 0 ? (
-              <EmptyState
-                className="py-3"
-                message="Posted transactions and their sources will appear here."
-                action={
-                  <Button size="compact" onClick={() => navigate("/app/money/documents/new")}>
-                    Review a document myself
-                  </Button>
-                }
-              />
+              <EmptyState className="py-3" message="No postings yet." />
             ) : (
               <ul className="flex flex-col border-t border-border">
                 {activity.slice(0, 5).map((item) => (
@@ -144,10 +136,7 @@ function YourBooks(): React.JSX.Element {
 export function HomePage(): React.JSX.Element {
   return (
     <div className="mx-auto flex w-full max-w-app flex-col gap-12">
-      <header className="flex flex-col gap-1">
-        <h1 className="m-0 text-2xl font-semibold text-text">Home</h1>
-        <p className="m-0 text-sm text-text-3">{todayLabel()}</p>
-      </header>
+      <PageHeader title="Home" />
       <NeedsYou />
       <DoneForYou />
       <ComingUp />

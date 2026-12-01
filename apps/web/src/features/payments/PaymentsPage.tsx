@@ -6,8 +6,10 @@
 //! `screen.payment-prepare/approve/release/sent/settled` hang off this page.
 
 import { useQuery } from "@tanstack/react-query";
-import { Button, EmptyState, PageHeader, RowSkeleton, TaskRow, Text } from "@finops/ui";
+import { Plus } from "lucide-react";
+import { EmptyState, PageHeader, RowSkeleton, TaskRow, Text } from "@finops/ui";
 
+import { HeaderAction } from "../../app/HeaderAction";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { Card, ErrorState } from "../common/States";
@@ -77,11 +79,13 @@ export function PaymentsPage(): React.JSX.Element {
     <div className="lm-page">
       <PageHeader
         title="Payments"
-        subtitle="Prepare, approve and release — each step is a different person's decision."
         actions={
-          <Button size="md" onClick={() => navigate("/app/money/payments/prepare")}>
-            Prepare a payment
-          </Button>
+          <HeaderAction
+            icon={Plus}
+            label="Prepare a payment"
+            primary
+            onClick={() => navigate("/app/money/payments/prepare")}
+          />
         }
       />
 
@@ -101,11 +105,7 @@ export function PaymentsPage(): React.JSX.Element {
           <ErrorState error={approved.error} onRetry={() => approved.refetch()} />
         ) : null}
         {approved.data?.length === 0 ? (
-          <EmptyState
-            icon="payments"
-            title="Nothing past approval yet"
-            body="Approved payments land here — releasers pick them up to send."
-          />
+          <EmptyState icon="payments" title="Nothing past approval yet" />
         ) : null}
         {approved.data?.map(({ approval, intent }) => {
           const intentId = intent?.intent_id ?? approval.source_id ?? "";

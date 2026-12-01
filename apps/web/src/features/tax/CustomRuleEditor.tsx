@@ -35,10 +35,6 @@ export function CustomRuleEditor({
   };
   return (
     <div className="lm-tax-custom">
-      <p className="lm-tax-muted">
-        Enter the rules your accountant has supplied. Percentages stay exact; each calculation
-        remains a draft.
-      </p>
       <datalist id={id + "-accounts"}>
         {(accounts.data ?? [])
           .filter((account) => account.is_active)
@@ -70,7 +66,6 @@ export function CustomRuleEditor({
                 size="md"
                 value={rule.code}
                 maxLength={31}
-                placeholder="A unique code"
                 onChange={(e) => update(index, { code: e.target.value })}
               />
             </FormField>
@@ -80,7 +75,6 @@ export function CustomRuleEditor({
                 size="md"
                 value={rule.name}
                 maxLength={128}
-                placeholder="A name you recognize"
                 onChange={(e) => update(index, { name: e.target.value })}
               />
             </FormField>
@@ -105,7 +99,6 @@ export function CustomRuleEditor({
                       size="md"
                       inputMode="decimal"
                       value={part.rate}
-                      placeholder="Exact percentage"
                       onChange={(e) => component(index, partIndex, { rate: e.target.value })}
                     />
                   </FormField>
@@ -115,7 +108,7 @@ export function CustomRuleEditor({
                       size="md"
                       list={id + "-accounts"}
                       value={part.account_number}
-                      placeholder="Choose or enter account number"
+                      placeholder="Account number"
                       onChange={(e) =>
                         component(index, partIndex, { account_number: e.target.value })
                       }
@@ -154,6 +147,7 @@ export function CustomRuleEditor({
           <Button
             variant="secondary"
             size="sm"
+            icon="plus"
             disabled={rule.components.length >= 32}
             onClick={() =>
               update(index, {
@@ -169,11 +163,7 @@ export function CustomRuleEditor({
           <details className="lm-tax-rule-options">
             <summary>Effective dates and price treatment</summary>
             <div className="lm-tax-fields">
-              <FormField
-                label="Rule starts"
-                htmlFor={id + "-from-" + index}
-                hint="Optional; the profile period still applies."
-              >
+              <FormField label="Rule starts" htmlFor={id + "-from-" + index}>
                 <TextField
                   id={id + "-from-" + index}
                   size="md"
@@ -205,6 +195,7 @@ export function CustomRuleEditor({
       ))}
       <Button
         variant="secondary"
+        icon="plus"
         disabled={rules.length >= 64}
         onClick={() => onChange([...rules, blankRule()])}
       >

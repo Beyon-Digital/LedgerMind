@@ -263,7 +263,6 @@ export function ItemDialog({
       {open ? (
         <DialogContent
           title={editing ? "Edit item" : "New item"}
-          description="The tax code and category help work out tax on invoices and bills."
           footer={
             <>
               {item ? (
@@ -347,7 +346,6 @@ export function ItemDialog({
             <div className="grid gap-4 sm:grid-cols-2">
               <Field
                 label={kind === "SERVICE" ? "SAC code" : "HSN code"}
-                help="4, 6 or 8 digits."
                 error={submitted ? errors.hsn : null}
               >
                 {(c) => (
@@ -357,6 +355,7 @@ export function ItemDialog({
                     className="tabular-nums"
                     value={hsn}
                     maxLength={8}
+                    placeholder="4/6/8 digits"
                     onChange={(e) => setHsn(e.target.value)}
                   />
                 )}
@@ -381,11 +380,7 @@ export function ItemDialog({
               </Field>
             </div>
             <div className="grid gap-4 sm:grid-cols-3">
-              <Field
-                label="Unit"
-                help="For example EA or KG."
-                error={submitted ? errors.unit : null}
-              >
+              <Field label="Unit" error={submitted ? errors.unit : null}>
                 {(c) => (
                   <Input
                     {...c}
@@ -448,13 +443,11 @@ export function ItemDialog({
             ) : null}
             {kind === "GOOD" && !item?.inv_item_id && untrackableCode ? (
               <p className="m-0 border-t border-border pt-4 text-sm text-text-2">
-                This item cannot be tracked in stock because its code has lower case letters and
-                stock codes are in capitals. Create a new item with a capital letter code to track
-                stock.
+                Lowercase codes can't be tracked in stock.
               </p>
             ) : null}
             {kind === "GOOD" && editing && !tracking ? (
-              <Field label="Stock item" help="Optional. Its code must match this item's code.">
+              <Field label="Stock item">
                 {(c) => (
                   <EntityPicker
                     id={c.id}
@@ -463,7 +456,7 @@ export function ItemDialog({
                     onChange={setStock}
                     search={searchStock}
                     placeholder="Not tracked in stock"
-                    searchPlaceholder="Search stock items"
+                    searchPlaceholder="Search matching code"
                     emptyText="No stock items match."
                     clearable
                   />

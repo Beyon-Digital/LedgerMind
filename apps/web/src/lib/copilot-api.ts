@@ -9,6 +9,7 @@ export type {
   CopilotMessage,
   CopilotRun,
   CopilotRunEvent,
+  CopilotProposal,
   CopilotWriteProposal,
   CopilotModel,
   CopilotModels,

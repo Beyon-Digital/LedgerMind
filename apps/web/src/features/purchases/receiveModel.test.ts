@@ -252,7 +252,7 @@ describe("sentences", () => {
     );
     expect(
       receivedSentence("GRN-1", plan, { lifecycle: "PENDING_TOLERANCE", deduplicated: false }),
-    ).toMatch(/waits for a decision/);
+    ).toMatch(/waiting for approval/);
     expect(receivedSentence("GRN-1", plan, { lifecycle: "POSTED", deduplicated: true })).toMatch(
       /already recorded/,
     );

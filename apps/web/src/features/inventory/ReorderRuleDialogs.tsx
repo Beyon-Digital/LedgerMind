@@ -113,7 +113,6 @@ export function ReorderRuleDialog({
               ? `Change the reorder rule at ${existing.warehouse_name}`
               : "Add a reorder rule"
           }
-          description={`When ${item.name} falls to the reorder point, it appears on the Turnaround page with a quantity to order. Quantities are in ${item.base_uom}.`}
           footer={
             <>
               <DialogClose asChild>
@@ -167,7 +166,6 @@ export function ReorderRuleDialog({
               <Field
                 label={`Reorder point (${item.base_uom})`}
                 required
-                help="Reorder when the projected quantity falls to this or below."
                 error={submitted ? errors.point : null}
               >
                 {(c) => (
@@ -185,7 +183,6 @@ export function ReorderRuleDialog({
               <Field
                 label={`Reorder quantity (${item.base_uom})`}
                 required
-                help="Orders are placed in whole multiples of this."
                 error={submitted ? errors.qty : null}
               >
                 {(c) => (
@@ -200,28 +197,21 @@ export function ReorderRuleDialog({
                   />
                 )}
               </Field>
-              <Field
-                label="Lead time (days)"
-                required
-                help={`Whole days from approval to arrival, up to ${LEAD_TIME_MAX}.`}
-                error={submitted ? errors.lead : null}
-              >
+              <Field label="Lead time (days)" required error={submitted ? errors.lead : null}>
                 {(c) => (
                   <Input
                     {...c}
                     inputMode="numeric"
                     value={values.lead}
                     autoComplete="off"
+                    placeholder={`0 to ${LEAD_TIME_MAX}`}
                     disabled={locked}
                     className="tabular-nums"
                     onChange={(e) => patch({ lead: e.target.value })}
                   />
                 )}
               </Field>
-              <Field
-                label="Preferred vendor"
-                help="Optional. A reorder draft starts with this vendor."
-              >
+              <Field label="Preferred vendor">
                 {(c) => (
                   <EntityPicker<PickerItem>
                     {...c}
@@ -293,7 +283,7 @@ export function RemoveRuleDialog({
         <DialogContent
           size="sm"
           title={`Remove the reorder rule for ${item.name} at ${rule.warehouse_name}?`}
-          description="It will stop appearing in reorder suggestions for this warehouse."
+          description="The reorder point and quantity are deleted."
           footer={
             <>
               <DialogClose asChild>
@@ -314,9 +304,6 @@ export function RemoveRuleDialog({
             </>
           }
         >
-          <p className="m-0 text-sm text-text-2">
-            Your reorder point and quantity are forgotten. You can add the rule again at any time.
-          </p>
           {error ? <InlineError message={error} /> : null}
         </DialogContent>
       ) : null}

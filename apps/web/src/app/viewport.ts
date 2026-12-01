@@ -37,7 +37,7 @@ export function useViewport(): { width: number; band: ViewportBand; compact: boo
  * Copilot panel docked beside a page takes room the window width does not show.
  * An element that has not been laid out (zero width) counts as wide, so nothing
  * flashes compact. */
-export function useElementWide(ref: RefObject<HTMLElement>, min: number): boolean {
+export function useElementWide(ref: RefObject<HTMLElement | null>, min: number): boolean {
   const [wide, setWide] = useState(true);
   useLayoutEffect(() => {
     const element = ref.current;

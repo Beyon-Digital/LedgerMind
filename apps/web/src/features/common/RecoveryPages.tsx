@@ -83,20 +83,13 @@ export function OutcomeRecoveryPage(): React.JSX.Element {
 
   return (
     <div className="lm-page">
-      <PageHeader
-        title="Checking the outcome"
-        subtitle={operation ? `Recorded command: ${operation}` : undefined}
-      />
+      <PageHeader title="Checking the outcome" subtitle={operation ?? undefined} />
       <Card>
         {!settled && !error ? (
           <>
             <Spinner />
             <Text variant="heading" color="primary" style={{ display: "block", marginTop: 14 }}>
               Still checking
-            </Text>
-            <Text variant="body" color="secondary" style={{ display: "block", marginTop: 6 }}>
-              We couldn't confirm what happened, so we're reading the recorded result rather than
-              repeating the action. Nothing is being submitted again.
             </Text>
             {key ? (
               <Text variant="caption" color="tertiary" style={{ display: "block", marginTop: 10 }}>
@@ -109,7 +102,6 @@ export function OutcomeRecoveryPage(): React.JSX.Element {
           <EmptyState
             icon="check"
             title="The action is recorded"
-            body="The command completed — the receipt below is the authoritative record."
             action={
               <Button size="sm" onClick={() => navigate(back)}>
                 Back
@@ -162,24 +154,21 @@ export function PeriodBlockedPage(): React.JSX.Element {
   const back = params.get("back") ?? "/app/home";
   return (
     <div className="lm-page">
-      <PageHeader
-        title="This month is locked"
-        subtitle="The accounting period covering this entry is closed."
-      />
+      <PageHeader title="This month is locked" />
       <Card>
         <EmptyState
           icon="clock"
           title="Posting is blocked"
           body={
             reason ??
-            "The period covering this entry is closed. Post into an open period or ask someone with close access for an authorized adjustment."
+            "Post into an open period, or ask someone with close access for an authorized adjustment."
           }
           action={
             <div style={{ display: "flex", gap: 8 }}>
               <Button size="sm" variant="secondary" onClick={() => navigate(back)}>
                 Back
               </Button>
-              <Button size="sm" onClick={() => navigate("/app/tools/close")}>
+              <Button size="sm" icon="close-period" onClick={() => navigate("/app/tools/close")}>
                 Open close checklist
               </Button>
             </div>

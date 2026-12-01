@@ -3,9 +3,11 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { Plus } from "lucide-react";
 import { PageHeader } from "@finops/ui";
 import { Badge, Button, EmptyState, Input, InlineError, Skeleton } from "@finops/ui/primitives";
 
+import { HeaderAction } from "../../app/HeaderAction";
 import { listCatalogItems, suiteKeys, type CatalogItem } from "../suite/api";
 import { stale } from "../../lib/query";
 import { queryError } from "../../lib/ui-hooks";
@@ -28,11 +30,8 @@ export function ItemsPage(): React.JSX.Element {
     <div className="lm-page">
       <PageHeader
         title="Items"
-        subtitle="What you sell and buy, with its tax code."
         actions={
-          <Button variant="primary" onClick={() => setEditing("new")}>
-            New item
-          </Button>
+          <HeaderAction icon={Plus} label="New item" primary onClick={() => setEditing("new")} />
         }
       />
       <div className="mt-4 flex max-w-reading flex-col gap-4 px-2">
@@ -62,6 +61,7 @@ export function ItemsPage(): React.JSX.Element {
             action={
               q ? undefined : (
                 <Button variant="primary" onClick={() => setEditing("new")}>
+                  <Plus aria-hidden="true" />
                   New item
                 </Button>
               )

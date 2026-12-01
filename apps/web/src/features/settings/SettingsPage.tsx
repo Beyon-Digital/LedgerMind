@@ -93,11 +93,7 @@ function CloudAiCard(): React.JSX.Element | null {
     }
   };
   return (
-    <CardShell
-      className="lm-settings-card"
-      title="Cloud AI"
-      subtitle="Choose when this device connects to cloud assistance."
-    >
+    <CardShell className="lm-settings-card" title="Cloud AI">
       {status.isPending ? (
         <Skeleton height={64} />
       ) : status.isError ? (
@@ -120,15 +116,8 @@ function CloudAiCard(): React.JSX.Element | null {
             </span>
             <div>
               <strong>{connected ? "Cloud connection active" : "No cloud connection"}</strong>
-              <p>
-                {connected
-                  ? status.data?.cloud?.model || "Connected provider"
-                  : "Your books remain available on this device."}
-              </p>
+              {connected ? <p>{status.data?.cloud?.model || "Connected provider"}</p> : null}
             </div>
-            <Badge tone={connected ? "success" : "neutral"}>
-              {connected ? "Connected" : "Disconnected"}
-            </Badge>
           </div>
           {!connected && !configured ? (
             <Text variant="small" color="secondary">
@@ -138,6 +127,7 @@ function CloudAiCard(): React.JSX.Element | null {
           <Button
             variant="secondary"
             size="sm"
+            icon={connected ? "close" : "link"}
             loading={busy}
             disabled={busy || (!connected && !configured)}
             onClick={() => void changeConnection()}
@@ -164,11 +154,7 @@ function CompanyProfileCard(): React.JSX.Element {
     queryFn: ({ signal }) => getEntityProfile({ signal }),
   });
   return (
-    <CardShell
-      className="lm-settings-card"
-      title="Company profile"
-      subtitle="The legal entity and book behind this workspace."
-    >
+    <CardShell className="lm-settings-card" title="Company profile">
       {profile.isPending ? (
         <Skeleton height={120} radius={12} />
       ) : profile.isError ? (
@@ -195,7 +181,7 @@ function CompanyProfileCard(): React.JSX.Element {
         </div>
       ) : (
         <Text variant="small" color="tertiary">
-          No entity profile is bound to this workspace.
+          No company profile.
         </Text>
       )}
     </CardShell>
@@ -252,11 +238,7 @@ function PreferencesCard(): React.JSX.Element {
   };
 
   return (
-    <CardShell
-      className="lm-settings-card"
-      title="Preferences"
-      subtitle="Currency, country, and how the financial year starts — used by defaults and reports."
-    >
+    <CardShell className="lm-settings-card" title="Preferences">
       {prefs.isPending ? (
         <Skeleton height={180} radius={12} />
       ) : prefs.isError && !prefs.data ? (
@@ -353,7 +335,7 @@ function PreferencesCard(): React.JSX.Element {
               }
             >
               {save.error instanceof ApiError && save.error.status === 409
-                ? "Someone updated these settings since you opened them — reload before editing again."
+                ? "Reload before editing again."
                 : queryError(save.error)}
             </Notice>
           ) : null}
@@ -418,11 +400,7 @@ function AccessCard(): React.JSX.Element {
     queryFn: ({ signal }) => getCapabilityScope({ signal }),
   });
   return (
-    <CardShell
-      className="lm-settings-card"
-      title="Access"
-      subtitle="Your membership and what this workspace lets you do."
-    >
+    <CardShell className="lm-settings-card" title="Access">
       {scope.isPending ? (
         <Skeleton height={100} radius={12} />
       ) : scope.isError ? (
@@ -440,27 +418,25 @@ function AccessCard(): React.JSX.Element {
       ) : scope.data ? (
         <div>
           <Kv label="Your role" value={roleLabel(scope.data.role)} />
-          <div style={{ marginTop: 10 }}>
-            <Text variant="small" color="tertiary" style={{ display: "block", marginBottom: 6 }}>
-              Granted capabilities
-            </Text>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-              {scope.data.granted_capabilities.length > 0 ? (
-                scope.data.granted_capabilities.map((cap) => (
+          {scope.data.granted_capabilities.length > 0 ? (
+            // Permission codes are for whoever is debugging access: closed by default.
+            <details style={{ marginTop: 12 }}>
+              <summary className="text-sm text-text-2">
+                Permissions ({scope.data.granted_capabilities.length})
+              </summary>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 8 }}>
+                {scope.data.granted_capabilities.map((cap) => (
                   <Badge key={cap} tone="neutral">
                     {cap}
                   </Badge>
-                ))
-              ) : (
-                <Text variant="small" color="tertiary">
-                  No explicit capabilities granted.
-                </Text>
-              )}
-            </div>
-          </div>
-          <Text variant="caption" color="tertiary" style={{ display: "block", marginTop: 14 }}>
-            Workspace owners change roles and invite people in Team below.
-          </Text>
+                ))}
+              </div>
+            </details>
+          ) : (
+            <Text variant="small" color="tertiary">
+              No permissions granted.
+            </Text>
+          )}
         </div>
       ) : null}
     </CardShell>
@@ -472,10 +448,7 @@ export function SettingsPage(): React.JSX.Element {
   const { mode, setMode } = useTheme();
   return (
     <div className="lm-page lm-settings-studio">
-      <PageHeader
-        title="Workspace settings"
-        subtitle="Your workspace, your preferences, and the people who can access it."
-      />
+      <PageHeader title="Workspace settings" />
       <div className="lm-settings-layout">
         <nav aria-label="Settings sections" className="lm-settings-nav">
           <a href="#workspace-profile">
@@ -501,7 +474,6 @@ export function SettingsPage(): React.JSX.Element {
               <Icon name="link" size={18} /> Connections
             </a>
           ) : null}
-          <p>Changes apply to the active workspace. Appearance stays on this device.</p>
         </nav>
         <div className="lm-settings-sections">
           <section id="workspace-profile" aria-label="Workspace profile">
@@ -511,23 +483,7 @@ export function SettingsPage(): React.JSX.Element {
             <PreferencesCard key={tenant} />
           </section>
           <section id="workspace-appearance" aria-label="Appearance">
-            <CardShell
-              className="lm-settings-card"
-              title="Appearance"
-              subtitle="Choose a comfortable view for the way you work."
-            >
-              <div className="lm-theme-preview" aria-hidden="true">
-                <div className="lm-theme-preview-light">
-                  <i />
-                  <span />
-                  <span />
-                </div>
-                <div className="lm-theme-preview-dark">
-                  <i />
-                  <span />
-                  <span />
-                </div>
-              </div>
+            <CardShell className="lm-settings-card" title="Appearance">
               <Segmented<ThemeMode>
                 value={mode}
                 onChange={setMode}
@@ -537,29 +493,18 @@ export function SettingsPage(): React.JSX.Element {
                   { value: "system", label: "System" },
                 ]}
               />
-              <Text variant="caption" color="tertiary" style={{ display: "block", marginTop: 12 }}>
-                Saved in this browser. System follows your device’s appearance.
-              </Text>
             </CardShell>
           </section>
           <section id="workspace-access" aria-label="Workspace access">
             <AccessCard />
           </section>
           <section id="workspace-team" aria-label="Team">
-            <CardShell
-              className="lm-settings-card"
-              title="Team"
-              subtitle="Who can open this workspace and what they can do."
-            >
+            <CardShell className="lm-settings-card" title="Team">
               <TeamPanel key={tenant} />
             </CardShell>
           </section>
           <section id="workspace-email-in" aria-label="Email-in">
-            <CardShell
-              className="lm-settings-card"
-              title="Email-in"
-              subtitle="Receive supplier bills by email, from senders you trust."
-            >
+            <CardShell className="lm-settings-card" title="Email-in">
               <InboundEmailPanel key={tenant} />
             </CardShell>
           </section>

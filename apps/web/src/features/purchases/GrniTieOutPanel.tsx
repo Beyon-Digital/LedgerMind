@@ -16,20 +16,11 @@ function money(text: string): Dec | null {
   return parseDec(text, MONEY_SCALE, true);
 }
 
-function Figure({
-  label,
-  value,
-  help,
-}: {
-  label: string;
-  value: string;
-  help: string;
-}): React.JSX.Element {
+function Figure({ label, value }: { label: string; value: string }): React.JSX.Element {
   return (
     <div className="flex flex-col gap-1">
       <dt className="text-xs text-text-3">{label}</dt>
       <dd className="m-0 text-sm tabular-nums text-text">{displayMoney(value)}</dd>
-      <dd className="m-0 text-xs text-text-3">{help}</dd>
     </div>
   );
 }
@@ -44,7 +35,7 @@ export function GrniTieOutPanel({ bookId }: { bookId: string | null }): React.JS
   if (primary.isPending && bookId == null) {
     body = <Loading />;
   } else if (book == null) {
-    body = <p className="m-0 text-sm text-text-2">This workspace has no accounting book yet.</p>;
+    body = <p className="m-0 text-sm text-text-2">No accounting book yet.</p>;
   } else if (grni.settingsFailed) {
     body = (
       <InlineError
@@ -59,12 +50,7 @@ export function GrniTieOutPanel({ bookId }: { bookId: string | null }): React.JS
   } else if (grni.settingsPending) {
     body = <Loading />;
   } else if (!grni.mapped) {
-    body = (
-      <p className="m-0 max-w-prose-spec text-sm text-text-2">
-        No goods received not invoiced account is set for this book, so there is nothing to tie out.
-        Set one under account roles.
-      </p>
-    );
+    body = <p className="m-0 text-sm text-text-2">No account set yet.</p>;
   } else if (tieOut.isPending) {
     body = <Loading />;
   } else if (tieOut.error || !tieOut.data) {
@@ -86,39 +72,23 @@ export function GrniTieOutPanel({ bookId }: { bookId: string | null }): React.JS
     body = (
       <div className="flex flex-col gap-4">
         <dl className="m-0 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <Figure
-            label="Received"
-            value={t.accrued_receipt_value}
-            help="Goods and services received, less returns, at the order price."
-          />
-          <Figure
-            label="Billed"
-            value={t.billed_bill_basis}
-            help="What matched bills took off it, at the bill's price."
-          />
-          <Figure
-            label="Expected in the ledger"
-            value={t.expected_grni_balance}
-            help="Received less billed."
-          />
-          <Figure
-            label="In the ledger"
-            value={t.gl_grni_balance}
-            help={`On account ${grni.account?.account_number ?? ""}.`}
-          />
+          <Figure label="Received" value={t.accrued_receipt_value} />
+          <Figure label="Billed" value={t.billed_bill_basis} />
+          <Figure label="Expected in the ledger" value={t.expected_grni_balance} />
+          <Figure label="In the ledger" value={t.gl_grni_balance} />
         </dl>
         {t.agrees ? (
           <p className="m-0 flex items-center gap-2 text-sm text-text">
             <CircleCheck aria-hidden="true" className="size-4 stroke-icon text-success" />
-            The ledger agrees with what was received and billed.
+            Ledger agrees
           </p>
         ) : (
           <p className="m-0 flex max-w-prose-spec items-start gap-2 text-sm text-text">
             <CircleAlert aria-hidden="true" className="size-4 shrink-0 stroke-icon text-danger" />
             <span>
-              The ledger does not agree with what was received and billed
-              {difference ? `: it differs by ${displayMoney(difference)}` : ""}. A receipt recorded
-              without being put into stock, or a bill that was posted without a match, does this.
+              {difference
+                ? `Ledger differs by ${displayMoney(difference)}`
+                : "Ledger does not agree"}
             </span>
           </p>
         )}

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +8,7 @@ import {
   resolveActiveWorkspace,
   selectWorkspace,
 } from "../../lib/active-workspace";
+import { readMode, saveMode } from "./chatMode";
 import { CopilotPanel, type CopilotPanelProps } from "./CopilotPanel";
 import { addDocument } from "./addDocument";
 import { accountingApi } from "../../lib/accounting-api";
@@ -234,6 +235,153 @@ describe("the record in context", () => {
   });
 });
 
+describe("proposals stay in the chat", () => {
+  const PREVIEW = {
+    version: 2,
+    headline: "Post a journal of 25.0000 USD dated 2026-06-15",
+    amount: "25.0000",
+    currency: "USD",
+    changes: [],
+    accounts: {
+      kind: "touched",
+      lines: [
+        { number: "1000", name: "Cash", debit: "25.0000", credit: "0.0000", tax_role: null },
+        { number: "4000", name: "Sales", debit: "0.0000", credit: "25.0000", tax_role: null },
+      ],
+      total_debit: "25.0000",
+      total_credit: "25.0000",
+      more: null,
+    },
+    tax: { kind: "none", reason: "No tax is recorded on this journal." },
+    lines: [],
+    model_text: [],
+    undo: "A person can undo it by posting a reversing journal.",
+  };
+  const withProposal = (status: string, resolvedAt: string | null = "2026-10-18T01:00:00Z") =>
+    vi.mocked(copilotApi.conversation).mockResolvedValue({
+      conversation: CONVERSATION,
+      messages: [
+        {
+          id: "m-1",
+          conversation_id: "conversation-1",
+          run_id: "run-1",
+          role: "user",
+          content: "Record the sale",
+          context_refs: [],
+          attachment_ids: [],
+          model_id: null,
+          created_at: RUN.started_at,
+        },
+        {
+          id: "m-2",
+          conversation_id: "conversation-1",
+          run_id: "run-1",
+          role: "assistant",
+          content: { type: "tool_call", tool_call_id: "tc-1", name: "submit_journal_entry" },
+          context_refs: [],
+          attachment_ids: [],
+          model_id: null,
+          created_at: RUN.started_at,
+        },
+      ],
+      proposals: [
+        {
+          id: "p-1",
+          run_id: "run-1",
+          tool_call_id: "tc-1",
+          tool: "submit_journal_entry",
+          status,
+          preview: PREVIEW,
+          resolved_at: resolvedAt,
+          expires_at: null,
+          created_at: RUN.started_at,
+        },
+      ],
+    });
+
+  it("keeps a decided proposal in the thread, in words, with how it ended", async () => {
+    withProposal("rejected");
+    mount("docked", () => undefined, "conversation-1");
+    const card = await screen.findByRole("region", { name: "Proposed change, Rejected" });
+    expect(card).toHaveTextContent("Post a journal of 25.0000 USD dated 2026-06-15");
+    expect(card).toHaveTextContent("1000 Cash");
+    expect(card).toHaveTextContent("Credit 25.0000");
+    expect(card).toHaveTextContent("Rejected");
+    expect(within(card).getByRole("link", { name: "View" })).toHaveAttribute(
+      "href",
+      "/app/ask/proposal?run=run-1",
+    );
+    // The earlier user message stays above it.
+    const feed = screen.getByRole("feed", { name: "Conversation" });
+    expect(feed.textContent?.indexOf("Record the sale")).toBeLessThan(
+      feed.textContent?.indexOf("Post a journal") ?? -1,
+    );
+  });
+
+  it("says a proposal was applied once it ran", async () => {
+    withProposal("executed");
+    mount("docked", () => undefined, "conversation-1");
+    expect(await screen.findByRole("region", { name: "Proposed change, Applied" })).toBeVisible();
+  });
+
+  it("shows a proposal waiting for a review it was not asked for in this session as such", async () => {
+    withProposal("pending", null);
+    mount("docked", () => undefined, "conversation-1");
+    const card = await screen.findByRole("region", { name: "Proposed change, Waiting for review" });
+    expect(within(card).getByRole("link", { name: "Review" })).toBeVisible();
+  });
+});
+
+describe("each chat keeps its mode", () => {
+  const modeBox = () => screen.getByRole("combobox", { name: "Copilot mode" });
+  const returning = (runId = "run-1") => {
+    vi.mocked(copilotApi.conversation).mockResolvedValue({
+      conversation: CONVERSATION,
+      messages: [
+        {
+          id: "m-1",
+          conversation_id: "conversation-1",
+          run_id: runId,
+          role: "user",
+          content: "Prepare the rent entry",
+          context_refs: [],
+          attachment_ids: [],
+          model_id: null,
+          created_at: RUN.started_at,
+        },
+      ],
+    });
+    vi.mocked(copilotApi.run).mockResolvedValue({ run: { ...RUN, id: runId, mode: "act" } });
+  };
+
+  it("opens a returning chat in the mode its latest run used", async () => {
+    returning();
+    mount("docked", () => undefined, "conversation-1");
+    await waitFor(() => expect(modeBox()).toHaveTextContent("Prepare action"));
+  });
+
+  it("keeps a mode picked since, until a newer run", async () => {
+    saveMode("tenant-a", "conversation-1", { mode: "analyze", afterRun: "run-1" });
+    returning();
+    const first = mount("docked", () => undefined, "conversation-1");
+    await waitFor(() => expect(copilotApi.run).toHaveBeenCalled());
+    await waitFor(() => expect(modeBox()).toHaveTextContent("Analyze"));
+    first.unmount();
+
+    returning("run-2");
+    mount("docked", () => undefined, "conversation-1");
+    await waitFor(() => expect(modeBox()).toHaveTextContent("Prepare action"));
+  });
+
+  it("remembers the mode of a new chat's first message under the chat", async () => {
+    mount("docked");
+    await send("Explain the overdue invoice");
+    await waitFor(() =>
+      expect(readMode("tenant-a", "conversation-1")).toEqual({ mode: "ask", afterRun: "run-1" }),
+    );
+  });
+});
+
 describe("the page variant", () => {
   it("keeps its thread heading and its New chat link", async () => {
     mount("page", () => undefined, "conversation-1");
@@ -249,7 +397,7 @@ describe("Add a document from the composer", () => {
     await userEvent.upload(screen.getByLabelText("Choose a document to add"), file);
   }
 
-  it("registers the document, attaches it in Act mode with a drafted request, and starts no run", async () => {
+  it("attaches the document in Act mode and leaves the message box to the person", async () => {
     vi.mocked(addDocument).mockResolvedValue({
       media: { id: "media-1", original_filename: "harbour-bill.pdf" },
       evidenceId: "evidence-1",
@@ -259,18 +407,48 @@ describe("Add a document from the composer", () => {
     expect(addDocument).toHaveBeenCalledWith(bill, "book-1");
     const chips = await screen.findByLabelText("Attached files");
     expect(chips).toHaveTextContent("harbour-bill.pdf");
-    expect(screen.getByRole("textbox", { name: "Message Copilot" })).toHaveValue(
-      "Read this document and prepare the entry for my review.",
+    // Nothing is written into the box, and nothing is sent for the person.
+    expect(screen.getByRole("textbox", { name: "Message Copilot" })).toHaveValue("");
+    expect(screen.getByRole("combobox", { name: "Copilot mode" })).toHaveTextContent(
+      "Prepare action",
     );
-    expect(screen.getByRole("combobox", { name: "Copilot mode" })).toHaveValue("act");
-    // The person decides to send: nothing was started on their behalf.
     expect(copilotApi.createConversation).not.toHaveBeenCalled();
     expect(copilotApi.startRun).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  });
+
+  it("sends the person's own message with the document", async () => {
+    vi.mocked(addDocument).mockResolvedValue({
+      media: { id: "media-1", original_filename: "harbour-bill.pdf" },
+      evidenceId: "evidence-1",
+    } as Awaited<ReturnType<typeof addDocument>>);
+    mount("docked");
+    await choose(bill);
+    await screen.findByLabelText("Attached files");
+    fireEvent.change(screen.getByRole("textbox", { name: "Message Copilot" }), {
+      target: { value: "This is March rent. Post it to Office rent, not Operating expenses." },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(copilotApi.startRun).toHaveBeenCalledOnce());
+    expect(vi.mocked(copilotApi.startRun).mock.calls[0]?.[1]).toMatchObject({
+      message: "This is March rent. Post it to Office rent, not Operating expenses.",
+      mode: "act",
+      profile: "agent.ap_specialist",
+      attachment_ids: ["media-1"],
+    });
+  });
+
+  it("reads the document with a plain instruction only when the person wrote none", async () => {
+    vi.mocked(addDocument).mockResolvedValue({
+      media: { id: "media-1", original_filename: "harbour-bill.pdf" },
+      evidenceId: "evidence-1",
+    } as Awaited<ReturnType<typeof addDocument>>);
+    mount("docked");
+    await choose(bill);
+    await screen.findByLabelText("Attached files");
+    fireEvent.click(await screen.findByRole("button", { name: "Send message" }));
     await waitFor(() => expect(copilotApi.startRun).toHaveBeenCalledOnce());
     expect(vi.mocked(copilotApi.startRun).mock.calls[0]?.[1]).toMatchObject({
       message: "Read this document and prepare the entry for my review.",
-      mode: "act",
       attachment_ids: ["media-1"],
     });
   });
@@ -303,7 +481,7 @@ describe("Add a document from the composer", () => {
     expect(screen.getByRole("textbox", { name: "Message Copilot" })).toHaveValue("");
   });
 
-  it("starts its own run when the trigger is on but the extraction it waits for was not queued", async () => {
+  it("sends nothing by itself when the trigger is on but the extraction it waits for was not queued", async () => {
     added(false);
     vi.mocked(copilotApi.capabilities).mockResolvedValue({
       domains: [],
@@ -311,12 +489,8 @@ describe("Add a document from the composer", () => {
     });
     mount("docked");
     await choose(bill);
-    await waitFor(() => expect(copilotApi.startRun).toHaveBeenCalledOnce());
-    expect(vi.mocked(copilotApi.startRun).mock.calls[0]?.[1]).toMatchObject({
-      mode: "act",
-      profile: "agent.ap_specialist",
-      attachment_ids: ["media-1"],
-    });
+    expect(await screen.findByLabelText("Attached files")).toHaveTextContent("harbour-bill.pdf");
+    expect(copilotApi.startRun).not.toHaveBeenCalled();
     expect(
       screen.queryByText(
         "The document is with Copilot. It will appear in Needs you when it is ready.",
@@ -324,60 +498,25 @@ describe("Add a document from the composer", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("starts an Act run under the payables profile with the document attached when no trigger takes it", async () => {
+  it("keeps the record in context and what was typed, and sends nothing for a document", async () => {
     added();
     vi.mocked(copilotApi.capabilities).mockResolvedValue({
       domains: [],
       document_trigger_active: false,
     });
-    const started = vi.fn();
-    mount("docked", started, null, {
+    mount("docked", () => undefined, null, {
       context: { kind: "invoice", id: "5b0d2d46-6a1c-4c4e-9f0e-1a2b3c4d5e6f", label: "INV-0007" },
     });
     fireEvent.change(screen.getByRole("textbox", { name: "Message Copilot" }), {
       target: { value: "A question I have not sent" },
     });
     await choose(bill);
-    await waitFor(() => expect(copilotApi.startRun).toHaveBeenCalledOnce());
-    const body = vi.mocked(copilotApi.startRun).mock.calls[0]?.[1];
-    expect(body).toMatchObject({
-      message: "Read this document and prepare the entry for my review.",
-      mode: "act",
-      profile: "agent.ap_specialist",
-      attachment_ids: ["media-1"],
-    });
-    // The record in context is about something else: the document run carries none.
-    expect(body).not.toHaveProperty("context_refs");
-    await waitFor(() => expect(started).toHaveBeenCalledWith("conversation-1"));
-    // What the person had typed is theirs and stays.
+    await screen.findByLabelText("Attached files");
+    expect(copilotApi.startRun).not.toHaveBeenCalled();
+    expect(screen.getByRole("group", { name: "Record in context" })).toBeVisible();
     expect(screen.getByRole("textbox", { name: "Message Copilot" })).toHaveValue(
       "A question I have not sent",
     );
-  });
-
-  it("leaves the document attached and the request drafted when the run cannot start", async () => {
-    added();
-    vi.mocked(copilotApi.capabilities).mockResolvedValue({
-      domains: [],
-      document_trigger_active: false,
-    });
-    vi.mocked(copilotApi.startRun).mockRejectedValueOnce(new Error("The model is busy."));
-    mount("docked");
-    await choose(bill);
-    expect(await screen.findByRole("alert")).toHaveTextContent("The model is busy.");
-    expect(screen.getByLabelText("Attached files")).toHaveTextContent("harbour-bill.pdf");
-    expect(screen.getByRole("textbox", { name: "Message Copilot" })).toHaveValue(
-      "Read this document and prepare the entry for my review.",
-    );
-    expect(screen.getByRole("combobox", { name: "Copilot mode" })).toHaveValue("act");
-    // Sending it again keeps the profile that lets the run draft a bill.
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
-    await waitFor(() => expect(copilotApi.startRun).toHaveBeenCalledTimes(2));
-    expect(vi.mocked(copilotApi.startRun).mock.calls[1]?.[1]).toMatchObject({
-      mode: "act",
-      profile: "agent.ap_specialist",
-      attachment_ids: ["media-1"],
-    });
   });
 
   it("keeps what the person already typed", async () => {
@@ -430,7 +569,9 @@ describe("Attach files and reference records", () => {
     await userEvent.upload(screen.getByLabelText("Choose files to attach"), photo, {
       applyAccept: false,
     });
-    expect(await screen.findByText(/receipt\.png is an image and the selected model cannot read images/)).toBeVisible();
+    expect(
+      await screen.findByText(/receipt\.png is an image and the selected model cannot read images/),
+    ).toBeVisible();
     expect(apiClient.rawUpload).not.toHaveBeenCalled();
     expect(screen.queryByLabelText("Attached files")).not.toBeInTheDocument();
   });
@@ -514,7 +655,9 @@ describe("Attach files and reference records", () => {
     mount("docked");
     await userEvent.click(screen.getByRole("button", { name: "Reference a record" }));
     await userEvent.click(await screen.findByRole("option", { name: /Maple Cafe/ }));
-    await userEvent.click(screen.getByRole("button", { name: /Remove Maple Cafe from this message/ }));
+    await userEvent.click(
+      screen.getByRole("button", { name: /Remove Maple Cafe from this message/ }),
+    );
     await send("Summarise this month");
     await waitFor(() => expect(copilotApi.startRun).toHaveBeenCalledOnce());
     expect(vi.mocked(copilotApi.startRun).mock.calls[0]?.[1]).not.toHaveProperty("context_refs");

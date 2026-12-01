@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Download } from "lucide-react";
 import {
   parseStatement,
   reconcileStatement,
@@ -169,11 +170,6 @@ export function StatementReview({
     <details className="lm-gst-record">
       <summary>Check bank or card payments</summary>
       <section aria-label="Payment evidence review">
-        <h4>Match payments to your documents</h4>
-        <p>
-          Add a statement to find possible invoice matches. Your original stays in Documents.
-          Payments stay separate from GST totals.
-        </p>
         <label>
           Bank or card statement
           <input
@@ -186,7 +182,7 @@ export function StatementReview({
             }}
           />
         </label>
-        {busy && <p role="status">Saving the original and reading its text…</p>}
+        {busy && <p role="status">Saving…</p>}
         {source && (
           <>
             <p>{name} · original saved</p>
@@ -232,7 +228,7 @@ export function StatementReview({
                     resetReview();
                   }}
                 >
-                  <option value="">Choose if dates use slashes</option>
+                  <option value="">Choose date order</option>
                   <option value="DMY">Day / month / year</option>
                   <option value="MDY">Month / day / year</option>
                   <option value="EXCEL_1900">Excel date serial · 1900 system</option>
@@ -249,7 +245,7 @@ export function StatementReview({
                     resetReview();
                   }}
                 >
-                  <option value="">Separate debit/credit columns or Dr/Cr</option>
+                  <option value="">Debit/credit columns or Dr/Cr</option>
                   <option value="DEBITS_NEGATIVE">Minus means money out</option>
                   <option value="CREDITS_NEGATIVE">Minus means money in</option>
                 </select>
@@ -324,12 +320,7 @@ export function StatementReview({
               <summary>Read extracted text</summary>
               <pre className="lm-gst-source-text">{text}</pre>
             </details>
-            <p>
-              Tables need headings such as Date, Description, Debit, Credit, Currency and Reference.
-              A single Amount column needs its sign convention. PDF layouts without clear columns
-              need a CSV export from your bank.
-            </p>
-            <Button variant="secondary" disabled={busy} onClick={parse}>
+            <Button variant="secondary" icon="search" disabled={busy} onClick={parse}>
               Find payment matches
             </Button>
           </>
@@ -415,16 +406,11 @@ export function StatementReview({
                 </section>
               );
             })}
-            {result.lines.length > 100 && (
-              <p>The first 100 rows are shown. Export includes every parsed row and proposal.</p>
-            )}
+            {result.lines.length > 100 && <p>First 100 rows shown</p>}
             <Button variant="secondary" onClick={exportReview}>
+              <Download aria-hidden="true" size={16} strokeWidth={1.5} />
               Export payment review
             </Button>
-            <p>
-              Review choices are included in this export. They are separate from your saved GST
-              draft and do not post transactions.
-            </p>
           </>
         )}
       </section>

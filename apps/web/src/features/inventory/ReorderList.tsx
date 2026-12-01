@@ -6,7 +6,7 @@
 //! what to do. Rows stack below the page's own width, as columns above it.
 
 import { useState } from "react";
-import { CircleAlert } from "lucide-react";
+import { CircleAlert, FilePlus, Plus } from "lucide-react";
 import { Button, EmptyState, InlineError, Skeleton } from "@finops/ui/primitives";
 
 import { displayMoney } from "../../lib/finance";
@@ -51,11 +51,12 @@ function Figure({
 }
 
 function vendorLine(line: ReorderLine): string {
-  if (!line.preferred_vendor_party_id) return "No preferred vendor. Choose one on the order.";
+  if (!line.preferred_vendor_party_id) return "No preferred vendor";
   const vendor = line.vendor_name ?? "The preferred vendor";
-  return line.last_price
-    ? `${vendor}, last approved price ${displayMoney(line.last_price)} ${line.currency ?? ""} each. Lead time ${daysText(String(line.lead_time_days))}.`
-    : `${vendor}. No approved price yet, so enter one on the order. Lead time ${daysText(String(line.lead_time_days))}.`;
+  const price = line.last_price
+    ? `approved price ${displayMoney(line.last_price)} ${line.currency ?? ""}`
+    : "no approved price";
+  return `${vendor} · ${price} · lead time ${daysText(String(line.lead_time_days))}`;
 }
 
 function SuggestionRow({
@@ -95,6 +96,7 @@ function SuggestionRow({
             aria-label={`Draft purchase order for ${line.item_name} at ${line.warehouse_name}`}
             onClick={() => onDraft(line)}
           >
+            <FilePlus aria-hidden="true" />
             {busy ? "Opening…" : "Draft purchase order"}
           </Button>
         </div>
@@ -187,10 +189,11 @@ export function ReorderList({
     <div className="@container flex flex-col">
       {items.length === 0 ? (
         <EmptyState
-          message="Nothing is at or below its reorder point."
+          message="Nothing to reorder."
           action={
             <Button variant="secondary" onClick={() => navigate("/app/tools/inventory")}>
-              Choose an item to set a reorder rule
+              <Plus aria-hidden="true" />
+              Set a reorder rule
             </Button>
           }
         />

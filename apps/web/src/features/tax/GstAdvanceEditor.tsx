@@ -23,8 +23,8 @@ const SUPPLY = {
 } as const;
 const DISPOSITION = {
   UNREVIEWED: "Needs review",
-  OUTSTANDING: "No invoice issued for this advance this month",
-  SAME_PERIOD_INVOICE: "Covered by an invoice issued this month",
+  OUTSTANDING: "Not invoiced this month",
+  SAME_PERIOD_INVOICE: "Invoiced this month",
 } as const;
 
 export function GstAdvanceAdd({
@@ -40,21 +40,16 @@ export function GstAdvanceAdd({
 }): React.JSX.Element {
   return (
     <section className="lm-tax-card" aria-label="Advances received">
-      <h4>Received money before issuing an invoice?</h4>
-      <p>
-        Keep client advances separate from sales invoices. The payment date, supply and tax basis
-        still need checking.
-      </p>
+      <h4>Advances received</h4>
       <Button
         variant="secondary"
+        icon="plus"
         disabled={disabled || advances.length + recordCount >= 100}
         onClick={() => onChange([...advances, blankGstAdvance()])}
       >
         Add an advance (no invoice yet)
       </Button>
-      {advances.length + recordCount >= 100 && (
-        <p>This draft already has 100 invoice and advance entries.</p>
-      )}
+      {advances.length + recordCount >= 100 && <p>Draft limit of 100 entries reached</p>}
       <p role="status">
         {advances.length} advance{advances.length === 1 ? "" : "s"} recorded
       </p>
@@ -123,10 +118,6 @@ export function GstAdvanceEditor({
   return (
     <section aria-label="Check advances">
       <h3>Check advances received</h3>
-      <p>
-        A client’s pending GSTIN does not settle the advance’s tax treatment. Check the supply,
-        payment and tax details before including it.
-      </p>
       {advances.map((a, i) => (
         <details className="lm-gst-record" key={i}>
           <summary>
@@ -229,7 +220,7 @@ export function GstAdvanceEditor({
               <input
                 disabled={disabled}
                 value={a.source_ref}
-                placeholder="Payment record or document reference"
+                placeholder="Payment or document reference"
                 onChange={(e) => edit(i, { source_ref: e.target.value })}
               />
             </label>
@@ -252,10 +243,6 @@ export function GstAdvanceEditor({
           )}
           <details>
             <summary>Tax and invoice questions</summary>
-            <p>
-              Check whether the received amount includes GST before entering the taxable value and
-              tax. Leave unknown amounts blank.
-            </p>
             <div className="lm-gst-fields">
               <label>
                 Invoice status for this advance
@@ -300,10 +287,11 @@ export function GstAdvanceEditor({
                 </label>
               )}
               <label>
-                Place of supply (2-digit state code)
+                Place of supply
                 <input
                   disabled={disabled}
                   maxLength={2}
+                  placeholder="2-digit state code"
                   value={a.place_of_supply}
                   onChange={(e) => edit(i, { place_of_supply: e.target.value })}
                 />

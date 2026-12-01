@@ -9,6 +9,130 @@
   outline-offset: 2px;
 }
 
+/* The browser draws its own controls (selects, date pickers, scrollbars) in the
+ * active theme and on the theme's surfaces. */
+:where(select) {
+  background-color: var(--surface);
+  color: var(--text);
+}
+option {
+  background-color: var(--surface);
+  color: var(--text);
+}
+
+/* AI Elements composer: the focus outline belongs to the whole input group, not
+ * the borderless textarea inside it. */
+[data-slot="input-group-control"]:focus-visible {
+  outline: none;
+}
+
+/* Base size on the composer (16px also stops iOS zooming on focus); the legacy
+ * `textarea { font: inherit }` rule would otherwise win over the utility. */
+textarea[data-slot="input-group-control"] {
+  font-size: 16px;
+  line-height: 24px;
+}
+
+[data-slot="input-group"]:has([data-slot="input-group-control"]:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* The reply's caret while text is still arriving. */
+[data-slot="stream-caret"] {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  vertical-align: text-bottom;
+  background: var(--accent);
+  animation: stream-caret 1s steps(2, start) infinite;
+}
+@keyframes stream-caret {
+  to {
+    visibility: hidden;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-slot="stream-caret"] {
+    animation: none;
+  }
+}
+
+[data-slot="trace-trigger"] {
+  font-family: inherit;
+  margin: 0;
+}
+
+/* Drawer rows: a hover fill, and the app's font on the button ones. */
+button[data-slot="drawer-row"] {
+  cursor: pointer;
+}
+[data-slot="drawer-row"] {
+  text-decoration: none;
+}
+@media (hover: hover) {
+  [data-slot="drawer-row"]:hover {
+    background: var(--surface-2);
+    color: var(--text);
+  }
+}
+
+/* Model prose. Preflight is not loaded, so only spacing and the elements the
+ * legacy sheet or the browser would otherwise mis-style are set here. */
+[data-slot="markdown"] > div,
+[data-slot="markdown"] {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+[data-slot="markdown"] :where(p, ul, ol, table, pre, blockquote, h1, h2, h3, h4) {
+  margin: 0 0 12px;
+}
+[data-slot="markdown"] > :last-child {
+  margin-bottom: 0;
+}
+[data-slot="markdown"] :where(h1, h2, h3, h4) {
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+}
+[data-slot="markdown"] :where(ul, ol) {
+  padding-left: 24px;
+}
+[data-slot="markdown"] a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+[data-slot="markdown"] :where(code, pre) {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  background: var(--surface-2);
+  border-radius: var(--radius);
+}
+[data-slot="markdown"] pre {
+  padding: 12px;
+  overflow-x: auto;
+}
+[data-slot="markdown"] :not(pre) > code {
+  padding: 0 4px;
+}
+[data-slot="markdown"] table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+[data-slot="markdown"] :where(th, td) {
+  border-bottom: 1px solid var(--border);
+  padding: 8px 12px 8px 0;
+  text-align: left;
+}
+[data-slot="markdown"] blockquote {
+  border-left: 1px solid var(--border-strong);
+  padding-left: 12px;
+  color: var(--text-2);
+}
+
 button[data-slot],
 input[data-slot],
 textarea[data-slot] {

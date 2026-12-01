@@ -1,4 +1,4 @@
-import { Icon, Text } from "@finops/ui";
+import { Icon, PageHeader, Text } from "@finops/ui";
 import { TOOL_ENTRIES, TOOL_GROUPS } from "../../app/nav";
 import { navigate } from "../../lib/router";
 
@@ -8,15 +8,17 @@ import { navigate } from "../../lib/router";
 export function ToolsPage(): React.JSX.Element {
   return (
     <div className="lm-page">
+      <PageHeader title="More tools" />
       {TOOL_GROUPS.map((group) => {
         const entries = TOOL_ENTRIES.filter((t) => t.group === group.id);
         if (entries.length === 0) return null;
         return (
           <section key={group.id}>
             <Text
-              variant="overline"
+              as="h2"
+              variant="smallMedium"
               color="tertiary"
-              style={{ display: "block", marginBottom: 10 }}
+              style={{ display: "block", margin: "0 0 12px" }}
             >
               {group.label}
             </Text>
@@ -35,10 +37,10 @@ export function ToolsPage(): React.JSX.Element {
                   className="fu-reset fu-focusable"
                   style={{
                     display: "flex",
-                    alignItems: "flex-start",
+                    alignItems: "center",
                     gap: 12,
                     padding: 16,
-                    borderRadius: 16,
+                    borderRadius: 12,
                     border: "1px solid var(--lm-border-default)",
                     background: "var(--lm-surface-primary)",
                     cursor: "pointer",
@@ -52,7 +54,7 @@ export function ToolsPage(): React.JSX.Element {
                       justifyContent: "center",
                       width: 40,
                       height: 40,
-                      borderRadius: 12,
+                      borderRadius: 8,
                       background: "var(--lm-surface-secondary)",
                       color: "var(--lm-text-secondary)",
                       flex: "none",
@@ -60,14 +62,9 @@ export function ToolsPage(): React.JSX.Element {
                   >
                     <Icon name={tool.icon} size={18} />
                   </span>
-                  <span style={{ minWidth: 0 }}>
-                    <Text variant="strong" color="primary" as="p">
-                      {tool.label}
-                    </Text>
-                    <Text variant="small" color="secondary" as="p">
-                      {tool.blurb}
-                    </Text>
-                  </span>
+                  <Text variant="strong" color="primary" as="span" style={{ minWidth: 0 }}>
+                    {tool.label}
+                  </Text>
                 </button>
               ))}
             </div>

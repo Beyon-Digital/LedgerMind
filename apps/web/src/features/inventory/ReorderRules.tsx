@@ -5,7 +5,7 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { CircleAlert, CircleCheck } from "lucide-react";
+import { CircleAlert, CircleCheck, Plus } from "lucide-react";
 import { Button, EmptyState, InlineError, Skeleton } from "@finops/ui/primitives";
 
 import { stale } from "../../lib/query";
@@ -63,6 +63,7 @@ export function ReorderRules({ item }: { item: RuleItem }): React.JSX.Element {
   const none = rules.isSuccess && lines.length === 0 && exceptions.length === 0;
   const add = (
     <Button variant="secondary" disabled={!canAdd} onClick={() => setDialog({ kind: "add" })}>
+      <Plus aria-hidden="true" />
       Add a reorder rule
     </Button>
   );
@@ -70,15 +71,9 @@ export function ReorderRules({ item }: { item: RuleItem }): React.JSX.Element {
   return (
     <section aria-labelledby="reorder-rules-heading" className="flex flex-col gap-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex flex-col gap-1">
-          <h2 id="reorder-rules-heading" className="m-0 text-xl font-semibold text-text">
-            Reorder rules
-          </h2>
-          <p className="m-0 text-sm text-text-2">
-            When the projected quantity at a warehouse falls to the reorder point, this item is
-            listed on the Turnaround page with a quantity to order.
-          </p>
-        </div>
+        <h2 id="reorder-rules-heading" className="m-0 text-xl font-semibold text-text">
+          Reorder rules
+        </h2>
         {!none ? add : null}
       </div>
       {rules.isPending ? (
@@ -95,10 +90,7 @@ export function ReorderRules({ item }: { item: RuleItem }): React.JSX.Element {
           }
         />
       ) : none ? (
-        <EmptyState
-          message="No reorder rules for this item yet. Add one to be told when stock runs low."
-          action={add}
-        />
+        <EmptyState message="No reorder rules yet." action={add} />
       ) : (
         <ul aria-label="Reorder rules" className="m-0 flex list-none flex-col p-0">
           {lines.map((line) => (

@@ -70,13 +70,13 @@ export function confirmedSentence(result: ConfirmResult, order: OrderRef): strin
   const parts = [`${label} is confirmed.`];
   if (result.reserved > 0) {
     parts.push(
-      `Stock was reserved for ${result.reserved} ${result.reserved === 1 ? "line" : "lines"}.`,
+      `Stock reserved for ${result.reserved} ${result.reserved === 1 ? "line" : "lines"}.`,
     );
   }
   const warning = result.creditWarning;
   if (warning) {
     parts.push(
-      `This customer now owes or has ordered ${displayMoney(warning.exposure)}, which is over their credit limit of ${displayMoney(warning.credit_limit)}.`,
+      `Over credit limit: ${displayMoney(warning.exposure)} of ${displayMoney(warning.credit_limit)}.`,
     );
   }
   return parts.join(" ");
@@ -165,7 +165,7 @@ function EndOrderDialog({
         <DialogContent
           size="sm"
           title={title}
-          description="You cannot undo this."
+          description={consequence}
           footer={
             <>
               <DialogClose asChild>
@@ -186,7 +186,6 @@ function EndOrderDialog({
             </>
           }
         >
-          <p className="m-0 text-sm text-text-2">{consequence}</p>
           {error ? <InlineError message={error} /> : null}
         </DialogContent>
       ) : null}

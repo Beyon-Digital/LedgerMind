@@ -8,7 +8,6 @@ import {
   usePrimaryBook,
 } from "../../lib/finance";
 import { stale, workspaceKeys } from "../../lib/query";
-import { navigate } from "../../lib/router";
 import { useActiveTenant, queryError, shortDate } from "../../lib/ui-hooks";
 
 /** AccountDetailPage — one account's detail + its general-ledger history.
@@ -60,37 +59,26 @@ export function AccountDetailPage({ number }: { number: string }): React.JSX.Ele
             void ledger.refetch();
           }}
         />
-        <Button variant="secondary" onClick={() => navigate("/app/accounting/accounts")}>
-          Back to accounts
-        </Button>
       </div>
     );
   return (
     <div className="lm-page">
       <PageHeader
         title={account ? `${account.account_number} · ${account.account_name}` : "Account"}
-        subtitle={
-          account ? `Current balance ${displayMoney(account.balance)}` : "Loading account details…"
-        }
+        subtitle={account ? `Current balance ${displayMoney(account.balance)}` : undefined}
         actions={
-          <>
-            <Button variant="ghost" onClick={() => navigate("/app/accounting/accounts")}>
-              ← Accounts
-            </Button>
-            {account ? (
-              <Badge tone={account.is_active ? "success" : "neutral"}>
-                {account.is_active ? "Active" : "Inactive"}
-              </Badge>
-            ) : null}
-          </>
+          account ? (
+            <Badge tone={account.is_active ? "success" : "neutral"}>
+              {account.is_active ? "Active" : "Inactive"}
+            </Badge>
+          ) : undefined
         }
       />
       <DataCard
         title="General ledger"
-        subtitle="Posting history"
         loading={book.isLoading || detail.isLoading || ledger.isLoading}
         error={null}
-        empty={{ title: "No postings yet", body: "No postings have reached this account." }}
+        empty={{ title: "No postings yet" }}
         footer={
           ledger.hasNextPage ? (
             <Button

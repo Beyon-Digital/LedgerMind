@@ -78,7 +78,7 @@ function AddVendorForm({
   };
 
   return (
-    <DialogContent title="Add vendor" description="They can then be chosen on bills." size="sm">
+    <DialogContent title="Add vendor" size="sm">
       <form onSubmit={(event) => void save(event)} noValidate className="flex flex-col gap-4">
         <Field label="Name" required error={nameError}>
           {(control) => (
@@ -90,7 +90,7 @@ function AddVendorForm({
             />
           )}
         </Field>
-        <Field label="Email" help="Optional.">
+        <Field label="Email">
           {(control) => (
             <Input
               {...control}

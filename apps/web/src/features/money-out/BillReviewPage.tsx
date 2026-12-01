@@ -16,7 +16,7 @@ import {
 import { accountingApi } from "../../lib/accounting-api";
 import { useCopilotRecord } from "../../app/copilot-context";
 import { usePrimaryBook } from "../../lib/finance";
-import { Link, navigate } from "../../lib/router";
+import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { getDocumentHeader, listDocumentLines } from "../money-in/api";
@@ -190,7 +190,7 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
     <div className="lm-page">
       <PageHeader
         title="Review a bill"
-        subtitle={`${vendorName} · recording is not sending — approval is not settlement.`}
+        subtitle={vendorName}
         actions={
           <Badge
             tone={
@@ -225,7 +225,7 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
             }}
           >
             <Text variant="smallMedium" color="primary">
-              This bill is flagged as a possible duplicate.
+              Possible duplicate
             </Text>
             <Button
               variant="secondary"
@@ -282,7 +282,7 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
               </Button>
             ) : null}
           </CardShell>
-          <CardShell title="History" subtitle="The bill's ordered lifecycle journal">
+          <CardShell title="History">
             {(detail.data?.events ?? []).length === 0 ? (
               <Text variant="small" color="tertiary">
                 No events yet.
@@ -296,14 +296,11 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
           <BillMatchSection bill={bill} />
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <CardShell
-            title="Next step"
-            subtitle="Each action posts one command — nothing is optimistic"
-          >
+          <CardShell title="Next step">
             <div className="lm-form">
               {bill.lifecycle === "RECEIVED" ? (
                 <>
-                  <FormField label="Accounting date" hint="The date the post will bind" required>
+                  <FormField label="Accounting date" required>
                     <TextField
                       type="date"
                       value={accountingDate}
@@ -361,14 +358,6 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
                       Reject
                     </Button>
                   </div>
-                  <Text
-                    variant="caption"
-                    color="tertiary"
-                    style={{ display: "block", marginTop: 8 }}
-                  >
-                    The approval binds the exact post payload — changing details later needs a fresh
-                    preview.
-                  </Text>
                 </>
               ) : null}
               {bill.lifecycle === "APPROVED" ? (
@@ -415,8 +404,8 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
                   </Button>
                   <Text variant="caption" color="tertiary">
                     {matchPending
-                      ? "This bill's match to the purchase order is waiting for a decision. Approve or reject the match before posting."
-                      : "Posting issues the bill document and opens the payable — payment stays a separate step."}
+                      ? "Decide the purchase order match first."
+                      : "Posting opens the payable without paying it."}
                   </Text>
                 </>
               ) : null}
@@ -427,15 +416,15 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
               ) : null}
               {terminal && bill.lifecycle !== "POSTED" ? (
                 <Text variant="small" color="secondary">
-                  This bill is terminal — nothing left to do here.
+                  No further actions.
                 </Text>
               ) : null}
               {!terminal ? (
                 <>
-                  <FormField label="Note / reason" hint="Used by reject or cancel">
+                  <FormField label="Note / reason">
                     <TextField
                       value={reason}
-                      placeholder="Optional"
+                      placeholder="Required to cancel"
                       onChange={(event) => setReason(event.target.value)}
                     />
                   </FormField>
@@ -474,14 +463,11 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
             query={taxPreview}
             action="register"
             readOnly
-            readOnlyNote="This bill is registered. To change its tax, cancel it and enter it again."
+            readOnlyNote="Registered bill: tax is locked."
             onChanged={() => taxPreview.refetch().then(() => undefined)}
           />
         </div>
       ) : null}
-      <Text variant="caption" color="tertiary">
-        <Link href="/app/money/bills">← All bills</Link>
-      </Text>
     </div>
   );
 }

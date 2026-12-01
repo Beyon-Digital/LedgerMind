@@ -191,21 +191,19 @@ export function accountSearch(bookId: string | null) {
 
 export function AccountField({
   label,
-  help,
   bookId,
   value,
   onChange,
   error,
 }: {
   label: string;
-  help?: string;
   bookId: string | null;
   value: AccountChoice | null;
   onChange: (choice: AccountChoice | null) => void;
   error?: string | null;
 }): React.JSX.Element {
   return (
-    <Field label={label} required help={help} error={error}>
+    <Field label={label} required error={error}>
       {(c) => (
         <EntityPicker<AccountChoice>
           id={c.id}

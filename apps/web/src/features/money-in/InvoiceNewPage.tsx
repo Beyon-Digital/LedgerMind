@@ -104,7 +104,6 @@ function NewCustomerModal({
     <Modal
       open={open}
       title="New customer"
-      description="Adds a customer to this workspace — available immediately on invoices."
       onClose={onClose}
       footer={
         <>
@@ -127,7 +126,7 @@ function NewCustomerModal({
             autoFocus
           />
         </FormField>
-        <FormField label="Billing email" hint="Optional — invoices aren't emailed yet.">
+        <FormField label="Billing email">
           <TextField
             type="email"
             value={email}
@@ -352,13 +351,10 @@ export function InvoiceNewPage({
 
   return (
     <div className="lm-page">
-      <PageHeader
-        title={editing ? "Edit draft invoice" : "New invoice"}
-        subtitle="Draft first — nothing is issued or numbered until you review it."
-      />
+      <PageHeader title={editing ? "Edit draft invoice" : "New invoice"} />
 
       {loading ? (
-        <LaneLoading label="Loading customers…" />
+        <LaneLoading />
       ) : contactsQuery.isError ? (
         <ErrorState
           title="Customers unavailable"
@@ -369,7 +365,6 @@ export function InvoiceNewPage({
         <EmptyState
           icon="customers"
           title="No customers yet"
-          body="An invoice needs a customer — create the first one."
           action={
             <Button variant="secondary" icon="plus" onClick={() => setCustomerModal(true)}>
               New customer
@@ -394,7 +389,7 @@ export function InvoiceNewPage({
                       </option>
                     ))}
                   </Select>
-                  <Button variant="secondary" onClick={() => setCustomerModal(true)}>
+                  <Button variant="secondary" icon="plus" onClick={() => setCustomerModal(true)}>
                     New
                   </Button>
                 </div>
@@ -408,7 +403,7 @@ export function InvoiceNewPage({
                     maxLength={8}
                   />
                 </FormField>
-                <FormField label="Due date" hint="YYYY-MM-DD — optional">
+                <FormField label="Due date">
                   <TextField
                     value={dueDate}
                     onChange={(e) => setDueDate(e.currentTarget.value)}
@@ -416,7 +411,7 @@ export function InvoiceNewPage({
                   />
                 </FormField>
               </div>
-              <FormField label="Memo" hint="Shown on the invoice — optional">
+              <FormField label="Memo">
                 <TextField
                   value={memo}
                   onChange={(e) => setMemo(e.currentTarget.value)}
@@ -426,10 +421,7 @@ export function InvoiceNewPage({
             </div>
           </DataCard>
 
-          <DataCard
-            title="Lines"
-            subtitle="Description, quantity and unit price — tax and totals are calculated on issue."
-          >
+          <DataCard title="Lines">
             <div className="lm-form">
               {lines.map((line, index) => (
                 <Surface key={index} tone="secondary" radius="md" style={{ padding: 12 }}>
@@ -509,7 +501,7 @@ export function InvoiceNewPage({
 
           {error ? <LaneNotice>{error}</LaneNotice> : null}
 
-          <DecisionBar note="Saves a draft — the customer can't see it and nothing posts until you review and issue.">
+          <DecisionBar>
             <Button
               variant="ghost"
               onClick={() =>

@@ -5,6 +5,7 @@
 //! that cannot scope the numbers is worse than none.
 
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { Download, Printer } from "lucide-react";
 import { useState } from "react";
 
 import { ApiError } from "@finops/api-client";
@@ -17,7 +18,9 @@ import {
   Select,
   type PickerItem,
 } from "@finops/ui/primitives";
+import { PageHeader } from "@finops/ui";
 
+import { HeaderAction } from "../../app/HeaderAction";
 import { activePrimaryBookId } from "../../lib/finance";
 import { getPreferences } from "../../lib/preferences";
 import { stale, workspaceKeys } from "../../lib/query";
@@ -72,56 +75,56 @@ const REPORTS: readonly ReportDefinition[] = [
     title: "Profit and loss",
     period: "range",
     columns: 3,
-    empty: "Nothing was posted in this period.",
+    empty: "Nothing posted this period",
   },
   {
     value: "balance",
     title: "Balance sheet",
     period: "as-at",
     columns: 3,
-    empty: "No balances are recorded as at this date.",
+    empty: "No balances at this date",
   },
   {
     value: "trial",
     title: "Trial balance",
     period: "range",
     columns: 5,
-    empty: "Nothing was posted in this period.",
+    empty: "Nothing posted this period",
   },
   {
     value: "ar-aging",
     title: "Receivables aging",
     period: "as-at",
     columns: 8,
-    empty: "No customer invoices are outstanding as at this date.",
+    empty: "No outstanding customer invoices",
   },
   {
     value: "ap-aging",
     title: "Payables aging",
     period: "as-at",
     columns: 8,
-    empty: "No supplier bills are outstanding as at this date.",
+    empty: "No outstanding supplier bills",
   },
   {
     value: "customer-statement",
     title: "Customer statement",
     period: "range",
     columns: 5,
-    empty: "This customer has no activity in this period.",
+    empty: "No customer activity",
   },
   {
     value: "vendor-statement",
     title: "Vendor statement",
     period: "range",
     columns: 5,
-    empty: "This vendor has no activity in this period.",
+    empty: "No vendor activity",
   },
   {
     value: "tie-out",
     title: "Control tie-out",
     period: "as-at",
     columns: 8,
-    empty: "There are no receivable or payable control accounts to compare.",
+    empty: "No control accounts",
   },
 ];
 
@@ -276,10 +279,10 @@ export function ReportsPage(): React.JSX.Element {
   const view = ((): View => {
     const inputPrompt = isRange
       ? range === null && !waitingForPreferences
-        ? "Enter a start and an end date to see this report."
+        ? "Enter start and end dates"
         : null
       : !asAtValid
-        ? "Enter a date to see this report."
+        ? "Enter a date"
         : null;
     const base = { prompt: inputPrompt, more: null } as const;
     switch (kind) {
@@ -312,9 +315,7 @@ export function ReportsPage(): React.JSX.Element {
           ...base,
           prompt:
             inputPrompt ??
-            (!primaryBook.isLoading && primaryBook.data == null
-              ? "Your workspace has no active book yet."
-              : null),
+            (!primaryBook.isLoading && primaryBook.data == null ? "No active book yet" : null),
           loading: primaryBook.isLoading || tieOut.isLoading,
           error: primaryBook.error ?? tieOut.error,
           table: tieOut.data ? tieOutTable(tieOut.data) : null,
@@ -342,7 +343,7 @@ export function ReportsPage(): React.JSX.Element {
           prompt:
             inputPrompt ??
             (party === null
-              ? `Choose ${kind === "customer-statement" ? "a customer" : "a vendor"} to see their statement.`
+              ? `No ${kind === "customer-statement" ? "customer" : "vendor"} selected`
               : null),
           loading: waitingForPreferences || statement.isLoading,
           error: statement.error,
@@ -360,12 +361,9 @@ export function ReportsPage(): React.JSX.Element {
   })();
 
   const subtitle = (() => {
-    const when = isRange
-      ? range
-        ? describeRange(range)
-        : "Choose a period"
-      : `As at ${formatDay(asAt)}`;
-    return isStatement && party ? `${party.label}, ${when}` : when;
+    const when = isRange ? (range ? describeRange(range) : null) : `As at ${formatDay(asAt)}`;
+    if (isStatement && party) return [party.label, when].filter(Boolean).join(", ");
+    return when ?? undefined;
   })();
 
   const canExport = view.table !== null && !view.loading && view.error == null;
@@ -395,22 +393,26 @@ export function ReportsPage(): React.JSX.Element {
 
   return (
     <div className="reports-page flex flex-col gap-6">
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div className="flex min-w-0 flex-col gap-1">
-          <h1 className="text-2xl font-semibold text-text" style={{ letterSpacing: "-0.01em" }}>
-            {definition.title}
-          </h1>
-          <p className="text-base text-text-2">{subtitle}</p>
-        </div>
-        <div className="reports-no-print flex items-center gap-2">
-          <Button onClick={() => window.print()} disabled={!canExport}>
-            Print
-          </Button>
-          <Button onClick={exportCsv} disabled={!canExport}>
-            Export CSV
-          </Button>
-        </div>
-      </header>
+      <PageHeader
+        title={definition.title}
+        subtitle={subtitle}
+        actions={
+          <>
+            <HeaderAction
+              icon={Printer}
+              label="Print"
+              onClick={() => window.print()}
+              disabled={!canExport}
+            />
+            <HeaderAction
+              icon={Download}
+              label="Export CSV"
+              onClick={exportCsv}
+              disabled={!canExport}
+            />
+          </>
+        }
+      />
 
       <div className="reports-no-print flex flex-wrap items-start gap-4">
         <Field label="Report" className="w-full sm:w-56">
@@ -486,9 +488,7 @@ export function ReportsPage(): React.JSX.Element {
                 <Button onClick={view.more.load} disabled={view.more.loading}>
                   {view.more.loading ? "Loading" : "Load more"}
                 </Button>
-                <p className="text-sm text-text-2">
-                  More rows are available. Load them all before you export.
-                </p>
+                <p className="text-sm text-text-2">Export includes loaded rows only.</p>
                 {view.more.error != null ? (
                   <InlineError message={plainReason(view.more.error)} />
                 ) : null}

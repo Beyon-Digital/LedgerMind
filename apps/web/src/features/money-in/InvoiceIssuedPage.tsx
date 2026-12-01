@@ -5,7 +5,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 
-import { Button, DataCard, ErrorState, PageHeader, Surface, Text } from "@finops/ui";
+import { Button, DataCard, ErrorState, PageHeader } from "@finops/ui";
 
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
@@ -54,7 +54,7 @@ export function InvoiceIssuedPage({
     return (
       <div className="lm-page">
         <PageHeader title="Invoice issued" />
-        <LaneLoading label="Reading back the issued invoice…" />
+        <LaneLoading />
       </div>
     );
   }
@@ -79,11 +79,6 @@ export function InvoiceIssuedPage({
     <div className="lm-page lm-print-area">
       <PageHeader
         title={issued ? `Invoice ${documentRef(header)} issued` : "Invoice"}
-        subtitle={
-          issued
-            ? "The receivable is open — the customer owes the amount below."
-            : "Still being finalized…"
-        }
         actions={
           <StatusPill
             label={issued ? "Issued" : header.status}
@@ -154,21 +149,8 @@ export function InvoiceIssuedPage({
         </table>
       </DataCard>
 
-      <Surface
-        tone="secondary"
-        radius="md"
-        className="lm-no-print"
-        style={{ padding: "12px 14px" }}
-      >
-        <Text variant="small" color="secondary">
-          Issuing does not email the customer. Print or save it as a PDF to send it yourself, and
-          record the receipt from this invoice when the money arrives.
-        </Text>
-      </Surface>
       {item == null && issued ? (
-        <LaneNotice tone="warning">
-          The receivable hasn't materialized yet — refresh in a moment or open the invoice details.
-        </LaneNotice>
+        <LaneNotice tone="warning">Receivable not ready yet.</LaneNotice>
       ) : null}
 
       <div className="lm-no-print" style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
@@ -185,9 +167,6 @@ export function InvoiceIssuedPage({
           </Button>
         ) : null}
         {issued ? <PrintInvoiceButton /> : null}
-        <Button variant="ghost" onClick={() => navigate("/app/money/incoming")}>
-          Back to money in
-        </Button>
       </div>
     </div>
   );

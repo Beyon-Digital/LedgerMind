@@ -107,12 +107,12 @@ describe("Copilot language model connection", () => {
     let release!: (response: Response) => void;
     transport.answer = () => new Promise<Response>((resolve) => (release = resolve));
     mount();
-    expect(await screen.findByText("Checking whether Copilot is connected.")).toBeVisible();
-    expect(screen.queryByText("Workspace default")).toBeNull();
+    expect(await screen.findByText("Checking connection…")).toBeVisible();
+    expect(screen.queryByText("Default")).toBeNull();
     expect(screen.queryByRole("combobox", { name: "AI model" })).toBeNull();
     release(json({ models: [model("azure_openai", "gpt-real")], auto: null }));
     await screen.findByRole("combobox", { name: "AI model" });
-    expect(screen.queryByText("Checking whether Copilot is connected.")).toBeNull();
+    expect(screen.queryByText("Checking connection…")).toBeNull();
   });
 
   it("blocks Send with an accessible reason when no language model is configured", async () => {

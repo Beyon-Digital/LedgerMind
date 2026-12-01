@@ -82,7 +82,6 @@ export function EvidenceDetailPage({ evidenceId }: { evidenceId: string }): Reac
     <div className="lm-page">
       <PageHeader
         title="Follow the evidence"
-        subtitle="Everything this document supports — the chain stays immutable."
         actions={
           doc.legal_hold ? (
             <Badge tone="warning">Legal hold</Badge>
@@ -122,13 +121,9 @@ export function EvidenceDetailPage({ evidenceId }: { evidenceId: string }): Reac
               Object {doc.evidence_id.slice(0, 8)}… · scan {doc.scan_status}
             </Text>
           </CardShell>
-          <CardShell title="Versions" subtitle="Every byte revision is kept">
+          <CardShell title="Versions">
             {versionRows.length === 0 ? (
-              <EmptyState
-                icon="file"
-                title="No versions"
-                body="The vault holds no revisions yet."
-              />
+              <EmptyState icon="file" title="No versions" />
             ) : (
               versionRows.map((version) => (
                 <RecordRow
@@ -141,13 +136,9 @@ export function EvidenceDetailPage({ evidenceId }: { evidenceId: string }): Reac
               ))
             )}
           </CardShell>
-          <CardShell title="Extraction runs" subtitle="What each parser read — reviewed or pending">
+          <CardShell title="Extraction runs">
             {runRows.length === 0 ? (
-              <EmptyState
-                icon="sparkles"
-                title="No extractions yet"
-                body="Extraction runs land here once the document is parsed."
-              />
+              <EmptyState icon="sparkles" title="No extractions yet" />
             ) : (
               runRows.map((run) => (
                 <RecordRow
@@ -170,23 +161,12 @@ export function EvidenceDetailPage({ evidenceId }: { evidenceId: string }): Reac
           </CardShell>
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <CardShell title="Linked records" subtitle="The finance objects this evidence supports">
-            {/* Contract gap: no REST read exposes evidence_links —
-                `evidence/list_for_object` returns extraction runs, and the
-                `links::for_evidence` query has no route. Link traversal and
-                the verify action land when the read ships. */}
-            <EmptyState
-              icon="file"
-              title="Linked records aren't shown here yet"
-              body="This page doesn't list the bills, claims and invoices this document is attached to. Open those records to find the document."
-            />
-          </CardShell>
-          <CardShell title="Custody" subtitle="Holds and redaction stay explicit">
+          {/* Contract gap: no REST read exposes evidence_links —
+              `evidence/list_for_object` returns extraction runs, and the
+              `links::for_evidence` query has no route. Link traversal and
+              the verify action land when the read ships. */}
+          <CardShell title="Custody">
             <div className="lm-form">
-              <Text variant="small" color="secondary">
-                A legal hold freezes this object for audit; redaction removes the content while the
-                record stays.
-              </Text>
               <Button
                 variant="secondary"
                 onClick={async () => {
@@ -209,11 +189,7 @@ export function EvidenceDetailPage({ evidenceId }: { evidenceId: string }): Reac
                   Redacted {shortDate(doc.redacted_at ?? undefined)}
                   {doc.redaction_reason ? ` — ${doc.redaction_reason}` : ""}
                 </Text>
-              ) : (
-                <Text variant="caption" color="tertiary">
-                  Redaction is reserved for privacy requests — it permanently clears stored content.
-                </Text>
-              )}
+              ) : null}
             </div>
           </CardShell>
         </div>

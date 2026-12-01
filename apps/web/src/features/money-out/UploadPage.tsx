@@ -5,7 +5,6 @@ import {
   CardShell,
   Checkbox,
   FormField,
-  Illustration,
   PageHeader,
   Select,
   Surface,
@@ -47,10 +46,10 @@ export function UploadPage(): React.JSX.Element {
     setBusy(true);
     setNotice("");
     try {
-      setStage("Uploading your original document…");
+      setStage("Uploading…");
       const object = savedMedia.current ?? (await accountingApi.uploadMedia(file));
       savedMedia.current = object;
-      setStage("Saving the document to your workspace…");
+      setStage("Saving…");
       savedRegistration.current ??= {
         document_type: documentType,
         source_media_object_id: object.id,
@@ -90,10 +89,7 @@ export function UploadPage(): React.JSX.Element {
 
   return (
     <div className="lm-page">
-      <PageHeader
-        title="Add a document"
-        subtitle="Add a bill, receipt, or statement. We’ll extract the details for you to check."
-      />
+      <PageHeader title="Add a document" />
       {notice ? (
         <Surface tone="secondary" radius="md" style={{ padding: 12 }} role="alert">
           <Text variant="small" color="primary">
@@ -102,9 +98,8 @@ export function UploadPage(): React.JSX.Element {
         </Surface>
       ) : null}
       <div className="lm-grid-2">
-        <CardShell title="Document" subtitle="Stored in the vault, then registered as evidence">
+        <CardShell title="Document">
           <div className="lm-form">
-            <Illustration name="documents" width={180} />
             <input
               ref={inputRef}
               type="file"
@@ -119,9 +114,7 @@ export function UploadPage(): React.JSX.Element {
             <FormField
               label="File"
               hint={
-                file
-                  ? `${file.name} · ${Math.max(1, Math.round(file.size / 1024))} KB`
-                  : "PDF, image, or statement file"
+                file ? `${file.name} · ${Math.max(1, Math.round(file.size / 1024))} KB` : undefined
               }
             >
               <Button
@@ -153,41 +146,30 @@ export function UploadPage(): React.JSX.Element {
                 onChange={(event) => setAssistWithAi(event.target.checked)}
                 disabled={busy}
               />
-              Use configured AI for field suggestions
+              Send extracted text to your AI provider
             </label>
             <Text variant="caption" color="secondary">
-              When selected, extracted document text is sent to your workspace’s configured AI
-              provider for field suggestions. Original files stay in the vault. You check every
-              suggestion.
-            </Text>
-            <Text variant="caption" color="secondary">
-              If your workspace has turned on document automation, a supplier bill or receipt is
-              also read by the AI assistant to prepare a draft bill, whether or not this is
-              selected. The draft waits for a person to approve it.
+              If document automation is on, AI reads bills and receipts anyway.
             </Text>
             {stage && busy ? (
               <Text variant="small" role="status">
                 {stage}
               </Text>
             ) : null}
-            <Button onClick={() => void upload()} loading={busy} disabled={!file}>
+            <Button icon="upload" onClick={() => void upload()} loading={busy} disabled={!file}>
               Upload and extract details
             </Button>
           </div>
         </CardShell>
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <CardShell title="Recording to" subtitle="The workspace identity stamped on the evidence">
+          <CardShell title="Recording to">
             <div className="lm-form">
               <Text variant="small" color="secondary">
                 {book.isLoading && !savedRegistration.current
-                  ? "Resolving the active book…"
+                  ? "Loading…"
                   : recordingBook
                     ? `Primary book · ${recordingBook.slice(0, 8)}…`
-                    : "No active book — the evidence registers unscoped; the bill step will ask for a book."}
-              </Text>
-              <Text variant="caption" color="tertiary">
-                Extraction runs in the background. You can return later; nothing posts or imports
-                until you confirm.
+                    : "No active book"}
               </Text>
             </div>
           </CardShell>

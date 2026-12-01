@@ -309,7 +309,6 @@ describe("a purchase order page", () => {
     const vendor = screen.getByRole("link", { name: "Acme Supplies" });
     expect(vendor).toHaveAttribute("href", `/app/tools/vendors/${ACME}`);
     expect(screen.getByText("Part received")).toBeInTheDocument();
-    expect(screen.getByText("Some of the goods have arrived.")).toBeInTheDocument();
     expect(screen.getByText("1 of 2 lines received · Part billed")).toBeInTheDocument();
     const summary = within(screen.getByRole("region", { name: "Order summary" }));
     expect(summary.getByText("239.4568")).toBeInTheDocument();
@@ -416,9 +415,7 @@ describe("a purchase order page", () => {
   it("says nothing has been received yet in one sentence", async () => {
     receipts = [];
     mount();
-    expect(
-      await screen.findByText("Nothing has been received against this order yet."),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("No receipts yet.")).toBeInTheDocument();
   });
 
   it("shows the history in words", async () => {
@@ -435,7 +432,7 @@ describe("a purchase order page", () => {
   it("explains a missing order and offers the way back", async () => {
     header = () => page([]);
     mount();
-    expect(await screen.findByText(/This order could not be found/)).toBeInTheDocument();
+    expect(await screen.findByText("Order not found.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Go to purchases" })).toBeInTheDocument();
   });
 
@@ -510,11 +507,7 @@ describe("what a person can do to an order", () => {
     await screen.findByRole("heading", { name: "Order PO-A" });
     await screen.findByRole("list", { name: "Receipts" });
     expect(buttons()).toEqual(["Receive goods", "Cancel order"]);
-    expect(
-      screen.getByText(
-        "A receipt below is not in stock yet. Put it into stock before returning goods.",
-      ),
-    ).toBeInTheDocument();
+    expect(screen.getByText("Put receipts into stock before returning.")).toBeInTheDocument();
   });
 
   it("submits a draft for approval and shows its new status", async () => {
@@ -723,9 +716,8 @@ describe("cancelling an order", () => {
     await user.click(await screen.findByRole("button", { name: "Cancel order" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByRole("heading", { name: "Cancel order PO-A?" })).toBeInTheDocument();
-    expect(within(dialog).getByText("You cannot undo this.")).toBeInTheDocument();
     expect(
-      within(dialog).getByText(/cannot be reopened. Nothing has been received/),
+      within(dialog).getByText("The whole order is cancelled and cannot be reopened."),
     ).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Keep order" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -738,7 +730,7 @@ describe("cancelling an order", () => {
     await user.click(await screen.findByRole("button", { name: "Cancel order" }));
     const dialog = await screen.findByRole("dialog");
     expect(
-      within(dialog).getByText(/What has already been received stays received/),
+      within(dialog).getByText("Quantity not yet received is cancelled for good."),
     ).toBeInTheDocument();
   });
 
@@ -761,7 +753,8 @@ describe("cancelling an order", () => {
       reason: null,
     });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(await screen.findByText("This order was cancelled.")).toBeInTheDocument();
+    const summary = within(screen.getByRole("region", { name: "Order summary" }));
+    expect(await summary.findByText("Cancelled")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Cancel order" })).toBeNull();
   });
 
@@ -809,9 +802,7 @@ describe("bills, matches and the tie-out on an order page", () => {
 
   it("says no bill has been matched when there is none", async () => {
     mount();
-    expect(
-      await screen.findByText("No bill has been matched to this order yet."),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("No matched bills yet.")).toBeInTheDocument();
   });
 
   it("shows the tie-out and says the ledger agrees", async () => {
@@ -819,9 +810,7 @@ describe("bills, matches and the tie-out on an order page", () => {
     const section = within(
       await screen.findByRole("region", { name: "Goods received not invoiced" }),
     );
-    expect(
-      await section.findByText("The ledger agrees with what was received and billed."),
-    ).toBeInTheDocument();
+    expect(await section.findByText("Ledger agrees")).toBeInTheDocument();
     expect(section.getByText("Received").nextElementSibling).toHaveTextContent("123.4568");
     expect(section.getByText("Billed").nextElementSibling).toHaveTextContent("50.0000");
     expect(section.getByText("In the ledger").nextElementSibling).toHaveTextContent("73.4568");
@@ -830,11 +819,7 @@ describe("bills, matches and the tie-out on an order page", () => {
   it("says by how much the ledger is off when it does not agree", async () => {
     tieOutReply = () => ok({ ...TIE_OUT, gl_grni_balance: "70.0000", agrees: false });
     mount();
-    expect(
-      await screen.findByText(
-        /The ledger does not agree with what was received and billed: it differs by -3\.4568/,
-      ),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Ledger differs by -3.4568")).toBeInTheDocument();
   });
 
   it("says there is nothing to tie out when no account is set for it", async () => {
@@ -842,9 +827,7 @@ describe("bills, matches and the tie-out on an order page", () => {
     DEFAULTS.accounts.grni = null as unknown as typeof original;
     try {
       mount();
-      expect(
-        await screen.findByText(/No goods received not invoiced account is set for this book/),
-      ).toBeInTheDocument();
+      expect(await screen.findByText("No account set yet.")).toBeInTheDocument();
     } finally {
       DEFAULTS.accounts.grni = original;
     }
@@ -863,9 +846,7 @@ describe("bills, matches and the tie-out on an order page", () => {
     const alert = await section.findByRole("alert");
     fail = false;
     await user.click(within(alert).getByRole("button", { name: "Try again" }));
-    expect(
-      await section.findByText("The ledger agrees with what was received and billed."),
-    ).toBeInTheDocument();
+    expect(await section.findByText("Ledger agrees")).toBeInTheDocument();
   });
 
   it("offers Enter a bill when goods are received and not billed, and opens the bill from the order", async () => {

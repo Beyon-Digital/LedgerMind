@@ -42,7 +42,6 @@ export function ExactAmount({ currencyContext, ...props }: ExactAmountProps): Re
       </span>
       <details className="lm-exact-inspector">
         <summary>Exact amount in {currencyContext || "your book’s base currency"}</summary>
-        <p>Select the full value to copy it.</p>
         <output aria-label="Unformatted exact amount" tabIndex={0}>
           {amount}
         </output>

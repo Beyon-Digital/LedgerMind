@@ -17,59 +17,98 @@
 
 import { useEffect, useMemo, useState } from "react";
 import type { CopilotRunEvent } from "@finops/api-client";
-import { Badge, Divider, EmptyState, PageHeader, Text } from "@finops/ui";
+import { Confirmation, ConfirmationActions, Markdown } from "@finops/ui/ai-elements";
+import { PageHeader } from "@finops/ui";
+import { Badge, Button, EmptyState, InlineError, Skeleton } from "@finops/ui/primitives";
 
 import {
   TERMINAL_RUN_STATUSES,
+  useCopilotConversation,
   useCopilotRun,
   useResolveProposal,
   useRunEvents,
 } from "../../lib/copilot-hooks";
-import { Link, navigate, replace, useSearch } from "../../lib/router";
-import { Card, ErrorState } from "../common/States";
-import { DecisionKv, DecisionScaffold } from "../common/DecisionScaffold";
-import { NoReadableChange, ReadablePreview, readableView } from "./ReadablePreview";
+import { Link, replace, useSearch } from "../../lib/router";
+import { queryError } from "../../lib/ui-hooks";
+import { NoReadableChange, ReadablePreview } from "./ReadablePreview";
+import { RESOLVED_PROPOSAL_EVENT, streamedText, toolTitle } from "./thread-model";
+import { pendingProposal, useProposalDetails, type ProposalDetails } from "./useProposalDetails";
+
+/** The frame the three run pages share. */
+function RunPage({
+  title,
+  children,
+}: {
+  title: string;
+  children: React.ReactNode;
+}): React.JSX.Element {
+  return (
+    <div className="font-spec mx-auto flex w-full max-w-reading flex-col gap-6 text-text">
+      <PageHeader title={title} />
+      {children}
+    </div>
+  );
+}
+
+function BackToChat({ href }: { href: string }): React.JSX.Element {
+  return (
+    <Button asChild className="self-start">
+      <Link href={href}>Back to chat</Link>
+    </Button>
+  );
+}
+
+function RunError({ error, onRetry }: { error: unknown; onRetry: () => void }) {
+  return (
+    <InlineError
+      message={`The run could not load. ${queryError(error)}`}
+      action={
+        <Button size="compact" onClick={onRetry}>
+          Try again
+        </Button>
+      }
+    />
+  );
+}
 
 function useRunParam(): string | null {
   return new URLSearchParams(useSearch()).get("run");
 }
 
-/** Extract `{proposal_id, tool, tool_call_id, preview}` from an
- * approval-carrying event. */
-function proposalFromEvent(
-  event: CopilotRunEvent,
-): { proposalId: string; tool: string; toolCallId: string | null; preview: unknown } | null {
-  if (!/(approval|proposal)/i.test(event.event_type)) return null;
-  const data = (event.data ?? {}) as Record<string, unknown>;
-  const id = data.proposal_id ?? data.id;
-  if (typeof id !== "string") return null;
-  const tool = typeof data.tool === "string" ? data.tool : "proposed action";
-  const callId = typeof data.tool_call_id === "string" ? data.tool_call_id : null;
-  const preview = data.payload ?? data.proposal ?? data.preview ?? null;
-  return { proposalId: id, tool, toolCallId: callId, preview };
-}
-
-const RESOLVED_PROPOSAL_EVENT = /^proposal\.(approved|rejected|expired|executed)/i;
-
-/** First proposal id on the stream with no resolution event yet. */
-function pendingProposal(events: CopilotRunEvent[]): {
-  proposalId: string;
-  tool: string;
-  toolCallId: string | null;
-  preview: unknown;
-} | null {
-  const resolved = new Set<string>();
-  for (const event of events) {
-    if (RESOLVED_PROPOSAL_EVENT.test(event.event_type)) {
-      const p = proposalFromEvent(event);
-      if (p) resolved.add(p.proposalId);
-    }
-  }
-  for (const event of events) {
-    const p = proposalFromEvent(event);
-    if (p && !resolved.has(p.proposalId)) return p;
-  }
-  return null;
+/** Where the proposal came from, by the titles a person knows. */
+function ProposalContext({
+  details,
+  chatHref,
+}: {
+  details: ProposalDetails;
+  chatHref: string;
+}): React.JSX.Element | null {
+  const { asked, chatTitle, records } = details;
+  if (!asked && !chatTitle && records.length === 0) return null;
+  return (
+    <dl className="m-0 grid grid-cols-1 gap-x-4 gap-y-1 border-t border-border pt-3 text-sm sm:grid-cols-4">
+      {asked ? (
+        <>
+          <dt className="text-text-2">You asked</dt>
+          <dd className="m-0 line-clamp-3 break-words text-text sm:col-span-3">{asked}</dd>
+        </>
+      ) : null}
+      {records.length > 0 ? (
+        <>
+          <dt className="text-text-2">About</dt>
+          <dd className="m-0 break-words text-text sm:col-span-3">{records.join(", ")}</dd>
+        </>
+      ) : null}
+      {chatTitle ? (
+        <>
+          <dt className="text-text-2">Chat</dt>
+          <dd className="m-0 truncate sm:col-span-3">
+            <Link href={chatHref}>{chatTitle}</Link>
+          </dd>
+        </>
+      ) : null}
+    </dl>
+  );
 }
 
 function lastResolution(events: CopilotRunEvent[]): string | null {
@@ -89,9 +128,15 @@ export function AskProposalPage(): React.JSX.Element {
   const stream = useRunEvents(runId);
   const { approve, reject } = useResolveProposal(runId);
   const [decisionError, setDecisionError] = useState<string | null>(null);
+  const conversation = useCopilotConversation(run.data?.run.conversation_id ?? null);
 
   const pending = useMemo(() => pendingProposal(stream.events), [stream.events]);
-  const readable = useMemo(() => readableView(pending?.preview ?? null), [pending]);
+  const details = useProposalDetails(
+    pending,
+    conversation.data,
+    runId,
+    () => void conversation.refetch(),
+  );
   const resolution = lastResolution(stream.events);
 
   useEffect(() => {
@@ -103,25 +148,16 @@ export function AskProposalPage(): React.JSX.Element {
 
   if (!runId) {
     return (
-      <div className="lm-page">
-        <PageHeader title="Approve the proposal" />
-        <Card>
-          <EmptyState
-            icon="sparkles"
-            title="No run selected"
-            body="Proposals open here from an Ask run that is waiting on approval."
-            action={<Link href={backToChat}>Back to Ask</Link>}
-          />
-        </Card>
-      </div>
+      <RunPage title="Approve the proposal">
+        <EmptyState message="No run selected." action={<BackToChat href={backToChat} />} />
+      </RunPage>
     );
   }
   if (run.error) {
     return (
-      <div className="lm-page">
-        <PageHeader title="Approve the proposal" />
-        <ErrorState error={run.error} onRetry={() => run.refetch()} />
-      </div>
+      <RunPage title="Approve the proposal">
+        <RunError error={run.error} onRetry={() => void run.refetch()} />
+      </RunPage>
     );
   }
 
@@ -136,121 +172,93 @@ export function AskProposalPage(): React.JSX.Element {
           : status === "cancelled"
             ? "Cancelled"
             : null;
+  const deciding = approve.isPending || reject.isPending;
 
   return (
-    <div className="lm-page">
-      <PageHeader
-        title="Approve the proposal"
-        subtitle="Ask staged this change — it does not run until you approve it."
-      />
+    <RunPage title="Approve the proposal">
       {pending ? (
-        <DecisionScaffold
-          title={readable?.headline ?? pending.tool}
-          body="Check the details below. Your approval applies this proposed change."
-          status="Awaiting approval"
-          statusTone="warning"
-          notice={
-            decisionError
-              ? { tone: "danger", title: "Decision not recorded", body: decisionError }
-              : null
-          }
-          actions={[
-            {
-              label: "Back to Ask",
-              onPress: () => navigate(backToChat),
-              variant: "ghost",
-            },
-            {
-              label: "Reject",
-              onPress: () => {
-                setDecisionError(null);
-                reject.mutate(pending.proposalId, {
-                  onError: (e) =>
-                    setDecisionError(e instanceof Error ? e.message : "Reject failed."),
-                });
-              },
-              variant: "danger",
-              disabled: approve.isPending || reject.isPending,
-              loading: reject.isPending,
-            },
-            {
-              label: "Approve & run",
-              onPress: () => {
+        <Confirmation aria-label="Proposed change">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <h2 className="min-w-0 break-words text-xl font-semibold">
+              {details.view?.headline ?? toolTitle(pending.tool)}
+            </h2>
+            <Badge>Awaiting approval</Badge>
+          </div>
+          {details.view ? (
+            <ReadablePreview preview={details.view} showHeadline={false} />
+          ) : details.loading ? (
+            <div role="status" aria-label="Loading the change" className="flex flex-col gap-2">
+              <Skeleton className="h-10" />
+              <Skeleton className="h-16" />
+            </div>
+          ) : (
+            <NoReadableChange technical={pending.preview} />
+          )}
+          {details.problem ? (
+            <InlineError
+              message={details.problem}
+              action={
+                <Button asChild size="compact">
+                  <Link href="/app/tools/accounting">Open accounts</Link>
+                </Button>
+              }
+            />
+          ) : null}
+          <ProposalContext details={details} chatHref={backToChat} />
+          {decisionError ? (
+            <InlineError message={`Decision not recorded. ${decisionError}`} />
+          ) : null}
+          <ConfirmationActions>
+            <Button
+              variant="primary"
+              // Not before the change can be read.
+              disabled={deciding || details.loading}
+              onClick={() => {
                 setDecisionError(null);
                 approve.mutate(pending.proposalId, {
                   onError: (e) =>
                     setDecisionError(e instanceof Error ? e.message : "Approve failed."),
                 });
-              },
-              variant: "primary",
-              disabled: approve.isPending || reject.isPending,
-              loading: approve.isPending,
-            },
-          ]}
-        >
-          <div style={{ display: "flex", gap: 24, flexWrap: "wrap", marginTop: 14 }}>
-            <DecisionKv label="Tool" value={pending.tool} />
-            {pending.toolCallId ? (
-              <DecisionKv
-                label="Tool call"
-                value={
-                  <Text variant="small" color="primary" className="fu-mono">
-                    {pending.toolCallId}
-                  </Text>
-                }
-              />
-            ) : null}
-            <DecisionKv
-              label="Proposal"
-              value={
-                <Text variant="small" color="tertiary" className="fu-mono">
-                  {pending.proposalId}
-                </Text>
-              }
-            />
+              }}
+            >
+              {approve.isPending ? "Approving…" : "Approve & run"}
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={deciding}
+              onClick={() => {
+                setDecisionError(null);
+                reject.mutate(pending.proposalId, {
+                  onError: (e) =>
+                    setDecisionError(e instanceof Error ? e.message : "Reject failed."),
+                });
+              }}
+            >
+              {reject.isPending ? "Rejecting…" : "Reject"}
+            </Button>
+          </ConfirmationActions>
+        </Confirmation>
+      ) : resolvedLabel ? (
+        <Confirmation>
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="text-xl font-semibold">Proposal {resolvedLabel.toLowerCase()}</h2>
+            <Badge tone={resolvedLabel === "Approved" ? "success" : "neutral"}>
+              {resolvedLabel}
+            </Badge>
           </div>
-          <Divider style={{ margin: "14px 0" }} />
-          {readable ? (
-            <ReadablePreview preview={readable} technical={pending.preview} showHeadline={false} />
-          ) : (
-            <NoReadableChange technical={pending.preview} />
-          )}
-        </DecisionScaffold>
+          <ConfirmationActions>
+            <Button asChild>
+              <Link href={`/app/ask/result?run=${runId}`}>See the run result</Link>
+            </Button>
+          </ConfirmationActions>
+        </Confirmation>
       ) : (
-        <Card>
-          {resolvedLabel ? (
-            <>
-              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                <Text variant="heading" color="primary">
-                  Proposal {resolvedLabel.toLowerCase()}
-                </Text>
-                <Badge tone={resolvedLabel === "Approved" ? "success" : "neutral"}>
-                  {resolvedLabel}
-                </Badge>
-              </div>
-              <div style={{ marginTop: 12 }}>
-                <Link href={`/app/ask/result?run=${runId}`}>
-                  <Text variant="small" color="accent">
-                    See the run result
-                  </Text>
-                </Link>
-              </div>
-            </>
-          ) : (
-            <EmptyState
-              icon="sparkles"
-              title="Waiting for a proposal"
-              body={
-                stream.error
-                  ? "The run stream disconnected — reopen from Ask to resume."
-                  : "The run hasn't staged anything yet. This page updates as its events arrive."
-              }
-              action={<Link href={backToChat}>Back to Ask</Link>}
-            />
-          )}
-        </Card>
+        <EmptyState
+          message={stream.error ? "Run disconnected. Reopen the chat." : "Waiting for a proposal."}
+          action={<BackToChat href={backToChat} />}
+        />
       )}
-    </div>
+    </RunPage>
   );
 }
 
@@ -265,51 +273,29 @@ export function AskResultPage(): React.JSX.Element {
 
   if (!runId) {
     return (
-      <div className="lm-page">
-        <PageHeader title="Result" />
-        <Card>
-          <EmptyState
-            icon="sparkles"
-            title="No run selected"
-            action={<Link href={backToChat}>Back to Ask</Link>}
-          />
-        </Card>
-      </div>
+      <RunPage title="Result">
+        <EmptyState message="No run selected." action={<BackToChat href={backToChat} />} />
+      </RunPage>
     );
   }
   if (run.error) {
     return (
-      <div className="lm-page">
-        <PageHeader title="Result" />
-        <ErrorState error={run.error} onRetry={() => run.refetch()} />
-      </div>
+      <RunPage title="Result">
+        <RunError error={run.error} onRetry={() => void run.refetch()} />
+      </RunPage>
     );
   }
 
   const status = run.data?.run.status ?? null;
   const done = status !== null && TERMINAL_RUN_STATUSES.has(status);
-  const answerEvents = stream.events.filter((e) => /message|answer|output/i.test(e.event_type));
-  const last = answerEvents[answerEvents.length - 1];
-  const answerText =
-    last && last.data && typeof last.data === "object"
-      ? ((last.data as Record<string, unknown>).content ??
-        (last.data as Record<string, unknown>).text ??
-        null)
-      : null;
+  // The answer is the text the run streamed; `message.completed` carries none.
+  const answerText = done ? streamedText(stream.events) : "";
 
   return (
-    <div className="lm-page">
-      <PageHeader
-        title="Result"
-        subtitle={
-          done
-            ? "The run finished — this is the verified outcome."
-            : "The run is still working — results appear when it settles."
-        }
-      />
-      <Card style={{ marginTop: 8 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <Text variant="heading" color="primary">
+    <RunPage title="Result">
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 className="text-xl font-semibold">
             {status === "completed"
               ? "Done"
               : status === "cancelled"
@@ -317,7 +303,7 @@ export function AskResultPage(): React.JSX.Element {
                 : status === "failed"
                   ? "Failed"
                   : "Running"}
-          </Text>
+          </h2>
           {status ? (
             <Badge
               tone={status === "completed" ? "success" : status === "failed" ? "danger" : "neutral"}
@@ -326,32 +312,16 @@ export function AskResultPage(): React.JSX.Element {
             </Badge>
           ) : null}
         </div>
-        {typeof answerText === "string" && answerText ? (
-          <Text
-            variant="body"
-            color="primary"
-            style={{ display: "block", marginTop: 12, whiteSpace: "pre-wrap" }}
-          >
-            {answerText}
-          </Text>
+        {answerText ? (
+          <Markdown>{answerText}</Markdown>
         ) : done ? (
-          <Text variant="body" color="secondary" style={{ display: "block", marginTop: 12 }}>
-            The run finished without a text answer — its full event stream is on the conversation.
-          </Text>
+          <p className="text-base text-text-2">No text answer.</p>
         ) : (
-          <Text variant="body" color="secondary" style={{ display: "block", marginTop: 12 }}>
-            Still working…
-          </Text>
+          <Skeleton className="h-16" />
         )}
-        <div style={{ marginTop: 12 }}>
-          <Link href={backToChat}>
-            <Text variant="small" color="accent">
-              Back to Ask
-            </Text>
-          </Link>
-        </div>
-      </Card>
-    </div>
+      </div>
+      <BackToChat href={backToChat} />
+    </RunPage>
   );
 }
 
@@ -365,24 +335,19 @@ export function AskCancelledPage(): React.JSX.Element {
   const status = run.data?.run.status ?? null;
 
   return (
-    <div className="lm-page">
-      <PageHeader
-        title="Response stopped"
-        subtitle="Check the recorded outcome of any approved changes."
+    <RunPage title="Response stopped">
+      <h2 className="text-xl font-semibold">
+        {status === "cancelled" ? "Copilot stopped" : "Checking response status"}
+      </h2>
+      <EmptyState
+        message={
+          status === "cancelled"
+            ? "Approved changes may have completed."
+            : "Cancellation is still settling."
+        }
+        action={<BackToChat href={backToChat} />}
       />
-      <Card style={{ marginTop: 8 }}>
-        <EmptyState
-          icon="close"
-          title={status === "cancelled" ? "Copilot stopped" : "Checking response status"}
-          body={
-            status === "cancelled"
-              ? "This response is cancelled. Any change already approved may have completed; its recorded result remains in the conversation."
-              : "This run's cancellation is still settling — check the conversation for the verified state."
-          }
-          action={<Link href={backToChat}>Back to Ask</Link>}
-        />
-      </Card>
-    </div>
+    </RunPage>
   );
 }
 
