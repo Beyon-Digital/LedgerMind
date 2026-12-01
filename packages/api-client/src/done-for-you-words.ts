@@ -123,9 +123,9 @@ export function standing(
 export function undoSentence(compensator: string | undefined): string {
   switch (compensator) {
     case "journal.reverse":
-      return "This posts a reversing journal: every line is swapped, debit for credit, so the books return to where they were. The original journal stays as it is.";
+      return "This posts a reversing journal.";
     case "commercial.document.discard":
-      return "This discards the draft Copilot prepared. Nothing had been issued.";
+      return "This discards the draft Copilot prepared.";
     case "receivables.open_item.resolve_dispute":
       return "This resolves the dispute Copilot raised.";
     default:

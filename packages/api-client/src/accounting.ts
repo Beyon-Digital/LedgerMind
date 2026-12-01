@@ -13,6 +13,7 @@ import type {
   CopilotSession,
   IncomeStatement,
   MediaPage,
+  MediaObject,
   MediaStats,
   Overview,
   Suggestion,
@@ -20,21 +21,14 @@ import type {
   TrialBalance,
 } from "./types";
 
-function request<T>(
-  path: string,
-  init: RequestInit = {},
-  options: CallOptions = {},
-): Promise<T> {
+function request<T>(path: string, init: RequestInit = {}, options: CallOptions = {}): Promise<T> {
   return requestJson<T>(path, init, options);
 }
 
-function q(
-  params: Record<string, string | number | boolean | undefined | null>,
-): string {
+function q(params: Record<string, string | number | boolean | undefined | null>): string {
   const p = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined && value !== null && value !== "")
-      p.set(key, String(value));
+    if (value !== undefined && value !== null && value !== "") p.set(key, String(value));
   }
   const s = p.toString();
   return s ? `?${s}` : "";
@@ -112,9 +106,7 @@ export const accountingApi = {
         { signal: params.signal },
       ),
     ),
-  balanceSheet: async (
-    params: { as_of?: string } & CallOptions = {},
-  ): Promise<BalanceSheet> =>
+  balanceSheet: async (params: { as_of?: string } & CallOptions = {}): Promise<BalanceSheet> =>
     unwrapV2Read<BalanceSheet>(
       await request<JsonValue>(
         `${READS}/reporting/balance_sheet${q({ as_of: params.as_of })}`,
@@ -122,30 +114,21 @@ export const accountingApi = {
         { signal: params.signal },
       ),
     ),
-  tenants: (options: CallOptions = {}) =>
-    request<TenantsPayload>("/auth/tenants", {}, options),
+  tenants: (options: CallOptions = {}) => request<TenantsPayload>("/auth/tenants", {}, options),
   /** Server-computed dashboard aggregate — one request, no per-account fan-out. */
   overview: async (options: CallOptions = {}): Promise<Overview> =>
-    unwrapV2Read<Overview>(
-      await request<JsonValue>(`${READS}/reporting/overview`, {}, options),
-    ),
+    unwrapV2Read<Overview>(await request<JsonValue>(`${READS}/reporting/overview`, {}, options)),
   /** Bounded pending copilot suggestions — fails loudly, never an empty-list lie. */
   pendingSuggestions: (limit = 50, options: CallOptions = {}) =>
-    request<Suggestion[]>(
-      `/api/v1/copilot/suggestions/pending?limit=${limit}`,
-      {},
-      options,
-    ),
-  chat: (body: {
-    message: string;
-    session_id?: string;
-    mode?: string;
-    model?: string;
-  }) =>
+    request<Suggestion[]>(`/api/v1/copilot/suggestions/pending?limit=${limit}`, {}, options),
+  chat: (body: { message: string; session_id?: string; mode?: string; model?: string }) =>
     request<ChatResponse>("/api/v1/copilot/chat", {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  /** One stored file, for the name a person knows it by. */
+  media: (id: string, options: CallOptions = {}) =>
+    request<MediaObject>(`/api/v1/media/${encodeURIComponent(id)}`, {}, options),
   /** Aggregate media stats — one statement, no row materialization. */
   mediaStats: (options: CallOptions = {}) =>
     request<MediaStats>("/api/v1/media/stats", {}, options),
@@ -164,20 +147,14 @@ export const accountingApi = {
     if (params.limit) query.set("limit", String(params.limit));
     if (params.includeCount) query.set("include_count", "true");
     const suffix = query.size ? `?${query.toString()}` : "";
-    return request<MediaPage>(
-      `/api/v1/media${suffix}`,
-      {},
-      { signal: params.signal },
-    );
+    return request<MediaPage>(`/api/v1/media${suffix}`, {}, { signal: params.signal });
   },
   /** Raw bytes of a media object — the app layer decides persistence
    * (Blob download on web, file write + share sheet on mobile). */
-  downloadMedia: (id: string): Promise<{ bytes: ArrayBuffer; name: string }> =>
-    downloadRaw(id),
+  downloadMedia: (id: string): Promise<{ bytes: ArrayBuffer; name: string }> => downloadRaw(id),
   /** Raw-body media upload — Blob on web; native file-URI uploads go
    * through the app layer (expo-file-system uploadAsync). */
-  uploadMedia: (input: { name: string; contentType: string; body: Blob }) =>
-    rawUpload(input),
+  uploadMedia: (input: { name: string; contentType: string; body: Blob }) => rawUpload(input),
   /** Customers/vendors — canonical `reads/commercial/list_contacts` folded
    * over bounded keyset pages (same 40-page cap as listBookAccounts). The list
    * is read-only: it never runs `commercial.contacts.import` (a write on every
@@ -236,8 +213,7 @@ export const accountingApi = {
     };
     if (patch.name != null) payload.display_name = patch.name;
     if (patch.notes != null) payload.notes = patch.notes;
-    if (patch.is_active != null)
-      payload.status = patch.is_active ? "ACTIVE" : "INACTIVE";
+    if (patch.is_active != null) payload.status = patch.is_active ? "ACTIVE" : "INACTIVE";
     return financeV2Api.commandWithRecovery(
       "commercial.party.update",
       payload,
@@ -265,11 +241,7 @@ export const accountingApi = {
   },
   /** Owner-scoped persisted thread — the same session id `chat` echoes. */
   copilotSession: (id: string, options: CallOptions = {}) =>
-    request<CopilotSession>(
-      `/api/v1/copilot/sessions/${encodeURIComponent(id)}`,
-      {},
-      options,
-    ),
+    request<CopilotSession>(`/api/v1/copilot/sessions/${encodeURIComponent(id)}`, {}, options),
   /** Chart-of-accounts write — canonical `core.accounts.upsert` (the proven
    * modal path). Content-derived key + recovery = one upsert per submit. */
   upsertAccount: (spec: {

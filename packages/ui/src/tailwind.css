@@ -10,6 +10,23 @@
 /* Scan this package's own sources for class names. */
 @source "./";
 
+/* Preflight is not loaded, so an icon is `display: inline` and sits on the text
+ * baseline, a couple of pixels high in menus, selects and chips. These two rules
+ * give icons what preflight would, and nothing else. The base layer keeps every
+ * utility class able to override them. */
+@layer base {
+  svg.lucide {
+    flex-shrink: 0;
+    vertical-align: middle;
+  }
+  :where(span:has(> svg.lucide:only-child)) {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+  }
+}
+
 /* Dark mode follows the one existing switch (html[data-theme="dark"]) and also
  * accepts the specification's .dark class. */
 @custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
@@ -110,6 +127,11 @@
   stroke-width: 1.5;
 }
 
+/* A scrolling list inside a popover. */
+@utility max-h-list {
+  max-height: min(320px, 50dvh);
+}
+
 /* Prose and reading widths from the specification. */
 @utility max-w-prose-spec {
   max-width: 68ch;
@@ -141,35 +163,106 @@
   max-width: calc(100vw - 32px);
 }
 
-/* Motion: 120 to 200ms, ease-out, opacity and transform only; none when the
- * user prefers reduced motion. */
+/* Motion: 120 to 200ms, ease-out, opacity and position only; none when the user
+ * prefers reduced motion. Radix keeps an element mounted while its
+ * `data-state="closed"` animation runs, which is what makes the exits visible.
+ * Keyframes use `translate` / `transform` offsets that compose with the centring
+ * utilities instead of replacing them. */
 @keyframes spec-fade-in {
   from {
     opacity: 0;
   }
+}
+@keyframes spec-fade-out {
   to {
-    opacity: 1;
+    opacity: 0;
   }
 }
 @keyframes spec-pop-in {
   from {
     opacity: 0;
-    transform: translate(-50%, -48%);
+    transform: translateY(8px) scale(0.98);
   }
+}
+@keyframes spec-pop-out {
   to {
-    opacity: 1;
-    transform: translate(-50%, -50%);
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
   }
 }
-@utility motion-fade-in {
-  animation: spec-fade-in 150ms ease-out;
+@keyframes spec-drop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
 }
+@keyframes spec-slide-in-left {
+  from {
+    transform: translateX(-100%);
+  }
+}
+@keyframes spec-slide-out-left {
+  to {
+    transform: translateX(-100%);
+  }
+}
+@keyframes spec-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@utility motion-spin {
+  animation: spec-spin 800ms linear infinite;
+}
+/* The specification's sans family, for surfaces rebuilt to it. */
+@utility font-spec {
+  font-family: var(--font-sans);
+}
+/* Scrims. */
+@utility motion-fade-in {
+  animation: spec-fade-in 160ms ease-out;
+  &[data-state="closed"] {
+    animation: spec-fade-out 140ms ease-out forwards;
+  }
+}
+/* Menus, popovers and selects. */
+@utility motion-drop-in {
+  animation: spec-drop-in 140ms ease-out;
+  &[data-side="top"] {
+    animation-name: spec-fade-in;
+  }
+  &[data-state="closed"] {
+    animation: spec-fade-out 120ms ease-out forwards;
+  }
+}
+/* Dialogs. */
 @utility motion-pop-in {
   animation: spec-pop-in 180ms ease-out;
+  &[data-state="closed"] {
+    animation: spec-pop-out 140ms ease-out forwards;
+  }
+}
+/* The side drawer. */
+@utility motion-drawer-left {
+  animation: spec-slide-in-left 200ms ease-out;
+  &[data-state="closed"] {
+    animation: spec-slide-out-left 160ms ease-out forwards;
+  }
+}
+@utility w-drawer {
+  width: min(288px, calc(100vw - 56px));
+}
+/* Clear of a phone's home indicator. */
+@utility pb-safe {
+  padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
 }
 @media (prefers-reduced-motion: reduce) {
+  .motion-spin,
   .motion-fade-in,
-  .motion-pop-in {
-    animation: none;
+  .motion-drop-in,
+  .motion-pop-in,
+  .motion-drawer-left {
+    animation-duration: 1ms;
+    animation-iteration-count: 1;
   }
 }

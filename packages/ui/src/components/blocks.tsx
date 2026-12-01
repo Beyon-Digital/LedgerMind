@@ -195,7 +195,7 @@ export const Choice = React.forwardRef<HTMLButtonElement, ChoiceProps>(
           width: "100%",
           minHeight: 64,
           padding: "12px 16px",
-          borderRadius: 16,
+          borderRadius: 12,
           border: selected
             ? "1px solid var(--lm-accent-strong)"
             : "1px solid var(--lm-border-default)",

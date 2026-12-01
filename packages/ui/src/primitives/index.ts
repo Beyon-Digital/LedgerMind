@@ -12,6 +12,7 @@ export {
   DialogTrigger,
   type DialogContentProps,
 } from "./dialog";
+export { Drawer, DrawerClose, DrawerContent, type DrawerContentProps } from "./drawer";
 export {
   DropdownMenu,
   DropdownMenuContent,

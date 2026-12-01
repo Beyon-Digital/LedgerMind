@@ -124,10 +124,29 @@ export interface ConversationsPage {
   next_cursor: ConversationCursor | null;
 }
 
+/** One write Copilot proposed in a conversation, and how it stands. */
+export interface CopilotProposal {
+  id: string;
+  run_id: string;
+  tool_call_id: string;
+  tool: string;
+  /** `pending`, `approved`, `rejected`, `executing`, `executed`, `stale`,
+   * `expired`, `failed` or `execution_unknown`. */
+  status: string;
+  /** The readable change it was parked with; parse it with `readableView`.
+   * Absent on a proposal parked before previews were kept for every write. */
+  preview: unknown;
+  resolved_at: string | null;
+  expires_at: string | null;
+  created_at: string;
+}
+
 export interface ConversationDetail {
   conversation: CopilotConversation;
   /** Oldest → newest (server reverses the bounded DESC read). */
   messages: CopilotMessage[];
+  /** The conversation's write proposals, oldest first. Older servers send none. */
+  proposals?: CopilotProposal[];
 }
 
 /** A grounding reference. Refs of a resolvable kind (`invoice`, `bill`, `party`,
@@ -166,11 +185,7 @@ export interface CancelRunResult {
 
 /** Terminal SSE event types — after one of these the run is done and the
  * stream must NOT reconnect. */
-export const TERMINAL_RUN_EVENTS = new Set([
-  "run.completed",
-  "run.failed",
-  "run.cancelled",
-]);
+export const TERMINAL_RUN_EVENTS = new Set(["run.completed", "run.failed", "run.cancelled"]);
 
 export function isTerminalRunEvent(eventType: string): boolean {
   return TERMINAL_RUN_EVENTS.has(eventType);
@@ -178,10 +193,7 @@ export function isTerminalRunEvent(eventType: string): boolean {
 
 /** What started an automatic run — mirrors `TriggerKind` in
  * `apps/core/src/copilot/conversations/types.rs`. */
-export type TriggerKind =
-  | "DOCUMENT_REGISTERED"
-  | "BANK_IMPORT_COMMITTED"
-  | "DAILY_SWEEP";
+export type TriggerKind = "DOCUMENT_REGISTERED" | "BANK_IMPORT_COMMITTED" | "DAILY_SWEEP";
 
 /** The states an automatic run is listed in (`GET /copilot/trigger-runs?status=`). */
 export type TriggerRunStatus = "awaiting_approval" | "failed" | "completed";

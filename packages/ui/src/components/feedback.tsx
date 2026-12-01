@@ -1,4 +1,5 @@
 import * as React from "react";
+import { LoaderCircle } from "lucide-react";
 
 import { cn } from "../lib/utils";
 
@@ -55,22 +56,13 @@ export function Spinner({ size = 16, className, style, ...props }: SpinnerProps)
       style={{ display: "inline-flex", ...style }}
       {...props}
     >
-      <svg className="fu-spinner" width={size} height={size} viewBox="0 0 16 16" fill="none">
-        <circle
-          cx="8"
-          cy="8"
-          r="6.5"
-          stroke="var(--lm-accent-default)"
-          strokeOpacity="0.25"
-          strokeWidth="2"
-        />
-        <path
-          d="M14.5 8a6.5 6.5 0 0 0-6.5-6.5"
-          stroke="var(--lm-accent-default)"
-          strokeWidth="2"
-          strokeLinecap="round"
-        />
-      </svg>
+      <LoaderCircle
+        className="fu-spinner"
+        size={size}
+        strokeWidth={1.5}
+        color="var(--lm-accent-default)"
+        aria-hidden="true"
+      />
     </span>
   );
 }

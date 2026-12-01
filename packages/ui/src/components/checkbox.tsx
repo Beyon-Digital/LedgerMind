@@ -1,4 +1,5 @@
 import * as React from "react";
+import { Check } from "lucide-react";
 
 import { cn } from "../lib/utils";
 
@@ -14,12 +15,10 @@ export const Checkbox = React.forwardRef<HTMLInputElement, CheckboxProps>(
     return (
       <span className="fu-reset" style={{ position: "relative", display: "inline-flex" }}>
         <input ref={ref} type="checkbox" className={cn("fu-checkbox", className)} {...props} />
-        <svg
-          width="12"
-          height="12"
-          viewBox="0 0 12 12"
-          fill="none"
-          aria-hidden
+        <Check
+          size={14}
+          strokeWidth={2}
+          aria-hidden="true"
           className="fu-checkbox-check"
           style={{
             position: "absolute",
@@ -28,15 +27,7 @@ export const Checkbox = React.forwardRef<HTMLInputElement, CheckboxProps>(
             pointerEvents: "none",
             color: "var(--lm-text-inverse)",
           }}
-        >
-          <path
-            d="M2 6.2 4.8 9 10 3"
-            stroke="currentColor"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
+        />
       </span>
     );
   },

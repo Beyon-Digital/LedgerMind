@@ -1,7 +1,9 @@
+import { createPortal } from "react-dom";
 import * as React from "react";
 
 import { cn } from "../lib/utils";
 import { Text } from "../components/surface";
+import { PageHeaderSlotContext } from "./page-header-slot";
 
 export interface PageHeaderProps extends React.HTMLAttributes<HTMLDivElement> {
   title: string;
@@ -10,8 +12,11 @@ export interface PageHeaderProps extends React.HTMLAttributes<HTMLDivElement> {
   actions?: React.ReactNode;
 }
 
-/** PageHeader — Figma organism: 78h row, space-between, pad [12,8];
- * title 24/32 + subtitle 12/18 secondary. */
+/**
+ * A page's title, one line about it and its actions. Inside the app shell the
+ * title and actions move into the shared header (`PageHeaderSlotContext`) and
+ * only the line about the page stays with the page.
+ */
 export function PageHeader({
   title,
   subtitle,
@@ -20,6 +25,21 @@ export function PageHeader({
   style,
   ...props
 }: PageHeaderProps) {
+  const slot = React.useContext(PageHeaderSlotContext);
+  const id = React.useId();
+  const claim = slot?.claim;
+  React.useLayoutEffect(() => claim?.(id), [claim, id]);
+  if (slot && slot.owner === id) {
+    return (
+      <>
+        {slot.title
+          ? createPortal(<h1 className="lm-appbar-heading">{title}</h1>, slot.title)
+          : null}
+        {slot.actions && actions ? createPortal(actions, slot.actions) : null}
+        {subtitle ? <p className="fu-reset fu-pageheader-about">{subtitle}</p> : null}
+      </>
+    );
+  }
   return (
     <div
       className={cn("fu-reset fu-pageheader", className)}

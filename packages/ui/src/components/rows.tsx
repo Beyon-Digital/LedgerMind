@@ -266,7 +266,7 @@ export function TaskRow({
         gap: 12,
         minHeight: 80,
         padding: "12px 16px",
-        borderRadius: 16,
+        borderRadius: 12,
         background: selected ? "var(--lm-surface-selected)" : "var(--lm-surface-primary)",
         border: urgent
           ? "1px solid var(--lm-warning-default)"
@@ -548,7 +548,7 @@ export function EmptyState({
             justifyContent: "center",
             width: 48,
             height: 48,
-            borderRadius: 14,
+            borderRadius: 12,
             background: "var(--lm-surface-secondary)",
             color: "var(--lm-text-tertiary)",
             marginBottom: 4,

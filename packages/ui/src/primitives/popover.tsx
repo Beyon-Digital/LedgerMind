@@ -30,7 +30,7 @@ export const PopoverContent = React.forwardRef<
         sideOffset={sideOffset}
         collisionPadding={16}
         className={cn(
-          "motion-fade-in z-50 w-popover overflow-hidden rounded-lg border border-border bg-surface text-text shadow-overlay",
+          "motion-drop-in z-50 w-popover overflow-hidden rounded-lg border border-border bg-surface text-text shadow-overlay",
           className,
         )}
         {...props}

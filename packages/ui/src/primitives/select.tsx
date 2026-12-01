@@ -63,7 +63,7 @@ export function Select({
           position="popper"
           sideOffset={4}
           data-slot="select-content"
-          className="motion-fade-in z-50 max-h-dvh min-w-40 overflow-hidden rounded-md border border-border-strong bg-surface shadow-overlay"
+          className="motion-drop-in z-50 max-h-dvh min-w-40 overflow-hidden rounded-md border border-border-strong bg-surface shadow-overlay"
         >
           <SelectPrimitive.Viewport className="p-1">
             {options.map((option) => (
