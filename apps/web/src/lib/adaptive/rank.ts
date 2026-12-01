@@ -1,12 +1,15 @@
 //! Ranking: what the data says matters now, plus what the person tends to do.
-//! There is no fixed number of suggestions: whatever clears the bar is shown,
-//! which may be nothing.
+//! Whatever clears the bar is shown, which may be nothing, but never more than
+//! four: the strongest stay in view and the rest wait under "More".
 
 import { HAND_DOCUMENT, type Action, type Area } from "./actions";
 import type { Facts, Visit } from "./store";
 
 /** The score an action needs to be shown rather than kept under "More". */
 export const SHOW_AT = 1.5;
+
+/** The most suggestions in view at once; the rest go under "More". */
+export const MAX_SHOWN = 4;
 
 const DAY = 24 * 60 * 60 * 1000;
 const decayed = (age: number, halfLifeDays: number): number =>
@@ -97,8 +100,9 @@ export function rank(input: RankInput): Suggestions {
     seen.add(target);
     return true;
   });
+  const strong = distinct.filter((item) => item.score >= SHOW_AT);
   return {
-    shown: distinct.filter((item) => item.score >= SHOW_AT),
-    more: distinct.filter((item) => item.score < SHOW_AT),
+    shown: strong.slice(0, MAX_SHOWN),
+    more: [...strong.slice(MAX_SHOWN), ...distinct.filter((item) => item.score < SHOW_AT)],
   };
 }

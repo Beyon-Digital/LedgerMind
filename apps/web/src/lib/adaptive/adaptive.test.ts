@@ -5,7 +5,7 @@ import { rankPrompts } from "../../features/ask/prompts";
 import { ACTIONS, HAND_DOCUMENT } from "./actions";
 import { factsFrom, rowsOf } from "./facts";
 import { bindAdaptiveLearning } from "./observe";
-import { habitScore, rank, SHOW_AT, type RankInput } from "./rank";
+import { habitScore, MAX_SHOWN, rank, SHOW_AT, type RankInput } from "./rank";
 import { screenKey, SCREENS } from "./screens";
 import { forgetEverything, readMemory, recordFacts, recordVisit, type Visit } from "./store";
 
@@ -34,18 +34,19 @@ describe("suggested actions", () => {
     expect(shown()).toEqual([]);
   });
 
-  it("follows the data, with no fixed number, most pressing first", () => {
+  it("follows the data, most pressing first, and shows at most four", () => {
     expect(shown({ facts: { needsYou: 3 } })).toEqual(["review-needs"]);
-    const busy = shown({
-      facts: { needsYou: 3, overdueReceivables: 2, billsToReview: 1, expectedStatements: 1 },
-    });
-    expect(busy.slice(0, 4)).toEqual([
+    const facts = { needsYou: 3, overdueReceivables: 2, billsToReview: 1, expectedStatements: 1 };
+    expect(shown({ facts })).toEqual([
       "review-needs",
       "overdue",
       "review-bills",
       "import-statement",
     ]);
-    expect(busy.length).toBeGreaterThan(4);
+    // Anything past the fourth waits under "More", still ranked.
+    const crowded = rank(input({ facts: { ...facts, postings: 0, documents: 0, customers: 0 } }));
+    expect(crowded.shown).toHaveLength(MAX_SHOWN);
+    expect(crowded.more.length).toBeGreaterThan(0);
   });
 
   it("offers a first step to an empty workspace", () => {
