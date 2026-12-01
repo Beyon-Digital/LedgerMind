@@ -23,8 +23,8 @@ export default defineConfig({
     },
   },
   test: {
-    // Root React 19 belongs to native. Transform hoisted web renderers so
-    // every hook and JSX element uses this package's React 18 instance.
+    // Transform these hoisted packages so their React imports honor the
+    // aliases above.
     server: { deps: { inline: ["@tanstack/react-table", "react-markdown"] } },
     environment: "jsdom",
     globals: true,

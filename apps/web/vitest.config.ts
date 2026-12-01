@@ -20,12 +20,11 @@ const packageRequire = createRequire(import.meta.url);
 export default defineConfig({
   plugins: [react()],
   resolve: {
-    // Native intentionally uses React 19. The web renderer and all shared
-    // packages must resolve this app's React 18 instance after npm hoisting.
+    // One React instance for the app and every shared or hoisted package.
     dedupe: ["react", "react-dom"],
     alias: {
-      "@finops/ui/aiux": fileURLToPath(
-        new URL("../../packages/ui/src/aiux/index.ts", import.meta.url),
+      "@finops/ui/ai-elements": fileURLToPath(
+        new URL("../../packages/ui/src/ai-elements/index.ts", import.meta.url),
       ),
       "@finops/ui/primitives": fileURLToPath(
         new URL("../../packages/ui/src/primitives/index.ts", import.meta.url),
@@ -44,8 +43,8 @@ export default defineConfig({
     },
   },
   test: {
-    // Transform the hoisted package so its React imports honor the web
-    // aliases instead of Node resolving the native React at workspace root.
+    // Transform these hoisted packages so their React imports honor the
+    // aliases above.
     server: {
       deps: { inline: ["@tanstack/react-query", "@tanstack/react-table", "react-markdown"] },
     },
