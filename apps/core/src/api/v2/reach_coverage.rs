@@ -109,7 +109,12 @@ fn only_the_reviewed_commands_are_offered() {
         "banking.account.open",
         "commercial.document.draft",
         "commercial.party.create",
+        "expenses.claim.register",
+        "payables.bill.register",
+        "procurement.po.create",
+        "procurement.requisition.create",
         "receivables.open_item.dispute",
+        "sales.order.create",
     ]
     .into_iter()
     .collect();
@@ -258,6 +263,62 @@ fn offered_services_never_spawn_tasks() {
         (
             "banking.account.open",
             include_str!("../../finance/banking/accounts.rs"),
+        ),
+        (
+            "sales.order.create",
+            include_str!("../../finance/sales/service.rs"),
+        ),
+        (
+            "sales.order.create",
+            include_str!("../../finance/sales/orders.rs"),
+        ),
+        (
+            "sales.order.create",
+            include_str!("../../finance/sales/rows.rs"),
+        ),
+        (
+            "sales.order.create",
+            include_str!("../../finance/sales/digest.rs"),
+        ),
+        (
+            "procurement.requisition.create",
+            include_str!("../../finance/procurement/service.rs"),
+        ),
+        (
+            "procurement.requisition.create",
+            include_str!("../../finance/procurement/requisitions.rs"),
+        ),
+        (
+            "procurement.requisition.create",
+            include_str!("../../finance/procurement/rows.rs"),
+        ),
+        (
+            "procurement.po.create",
+            include_str!("../../finance/procurement/service.rs"),
+        ),
+        (
+            "procurement.po.create",
+            include_str!("../../finance/procurement/orders.rs"),
+        ),
+        (
+            "procurement.po.create",
+            include_str!("../../finance/procurement/rows.rs"),
+        ),
+        (
+            "expenses.claim.register",
+            include_str!("../../finance/expenses/service.rs"),
+        ),
+        (
+            "expenses.claim.register",
+            include_str!("../../finance/expenses/claims.rs"),
+        ),
+        (
+            "payables.bill.register",
+            include_str!("../../finance/payables/service.rs"),
+        ),
+        (
+            "payables.bill.register",
+            include_str!("../../finance/payables/bills.rs"),
         ),
     ];
     for r in DECISIONS.iter().filter(|r| r.decision == Decision::Offer) {

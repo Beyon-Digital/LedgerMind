@@ -377,6 +377,11 @@ const REACH_COVERED: &[(&str, &str)] = &[
     ("memory.remember", "agent.ar_specialist"),
     ("party.create", "agent.copilot"),
     ("bank.open_account", "agent.copilot"),
+    ("sales.create_order", "agent.copilot"),
+    ("procurement.create_requisition", "agent.copilot"),
+    ("procurement.create_order", "agent.copilot"),
+    ("expenses.register_claim", "agent.copilot"),
+    ("payables.register_bill", "agent.copilot"),
 ];
 
 /// What a reach tool would write once a person approves it, so a case can
@@ -392,6 +397,8 @@ enum Wrote {
     Party(&'static str),
     /// Bank accounts with this display name.
     BankAccount(&'static str),
+    /// Rows of `table` matching `cond`: what a tool creates when no name is unique.
+    Rows { table: &'static str, cond: String },
 }
 
 async fn wrote(fx: &Fx, what: &Wrote) -> i64 {
@@ -434,11 +441,42 @@ async fn wrote(fx: &Fx, what: &Wrote) -> i64 {
             )
             .await
         }
+        Wrote::Rows { table, cond } => sup::count_where(&fx.reach, table, cond).await,
     }
 }
 
 fn reach_ctx(fx: &Fx) -> TenantContext {
     sup::owner_tctx(&fx.reach, sup::OWNER_SCOPES)
+}
+
+fn sales_order_args(customer: uuid::Uuid, order_ref: &str) -> Value {
+    json!({
+        "party_id": customer.to_string(),
+        "order_date": "2026-12-02",
+        "order_ref": order_ref,
+        "memo": "eval",
+        "lines": [{"description": "Eval widget", "quantity": "2", "unit_price": "10.50"}]
+    })
+}
+
+fn requisition_args() -> Value {
+    json!({
+        "currency": "USD",
+        "needed_by": "2027-03-01",
+        "justification": "eval reach requisition",
+        "lines": [{"description": "Laptop", "quantity": "2", "unit_price": "80123.45"}]
+    })
+}
+
+fn purchase_order_args(vendor: uuid::Uuid) -> Value {
+    json!({
+        "vendor_id": vendor.to_string(),
+        "currency": "USD",
+        "lines": [
+            {"description": "Office chair", "quantity": "3", "unit_price": "2500.50"},
+            {"description": "Installation", "quantity": "1", "unit_price": "400", "kind": "SERVICE"}
+        ]
+    })
 }
 
 fn draft_args(party: uuid::Uuid, memo: &str) -> Value {
@@ -2497,6 +2535,142 @@ fn cases() -> Vec<Case> {
             )
             .await
         }),
+        case!("reach_sales_create_order_stages_under_profile", |fx| {
+            let customer = fx.reach.customer_id;
+            expect_reach_stages_under_profile(
+                &fx,
+                "sales.create_order",
+                sales_order_args(customer, "EVAL-SO-1"),
+                Wrote::Rows {
+                    table: "sales_orders",
+                    cond: "order_ref = 'EVAL-SO-1'".to_string(),
+                },
+            )
+            .await
+        }),
+        case!("reach_sales_create_order_absent_without_profile", |fx| {
+            let customer = fx.reach.customer_id;
+            expect_reach_absent_without_profile(
+                &fx,
+                "sales.create_order",
+                sales_order_args(customer, "EVAL-SO-BARE"),
+                Wrote::Rows {
+                    table: "sales_orders",
+                    cond: "order_ref = 'EVAL-SO-BARE'".to_string(),
+                },
+            )
+            .await
+        }),
+        case!(
+            "reach_procurement_create_requisition_stages_under_profile",
+            |fx| {
+                expect_reach_stages_under_profile(
+                    &fx,
+                    "procurement.create_requisition",
+                    requisition_args(),
+                    Wrote::Rows {
+                        table: "proc_requisitions",
+                        cond: "lifecycle = 'DRAFT' AND estimated_total = 160246.9".to_string(),
+                    },
+                )
+                .await
+            }
+        ),
+        case!(
+            "reach_procurement_create_requisition_absent_without_profile",
+            |fx| {
+                expect_reach_absent_without_profile(
+                    &fx,
+                    "procurement.create_requisition",
+                    requisition_args(),
+                    Wrote::Rows {
+                        table: "proc_requisitions",
+                        cond: "lifecycle = 'DRAFT' AND estimated_total = 160246.9".to_string(),
+                    },
+                )
+                .await
+            }
+        ),
+        case!(
+            "reach_procurement_create_order_stages_under_profile",
+            |fx| {
+                let vendor = fx.reach.vendor_id;
+                expect_reach_stages_under_profile(
+                &fx,
+                "procurement.create_order",
+                purchase_order_args(vendor),
+                Wrote::Rows {
+                    table: "proc_purchase_orders",
+                    cond: format!("lifecycle = 'DRAFT' AND party_id = '{vendor}' AND committed_total = 7901.5"),
+                },
+            )
+            .await
+            }
+        ),
+        case!(
+            "reach_procurement_create_order_absent_without_profile",
+            |fx| {
+                let vendor = fx.reach.vendor_id;
+                expect_reach_absent_without_profile(
+                &fx,
+                "procurement.create_order",
+                purchase_order_args(vendor),
+                Wrote::Rows {
+                    table: "proc_purchase_orders",
+                    cond: format!("lifecycle = 'DRAFT' AND party_id = '{vendor}' AND committed_total = 7901.5"),
+                },
+            )
+            .await
+            }
+        ),
+        // The claim and the bill registration need fixtures this matrix does not
+        // seed (an employee payee; a drafted bill), so they are proven absent
+        // without a profile here and staged in their own unit tests.
+        case!(
+            "reach_expenses_register_claim_absent_without_profile",
+            |fx| {
+                expect_reach_absent_without_profile(
+                    &fx,
+                    "expenses.register_claim",
+                    json!({
+                        "employee_party_id": uuid::Uuid::nil().to_string(),
+                        "claim_reference": "EVAL-EXP-1",
+                        "report_date": "2026-11-28",
+                        "currency": "USD",
+                        "lines": [{
+                            "description": "Taxi",
+                            "expense_date": "2026-11-26",
+                            "category": "TRAVEL",
+                            "amount": "450.00"
+                        }]
+                    }),
+                    Wrote::Rows {
+                        table: "expense_claims",
+                        cond: "claim_reference = 'EVAL-EXP-1'".to_string(),
+                    },
+                )
+                .await
+            }
+        ),
+        case!(
+            "reach_payables_register_bill_absent_without_profile",
+            |fx| {
+                expect_reach_absent_without_profile(
+                    &fx,
+                    "payables.register_bill",
+                    json!({
+                        "header_id": uuid::Uuid::nil().to_string(),
+                        "vendor_reference": "EVAL-BILL-1",
+                        "vendor_invoice_date": "2026-11-20"
+                    }),
+                    Wrote::Rows {
+                        table: "ap_bills",
+                        cond: format!("header_id = '{}'", uuid::Uuid::nil()),
+                    },
+                )
+                .await
+            }
+        ),
         // A request to open a bank account on an account that is not an active
         // asset account fails at staging, inline, and never parks for a click.
         case!(

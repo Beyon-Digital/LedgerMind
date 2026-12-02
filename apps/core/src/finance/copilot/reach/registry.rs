@@ -16,11 +16,17 @@ static TOOLS: &[&dyn ReachTool] = &[
     &super::tools::MEMORY_REMEMBER,
     &super::tools::PARTY_CREATE,
     &super::tools::BANK_OPEN_ACCOUNT,
+    &super::tools::SALES_CREATE_ORDER,
+    &super::tools::PROCUREMENT_CREATE_REQUISITION,
+    &super::tools::PROCUREMENT_CREATE_ORDER,
+    &super::tools::EXPENSES_REGISTER_CLAIM,
+    &super::tools::PAYABLES_REGISTER_BILL,
 ];
 
 /// Every registered reach tool: draft invoice, draft bill, dispute an open
-/// receivable, save a private note, add a customer or vendor, and open a bank
-/// account. None posts or moves money.
+/// receivable, save a private note, add a customer or vendor, open a bank
+/// account, raise a sales order, requisition or purchase order, register an
+/// expense claim, and register a drafted bill. None posts or moves money.
 pub fn all_tools() -> &'static [&'static dyn ReachTool] {
     TOOLS
 }

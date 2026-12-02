@@ -6,15 +6,21 @@
 pub mod bank;
 pub mod common;
 pub mod dispute;
+pub mod expenses_payables;
 pub mod draft;
 pub mod memory_remember;
 pub mod party;
+pub mod procurement;
+pub mod sales;
 
 pub use bank::BANK_OPEN_ACCOUNT;
 pub use dispute::AR_DISPUTE_ITEM;
+pub use expenses_payables::{EXPENSES_REGISTER_CLAIM, PAYABLES_REGISTER_BILL};
 pub use draft::{AP_DRAFT_BILL, AR_DRAFT_INVOICE};
 pub use memory_remember::MEMORY_REMEMBER;
 pub use party::PARTY_CREATE;
+pub use procurement::{PROCUREMENT_CREATE_ORDER, PROCUREMENT_CREATE_REQUISITION};
+pub use sales::SALES_CREATE_ORDER;
 
 #[cfg(test)]
 mod tests {

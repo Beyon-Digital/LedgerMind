@@ -50,6 +50,17 @@ On the owner's instruction ("first batch", in answer to a proposal naming these 
 
 Neither posts a journal or moves money. A new general chat profile, `agent.copilot`, carries these tools (and the existing draft, dispute and note tools) for Agent-mode chats; it is a chat profile only, not a command, and a service principal never runs as it. Agent-mode chats from the web and mobile apps name it when they start a run; a run that names no profile still carries no reach tools. The reviewed list of offered operations is pinned in `api/v2/reach_coverage.rs`; any further operation needs its own row here or a new addendum.
 
+### Amendment, 2 December 2026 (second batch): creation tools for orders, claims and bills
+
+On the owner's instruction to implement the remaining tools together, five more operations move to `OFFER`, each a `Review::Always`, creation-only, non-posting reach tool in the `agent.copilot` grant (the bill tool sits in its own group so an autonomous document run is never offered it). A person approves every call, and each preview shows names, totals and the reference, never ids:
+
+- `sales.create_order` (`sales.order.create`): a DRAFT sales order. The warehouse, stock reservation, book, tax code, unit of measure and status are never the model's; the currency may only restate the workspace's own.
+- `procurement.create_requisition` (`procurement.requisition.create`) and `procurement.create_order` (`procurement.po.create`): draft requisitions and purchase orders with no budget link, never submitted; the vendor must be active with the VENDOR role.
+- `expenses.register_claim` (`expenses.claim.register`): a draft claim for an active employee payee, paid personally, with no receipts, card or beneficiary set by the model.
+- `payables.register_bill` (`payables.bill.register`): records an existing DRAFT bill as received. The model supplies the draft's id, the vendor's invoice reference and its date; lines, amounts and payment instructions come from the draft and are never typed.
+
+Not offered, and why: `inventory.item.create` needs `entity:manage` (it binds three ledger accounts every stock movement posts against), which a reach tool must not hold. Update, upsert and approval operations stay out because the undo the activity log can run covers creation only. Excluded, floor and not-for-model operations (approvals, policy edits, payment release, filing a return) are unchanged and no instruction widens them without a new ADR.
+
 ## Consequences
 
 - AI writes are no longer advisory-only, and `AGENTS.md` says so. The invariant becomes: every AI write passes the policy gate and is audited before it is forwarded.

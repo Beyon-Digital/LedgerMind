@@ -120,7 +120,7 @@ expenses.card.clear	ALWAYS
 expenses.claim.cancel	ALWAYS
 expenses.claim.decide	EXCLUDE
 expenses.claim.post	ALWAYS
-expenses.claim.register	PLANNED
+expenses.claim.register	OFFER
 expenses.claim.resolve_duplicate	EXCLUDE
 expenses.claim.submit	PLANNED
 expenses.claim.sync	PLANNED
@@ -193,7 +193,7 @@ payables.allocation.reverse	ALWAYS
 payables.bill.cancel	ALWAYS
 payables.bill.decide	EXCLUDE
 payables.bill.post	ALWAYS
-payables.bill.register	PLANNED
+payables.bill.register	OFFER
 payables.bill.resolve_duplicate	EXCLUDE
 payables.bill.submit	PLANNED
 payables.open_item.close	ALWAYS
@@ -219,7 +219,7 @@ procurement.match.policy.set	EXCLUDE
 procurement.match.receive	ALWAYS
 procurement.match_tolerance	NOT_FOR_MODEL
 procurement.po.cancel	ALWAYS
-procurement.po.create	PLANNED
+procurement.po.create	OFFER
 procurement.po.decide	EXCLUDE
 procurement.po.mark_billed	EXCLUDE
 procurement.po.mark_paid	EXCLUDE
@@ -230,7 +230,7 @@ procurement.receipt.receive	ALWAYS
 procurement.receipt.record	ALWAYS
 procurement.requisition.cancel	ALWAYS
 procurement.requisition.convert	ALWAYS
-procurement.requisition.create	PLANNED
+procurement.requisition.create	OFFER
 procurement.requisition.decide	EXCLUDE
 procurement.requisition.retry_reserve	PLANNED
 procurement.requisition.submit	PLANNED
@@ -322,7 +322,7 @@ sales.delivery.return	ALWAYS
 sales.order.cancel	ALWAYS
 sales.order.close	ALWAYS
 sales.order.confirm	ALWAYS
-sales.order.create	PLANNED
+sales.order.create	OFFER
 sales.order.invoice	PLANNED
 sales.order.update	PLANNED
 simulation.scenario.apply	EXCLUDE

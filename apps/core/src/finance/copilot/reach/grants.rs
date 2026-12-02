@@ -30,7 +30,17 @@ pub static GRANTS: &[ReachGrant] = &[
     // offered tool (each still passes the same gate and needs a person's click).
     ReachGrant {
         profile_id: "agent.copilot",
-        groups: &["receivables", "payables", "directory", "banking", "memory"],
+        groups: &[
+            "receivables",
+            "payables",
+            "bills",
+            "directory",
+            "banking",
+            "sales",
+            "procurement",
+            "expenses",
+            "memory",
+        ],
         writes: true,
     },
 ];
