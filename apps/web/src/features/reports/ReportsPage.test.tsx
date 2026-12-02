@@ -149,7 +149,7 @@ it("runs a custom range and refuses an inverted one", async () => {
   expect(
     await screen.findByText("The start date must be on or before the end date."),
   ).toBeInTheDocument();
-  expect(screen.getByText("Enter a start and an end date to see this report.")).toBeInTheDocument();
+  expect(screen.getByText("Enter start and end dates")).toBeInTheDocument();
   expect(callsTo("income_statement")).toHaveLength(before);
 });
 
@@ -240,9 +240,7 @@ it("asks for payables aging from the payables read", async () => {
   handlers[`${READS}/commercial/search_parties`] = () => ok({ items: [], next_cursor: null });
   mount();
   await choose("Report", "Payables aging");
-  expect(
-    await screen.findByText("No supplier bills are outstanding as at this date."),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("No outstanding supplier bills")).toBeInTheDocument();
   expect(specOf(lastCall("ap_aging")).as_of).toBe("2026-11-18");
 });
 
@@ -283,7 +281,7 @@ it("loads a customer statement for the chosen customer and period", async () => 
     });
   mount();
   await choose("Report", "Customer statement");
-  expect(screen.getByText("Choose a customer to see their statement.")).toBeInTheDocument();
+  expect(screen.getByText("No customer selected")).toBeInTheDocument();
   expect(callsTo("customer_statement")).toHaveLength(0);
 
   const user = userEvent.setup({ advanceTimers: () => {} });
@@ -327,15 +325,13 @@ it("searches vendors for a vendor statement and clears the party when the report
   const user = userEvent.setup({ advanceTimers: () => {} });
   await user.click(screen.getByRole("combobox", { name: "Vendor" }));
   await user.click(await screen.findByText("Fenwick Supplies"));
-  expect(
-    await screen.findByText("This vendor has no activity in this period."),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("No vendor activity")).toBeInTheDocument();
   expect(calls.find((u) => u.pathname.endsWith("/search_parties"))!.searchParams.get("role")).toBe(
     "VENDOR",
   );
 
   await choose("Report", "Customer statement");
-  expect(screen.getByText("Choose a customer to see their statement.")).toBeInTheDocument();
+  expect(screen.getByText("No customer selected")).toBeInTheDocument();
 });
 
 it("shows a skeleton while loading", async () => {
@@ -354,7 +350,7 @@ it("shows a skeleton while loading", async () => {
   expect(screen.queryByRole("status")).not.toBeInTheDocument();
 });
 
-it("shows an empty state in one sentence", async () => {
+it("shows a short empty state", async () => {
   handlers[`${READS}/reporting/income_statement`] = () =>
     ok({
       revenue: section("REVENUE", [], "0.0000"),
@@ -362,7 +358,7 @@ it("shows an empty state in one sentence", async () => {
       net_income: "0.0000",
     });
   mount();
-  expect(await screen.findByText("Nothing was posted in this period.")).toBeInTheDocument();
+  expect(await screen.findByText("Nothing posted this period")).toBeInTheDocument();
   expect(screen.queryByRole("table")).not.toBeInTheDocument();
 });
 

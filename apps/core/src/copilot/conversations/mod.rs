@@ -19,6 +19,7 @@ pub mod attachments;
 pub mod context;
 pub mod dispatch;
 pub mod fanout;
+pub mod feedback;
 pub mod lane;
 pub mod prompt;
 pub mod record_context;

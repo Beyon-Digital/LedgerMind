@@ -215,6 +215,6 @@ describe("PartyBulkDialog", () => {
     ]);
     expect(Object.keys(payload).sort()).toEqual(["parties", "status"]);
     const done = await screen.findByRole("status");
-    expect(within(done).getByText(/skipped because they changed/)).toBeTruthy();
+    expect(within(done).getByText(/skipped, changed/)).toBeTruthy();
   });
 });

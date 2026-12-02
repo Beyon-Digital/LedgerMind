@@ -63,7 +63,7 @@ describe("session recovery presentation", () => {
     expect(session.retry).toHaveBeenCalledOnce();
   });
 
-  it("waits for the shared lifecycle and explains hosted code verification without an app email form", async () => {
+  it("waits for the shared lifecycle and shows no app email form", async () => {
     let complete!: () => void;
     session.pending = true;
     session.retry.mockImplementation(
@@ -76,9 +76,6 @@ describe("session recovery presentation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry secure sign-out" }));
     expect(screen.getByRole("button", { name: "Retry secure sign-out" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Continue with single sign-on" })).toBeVisible();
-    expect(
-      screen.getByText(/central identity service to send and verify an email or phone/),
-    ).toBeVisible();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     expect(session.email).not.toHaveBeenCalled();
     await act(async () => {

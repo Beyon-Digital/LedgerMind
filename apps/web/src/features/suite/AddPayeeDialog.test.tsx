@@ -145,13 +145,10 @@ describe("AddPayeeDialog vault readiness", () => {
 });
 
 describe("AddPayeeDialog", () => {
-  it("shows the helper copy, defaults the label and the bill's currency, and has one primary button", () => {
+  it("defaults the label and the bill's currency, and offers Save payee", () => {
     mount();
     expect(screen.getByLabelText(/Label/)).toHaveValue("Main account");
     expect(screen.getByRole("combobox", { name: "Currency" })).toHaveTextContent("USD");
-    expect(
-      screen.getByText("Stored encrypted. Only the last four digits are shown afterwards."),
-    ).toBeVisible();
     expect(screen.getByRole("button", { name: "Save payee" })).toBeVisible();
   });
 

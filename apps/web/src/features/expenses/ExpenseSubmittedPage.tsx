@@ -77,7 +77,6 @@ export function ExpenseSubmittedPage({ claimId }: { claimId: string }): React.JS
     <div className="lm-page">
       <PageHeader
         title="Expense submitted"
-        subtitle="The claim is waiting for review. Submitting is not reimbursement."
         actions={
           <Badge tone={LIFECYCLE_TONES[record.lifecycle] ?? "neutral"}>
             {LIFECYCLE_LABELS[record.lifecycle as ClaimLifecycle] ?? record.lifecycle}
@@ -86,7 +85,7 @@ export function ExpenseSubmittedPage({ claimId }: { claimId: string }): React.JS
       />
       <div className="lm-grid-2">
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <CardShell title="The claim" subtitle={record.claim_reference}>
+          <CardShell title="The claim">
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               {[
                 ["Reference", record.claim_reference],
@@ -137,7 +136,7 @@ export function ExpenseSubmittedPage({ claimId }: { claimId: string }): React.JS
           <CardShell title="Lines" subtitle={`${record.line_count} on the claim`}>
             {lineRows.length === 0 ? (
               <Text variant="small" color="tertiary">
-                Lines are still projecting — refresh in a moment.
+                Lines not ready yet
               </Text>
             ) : (
               lineRows.map((line) => (
@@ -163,7 +162,7 @@ export function ExpenseSubmittedPage({ claimId }: { claimId: string }): React.JS
           </CardShell>
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <CardShell title="Receipts" subtitle="Uploaded with the claim">
+          <CardShell title="Receipts">
             {receiptRows.length === 0 ? (
               <Text variant="small" color="tertiary">
                 No receipts attached.
@@ -174,9 +173,7 @@ export function ExpenseSubmittedPage({ claimId }: { claimId: string }): React.JS
                   key={receipt.receipt_id}
                   icon="file"
                   title={receipt.receipt_number ?? "Receipt"}
-                  subtitle={
-                    receipt.issued_date ? shortDate(receipt.issued_date) : "Uploaded with the claim"
-                  }
+                  subtitle={receipt.issued_date ? shortDate(receipt.issued_date) : undefined}
                   trailingTop={
                     receipt.amount ? (
                       <MoneyText
@@ -190,17 +187,9 @@ export function ExpenseSubmittedPage({ claimId }: { claimId: string }): React.JS
               ))
             )}
           </CardShell>
-          <CardShell title="What's next" subtitle="Review happens on the Expenses page">
-            <div className="lm-form">
-              <Text variant="small" color="secondary">
-                An approver approves or rejects this claim from the claims list, where you can also
-                follow what happens next.
-              </Text>
-              <div className="lm-sticky-cta">
-                <Button onClick={() => navigate("/app/tools/expenses")}>View claims</Button>
-              </div>
-            </div>
-          </CardShell>
+          <div className="lm-sticky-cta">
+            <Button onClick={() => navigate("/app/tools/expenses")}>View claims</Button>
+          </div>
         </div>
       </div>
     </div>

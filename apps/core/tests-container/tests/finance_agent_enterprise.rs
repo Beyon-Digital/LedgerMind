@@ -270,7 +270,7 @@ fn scan_automation(
 async fn profiles_are_strict_subsets() {
     let violations = validate_profiles();
     assert!(violations.is_empty(), "profile violations: {violations:?}");
-    assert_eq!(profiles().len(), 4);
+    assert_eq!(profiles().len(), 5);
     let reviewer = profile(PROFILE_CONTROLLER_REVIEWER).unwrap();
     assert_eq!(reviewer.max_effect.as_str(), "read");
     let ap = profile(PROFILE_AP_SPECIALIST).unwrap();

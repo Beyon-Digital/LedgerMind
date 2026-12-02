@@ -77,7 +77,6 @@ function DateDialog({
       </DialogTrigger>
       <DialogContent
         title="Change tax date"
-        description="Rates that start or end on a date are chosen by this date. Each line is worked out again."
         footer={
           <>
             <DialogClose asChild>

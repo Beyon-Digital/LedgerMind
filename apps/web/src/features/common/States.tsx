@@ -1,11 +1,5 @@
 import { ApiError } from "@finops/api-client";
-import {
-  Button,
-  EmptyState as SharedEmptyState,
-  Surface,
-  Text,
-  type IllustrationName,
-} from "@finops/ui";
+import { Button, EmptyState as SharedEmptyState, Surface, Text } from "@finops/ui";
 
 /** Shared padded panel — the surface card used across v2 screens
  * (radius-20, 1px border, 20px padding). */
@@ -59,11 +53,11 @@ export function recoveryKind(error: unknown): RecoveryKind | null {
 const COPY: Record<RecoveryKind, { title: string; body: string }> = {
   forbidden: {
     title: "Not allowed for your role",
-    body: "Your account doesn't have permission for this action. Ask a workspace admin if that looks wrong.",
+    body: "Ask a workspace admin if that looks wrong.",
   },
   unavailable: {
     title: "Connection unavailable",
-    body: "LedgerMind couldn't reach this part of your workspace. Try again in a moment.",
+    body: "Try again in a moment.",
   },
   offline: {
     title: "You're offline",
@@ -71,15 +65,15 @@ const COPY: Record<RecoveryKind, { title: string; body: string }> = {
   },
   validation: {
     title: "Something needs fixing",
-    body: "A field didn't pass validation. Check the highlighted values and try again.",
+    body: "Check the highlighted values and try again.",
   },
   conflict: {
     title: "Details have changed",
-    body: "The record changed since you opened it. Refresh to see the latest version.",
+    body: "Refresh to see the latest version.",
   },
   unknown: {
     title: "Checking the outcome",
-    body: "We couldn't confirm what happened. We'll check the recorded result rather than repeat the action.",
+    body: "We'll check the recorded result rather than repeat the action.",
   },
 };
 
@@ -115,16 +109,14 @@ export function EmptyState({
   title,
   body,
   action,
-  illustration,
 }: {
   title: string;
-  body: string;
+  body?: string;
   action?: React.ReactNode;
-  illustration?: IllustrationName;
 }): React.JSX.Element {
   return (
     <Card>
-      <SharedEmptyState title={title} body={body} action={action} illustration={illustration} />
+      <SharedEmptyState title={title} body={body} action={action} />
     </Card>
   );
 }

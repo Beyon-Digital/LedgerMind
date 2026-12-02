@@ -249,12 +249,26 @@ function mount() {
   );
 }
 
+const openTab = (name: string) => userEvent.click(screen.getByRole("tab", { name }));
+
 describe("TurnaroundPage", () => {
-  it("shows a loading state for every section, then each figure in words", async () => {
+  it("opens on what to reorder, one report at a time, each figure in words", async () => {
     mount();
     expect(screen.getByRole("status", { name: "Loading the reorder list" })).toBeTruthy();
-    expect(screen.getByRole("status", { name: "Loading stock turns" })).toBeTruthy();
-    expect(screen.getByRole("status", { name: "Loading stock by age" })).toBeTruthy();
+    // One report is open; the others are a tab away, not on the page.
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+      "Needs reordering",
+      "Stock turns",
+      "Order to delivery",
+      "Purchase order to receipt",
+      "Stock by age",
+    ]);
+    expect(screen.getByRole("tab", { name: "Needs reordering" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.queryByRole("status", { name: "Loading stock turns" })).toBeNull();
+    expect(screen.queryByRole("status", { name: "Loading stock by age" })).toBeNull();
 
     const list = await screen.findByRole("list", { name: "Items to reorder" });
     expect(within(list).getByText("Widget")).toBeTruthy();
@@ -266,30 +280,34 @@ describe("TurnaroundPage", () => {
       within(list).getByText("12 on hand, less 2 reserved, less 4 promised to customers."),
     ).toBeTruthy();
     expect(
-      within(list).getByText(
-        /Acme Supplies, last approved price 12\.5000 EUR each\. Lead time 7 days\./,
-      ),
+      within(list).getByText(/Acme Supplies · approved price 12\.5000 EUR · lead time 7 days/),
     ).toBeTruthy();
+    expect(screen.queryByText("0.32")).toBeNull();
 
     // The figures of the range, exact and in words.
+    await openTab("Stock turns");
     expect(await screen.findByText("0.32")).toBeTruthy();
     expect(screen.getByText("93.5 days")).toBeTruthy();
     expect(screen.getByText("300.0000")).toBeTruthy();
     expect(screen.getByText("935.0000")).toBeTruthy();
-    expect(screen.getByText(/From 2026-06-01 to 2026-06-30, 30 days/)).toBeTruthy();
+    expect(screen.getByText("2026-06-01 to 2026-06-30")).toBeTruthy();
+    expect(screen.queryByRole("list", { name: "Items to reorder" })).toBeNull();
 
     // The cycles.
+    await openTab("Order to delivery");
     expect(
       await screen.findByText(
         "4 lines, 8.8 days on average, 7 days at the median, slowest 19 days.",
       ),
     ).toBeTruthy();
-    expect(screen.getByText("7 to 10 days")).toBeTruthy();
+    await openTab("Purchase order to receipt");
+    expect(await screen.findByText("7 to 10 days")).toBeTruthy();
     expect(
       screen.getByText("2 lines, 5 days on average, 5 days at the median, slowest 8 days."),
     ).toBeTruthy();
 
     // The age of the stock, value by bucket and the item's own quantities.
+    await openTab("Stock by age");
     const byAge = await screen.findByRole("list", { name: "Stock by age" });
     expect(within(byAge).getByText(/60 EA worth/)).toBeTruthy();
     expect(screen.getAllByText("400.0000").length).toBeGreaterThan(0);
@@ -298,6 +316,22 @@ describe("TurnaroundPage", () => {
     expect(document.body.textContent).not.toMatch(/11111111|22222222|33333333|eeeeeeee/);
     // No page-level primary action: the rows offer secondary actions only.
     expect(screen.queryByRole("button", { name: /^(Save|Create)/ })).toBeNull();
+  });
+
+  it("keeps the three filters behind one disclosure that names the current choices", async () => {
+    const user = userEvent.setup();
+    mount();
+    await screen.findByRole("list", { name: "Items to reorder" });
+    expect(screen.queryByRole("combobox", { name: "Warehouse" })).toBeNull();
+    const filters = screen.getByRole("button", { name: "Filters: Last 30 days" });
+    await user.click(filters);
+    expect(screen.getByRole("combobox", { name: "Period" })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "Warehouse" })).toBeTruthy();
+    await user.click(screen.getByRole("combobox", { name: "Warehouse" }));
+    await user.click(await screen.findByRole("option", { name: "Main warehouse" }));
+    expect(
+      screen.getByRole("button", { name: "Filters: Last 30 days, Main warehouse" }),
+    ).toBeTruthy();
   });
 
   it("asks the server for the last thirty days and narrows every read by warehouse", async () => {
@@ -313,6 +347,7 @@ describe("TurnaroundPage", () => {
       "true",
     );
 
+    await user.click(screen.getByRole("button", { name: /^Filters/ }));
     await user.click(screen.getByRole("combobox", { name: "Warehouse" }));
     await user.click(await screen.findByRole("option", { name: "Main warehouse" }));
     await waitFor(() => {
@@ -350,16 +385,17 @@ describe("TurnaroundPage", () => {
     suggestions = () => ok({ items: [], exceptions: [] } satisfies ReorderSuggestions);
     aging = () => ok({ ...AGING, row_count: 0, rows: [], buckets: [] } satisfies StockAging);
     mount();
+    expect(await screen.findByText("Nothing to reorder.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Set a reorder rule" })).toBeTruthy();
+    await openTab("Stock turns");
     expect(await screen.findAllByText("Not enough activity")).toHaveLength(2);
     expect(screen.queryByText("0.00")).toBeNull();
-    expect(screen.getByText(/nothing was sold from stock in this range/)).toBeTruthy();
-    expect(screen.getByText("Nothing is at or below its reorder point.")).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Choose an item to set a reorder rule" }),
-    ).toBeTruthy();
-    expect(screen.getByText("No sales order line was completed in this range.")).toBeTruthy();
-    expect(screen.getByText("No purchase order line was completed in this range.")).toBeTruthy();
-    expect(screen.getByText("No stock is on hand, so there is nothing to age.")).toBeTruthy();
+    await openTab("Order to delivery");
+    expect(await screen.findByText("No completed sales lines.")).toBeTruthy();
+    await openTab("Purchase order to receipt");
+    expect(await screen.findByText("No completed purchase lines.")).toBeTruthy();
+    await openTab("Stock by age");
+    expect(await screen.findByText("No stock is on hand.")).toBeTruthy();
   });
 
   it("lists a rule that could not be judged, with what to do, never skipping it", async () => {
@@ -390,8 +426,9 @@ describe("TurnaroundPage", () => {
     figures = () =>
       fail ? json({ error: { message: "Figures are unavailable." } }, 500) : ok(FIGURES);
     mount();
-    const alert = await screen.findByText(/Stock turns could not be loaded/);
     expect(await screen.findByRole("list", { name: "Items to reorder" })).toBeTruthy();
+    await openTab("Stock turns");
+    const alert = await screen.findByText(/Stock turns could not be loaded/);
     fail = false;
     await userEvent.click(
       within(alert.closest("[role=alert]") as HTMLElement).getByRole("button", {
@@ -412,8 +449,7 @@ describe("TurnaroundPage", () => {
     const dialog = await screen.findByRole("dialog", { name: "New purchase order" });
     // The catalog entry of the stock item was looked up by its code.
     expect(reads("/commercial/list_catalog_items")[0]?.url.searchParams.get("q")).toBe("WID-1");
-    expect(within(dialog).getByText(/For Widget at Main warehouse\./)).toBeTruthy();
-    expect(within(dialog).getByText(/nothing is sent to the vendor/)).toBeTruthy();
+    expect(within(dialog).getByText("For Widget at Main warehouse")).toBeTruthy();
     // The vendor, the quantity, the unit and the approved price are filled in.
     expect(within(dialog).getByText("Acme Supplies")).toBeTruthy();
     expect((within(dialog).getByLabelText(/^Quantity/) as HTMLInputElement).value).toBe("24");
@@ -422,9 +458,7 @@ describe("TurnaroundPage", () => {
     expect((within(dialog).getByLabelText(/^Description/) as HTMLInputElement).value).toBe(
       "Widget",
     );
-    expect(
-      within(dialog).getByText("Tracked in stock. The stock account comes from the item."),
-    ).toBeTruthy();
+    expect(within(dialog).getByText("Tracked in stock")).toBeTruthy();
 
     await user.click(within(dialog).getByRole("button", { name: "Create order" }));
     await waitFor(() =>

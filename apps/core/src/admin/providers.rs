@@ -30,9 +30,14 @@ use super::{
     registry, sql, validate, AdminJson,
 };
 use crate::{
-    copilot::lm::{self, LMSettings},
+    copilot::{
+        lm::{self, LMSettings},
+        metering::{self, Rates},
+    },
     AppState,
 };
+use rust_decimal::Decimal;
+use std::str::FromStr;
 
 const KINDS: [&str; 3] = ["azure_openai", "openai", "mock"];
 /// Placeholder bearer for keyless local servers (Ollama, LM Studio without
@@ -46,7 +51,10 @@ pub(super) const PROVIDER_COLUMNS: &str =
     "id::text AS id, code, kind, label, endpoint, deployment, \
      api_version, model_ids, enabled, is_default, secret_hint, secret_ciphertext, \
      secret_nonce, created_at, updated_at, wire_api, preset, max_output_tokens, \
-     context_window, capabilities::text AS capabilities";
+     context_window, capabilities::text AS capabilities, \
+     input_credits_per_1k::text AS input_credits_per_1k, \
+     output_credits_per_1k::text AS output_credits_per_1k, \
+     credit_multiplier::text AS credit_multiplier";
 
 /// One `ai_providers` row. Deliberately has no derived `Debug`: it carries
 /// ciphertext.
@@ -71,6 +79,8 @@ pub struct ProviderRow {
     pub(super) max_output_tokens: Option<i32>,
     pub(super) context_window: Option<i32>,
     pub(super) capabilities: lm::ProviderCapabilities,
+    /// What a call costs in AI credits (see `copilot::metering`).
+    pub(super) rates: Rates,
 }
 
 impl std::fmt::Debug for ProviderRow {
@@ -114,6 +124,11 @@ impl ProviderRow {
                 let raw: String = sql::get(row, "capabilities")?;
                 serde_json::from_str(&raw).unwrap_or_default()
             },
+            rates: Rates {
+                input_per_1k: decimal_opt(row, "input_credits_per_1k")?,
+                output_per_1k: decimal_opt(row, "output_credits_per_1k")?,
+                multiplier: decimal_opt(row, "credit_multiplier")?.unwrap_or(Decimal::ONE),
+            },
         })
     }
 
@@ -137,6 +152,9 @@ impl ProviderRow {
             "max_output_tokens": self.max_output_tokens,
             "context_window": self.context_window,
             "capabilities": self.capabilities,
+            "input_credits_per_1k": self.rates.input_per_1k.map(|r| r.normalize().to_string()),
+            "output_credits_per_1k": self.rates.output_per_1k.map(|r| r.normalize().to_string()),
+            "credit_multiplier": self.rates.multiplier.normalize().to_string(),
             "created_at": crate::render::format_utc_isoformat(self.created_at),
             "updated_at": crate::render::format_utc_isoformat(self.updated_at),
         })
@@ -168,6 +186,48 @@ pub(super) async fn fetch_row<C: ConnectionTrait>(
     id: Uuid,
 ) -> Result<ProviderRow, AdminError> {
     fetch(conn, id, false).await
+}
+
+/// A nullable `NUMERIC` column selected as text.
+fn decimal_opt(row: &sea_orm::QueryResult, column: &str) -> Result<Option<Decimal>, AdminError> {
+    let raw: Option<String> = sql::get(row, column)?;
+    match raw {
+        None => Ok(None),
+        Some(text) => Decimal::from_str(text.trim())
+            .map(Some)
+            .map_err(|e| AdminError::Internal(format!("bad numeric in {column}: {e}"))),
+    }
+}
+
+/// Validate a provider's credit pricing: each rate is a non-negative decimal
+/// string (blank or absent means "no rate"), the multiplier is in (0, 1000]
+/// and defaults to 1. Strings only, so no binary float ever enters.
+pub fn validate_credit_rates(
+    input: Option<&str>,
+    output: Option<&str>,
+    multiplier: Option<&str>,
+) -> Result<Rates, AdminError> {
+    let rate = |field: &str, raw: Option<&str>| -> Result<Option<Decimal>, AdminError> {
+        match raw.map(str::trim).filter(|v| !v.is_empty()) {
+            None => Ok(None),
+            Some(text) => metering::parse_rate(field, text)
+                .map(Some)
+                .map_err(AdminError::invalid),
+        }
+    };
+    let multiplier = match multiplier.map(str::trim).filter(|v| !v.is_empty()) {
+        None => Decimal::ONE,
+        Some(text) => metering::parse_multiplier(text).map_err(AdminError::invalid)?,
+    };
+    Ok(Rates {
+        input_per_1k: rate("input_credits_per_1k", input)?,
+        output_per_1k: rate("output_credits_per_1k", output)?,
+        multiplier,
+    })
+}
+
+fn rate_text(rate: Option<Decimal>) -> Option<String> {
+    rate.map(|r| r.normalize().to_string())
 }
 
 // --- input validation --------------------------------------------------------
@@ -634,6 +694,15 @@ pub struct CreateProvider {
     /// What the provider supports; unset flags keep their defaults.
     #[serde(default)]
     capabilities: Option<lm::ProviderCapabilities>,
+    /// Credits per 1,000 prompt tokens, a decimal string; unset means unpriced.
+    #[serde(default)]
+    input_credits_per_1k: Option<String>,
+    /// Credits per 1,000 completion tokens, a decimal string.
+    #[serde(default)]
+    output_credits_per_1k: Option<String>,
+    /// Multiplies the whole cost; a decimal string, default "1".
+    #[serde(default)]
+    credit_multiplier: Option<String>,
 }
 
 /// `POST /ai/providers`
@@ -669,6 +738,11 @@ pub async fn create(
     let (max_output_tokens, context_window) =
         validate_limits(body.max_output_tokens, body.context_window)?;
     let capabilities = body.capabilities.unwrap_or_default();
+    let rates = validate_credit_rates(
+        body.input_credits_per_1k.as_deref(),
+        body.output_credits_per_1k.as_deref(),
+        body.credit_multiplier.as_deref(),
+    )?;
     let enabled = body.enabled.unwrap_or(true);
     let id = Uuid::new_v4();
     // Fail closed before touching the database when a key is supplied but
@@ -705,9 +779,10 @@ pub async fn create(
         "INSERT INTO global_catalog.ai_providers \
          (id, code, kind, label, endpoint, deployment, api_version, model_ids, enabled, \
           secret_ciphertext, secret_nonce, secret_hint, wire_api, preset, \
-          max_output_tokens, context_window, capabilities) \
+          max_output_tokens, context_window, capabilities, input_credits_per_1k, \
+          output_credits_per_1k, credit_multiplier) \
          VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8::text[], $9, $10, $11, $12, $13, $14, \
-                 $15, $16, $17::jsonb)",
+                 $15, $16, $17::jsonb, $18::numeric, $19::numeric, $20::numeric)",
         vec![
             Value::from(id.to_string()),
             Value::from(code.clone()),
@@ -726,6 +801,9 @@ pub async fn create(
             Value::from(max_output_tokens),
             Value::from(context_window),
             Value::from(serde_json::to_string(&capabilities).unwrap_or_else(|_| "{}".into())),
+            Value::from(rate_text(rates.input_per_1k)),
+            Value::from(rate_text(rates.output_per_1k)),
+            Value::from(rates.multiplier.to_string()),
         ],
     ))
     .await?;
@@ -748,6 +826,9 @@ pub async fn create(
             "max_output_tokens": max_output_tokens,
             "context_window": context_window,
             "capabilities": capabilities,
+            "input_credits_per_1k": rate_text(rates.input_per_1k),
+            "output_credits_per_1k": rate_text(rates.output_per_1k),
+            "credit_multiplier": rates.multiplier.normalize().to_string(),
             "key_stored": sealed.is_some(),
         }),
     )
@@ -802,6 +883,13 @@ pub struct UpdateProvider {
     context_window: Option<Option<i32>>,
     #[serde(default)]
     capabilities: Option<lm::ProviderCapabilities>,
+    /// `null` clears the rate (the provider becomes unpriced on that side).
+    #[serde(default, deserialize_with = "present")]
+    input_credits_per_1k: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    output_credits_per_1k: Option<Option<String>>,
+    #[serde(default)]
+    credit_multiplier: Option<String>,
 }
 
 /// `PATCH /ai/providers/{id}`
@@ -893,6 +981,21 @@ pub async fn update(
         },
     )?;
     let capabilities = body.capabilities.unwrap_or(current.capabilities);
+    let rates = {
+        let input = match &body.input_credits_per_1k {
+            Some(value) => value.clone(),
+            None => rate_text(current.rates.input_per_1k),
+        };
+        let output = match &body.output_credits_per_1k {
+            Some(value) => value.clone(),
+            None => rate_text(current.rates.output_per_1k),
+        };
+        let multiplier = match &body.credit_multiplier {
+            Some(value) => Some(value.clone()),
+            None => Some(current.rates.multiplier.normalize().to_string()),
+        };
+        validate_credit_rates(input.as_deref(), output.as_deref(), multiplier.as_deref())?
+    };
 
     // The default provider is live: refuse an edit that would leave it unable
     // to build, before anything is written.
@@ -932,7 +1035,9 @@ pub async fn update(
         "UPDATE global_catalog.ai_providers SET label = $2, endpoint = $3, deployment = $4, \
          api_version = $5, model_ids = $6::text[], enabled = $7, wire_api = $8, \
          preset = $9, max_output_tokens = $10, context_window = $11, \
-         capabilities = $12::jsonb, updated_at = NOW() \
+         capabilities = $12::jsonb, input_credits_per_1k = $13::numeric, \
+         output_credits_per_1k = $14::numeric, credit_multiplier = $15::numeric, \
+         updated_at = NOW() \
          WHERE id = $1::uuid",
         vec![
             Value::from(provider_id.to_string()),
@@ -947,6 +1052,9 @@ pub async fn update(
             Value::from(max_output_tokens),
             Value::from(context_window),
             Value::from(serde_json::to_string(&capabilities).unwrap_or_else(|_| "{}".into())),
+            Value::from(rate_text(rates.input_per_1k)),
+            Value::from(rate_text(rates.output_per_1k)),
+            Value::from(rates.multiplier.to_string()),
         ],
     ))
     .await?;
@@ -982,6 +1090,9 @@ pub async fn update(
             "max_output_tokens": max_output_tokens,
             "context_window": context_window,
             "capabilities": capabilities,
+            "input_credits_per_1k": rate_text(rates.input_per_1k),
+            "output_credits_per_1k": rate_text(rates.output_per_1k),
+            "credit_multiplier": rates.multiplier.normalize().to_string(),
             "key_replaced": sealed.is_some(),
         }),
     )
@@ -1354,6 +1465,7 @@ mod tests {
             preset: None,
             max_output_tokens: None,
             context_window: None,
+            rates: Rates::UNPRICED,
             capabilities: lm::ProviderCapabilities::default(),
         };
         let (settings, secret) = settings_from_row(&row).unwrap();
@@ -1399,6 +1511,7 @@ mod tests {
             preset: Some("azure-openai".into()),
             max_output_tokens: Some(8192),
             context_window: Some(128_000),
+            rates: Rates::UNPRICED,
             capabilities: lm::ProviderCapabilities {
                 vision: Some(true),
                 ..Default::default()
@@ -1453,6 +1566,7 @@ mod tests {
             preset: None,
             max_output_tokens: Some(16_000),
             context_window: Some(200_000),
+            rates: Rates::UNPRICED,
             capabilities: lm::ProviderCapabilities {
                 vision: Some(true),
                 documents: Some(true),
@@ -1660,5 +1774,37 @@ mod tests {
         assert!(matches!(clear.preset, Some(None)));
         let absent: UpdateProvider = serde_json::from_str(r#"{"label":"x"}"#).unwrap();
         assert!(absent.preset.is_none() && absent.wire_api.is_none());
+    }
+    #[test]
+    fn credit_rates_validate_decimal_strings_and_default_the_multiplier() {
+        let unpriced = validate_credit_rates(None, None, None).unwrap();
+        assert!(!unpriced.priced());
+        assert_eq!(unpriced.multiplier, Decimal::ONE);
+        let blank = validate_credit_rates(Some(" "), Some(""), Some("")).unwrap();
+        assert!(!blank.priced());
+
+        let priced = validate_credit_rates(Some("2.5"), Some("10"), Some("1.25")).unwrap();
+        assert_eq!(priced.input_per_1k, Some(Decimal::from_str("2.5").unwrap()));
+        assert_eq!(priced.output_per_1k, Some(Decimal::from(10)));
+        assert_eq!(priced.multiplier, Decimal::from_str("1.25").unwrap());
+        // One side alone is enough to be priced.
+        assert!(validate_credit_rates(Some("0"), None, None)
+            .unwrap()
+            .priced());
+
+        for (input, output, multiplier) in [
+            (Some("-1"), None, None),
+            (None, Some("1e3"), None),
+            (Some("1000000.5"), None, None),
+            (None, None, Some("0")),
+            (None, None, Some("1000.01")),
+            (None, None, Some("-2")),
+            (None, None, Some("abc")),
+        ] {
+            assert!(
+                validate_credit_rates(input, output, multiplier).is_err(),
+                "{input:?} {output:?} {multiplier:?}"
+            );
+        }
     }
 }

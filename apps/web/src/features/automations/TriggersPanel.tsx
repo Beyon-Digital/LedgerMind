@@ -1,9 +1,10 @@
-//! "Work the AI starts by itself": the three triggers, each with its state in
+//! "Automatic AI tasks": the three triggers, each with its state in
 //! words, who it acts as, today's count against its cap, and one button to turn
 //! it on or pause it. Whatever a trigger drafts waits for a person's approval.
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Pause, Play } from "lucide-react";
 
 import { Badge, Button, InlineError, Skeleton } from "@finops/ui/primitives";
 
@@ -78,11 +79,8 @@ export function TriggersPanel(): React.JSX.Element {
     <section aria-labelledby="triggers-heading" className="flex flex-col gap-4">
       <div className="flex flex-col gap-1">
         <h2 id="triggers-heading" className="text-xl font-semibold text-text">
-          Work the AI starts by itself
+          Automatic AI tasks
         </h2>
-        <p className="max-w-prose-spec text-sm text-text-2">
-          Each one acts as the person who turns it on, and only while they can still do the work.
-        </p>
       </div>
 
       <p role="status" className="sr-only">
@@ -129,19 +127,16 @@ export function TriggersPanel(): React.JSX.Element {
                       {STATUS_LABEL[status]}
                     </Badge>
                   </p>
-                  <p className="text-sm text-text-2">{def.body}</p>
                   <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-3">
                     {person ? <span>Acts as {person}</span> : null}
-                    <span className="tabular-nums">
-                      {runsToday(row)} of {dailyCap(row, def)} today
-                    </span>
-                    <span>{def.promise}</span>
+                    {runsToday(row) > 0 ? (
+                      <span className="tabular-nums">
+                        {runsToday(row)} of {dailyCap(row, def)} today
+                      </span>
+                    ) : null}
                   </p>
                   {status === "limit_reached" ? (
-                    <p className="text-sm text-text-2">
-                      The last one reached its lifetime run limit and starts no new runs. Turning it
-                      on sets up a new one.
-                    </p>
+                    <p className="text-sm text-text-2">Run limit reached. Turn on to restart.</p>
                   ) : null}
                 </div>
                 {status === "on" ? (
@@ -151,6 +146,7 @@ export function TriggersPanel(): React.JSX.Element {
                     aria-label={`Pause ${def.title}`}
                     onClick={() => change.mutate({ def, rows, to: "paused" })}
                   >
+                    <Pause aria-hidden="true" />
                     {pending ? "Pausing…" : "Pause"}
                   </Button>
                 ) : (
@@ -160,6 +156,7 @@ export function TriggersPanel(): React.JSX.Element {
                     aria-label={`Turn on ${def.title}`}
                     onClick={() => change.mutate({ def, rows, to: "on" })}
                   >
+                    <Play aria-hidden="true" />
                     {pending ? "Turning on…" : "Turn on"}
                   </Button>
                 )}

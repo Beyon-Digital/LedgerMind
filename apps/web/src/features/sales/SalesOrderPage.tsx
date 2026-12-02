@@ -6,6 +6,7 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { FilePlus, Truck } from "lucide-react";
 import { PageHeader } from "@finops/ui";
 import { Button, EmptyState, InlineError, Skeleton } from "@finops/ui/primitives";
 
@@ -35,7 +36,7 @@ import {
   type SalesLineRow,
   type SalesOrderDetail,
 } from "./salesApi";
-import { canReturn, deliveryProgress, lifecycleView, orderActions, withUnit } from "./salesModel";
+import { canReturn, deliveryProgress, orderActions, withUnit } from "./salesModel";
 import { SALES_PATH, invoicePath } from "./salesPaths";
 import { formatQty, parseDec } from "../inventory/decimal";
 
@@ -168,16 +169,10 @@ export function SalesOrderPage({ id }: { id: string }): React.JSX.Element {
     staleTime: stale.accounts,
     queryFn: ({ signal }) => getSalesOrder(id, { signal }),
   });
-  const back = (
-    <Button variant="ghost" onClick={() => navigate(SALES_PATH)}>
-      All orders
-    </Button>
-  );
-
   if (order.isPending) {
     return (
       <div className="lm-page">
-        <PageHeader title="Sales order" actions={back} />
+        <PageHeader title="Sales order" />
         <div className="mt-4 max-w-app px-2">
           <SectionSkeleton label="Loading the order" />
         </div>
@@ -187,7 +182,7 @@ export function SalesOrderPage({ id }: { id: string }): React.JSX.Element {
   if (order.error) {
     return (
       <div className="lm-page">
-        <PageHeader title="Sales order" actions={back} />
+        <PageHeader title="Sales order" />
         <div className="mt-4 px-2">
           <SectionError message={queryError(order.error)} onRetry={() => void order.refetch()} />
         </div>
@@ -197,10 +192,10 @@ export function SalesOrderPage({ id }: { id: string }): React.JSX.Element {
   if (!order.data) {
     return (
       <div className="lm-page">
-        <PageHeader title="Sales order" actions={back} />
+        <PageHeader title="Sales order" />
         <div className="mt-4 px-2">
           <EmptyState
-            message="This order could not be found. It may belong to another workspace."
+            message="Order not found."
             action={
               <Button variant="primary" onClick={() => navigate(SALES_PATH)}>
                 Go to sales
@@ -211,16 +206,10 @@ export function SalesOrderPage({ id }: { id: string }): React.JSX.Element {
       </div>
     );
   }
-  return <OrderView po={order.data} back={back} />;
+  return <OrderView po={order.data} />;
 }
 
-function OrderView({
-  po,
-  back,
-}: {
-  po: SalesOrderDetail;
-  back: React.JSX.Element;
-}): React.JSX.Element {
+function OrderView({ po }: { po: SalesOrderDetail }): React.JSX.Element {
   const id = po.sales_order_id;
   const deliveries = useQuery({
     queryKey: salesKeys.deliveries(id),
@@ -236,7 +225,6 @@ function OrderView({
   const confirm = useConfirmOrder(po, setNotice);
   const invoice = useDraftInvoice(id, (headerId) => navigate(invoicePath(headerId)));
 
-  const view = lifecycleView(po.lifecycle);
   const lines = po.lines;
   const actions = orderActions(po.lifecycle, lines);
   const customer = po.customer_name ?? "Customer";
@@ -265,11 +253,7 @@ function OrderView({
 
   return (
     <div className="lm-page">
-      <PageHeader
-        title={title}
-        subtitle={`Sales order · created ${fmtDate(po.created_at)}`}
-        actions={back}
-      />
+      <PageHeader title={title} subtitle={`Created ${fmtDate(po.created_at)}`} />
       <div className="mt-4 flex max-w-app flex-col gap-8 px-2">
         <section aria-label="Order summary" className="flex flex-col gap-4">
           <dl className="m-0 grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -330,13 +314,12 @@ function OrderView({
                 <dt className="text-xs text-text-3">Warehouse</dt>
                 <dd className="m-0 text-sm text-text">
                   {po.warehouse_name}
-                  {po.reserve_stock ? " · stock is reserved here" : ""}
+                  {po.reserve_stock ? " · stock reserved" : ""}
                 </dd>
               </div>
             ) : null}
           </dl>
           {po.memo ? <p className="m-0 max-w-prose-spec text-sm text-text-2">{po.memo}</p> : null}
-          <p className="m-0 max-w-prose-spec text-sm text-text-2">{view.summary}</p>
           {notice ? <MovementNotice message={notice} onDismiss={() => setNotice(null)} /> : null}
           {anyAction ? (
             <div className="flex flex-wrap items-center gap-2">
@@ -355,6 +338,7 @@ function OrderView({
                   disabled={busy}
                   onClick={() => setDelivering(true)}
                 >
+                  <Truck aria-hidden="true" />
                   Deliver goods
                 </Button>
               ) : null}
@@ -364,6 +348,7 @@ function OrderView({
                   disabled={busy}
                   onClick={invoice.start}
                 >
+                  <FilePlus aria-hidden="true" />
                   {invoice.pending ? "Drafting…" : "Draft invoice"}
                 </Button>
               ) : null}
@@ -410,7 +395,7 @@ function OrderView({
               onRetry={() => void deliveries.refetch()}
             />
           ) : (deliveries.data ?? []).length === 0 ? (
-            <EmptyState message="Nothing has been delivered against this order yet." />
+            <EmptyState message="No deliveries yet." />
           ) : (
             <DeliveryList
               deliveries={deliveries.data ?? []}

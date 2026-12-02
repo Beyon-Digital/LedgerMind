@@ -4,10 +4,13 @@
 //! comes from `list_allocations_for_item` — authoritative, never summed.
 
 import { useQuery } from "@tanstack/react-query";
+import { FileCheck, Receipt } from "lucide-react";
 
-import { Button, DataCard, ErrorState, PageHeader, Text } from "@finops/ui";
+import { DataCard, ErrorState, PageHeader, Text } from "@finops/ui";
 
 import { useCopilotRecord } from "../../app/copilot-context";
+import { HeaderAction } from "../../app/HeaderAction";
+import { useViewport } from "../../app/viewport";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate } from "../../lib/ui-hooks";
@@ -69,6 +72,7 @@ export function InvoiceDetailPage({
     queryFn: ({ signal }) => listCommercialContacts("CUSTOMER", { signal }),
   });
 
+  const { compact } = useViewport();
   // Copilot can be asked about this invoice once it has loaded (requirement 7.3).
   useCopilotRecord(
     headerQuery.data
@@ -113,34 +117,39 @@ export function InvoiceDetailPage({
         subtitle={`${partyName(contactsQuery.data, header.party_id)} · ${header.currency}`}
         actions={
           <>
-            <StatusPill label={badge.label} tone={badge.tone} />
-            <span className="lm-no-print flex flex-wrap items-center gap-2">
-              {state === "draft" ? (
-                <Button
-                  icon="check"
-                  onClick={() => navigate(`/app/money/invoices/${headerId}/review`)}
-                >
-                  Review & issue
-                </Button>
-              ) : null}
-              {(state === "issued-unpaid" || state === "part-paid") && item ? (
-                <Button
-                  icon="receipt"
-                  onClick={() => navigate(`/app/money/receipts/new/${item.open_item_id}`)}
-                >
-                  Record payment
-                </Button>
-              ) : null}
-              {isIssued ? (
-                <>
-                  <PrintInvoiceButton />
-                  <InvoiceChangeDialog tenant={tenant} header={header} />
-                </>
-              ) : null}
-            </span>
+            {compact ? null : <StatusPill label={badge.label} tone={badge.tone} />}
+            {state === "draft" ? (
+              <HeaderAction
+                icon={FileCheck}
+                label="Review & issue"
+                primary
+                onClick={() => navigate(`/app/money/invoices/${headerId}/review`)}
+              />
+            ) : null}
+            {(state === "issued-unpaid" || state === "part-paid") && item ? (
+              <HeaderAction
+                icon={Receipt}
+                label="Record payment"
+                primary
+                onClick={() => navigate(`/app/money/receipts/new/${item.open_item_id}`)}
+              />
+            ) : null}
+            {isIssued ? (
+              <>
+                <PrintInvoiceButton inHeader />
+                <InvoiceChangeDialog tenant={tenant} header={header} />
+              </>
+            ) : null}
           </>
         }
       />
+
+      {/* A phone's header has no room for the status beside the actions. */}
+      {compact ? (
+        <div>
+          <StatusPill label={badge.label} tone={badge.tone} />
+        </div>
+      ) : null}
 
       <div className="lm-grid-2">
         <DataCard title="Invoice">
@@ -233,10 +242,10 @@ export function InvoiceDetailPage({
           ) : header.status === "ISSUED" ? (
             <LaneNotice tone="warning">
               {itemQuery.isLoading
-                ? "Loading payment status…"
+                ? "Loading…"
                 : itemQuery.isError
                   ? `Payment status unavailable — ${queryError(itemQuery.error)}`
-                  : "No receivable found for this invoice yet — try refreshing."}
+                  : "No receivable yet"}
             </LaneNotice>
           ) : null}
 
@@ -304,12 +313,6 @@ export function InvoiceDetailPage({
           <InvoiceDeliveryPanel headerId={headerId} />
         </div>
       ) : null}
-
-      <div className="lm-no-print">
-        <Button variant="ghost" icon="chevron-down" onClick={() => navigate("/app/money/incoming")}>
-          Back to money in
-        </Button>
-      </div>
     </div>
   );
 }

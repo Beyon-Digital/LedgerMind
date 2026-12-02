@@ -457,10 +457,12 @@ pub fn journal(
     )?;
     let carries_tax = matches!(tax, Tax::Effect { .. });
 
-    let headline = format!(
-        "Post a journal of {} {currency} dated {date}",
-        format_money(&total_debit)
-    );
+    let total = format_money(&total_debit);
+    let headline = if date.is_empty() {
+        format!("Post a journal of {total} {currency} with no date")
+    } else {
+        format!("Post a journal of {total} {currency} dated {date}")
+    };
     let undo = if carries_tax {
         "A journal that carries tax cannot be undone in one step; correct it with a new journal."
     } else {

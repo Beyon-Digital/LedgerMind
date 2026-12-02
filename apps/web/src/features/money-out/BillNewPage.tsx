@@ -8,11 +8,12 @@
 
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, X } from "lucide-react";
+import { ClipboardList, Plus, X } from "lucide-react";
 
 import { PageHeader } from "@finops/ui";
 import {
   Button,
+  Disclosure,
   EntityPicker,
   Field,
   InlineError,
@@ -188,6 +189,8 @@ export function BillNewPage(): React.JSX.Element {
   const [filledFrom, setFilledFrom] = useState<OrderForBill | null>(null);
 
   const [submitted, setSubmitted] = useState(false);
+  /** A save found a problem in the details that start folded: open them and keep them open. */
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   /** The saved draft, once `commercial.document.draft` has succeeded. */
@@ -334,6 +337,7 @@ export function BillNewPage(): React.JSX.Element {
     setSubmitted(true);
     setNotice(null);
     if (hasErrors(errors)) {
+      if (errors.dueDate || errors.currency) setDetailsOpen(true);
       setNotice({ kind: "invalid", message: "Fix the fields marked below, then save again." });
       return;
     }
@@ -387,10 +391,7 @@ export function BillNewPage(): React.JSX.Element {
 
   return (
     <div className="lm-page">
-      <PageHeader
-        title="Enter a bill"
-        subtitle="Record a vendor invoice by hand. You review it before it goes for approval."
-      />
+      <PageHeader title="Enter a bill" />
 
       <form
         noValidate
@@ -405,16 +406,18 @@ export function BillNewPage(): React.JSX.Element {
         <section aria-label="Bill from purchase order" className="flex flex-col gap-3">
           <div>
             <Button
-              variant="secondary"
+              variant="ghost"
+              size="compact"
               disabled={disabled || locked}
               onClick={() => setPickingOrder(true)}
             >
+              <ClipboardList aria-hidden="true" />
               Bill from purchase order
             </Button>
           </div>
           {orderId != null && fromOrder.isPending ? (
             <p role="status" className="m-0 text-sm text-text-2">
-              Loading the order…
+              Loading…
             </p>
           ) : null}
           {orderId != null && fromOrder.error ? (
@@ -430,22 +433,16 @@ export function BillNewPage(): React.JSX.Element {
           {filledFrom ? (
             <p role="status" className="m-0 max-w-prose-spec text-sm text-text-2">
               {filledFrom.lines.length === 0
-                ? `Everything received on ${filledFrom.order.po_ref ? `order ${filledFrom.order.po_ref}` : "this order"} has already been billed.`
-                : `Filled in from ${filledFrom.order.po_ref ? `order ${filledFrom.order.po_ref}` : "the order"}: what was received and not yet billed, at the order's price. Change anything that differs from the vendor's invoice.`}
-              {filledFrom.lines.some((line) => line.toGrni) && !filledFrom.grni
-                ? " No goods received not invoiced account is set, so choose an account on each line."
-                : ""}
-              {filledFrom.lines.some((line) => !line.toGrni)
-                ? " Lines for goods that were not booked to goods received not invoiced have no account; choose one."
+                ? `${filledFrom.order.po_ref ? `Order ${filledFrom.order.po_ref}` : "Order"} fully billed`
+                : `Filled in from ${filledFrom.order.po_ref ? `order ${filledFrom.order.po_ref}` : "the order"}`}
+              {filledFrom.lines.some((line) => !line.toGrni || !filledFrom.grni)
+                ? " · Some lines have no account"
                 : ""}
             </p>
           ) : null}
         </section>
 
-        <section aria-labelledby="bill-new-invoice" className="flex flex-col gap-4">
-          <h2 id="bill-new-invoice" className="text-xl font-semibold text-text">
-            Invoice
-          </h2>
+        <section aria-label="Invoice" className="flex flex-col gap-4">
           <Field label="Vendor" required error={show ? errors.vendor : null}>
             {(control) => (
               <EntityPicker<PickerItem>
@@ -502,49 +499,7 @@ export function BillNewPage(): React.JSX.Element {
                 />
               )}
             </Field>
-            <Field label="Due date" help="Optional." error={show ? errors.dueDate : null}>
-              {(control) => (
-                <Input
-                  {...control}
-                  type="date"
-                  value={dueDate}
-                  disabled={disabled || locked}
-                  onChange={(event) => setDueDate(event.target.value)}
-                />
-              )}
-            </Field>
-            <Field label="Currency" required error={show ? errors.currency : null}>
-              {(control) => (
-                <Select
-                  {...control}
-                  value={effectiveCurrency}
-                  onValueChange={setCurrency}
-                  options={currencyOptions}
-                  placeholder={prefs.isLoading ? "Loading" : "Choose a currency"}
-                  disabled={disabled || locked}
-                />
-              )}
-            </Field>
           </div>
-          <PayeePicker
-            partyId={vendor?.id ?? null}
-            currency={effectiveCurrency ?? undefined}
-            value={payee}
-            onChange={setPayee}
-            disabled={disabled}
-            help="Optional. Needed before this bill can be paid."
-          />
-          <Field label="Memo" help="Optional.">
-            {(control) => (
-              <Input
-                {...control}
-                value={memo}
-                autoComplete="off"
-                disabled={disabled || locked}
-                onChange={(event) => setMemo(event.target.value)}
-              />
-            )}
-          </Field>
         </section>
 
         <section aria-labelledby="bill-new-lines" className="flex flex-col gap-4">
@@ -561,20 +516,6 @@ export function BillNewPage(): React.JSX.Element {
                   aria-label={`Line ${index + 1}`}
                   className="flex flex-col gap-3 border-b border-border py-4 first:pt-0"
                 >
-                  <ItemPicker
-                    value={line.catalogItem ?? null}
-                    disabled={disabled || locked}
-                    onChange={(choice) => {
-                      const price = choice && currency ? priceFor(choice.item, currency) : null;
-                      updateLine(line.rowId, {
-                        catalogItem: choice,
-                        ...(choice && !line.description.trim()
-                          ? { description: choice.item.label }
-                          : {}),
-                        ...(price && !line.unitPrice.trim() ? { unitPrice: trimPrice(price) } : {}),
-                      });
-                    }}
-                  />
                   <div className="flex items-end gap-2">
                     <Field
                       label="Description"
@@ -639,7 +580,7 @@ export function BillNewPage(): React.JSX.Element {
                         />
                       )}
                     </Field>
-                    <Field label="Expense account" help="Optional.">
+                    <Field label="Expense account">
                       {(control) => (
                         <EntityPicker<PickerItem>
                           {...control}
@@ -674,6 +615,74 @@ export function BillNewPage(): React.JSX.Element {
           </div>
         </section>
 
+        <Disclosure
+          key={detailsOpen ? "open" : "folded"}
+          summary="More details"
+          defaultOpen={detailsOpen}
+        >
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field label="Due date" error={show ? errors.dueDate : null}>
+              {(control) => (
+                <Input
+                  {...control}
+                  type="date"
+                  value={dueDate}
+                  disabled={disabled || locked}
+                  onChange={(event) => setDueDate(event.target.value)}
+                />
+              )}
+            </Field>
+            <Field label="Currency" required error={show ? errors.currency : null}>
+              {(control) => (
+                <Select
+                  {...control}
+                  value={effectiveCurrency}
+                  onValueChange={setCurrency}
+                  options={currencyOptions}
+                  placeholder={prefs.isLoading ? "Loading" : "Choose a currency"}
+                  disabled={disabled || locked}
+                />
+              )}
+            </Field>
+          </div>
+          {vendor ? (
+            <PayeePicker
+              partyId={vendor.id}
+              currency={effectiveCurrency ?? undefined}
+              value={payee}
+              onChange={setPayee}
+              disabled={disabled}
+            />
+          ) : null}
+          <Field label="Memo">
+            {(control) => (
+              <Input
+                {...control}
+                value={memo}
+                autoComplete="off"
+                disabled={disabled || locked}
+                onChange={(event) => setMemo(event.target.value)}
+              />
+            )}
+          </Field>
+          {lines.map((line, index) => (
+            <ItemPicker
+              key={line.rowId}
+              label={lines.length > 1 ? `Item for line ${index + 1}` : "Item"}
+              value={line.catalogItem ?? null}
+              disabled={disabled || locked}
+              onChange={(choice) => {
+                const price = choice && currency ? priceFor(choice.item, currency) : null;
+                updateLine(line.rowId, {
+                  catalogItem: choice,
+                  ...(choice && !line.description.trim() ? { description: choice.item.label } : {}),
+                  ...(price && !line.unitPrice.trim() ? { unitPrice: trimPrice(price) } : {}),
+                });
+              }}
+            />
+          ))}
+        </Disclosure>
+
         {taxPanel && draftId ? (
           <DraftTaxPanel tenant={tenant} headerId={draftId} onChanged={() => setNotice(null)} />
         ) : null}
@@ -688,9 +697,7 @@ export function BillNewPage(): React.JSX.Element {
             }
           />
         ) : null}
-        {noBook ? (
-          <InlineError message="This workspace has no accounting book yet, so bills can't be saved." />
-        ) : null}
+        {noBook ? <InlineError message="No accounting book yet." /> : null}
         {notice ? (
           <InlineError
             message={notice.message}
@@ -724,7 +731,7 @@ export function BillNewPage(): React.JSX.Element {
           >
             {busy ? "Saving" : saveLabel}
           </Button>
-          <Button variant="secondary" disabled={disabled} onClick={() => navigate(BILLS_PATH)}>
+          <Button variant="ghost" disabled={disabled} onClick={() => navigate(BILLS_PATH)}>
             Cancel
           </Button>
           {locked ? (

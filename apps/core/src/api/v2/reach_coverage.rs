@@ -106,8 +106,24 @@ fn only_the_reviewed_commands_are_offered() {
         .collect();
     let expected: BTreeSet<&str> = [
         "agent.memory.record",
+        "banking.account.open",
         "commercial.document.draft",
+        "close.readiness.evaluate",
+        "commercial.party.create",
+        "expenses.claim.register",
+        "expenses.claim.submit",
+        "payables.bill.register",
+        "payables.bill.submit",
+        "payables.open_item.hold",
+        "procurement.po.create",
+        "procurement.po.submit",
+        "procurement.requisition.create",
+        "procurement.requisition.submit",
         "receivables.open_item.dispute",
+        "receivables.open_item.promise",
+        "recon.candidates.generate",
+        "sales.order.create",
+        "sales.order.invoice",
     ]
     .into_iter()
     .collect();
@@ -241,24 +257,231 @@ fn offered_services_never_spawn_tasks() {
             "agent.memory.record",
             include_str!("../../finance/copilot/grounding/memory.rs"),
         ),
+        (
+            "commercial.party.create",
+            include_str!("../../finance/commercial/master_data/service.rs"),
+        ),
+        (
+            "commercial.party.create",
+            include_str!("../../finance/commercial/master_data/parties.rs"),
+        ),
+        (
+            "banking.account.open",
+            include_str!("../../finance/banking/service.rs"),
+        ),
+        (
+            "banking.account.open",
+            include_str!("../../finance/banking/accounts.rs"),
+        ),
+        (
+            "sales.order.create",
+            include_str!("../../finance/sales/service.rs"),
+        ),
+        (
+            "sales.order.create",
+            include_str!("../../finance/sales/orders.rs"),
+        ),
+        (
+            "sales.order.create",
+            include_str!("../../finance/sales/rows.rs"),
+        ),
+        (
+            "sales.order.create",
+            include_str!("../../finance/sales/digest.rs"),
+        ),
+        (
+            "procurement.requisition.create",
+            include_str!("../../finance/procurement/service.rs"),
+        ),
+        (
+            "procurement.requisition.create",
+            include_str!("../../finance/procurement/requisitions.rs"),
+        ),
+        (
+            "procurement.requisition.create",
+            include_str!("../../finance/procurement/rows.rs"),
+        ),
+        (
+            "procurement.po.create",
+            include_str!("../../finance/procurement/service.rs"),
+        ),
+        (
+            "procurement.po.create",
+            include_str!("../../finance/procurement/orders.rs"),
+        ),
+        (
+            "procurement.po.create",
+            include_str!("../../finance/procurement/rows.rs"),
+        ),
+        (
+            "expenses.claim.register",
+            include_str!("../../finance/expenses/service.rs"),
+        ),
+        (
+            "expenses.claim.register",
+            include_str!("../../finance/expenses/claims.rs"),
+        ),
+        (
+            "payables.bill.register",
+            include_str!("../../finance/payables/service.rs"),
+        ),
+        (
+            "payables.bill.register",
+            include_str!("../../finance/payables/bills.rs"),
+        ),
+        (
+            "payables.bill.submit",
+            include_str!("../../finance/payables/service.rs"),
+        ),
+        (
+            "payables.bill.submit",
+            include_str!("../../finance/payables/bills.rs"),
+        ),
+        (
+            "expenses.claim.submit",
+            include_str!("../../finance/expenses/service.rs"),
+        ),
+        (
+            "expenses.claim.submit",
+            include_str!("../../finance/expenses/claims.rs"),
+        ),
+        (
+            "receivables.open_item.promise",
+            include_str!("../../finance/receivables/service.rs"),
+        ),
+        (
+            "receivables.open_item.promise",
+            include_str!("../../finance/receivables/lifecycle.rs"),
+        ),
+        (
+            "procurement.po.submit",
+            include_str!("../../finance/procurement/service.rs"),
+        ),
+        (
+            "procurement.po.submit",
+            include_str!("../../finance/procurement/orders.rs"),
+        ),
+        (
+            "procurement.po.submit",
+            include_str!("../../finance/procurement/rows.rs"),
+        ),
+        (
+            "procurement.requisition.submit",
+            include_str!("../../finance/procurement/service.rs"),
+        ),
+        (
+            "procurement.requisition.submit",
+            include_str!("../../finance/procurement/requisitions.rs"),
+        ),
+        (
+            "procurement.requisition.submit",
+            include_str!("../../finance/procurement/rows.rs"),
+        ),
+        (
+            "sales.order.invoice",
+            include_str!("../../finance/sales/service.rs"),
+        ),
+        (
+            "sales.order.invoice",
+            include_str!("../../finance/sales/invoicing.rs"),
+        ),
+        (
+            "sales.order.invoice",
+            include_str!("../../finance/sales/orders.rs"),
+        ),
+        (
+            "sales.order.invoice",
+            include_str!("../../finance/sales/rows.rs"),
+        ),
+        (
+            "sales.order.invoice",
+            include_str!("../../finance/sales/digest.rs"),
+        ),
+        (
+            "sales.order.invoice",
+            include_str!("../../finance/commercial/documents/drafts.rs"),
+        ),
+        (
+            "recon.candidates.generate",
+            include_str!("../../finance/reconciliation/service/api.rs"),
+        ),
+        (
+            "recon.candidates.generate",
+            include_str!("../../finance/reconciliation/service/matches.rs"),
+        ),
+        (
+            "recon.candidates.generate",
+            include_str!("../../finance/reconciliation/service/sessions.rs"),
+        ),
+        (
+            "recon.candidates.generate",
+            include_str!("../../finance/reconciliation/service/rows.rs"),
+        ),
+        (
+            "recon.candidates.generate",
+            include_str!("../../finance/reconciliation/service/subjects.rs"),
+        ),
+        (
+            "recon.candidates.generate",
+            include_str!("../../finance/reconciliation/engine/generate.rs"),
+        ),
+        (
+            "close.readiness.evaluate",
+            include_str!("../../finance/close/service.rs"),
+        ),
+        (
+            "close.readiness.evaluate",
+            include_str!("../../finance/close/runs.rs"),
+        ),
+        (
+            "close.readiness.evaluate",
+            include_str!("../../finance/close/readiness.rs"),
+        ),
+        (
+            "close.readiness.evaluate",
+            include_str!("../../finance/close/checks.rs"),
+        ),
+        (
+            "close.readiness.evaluate",
+            include_str!("../../finance/close/rows.rs"),
+        ),
+        (
+            "payables.open_item.hold",
+            include_str!("../../finance/payables/service.rs"),
+        ),
+        (
+            "payables.open_item.hold",
+            include_str!("../../finance/payables/lifecycle.rs"),
+        ),
+        (
+            "payables.open_item.hold",
+            include_str!("../../finance/payables/rows.rs"),
+        ),
+        (
+            "payables.open_item.hold",
+            include_str!("../../finance/workflow/workitem.rs"),
+        ),
     ];
     for r in DECISIONS.iter().filter(|r| r.decision == Decision::Offer) {
-        let src = sources
+        // One op may name several source files (a service and the module it calls).
+        let files: Vec<&str> = sources
             .iter()
-            .find(|(op, _)| *op == r.op)
-            .unwrap_or_else(|| {
-                panic!(
-                    "{} is OFFER but has no service source registered in offered_services_never_spawn_tasks",
+            .filter(|(op, _)| *op == r.op)
+            .map(|(_, src)| *src)
+            .collect();
+        assert!(
+            !files.is_empty(),
+            "{} is OFFER but has no service source registered in offered_services_never_spawn_tasks",
+            r.op
+        );
+        for src in files {
+            for banned in ["tokio::spawn", "spawn_blocking", "JoinSet", "block_on("] {
+                assert!(
+                    !src.contains(banned),
+                    "the service behind {} uses {banned}; the act grant is task-local and would be lost",
                     r.op
-                )
-            })
-            .1;
-        for banned in ["tokio::spawn", "spawn_blocking", "JoinSet", "block_on("] {
-            assert!(
-                !src.contains(banned),
-                "the service behind {} uses {banned}; the act grant is task-local and would be lost",
-                r.op
-            );
+                );
+            }
         }
     }
 }

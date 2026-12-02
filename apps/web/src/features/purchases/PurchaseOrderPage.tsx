@@ -6,6 +6,7 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { FilePlus, PackagePlus, Undo2 } from "lucide-react";
 import { PageHeader } from "@finops/ui";
 import { Button, EmptyState, InlineError, Skeleton } from "@finops/ui/primitives";
 
@@ -24,7 +25,6 @@ import {
 import {
   billingProgress,
   eventLabel,
-  lifecycleView,
   orderActions,
   priceText,
   receiptProgress,
@@ -192,16 +192,10 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
   const [putting, setPutting] = useState<ReceiptRow | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const back = (
-    <Button variant="ghost" onClick={() => navigate(PURCHASES_PATH)}>
-      All orders
-    </Button>
-  );
-
   if (order.isPending) {
     return (
       <div className="lm-page">
-        <PageHeader title="Purchase order" actions={back} />
+        <PageHeader title="Purchase order" />
         <div className="mt-4 max-w-app px-2">
           <SectionSkeleton label="Loading the order" />
         </div>
@@ -211,7 +205,7 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
   if (order.error) {
     return (
       <div className="lm-page">
-        <PageHeader title="Purchase order" actions={back} />
+        <PageHeader title="Purchase order" />
         <div className="mt-4 px-2">
           <SectionError message={queryError(order.error)} onRetry={() => void order.refetch()} />
         </div>
@@ -222,10 +216,10 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
   if (!po) {
     return (
       <div className="lm-page">
-        <PageHeader title="Purchase order" actions={back} />
+        <PageHeader title="Purchase order" />
         <div className="mt-4 px-2">
           <EmptyState
-            message="This order could not be found. It may belong to another workspace."
+            message="Order not found."
             action={
               <Button variant="primary" onClick={() => navigate(PURCHASES_PATH)}>
                 Go to purchases
@@ -237,7 +231,6 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
     );
   }
 
-  const view = lifecycleView(po.lifecycle);
   const actions = orderActions(po.lifecycle);
   const vendor = po.vendor_name ?? "Vendor";
   const title = po.po_ref ? `Order ${po.po_ref}` : `Order to ${vendor}`;
@@ -263,11 +256,7 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
 
   return (
     <div className="lm-page">
-      <PageHeader
-        title={title}
-        subtitle={`Purchase order · created ${fmtDate(po.created_at)}`}
-        actions={back}
-      />
+      <PageHeader title={title} subtitle={`Created ${fmtDate(po.created_at)}`} />
       <div className="mt-4 flex max-w-app flex-col gap-8 px-2">
         <section aria-label="Order summary" className="flex flex-col gap-4">
           <dl className="m-0 grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -311,12 +300,9 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
               </dd>
             </div>
           </dl>
-          <p className="m-0 max-w-prose-spec text-sm text-text-2">{view.summary}</p>
           {notice ? <MovementNotice message={notice} onDismiss={() => setNotice(null)} /> : null}
           {returnBlocked ? (
-            <p className="m-0 max-w-prose-spec text-sm text-text-2">
-              A receipt below is not in stock yet. Put it into stock before returning goods.
-            </p>
+            <p className="m-0 text-sm text-text-2">Put receipts into stock before returning.</p>
           ) : null}
           {actions.submit ||
           actions.decide ||
@@ -342,11 +328,13 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
               ) : null}
               {canReceive ? (
                 <Button variant="primary" disabled={busy} onClick={() => setReceiving(true)}>
+                  <PackagePlus aria-hidden="true" />
                   Receive goods
                 </Button>
               ) : null}
               {canReturn ? (
                 <Button variant="destructive" disabled={busy} onClick={() => setReturning(true)}>
+                  <Undo2 aria-hidden="true" />
                   Return goods
                 </Button>
               ) : null}
@@ -356,6 +344,7 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
                   disabled={busy}
                   onClick={() => navigate(`${NEW_BILL_PATH}?po=${encodeURIComponent(id)}`)}
                 >
+                  <FilePlus aria-hidden="true" />
                   Enter a bill
                 </Button>
               ) : null}
@@ -396,7 +385,7 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
               onRetry={() => void receipts.refetch()}
             />
           ) : (receipts.data ?? []).length === 0 ? (
-            <EmptyState message="Nothing has been received against this order yet." />
+            <EmptyState message="No receipts yet." />
           ) : (
             <ul aria-label="Receipts" className="m-0 flex list-none flex-col p-0">
               {(receipts.data ?? []).map((receipt) => (
@@ -422,6 +411,7 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
                         variant="secondary"
                         onClick={() => setPutting(receipt)}
                       >
+                        <PackagePlus aria-hidden="true" />
                         {receipt.goods_line_count > 0 ? "Put into stock" : "Record in the books"}
                       </Button>
                     ) : null}
@@ -444,7 +434,7 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
               onRetry={() => void matches.refetch()}
             />
           ) : (matches.data ?? []).length === 0 ? (
-            <EmptyState message="No bill has been matched to this order yet." />
+            <EmptyState message="No matched bills yet." />
           ) : (
             <ul aria-label="Matches" className="m-0 flex list-none flex-col p-0">
               {(matches.data ?? []).map((match) => (

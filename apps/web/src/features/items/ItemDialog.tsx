@@ -9,6 +9,7 @@ import {
   Dialog,
   DialogClose,
   DialogContent,
+  Disclosure,
   EntityPicker,
   Field,
   InlineError,
@@ -117,7 +118,15 @@ export function ItemDialog({
   const [hsn, setHsn] = useState(item?.hsn_sac ?? "");
   const [category, setCategory] = useState(item?.tax_category ?? "");
   const firstPrice = item?.prices[0];
-  const [priceCurrency, setPriceCurrency] = useState(firstPrice?.currency ?? "INR");
+  const [chosenCurrency, setPriceCurrency] = useState<string | null>(firstPrice?.currency ?? null);
+  const priceCurrency = chosenCurrency ?? prefs.data?.base_currency ?? "INR";
+  const currencyCodes: string[] = [...CURRENCIES];
+  if (!currencyCodes.includes(priceCurrency)) currencyCodes.push(priceCurrency);
+  // What starts folded is shown at once when this item already has any of it.
+  const [detailsOpen, setDetailsOpen] = useState(
+    item !== null &&
+      Boolean(item.description || item.hsn_sac || item.tax_category || item.uom_code),
+  );
   const [price, setPrice] = useState(firstPrice ? trimPrice(firstPrice.unit_price) : "");
   const [stock, setStock] = useState<StockChoice | null>(
     item?.inv_item_id
@@ -263,7 +272,6 @@ export function ItemDialog({
       {open ? (
         <DialogContent
           title={editing ? "Edit item" : "New item"}
-          description="The tax code and category help work out tax on invoices and bills."
           footer={
             <>
               {item ? (
@@ -296,6 +304,7 @@ export function ItemDialog({
               e.stopPropagation();
               setSubmitted(true);
               setError(null);
+              if (errors.hsn || errors.category || errors.unit) setDetailsOpen(true);
               if (!invalid) save.mutate();
             }}
           >
@@ -335,89 +344,94 @@ export function ItemDialog({
                 />
               )}
             </Field>
-            <Field label="Description">
+            <Field
+              label={`Default price (${priceCurrency})`}
+              error={submitted ? errors.price : null}
+            >
               {(c) => (
-                <Textarea
+                <Input
                   {...c}
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
+                  inputMode="decimal"
+                  className="tabular-nums"
+                  value={price}
+                  onChange={(e) => setPrice(e.target.value)}
                 />
               )}
             </Field>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field
-                label={kind === "SERVICE" ? "SAC code" : "HSN code"}
-                help="4, 6 or 8 digits."
-                error={submitted ? errors.hsn : null}
-              >
+            <Disclosure
+              key={detailsOpen ? "open" : "folded"}
+              summary="More details"
+              defaultOpen={detailsOpen}
+            >
+              <Field label="Description">
                 {(c) => (
-                  <Input
+                  <Textarea
                     {...c}
-                    inputMode="numeric"
-                    className="tabular-nums"
-                    value={hsn}
-                    maxLength={8}
-                    onChange={(e) => setHsn(e.target.value)}
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
                   />
                 )}
               </Field>
-              <Field label="Tax category" error={submitted ? errors.category : null}>
-                {(c) => (
-                  <>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field
+                  label={kind === "SERVICE" ? "SAC code" : "HSN code"}
+                  error={submitted ? errors.hsn : null}
+                >
+                  {(c) => (
                     <Input
                       {...c}
-                      list="tax-category-options"
-                      value={category}
-                      maxLength={31}
-                      onChange={(e) => setCategory(e.target.value)}
+                      inputMode="numeric"
+                      className="tabular-nums"
+                      value={hsn}
+                      maxLength={8}
+                      placeholder="4/6/8 digits"
+                      onChange={(e) => setHsn(e.target.value)}
                     />
-                    <datalist id="tax-category-options">
-                      {categorySuggestions.map((s) => (
-                        <option key={s} value={s} />
-                      ))}
-                    </datalist>
-                  </>
-                )}
-              </Field>
-            </div>
-            <div className="grid gap-4 sm:grid-cols-3">
-              <Field
-                label="Unit"
-                help="For example EA or KG."
-                error={submitted ? errors.unit : null}
-              >
-                {(c) => (
-                  <Input
-                    {...c}
-                    value={uom}
-                    maxLength={31}
-                    autoCapitalize="characters"
-                    onChange={(e) => setUom(e.target.value)}
-                  />
-                )}
-              </Field>
-              <Field label="Currency">
-                {(c) => (
-                  <Select
-                    id={c.id}
-                    value={priceCurrency}
-                    onValueChange={setPriceCurrency}
-                    options={CURRENCIES.map((code) => ({ value: code, label: code }))}
-                  />
-                )}
-              </Field>
-              <Field label="Default price" error={submitted ? errors.price : null}>
-                {(c) => (
-                  <Input
-                    {...c}
-                    inputMode="decimal"
-                    className="tabular-nums"
-                    value={price}
-                    onChange={(e) => setPrice(e.target.value)}
-                  />
-                )}
-              </Field>
-            </div>
+                  )}
+                </Field>
+                <Field label="Tax category" error={submitted ? errors.category : null}>
+                  {(c) => (
+                    <>
+                      <Input
+                        {...c}
+                        list="tax-category-options"
+                        value={category}
+                        maxLength={31}
+                        onChange={(e) => setCategory(e.target.value)}
+                      />
+                      <datalist id="tax-category-options">
+                        {categorySuggestions.map((s) => (
+                          <option key={s} value={s} />
+                        ))}
+                      </datalist>
+                    </>
+                  )}
+                </Field>
+              </div>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Unit" error={submitted ? errors.unit : null}>
+                  {(c) => (
+                    <Input
+                      {...c}
+                      value={uom}
+                      maxLength={31}
+                      autoCapitalize="characters"
+                      onChange={(e) => setUom(e.target.value)}
+                    />
+                  )}
+                </Field>
+                <Field label="Currency">
+                  {(c) => (
+                    <Select
+                      id={c.id}
+                      value={priceCurrency}
+                      onValueChange={setPriceCurrency}
+                      options={currencyCodes.map((code) => ({ value: code, label: code }))}
+                    />
+                  )}
+                </Field>
+              </div>
+            </Disclosure>
             {canTrack ? (
               <div className="flex flex-col gap-4 border-t border-border pt-4">
                 <label className="flex items-center gap-2 text-sm font-medium text-text">
@@ -427,7 +441,10 @@ export function ItemDialog({
                     className="size-4"
                     checked={trackStock}
                     disabled={busy || linkRetry !== null}
-                    onChange={(e) => setTrackStock(e.target.checked)}
+                    onChange={(e) => {
+                      setTrackStock(e.target.checked);
+                      if (e.target.checked) setDetailsOpen(true);
+                    }}
                   />
                   Track stock
                 </label>
@@ -448,13 +465,11 @@ export function ItemDialog({
             ) : null}
             {kind === "GOOD" && !item?.inv_item_id && untrackableCode ? (
               <p className="m-0 border-t border-border pt-4 text-sm text-text-2">
-                This item cannot be tracked in stock because its code has lower case letters and
-                stock codes are in capitals. Create a new item with a capital letter code to track
-                stock.
+                Lowercase codes can't be tracked in stock.
               </p>
             ) : null}
             {kind === "GOOD" && editing && !tracking ? (
-              <Field label="Stock item" help="Optional. Its code must match this item's code.">
+              <Field label="Stock item">
                 {(c) => (
                   <EntityPicker
                     id={c.id}
@@ -463,7 +478,7 @@ export function ItemDialog({
                     onChange={setStock}
                     search={searchStock}
                     placeholder="Not tracked in stock"
-                    searchPlaceholder="Search stock items"
+                    searchPlaceholder="Search matching code"
                     emptyText="No stock items match."
                     clearable
                   />

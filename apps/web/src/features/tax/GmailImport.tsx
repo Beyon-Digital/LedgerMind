@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Check, Link2, Plus, RefreshCw, Search, X } from "lucide-react";
 import {
   blankGstRecord,
   gmailApi,
@@ -8,7 +9,7 @@ import {
   type GmailPart,
   type GstRecord,
 } from "@finops/api-client";
-import { Button } from "@finops/ui";
+import { Button, Disclosure } from "@finops/ui/primitives";
 import { accountingApi } from "../../lib/accounting-api";
 import { isLocalRuntime } from "../../lib/runtime-config";
 import { queryError } from "../../lib/ui-hooks";
@@ -20,7 +21,7 @@ export function GmailImport({
   period: string;
   onRecords: (records: GstRecord[]) => void;
   onBusyChange: (busy: boolean) => void;
-}): React.JSX.Element {
+}): React.JSX.Element | null {
   const [status, setStatus] = useState<{ connected: boolean; configured: boolean } | null>(null);
   const [messages, setMessages] = useState<GmailMessage[]>([]);
   const [busy, setBusy] = useState(false);
@@ -95,102 +96,90 @@ export function GmailImport({
     onRecords([record]);
     setImported((old) => new Set([...old, `${message.id}:${part.filename}`]));
   }
+  // Gmail connects only in the local desktop app, and only when it is enabled
+  // for this installation. Elsewhere there is nothing to offer, so show nothing.
+  if (!local || status?.configured === false) return null;
   return (
-    <section className="lm-gst-record" aria-label="Gmail document import">
-      <h4>Find documents in Gmail</h4>
-      <p>
-        Preview invoice emails and choose attachments to add. Gmail access is read-only. Imported
-        fields stay unreviewed.
-      </p>
-      {!local ? (
-        <p>
-          Gmail connection is currently available in the local desktop app. Upload files here to
-          continue.
-        </p>
-      ) : (
-        <>
-          {status?.configured === false && (
-            <p>
-              Gmail has not been enabled for this installation yet. Upload documents to continue.
-            </p>
-          )}
-          <div className="lm-gst-imports">
+    <Disclosure summary="Find documents in Gmail">
+      <div className="lm-gst-imports">
+        <Button
+          variant="secondary"
+          disabled={busy || !status?.configured}
+          onClick={() =>
+            void run(async () => {
+              const { authorization_url, browser_opened } = await gmailApi.connect();
+              setAuthorizationUrl(browser_opened ? "" : authorization_url);
+            })
+          }
+        >
+          <Link2 aria-hidden="true" />
+          {status?.connected ? "Reconnect Gmail" : "Connect Gmail"}
+        </Button>
+        <Button
+          variant="ghost"
+          disabled={busy}
+          onClick={() => void run(async () => setStatus(await gmailApi.status()))}
+        >
+          <RefreshCw aria-hidden="true" />
+          Check connection
+        </Button>
+        {status?.connected && (
+          <>
+            <Button variant="secondary" disabled={busy} onClick={() => void run(() => search())}>
+              <Search aria-hidden="true" />
+              Find this month’s documents
+            </Button>
             <Button
-              variant="secondary"
-              disabled={busy || !status?.configured}
+              variant="ghost"
+              disabled={busy}
               onClick={() =>
                 void run(async () => {
-                  const { authorization_url, browser_opened } = await gmailApi.connect();
-                  setAuthorizationUrl(browser_opened ? "" : authorization_url);
+                  await gmailApi.disconnect();
+                  setStatus({ configured: true, connected: false });
+                  setMessages([]);
                 })
               }
             >
-              {status?.connected ? "Reconnect Gmail" : "Connect Gmail"}
+              <X aria-hidden="true" />
+              Disconnect Gmail
             </Button>
-            <Button
-              variant="secondary"
-              disabled={busy}
-              onClick={() => void run(async () => setStatus(await gmailApi.status()))}
-            >
-              Check connection
-            </Button>
-            {status?.connected && (
-              <>
-                <Button disabled={busy} onClick={() => void run(() => search())}>
-                  Find this month’s documents
-                </Button>
+          </>
+        )}
+      </div>
+      {authorizationUrl && (
+        <a href={authorizationUrl} target="_blank" rel="noreferrer">
+          Continue with Google in your browser
+        </a>
+      )}
+      {messages.map((m) => (
+        <article key={m.id} className="lm-gst-record">
+          <strong>{gmailHeader(m, "Subject") || "Email"}</strong>
+          <p>{gmailHeader(m, "From")}</p>
+          <p>{m.snippet}</p>
+          {gmailAttachments(m.payload).map((part, i) => {
+            const done = imported.has(`${m.id}:${part.filename}`);
+            return (
+              <div key={i}>
                 <Button
                   variant="secondary"
-                  disabled={busy}
-                  onClick={() =>
-                    void run(async () => {
-                      await gmailApi.disconnect();
-                      setStatus({ configured: true, connected: false });
-                      setMessages([]);
-                    })
-                  }
+                  disabled={busy || done}
+                  onClick={() => void run(() => add(m, part))}
                 >
-                  Disconnect Gmail
+                  {done ? <Check aria-hidden="true" /> : <Plus aria-hidden="true" />}
+                  {done ? "Added" : "Add"} {part.filename}
                 </Button>
-              </>
-            )}
-          </div>
-          {authorizationUrl && (
-            <a href={authorizationUrl} target="_blank" rel="noreferrer">
-              Continue with Google in your browser
-            </a>
-          )}
-          {messages.map((m) => (
-            <article key={m.id} className="lm-gst-record">
-              <strong>{gmailHeader(m, "Subject") || "Email"}</strong>
-              <p>{gmailHeader(m, "From")}</p>
-              <p>{m.snippet}</p>
-              {gmailAttachments(m.payload).map((part, i) => (
-                <div key={i}>
-                  <Button
-                    variant="secondary"
-                    disabled={busy || imported.has(`${m.id}:${part.filename}`)}
-                    onClick={() => void run(() => add(m, part))}
-                  >
-                    {imported.has(`${m.id}:${part.filename}`) ? "Added" : "Add"} {part.filename}
-                  </Button>
-                </div>
-              ))}
-            </article>
-          ))}
-          {page && (
-            <Button
-              variant="secondary"
-              disabled={busy}
-              onClick={() => void run(() => search(page))}
-            >
-              Load more emails
-            </Button>
-          )}
-        </>
+              </div>
+            );
+          })}
+        </article>
+      ))}
+      {page && (
+        <Button variant="secondary" disabled={busy} onClick={() => void run(() => search(page))}>
+          Load more emails
+        </Button>
       )}
-      {busy && <p role="status">Working on your Gmail request…</p>}
+      {busy && <p role="status">Working…</p>}
       {error && <p role="alert">{error}</p>}
-    </section>
+    </Disclosure>
   );
 }

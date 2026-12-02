@@ -12,6 +12,9 @@ export {
   DialogTrigger,
   type DialogContentProps,
 } from "./dialog";
+export { Disclosure, type DisclosureProps } from "./disclosure";
+export { Drawer, DrawerClose, DrawerContent, type DrawerContentProps } from "./drawer";
+export { FilePicker, type FilePickerProps } from "./file-picker";
 export {
   DropdownMenu,
   DropdownMenuContent,

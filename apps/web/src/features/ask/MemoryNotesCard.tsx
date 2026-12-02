@@ -1,7 +1,7 @@
 //! "Private notes": what Copilot has saved for you, with a working Forget.
 //!
 //! Forgetting stops Copilot using a note and records a redaction. It is
-//! suppression, not erasure, and the copy says so.
+//! suppression, not erasure, and the confirm dialog says so.
 
 import { useState } from "react";
 
@@ -70,7 +70,7 @@ function ForgetButton({
       </DialogTrigger>
       <DialogContent
         title="Forget this note?"
-        description="Copilot will stop using this note. A redacted record stays in the audit trail."
+        description="Copilot stops using it. The audit record stays."
         size="sm"
         footer={
           <>
@@ -96,15 +96,9 @@ export function MemoryNotesCard(): React.JSX.Element {
 
   return (
     <section aria-labelledby="private-notes-heading" className="flex flex-col gap-3">
-      <div className="flex flex-col gap-1">
-        <h2 id="private-notes-heading" className="text-lg font-semibold text-text">
-          Private notes
-        </h2>
-        <p className="text-sm text-text-2">
-          Notes Copilot may use when you ask. They can be out of date and never override your books.
-          Forgetting stops Copilot using a note; a redacted record stays in the audit trail.
-        </p>
-      </div>
+      <h2 id="private-notes-heading" className="text-lg font-semibold text-text">
+        Private notes
+      </h2>
 
       <p role="status" className="sr-only">
         {announce}
@@ -154,7 +148,7 @@ export function MemoryNotesCard(): React.JSX.Element {
           ))}
         </ul>
       ) : (
-        <EmptyState message="Copilot hasn’t saved any notes." />
+        <EmptyState message="No notes yet." />
       )}
     </section>
   );

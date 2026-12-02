@@ -122,6 +122,7 @@ export {
 } from "./organisms/app-sidebar";
 export { TopBar, type TopBarProps } from "./organisms/top-bar";
 export { PageHeader, type PageHeaderProps } from "./organisms/page-header";
+export { PageHeaderSlotContext, type PageHeaderSlot } from "./organisms/page-header-slot";
 export {
   CardShell,
   CashFlowCard,

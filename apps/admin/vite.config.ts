@@ -5,10 +5,8 @@ import { fileURLToPath, URL } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
-// This package runs React 19 (required by Astryx) while the workspace root, apps/web
-// and packages/ui stay on React 18. npm nests React 19 under apps/admin/node_modules
-// (the same way apps/mobile does); resolving from this file pins every import, including
-// those made by hoisted packages, to that copy.
+// Resolving React from this file pins every import, including those made by hoisted
+// packages, to the one copy this package sees.
 const packageRequire = createRequire(import.meta.url);
 
 export default defineConfig({

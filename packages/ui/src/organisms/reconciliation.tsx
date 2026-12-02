@@ -28,7 +28,8 @@ export interface WorkbenchSuggestion {
   currency?: string;
 }
 
-export interface ReconciliationWorkbenchProps extends React.HTMLAttributes<HTMLDivElement> {
+export interface ReconciliationWorkbenchProps
+  extends Omit<React.HTMLAttributes<HTMLDivElement>, "onToggle"> {
   /** e.g. "12 transactions need review". */
   summary: string;
   tab: string;

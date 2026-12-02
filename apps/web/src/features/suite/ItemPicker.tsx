@@ -31,16 +31,14 @@ export function ItemPicker({
   onChange,
   disabled,
   label = "Item",
-  help = "Optional. Fills the description, unit and price.",
 }: {
   value: ItemChoice | null;
   onChange: (choice: ItemChoice | null) => void;
   disabled?: boolean;
   label?: string;
-  help?: string;
 }) {
   return (
-    <Field label={label} help={help}>
+    <Field label={label}>
       {(c) => (
         <EntityPicker
           id={c.id}

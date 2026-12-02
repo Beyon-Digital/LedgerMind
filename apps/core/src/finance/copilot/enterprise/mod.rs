@@ -77,7 +77,8 @@ pub use handlers::{register_handlers, AutomationRunHandler, EvalRunHandler};
 pub use live_adapter::*;
 pub use profiles::{
     profile, profiles, validate_profiles, AgentProfile, PrincipalClass, PROFILE_AP_SPECIALIST,
-    PROFILE_AR_SPECIALIST, PROFILE_CLOSE_ASSISTANT, PROFILE_CONTROLLER_REVIEWER, PROFILE_VERSION,
+    PROFILE_AR_SPECIALIST, PROFILE_CLOSE_ASSISTANT, PROFILE_CONTROLLER_REVIEWER, PROFILE_COPILOT,
+    PROFILE_VERSION,
 };
 pub use service::*;
 pub use types::*;

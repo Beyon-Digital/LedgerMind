@@ -233,6 +233,36 @@ fn a_long_journal_is_shortened_with_exact_totals_and_fits_the_approval_row() {
 }
 
 #[test]
+fn an_undated_journal_says_so_and_names_an_account_that_is_not_in_the_chart() {
+    let payload = json!({"description": "Advance received", "lines": [
+        {"account_number": "1200", "debit": "200000.0000", "credit": "0.0000"},
+        {"account_number": "2200", "debit": "0.0000", "credit": "200000.0000"},
+    ]});
+    let mut facts = JournalFacts::default();
+    facts.accounts.insert(
+        "1200".into(),
+        AccountFacts {
+            name: "Bank".into(),
+            balance_before: Decimal::ZERO,
+            tax_role: None,
+        },
+    );
+    let change = journal(&payload, "INR", &facts).unwrap();
+    assert_eq!(
+        change.headline,
+        "Post a journal of 200000.0000 INR with no date"
+    );
+    let Accounts::Touched { lines, .. } = &change.accounts else {
+        panic!("touched");
+    };
+    assert_eq!(lines[1].name, "account not in the chart");
+    assert!(change
+        .changes
+        .iter()
+        .all(|c| c.subject != "Accounting period"));
+}
+
+#[test]
 fn model_text_is_quoted_whole_up_to_the_largest_a_tool_accepts() {
     // The memory note's own bound is 4000 characters; the preview shows all of it.
     let note: String = "n".repeat(4000);
@@ -558,6 +588,275 @@ proptest! {
                     )
                 }
                 "memory.remember" => (json!({"summary": reason}), ToolFacts::default()),
+                "party.create" => (
+                    json!({
+                        "display_name": party,
+                        "party_kind": "ORGANIZATION",
+                        "roles": ["CUSTOMER", "VENDOR"],
+                        "email": "billing@example.com",
+                        "notes": memo,
+                    }),
+                    ToolFacts::default(),
+                ),
+                "sales.create_order" => {
+                    let mut display = serde_json::Map::new();
+                    display.insert("customer_name".into(), json!(party));
+                    display.insert("order_total".into(), json!(money));
+                    display.insert("line_count".into(), json!(1));
+                    display.insert("item_labels".into(), json!({"1": party}));
+                    (
+                        json!({
+                            "party_id": party_id,
+                            "order_date": "2026-12-02",
+                            "requested_date": "2026-12-09",
+                            "order_ref": number,
+                            "memo": memo,
+                            "lines": [{
+                                "description": memo,
+                                "quantity": "2",
+                                "unit_price": money,
+                                "discount_percent": "10",
+                                "catalog_item_id": open_item,
+                            }],
+                        }),
+                        ToolFacts {
+                            amount: Some(money.clone()),
+                            currency: Some("INR".into()),
+                            display,
+                            ..ToolFacts::default()
+                        },
+                    )
+                }
+                "procurement.create_requisition" | "procurement.create_order" => {
+                    let mut display = serde_json::Map::new();
+                    display.insert("vendor_name".into(), json!(party));
+                    display.insert("line_count".into(), json!(1));
+                    (
+                        json!({
+                            "vendor_id": party_id,
+                            "currency": "INR",
+                            "needed_by": "2027-01-05",
+                            "justification": memo,
+                            "lines": [{
+                                "description": memo,
+                                "quantity": "2",
+                                "unit_price": money,
+                                "kind": "GOODS",
+                            }],
+                        }),
+                        ToolFacts {
+                            amount: Some(money.clone()),
+                            currency: Some("INR".into()),
+                            display,
+                            ..ToolFacts::default()
+                        },
+                    )
+                }
+                "expenses.register_claim" => {
+                    let mut display = serde_json::Map::new();
+                    display.insert("employee_name".into(), json!(party));
+                    display.insert("claim_reference".into(), json!(number));
+                    display.insert("total".into(), json!(money));
+                    display.insert("line_count".into(), json!(1));
+                    (
+                        json!({
+                            "employee_party_id": party_id,
+                            "claim_reference": number,
+                            "report_date": "2026-11-28",
+                            "currency": "INR",
+                            "memo": memo,
+                            "lines": [{
+                                "description": memo,
+                                "expense_date": "2026-11-26",
+                                "category": "TRAVEL",
+                                "amount": money,
+                            }],
+                        }),
+                        ToolFacts {
+                            amount: Some(money.clone()),
+                            currency: Some("INR".into()),
+                            display,
+                            ..ToolFacts::default()
+                        },
+                    )
+                }
+                "payables.register_bill" => {
+                    let mut display = serde_json::Map::new();
+                    display.insert("vendor_name".into(), json!(party));
+                    display.insert("vendor_reference".into(), json!(number));
+                    display.insert("draft_ref".into(), json!(number));
+                    display.insert("total".into(), json!(money));
+                    display.insert("line_count".into(), json!(2));
+                    (
+                        json!({
+                            "header_id": open_item,
+                            "vendor_reference": number,
+                            "vendor_invoice_date": "2026-11-20",
+                        }),
+                        ToolFacts {
+                            amount: Some(money.clone()),
+                            currency: Some("INR".into()),
+                            display,
+                            ..ToolFacts::default()
+                        },
+                    )
+                }
+                "payables.submit_bill" => {
+                    let mut display = serde_json::Map::new();
+                    display.insert("vendor_name".into(), json!(party));
+                    display.insert("vendor_reference".into(), json!(number));
+                    display.insert("status".into(), json!("Received"));
+                    (
+                        json!({"bill_id": party_id, "accounting_date": "2026-11-30"}),
+                        ToolFacts {
+                            amount: Some(money.clone()),
+                            currency: Some("INR".into()),
+                            display,
+                            ..ToolFacts::default()
+                        },
+                    )
+                }
+                "expenses.submit_claim" => {
+                    let mut display = serde_json::Map::new();
+                    display.insert("employee_name".into(), json!(party));
+                    display.insert("claim_reference".into(), json!(number));
+                    display.insert("line_count".into(), json!(2));
+                    display.insert("status".into(), json!("Draft"));
+                    (
+                        json!({"claim_id": party_id, "accounting_date": "2026-11-30"}),
+                        ToolFacts {
+                            amount: Some(money.clone()),
+                            currency: Some("INR".into()),
+                            display,
+                            ..ToolFacts::default()
+                        },
+                    )
+                }
+                "ar.record_promise" => {
+                    let mut display = serde_json::Map::new();
+                    display.insert("document_number".into(), json!(number));
+                    display.insert("party_name".into(), json!(party));
+                    (
+                        json!({"open_item_id": open_item, "promised_date": "2026-12-15", "note": reason}),
+                        ToolFacts {
+                            amount: Some(money.clone()),
+                            currency: Some("INR".into()),
+                            display,
+                            ..ToolFacts::default()
+                        },
+                    )
+                }
+                "procurement.submit_order" => {
+                    let mut display = serde_json::Map::new();
+                    display.insert("vendor_name".into(), json!(party));
+                    display.insert("po_ref".into(), json!(number));
+                    display.insert("created_on".into(), json!("2026-11-20"));
+                    display.insert("status".into(), json!("Draft"));
+                    display.insert("line_count".into(), json!(1));
+                    display.insert("lines".into(), json!([{"description": memo, "quantity": "1", "unit_price": money}]));
+                    (
+                        json!({"order_id": party_id}),
+                        ToolFacts {
+                            amount: Some(money.clone()),
+                            currency: Some("INR".into()),
+                            display,
+                            ..ToolFacts::default()
+                        },
+                    )
+                }
+                "procurement.submit_requisition" => {
+                    let mut display = serde_json::Map::new();
+                    display.insert("vendor_name".into(), json!(party));
+                    display.insert("needed_by".into(), json!("2027-01-05"));
+                    display.insert("justification".into(), json!(reason));
+                    display.insert("created_on".into(), json!("2026-11-21"));
+                    display.insert("status".into(), json!("Draft"));
+                    display.insert("line_count".into(), json!(1));
+                    display.insert("lines".into(), json!([{"description": memo, "quantity": "1", "unit_price": money}]));
+                    (
+                        json!({"requisition_id": party_id}),
+                        ToolFacts {
+                            amount: Some(money.clone()),
+                            currency: Some("INR".into()),
+                            display,
+                            ..ToolFacts::default()
+                        },
+                    )
+                }
+                "sales.invoice_order" => {
+                    let mut display = serde_json::Map::new();
+                    display.insert("customer_name".into(), json!(party));
+                    display.insert("order_number".into(), json!(number));
+                    display.insert("invoice_total".into(), json!(money));
+                    display.insert("line_count".into(), json!(1));
+                    display.insert("lines".into(), json!([{"description": memo, "quantity": "1", "unit_price": money, "discount_percent": "0"}]));
+                    (
+                        json!({"order_id": open_item, "due_date": "2027-01-05", "memo": memo}),
+                        ToolFacts {
+                            amount: Some(money.clone()),
+                            currency: Some("INR".into()),
+                            display,
+                            ..ToolFacts::default()
+                        },
+                    )
+                }
+                "recon.find_matches" => {
+                    let mut display = serde_json::Map::new();
+                    display.insert("account".into(), json!(party));
+                    display.insert("window".into(), json!(number));
+                    (
+                        json!({"session_id": open_item}),
+                        ToolFacts {
+                            display,
+                            ..ToolFacts::default()
+                        },
+                    )
+                }
+                "close.check_readiness" => {
+                    let mut display = serde_json::Map::new();
+                    display.insert("period".into(), json!(number));
+                    display.insert("checklist".into(), json!(memo));
+                    (
+                        json!({"run_id": open_item}),
+                        ToolFacts {
+                            display,
+                            ..ToolFacts::default()
+                        },
+                    )
+                }
+                "payables.hold_payment" => {
+                    let mut display = serde_json::Map::new();
+                    display.insert("document_number".into(), json!(number));
+                    display.insert("vendor".into(), json!(party));
+                    (
+                        json!({"open_item_id": open_item, "reason": reason}),
+                        ToolFacts {
+                            amount: Some(money.clone()),
+                            currency: Some("INR".into()),
+                            display,
+                            ..ToolFacts::default()
+                        },
+                    )
+                }
+                "bank.open_account" => {
+                    let mut display = serde_json::Map::new();
+                    display.insert("ledger_account_number".into(), json!(number));
+                    display.insert("ledger_account_name".into(), json!(party));
+                    (
+                        json!({
+                            "display_name": party,
+                            "institution": memo,
+                            "currency": "INR",
+                            "last_four": "4821",
+                            "connector": "CSV",
+                            "ledger_account_id": party_id,
+                        }),
+                        ToolFacts {
+                            display,
+                            ..ToolFacts::default()
+                        },
+                    )
+                }
                 other => panic!("no generator for the reach tool {other}: add one here"),
             };
             assert_total(&tool.readable(&payload, &facts), &payload)?;

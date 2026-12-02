@@ -1,59 +1,10 @@
 /* Ledger studio: a precise working surface, with the folded ledger as its
    visual signature. Semantic colors remain reserved for actual status. */
 :root {
-  --lm-bg-base: #f3f4f8;
-  --lm-bg-subtle: #eceef5;
-  --lm-surface-primary: #ffffff;
-  --lm-surface-secondary: #f5f5fa;
-  --lm-surface-elevated: #ffffff;
-  --lm-surface-selected: #e8e3fb;
-  --lm-text-primary: #24233b;
-  --lm-text-secondary: #626276;
-  --lm-text-tertiary: #646478;
-  --lm-border-default: #e0e1eb;
-  --lm-border-strong: #89869f;
-  --lm-accent-default: #6250d8;
-  --lm-accent-strong: #5743c6;
-  --lm-accent-subtle: #eeebfc;
-  --lm-action-default: #6250d8;
-  --lm-action-pressed: #4e3ab5;
   --lm-sidebar-w: 236px;
-  --lm-studio-hero: #ebe7fb;
-  --lm-studio-line: #d6cfee;
-  --lm-shadow-sm: 0 2px 4px #24233b05;
-  --lm-shadow-md: 0 8px 28px #24233b0a;
-  --lm-shadow-lg: 0 16px 48px #24233b14;
-  --lm-shadow-xl: 0 24px 80px #24233b24;
-}
-[data-theme="dark"] {
-  --lm-bg-base: #181825;
-  --lm-bg-subtle: #202030;
-  --lm-surface-primary: #242435;
-  --lm-surface-secondary: #2b2a40;
-  --lm-surface-elevated: #303045;
-  --lm-surface-selected: #3d355b;
-  --lm-text-primary: #f0eef8;
-  --lm-text-secondary: #c1bed3;
-  --lm-text-tertiary: #b1adc5;
-  --lm-text-inverse: #181825;
-  --lm-border-default: #3d3b50;
-  --lm-border-strong: #817b9d;
-  --lm-accent-default: #bcb0ff;
-  --lm-accent-strong: #c5baff;
-  --lm-accent-subtle: #35304d;
-  --lm-action-default: #bcb0ff;
-  --lm-action-pressed: #d2caff;
-  --lm-studio-hero: #302a48;
-  --lm-studio-line: #514569;
 }
 body {
-  font-family:
-    "Avenir Next",
-    "Inter",
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    sans-serif;
+  font-family: var(--font-sans);
 }
 button,
 input,
@@ -76,7 +27,7 @@ textarea {
   background: var(--lm-bg-base);
 }
 .lm-sidebar {
-  background: var(--lm-surface-primary);
+  background: var(--lm-bg-base);
   border-right: 1px solid var(--lm-border-default);
   padding-bottom: 12px;
 }
@@ -99,7 +50,7 @@ textarea {
 }
 .lm-sidebar-search {
   border: 1px solid var(--lm-border-default);
-  border-radius: 9px;
+  border-radius: 8px;
   width: calc(100% - 36px);
   margin: 0 18px 24px;
   min-height: 36px;
@@ -108,7 +59,7 @@ textarea {
 }
 .lm-sidebar-search kbd {
   border: 1px solid var(--lm-border-default);
-  border-radius: 4px;
+  border-radius: 8px;
   padding: 0 4px;
 }
 .lm-sidebar-nav {
@@ -117,7 +68,7 @@ textarea {
 }
 .lm-navlink {
   min-height: 41px;
-  border-radius: 9px;
+  border-radius: 8px;
   font-size: 13px;
   padding: 10px 12px;
   color: var(--lm-text-secondary);
@@ -128,7 +79,7 @@ textarea {
 .lm-navlink--active {
   background: var(--lm-accent-subtle);
   color: var(--lm-accent-strong);
-  font-weight: 650;
+  font-weight: 600;
 }
 .lm-navlink--active > svg {
   stroke-width: 2px;
@@ -142,7 +93,7 @@ textarea {
   color: var(--lm-text-tertiary);
   font-size: 11px;
   line-height: 18px;
-  font-weight: 550;
+  font-weight: 500;
   padding: 0 12px 8px;
 }
 .lm-work-nav .lm-navlink {
@@ -183,7 +134,7 @@ textarea {
   padding: 10px 8px;
   background: var(--lm-surface-secondary);
   border: 1px solid var(--lm-border-default);
-  border-radius: 10px;
+  border-radius: 8px;
   margin-bottom: 7px;
 }
 .lm-sidebar-foot .lm-workspace-button strong {
@@ -198,11 +149,11 @@ textarea {
   height: 72px;
   padding: 0 34px;
   border-bottom: 1px solid var(--lm-border-default);
-  background: var(--lm-surface-primary);
+  background: var(--lm-bg-base);
 }
 .lm-context-title {
   font-size: 14px;
-  font-weight: 650;
+  font-weight: 600;
 }
 .lm-context-workspace {
   border-left: 1px solid var(--lm-border-default);
@@ -268,12 +219,9 @@ textarea {
   justify-content: center;
   background: var(--lm-surface-secondary);
   border: 1px solid var(--lm-border-default);
-  border-radius: 7px;
+  border-radius: 8px;
   color: var(--lm-accent-strong);
   flex: none;
-}
-.lm-mobile-nav {
-  display: none;
 }
 @media (min-width: 768px) and (max-height: 780px) {
   .lm-sidebar-brand {
@@ -316,9 +264,6 @@ textarea {
   }
 }
 @media (max-width: 767px) {
-  .lm-shell {
-    padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px));
-  }
   .lm-contextbar {
     height: 60px;
     min-height: 60px;
@@ -358,35 +303,6 @@ textarea {
   }
   .lm-decision-row > svg {
     display: none;
-  }
-  .lm-mobile-nav {
-    position: fixed;
-    bottom: 0;
-    left: 0;
-    right: 0;
-    z-index: 40;
-    height: calc(64px + env(safe-area-inset-bottom, 0px));
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    padding: 7px 10px env(safe-area-inset-bottom, 0px);
-    border-top: 1px solid var(--lm-border-default);
-    background: var(--lm-surface-primary);
-  }
-  .lm-mobile-nav > a {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 3px;
-    color: var(--lm-text-secondary);
-    font-size: 10px;
-    border-radius: 8px;
-    min-height: 48px;
-  }
-  .lm-mobile-nav > a[aria-current="page"] {
-    background: var(--lm-accent-subtle);
-    color: var(--lm-accent-strong);
-    font-weight: 650;
   }
   .lm-work-nav {
     margin-bottom: 6px;

@@ -88,7 +88,6 @@ export function ReleasePaymentPage(): React.JSX.Element {
           <EmptyState
             icon="payments"
             title="No payment selected"
-            body="Open a prepared-and-approved payment from the payments list."
             action={
               <Button size="sm" onClick={() => navigate("/app/tools/payments")}>
                 Open payments
@@ -124,21 +123,10 @@ export function ReleasePaymentPage(): React.JSX.Element {
 
   return (
     <div className="lm-page">
-      <PageHeader
-        title="Payment release"
-        subtitle={
-          releasable
-            ? "The approval is recorded — releasing sends the payment to the connector."
-            : lifecycleLabel(intent.lifecycle)
-        }
-      />
+      <PageHeader title="Payment release" />
       <DecisionScaffold
         title={sandbox ? "Release via sandbox connector" : "Release to the provider"}
-        body={
-          releasable
-            ? "This is the step that moves money — it cannot be undone from here."
-            : `This payment is ${lifecycleLabel(intent.lifecycle).toLowerCase()}.`
-        }
+        body={releasable ? "This moves money and cannot be undone." : undefined}
         amount={intent.total}
         currency={intent.currency}
         status={lifecycleLabel(intent.lifecycle)}
@@ -149,23 +137,12 @@ export function ReleasePaymentPage(): React.JSX.Element {
             : disabledWorkItem
               ? {
                   tone: "warning",
-                  title: "Live release is disabled for this workspace",
-                  body: `The provider connection isn't live, so the payment parked instead of sending. A work item (${disabledWorkItem.slice(0, 8)}…) is queued in payables — nothing was sent to a bank.`,
+                  title: "Live release disabled",
+                  body: `Not sent · work item ${disabledWorkItem.slice(0, 8)}…`,
                 }
-              : !sandbox
-                ? {
-                    tone: "info",
-                    title: "Live connector",
-                    body: "This intent was prepared on the LIVE connector — release dispatches through the provider.",
-                  }
-                : null
+              : null
         }
         actions={[
-          {
-            label: "Back",
-            onPress: () => navigate("/app/tools/payments"),
-            variant: "ghost",
-          },
           {
             label: "Release payment",
             onPress: () => release.mutate(),
@@ -182,12 +159,7 @@ export function ReleasePaymentPage(): React.JSX.Element {
           <DecisionKv label="Digest" value={`${intent.intent_digest.slice(0, 12)}…`} />
         </div>
         {releasable ? (
-          <FormField
-            label="Accounting date"
-            required
-            hint="Posting date for the settlement journal — a closed period blocks the release."
-            style={{ marginTop: 14, maxWidth: 240 }}
-          >
+          <FormField label="Accounting date" required style={{ marginTop: 14, maxWidth: 240 }}>
             <TextField
               type="date"
               size="lg"
@@ -201,7 +173,7 @@ export function ReleasePaymentPage(): React.JSX.Element {
           <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 14 }}>
             <Spinner />
             <Text variant="small" color="secondary">
-              Releasing and reading the recorded result…
+              Releasing…
             </Text>
           </div>
         ) : null}
@@ -209,7 +181,6 @@ export function ReleasePaymentPage(): React.JSX.Element {
           <EmptyState
             icon="check"
             title="Already released"
-            body="This payment already left — open its live status."
             action={
               <Button
                 size="sm"
@@ -221,11 +192,7 @@ export function ReleasePaymentPage(): React.JSX.Element {
           />
         ) : null}
         {stage === "closed" ? (
-          <EmptyState
-            icon="warning"
-            title={lifecycleLabel(intent.lifecycle)}
-            body="This payment is no longer releasable."
-          />
+          <EmptyState icon="warning" title={lifecycleLabel(intent.lifecycle)} />
         ) : null}
       </DecisionScaffold>
     </div>

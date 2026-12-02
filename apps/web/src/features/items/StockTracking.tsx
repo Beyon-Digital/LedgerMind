@@ -47,14 +47,10 @@ export function resolveAccounts(
   };
 }
 
-const FIELDS: ReadonlyArray<{
-  key: StockAccountKey;
-  label: string;
-  role: keyof StockDefaults["accounts"];
-}> = [
-  { key: "inventory", label: "Inventory account", role: "inventory" },
-  { key: "cogs", label: "Cost of goods sold account", role: "cogs" },
-  { key: "adjustment", label: "Stock adjustment account", role: "stock_adjustment" },
+const FIELDS: ReadonlyArray<{ key: StockAccountKey; label: string }> = [
+  { key: "inventory", label: "Inventory account" },
+  { key: "cogs", label: "Cost of goods sold account" },
+  { key: "adjustment", label: "Stock adjustment account" },
 ];
 
 export function StockTracking({
@@ -95,22 +91,13 @@ export function StockTracking({
   return (
     <div className="flex flex-col gap-4">
       {error ? <InlineError message={error} /> : null}
-      <p className="m-0 text-sm text-text-2">
-        The stock item is created with this item&apos;s code and unit.
-      </p>
-      {FIELDS.map(({ key, label, role }) => {
-        const mapped = defaults?.accounts[role] != null;
+      {FIELDS.map(({ key, label }) => {
         const value = resolved[key];
         return (
           <Field
             key={key}
             label={label}
             required
-            help={
-              mapped
-                ? "Filled in from your account roles. Change it if this item posts elsewhere."
-                : "No account is set for this yet. Choose one."
-            }
             error={showErrors && !value ? "Choose an account." : null}
           >
             {(c) => (

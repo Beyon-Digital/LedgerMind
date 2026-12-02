@@ -10,7 +10,7 @@ afterEach(() => {
 it("starts a separate advance with missing facts blank and unreviewed", () => {
   const change = vi.fn();
   render(<GstAdvanceAdd advances={[]} onChange={change} />);
-  fireEvent.click(screen.getByRole("button", { name: "Add an advance (no invoice yet)" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add an advance" }));
   expect(change).toHaveBeenCalledWith([
     expect.objectContaining({
       gross_amount: "",
@@ -150,9 +150,9 @@ it("keeps a refreshed draft when an older evidence upload completes", async () =
 it("shares the 100-entry limit with invoice records", () => {
   const change = vi.fn();
   render(<GstAdvanceAdd advances={[blankGstAdvance()]} recordCount={99} onChange={change} />);
-  const add = screen.getByRole("button", { name: "Add an advance (no invoice yet)" });
+  const add = screen.getByRole("button", { name: "Add an advance" });
   expect(add).toBeDisabled();
   fireEvent.click(add);
   expect(change).not.toHaveBeenCalled();
-  expect(screen.getByText("This draft already has 100 invoice and advance entries.")).toBeVisible();
+  expect(screen.getByText("Draft limit of 100 entries reached")).toBeVisible();
 });

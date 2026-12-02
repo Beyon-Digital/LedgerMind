@@ -11,11 +11,25 @@
   }
 
   .lm-shell:has(.reports-page) .lm-sidebar,
-  .lm-shell:has(.reports-page) .lm-contextbar,
-  .lm-shell:has(.reports-page) .lm-mobile-nav,
+  .lm-shell:has(.reports-page) .lm-tabbar,
   .lm-shell:has(.reports-page) .lm-skiplink,
-  .lm-shell:has(.reports-page) .lm-navigation-dialog,
   .reports-page .reports-no-print {
+    display: none;
+  }
+
+  /* The report's title lives in the app header: print that and nothing else of
+   * the header. */
+  .lm-shell:has(.reports-page) .lm-contextbar > :not(.lm-appbar-title) {
+    display: none;
+  }
+  .lm-shell:has(.reports-page) .lm-contextbar {
+    display: block;
+    height: auto;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+  .lm-shell:has(.reports-page) .lm-appbar-title button {
     display: none;
   }
 

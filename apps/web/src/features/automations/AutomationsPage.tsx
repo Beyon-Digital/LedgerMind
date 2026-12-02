@@ -6,11 +6,12 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { Sparkles } from "lucide-react";
 
-import { Badge, Button, Modal } from "@finops/ui";
+import { Badge, Modal } from "@finops/ui";
+import { HeaderAction } from "../../app/HeaderAction";
 import { listAutomations, type AutomationRead } from "../../lib/finance";
 import { stale, workspaceKeys } from "../../lib/query";
-import { navigate } from "../../lib/router";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import {
   FactGrid,
@@ -48,7 +49,6 @@ function AutomationDetail({
     <Modal
       open
       title={typeof d.name === "string" ? d.name : "Automation"}
-      description="Registered policy and recent runs."
       onClose={onClose}
       width={640}
     >
@@ -81,7 +81,6 @@ function AutomationDetail({
           void jobs.refetch();
         }}
         emptyTitle="No jobs yet"
-        emptyBody="This automation has not run any jobs."
         columns={[
           { label: "Job", width: "90px", render: (j) => shortId(j.job_id) },
           { label: "Kind", width: "1fr", render: (j) => pick(j.kind) },
@@ -119,43 +118,40 @@ export function AutomationsPage(): React.JSX.Element {
   return (
     <Workbench
       title="Review your automations"
-      subtitle="Rules, reminders and agent activity — review before they act."
-      actions={
-        <Button icon="sparkles" onClick={() => navigate("/app/ask")}>
-          Ask LedgerMind
-        </Button>
-      }
+      actions={<HeaderAction icon={Sparkles} label="Ask LedgerMind" href="/app/ask" primary />}
     >
       <TriggersPanel />
-      <TableCard<AutomationRead>
-        title="Rules"
-        columns={[
-          { label: "Name", width: "2fr", render: (a) => a.name },
-          { label: "Schedule", width: "1fr", render: (a) => titleCase(a.schedule_kind) },
-          { label: "Approval", width: "1fr", render: (a) => titleCase(a.approval_mode) },
-          {
-            label: "State",
-            width: "100px",
-            render: (a) => <Badge tone={statusTone(a.state)}>{titleCase(a.state)}</Badge>,
-          },
-          { label: "Next due", width: "140px", render: (a) => fmtDateTime(a.next_due_at) },
-          { label: "Runs", width: "60px", align: "right", render: (a) => String(a.runs_count) },
-        ]}
-        rows={rows}
-        getKey={(a, i) => a.automation_id ?? i}
-        onRowClick={(a) => a.automation_id && setSelected(a.automation_id)}
-        filter={{ search, onSearchChange: setSearch, searchPlaceholder: "Search rules…" }}
-        loading={automations.isLoading}
-        error={automations.error ? queryError(automations.error) : null}
-        onRetry={() => void automations.refetch()}
-        emptyTitle="No automations yet"
-        emptyBody="Ask LedgerMind to draft a rule — every automation it proposes lands here."
-        emptyAction={
-          <Button variant="secondary" onClick={() => navigate("/app/ask")}>
-            Ask LedgerMind
-          </Button>
-        }
-      />
+      {/* With no rules and nothing wrong, there is no empty table: the triggers
+          above are the page. */}
+      {automations.isLoading || automations.error || (automations.data ?? []).length > 0 ? (
+        <TableCard<AutomationRead>
+          title="Rules"
+          columns={[
+            { label: "Name", width: "2fr", render: (a) => a.name },
+            { label: "Schedule", width: "1fr", render: (a) => titleCase(a.schedule_kind) },
+            { label: "Approval", width: "1fr", render: (a) => titleCase(a.approval_mode) },
+            {
+              label: "State",
+              width: "100px",
+              render: (a) => <Badge tone={statusTone(a.state)}>{titleCase(a.state)}</Badge>,
+            },
+            { label: "Next due", width: "140px", render: (a) => fmtDateTime(a.next_due_at) },
+            { label: "Runs", width: "60px", align: "right", render: (a) => String(a.runs_count) },
+          ]}
+          rows={rows}
+          getKey={(a, i) => a.automation_id ?? i}
+          onRowClick={(a) => a.automation_id && setSelected(a.automation_id)}
+          filter={
+            (automations.data ?? []).length > 0
+              ? { search, onSearchChange: setSearch, searchPlaceholder: "Search rules…" }
+              : undefined
+          }
+          loading={automations.isLoading}
+          error={automations.error ? queryError(automations.error) : null}
+          onRetry={() => void automations.refetch()}
+          emptyTitle="No automations yet"
+        />
+      ) : null}
       {selected ? (
         <AutomationDetail automationId={selected} onClose={() => setSelected(null)} />
       ) : null}

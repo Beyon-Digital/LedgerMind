@@ -117,7 +117,7 @@ export function PutIntoStockDialog({
   return (
     <MovementDialog
       title={receipt.goods_line_count > 0 ? "Put into stock" : "Record in the books"}
-      description={`Receipt ${receipt.receipt_ref} was approved. Stock lines go into a warehouse; other lines are booked to their own account.`}
+      description={`Receipt ${receipt.receipt_ref}`}
       formId="put-into-stock-form"
       submitLabel={receipt.goods_line_count > 0 ? "Put into stock" : "Record in the books"}
       pendingLabel="Saving…"
@@ -150,14 +150,14 @@ export function PutIntoStockDialog({
       ) : null}
       {blocked ? (
         <CannotMove
-          message="Stock cannot move until you choose how it is valued."
+          message="Choose a costing method first."
           actionLabel="Open warehouses"
           onAction={() => navigate(WAREHOUSES_PATH)}
         />
       ) : null}
       {noWarehouse ? (
         <CannotMove
-          message="There is no active warehouse to put the stock into."
+          message="No active warehouse."
           actionLabel="Open warehouses"
           onAction={() => navigate(WAREHOUSES_PATH)}
         />
@@ -195,11 +195,6 @@ export function PutIntoStockDialog({
       </Field>
       <AccountField
         label="Goods received not invoiced account"
-        help={
-          setup.defaults?.accounts.grni && account === undefined
-            ? "Filled in from your account roles."
-            : "The account the value of these goods is credited to until the bill arrives."
-        }
         bookId={setup.bookId}
         value={resolvedAccount}
         onChange={setAccount}

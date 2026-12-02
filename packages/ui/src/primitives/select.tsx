@@ -7,6 +7,8 @@ import { cn } from "../lib/utils";
 export interface SelectOption {
   value: string;
   label: string;
+  /** Shown before the label, in the list and in the closed control. */
+  icon?: React.ReactNode;
   disabled?: boolean;
 }
 
@@ -63,7 +65,7 @@ export function Select({
           position="popper"
           sideOffset={4}
           data-slot="select-content"
-          className="motion-fade-in z-50 max-h-dvh min-w-40 overflow-hidden rounded-md border border-border-strong bg-surface shadow-overlay"
+          className="motion-drop-in z-50 max-h-dvh min-w-40 overflow-hidden rounded-md border border-border-strong bg-surface shadow-overlay"
         >
           <SelectPrimitive.Viewport className="p-1">
             {options.map((option) => (
@@ -79,7 +81,19 @@ export function Select({
                     <Check className="size-4 stroke-icon" />
                   </SelectPrimitive.ItemIndicator>
                 </span>
-                <SelectPrimitive.ItemText>{option.label}</SelectPrimitive.ItemText>
+                <SelectPrimitive.ItemText>
+                  <span className="inline-flex items-center gap-2">
+                    {option.icon ? (
+                      <span
+                        aria-hidden="true"
+                        className="inline-flex shrink-0 [&_svg]:size-4 [&_svg]:stroke-icon"
+                      >
+                        {option.icon}
+                      </span>
+                    ) : null}
+                    {option.label}
+                  </span>
+                </SelectPrimitive.ItemText>
               </SelectPrimitive.Item>
             ))}
           </SelectPrimitive.Viewport>

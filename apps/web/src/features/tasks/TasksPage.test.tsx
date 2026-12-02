@@ -262,7 +262,7 @@ describe("Tasks: Needs you", () => {
     );
     const call = world.calls.find((c) => c.path.endsWith("/commands/workflow.approval.decide"));
     expect(call?.body).toMatchObject({ payload: { approval_id: REOPEN, decision: "REJECT" } });
-    expect(await screen.findByText(/Nothing is waiting on you/)).toBeVisible();
+    expect(await screen.findByText("Nothing waiting.")).toBeVisible();
   });
 
   it("shows a denied approval in words and keeps the row", async () => {
@@ -481,7 +481,7 @@ describe("Tasks: Needs you", () => {
 
   it("shows one sentence and one action when nothing is waiting, and the action hands Copilot a document", async () => {
     run(makeWorld());
-    expect(await screen.findByText(/Nothing is waiting on you/)).toBeVisible();
+    expect(await screen.findByText("Nothing waiting.")).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Hand Copilot a document" }));
     expect(window.location.pathname).toBe("/app/ask");
   });

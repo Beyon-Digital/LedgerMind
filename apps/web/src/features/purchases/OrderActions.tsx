@@ -112,7 +112,7 @@ export function CancelOrderDialog({ order, open, onOpenChange }: DialogProps): R
         <DialogContent
           size="sm"
           title={`Cancel ${name}?`}
-          description="You cannot undo this."
+          description={cancelConsequence(order.lifecycle)}
           footer={
             <>
               <DialogClose asChild>
@@ -133,7 +133,6 @@ export function CancelOrderDialog({ order, open, onOpenChange }: DialogProps): R
             </>
           }
         >
-          <p className="m-0 text-sm text-text-2">{cancelConsequence(order.lifecycle)}</p>
           {error ? <InlineError message={error} /> : null}
         </DialogContent>
       ) : null}
@@ -173,7 +172,6 @@ export function RejectOrderDialog({ order, open, onOpenChange }: DialogProps): R
         <DialogContent
           size="sm"
           title={`Reject ${name}?`}
-          description="It can be submitted again, or you can create a new order."
           footer={
             <>
               <DialogClose asChild>
@@ -194,7 +192,7 @@ export function RejectOrderDialog({ order, open, onOpenChange }: DialogProps): R
             </>
           }
         >
-          <Field label="Reason" help="Optional. It is recorded with the decision.">
+          <Field label="Reason">
             {(c) => (
               <Textarea
                 {...c}

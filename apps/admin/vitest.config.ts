@@ -21,8 +21,7 @@ export default defineConfig({
     },
   },
   test: {
-    // Hoisted packages must be transformed so their React imports hit the aliases above
-    // instead of Node resolving the workspace-root React 18.
+    // Hoisted packages must be transformed so their React imports hit the aliases above.
     server: {
       deps: {
         inline: [/@astryxdesign\//, /@testing-library\//, /@tanstack\//, /lucide-react/],

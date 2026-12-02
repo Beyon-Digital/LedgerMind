@@ -12,15 +12,10 @@ import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { FactGrid, Workbench, fmtDate, fmtDateTime } from "../workbench/Workbench";
 import { getProject } from "../../lib/workbench";
 import type { ProjectRow } from "../suite/api";
+import { useBackStep } from "../../app/back-step";
 import { ProjectsList, lifecycleLabel, lifecycleTone } from "./ProjectsList";
 
-function ProjectDetail({
-  row,
-  onBack,
-}: {
-  row: ProjectRow;
-  onBack: () => void;
-}): React.JSX.Element {
+function ProjectDetail({ row }: { row: ProjectRow }): React.JSX.Element {
   const tenant = useActiveTenant();
   const project = useQuery({
     queryKey: [...workspaceKeys.tenant(tenant), "project", row.project_id],
@@ -31,11 +26,6 @@ function ProjectDetail({
 
   return (
     <div className="flex flex-col gap-4">
-      <div>
-        <Button variant="ghost" onClick={onBack}>
-          All projects
-        </Button>
-      </div>
       {project.isPending ? (
         <div role="status" aria-label="Loading project" className="flex flex-col gap-2">
           <Skeleton className="h-11 w-full" />
@@ -53,7 +43,6 @@ function ProjectDetail({
       ) : p ? (
         <CardShell
           title={`${p.code} — ${p.name}`}
-          subtitle={`Status: ${lifecycleLabel(p.lifecycle)}`}
           aside={<Badge tone={lifecycleTone(p.lifecycle)}>{lifecycleLabel(p.lifecycle)}</Badge>}
         >
           <FactGrid
@@ -74,17 +63,11 @@ function ProjectDetail({
 
 export function ProjectsPage(): React.JSX.Element {
   const [selected, setSelected] = useState<ProjectRow | null>(null);
+  useBackStep(selected ? () => setSelected(null) : null);
 
   return (
-    <Workbench
-      title="Project profitability"
-      subtitle="Every project with its customer, status and dates. Open one for its details."
-    >
-      {selected ? (
-        <ProjectDetail row={selected} onBack={() => setSelected(null)} />
-      ) : (
-        <ProjectsList onOpen={setSelected} />
-      )}
+    <Workbench title="Project profitability">
+      {selected ? <ProjectDetail row={selected} /> : <ProjectsList onOpen={setSelected} />}
     </Workbench>
   );
 }

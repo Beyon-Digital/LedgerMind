@@ -25,6 +25,8 @@ import {
   TextField,
 } from "@finops/ui";
 
+import { Disclosure } from "@finops/ui/primitives";
+
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { ErrorState } from "../common/States";
@@ -56,7 +58,7 @@ function OpenSessionForm({ onOpened }: { onOpened: (sessionId: string) => void }
     queryFn: ({ signal }) => listBankAccounts({ signal }),
     staleTime: stale.accounts,
   });
-  const [accountId, setAccountId] = useState("");
+  const [chosenAccountId, setAccountId] = useState("");
   const [windowStart, setWindowStart] = useState("");
   const [windowEnd, setWindowEnd] = useState("");
   const [opening, setOpening] = useState("");
@@ -66,6 +68,9 @@ function OpenSessionForm({ onOpened }: { onOpened: (sessionId: string) => void }
 
   const existingSession = extractUuid(error);
   const bankAccounts = cash.data ?? [];
+  // With one account there is nothing to choose: it is the account.
+  const soleAccount = bankAccounts.length === 1 ? bankAccounts[0]! : null;
+  const accountId = chosenAccountId || soleAccount?.bank_account_id || "";
 
   const open = useMutation({
     mutationFn: async () =>
@@ -117,13 +122,7 @@ function OpenSessionForm({ onOpened }: { onOpened: (sessionId: string) => void }
           </span>
         </Notice>
       ) : null}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
-          gap: 12,
-        }}
-      >
+      {soleAccount ? null : (
         <FormField label="Bank account" required>
           <Select
             value={accountId}
@@ -138,53 +137,67 @@ function OpenSessionForm({ onOpened }: { onOpened: (sessionId: string) => void }
             ))}
           </Select>
         </FormField>
-        <FormField label="Statement start" required>
-          <TextField
-            type="date"
-            value={windowStart}
-            onChange={(e) => setWindowStart(e.target.value)}
-          />
-        </FormField>
-        <FormField label="Statement end" required>
-          <TextField type="date" value={windowEnd} onChange={(e) => setWindowEnd(e.target.value)} />
-        </FormField>
-        <FormField label="Opening balance" required hint="As printed on the statement.">
-          <TextField
-            inputMode="decimal"
-            value={opening}
-            onChange={(e) => setOpening(e.target.value)}
-            placeholder="0.0000"
-            error={!!opening && !MONEY_RE.test(opening)}
-          />
-        </FormField>
-        <FormField label="Closing balance" required>
-          <TextField
-            inputMode="decimal"
-            value={closing}
-            onChange={(e) => setClosing(e.target.value)}
-            placeholder="0.0000"
-            error={!!closing && !MONEY_RE.test(closing)}
-          />
-        </FormField>
-        <FormField label="Statement reference" hint="Optional">
-          <TextField value={reference} onChange={(e) => setReference(e.target.value)} />
-        </FormField>
-      </div>
-      {bankAccounts.length === 0 && !cash.isLoading ? (
-        <Notice tone="info" style={{ marginTop: 10 }}>
-          Open a bank account above first. A matching session needs one to reconcile.
-        </Notice>
+      )}
+      {accountId ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 12 }}>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+              gap: 12,
+            }}
+          >
+            <FormField label="Statement start" required>
+              <TextField
+                type="date"
+                value={windowStart}
+                onChange={(e) => setWindowStart(e.target.value)}
+              />
+            </FormField>
+            <FormField label="Statement end" required>
+              <TextField
+                type="date"
+                value={windowEnd}
+                onChange={(e) => setWindowEnd(e.target.value)}
+              />
+            </FormField>
+            <FormField label="Opening balance" required>
+              <TextField
+                inputMode="decimal"
+                value={opening}
+                onChange={(e) => setOpening(e.target.value)}
+                placeholder="0.0000"
+                error={!!opening && !MONEY_RE.test(opening)}
+              />
+            </FormField>
+            <FormField label="Closing balance" required>
+              <TextField
+                inputMode="decimal"
+                value={closing}
+                onChange={(e) => setClosing(e.target.value)}
+                placeholder="0.0000"
+                error={!!closing && !MONEY_RE.test(closing)}
+              />
+            </FormField>
+          </div>
+          <Disclosure summary="More details">
+            <FormField label="Statement reference">
+              <TextField value={reference} onChange={(e) => setReference(e.target.value)} />
+            </FormField>
+          </Disclosure>
+          <div>
+            <Button
+              size="md"
+              icon="plus"
+              onClick={() => open.mutate()}
+              disabled={!valid || open.isPending}
+              loading={open.isPending}
+            >
+              Start matching session
+            </Button>
+          </div>
+        </div>
       ) : null}
-      <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>
-        <Button
-          size="md"
-          onClick={() => open.mutate()}
-          disabled={!valid || open.isPending}
-          loading={open.isPending}
-        >
-          Start matching session
-        </Button>
-      </div>
     </div>
   );
 }
@@ -255,7 +268,6 @@ function SessionDashboard({ sessionId }: { sessionId: string }) {
   });
 
   const s = session.data;
-  const pending = (lines.data?.items ?? []).filter((l) => l.resolution === "PENDING");
   const openMatches = matches.data?.items ?? [];
   const closeReady = s ? sessionCloseReady(s) : false;
 
@@ -276,7 +288,7 @@ function SessionDashboard({ sessionId }: { sessionId: string }) {
           </div>
           {s.conclusion ? (
             <Notice tone="positive" title="Session closed" style={{ marginBottom: 10 }}>
-              {`Balanced against the statement — ${s.lines_total} lines accounted for.`}
+              {`Balanced · ${s.lines_total} lines`}
             </Notice>
           ) : null}
           {actionError ? (
@@ -288,6 +300,7 @@ function SessionDashboard({ sessionId }: { sessionId: string }) {
             <Button
               variant="secondary"
               size="sm"
+              icon="search"
               onClick={() => generate.mutate()}
               disabled={s.status !== "OPEN" || generate.isPending}
               loading={generate.isPending}
@@ -308,7 +321,7 @@ function SessionDashboard({ sessionId }: { sessionId: string }) {
         </>
       ) : session.isLoading ? (
         <Text variant="small" color="tertiary">
-          Loading session…
+          Loading…
         </Text>
       ) : null}
       {session.error ? (
@@ -364,35 +377,31 @@ function SessionDashboard({ sessionId }: { sessionId: string }) {
         />
       ))}
       {s && (lines.data?.items ?? []).length === 0 ? (
-        <EmptyState
-          icon="bank"
-          title="No lines in this window"
-          body="Import a statement covering the window, then rerun Find matches."
-        />
-      ) : null}
-      {pending.length === 0 && (lines.data?.items ?? []).length > 0 ? (
-        <Text variant="small" color="tertiary" style={{ display: "block", marginTop: 8 }}>
-          Every line is resolved — close the session to write the conclusion.
-        </Text>
+        <EmptyState icon="bank" title="No lines in this window" />
       ) : null}
     </>
   );
 }
 
-export function BankSessionPanel(): React.JSX.Element {
+export function BankSessionPanel(): React.JSX.Element | null {
   const sessionId = sessionParam();
   const showForm = !sessionId;
+  const accounts = useQuery({
+    queryKey: suiteKeys.bankAccounts(),
+    queryFn: ({ signal }) => listBankAccounts({ signal }),
+    staleTime: stale.accounts,
+  });
+  // Without an account there is nothing to match against, so nothing to show:
+  // the accounts list above already offers to open one.
+  if (showForm && !accounts.error && (accounts.isLoading || (accounts.data ?? []).length === 0)) {
+    return null;
+  }
 
   const openSession = (id: string) => navigate(`/app/money/bank?session=${id}`);
 
   return (
     <DataCard
       title="Transaction inbox"
-      subtitle={
-        sessionId
-          ? "A matching session is open — pending lines and suggested matches appear below."
-          : "Open a matching session to reconcile a statement window."
-      }
       loading={false}
       error={null}
       empty={null}

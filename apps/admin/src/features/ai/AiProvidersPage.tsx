@@ -18,7 +18,7 @@ import { useAiPresets, useProviderMutations, useProviders } from "@/lib/queries"
 import type { Provider, ProviderTestResult } from "@/lib/types";
 
 import { ProviderDialog } from "./ProviderDialog";
-import { KIND_LABEL, WIRE_API_LABEL, wireApiOf } from "./presets";
+import { KIND_LABEL, WIRE_API_LABEL, pricingSummary, wireApiOf } from "./presets";
 
 type Dialog =
   | { kind: "add" }
@@ -111,6 +111,15 @@ export function AiProvidersPage() {
               ]
                 .filter(Boolean)
                 .join(" · ")}
+        </Text>
+      ),
+    },
+    {
+      key: "credits",
+      header: "Credits per 1k tokens",
+      render: (provider) => (
+        <Text type="supporting" className="nowrap" hasTabularNumbers>
+          {pricingSummary(provider)}
         </Text>
       ),
     },

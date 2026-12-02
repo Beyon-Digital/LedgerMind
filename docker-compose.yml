@@ -165,7 +165,7 @@ services:
       VITE_AUTH_CLIENT_ID: ledgermind-admin-local
       VITE_AUTH_AUDIENCE: http://127.0.0.1:8001/control-plane/v1
     command: >-
-      sh -c "if [ ! -d /app/apps/admin/node_modules/react ] || [ ! -d /app/node_modules/@rollup/rollup-linux-x64-musl ]; then npm ci; fi
+      sh -c "if [ ! -d /app/node_modules/react ] || [ ! -d /app/node_modules/@rollup/rollup-linux-x64-musl ]; then npm ci; fi
       && npm run dev -w @finops/admin -- --host 0.0.0.0 --port 5200"
     ports:
       - "5200:5200"

@@ -1,3 +1,4 @@
+import { Settings2 } from "lucide-react";
 //! The AI activity log (AI-first surface, requirements 6.1 to 6.6): every
 //! change Copilot tried to make in this workspace, newest first, with when, how
 //! it arrived, what it was, the amount and how it ended, in words. One entry is
@@ -39,12 +40,14 @@ import {
   Select,
   Skeleton,
 } from "@finops/ui/primitives";
+import { PageHeader } from "@finops/ui";
 
 import { useElementWide } from "../../app/viewport";
 import { useHandToCopilot } from "../../app/copilot-context";
 import { recordLabel } from "../../app/copilot-record";
 import { useAiActivity, type ActivityFilters } from "../../lib/ai-activity-hooks";
 import { refusalReason, useAcknowledge, useMembers } from "../../lib/done-for-you-hooks";
+import { HeaderAction } from "../../app/HeaderAction";
 import { Link } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
 import { compensationLink, recordHref } from "../home/doneForYouWords";
@@ -54,12 +57,6 @@ import { ReadablePreview } from "./ReadablePreview";
 /** The room a region needs before the log reads as a table: five columns do not
  * fit in less. Narrower, each entry is a stacked row. */
 const TABLE_MIN = 640;
-
-/** The day filters are UTC days (the server counts them so), while every time on
- * the page is in the viewer's own time zone; the page says so rather than let a
- * row near midnight seem to be missing. */
-const DAYS_NOTE =
-  "From and To are days in UTC. The times in the log are in your time zone, so a change near midnight can fall on a different day here.";
 
 function Amount({ entry }: { entry: AiActivityEntry }): React.JSX.Element {
   if (!entry.amount) {
@@ -332,19 +329,10 @@ export function AiActivityPage(): React.JSX.Element {
   return (
     <div className="lm-page">
       <div ref={region} className="flex w-full flex-col gap-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="m-0 text-2xl font-semibold text-text">AI activity</h1>
-          <Link
-            href="/app/ask/settings"
-            data-slot="button"
-            className={buttonVariants({ variant: "secondary" })}
-          >
-            AI settings
-          </Link>
-        </div>
-        <p className="m-0 max-w-prose-spec text-base text-text-2">
-          Every change Copilot tried to make in this workspace, newest first.
-        </p>
+        <PageHeader
+          title="AI activity"
+          actions={<HeaderAction icon={Settings2} label="AI settings" href="/app/ask/settings" />}
+        />
 
         <div role="group" aria-label="Filter the log" className="grid gap-3 sm:grid-cols-2">
           <Field label="Outcome">
@@ -390,7 +378,6 @@ export function AiActivityPage(): React.JSX.Element {
             )}
           </Field>
         </div>
-        <p className="m-0 max-w-prose-spec text-sm text-text-3">{DAYS_NOTE}</p>
         {filtered ? (
           <div>
             <Button size="compact" variant="ghost" onClick={clear}>
@@ -420,11 +407,7 @@ export function AiActivityPage(): React.JSX.Element {
           </div>
         ) : entries.length === 0 ? (
           <EmptyState
-            message={
-              filtered
-                ? "Nothing matches these filters."
-                : "Nothing yet. When Copilot tries to change something in your books, it is listed here."
-            }
+            message={filtered ? "Nothing matches these filters." : "No AI activity yet."}
             action={
               filtered ? (
                 <Button size="compact" onClick={clear}>

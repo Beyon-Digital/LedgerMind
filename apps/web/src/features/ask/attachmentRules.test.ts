@@ -9,8 +9,7 @@ import {
   screenFiles,
 } from "./attachmentRules";
 
-const file = (name: string, type: string, size = 1000) =>
-  ({ name, type, size }) as File;
+const file = (name: string, type: string, size = 1000) => ({ name, type, size }) as File;
 
 const noVision = { vision: false, documents: false };
 const vision = { vision: true, documents: true };
@@ -40,9 +39,9 @@ describe("attachment rules", () => {
 
   it("refuses empty, oversized and unsupported files with a reason that names the file", () => {
     expect(checkFile(file("a.txt", "text/plain", 0), vision).reason).toBe("a.txt is empty.");
-    expect(checkFile(file("big.pdf", "application/pdf", MAX_FILE_BYTES + 1), vision).reason).toMatch(
-      /big\.pdf is larger than 25 MB/,
-    );
+    expect(
+      checkFile(file("big.pdf", "application/pdf", MAX_FILE_BYTES + 1), vision).reason,
+    ).toMatch(/big\.pdf is larger than 25 MB/);
     expect(checkFile(file("run.exe", "application/octet-stream"), vision).reason).toMatch(
       /run\.exe is not a PDF/,
     );

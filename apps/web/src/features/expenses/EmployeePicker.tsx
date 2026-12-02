@@ -102,11 +102,7 @@ function AddEmployeeDialog({
         onOpenChange(next);
       }}
     >
-      <DialogContent
-        title="Add employee"
-        description="They can then be named on expense claims."
-        size="sm"
-      >
+      <DialogContent title="Add employee" size="sm">
         <form onSubmit={(event) => void save(event)} noValidate className="flex flex-col gap-4">
           <Field label="Name" required error={nameError}>
             {(control) => (
@@ -118,7 +114,7 @@ function AddEmployeeDialog({
               />
             )}
           </Field>
-          <Field label="Email" help="Optional.">
+          <Field label="Email">
             {(control) => (
               <Input
                 {...control}

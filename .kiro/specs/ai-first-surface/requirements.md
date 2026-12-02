@@ -142,7 +142,7 @@ Constraints that bind every requirement:
 
 7.8 The manual upload page SHALL stay reachable from Documents and from the composer's add menu ("Review it myself").
 
-7.9 Empty states on Home SHALL be one sentence and one action, the action being to hand something to Copilot.
+7.9 Empty states on Home SHALL be one sentence and one action, the action being to hand something to Copilot. (Amended 2026-12-01 at the owner's request: Home's empty sections are one sentence with no button of their own. The page's actions are the suggested row above it, chosen from loaded data and the person's habits, as `.kiro/specs/adaptive-actions/design.md` describes. This also replaces "one action" in 10.2 for Home.)
 
 ## 8. In-app notifications (B7)
 

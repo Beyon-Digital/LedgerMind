@@ -228,7 +228,6 @@ function AddPayeeForm({
   return (
     <DialogContent
       title="Add bank details"
-      description="Where this vendor receives payments."
       size="md"
       footer={
         <>
@@ -289,12 +288,7 @@ function AddPayeeForm({
             <p className="text-base text-text">{stored.account_display}</p>
           </div>
         ) : (
-          <Field
-            label="Account number"
-            required
-            help="Stored encrypted. Only the last four digits are shown afterwards."
-            error={submitted ? numberError : null}
-          >
+          <Field label="Account number" required error={submitted ? numberError : null}>
             {(c) => (
               <Input
                 {...c}
@@ -310,11 +304,7 @@ function AddPayeeForm({
             )}
           </Field>
         )}
-        <Field
-          label="Routing code"
-          help="Optional. IFSC, sort code or SWIFT."
-          error={submitted ? routingError : null}
-        >
+        <Field label="Routing code" help="Optional" error={submitted ? routingError : null}>
           {(c) => (
             <Input
               {...c}

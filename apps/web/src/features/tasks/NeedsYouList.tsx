@@ -17,7 +17,7 @@ export function NeedsYouList({
 }: {
   state: NeedsYouState;
   emptyMessage: string;
-  emptyAction: React.ReactNode;
+  emptyAction?: React.ReactNode;
   /** Home: what a change does is behind a disclosure on each row. */
   compact?: boolean;
 }): React.JSX.Element {

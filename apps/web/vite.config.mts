@@ -12,12 +12,11 @@ export default defineConfig({
   cacheDir: fileURLToPath(new URL("../../out/vite-cache", import.meta.url)),
   plugins: [react(), tailwindcss()],
   resolve: {
-    // Native intentionally uses React 19. The web renderer and all shared
-    // packages must resolve this app's React 18 instance after npm hoisting.
+    // One React instance for the app and every shared or hoisted package.
     dedupe: ["react", "react-dom"],
     alias: {
-      "@finops/ui/aiux": fileURLToPath(
-        new URL("../../packages/ui/src/aiux/index.ts", import.meta.url),
+      "@finops/ui/ai-elements": fileURLToPath(
+        new URL("../../packages/ui/src/ai-elements/index.ts", import.meta.url),
       ),
       // Keep an isolated checkout on its own shared sources even when it
       // reuses the main checkout's installed dependency cache.

@@ -4,6 +4,7 @@
 
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { CalendarPlus } from "lucide-react";
 import type { FiscalPeriodRead } from "@finops/api-client";
 
 import {
@@ -12,6 +13,7 @@ import {
   DialogClose,
   DialogContent,
   DialogTrigger,
+  Disclosure,
   InlineError,
 } from "@finops/ui/primitives";
 
@@ -52,9 +54,7 @@ export function FiscalYearsSection({
   const openYear = useMutation({
     mutationFn: (start: string) => openNextFiscalYear(bookId, start),
     onSuccess: async (year) => {
-      setOpened(
-        `${fiscalYearLabel(year.start_date || nextStart || "")} is open with 12 monthly periods.`,
-      );
+      setOpened(`${fiscalYearLabel(year.start_date || nextStart || "")} is open.`);
       setOpen(false);
       await reload();
     },
@@ -72,13 +72,9 @@ export function FiscalYearsSection({
   const failure = openYear.isError ? fiscalYearFailure(openYear.error) : null;
 
   return (
-    <section aria-labelledby="fiscal-years-heading" className="mt-8 flex flex-col gap-3">
-      <h2 id="fiscal-years-heading" className="text-xl font-semibold text-text">
-        Fiscal years
-      </h2>
-
+    <Disclosure summary="Fiscal years" className="mt-4">
       {years.length === 0 ? (
-        <p className="text-base text-text-2">This book has no fiscal calendar yet.</p>
+        <p className="text-base text-text-2">No fiscal calendar yet</p>
       ) : (
         <ul className="flex flex-col">
           {years.slice(0, SHOWN_YEARS).map((year) => (
@@ -105,11 +101,14 @@ export function FiscalYearsSection({
         <div>
           <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogTrigger asChild>
-              <Button variant="secondary">Open next fiscal year</Button>
+              <Button variant="secondary">
+                <CalendarPlus aria-hidden="true" />
+                Open next fiscal year
+              </Button>
             </DialogTrigger>
             <DialogContent
               title="Open next fiscal year"
-              description={`Opens ${label} with 12 monthly periods starting ${plainDate(nextStart)}. Nothing is posted.`}
+              description={`Opens ${label} with 12 monthly periods starting ${plainDate(nextStart)}.`}
               footer={
                 <>
                   <DialogClose asChild>
@@ -149,6 +148,6 @@ export function FiscalYearsSection({
           </Dialog>
         </div>
       ) : null}
-    </section>
+    </Disclosure>
   );
 }

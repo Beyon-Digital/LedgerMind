@@ -1,6 +1,29 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { ArrowUpRight, FilePlus, Paperclip, Plus } from "lucide-react";
-import { Icon, IconButton } from "@finops/ui";
+import {
+  ArrowUp,
+  ArrowUpRight,
+  Bot,
+  ChartColumn,
+  FilePlus,
+  FileText,
+  LoaderCircle,
+  MessageCircle,
+  Paperclip,
+  Plus,
+  Square,
+} from "lucide-react";
+import {
+  Attachment,
+  AttachmentDescription,
+  AttachmentGroup,
+  AttachmentMedia,
+  AttachmentRemove,
+  AttachmentTitle,
+  PromptInput,
+  PromptInputFooter,
+  PromptInputHeader,
+  PromptInputTextarea,
+} from "@finops/ui/ai-elements";
 import {
   Button,
   DropdownMenu,
@@ -8,6 +31,7 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  Select,
 } from "@finops/ui/primitives";
 import { useAddMenuRequest } from "../../app/copilot-context";
 import type { RecordRef } from "../../app/copilot-record";
@@ -16,11 +40,12 @@ import { acceptFor, formatBytes } from "./attachmentRules";
 import { ReferencePicker } from "./ReferencePicker";
 import { navigate } from "../../lib/router";
 import { ContextChip } from "./ContextChip";
+import { modelOptionLabel } from "./creditWords";
 
 export interface CopilotComposerProps {
   text: string;
   onTextChange: (text: string) => void;
-  inputRef: RefObject<HTMLTextAreaElement>;
+  inputRef: RefObject<HTMLTextAreaElement | null>;
   mode: RunMode;
   onModeChange: (mode: RunMode) => void;
   modelId: string;
@@ -31,6 +56,8 @@ export interface CopilotComposerProps {
   disabled?: boolean;
   /** Keep drafting available while a model connection is being repaired. */
   sendDisabled?: boolean;
+  /** A document waits to be read: Send works without any text of the person's own. */
+  documentReady?: boolean;
   /** Id of the element that says why sending is blocked; wired to aria-describedby. */
   sendDisabledReasonId?: string;
   uploading: boolean;
@@ -55,8 +82,21 @@ export interface CopilotComposerProps {
 const MODE_HINTS: Record<RunMode, string> = {
   ask: "Answers and explanations from your records.",
   analyze: "A closer look at your money and source records.",
-  act: "Prepare a change for you to review and approve.",
+  act: "Looks things up, reads the web and prepares changes for you to review and approve.",
 };
+
+const MODE_OPTIONS = [
+  { value: "ask", label: "Ask", icon: <MessageCircle /> },
+  { value: "analyze", label: "Analyze", icon: <ChartColumn /> },
+  { value: "act", label: "Agent", icon: <Bot /> },
+];
+
+/** A select item cannot carry an empty value; this stands for "send no model". */
+const WORKSPACE_DEFAULT = "workspace-default";
+
+/** Quiet selects inside the composer: no box until hovered. */
+const SELECT_CLASS =
+  "h-8 w-auto gap-1 border-transparent bg-transparent px-2 text-sm text-text-2 hover:bg-surface-2 pointer-coarse:h-11 [&>span:first-child]:truncate";
 
 /** One composer owns keyboard input. The host retains drafts until a run is accepted. */
 export function CopilotComposer({
@@ -72,6 +112,7 @@ export function CopilotComposer({
   running,
   disabled = false,
   sendDisabled = false,
+  documentReady = false,
   sendDisabledReasonId,
   uploading,
   stopPending,
@@ -111,76 +152,68 @@ export function CopilotComposer({
     models[0] ??
     null;
   const accept = acceptFor(activeModel);
-  const canSubmit = !locked && !sendDisabled && !running && !uploading && !!text.trim();
+  const canSubmit =
+    !locked && !sendDisabled && !running && !uploading && (!!text.trim() || documentReady);
+  const hasHeader = !!context || references.length > 0 || attachments.length > 0;
   return (
-    <form
-      className="lm-composer"
+    <PromptInput
       aria-label="Copilot composer"
       onSubmit={(event) => {
         event.preventDefault();
         if (canSubmit) onSubmit();
       }}
     >
-      <div className="lm-composer-heading">
-        <span>
-          <Icon name={mode === "act" ? "shield" : mode === "analyze" ? "chart" : "ask"} size={15} />
-          {mode === "act"
-            ? "Prepare for your review"
-            : mode === "analyze"
-              ? "Explore your records"
-              : "Ask your books"}
-        </span>
-        <span className="lm-composer-keys" aria-hidden="true">
-          Enter to send <span>·</span> Shift + Enter for a new line
-        </span>
-      </div>
-      {context ? <ContextChip record={context} disabled={busy} onRemove={onRemoveContext} /> : null}
-      {references.length > 0 ? (
-        <div className="lm-composer-references" aria-label="Referenced records">
-          {references.map((record) => (
-            <ContextChip
-              key={`${record.kind}:${record.id}`}
-              record={record}
-              disabled={busy}
-              onRemove={() => onRemoveReference(record)}
-            />
-          ))}
-        </div>
-      ) : null}
-      {attachments.length > 0 ? (
-        <div className="lm-composer-attachments" aria-label="Attached files">
-          {attachments.map((file) => (
-            <span key={file.id} className="lm-attachment-chip">
-              <Icon name="document" size={15} />
-              <span title={file.name}>{file.name}</span>
-              {file.sizeBytes ? (
-                <span className="lm-attachment-size">{formatBytes(file.sizeBytes)}</span>
-              ) : null}
-              <IconButton
-                icon="close"
-                variant="ghost"
-                size="sm"
-                aria-label={`Remove ${file.name}`}
-                disabled={busy}
-                onClick={() => onRemoveAttachment(file.id)}
-              />
-            </span>
-          ))}
-        </div>
+      {hasHeader ? (
+        <PromptInputHeader>
+          {context ? (
+            <ContextChip record={context} disabled={busy} onRemove={onRemoveContext} />
+          ) : null}
+          {references.length > 0 ? (
+            <div className="flex flex-wrap gap-2" aria-label="Referenced records">
+              {references.map((record) => (
+                <ContextChip
+                  key={`${record.kind}:${record.id}`}
+                  record={record}
+                  disabled={busy}
+                  onRemove={() => onRemoveReference(record)}
+                />
+              ))}
+            </div>
+          ) : null}
+          {attachments.length > 0 ? (
+            <AttachmentGroup aria-label="Attached files">
+              {attachments.map((file) => (
+                <Attachment key={file.id}>
+                  <AttachmentMedia>
+                    <FileText />
+                  </AttachmentMedia>
+                  <AttachmentTitle title={file.name}>{file.name}</AttachmentTitle>
+                  {file.sizeBytes ? (
+                    <AttachmentDescription>{formatBytes(file.sizeBytes)}</AttachmentDescription>
+                  ) : null}
+                  <AttachmentRemove
+                    label={`Remove ${file.name}`}
+                    disabled={busy}
+                    onClick={() => onRemoveAttachment(file.id)}
+                  />
+                </Attachment>
+              ))}
+            </AttachmentGroup>
+          ) : null}
+        </PromptInputHeader>
       ) : null}
       <label htmlFor="copilot-message" className="lm-sr-only">
         Message Copilot
       </label>
-      <textarea
+      <PromptInputTextarea
         id="copilot-message"
         ref={inputRef}
-        className="lm-composer-input"
         placeholder={
           mode === "act"
-            ? "Describe the change you want to prepare…"
+            ? "Ask, or tell me what to do…"
             : mode === "analyze"
-              ? "What would you like to understand in your records?"
-              : "Ask about your money, or add a document for context…"
+              ? "What should I analyze?"
+              : "Ask about your books…"
         }
         aria-describedby={
           sendDisabled && sendDisabledReasonId
@@ -204,11 +237,11 @@ export function CopilotComposer({
           }
         }}
       />
-      <div className="lm-composer-toolbar">
-        <p id="copilot-mode-hint" className="lm-sr-only">
-          {MODE_HINTS[mode]} Enter, Command+Enter or Control+Enter sends. Shift+Enter adds a new
-          line. You can also drop files into the conversation.
-        </p>
+      <p id="copilot-mode-hint" className="lm-sr-only">
+        {MODE_HINTS[mode]} Enter, Command+Enter or Control+Enter sends. Shift+Enter adds a new line.
+        You can also drop files into the conversation.
+      </p>
+      <PromptInputFooter className="flex-nowrap gap-1">
         <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
           <DropdownMenuTrigger asChild>
             <Button
@@ -272,67 +305,55 @@ export function CopilotComposer({
             if (files.length) onAttach(files);
           }}
         />
-        <label className="lm-composer-select" title={MODE_HINTS[mode]}>
-          <span className="lm-sr-only">Copilot mode</span>
-          <select
-            aria-label="Copilot mode"
-            value={mode}
-            disabled={locked || running}
-            onChange={(event) => onModeChange(event.target.value as RunMode)}
-          >
-            <option value="ask">Ask</option>
-            <option value="analyze">Analyze</option>
-            <option value="act">Prepare action</option>
-          </select>
-          <Icon name="down" size={12} />
-        </label>
-        {models.length > 0 ? (
-          <label className="lm-composer-select lm-composer-model">
-            <span className="lm-sr-only">AI model</span>
-            <select
+        <Select
+          aria-label="Copilot mode"
+          value={mode}
+          disabled={locked || running}
+          options={MODE_OPTIONS}
+          onValueChange={(value) => onModeChange(value as RunMode)}
+          className={SELECT_CLASS}
+        />
+        <div className="flex min-w-0 flex-1 items-center justify-end gap-1">
+          {models.length > 0 ? (
+            <Select
               aria-label="AI model"
-              value={modelId}
+              value={modelId || WORKSPACE_DEFAULT}
               disabled={locked || running}
-              onChange={(event) => onModelChange(event.target.value)}
+              options={[
+                { value: WORKSPACE_DEFAULT, label: "Default" },
+                ...models.map((model) => ({
+                  value: model.model_id,
+                  label: modelOptionLabel(model),
+                })),
+              ]}
+              onValueChange={(value) => onModelChange(value === WORKSPACE_DEFAULT ? "" : value)}
+              // A long model name gives way before the send button does.
+              className={`${SELECT_CLASS} min-w-0`}
+            />
+          ) : null}
+          {running ? (
+            <Button size="icon" aria-label="Stop response" onClick={onStop} disabled={stopPending}>
+              <Square aria-hidden="true" />
+            </Button>
+          ) : (
+            <Button
+              type="submit"
+              variant="primary"
+              size="icon"
+              aria-label="Send message"
+              title="Send message (Enter or ⌘/Ctrl+Enter)"
+              aria-describedby={sendDisabled ? sendDisabledReasonId : undefined}
+              disabled={!canSubmit}
             >
-              <option value="">Workspace default</option>
-              {models.map((model) => (
-                <option key={`${model.provider_id}:${model.model_id}`} value={model.model_id}>
-                  {model.model_id}
-                </option>
-              ))}
-            </select>
-            <Icon name="down" size={12} />
-          </label>
-        ) : null}
-        <span className="lm-composer-spacer" />
-        {running ? (
-          <button
-            type="button"
-            className="lm-send-button"
-            aria-label="Stop response"
-            onClick={onStop}
-            disabled={stopPending}
-          >
-            <span className="lm-stop-glyph" />
-          </button>
-        ) : (
-          <button
-            type="submit"
-            className="lm-send-button"
-            aria-label="Send message"
-            title="Send message (Enter or ⌘/Ctrl+Enter)"
-            aria-describedby={sendDisabled ? sendDisabledReasonId : undefined}
-            disabled={!canSubmit}
-          >
-            {busy ? (
-              <span className="lm-composer-working" />
-            ) : (
-              <Icon name="arrow" size={18} style={{ transform: "rotate(-45deg)" }} />
-            )}
-          </button>
-        )}
-      </div>
-    </form>
+              {busy ? (
+                <LoaderCircle aria-hidden="true" className="motion-spin" />
+              ) : (
+                <ArrowUp aria-hidden="true" />
+              )}
+            </Button>
+          )}
+        </div>
+      </PromptInputFooter>
+    </PromptInput>
   );
 }

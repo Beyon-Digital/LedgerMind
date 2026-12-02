@@ -128,7 +128,7 @@ describe("tax setup journey", () => {
     expect(vi.mocked(taxV2Api.saveProfile).mock.calls[1]?.[1]).toBe(first?.[1]);
     expect(taxV2Api.profileRevision).toHaveBeenCalledWith(1, expect.any(Object));
     expect(screen.getByText("Draft · revision 1")).toBeVisible();
-    expect(screen.getByText("Next: choose your tax rules")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Choose rules" })).toBeVisible();
   });
 
   it("keeps read-only users from saving configuration", async () => {

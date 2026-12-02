@@ -1,6 +1,9 @@
+import { PageHeader } from "@finops/ui";
 import { Button } from "@finops/ui/primitives";
+import { ClipboardCheck, Paperclip } from "lucide-react";
 
 import { useHandToCopilot } from "../../app/copilot-context";
+import { HeaderAction } from "../../app/HeaderAction";
 import { useNeedsYouPages } from "../../lib/needs-you-hooks";
 import { NeedsYouList } from "./NeedsYouList";
 
@@ -13,15 +16,19 @@ export function TasksPage(): React.JSX.Element {
   const { handDocument } = useHandToCopilot();
   return (
     <div className="lm-page">
-      <section aria-labelledby="needs-you-title" className="flex w-full flex-col gap-4">
-        <h1 id="needs-you-title" className="m-0 text-2xl font-semibold text-text">
-          Needs you
-        </h1>
+      <PageHeader
+        title="Needs you"
+        actions={
+          <HeaderAction icon={ClipboardCheck} label="AI activity" href="/app/ask/activity" />
+        }
+      />
+      <section aria-label="Needs you" className="flex w-full flex-col gap-4">
         <NeedsYouList
           state={state}
-          emptyMessage="Nothing is waiting on you. Bills to approve and suggestions from Copilot will show up here."
+          emptyMessage="Nothing waiting."
           emptyAction={
             <Button size="compact" onClick={handDocument}>
+              <Paperclip aria-hidden="true" />
               Hand Copilot a document
             </Button>
           }

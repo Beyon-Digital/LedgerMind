@@ -7,6 +7,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { Badge, CardShell } from "@finops/ui";
+import { Disclosure, EmptyState } from "@finops/ui/primitives";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import {
@@ -84,77 +85,86 @@ export function AssetsPage(): React.JSX.Element {
       r.status.toLowerCase().includes(profNeedle),
   );
 
+  // What is empty is left out: a card with nothing in it says nothing, and a page
+  // with nothing at all says so once. Adapter profiles are setup, so they wait
+  // behind one disclosure.
+  const hasSchedules = (schedules.data?.items ?? []).length > 0;
+  const hasProfiles = (profiles.data?.items ?? []).length > 0;
+  const showSchedules = schedules.isLoading || schedules.error != null || hasSchedules;
+  const showProfiles = profiles.error != null || hasProfiles;
+  const nothingHere = !showSchedules && !showProfiles && !profiles.isLoading;
+
   const s = schedule.data;
   const pr = profile.data;
   const activeError = lookup?.kind === "schedule" ? schedule.error : profile.error;
 
   return (
-    <Workbench
-      title="Assets & schedules"
-      subtitle="Depreciation schedules and lease-adapter profiles — pick a row to inspect."
-    >
-      <TableCard<AssetScheduleRow>
-        title="Schedules"
-        subtitle="Depreciation schedules on this entity — pick one for its live version."
-        columns={[
-          { label: "Schedule", width: "130px", render: (r) => shortId(r.schedule_id) },
-          { label: "Subject", width: "130px", render: (r) => titleCase(r.subject_kind) },
-          { label: "Subject id", width: "130px", render: (r) => shortId(r.subject_id) },
-          { label: "Source", width: "110px", render: (r) => titleCase(r.source_kind) },
-          {
-            label: "Status",
-            width: "90px",
-            render: (r) => <Badge tone={statusTone(r.status)}>{titleCase(r.status)}</Badge>,
-          },
-          {
-            label: "Version",
-            width: "80px",
-            align: "right",
-            render: (r) => `v${r.current_version}`,
-          },
-        ]}
-        rows={schedRows}
-        getKey={(r) => r.schedule_id}
-        onRowClick={(r) => setLookup({ kind: "schedule", id: r.schedule_id })}
-        loading={schedules.isLoading}
-        error={schedules.error ? queryError(schedules.error) : null}
-        onRetry={() => void schedules.refetch()}
-        emptyTitle="No schedules"
-        emptyBody="No depreciation schedules are registered for this entity — setup commands create them."
-        filter={{
-          search: schedFilter,
-          onSearchChange: setSchedFilter,
-          searchPlaceholder: "Filter by id, subject or status…",
-        }}
-      />
+    <Workbench title="Assets & schedules">
+      {nothingHere ? <EmptyState message="No assets yet." /> : null}
+      {showSchedules ? (
+        <TableCard<AssetScheduleRow>
+          title="Schedules"
+          columns={[
+            { label: "Schedule", width: "130px", render: (r) => shortId(r.schedule_id) },
+            { label: "Subject", width: "130px", render: (r) => titleCase(r.subject_kind) },
+            { label: "Subject id", width: "130px", render: (r) => shortId(r.subject_id) },
+            { label: "Source", width: "110px", render: (r) => titleCase(r.source_kind) },
+            {
+              label: "Status",
+              width: "90px",
+              render: (r) => <Badge tone={statusTone(r.status)}>{titleCase(r.status)}</Badge>,
+            },
+            {
+              label: "Version",
+              width: "80px",
+              align: "right",
+              render: (r) => `v${r.current_version}`,
+            },
+          ]}
+          rows={schedRows}
+          getKey={(r) => r.schedule_id}
+          onRowClick={(r) => setLookup({ kind: "schedule", id: r.schedule_id })}
+          loading={schedules.isLoading}
+          error={schedules.error ? queryError(schedules.error) : null}
+          onRetry={() => void schedules.refetch()}
+          emptyTitle="No schedules"
+          filter={{
+            search: schedFilter,
+            onSearchChange: setSchedFilter,
+            searchPlaceholder: "Filter schedules…",
+          }}
+        />
+      ) : null}
 
-      <TableCard<AssetProfileRow>
-        title="Adapter profiles"
-        subtitle="Lease/valuation adapters — pick one to inspect its capabilities."
-        columns={[
-          { label: "Code", width: "130px", render: (r) => r.code },
-          { label: "Adapter", width: "1fr", render: (r) => titleCase(r.adapter) },
-          {
-            label: "Status",
-            width: "90px",
-            render: (r) => <Badge tone={statusTone(r.status)}>{titleCase(r.status)}</Badge>,
-          },
-          { label: "Profile id", width: "110px", render: (r) => shortId(r.profile_id) },
-        ]}
-        rows={profRows}
-        getKey={(r) => r.profile_id}
-        onRowClick={(r) => setLookup({ kind: "profile", id: r.profile_id })}
-        loading={profiles.isLoading}
-        error={profiles.error ? queryError(profiles.error) : null}
-        onRetry={() => void profiles.refetch()}
-        emptyTitle="No adapter profiles"
-        emptyBody="No adapter profiles are registered for this entity."
-        filter={{
-          search: profFilter,
-          onSearchChange: setProfFilter,
-          searchPlaceholder: "Filter by code, adapter or id…",
-        }}
-      />
+      {showProfiles ? (
+        <Disclosure summary="Profiles">
+          <TableCard<AssetProfileRow>
+            title="Adapter profiles"
+            columns={[
+              { label: "Code", width: "130px", render: (r) => r.code },
+              { label: "Adapter", width: "1fr", render: (r) => titleCase(r.adapter) },
+              {
+                label: "Status",
+                width: "90px",
+                render: (r) => <Badge tone={statusTone(r.status)}>{titleCase(r.status)}</Badge>,
+              },
+              { label: "Profile id", width: "110px", render: (r) => shortId(r.profile_id) },
+            ]}
+            rows={profRows}
+            getKey={(r) => r.profile_id}
+            onRowClick={(r) => setLookup({ kind: "profile", id: r.profile_id })}
+            loading={profiles.isLoading}
+            error={profiles.error ? queryError(profiles.error) : null}
+            onRetry={() => void profiles.refetch()}
+            emptyTitle="No adapter profiles"
+            filter={{
+              search: profFilter,
+              onSearchChange: setProfFilter,
+              searchPlaceholder: "Filter profiles…",
+            }}
+          />
+        </Disclosure>
+      ) : null}
 
       {activeError ? (
         <CardShell title="Lookup failed" subtitle={queryError(activeError)}>
@@ -168,7 +178,6 @@ export function AssetsPage(): React.JSX.Element {
         <>
           <CardShell
             title={`Schedule ${shortId(s.schedule_id)}`}
-            subtitle={`Version ${s.version} · effective ${fmtDate(s.effective_from)}`}
             aside={<Badge tone="neutral">v{s.version}</Badge>}
           >
             <FactGrid
@@ -184,7 +193,6 @@ export function AssetsPage(): React.JSX.Element {
           </CardShell>
           <TableCard
             title="Schedule spec"
-            subtitle="Depreciation parameters carried by this version."
             columns={[
               { label: "Field", width: "180px", render: (r: [string, string]) => r[0] },
               { label: "Value", width: "2fr", render: (r: [string, string]) => r[1] },
@@ -192,7 +200,6 @@ export function AssetsPage(): React.JSX.Element {
             rows={specLines(s.spec)}
             getKey={(r) => r[0]}
             emptyTitle="No spec"
-            emptyBody="This schedule version carries no spec payload."
           />
         </>
       ) : null}

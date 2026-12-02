@@ -1,8 +1,8 @@
-//! UX v2.0.1 lifecycle lane — `screen.settings` ("Settings and access"):
-//! company profile (entity read), workspace preferences (GET/PUT
-//! /api/v1/preferences with optimistic-concurrency versioning), and the
-//! access/role summary (membership + granted capabilities, read-only) and the
-//! Team panel where owners manage people and single-use invite links.
+//! UX v2.0.1 lifecycle lane — `screen.settings` ("Settings and access"): three
+//! sections. Company (the entity read and the workspace preferences, GET/PUT
+//! /api/v1/preferences with optimistic-concurrency versioning), Team (the
+//! caller's role, the people, their invite links and Email-in, one disclosure)
+//! and, only on a local run, Connections. Appearance is one quiet row.
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -10,17 +10,15 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Badge,
   Button,
-  CardShell,
   FormField,
   Icon,
   Kv,
   Notice,
   PageHeader,
-  Segmented,
   Select,
   Skeleton,
-  Text,
 } from "@finops/ui";
+import { Disclosure } from "@finops/ui/primitives";
 import { ApiError } from "@finops/api-client";
 import {
   getCapabilityScope,
@@ -34,7 +32,7 @@ import { stale, workspaceKeys } from "../../lib/query";
 import { isLocalRuntime } from "../../lib/runtime-config";
 import { useTheme, type ThemeMode } from "../../design-system/theme";
 import { useActiveTenant, queryError } from "../../lib/ui-hooks";
-import { InboundEmailPanel } from "./InboundEmailPanel";
+import { EmailInSection } from "./InboundEmailPanel";
 import { TeamPanel } from "./TeamPanel";
 import { roleLabel } from "./team-roles";
 import "./settings-studio.css";
@@ -93,11 +91,7 @@ function CloudAiCard(): React.JSX.Element | null {
     }
   };
   return (
-    <CardShell
-      className="lm-settings-card"
-      title="Cloud AI"
-      subtitle="Choose when this device connects to cloud assistance."
-    >
+    <div className="flex flex-col gap-3">
       {status.isPending ? (
         <Skeleton height={64} />
       ) : status.isError ? (
@@ -114,36 +108,30 @@ function CloudAiCard(): React.JSX.Element | null {
         </Notice>
       ) : (
         <>
-          <div className="lm-settings-connection">
-            <span className="lm-settings-connection-icon">
-              <Icon name="ask" size={22} />
+          <div className="flex flex-col gap-1">
+            <span className="text-base font-medium text-text">
+              {connected ? "Cloud connection active" : "No cloud connection"}
             </span>
-            <div>
-              <strong>{connected ? "Cloud connection active" : "No cloud connection"}</strong>
-              <p>
-                {connected
-                  ? status.data?.cloud?.model || "Connected provider"
-                  : "Your books remain available on this device."}
-              </p>
-            </div>
-            <Badge tone={connected ? "success" : "neutral"}>
-              {connected ? "Connected" : "Disconnected"}
-            </Badge>
+            {connected ? (
+              <span className="break-words text-sm text-text-2">
+                {status.data?.cloud?.model || "Connected provider"}
+              </span>
+            ) : null}
           </div>
-          {!connected && !configured ? (
-            <Text variant="small" color="secondary">
-              Cloud sign-in hasn’t been configured for this installation.
-            </Text>
+          {connected || configured ? (
+            <div>
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={connected ? "close" : "link"}
+                loading={busy}
+                disabled={busy}
+                onClick={() => void changeConnection()}
+              >
+                {connected ? "Disconnect cloud AI" : "Connect cloud AI"}
+              </Button>
+            </div>
           ) : null}
-          <Button
-            variant="secondary"
-            size="sm"
-            loading={busy}
-            disabled={busy || (!connected && !configured)}
-            onClick={() => void changeConnection()}
-          >
-            {connected ? "Disconnect cloud AI" : "Connect cloud AI"}
-          </Button>
         </>
       )}
       {error ? (
@@ -151,54 +139,52 @@ function CloudAiCard(): React.JSX.Element | null {
           {error}
         </Notice>
       ) : null}
-    </CardShell>
+    </div>
   );
 }
 
-/** Company profile — the legal entity this workspace's books belong to. */
-function CompanyProfileCard(): React.JSX.Element {
+/** Company profile — the legal entity this workspace's books belong to: its
+ * name up front, the rest of what is on file one tap away. */
+function CompanyProfile(): React.JSX.Element | null {
   const tenant = useActiveTenant();
   const profile = useQuery({
     queryKey: workspaceKeys.entityProfile(tenant),
     staleTime: stale.tenants,
     queryFn: ({ signal }) => getEntityProfile({ signal }),
   });
+  if (profile.isPending) return <Skeleton height={48} radius={12} />;
+  if (profile.isError) {
+    return (
+      <Notice
+        tone="warning"
+        title="Profile unavailable"
+        action={
+          <Button variant="ghost" size="sm" onClick={() => void profile.refetch()}>
+            Retry profile
+          </Button>
+        }
+      >
+        {queryError(profile.error)}
+      </Notice>
+    );
+  }
+  const data = profile.data;
+  if (!data) return null;
+  const legal = data.legal_name && data.legal_name !== data.display_name ? data.legal_name : null;
   return (
-    <CardShell
-      className="lm-settings-card"
-      title="Company profile"
-      subtitle="The legal entity and book behind this workspace."
-    >
-      {profile.isPending ? (
-        <Skeleton height={120} radius={12} />
-      ) : profile.isError ? (
-        <Notice
-          tone="warning"
-          title="Profile unavailable"
-          action={
-            <Button variant="ghost" size="sm" onClick={() => void profile.refetch()}>
-              Retry profile
-            </Button>
-          }
-        >
-          {queryError(profile.error)}
-        </Notice>
-      ) : profile.data ? (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-1">
+        <span className="text-base font-medium text-text">{data.display_name}</span>
+        {legal ? <span className="text-sm text-text-2">{legal}</span> : null}
+      </div>
+      <Disclosure summary="Company details">
         <div>
-          <Kv label="Entity" value={profile.data.display_name} />
-          {profile.data.legal_name ? (
-            <Kv label="Legal name" value={profile.data.legal_name} />
-          ) : null}
-          <Kv label="Functional currency" value={profile.data.functional_currency || "—"} />
-          <Kv label="Accounting timezone" value={profile.data.accounting_timezone || "—"} />
-          <Kv label="Country pack" value={profile.data.country_pack_version || "—"} />
+          <Kv label="Functional currency" value={data.functional_currency || "—"} />
+          <Kv label="Accounting timezone" value={data.accounting_timezone || "—"} />
+          <Kv label="Country pack" value={data.country_pack_version || "—"} />
         </div>
-      ) : (
-        <Text variant="small" color="tertiary">
-          No entity profile is bound to this workspace.
-        </Text>
-      )}
-    </CardShell>
+      </Disclosure>
+    </div>
   );
 }
 
@@ -252,11 +238,7 @@ function PreferencesCard(): React.JSX.Element {
   };
 
   return (
-    <CardShell
-      className="lm-settings-card"
-      title="Preferences"
-      subtitle="Currency, country, and how the financial year starts — used by defaults and reports."
-    >
+    <>
       {prefs.isPending ? (
         <Skeleton height={180} radius={12} />
       ) : prefs.isError && !prefs.data ? (
@@ -330,14 +312,14 @@ function PreferencesCard(): React.JSX.Element {
                 </Select>
               </FormField>
               <FormField label="Business type">
-                <Segmented
+                <Select
                   value={current.business_type}
-                  onChange={(v) => field({ business_type: v })}
-                  options={[
-                    { value: "service", label: "Services" },
-                    { value: "retail", label: "Products" },
-                  ]}
-                />
+                  onChange={(e) => field({ business_type: e.currentTarget.value })}
+                  aria-label="Business type"
+                >
+                  <option value="service">Services</option>
+                  <option value="retail">Products</option>
+                </Select>
               </FormField>
             </div>
           </fieldset>
@@ -353,7 +335,7 @@ function PreferencesCard(): React.JSX.Element {
               }
             >
               {save.error instanceof ApiError && save.error.status === 409
-                ? "Someone updated these settings since you opened them — reload before editing again."
+                ? "Reload before editing again."
                 : queryError(save.error)}
             </Notice>
           ) : null}
@@ -404,170 +386,111 @@ function PreferencesCard(): React.JSX.Element {
           ) : null}
         </form>
       ) : null}
-    </CardShell>
+    </>
   );
 }
 
-/** Access — the caller's resolved role + granted capabilities. Read-only;
- * owners change roles and invite people in the Team section below. */
-function AccessCard(): React.JSX.Element {
+/** The caller's resolved role, read-only, with the permissions behind it one
+ * tap away. Owners change roles and invite people in the list below. */
+function YourRole(): React.JSX.Element | null {
   const tenant = useActiveTenant();
   const scope = useQuery({
     queryKey: workspaceKeys.capabilities(tenant),
     staleTime: stale.tenants,
     queryFn: ({ signal }) => getCapabilityScope({ signal }),
   });
+  if (scope.isPending) return <Skeleton height={20} radius={8} />;
+  if (scope.isError) {
+    return (
+      <Notice
+        tone="warning"
+        title="Access summary unavailable"
+        action={
+          <Button variant="ghost" size="sm" onClick={() => void scope.refetch()}>
+            Retry access summary
+          </Button>
+        }
+      >
+        {queryError(scope.error)}
+      </Notice>
+    );
+  }
+  const data = scope.data;
+  if (!data) return null;
   return (
-    <CardShell
-      className="lm-settings-card"
-      title="Access"
-      subtitle="Your membership and what this workspace lets you do."
-    >
-      {scope.isPending ? (
-        <Skeleton height={100} radius={12} />
-      ) : scope.isError ? (
-        <Notice
-          tone="warning"
-          title="Access summary unavailable"
-          action={
-            <Button variant="ghost" size="sm" onClick={() => void scope.refetch()}>
-              Retry access summary
-            </Button>
-          }
-        >
-          {queryError(scope.error)}
-        </Notice>
-      ) : scope.data ? (
-        <div>
-          <Kv label="Your role" value={roleLabel(scope.data.role)} />
-          <div style={{ marginTop: 10 }}>
-            <Text variant="small" color="tertiary" style={{ display: "block", marginBottom: 6 }}>
-              Granted capabilities
-            </Text>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-              {scope.data.granted_capabilities.length > 0 ? (
-                scope.data.granted_capabilities.map((cap) => (
-                  <Badge key={cap} tone="neutral">
-                    {cap}
-                  </Badge>
-                ))
-              ) : (
-                <Text variant="small" color="tertiary">
-                  No explicit capabilities granted.
-                </Text>
-              )}
-            </div>
+    <div className="flex flex-col gap-3">
+      <p className="m-0 text-sm text-text-2">
+        Your role: <span className="font-medium text-text">{roleLabel(data.role)}</span>
+      </p>
+      {data.granted_capabilities.length > 0 ? (
+        // Permission codes are for whoever is debugging access.
+        <Disclosure summary="Permissions">
+          <div className="flex flex-wrap gap-2">
+            {data.granted_capabilities.map((cap) => (
+              <Badge key={cap} tone="neutral">
+                {cap}
+              </Badge>
+            ))}
           </div>
-          <Text variant="caption" color="tertiary" style={{ display: "block", marginTop: 14 }}>
-            Workspace owners change roles and invite people in Team below.
-          </Text>
-        </div>
+        </Disclosure>
       ) : null}
-    </CardShell>
+    </div>
   );
 }
+
+function SectionHeading({ id, children }: { id: string; children: string }): React.JSX.Element {
+  return (
+    <h2 id={id} className="m-0 text-xl font-semibold text-text">
+      {children}
+    </h2>
+  );
+}
+
+const THEME_CHOICES: Array<{ value: ThemeMode; label: string }> = [
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
+  { value: "system", label: "System" },
+];
 
 export function SettingsPage(): React.JSX.Element {
   const tenant = useActiveTenant();
   const { mode, setMode } = useTheme();
   return (
-    <div className="lm-page lm-settings-studio">
-      <PageHeader
-        title="Workspace settings"
-        subtitle="Your workspace, your preferences, and the people who can access it."
-      />
-      <div className="lm-settings-layout">
-        <nav aria-label="Settings sections" className="lm-settings-nav">
-          <a href="#workspace-profile">
-            <Icon name="book" size={18} /> Workspace
-          </a>
-          <a href="#workspace-preferences">
-            <Icon name="settings" size={18} /> Preferences
-          </a>
-          <a href="#workspace-appearance">
-            <Icon name="home" size={18} /> Appearance
-          </a>
-          <a href="#workspace-access">
-            <Icon name="shield" size={18} /> Access
-          </a>
-          <a href="#workspace-team">
-            <Icon name="users" size={18} /> Team
-          </a>
-          <a href="#workspace-email-in">
-            <Icon name="mail" size={18} /> Email-in
-          </a>
-          {isLocalRuntime() ? (
-            <a href="#workspace-connections">
-              <Icon name="link" size={18} /> Connections
-            </a>
-          ) : null}
-          <p>Changes apply to the active workspace. Appearance stays on this device.</p>
-        </nav>
-        <div className="lm-settings-sections">
-          <section id="workspace-profile" aria-label="Workspace profile">
-            <CompanyProfileCard />
+    <div className="lm-page">
+      <PageHeader title="Workspace settings" />
+      <div className="mt-4 flex max-w-reading flex-col gap-12">
+        <section aria-labelledby="settings-company" className="flex flex-col gap-4">
+          <SectionHeading id="settings-company">Company</SectionHeading>
+          <CompanyProfile />
+          <PreferencesCard key={tenant} />
+        </section>
+        <section aria-labelledby="settings-team" className="flex flex-col gap-4">
+          <SectionHeading id="settings-team">Team</SectionHeading>
+          <YourRole />
+          <TeamPanel key={tenant} />
+          <EmailInSection key={tenant} />
+        </section>
+        {isLocalRuntime() ? (
+          <section aria-labelledby="settings-connections" className="flex flex-col gap-4">
+            <SectionHeading id="settings-connections">Connections</SectionHeading>
+            <CloudAiCard />
           </section>
-          <section id="workspace-preferences" aria-label="Workspace preferences">
-            <PreferencesCard key={tenant} />
-          </section>
-          <section id="workspace-appearance" aria-label="Appearance">
-            <CardShell
-              className="lm-settings-card"
-              title="Appearance"
-              subtitle="Choose a comfortable view for the way you work."
-            >
-              <div className="lm-theme-preview" aria-hidden="true">
-                <div className="lm-theme-preview-light">
-                  <i />
-                  <span />
-                  <span />
-                </div>
-                <div className="lm-theme-preview-dark">
-                  <i />
-                  <span />
-                  <span />
-                </div>
-              </div>
-              <Segmented<ThemeMode>
-                value={mode}
-                onChange={setMode}
-                options={[
-                  { value: "light", label: "Light" },
-                  { value: "dark", label: "Dark" },
-                  { value: "system", label: "System" },
-                ]}
-              />
-              <Text variant="caption" color="tertiary" style={{ display: "block", marginTop: 12 }}>
-                Saved in this browser. System follows your device’s appearance.
-              </Text>
-            </CardShell>
-          </section>
-          <section id="workspace-access" aria-label="Workspace access">
-            <AccessCard />
-          </section>
-          <section id="workspace-team" aria-label="Team">
-            <CardShell
-              className="lm-settings-card"
-              title="Team"
-              subtitle="Who can open this workspace and what they can do."
-            >
-              <TeamPanel key={tenant} />
-            </CardShell>
-          </section>
-          <section id="workspace-email-in" aria-label="Email-in">
-            <CardShell
-              className="lm-settings-card"
-              title="Email-in"
-              subtitle="Receive supplier bills by email, from senders you trust."
-            >
-              <InboundEmailPanel key={tenant} />
-            </CardShell>
-          </section>
-          {isLocalRuntime() ? (
-            <section id="workspace-connections" aria-label="Cloud connections">
-              <CloudAiCard />
-            </section>
-          ) : null}
+        ) : null}
+        <div className="flex items-center justify-between gap-4">
+          <label htmlFor="settings-appearance" className="text-sm font-medium text-text">
+            Appearance
+          </label>
+          <Select
+            id="settings-appearance"
+            value={mode}
+            onChange={(e) => setMode(e.currentTarget.value as ThemeMode)}
+          >
+            {THEME_CHOICES.map((choice) => (
+              <option key={choice.value} value={choice.value}>
+                {choice.label}
+              </option>
+            ))}
+          </Select>
         </div>
       </div>
     </div>

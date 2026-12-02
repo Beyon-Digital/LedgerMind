@@ -160,9 +160,7 @@ describe("TaxRegistrations", () => {
   it("explains an empty list with one action when a pack exists for the country", async () => {
     reads([]);
     mount("SG");
-    expect(
-      await screen.findByText(/No tax registrations are on for Singapore/),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("No tax registrations yet")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Enable a registration" }).length).toBeGreaterThan(
       0,
     );
@@ -198,7 +196,6 @@ describe("TaxRegistrations", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Turn off" }));
     const dialog = await screen.findByRole("dialog", { name: "Turn off India GST?" });
     expect(within(dialog).getByText(/Turns off 14 tax codes/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/keep their tax details/)).toBeInTheDocument();
     expect(disable).not.toHaveBeenCalled();
     await userEvent.click(within(dialog).getByRole("button", { name: "Turn off" }));
     await waitFor(() => expect(disable).toHaveBeenCalledTimes(1));
@@ -233,7 +230,7 @@ describe("TaxRegistrations", () => {
     expect(
       within(dialog).getByText(/posts input tax on new bills to separate credit accounts/),
     ).toBeInTheDocument();
-    expect(within(dialog).getByText(/Posted entries are unchanged/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/dropped codes turn off/)).toBeInTheDocument();
     const accounts = within(dialog).getByRole("list", { name: "Accounts added" });
     expect(
       within(accounts)
@@ -257,7 +254,7 @@ describe("TaxRegistrations", () => {
     expect(confirm).toBeDisabled();
     await userEvent.click(within(dialog).getByRole("combobox", { name: "Tax system" }));
     await userEvent.click(await screen.findByRole("option", { name: "Singapore GST · Singapore" }));
-    expect(within(dialog).getByText(/Creates 2 tax codes for Singapore GST/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Creates 2 tax codes/)).toBeInTheDocument();
     await userEvent.type(within(dialog).getByLabelText("GST registration no."), "M12345678X");
     await userEvent.click(within(dialog).getByRole("button", { name: "Enable" }));
     await waitFor(() => expect(enable).toHaveBeenCalledTimes(1));
@@ -268,7 +265,7 @@ describe("TaxRegistrations", () => {
     });
   });
 
-  it("says bundled rates are defaults to check against current law, only for a pack flagged approximate", async () => {
+  it("marks rates as unverified defaults, only for a pack flagged approximate", async () => {
     const approximate: TaxPack = { ...PACKS[1]!, approximate: true };
     reads([], true, [approximate, PACKS[0]!]);
     mount("SG");
@@ -278,11 +275,7 @@ describe("TaxRegistrations", () => {
     const dialog = await screen.findByRole("dialog", { name: "Enable a registration" });
     await userEvent.click(within(dialog).getByRole("combobox", { name: "Tax system" }));
     await userEvent.click(await screen.findByRole("option", { name: "Singapore GST · Singapore" }));
-    expect(
-      within(dialog).getByText(
-        /These rates are bundled defaults\. Check them against current law before you rely on them/,
-      ),
-    ).toBeInTheDocument();
+    expect(within(dialog).getByText("Default rates, unverified")).toBeInTheDocument();
   });
 
   it("does not say it for a pack that is not approximate", async () => {
@@ -294,7 +287,7 @@ describe("TaxRegistrations", () => {
     const dialog = await screen.findByRole("dialog", { name: "Enable a registration" });
     await userEvent.click(within(dialog).getByRole("combobox", { name: "Tax system" }));
     await userEvent.click(await screen.findByRole("option", { name: "Singapore GST · Singapore" }));
-    expect(within(dialog).queryByText(/bundled defaults/)).not.toBeInTheDocument();
+    expect(within(dialog).queryByText("Default rates, unverified")).not.toBeInTheDocument();
   });
 
   it("shows why a change failed and keeps the dialog open to retry", async () => {

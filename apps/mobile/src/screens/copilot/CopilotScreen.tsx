@@ -6,6 +6,7 @@ import React, {
   useState,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import type { IconName } from "@finops/icons";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import {
   Keyboard,
@@ -25,6 +26,7 @@ import {
   CopilotToolCard,
   EmptyState,
   ListRow,
+  NIcon,
   NText,
   Spinner,
   useTheme,
@@ -242,11 +244,16 @@ const PROMPTS = [
 
 /** Run modes per design: ask + analyze are read-only; act may stage a
  * reviewable proposal but never executes inline. */
-const RUN_MODES: { id: RunMode; label: string }[] = [
-  { id: "ask", label: "Ask" },
-  { id: "analyze", label: "Analyze" },
-  { id: "act", label: "Act" },
+const RUN_MODES: { id: RunMode; label: string; icon: IconName }[] = [
+  { id: "ask", label: "Ask", icon: "message" },
+  { id: "analyze", label: "Analyze", icon: "chart" },
+  { id: "act", label: "Agent", icon: "sparkles" },
 ];
+
+/** Agent-mode runs name the general Copilot profile, which carries the tools
+ * Copilot may stage for a person to approve; the other modes name none. */
+const agentProfile = (mode: RunMode): { profile?: string } =>
+  mode === "act" ? { profile: "agent.copilot" } : {};
 
 /** `context_refs` arrives as `unknown` JSON — keep entries with the
  * grounding shape. */
@@ -337,7 +344,7 @@ export function CopilotScreen(): React.JSX.Element {
   const selectedId = activeId ?? items[0]?.id ?? null;
   const conversation = useCopilotConversation(selectedId);
   const send = useSendMessage(selectedId ?? "");
-  const [mode, setMode] = useState<RunMode>("ask");
+  const [mode, setMode] = useState<RunMode>("act");
 
   const messages = useMemo(
     () => conversation.data?.messages ?? [],
@@ -382,6 +389,7 @@ export function CopilotScreen(): React.JSX.Element {
         .startRun(conversationId, {
           message,
           mode,
+          ...agentProfile(mode),
           attachment_ids,
           context_refs,
         })
@@ -400,7 +408,11 @@ export function CopilotScreen(): React.JSX.Element {
         .catch((error) => setSendError(queryError(error)));
     if (selectedId) {
       void send
-        .sendMode(message, mode, { attachment_ids, context_refs })
+        .sendMode(message, mode, {
+          ...agentProfile(mode),
+          attachment_ids,
+          context_refs,
+        })
         .then(({ run: started }) => setPendingRunId(started.id))
         .catch((error) => setSendError(queryError(error)));
       return;
@@ -797,6 +809,9 @@ export function CopilotScreen(): React.JSX.Element {
                   accessibilityRole="radio"
                   accessibilityState={{ selected: active }}
                   style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 6,
                     borderRadius: 999,
                     paddingHorizontal: 12,
                     paddingVertical: 4,
@@ -805,6 +820,11 @@ export function CopilotScreen(): React.JSX.Element {
                       : colors.surfaceSecondary,
                   }}
                 >
+                  <NIcon
+                    name={m.icon}
+                    size={14}
+                    color={active ? colors.textInverse : colors.textSecondary}
+                  />
                   <NText
                     variant="smallMedium"
                     color={active ? colors.textInverse : colors.textSecondary}

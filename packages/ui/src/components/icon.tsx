@@ -1,37 +1,169 @@
 import * as React from "react";
-import { glyphFor, type IconName } from "@finops/icons";
+import type { IconName } from "@finops/icons";
+import {
+  ArrowLeft,
+  ArrowUp,
+  ArrowUpRight,
+  BadgePercent,
+  BanknoteArrowDown,
+  BanknoteArrowUp,
+  Bell,
+  Book,
+  BookOpenText,
+  Box,
+  Boxes,
+  Building2,
+  Calendar,
+  CalendarCheck,
+  ChartColumn,
+  ChartLine,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  CircleCheck,
+  CircleX,
+  ClipboardCheck,
+  Clock,
+  Copy,
+  CreditCard,
+  Ellipsis,
+  Factory,
+  File,
+  Files,
+  FileText,
+  FolderKanban,
+  HandCoins,
+  House,
+  Image,
+  Inbox,
+  Info,
+  Landmark,
+  LayoutGrid,
+  Link,
+  ListChecks,
+  ListFilter,
+  LoaderCircle,
+  Mail,
+  MessageCircle,
+  MessageSquare,
+  Network,
+  Package,
+  PanelLeft,
+  Paperclip,
+  Plus,
+  Quote,
+  Receipt,
+  RefreshCw,
+  Search,
+  Settings,
+  Shield,
+  ShoppingCart,
+  Sparkles,
+  Star,
+  Store,
+  TrendingUp,
+  TriangleAlert,
+  Upload,
+  Users,
+  Vault,
+  Wallet,
+  Workflow,
+  Wrench,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 
-export interface IconProps extends React.SVGAttributes<SVGSVGElement> {
+/** Every icon name the app uses, drawn by Lucide (shared design specification:
+ * Lucide only, stroke 1.5, currentColor). The `Record` makes a name added to
+ * `@finops/icons` without artwork here a type error. */
+const artwork: Record<IconName, LucideIcon> = {
+  /* Copilot and status */
+  info: Info,
+  success: CircleCheck,
+  error: CircleX,
+  image: Image,
+  tool: Wrench,
+  spinner: LoaderCircle,
+  artifact: Box,
+  citation: Quote,
+  attachment: Paperclip,
+  send: ArrowUp,
+  copy: Copy,
+  star: Star,
+  /* Finance destinations */
+  tax: BadgePercent,
+  tools: LayoutGrid,
+  workspace: Building2,
+  "money-in": BanknoteArrowDown,
+  "money-out": BanknoteArrowUp,
+  payments: CreditCard,
+  expenses: HandCoins,
+  accounting: BookOpenText,
+  "close-period": CalendarCheck,
+  reports: ChartColumn,
+  procurement: ShoppingCart,
+  inventory: Boxes,
+  projects: FolderKanban,
+  assets: Factory,
+  treasury: Vault,
+  group: Network,
+  audit: ClipboardCheck,
+  customers: Users,
+  vendors: Store,
+  documents: Files,
+  /* Interface */
+  home: House,
+  tasks: ListChecks,
+  money: Wallet,
+  ask: MessageSquare,
+  arrow: ArrowUpRight,
+  back: ArrowLeft,
+  chevron: ChevronRight,
+  down: ChevronDown,
+  check: Check,
+  plus: Plus,
+  close: X,
+  search: Search,
+  upload: Upload,
+  receipt: Receipt,
+  bank: Landmark,
+  shield: Shield,
+  clock: Clock,
+  warning: TriangleAlert,
+  link: Link,
+  more: Ellipsis,
+  menu: PanelLeft,
+  settings: Settings,
+  document: FileText,
+  trend: TrendingUp,
+  mail: Mail,
+  refresh: RefreshCw,
+  /* Compatibility names */
+  wallet: Wallet,
+  book: Book,
+  chart: ChartLine,
+  file: File,
+  filter: ListFilter,
+  calendar: Calendar,
+  "chevron-down": ChevronDown,
+  "arrow-up-right": ArrowUpRight,
+  sparkles: Sparkles,
+  bell: Bell,
+  inbox: Inbox,
+  message: MessageCircle,
+  users: Users,
+  package: Package,
+  automation: Workflow,
+};
+
+export interface IconProps extends Omit<React.SVGAttributes<SVGSVGElement>, "name"> {
   name: IconName;
-  /** Rendered square size in px (design default: 18 controls / 14 sparkles). */
+  /** Rendered square size in px. */
   size?: number;
 }
 
-/** LedgerMind icon artwork, themed by the surrounding text color. */
+/** An app icon, themed by the surrounding text color. */
 export function Icon({ name, size = 18, ...props }: IconProps): React.JSX.Element {
-  const glyph = glyphFor(name);
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox={glyph.viewBox}
-      fill="none"
-      aria-hidden="true"
-      focusable="false"
-      {...props}
-    >
-      {glyph.stroke?.map((v, i) => (
-        <path
-          key={`s${i}`}
-          d={v.d}
-          stroke="currentColor"
-          strokeWidth={v.strokeWidth ?? 1.8}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          fill="none"
-        />
-      ))}
-      {glyph.fill?.map((v, i) => <path key={`f${i}`} d={v.d} fill="currentColor" />)}
-    </svg>
-  );
+  const Glyph = artwork[name];
+  return <Glyph size={size} strokeWidth={1.5} aria-hidden="true" focusable="false" {...props} />;
 }

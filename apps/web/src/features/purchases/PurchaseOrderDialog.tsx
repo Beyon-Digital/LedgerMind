@@ -148,11 +148,7 @@ export function PurchaseOrderDialog({
         <DialogContent
           size="lg"
           title="New purchase order"
-          description={
-            prefill
-              ? `${prefill.note} Review it, then save. It is saved as a draft and nothing is sent to the vendor.`
-              : "It is saved as a draft. You submit it for approval from the order page."
-          }
+          description={prefill?.note}
           footer={
             <>
               <DialogClose asChild>
@@ -212,17 +208,14 @@ export function PurchaseOrderDialog({
                     />
                   )}
                 </Field>
-                <Field
-                  label="Your reference"
-                  help="Optional. Each reference can be used once."
-                  error={submitted ? errors.reference : null}
-                >
+                <Field label="Your reference" error={submitted ? errors.reference : null}>
                   {(c) => (
                     <Input
                       {...c}
                       value={reference}
                       maxLength={PO_REF_MAX}
                       autoComplete="off"
+                      placeholder="Must be unique"
                       disabled={locked}
                       onChange={(e) => setReference(e.target.value)}
                     />
@@ -250,7 +243,6 @@ export function PurchaseOrderDialog({
                       <ItemPicker
                         value={line.item}
                         disabled={locked}
-                        help="Optional. Fills the description and unit."
                         onChange={(choice) =>
                           setLines((prev) =>
                             prev.map((l) => (l.rowId === line.rowId ? withItem(l, choice) : l)),
@@ -300,7 +292,7 @@ export function PurchaseOrderDialog({
                             />
                           )}
                         </Field>
-                        <Field label="Unit" help="For example EA or KG." error={lineErrors?.uom}>
+                        <Field label="Unit" error={lineErrors?.uom}>
                           {(c) => (
                             <Input
                               {...c}
@@ -328,17 +320,14 @@ export function PurchaseOrderDialog({
                             />
                           )}
                         </Field>
-                        <Field
-                          label="Over-receipt tolerance (%)"
-                          help="Optional. How much more than ordered can arrive without a decision."
-                          error={lineErrors?.tolerance}
-                        >
+                        <Field label="Over-receipt tolerance (%)" error={lineErrors?.tolerance}>
                           {(c) => (
                             <Input
                               {...c}
                               inputMode="decimal"
                               value={line.tolerance}
                               autoComplete="off"
+                              placeholder="0 to 100"
                               disabled={locked}
                               className="tabular-nums"
                               onChange={(e) => update(line.rowId, { tolerance: e.target.value })}
@@ -347,9 +336,7 @@ export function PurchaseOrderDialog({
                         </Field>
                       </div>
                       {tracked ? (
-                        <p className="m-0 text-xs text-text-3">
-                          Tracked in stock. The stock account comes from the item.
-                        </p>
+                        <p className="m-0 text-xs text-text-3">Tracked in stock</p>
                       ) : (
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                           <Field label="Type">
@@ -367,12 +354,7 @@ export function PurchaseOrderDialog({
                               />
                             )}
                           </Field>
-                          <Field
-                            label="Account"
-                            required
-                            help="Where the cost goes once it arrives."
-                            error={lineErrors?.account}
-                          >
+                          <Field label="Account" required error={lineErrors?.account}>
                             {(c) => (
                               <EntityPicker<PickerItem>
                                 {...c}
@@ -432,9 +414,7 @@ export function PurchaseOrderDialog({
                 }
               />
             ) : null}
-            {noBook ? (
-              <InlineError message="This workspace has no accounting book yet, so orders cannot be saved." />
-            ) : null}
+            {noBook ? <InlineError message="No accounting book yet." /> : null}
             {error ? <InlineError message={error} /> : null}
           </form>
         </DialogContent>

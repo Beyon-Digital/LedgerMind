@@ -51,7 +51,6 @@ export function BankMatchedPage(): React.JSX.Element {
           <EmptyState
             icon="check"
             title="No match selected"
-            body="Committed matches open here from Bank activity."
             action={
               <Button size="sm" onClick={() => navigate("/app/money/bank")}>
                 Open bank activity
@@ -82,11 +81,7 @@ export function BankMatchedPage(): React.JSX.Element {
     <div className="lm-page">
       <PageHeader
         title="Transfer matched"
-        subtitle={
-          producedIds.length
-            ? "The match recorded a payment — the ledger shows it."
-            : "The bank line is matched to an already-recorded record — no new receipt was created."
-        }
+        subtitle={m && !producedIds.length ? "No new receipt created" : undefined}
       />
       {m ? (
         <Card style={{ marginTop: 8 }}>

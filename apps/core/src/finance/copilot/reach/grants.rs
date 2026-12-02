@@ -26,6 +26,24 @@ pub static GRANTS: &[ReachGrant] = &[
         groups: &["payables", "memory"],
         writes: true,
     },
+    // The general chat profile: every group, so an Agent-mode chat can stage any
+    // offered tool (each still passes the same gate and needs a person's click).
+    ReachGrant {
+        profile_id: "agent.copilot",
+        groups: &[
+            "receivables",
+            "payables",
+            "bills",
+            "directory",
+            "banking",
+            "close",
+            "sales",
+            "procurement",
+            "expenses",
+            "memory",
+        ],
+        writes: true,
+    },
 ];
 
 /// The grant for `profile_id`, if any.

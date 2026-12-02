@@ -137,7 +137,7 @@ describe("the notifications control", () => {
     bell();
     await user.click(await screen.findByRole("button", { name: "Notifications" }));
     const list = await screen.findByRole("dialog", { name: "Needs you" });
-    expect(within(list).getByText("Nothing is waiting for you.")).toBeInTheDocument();
+    expect(within(list).getByText("No notifications.")).toBeInTheDocument();
     expect(within(list).getByRole("link", { name: "Open Tasks" })).toHaveAttribute(
       "href",
       "/app/tasks",

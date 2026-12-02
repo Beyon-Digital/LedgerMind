@@ -1,0 +1,121 @@
+/* Micro-interactions for every control, legacy and new, to the shared design
+ * specification: 120 to 200ms, ease-out, colour, opacity and position only.
+ * Hover never scales or lifts; a press answers with a small scale, set with the
+ * `scale` property so it composes with anything that is already positioned. */
+
+:is(
+    button,
+    summary,
+    [role="button"],
+    [role="tab"],
+    [role="menuitem"],
+    [role="option"],
+    [role="switch"],
+    [role="radio"],
+    a[data-slot="button"],
+    .lm-navlink,
+    .lm-chatlink,
+    .lm-sidebar-history-all,
+    .lm-header-link,
+    .fu-btn,
+    .fu-iconbtn,
+    .fu-tab,
+    .fu-navtab,
+    .fu-row--clickable,
+    [data-slot="chat-row"],
+    [data-slot="drawer-row"]
+  ) {
+  transition-property: background-color, border-color, color, opacity, box-shadow, scale;
+  transition-duration: 150ms;
+  transition-timing-function: ease-out;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Controls: buttons, tabs, chips. */
+:is(
+    button,
+    summary,
+    [role="button"],
+    [role="tab"],
+    a[data-slot="button"],
+    .fu-btn,
+    .fu-iconbtn,
+    .fu-tab,
+    .fu-navtab
+  ):not(:disabled, [aria-disabled="true"]):active {
+  scale: 0.96;
+}
+
+/* Wide rows and cards move less, so the press reads without the row jumping. */
+:is(
+    .lm-navlink,
+    .lm-chatlink,
+    .lm-workspace-button,
+    .fu-row--clickable,
+    [data-slot="chat-row"],
+    [data-slot="drawer-row"],
+    [data-slot="trace-trigger"],
+    [role="menuitem"],
+    [role="option"],
+    [aria-label="Suggested prompts"] button
+  ):not(:disabled, [aria-disabled="true"]):active {
+  scale: 0.99;
+}
+
+/* Tabs: the open tab's rule fades across (its colour transitions, above) and the
+ * panel it opens settles in. */
+[data-slot="tabs-content"][data-state="active"] {
+  animation: lm-appear 160ms ease-out;
+}
+
+/* Chips, attachments, steps and new messages arrive rather than pop in. */
+[data-slot="attachment"],
+[data-testid="context-chip"],
+[data-slot="entry"],
+[data-slot="confirmation"],
+[data-slot="trace-content"][data-state="open"] {
+  animation: lm-appear 160ms ease-out;
+}
+/* Pages, empty states and suggestions settle in; suggestions one after another. */
+.lm-shell .lm-content > *,
+[data-slot="empty-state"],
+[data-slot="suggested-actions"] > *,
+[aria-label="Suggested prompts"] > * {
+  animation: lm-appear 180ms ease-out backwards;
+}
+[data-slot="suggested-actions"] > :nth-child(2),
+[aria-label="Suggested prompts"] > :nth-child(2) {
+  animation-delay: 30ms;
+}
+[data-slot="suggested-actions"] > :nth-child(3),
+[aria-label="Suggested prompts"] > :nth-child(3) {
+  animation-delay: 60ms;
+}
+[data-slot="suggested-actions"] > :nth-child(4),
+[aria-label="Suggested prompts"] > :nth-child(4) {
+  animation-delay: 90ms;
+}
+[data-slot="suggested-actions"] > :nth-child(n + 5),
+[aria-label="Suggested prompts"] > :nth-child(n + 5) {
+  animation-delay: 120ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  .lm-shell .lm-content > *,
+  [data-slot="empty-state"],
+  [data-slot="suggested-actions"] > *,
+  [aria-label="Suggested prompts"] > * {
+    animation: none;
+  }
+}
+@keyframes lm-appear {
+  from {
+    opacity: 0;
+    translate: 0 4px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *:active {
+    scale: none !important;
+  }
+}

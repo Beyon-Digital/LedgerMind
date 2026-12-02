@@ -25,6 +25,7 @@ import {
   TextField,
 } from "@finops/ui";
 import type { JsonRecord } from "@finops/api-client";
+import { Disclosure } from "@finops/ui/primitives";
 
 import { navigate } from "../../lib/router";
 import { displayMoney, usePrimaryBook } from "../../lib/finance";
@@ -78,7 +79,7 @@ export function PreparePaymentPage(): React.JSX.Element {
     const oi = initial.get("open_item");
     return oi ? { [oi]: { amount: "", picked: true } } : {};
   });
-  const [fundingAccountId, setFundingAccountId] = useState("");
+  const [chosenFundingAccountId, setFundingAccountId] = useState("");
   const [valueDate, setValueDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [connector, setConnector] = useState<"SANDBOX" | "LIVE">("SANDBOX");
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -93,6 +94,11 @@ export function PreparePaymentPage(): React.JSX.Element {
     queryFn: ({ signal }) => listCashAccounts(bookId, { signal }),
     staleTime: stale.feed,
   });
+
+  // With one account to pay from there is nothing to choose.
+  const fundingAccountId =
+    chosenFundingAccountId ||
+    (cashAccounts.data?.length === 1 ? cashAccounts.data[0]!.account_id : "");
 
   const vendors = useMemo(
     () => (contacts.data?.items ?? []).filter((c) => c.is_active),
@@ -165,10 +171,7 @@ export function PreparePaymentPage(): React.JSX.Element {
       <div className="lm-page">
         <PageHeader title="Prepare a payment" />
         <Card>
-          <EmptyState
-            title="No active book"
-            body="This workspace has no primary finance book, so payments can't be prepared. Open workspace settings to finish setup."
-          />
+          <EmptyState title="No active book" />
         </Card>
       </div>
     );
@@ -176,10 +179,7 @@ export function PreparePaymentPage(): React.JSX.Element {
 
   return (
     <div className="lm-page">
-      <PageHeader
-        title="Prepare a payment"
-        subtitle="Pick the bills to pay and where the money leaves from. Someone else approves it — you can't approve your own payment."
-      />
+      <PageHeader title="Prepare a payment" />
 
       {submitError ? (
         <Notice tone="danger" title="Not submitted">
@@ -211,7 +211,7 @@ export function PreparePaymentPage(): React.JSX.Element {
         ) : null}
         {!contacts.isLoading && !contacts.error && vendors.length === 0 ? (
           <Text variant="small" color="tertiary" style={{ display: "block", marginTop: 6 }}>
-            No vendors yet — add one under Money going out first.
+            No vendors yet
           </Text>
         ) : null}
       </Card>
@@ -226,10 +226,7 @@ export function PreparePaymentPage(): React.JSX.Element {
             <ErrorState error={openItems.error} onRetry={() => openItems.refetch()} />
           ) : null}
           {!openItems.isLoading && !openItems.error && items.length === 0 ? (
-            <EmptyState
-              title="Nothing open for this vendor"
-              body="Every bill for this vendor is already settled, written off or on hold."
-            />
+            <EmptyState title="Nothing open for this vendor" />
           ) : null}
           {items.map((item) => {
             const sel = picked[item.open_item_id];
@@ -266,7 +263,7 @@ export function PreparePaymentPage(): React.JSX.Element {
                     Due {item.due_date} · open{" "}
                     <MoneyText amount={item.open_amount} currency={item.currency} variant="small" />
                     {item.hold_state.toUpperCase() === "ON_HOLD" ? " · on hold" : ""}
-                    {!item.beneficiary_id ? " · no bank account on file" : ""}
+                    {!item.beneficiary_id ? " · no bank account" : ""}
                   </Text>
                 </div>
                 {sel?.picked ? (
@@ -293,29 +290,25 @@ export function PreparePaymentPage(): React.JSX.Element {
           })}
           {beneficiaryMixed ? (
             <Notice tone="warning" style={{ marginTop: 10 }}>
-              These bills pay into different bank accounts. Split them into separate payments.
+              Bills pay into different bank accounts.
             </Notice>
           ) : null}
           {missingBeneficiary ? (
             <Notice
               tone="warning"
-              title="This bill can't be paid yet"
+              title="No payee bank account"
               style={{ marginTop: 10 }}
               action={
                 <Button
                   variant="secondary"
                   size="sm"
+                  icon="plus"
                   onClick={() => navigate("/app/money/documents/new")}
                 >
                   Add a bill
                 </Button>
               }
-            >
-              It was registered without the vendor&apos;s bank account, so there is nowhere to send
-              the money, and a registered bill&apos;s payee can&apos;t be changed. Bills you
-              register from now on can include one: add the bank details in the bill form under
-              Payee bank account.
-            </Notice>
+            />
           ) : null}
         </Card>
       ) : null}
@@ -331,11 +324,7 @@ export function PreparePaymentPage(): React.JSX.Element {
           <FormField
             label="Pay from"
             required
-            hint={
-              cashAccounts.error
-                ? commandErrorText(cashAccounts.error)
-                : "Ledger cash accounts mapped to bank"
-            }
+            hint={cashAccounts.error ? commandErrorText(cashAccounts.error) : undefined}
           >
             <Select
               size="lg"
@@ -351,30 +340,37 @@ export function PreparePaymentPage(): React.JSX.Element {
               ))}
             </Select>
           </FormField>
-          <FormField label="Value date" required>
-            <TextField
-              type="date"
-              size="lg"
-              value={valueDate}
-              onChange={(e) => setValueDate(e.target.value)}
-              aria-label="Value date"
-            />
-          </FormField>
-          <FormField
-            label="Connector"
-            hint="Sandbox executes end-to-end locally; Live routes to the provider."
-          >
-            <Select
-              size="lg"
-              value={connector}
-              onChange={(e) => setConnector(e.target.value as "SANDBOX" | "LIVE")}
-              aria-label="Connector"
-            >
-              <option value="SANDBOX">Sandbox</option>
-              <option value="LIVE">Live</option>
-            </Select>
-          </FormField>
         </div>
+        <Disclosure summary="More details" className="mt-3">
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
+              gap: 14,
+            }}
+          >
+            <FormField label="Value date" required>
+              <TextField
+                type="date"
+                size="lg"
+                value={valueDate}
+                onChange={(e) => setValueDate(e.target.value)}
+                aria-label="Value date"
+              />
+            </FormField>
+            <FormField label="Connector">
+              <Select
+                size="lg"
+                value={connector}
+                onChange={(e) => setConnector(e.target.value as "SANDBOX" | "LIVE")}
+                aria-label="Connector"
+              >
+                <option value="SANDBOX">Sandbox</option>
+                <option value="LIVE">Live</option>
+              </Select>
+            </FormField>
+          </div>
+        </Disclosure>
         {pickedItems.length ? (
           <div style={{ marginTop: 14 }}>
             <Text variant="small" color="tertiary" style={{ display: "block" }}>
@@ -389,11 +385,12 @@ export function PreparePaymentPage(): React.JSX.Element {
           </div>
         ) : null}
         <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 16 }}>
-          <Button variant="secondary" size="md" onClick={() => navigate("/app/tools/payments")}>
+          <Button variant="ghost" size="md" onClick={() => navigate("/app/tools/payments")}>
             Cancel
           </Button>
           <Button
             size="md"
+            icon="payments"
             onClick={() => submit.mutate()}
             loading={submit.isPending}
             disabled={!canSubmit || submit.isPending}

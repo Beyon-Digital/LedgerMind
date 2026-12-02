@@ -65,8 +65,8 @@ export interface BillToMatch {
 const NOT_MATCHED = "none";
 
 const MODE_OPTIONS: ReadonlyArray<{ value: MatchMode; label: string }> = [
-  { value: "TWO_WAY", label: "Two-way: the order and the bill" },
-  { value: "THREE_WAY", label: "Three-way: also the receipt lines" },
+  { value: "TWO_WAY", label: "Two-way" },
+  { value: "THREE_WAY", label: "Three-way" },
 ];
 
 function orderLabel(order: PurchaseOrderRow): string {
@@ -75,12 +75,10 @@ function orderLabel(order: PurchaseOrderRow): string {
 
 function toleranceSentence(policy: MatchPolicy | null | undefined): string {
   if (policy === undefined) return "";
-  if (!policy) {
-    return "No tolerance is set for this book, so any difference from the order waits for an approver.";
-  }
+  if (!policy) return "No tolerance set";
   const price = percentText(qty(policy.price_tolerance_pct));
   const quantity = percentText(qty(policy.qty_tolerance_pct));
-  return `The tolerance is ${price} on price and ${quantity} on quantity. A line outside it waits for an approver.`;
+  return `Tolerance: ${price} price, ${quantity} quantity`;
 }
 
 function LinePreviewBlock({
@@ -108,14 +106,14 @@ function LinePreviewBlock({
   const difference = formatQty(preview.priceDifference);
   const priceSentence =
     difference === "0"
-      ? `The price is the order's price, ${priceText(orderLine.unit_price)}.`
-      : `The bill charges ${priceText(billLine.unit_price)} a unit against ${priceText(orderLine.unit_price)} on the order, ${difference.startsWith("-") ? "less" : "more"} by ${difference.replace("-", "")}${preview.pricePercent ? ` (${percentText(preview.pricePercent)})` : ""}.`;
+      ? `Price matches order: ${priceText(orderLine.unit_price)}`
+      : `Price ${priceText(billLine.unit_price)}, order ${priceText(orderLine.unit_price)}: ${difference.startsWith("-") ? "" : "+"}${difference}${preview.pricePercent ? ` (${percentText(preview.pricePercent)})` : ""}`;
   const quantitySentence =
     preview.excess.units > 0n
-      ? `Receipts fund ${formatQty(preview.funded)}, which is ${formatQty(preview.excess)} more than the ${billLine.quantity} billed (${percentText(preview.qtyPercent)} over).`
+      ? `Receipts fund ${formatQty(preview.funded)}, billed ${billLine.quantity} (${percentText(preview.qtyPercent)} over).`
       : preview.shortfall.units === 0n
         ? `Receipts fund all ${formatQty(preview.funded)} billed.`
-        : `Receipts fund ${formatQty(preview.funded)} of the ${billLine.quantity} billed (${percentText(preview.qtyPercent)} is not funded).`;
+        : `Receipts fund ${formatQty(preview.funded)} of ${billLine.quantity} billed (${percentText(preview.qtyPercent)} unfunded).`;
   return (
     <div role="status" className="flex flex-col items-start gap-2 text-sm text-text-2">
       <p className="m-0">{priceSentence}</p>
@@ -136,26 +134,20 @@ function ThreeWayInputs({
 }): React.JSX.Element {
   const usable = receiptLines.filter((r) => entry.poLineId === r.po_line_id);
   if (usable.length === 0) {
-    return (
-      <p className="m-0 text-sm text-text-2">
-        No receipt of this order line has anything left to bill.
-      </p>
-    );
+    return <p className="m-0 text-sm text-text-2">No receipts left to bill.</p>;
   }
   return (
     <ul aria-label="Receipt lines" className="m-0 flex list-none flex-col gap-3 p-0">
       {usable.map((receipt) => (
         <li key={receipt.receipt_line_id}>
-          <Field
-            label={`Receipt ${receipt.receipt_ref}, ${fmtDate(receipt.doc_date)}`}
-            help={`${receipt.free} left to bill, of ${receipt.quantity} received.`}
-          >
+          <Field label={`Receipt ${receipt.receipt_ref}, ${fmtDate(receipt.doc_date)}`}>
             {(c) => (
               <Input
                 {...c}
                 value={entry.allocations[receipt.receipt_line_id] ?? ""}
                 inputMode="decimal"
                 autoComplete="off"
+                placeholder={`Up to ${receipt.free}`}
                 className="tabular-nums"
                 onChange={(e) => onChange(receipt.receipt_line_id, e.target.value)}
               />
@@ -252,8 +244,8 @@ export function MatchBillDialog({
       await client.invalidateQueries({ queryKey: workspaceKeys.tenant() });
       onDone(
         result.status === "PENDING_TOLERANCE"
-          ? "The bill is matched, but a line is outside the tolerance. An approver has to approve or reject the match before the bill can be posted."
-          : "The bill is matched to the order and is inside the tolerance.",
+          ? "Bill matched, waiting for approval."
+          : "Bill matched.",
       );
       onOpenChange(false);
     } catch (reason) {
@@ -269,7 +261,7 @@ export function MatchBillDialog({
   return (
     <MovementDialog
       title="Match to purchase order"
-      description={`Check bill ${bill.vendor_reference} against an order and what was received.`}
+      description={`Bill ${bill.vendor_reference}`}
       formId="match-bill-form"
       submitLabel="Match bill"
       pending={pending}
@@ -309,10 +301,7 @@ export function MatchBillDialog({
         />
       ) : null}
       {noOrders ? (
-        <p className="m-0 text-sm text-text-2">
-          This vendor has no purchase order in {bill.currency} with goods received. Receive the
-          goods against the order first, then match the bill.
-        </p>
+        <p className="m-0 text-sm text-text-2">No {bill.currency} orders to match.</p>
       ) : null}
       {!loading && !loadError && candidates.length > 0 ? (
         <>
@@ -433,8 +422,7 @@ export function MatchBillDialog({
       ) : null}
       {ready && checks.willWait && checks.problems.length === 0 ? (
         <p role="status" className="m-0 text-sm text-text">
-          A line is outside the tolerance, so this match will wait for an approver. The bill cannot
-          be posted until it is decided.
+          This match will wait for an approver.
         </p>
       ) : null}
       {submitted && checks.problems.length > 0 ? (

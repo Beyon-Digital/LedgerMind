@@ -75,27 +75,17 @@ describe("TriggersPanel", () => {
       row({ trigger: "BANK_IMPORT_COMMITTED", state: "SUSPENDED" }),
     ]);
     renderPanel();
-    expect(await screen.findByText("Work the AI starts by itself")).toBeVisible();
+    expect(await screen.findByText("Automatic AI tasks")).toBeVisible();
     await screen.findByText("Documents you upload");
     expect(within(item("Documents you upload")).getByText("On")).toBeVisible();
     expect(within(item("Bank imports")).getByText("Paused")).toBeVisible();
     expect(within(item("Daily review")).getByText("Not set up")).toBeVisible();
-    // Every row says what happens to what it proposes: drafts wait for a
-    // person, the bank review only suggests, and the daily review only briefs.
-    expect(screen.getAllByText("Drafts wait for your approval")).toHaveLength(1);
-    expect(
-      within(item("Bank imports")).getByText("Suggestions only, nothing is matched or posted"),
-    ).toBeVisible();
-    expect(
-      within(item("Daily review")).getByText("Briefing only, nothing is drafted or posted"),
-    ).toBeVisible();
-    expect(within(item("Daily review")).getByText(/adds a task to review it/)).toBeVisible();
     expect(screen.getByRole("button", { name: "Pause Documents you upload" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Turn on Bank imports" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Turn on Daily review" })).toBeVisible();
   });
 
-  it("shows who it acts as and today's count against the cap", async () => {
+  it("shows who it acts as and today's count against the cap once there is a count", async () => {
     api.list.mockResolvedValue([
       row({ trigger: "DOCUMENT_REGISTERED", run_as_user_id: "user-me", runs_today: 12 }),
       row({
@@ -113,11 +103,11 @@ describe("TriggersPanel", () => {
     expect(within(documents).getByText("12 of 50 today")).toBeVisible();
     const bank = item("Bank imports");
     expect(within(bank).getByText("Acts as Another team member")).toBeVisible();
-    // A counter from an earlier day reads as zero today.
-    expect(within(bank).getByText("0 of 20 today")).toBeVisible();
+    // A counter from an earlier day is zero today, and a zero counter is not shown.
+    expect(within(bank).queryByText(/of 20 today/)).not.toBeInTheDocument();
     // A trigger nobody has set up names nobody.
     expect(within(item("Daily review")).queryByText(/Acts as/)).not.toBeInTheDocument();
-    expect(within(item("Daily review")).getByText("0 of 1 today")).toBeVisible();
+    expect(within(item("Daily review")).queryByText(/today/)).not.toBeInTheDocument();
   });
 
   it("turning on a new trigger registers it then activates it with the row version", async () => {

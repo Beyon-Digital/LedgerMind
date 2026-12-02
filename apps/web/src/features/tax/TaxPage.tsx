@@ -49,7 +49,7 @@ function TaxWorkspace({ tenant }: { tenant: string }): React.JSX.Element {
   };
   return (
     <div className="lm-page lm-tax-page">
-      <PageHeader title="Taxes" subtitle="Your profile, the right rules, and a clear next step." />
+      <PageHeader title="Taxes" />
       <div className="lm-tax-tabs" role="tablist" aria-label="Tax workspace">
         {tabs.map(({ key, label, icon }) => (
           <button

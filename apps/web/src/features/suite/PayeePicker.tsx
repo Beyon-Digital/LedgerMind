@@ -34,7 +34,6 @@ export interface PayeePickerProps {
   onChange: (payee: PayeeOption | null) => void;
   disabled?: boolean;
   label?: string;
-  help?: string;
   error?: string | null;
 }
 
@@ -45,7 +44,6 @@ export function PayeePicker({
   onChange,
   disabled,
   label = "Payee bank account",
-  help = "Needed to pay this bill",
   error,
 }: PayeePickerProps) {
   const queryClient = useQueryClient();
@@ -66,7 +64,7 @@ export function PayeePicker({
 
   return (
     <>
-      <Field label={label} help={partyId ? help : "Choose a vendor first"} error={error}>
+      <Field label={label} help={partyId ? undefined : "Choose a vendor first"} error={error}>
         {(c) => (
           <EntityPicker<PayeeOption>
             {...c}
@@ -79,7 +77,7 @@ export function PayeePicker({
             clearable
             placeholder="No payee chosen"
             searchPlaceholder="Search bank accounts"
-            emptyText="No bank details on file for this vendor."
+            emptyText="No bank details on file."
             footer={
               <Button
                 variant="ghost"

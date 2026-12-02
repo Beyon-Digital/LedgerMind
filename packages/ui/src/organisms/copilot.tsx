@@ -80,7 +80,7 @@ export function CopilotApprovalCard({
     <div
       className={cn("fu-reset", className)}
       style={{
-        borderRadius: 16,
+        borderRadius: 12,
         background: "var(--lm-warning-subtle)",
         border: "1px solid var(--lm-warning-default)",
         padding: 14,
@@ -357,7 +357,7 @@ export function CopilotMessage({
           ...(user
             ? {
                 background: "var(--lm-accent-subtle)",
-                borderRadius: 16,
+                borderRadius: 12,
                 padding: "12px 14px",
               }
             : { padding: "4px 0" }),

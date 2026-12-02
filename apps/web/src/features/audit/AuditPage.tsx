@@ -115,7 +115,6 @@ export function AuditPage(): React.JSX.Element {
   return (
     <Workbench
       title="Auditor workspace"
-      subtitle="Approvals, work items, policy decisions and command trails — read-only."
       scope={
         <ScopeTabs<AuditTab>
           value={tab}
@@ -134,7 +133,6 @@ export function AuditPage(): React.JSX.Element {
       {tab === "approvals" ? (
         <TableCard<ApprovalRow>
           title="Approvals"
-          subtitle="Requested and decided command approvals."
           columns={[
             { label: "Operation", width: "1.6fr", render: (a) => a.operation },
             { label: "Requester", width: "1fr", render: (a) => refLabel(a.requester) },
@@ -181,14 +179,12 @@ export function AuditPage(): React.JSX.Element {
           error={approvals.error ? queryError(approvals.error) : null}
           onRetry={() => void approvals.refetch()}
           emptyTitle="No approvals"
-          emptyBody="No command approvals match this filter."
         />
       ) : null}
 
       {tab === "work" ? (
         <TableCard<WorkItemRow>
           title="Work items"
-          subtitle="Queued review and control tasks."
           columns={[
             { label: "Title", width: "2fr", render: (w) => titleCase(w.title_key) },
             { label: "Queue", width: "110px", render: (w) => w.queue },
@@ -223,14 +219,12 @@ export function AuditPage(): React.JSX.Element {
           error={workItems.error ? queryError(workItems.error) : null}
           onRetry={() => void workItems.refetch()}
           emptyTitle="No work items"
-          emptyBody="No queued work matches this filter."
         />
       ) : null}
 
       {tab === "decisions" ? (
         <TableCard<PolicyDecisionRow>
           title="Policy decisions"
-          subtitle="Recorded policy outcomes per command."
           columns={[
             { label: "Command type", width: "1.4fr", render: (d) => d.command_type },
             {
@@ -254,14 +248,12 @@ export function AuditPage(): React.JSX.Element {
           error={decisions.error ? queryError(decisions.error) : null}
           onRetry={() => void decisions.refetch()}
           emptyTitle="No decisions"
-          emptyBody="No policy decisions have been recorded."
         />
       ) : null}
 
       {tab === "jobs" ? (
         <TableCard<DeadLetterRow>
           title="Dead letters"
-          subtitle="Permanent job failures awaiting operator review."
           columns={[
             {
               label: "Source",
@@ -286,7 +278,6 @@ export function AuditPage(): React.JSX.Element {
           error={deadLetters.error ? queryError(deadLetters.error) : null}
           onRetry={() => void deadLetters.refetch()}
           emptyTitle="No dead letters"
-          emptyBody="No permanent job failures are open."
         />
       ) : null}
 
@@ -294,7 +285,6 @@ export function AuditPage(): React.JSX.Element {
         <>
           <TableCard<ControlDefinitionRow>
             title="Control definitions"
-            subtitle="Enabled controls and their severity."
             columns={[
               { label: "Key", width: "1.2fr", render: (c) => c.control_key },
               { label: "Name", width: "1.6fr", render: (c) => c.name },
@@ -316,7 +306,6 @@ export function AuditPage(): React.JSX.Element {
             error={definitions.error ? queryError(definitions.error) : null}
             onRetry={() => void definitions.refetch()}
             emptyTitle="No controls"
-            emptyBody="No control definitions are registered."
           />
           <TableCard<ControlFindingRow>
             title="Findings"
@@ -336,17 +325,13 @@ export function AuditPage(): React.JSX.Element {
             error={findings.error ? queryError(findings.error) : null}
             onRetry={() => void findings.refetch()}
             emptyTitle="No findings"
-            emptyBody="No control findings are open."
           />
         </>
       ) : null}
 
       {tab === "command" ? (
         <>
-          <CardShell
-            title="Command trail"
-            subtitle="Paste a command id to inspect its receipt, audit events and effects. Journals, approvals and decisions link here automatically."
-          >
+          <CardShell title="Command trail">
             <div style={{ padding: "4px 12px 14px" }}>
               <TextField
                 value={commandId}
@@ -398,7 +383,6 @@ export function AuditPage(): React.JSX.Element {
                   void auditEvents.refetch();
                 }}
                 emptyTitle="No audit events"
-                emptyBody="The kernel recorded no audit events for this command."
                 columns={[
                   { label: "Phase", width: "110px", render: (a) => titleCase(a.phase) },
                   {
@@ -421,7 +405,6 @@ export function AuditPage(): React.JSX.Element {
                 error={effects.error ? queryError(effects.error) : null}
                 onRetry={() => void effects.refetch()}
                 emptyTitle="No effects"
-                emptyBody="This command produced no recorded effects."
                 columns={[
                   { label: "#", width: "40px", align: "right", render: (e) => String(e.ordinal) },
                   { label: "Kind", width: "1fr", render: (e) => titleCase(e.effect_kind) },

@@ -1,0 +1,119 @@
+/* The app fills the window and only its main area scrolls. Both are containing
+ * blocks, so an absolutely positioned element deep in a page (a screen-reader
+ * announcement, a hidden native input) stays inside the scrolling area instead of
+ * stretching the whole document and leaving blank space under the app. */
+.lm-shell,
+.lm-shell .lm-main {
+  position: relative;
+}
+.lm-shell {
+  overflow: hidden;
+}
+/* A short tail under a page, not a band. */
+.lm-shell .lm-content {
+  padding-bottom: 24px;
+}
+.lm-shell .lm-content.lm-content--flush {
+  padding-bottom: 0;
+}
+
+/* The shared app header: menu, the open page's title with the workspace under or
+ * beside it, that page's actions, then what is available everywhere. */
+
+.lm-shell .lm-contextbar {
+  display: flex;
+  height: auto;
+  min-height: 64px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 24px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+.lm-appbar-title {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+}
+.lm-appbar-slot {
+  min-width: 0;
+}
+.lm-appbar-slot:empty {
+  display: none;
+}
+.lm-appbar-heading,
+.lm-shell .lm-appbar-title .lm-context-title {
+  margin: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 18px;
+  line-height: 28px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lm-appbar-actions {
+  display: flex;
+  min-width: 0;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+/* Pages that group their actions in a wrapper keep them on the one row too. */
+.lm-appbar-actions > div {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.lm-appbar-actions:empty {
+  display: none;
+}
+.lm-shell .lm-context-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+}
+/* The line about a page, now that its title is in the header. */
+.fu-pageheader-about {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+@media (max-width: 767px) {
+  .lm-shell .lm-contextbar {
+    min-height: 56px;
+    gap: 4px 8px;
+    padding: 4px 8px;
+  }
+  .lm-appbar-title {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0;
+  }
+  .lm-appbar-slot,
+  .lm-appbar-title .lm-context-title,
+  .lm-appbar-heading {
+    max-width: 100%;
+  }
+  .lm-appbar-title .lm-context-workspace {
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    font-size: 12px;
+    line-height: 16px;
+  }
+  /* One row: the title gives way, the icon actions never wrap under it. */
+  .lm-shell .lm-contextbar {
+    flex-wrap: nowrap;
+  }
+  .lm-appbar-actions {
+    gap: 0;
+  }
+}

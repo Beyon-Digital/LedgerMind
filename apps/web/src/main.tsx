@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 
 import { App } from "./app";
+import { bindAdaptiveLearning } from "./lib/adaptive/observe";
 import { bootstrapLocalSession } from "./lib/auth";
 import { getValidAccessToken, startSessionSync } from "./lib/auth-session";
 import { bindWorkspaceCache, createAppQueryClient } from "./lib/query";
@@ -13,6 +14,9 @@ import "./tailwind.css";
 import "./styles.css";
 import "./studio.css";
 import "./spec-guard.css";
+import "./mobile-nav.css";
+import "./app-header.css";
+import "./motion.css";
 
 // The Vite data layer: ONE QueryClient for the app. Query keys are
 // tenant-scoped (["lm", tenantId, domain, ...]) so a workspace switch can
@@ -21,6 +25,8 @@ import "./spec-guard.css";
 // invalidation is targeted per domain, never a global refresh-all.
 const queryClient = createAppQueryClient();
 bindWorkspaceCache(queryClient);
+// Suggested actions learn from the same reads the screens make.
+bindAdaptiveLearning(queryClient);
 
 async function boot(): Promise<void> {
   await loadRuntimeConfig();

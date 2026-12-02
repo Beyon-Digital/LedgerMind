@@ -162,7 +162,6 @@ export function DoneRow({
 
 export function DoneForYou(): React.JSX.Element {
   const state = useDoneForYou();
-  const { handDocument } = useHandToCopilot();
   const [shown, setShown] = useState(SHOWN);
   // The row being undone is held by id, outside the visible rows: its answer
   // stays up while the list refreshes and reorders behind it.
@@ -203,14 +202,7 @@ export function DoneForYou(): React.JSX.Element {
           <Skeleton className="h-16 w-full" />
         </div>
       ) : rows.length === 0 ? (
-        <EmptyState
-          message="When Copilot does routine work on its own, it shows here for you to check."
-          action={
-            <Button size="compact" onClick={handDocument}>
-              Hand Copilot a document
-            </Button>
-          }
-        />
+        <EmptyState message="Nothing yet." />
       ) : (
         <div className="flex flex-col gap-3">
           {state.partial ? (

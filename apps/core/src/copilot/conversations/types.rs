@@ -358,9 +358,31 @@ pub struct Run {
     /// Set when a cancel arrived while an approved write was dispatching —
     /// the run stays `executing` until the write settles, then honours it.
     pub cancellation_requested_at: Option<DateTime<Utc>>,
+    /// The user message this run answers (`None` for a trigger run, which has no
+    /// person's message). A retry run shares the message of the run it retries.
+    pub user_message_id: Option<Uuid>,
+    /// The run this one re-answers; `None` unless it was started as a retry.
+    pub retry_of_run_id: Option<Uuid>,
+    /// Credits the run was charged (decimal string, six places), or `None` while
+    /// it is running or not yet billed. Not a column of `ai_runs`: the API fills
+    /// it from the global-catalog ledger when it serialises a finished run.
+    pub credits_charged: Option<String>,
     pub started_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// Why a retry of a run is refused, or `None` when it may go ahead. A retry
+/// regenerates the answer to the conversation's newest question, so the source
+/// run must have ended and must be the conversation's latest run.
+pub fn retry_block_reason(status: RunStatus, is_latest_run: bool) -> Option<&'static str> {
+    if !status.is_terminal() {
+        Some("the run is still in progress; wait for it to finish before retrying")
+    } else if !is_latest_run {
+        Some("only the latest answer in a conversation can be retried")
+    } else {
+        None
+    }
 }
 
 /// `ai_run_events` row — replay unit for SSE/resume.
@@ -538,5 +560,34 @@ pub mod error_code {
     /// The workspace's data plane is a dedicated database, which the worker
     /// lane does not run model turns against.
     pub const TRIGGER_TENANT_UNSUPPORTED: &str = "trigger_tenant_unsupported";
+    /// The person the run bills is out of AI credits (a triggered run is
+    /// refused before it spends a model call).
+    pub const INSUFFICIENT_CREDITS: &str = "insufficient_credits";
     pub const INTERNAL: &str = "internal";
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::{retry_block_reason, RunStatus};
+
+    #[test]
+    fn retry_needs_a_finished_latest_run() {
+        for status in [
+            RunStatus::Completed,
+            RunStatus::Failed,
+            RunStatus::Cancelled,
+        ] {
+            assert_eq!(retry_block_reason(status, true), None);
+            assert!(retry_block_reason(status, false).is_some());
+        }
+        for status in [
+            RunStatus::Queued,
+            RunStatus::Running,
+            RunStatus::AwaitingApproval,
+            RunStatus::Executing,
+        ] {
+            assert!(retry_block_reason(status, true).is_some());
+            assert!(retry_block_reason(status, false).is_some());
+        }
+    }
 }

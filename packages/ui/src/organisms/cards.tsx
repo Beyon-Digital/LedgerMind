@@ -215,7 +215,7 @@ export function RecentActivityCard({ items, onViewAll, ...props }: RecentActivit
             color="tertiary"
             style={{ display: "block", padding: "8px 12px 14px" }}
           >
-            Nothing yet — activity shows up here as entries post.
+            Nothing yet.
           </Text>
         ) : (
           items.map((item) => (

@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 
 import {
+  type AiUsageFilters,
   type AuditFilters,
   type PlanInput,
   type PriceInput,
@@ -16,7 +17,7 @@ import {
   type UserFilters,
   adminApi,
 } from "./admin-api";
-import type { DiscoverModelsInput, ProviderInput } from "./types";
+import type { CreditAdjustInput, DiscoverModelsInput, ProviderInput } from "./types";
 
 /**
  * Toast copy for a mutation. `success` may depend on the result and variables; `failure`
@@ -51,6 +52,8 @@ export const keys = {
   users: () => ["admin", "users"] as const,
   userList: (filters: UserFilters) => ["admin", "users", "list", filters] as const,
   user: (id: string) => ["admin", "users", "detail", id] as const,
+  userCredits: (id: string) => ["admin", "users", "credits", id] as const,
+  aiUsage: (filters: AiUsageFilters) => ["admin", "ai-usage", filters] as const,
   plans: () => ["admin", "plans"] as const,
   planList: (includeArchived: boolean) => ["admin", "plans", "list", includeArchived] as const,
   subscriptions: () => ["admin", "subscriptions"] as const,
@@ -164,6 +167,34 @@ export function useUserStatusChange(id: string) {
       },
     },
     onSuccess: () => invalidate(client, keys.users(), keys.overviewAll(), keys.audit()),
+  });
+}
+
+export function useUserCredits(id: string) {
+  return useInfiniteQuery({
+    queryKey: keys.userCredits(id),
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) =>
+      adminApi.userCredits(id, { limit: PAGE, cursor: pageParam }, { signal }),
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+  });
+}
+
+export function useAdjustUserCredits(id: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: CreditAdjustInput) => adminApi.adjustUserCredits(id, input),
+    meta: { toast: { success: "Credits updated", failure: "Could not update the credits" } },
+    onSuccess: () => invalidate(client, keys.userCredits(id), keys.audit()),
+  });
+}
+
+/** Pass `null` to hold the request until the range is valid. */
+export function useAiUsage(filters: AiUsageFilters | null) {
+  return useQuery({
+    queryKey: keys.aiUsage(filters ?? { from: "", to: "" }),
+    queryFn: ({ signal }) => adminApi.aiUsage(filters as AiUsageFilters, { signal }),
+    enabled: filters !== null,
   });
 }
 

@@ -354,7 +354,7 @@ it("requires a reason, explains the effect, then approves and reopens with the r
 
   expect(
     within(dialog).getByText(
-      "Postings into this period become possible again. Sign-offs and readiness results for it are cleared.",
+      "Reopening allows postings and clears sign-offs and readiness results.",
     ),
   ).toBeInTheDocument();
   const request = within(dialog).getByRole("button", { name: "Request reopen" });
@@ -408,7 +408,7 @@ it("waits for another approver when this person cannot decide, and can check aga
   world.approval = { state: "APPROVED", expires_at: future(20) };
   await user.click(within(dialog).getByRole("button", { name: "Check again" }));
   expect(await within(dialog).findByRole("button", { name: "Reopen period" })).toBeInTheDocument();
-  expect(within(dialog).getByText(/Approved\. Reopening is the last step/)).toBeInTheDocument();
+  expect(within(dialog).getByText("Approved")).toBeInTheDocument();
 });
 
 it("falls back to waiting when the server refuses a self-approval", async () => {
@@ -527,6 +527,8 @@ it("shows an expired request in plain words", async () => {
 // ---------------------------------------------------------------------------
 
 async function openFiscalYearDialog(user: ReturnType<typeof userEvent.setup>) {
+  // Fiscal years are one disclosure below the close, not a section of their own.
+  await user.click(await screen.findByRole("button", { name: "Fiscal years" }));
   await user.click(await screen.findByRole("button", { name: "Open next fiscal year" }));
   return screen.findByRole("dialog");
 }
@@ -536,13 +538,14 @@ it("confirms what opening the next year does, then opens it from the latest peri
   world.commands["close.fiscal_year.open"] = () =>
     succeededReceipt({ code: "FY2027", start_date: "2027-01-01", end_date: "2028-01-01" });
   renderPage();
-  expect(await screen.findByRole("heading", { name: "Fiscal years" })).toBeInTheDocument();
+  const toggle = await screen.findByRole("button", { name: "Fiscal years" });
+  expect(screen.queryByText("FY2026")).toBeNull();
+  await user.click(toggle);
   expect(screen.getByText("FY2026")).toBeInTheDocument();
+  await user.click(toggle);
   const dialog = await openFiscalYearDialog(user);
   expect(
-    within(dialog).getByText(
-      "Opens FY2027 with 12 monthly periods starting Jan 1, 2027. Nothing is posted.",
-    ),
+    within(dialog).getByText("Opens FY2027 with 12 monthly periods starting Jan 1, 2027."),
   ).toBeInTheDocument();
   await user.click(within(dialog).getByRole("button", { name: "Open FY2027" }));
 
@@ -550,7 +553,7 @@ it("confirms what opening the next year does, then opens it from the latest peri
   expect(callsTo("close.fiscal_year.open")[0]!.payload).toEqual({
     expected_start_date: "2027-01-01",
   });
-  expect(await screen.findByText("FY2027 is open with 12 monthly periods.")).toBeInTheDocument();
+  expect(await screen.findByText("FY2027 is open.")).toBeInTheDocument();
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
 
@@ -565,7 +568,7 @@ it("explains a calendar that moved and offers a reload", async () => {
     await within(dialog).findByText("Another year was opened already. Reload."),
   ).toBeInTheDocument();
   expect(within(dialog).getByRole("button", { name: "Reload" })).toBeInTheDocument();
-  expect(screen.queryByText(/is open with 12 monthly periods/)).toBeNull();
+  expect(screen.queryByText("FY2027 is open.")).toBeNull();
 });
 
 it("explains a calendar that already runs well ahead", async () => {

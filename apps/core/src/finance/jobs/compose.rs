@@ -121,7 +121,11 @@ pub fn eval_adapter_for(live: Option<&str>, tenants: Option<&str>, lease_ms: i64
 
 /// The adapter a binding stands for, with a startup log line for every live
 /// configuration (and a warning naming the setting to fix when it refuses).
-fn eval_adapter(binding: EvalBinding, lease_ms: i64) -> Arc<dyn ModelAdapter> {
+fn eval_adapter(
+    binding: EvalBinding,
+    lease_ms: i64,
+    metering: Option<Arc<DbRegistry>>,
+) -> Arc<dyn ModelAdapter> {
     match binding {
         EvalBinding::Unbound => Arc::new(RefusingAdapter(enterprise::REFUSE_UNBOUND)),
         EvalBinding::Refusing(reason) => {
@@ -152,13 +156,17 @@ fn eval_adapter(binding: EvalBinding, lease_ms: i64) -> Arc<dyn ModelAdapter> {
             } else {
                 tracing::info!(workspaces = tenants.len(), "live model evals bound");
             }
-            Arc::new(LiveModelAdapter::new(Arc::new(PlatformLmSource), tenants))
+            let mut adapter = LiveModelAdapter::new(Arc::new(PlatformLmSource), tenants);
+            if let Some(registry) = metering {
+                adapter = adapter.with_metering(registry);
+            }
+            Arc::new(adapter)
         }
     }
 }
 
 /// The hosted worker's eval adapter, from its environment and lease.
-fn eval_adapter_from_env(lease_ms: i64) -> Arc<dyn ModelAdapter> {
+fn eval_adapter_from_env(lease_ms: i64, registry: Arc<DbRegistry>) -> Arc<dyn ModelAdapter> {
     let binding = eval_adapter_for(
         std::env::var(enterprise::EVAL_LIVE_ENV).ok().as_deref(),
         std::env::var(enterprise::EVAL_LIVE_TENANTS_ENV)
@@ -166,7 +174,7 @@ fn eval_adapter_from_env(lease_ms: i64) -> Arc<dyn ModelAdapter> {
             .as_deref(),
         lease_ms,
     );
-    eval_adapter(binding, lease_ms)
+    eval_adapter(binding, lease_ms, Some(registry))
 }
 
 // ---------------------------------------------------------------------------
@@ -411,6 +419,7 @@ fn jobs_book(
     // factories (`StaticJob`), keeping one source of truth for the
     // (name, version) contract.
     let mut reg = Registry::default();
+    let metering_registry = registry.clone();
     enterprise::register_handlers(&mut reg, registry, eval);
     let mut book = JobBook::default();
     for (name, version) in [
@@ -464,7 +473,8 @@ fn jobs_book(
                         media.clone(),
                         data_dir.clone(),
                     )
-                    .with_parser_host(trusted_parser_host.clone()),
+                    .with_parser_host(trusted_parser_host.clone())
+                    .with_metering(Some(metering_registry.clone())),
                 ) as Arc<dyn JobHandler>
             })),
         );
@@ -518,7 +528,7 @@ pub fn standard_host_with_agent_runs(
         media.clone(),
         None,
         None,
-        eval_adapter_from_env(cfg.claim.lease_ms),
+        eval_adapter_from_env(cfg.claim.lease_ms, registry.clone()),
     );
     let runner = Arc::new(RunnerEngine::new(
         registry.clone(),

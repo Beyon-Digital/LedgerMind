@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { copilotApi } from "./copilot";
+import { copilotApi, isInsufficientCredits } from "./copilot";
+import { ApiError } from "./errors";
 import { configureClientEnvironment, resetClientEnvironment } from "./env";
 
 afterEach(resetClientEnvironment);
@@ -120,6 +121,108 @@ describe("accepting a suggestion", () => {
     ).rejects.toThrow("Period is closed");
     await expect(accept({ submitted: false }).run()).rejects.toThrow(
       "The entry was not posted. Nothing was changed in your books.",
+    );
+  });
+});
+
+describe("answer feedback, retry and credits", () => {
+  const call = (body: unknown, status = 200) => {
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify(body), {
+          status,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+    configure(fetchMock);
+    return fetchMock;
+  };
+  const sent = (fetchMock: ReturnType<typeof vi.fn>) => ({
+    url: String(fetchMock.mock.calls[0]?.[0]),
+    init: fetchMock.mock.calls[0]?.[1] as RequestInit,
+  });
+
+  it("puts a rating with its comment, and leaves the comment out when there is none", async () => {
+    const fetchMock = call({
+      message_id: "m 1",
+      rating: "down",
+      comment: "Wrong total",
+    });
+    await copilotApi.setMessageFeedback("m 1", "down", "Wrong total");
+    const first = sent(fetchMock);
+    expect(first.url).toBe(
+      "http://test.local/api/v1/copilot/messages/m%201/feedback",
+    );
+    expect(first.init.method).toBe("PUT");
+    expect(JSON.parse(String(first.init.body))).toEqual({
+      rating: "down",
+      comment: "Wrong total",
+    });
+
+    await copilotApi.setMessageFeedback("m 1", "up");
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1].body))).toEqual({
+      rating: "up",
+    });
+  });
+
+  it("deletes a rating to clear it", async () => {
+    const fetchMock = call({ message_id: "m-1", rating: null, comment: null });
+    await expect(copilotApi.clearMessageFeedback("m-1")).resolves.toEqual({
+      message_id: "m-1",
+      rating: null,
+      comment: null,
+    });
+    expect(sent(fetchMock).init.method).toBe("DELETE");
+  });
+
+  it("posts a retry with no body and returns the new run", async () => {
+    const fetchMock = call({ run: { id: "run-2" } });
+    await expect(copilotApi.retryRun("run 1")).resolves.toEqual({
+      run: { id: "run-2" },
+    });
+    const request = sent(fetchMock);
+    expect(request.url).toBe(
+      "http://test.local/api/v1/copilot/runs/run%201/retry",
+    );
+    expect(request.init.method).toBe("POST");
+    expect(request.init.body).toBeUndefined();
+  });
+
+  it("reads the credit balance with the page size it was given", async () => {
+    const fetchMock = call({
+      balance: "12.500000",
+      unit: "credits",
+      enforced: true,
+      recent: [],
+      next_cursor: null,
+    });
+    await copilotApi.credits();
+    await copilotApi.credits(5);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+      "http://test.local/api/v1/copilot/credits?limit=20",
+    );
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe(
+      "http://test.local/api/v1/copilot/credits?limit=5",
+    );
+  });
+
+  it("recognises a refusal for lack of credits by status or by code", async () => {
+    call({ error: "INSUFFICIENT_CREDITS" }, 402);
+    const refused = await copilotApi
+      .startRun("c-1", { message: "hi" })
+      .catch((e: unknown) => e);
+    expect(isInsufficientCredits(refused)).toBe(true);
+    expect(
+      isInsufficientCredits(
+        new ApiError(400, "validation", "x", "INSUFFICIENT_CREDITS"),
+      ),
+    ).toBe(true);
+    expect(isInsufficientCredits(new ApiError(500, "server", "boom"))).toBe(
+      false,
+    );
+    expect(isInsufficientCredits(new Error("INSUFFICIENT_CREDITS"))).toBe(
+      false,
     );
   });
 });

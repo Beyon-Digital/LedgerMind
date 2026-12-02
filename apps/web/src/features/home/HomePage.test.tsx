@@ -218,21 +218,24 @@ describe("Home", () => {
     expect(within(needsYou).queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
   });
 
-  it("gives each empty section one sentence and one action: hand Copilot a document", async () => {
-    const requests: CopilotRequest[] = [];
-    renderHome(makeWorld(), { onRequest: (r) => requests.push(r) });
-    await screen.findByText("Nothing is waiting on you.");
-    await screen.findByText(/When Copilot does routine work on its own/);
-    await screen.findByText("Nothing is due in the next 14 days.");
+  it("says once that nothing needs you, and leaves the empty sections out", async () => {
+    renderHome(makeWorld());
+    expect(await screen.findByText("Nothing needs you.")).toBeVisible();
     for (const name of ["Needs you", "Done for you", "Coming up"]) {
-      expect(
-        within(section(name)).getAllByRole("button", { name: "Hand Copilot a document" }),
-      ).toHaveLength(1);
+      expect(screen.queryByRole("heading", { name })).not.toBeInTheDocument();
     }
-    await userEvent.click(
-      within(section("Needs you")).getByRole("button", { name: "Hand Copilot a document" }),
-    );
-    expect(requests).toEqual([{ addMenu: true }]);
+    expect(screen.getByRole("heading", { name: "Your books" })).toBeVisible();
+  });
+
+  it("shows only the sections that have something in them", async () => {
+    renderHome(makeWorld({ needs: [needItem()] }));
+    expect(await screen.findByRole("heading", { name: "Needs you" })).toBeVisible();
+    expect(screen.queryByText("Nothing needs you.")).not.toBeInTheDocument();
+    // The other two show while they load, then leave when they turn out empty.
+    await waitFor(() => {
+      expect(screen.queryByRole("heading", { name: "Done for you" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("heading", { name: "Coming up" })).not.toBeInTheDocument();
+    });
   });
 
   it("shows a skeleton and then a specific error with a retry in each section on its own", async () => {
@@ -613,7 +616,13 @@ describe("Undo", () => {
     const dialog = await openUndo();
     expect(within(dialog).getByText(/posts a reversing journal/)).toBeVisible();
     expect(within(dialog).getByText("INR 1200.0000")).toBeVisible();
-    expect(await within(dialog).findByText("Open periods: 2026-11.")).toBeVisible();
+    // The open periods are read and bound the date before anything is written.
+    await waitFor(() =>
+      expect(within(dialog).getByLabelText("Date of the reversal")).toHaveAttribute(
+        "min",
+        "2026-11-01",
+      ),
+    );
     expect(world.calls).toHaveLength(0);
 
     await userEvent.click(within(dialog).getByRole("button", { name: "Undo this change" }));
@@ -638,8 +647,7 @@ describe("Undo", () => {
     renderHome(world);
     const dialog = await openUndo();
     const input = await within(dialog).findByLabelText("Date of the reversal");
-    await within(dialog).findByText("Open periods: 2026-11.");
-    expect(input).toHaveAttribute("min", "2026-11-01");
+    await waitFor(() => expect(input).toHaveAttribute("min", "2026-11-01"));
     expect(input).toHaveAttribute("max", "2026-11-30");
     const confirm = within(dialog).getByRole("button", { name: "Undo this change" });
 
@@ -828,11 +836,7 @@ describe("Undo", () => {
     });
     renderHome(world);
     const dialog = await openUndo();
-    expect(
-      within(dialog).getByText(
-        "This discards the draft Copilot prepared. Nothing had been issued.",
-      ),
-    ).toBeVisible();
+    expect(within(dialog).getByText("This discards the draft Copilot prepared.")).toBeVisible();
     expect(within(dialog).queryByLabelText("Date of the reversal")).not.toBeInTheDocument();
   });
 

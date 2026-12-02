@@ -4,6 +4,7 @@
 
 import { useState } from "react";
 import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
+import { FilterX } from "lucide-react";
 
 import {
   Badge,
@@ -48,6 +49,8 @@ export function lifecycleTone(lifecycle: string): "neutral" | "success" | "dange
 
 const HEAD = "h-10 border-b border-border px-3 text-sm font-medium text-text-2";
 const CELL = "h-11 border-b border-border px-3 text-sm text-text";
+/** Customer and dates are on the project itself; a phone's row is code, name, status. */
+const PHONE_HIDDEN = "hidden sm:table-cell";
 
 export function ProjectsList({
   onOpen,
@@ -71,30 +74,31 @@ export function ProjectsList({
   });
   const rows = query.data?.pages.flatMap((page) => page.items) ?? [];
   const filtered = q !== "" || lifecycle !== undefined;
+  const nothingYet = !query.isPending && !query.isError && rows.length === 0 && !filtered;
 
   return (
-    <section aria-labelledby="projects-heading" className="flex flex-col gap-4">
-      <h2 id="projects-heading" className="text-xl font-semibold text-text">
-        Projects
-      </h2>
-      <div className="flex flex-col gap-3 sm:flex-row">
-        <Input
-          type="search"
-          aria-label="Search projects by code or name"
-          placeholder="Search by code or name"
-          value={search}
-          onChange={(e) => setSearch(e.currentTarget.value)}
-          className="sm:max-w-sm"
-        />
-        <div className="sm:w-48">
-          <Select
-            aria-label="Status"
-            value={status}
-            onValueChange={setStatus}
-            options={STATUS_OPTIONS}
+    <section aria-label="Projects" className="flex flex-col gap-4">
+      {/* Nothing to search while there are no projects and no filter is set. */}
+      {nothingYet ? null : (
+        <div className="flex flex-col gap-3 sm:flex-row">
+          <Input
+            type="search"
+            aria-label="Search projects by code or name"
+            placeholder="Code or name"
+            value={search}
+            onChange={(e) => setSearch(e.currentTarget.value)}
+            className="sm:max-w-sm"
           />
+          <div className="sm:w-48">
+            <Select
+              aria-label="Status"
+              value={status}
+              onValueChange={setStatus}
+              options={STATUS_OPTIONS}
+            />
+          </div>
         </div>
-      </div>
+      )}
       {query.isPending ? (
         <div role="status" aria-label="Loading projects" className="flex flex-col gap-2">
           <Skeleton className="h-11 w-full" />
@@ -112,11 +116,7 @@ export function ProjectsList({
         />
       ) : rows.length === 0 ? (
         <EmptyState
-          message={
-            filtered
-              ? "No projects match these filters. Try a different search or status."
-              : "No projects yet. Projects appear here once they are created."
-          }
+          message={filtered ? "No projects match these filters." : "No projects yet."}
           action={
             filtered ? (
               <Button
@@ -125,6 +125,7 @@ export function ProjectsList({
                   setStatus(ALL);
                 }}
               >
+                <FilterX aria-hidden="true" />
                 Clear filters
               </Button>
             ) : undefined
@@ -133,7 +134,7 @@ export function ProjectsList({
       ) : (
         <>
           <div className="overflow-x-auto">
-            <table className="w-full min-w-xl border-collapse text-left">
+            <table className="w-full border-collapse text-left">
               <thead>
                 <tr>
                   <th scope="col" className={HEAD}>
@@ -142,16 +143,16 @@ export function ProjectsList({
                   <th scope="col" className={HEAD}>
                     Name
                   </th>
-                  <th scope="col" className={HEAD}>
+                  <th scope="col" className={`${HEAD} ${PHONE_HIDDEN}`}>
                     Customer
                   </th>
                   <th scope="col" className={HEAD}>
                     Status
                   </th>
-                  <th scope="col" className={HEAD}>
+                  <th scope="col" className={`${HEAD} ${PHONE_HIDDEN}`}>
                     Start
                   </th>
-                  <th scope="col" className={HEAD}>
+                  <th scope="col" className={`${HEAD} ${PHONE_HIDDEN}`}>
                     End
                   </th>
                 </tr>
@@ -169,14 +170,18 @@ export function ProjectsList({
                         {project.name}
                       </button>
                     </td>
-                    <td className={CELL}>{project.customer_name ?? "—"}</td>
+                    <td className={`${CELL} ${PHONE_HIDDEN}`}>{project.customer_name ?? "—"}</td>
                     <td className={CELL}>
                       <Badge tone={lifecycleTone(project.lifecycle)}>
                         {lifecycleLabel(project.lifecycle)}
                       </Badge>
                     </td>
-                    <td className={`${CELL} tabular-nums`}>{fmtDate(project.start_date)}</td>
-                    <td className={`${CELL} tabular-nums`}>{fmtDate(project.end_date)}</td>
+                    <td className={`${CELL} ${PHONE_HIDDEN} tabular-nums`}>
+                      {fmtDate(project.start_date)}
+                    </td>
+                    <td className={`${CELL} ${PHONE_HIDDEN} tabular-nums`}>
+                      {fmtDate(project.end_date)}
+                    </td>
                   </tr>
                 ))}
               </tbody>

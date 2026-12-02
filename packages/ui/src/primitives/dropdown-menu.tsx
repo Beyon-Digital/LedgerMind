@@ -28,7 +28,7 @@ export const DropdownMenuContent = React.forwardRef<
         sideOffset={sideOffset}
         collisionPadding={16}
         className={cn(
-          "motion-fade-in z-50 min-w-menu max-w-menu overflow-hidden rounded-lg border border-border bg-surface p-1 text-text shadow-overlay",
+          "motion-drop-in z-50 min-w-menu max-w-menu overflow-hidden rounded-lg border border-border bg-surface p-1 text-text shadow-overlay",
           className,
         )}
         {...props}

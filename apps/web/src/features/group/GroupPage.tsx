@@ -6,7 +6,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
-import { Badge, CardShell, Text } from "@finops/ui";
+import { Badge, CardShell } from "@finops/ui";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import {
@@ -73,13 +73,9 @@ export function GroupPage(): React.JSX.Element {
   );
 
   return (
-    <Workbench
-      title="Group reporting"
-      subtitle="Consolidation groups, runs and member coverage — pick a group to inspect it."
-    >
+    <Workbench title="Group reporting">
       <TableCard<ConsolidationGroupSummary>
         title="Consolidation groups"
-        subtitle="Groups registered for this entity — pick one to inspect members, mappings, rules and runs."
         columns={[
           { label: "Code", width: "110px", render: (r) => r.code },
           { label: "Name", width: "1.6fr", render: (r) => r.name },
@@ -101,18 +97,16 @@ export function GroupPage(): React.JSX.Element {
         error={groups.error ? queryError(groups.error) : null}
         onRetry={() => void groups.refetch()}
         emptyTitle="No consolidation groups"
-        emptyBody="No consolidation groups are registered for this entity — they are created by admins in the group admin flow."
         filter={{
           search: groupInput,
           onSearchChange: setGroupInput,
-          searchPlaceholder: "Filter by code, name or id…",
+          searchPlaceholder: "Filter groups…",
         }}
       />
       {g ? (
         <>
           <CardShell
             title={`${g.name} (${g.code})`}
-            subtitle={`Reporting currency ${g.reporting_currency}`}
             aside={<Badge tone={statusTone(g.status)}>{titleCase(g.status)}</Badge>}
           >
             <FactGrid
@@ -128,7 +122,6 @@ export function GroupPage(): React.JSX.Element {
           </CardShell>
           <TableCard<ConsolidationMemberRow>
             title="Members"
-            subtitle="Entities consolidated into this group."
             columns={[
               { label: "Entity", width: "1.4fr", render: (m) => shortId(m.source_entity_id) },
               { label: "Book", width: "110px", render: (m) => shortId(m.source_book_id) },
@@ -154,11 +147,9 @@ export function GroupPage(): React.JSX.Element {
             rows={g.members ?? []}
             getKey={(m) => m.member_id}
             emptyTitle="No members"
-            emptyBody="This group has no member entities."
           />
           <TableCard<ConsolidationMappingRow>
             title="Account mappings"
-            subtitle="Source account → group account."
             columns={[
               {
                 label: "Source entity",
@@ -172,7 +163,6 @@ export function GroupPage(): React.JSX.Element {
             rows={g.mappings ?? []}
             getKey={(m, i) => `${m.source_entity_id}-${m.source_account_number}-${i}`}
             emptyTitle="No mappings"
-            emptyBody="No account mappings are active for this group."
           />
           <TableCard<ConsolidationRuleRow>
             title="Elimination rules"
@@ -190,11 +180,9 @@ export function GroupPage(): React.JSX.Element {
             rows={g.elimination_rules ?? []}
             getKey={(r) => r.rule_id}
             emptyTitle="No rules"
-            emptyBody="No elimination rules are configured."
           />
           <TableCard<ConsolidationRunRow>
             title="Runs"
-            subtitle="Consolidation runs — pick one for member coverage."
             columns={[
               { label: "Cutoff", width: "110px", render: (r) => fmtDate(r.cutoff_date) },
               {
@@ -235,7 +223,6 @@ export function GroupPage(): React.JSX.Element {
             error={runs.error ? queryError(runs.error) : null}
             onRetry={() => void runs.refetch()}
             emptyTitle="No runs"
-            emptyBody="No consolidation runs recorded for this group."
           />
           {runId ? (
             <TableCard<ConsolidationRunSourceRow>
@@ -269,7 +256,6 @@ export function GroupPage(): React.JSX.Element {
               error={sources.error ? queryError(sources.error) : null}
               onRetry={() => void sources.refetch()}
               emptyTitle="No sources"
-              emptyBody="This run has no member coverage rows."
             />
           ) : null}
         </>
@@ -283,18 +269,8 @@ export function GroupPage(): React.JSX.Element {
           error={group.error ? queryError(group.error) : null}
           onRetry={() => void group.refetch()}
           emptyTitle={group.isLoading ? "Loading" : "Group not found"}
-          emptyBody="The id may be wrong or the group may not be registered."
         />
-      ) : (
-        <CardShell title="About group reporting">
-          <div style={{ padding: "4px 16px 14px" }}>
-            <Text variant="body" color="secondary">
-              Consolidation groups are created by admins in the group admin flow. Pick a group above
-              — approvals and intercompany surfaces link here.
-            </Text>
-          </div>
-        </CardShell>
-      )}
+      ) : null}
     </Workbench>
   );
 }

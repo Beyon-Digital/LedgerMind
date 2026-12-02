@@ -54,12 +54,10 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("InboundEmailPanel", () => {
-  it("shows the address, what happens to mail, and the verified senders", async () => {
+  it("shows the address and the verified senders", async () => {
     api.get.mockResolvedValue(settings());
     renderPanel();
     expect(await screen.findByTestId("email-in-address")).toHaveTextContent(ADDRESS);
-    expect(screen.getByText(/read without AI suggestions/)).toBeVisible();
-    expect(screen.getByText(/waits for your approval/)).toBeVisible();
     const list = screen.getByRole("list", { name: "Verified senders" });
     expect(within(list).getByText("ap@vendor.com")).toBeVisible();
     expect(screen.getByRole("button", { name: "Remove ap@vendor.com" })).toBeEnabled();
@@ -84,16 +82,15 @@ describe("InboundEmailPanel", () => {
   it("says plainly when this server has no email-in", async () => {
     api.get.mockResolvedValue(settings({ enabled: false, route: null, senders: [] }));
     renderPanel();
-    expect(await screen.findByText("Email-in isn’t available on this server yet.")).toBeVisible();
+    expect(await screen.findByText("Email-in isn’t available.")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Add sender" })).toBeNull();
   });
 
   it("tells someone without the capability they cannot change it", async () => {
     api.get.mockRejectedValue(new ApiError(403, "forbidden", "evidence_manage_required"));
     renderPanel();
-    expect(
-      await screen.findByText("Only people who manage documents can see or change email-in."),
-    ).toBeVisible();
+    expect(await screen.findByText("Only document managers can change email-in.")).toBeVisible();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("adds a sender with a fresh key per click, so adding again after removing is new", async () => {
@@ -144,9 +141,7 @@ describe("InboundEmailPanel", () => {
     renderPanel();
     await userEvent.click(await screen.findByRole("button", { name: "Replace address" }));
     const dialog = await screen.findByRole("dialog");
-    expect(
-      within(dialog).getByText("Mail sent to the current address will be refused from now on."),
-    ).toBeVisible();
+    expect(dialog).toHaveAccessibleDescription("Mail to the old address is refused.");
     expect(post).not.toHaveBeenCalled();
     await userEvent.click(within(dialog).getByRole("button", { name: "Replace address" }));
     await waitFor(() => expect(post).toHaveBeenCalledTimes(1));

@@ -1,14 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight } from "lucide-react";
 import { formatAmount, rollupJournalLines } from "@finops/api-client";
-import { MoneyText } from "@finops/ui";
+import { MoneyText, PageHeader } from "@finops/ui";
 import { Button, buttonVariants, EmptyState, InlineError, Skeleton } from "@finops/ui/primitives";
 
 import { accountingApi } from "../../lib/accounting-api";
+import { useComingUp } from "../../lib/coming-up-hooks";
+import { useDoneForYou } from "../../lib/done-for-you-hooks";
+import { useNeedsYouPreview } from "../../lib/needs-you-hooks";
 import { getEntityProfile } from "../../lib/preferences";
 import { stale, workspaceKeys } from "../../lib/query";
-import { Link, navigate } from "../../lib/router";
-import { queryError, shortDate, todayLabel } from "../../lib/ui-hooks";
+import { Link } from "../../lib/router";
+import { queryError, shortDate } from "../../lib/ui-hooks";
 import { ComingUp } from "./ComingUp";
 import { DoneForYou } from "./DoneForYou";
 import { NeedsYou } from "./NeedsYou";
@@ -101,15 +104,7 @@ function YourBooks(): React.JSX.Element {
                 <Skeleton className="h-10 w-full" />
               </div>
             ) : activity.length === 0 ? (
-              <EmptyState
-                className="py-3"
-                message="Posted transactions and their sources will appear here."
-                action={
-                  <Button size="compact" onClick={() => navigate("/app/money/documents/new")}>
-                    Review a document myself
-                  </Button>
-                }
-              />
+              <EmptyState className="py-3" message="No postings yet." />
             ) : (
               <ul className="flex flex-col border-t border-border">
                 {activity.slice(0, 5).map((item) => (
@@ -140,17 +135,25 @@ function YourBooks(): React.JSX.Element {
 
 /** Home: what needs you, what Copilot did on its own, what is coming up, and your
  * books in brief. No row is a primary action: the page's one way into Copilot is
- * the shell's labelled control. */
+ * the shell's labelled control. Only what has something in it shows. */
 export function HomePage(): React.JSX.Element {
+  // A section with nothing in it is left out, and when all three are empty one
+  // line says so. A section that is loading or failed still shows.
+  const needs = useNeedsYouPreview();
+  const done = useDoneForYou();
+  const coming = useComingUp();
+  const needsEmpty = !needs.loading && !needs.failed && needs.items.length === 0;
+  const doneEmpty = !done.loading && !done.failed && done.items.length === 0;
+  const comingEmpty =
+    !coming.isLoading && !coming.isError && (coming.data?.items.length ?? 0) === 0;
+  const quiet = needsEmpty && doneEmpty && comingEmpty;
   return (
     <div className="mx-auto flex w-full max-w-app flex-col gap-12">
-      <header className="flex flex-col gap-1">
-        <h1 className="m-0 text-2xl font-semibold text-text">Home</h1>
-        <p className="m-0 text-sm text-text-3">{todayLabel()}</p>
-      </header>
-      <NeedsYou />
-      <DoneForYou />
-      <ComingUp />
+      <PageHeader title="Home" />
+      {quiet ? <p className="m-0 text-base text-text-2">Nothing needs you.</p> : null}
+      {needsEmpty ? null : <NeedsYou />}
+      {doneEmpty ? null : <DoneForYou />}
+      {comingEmpty ? null : <ComingUp />}
       <YourBooks />
     </div>
   );

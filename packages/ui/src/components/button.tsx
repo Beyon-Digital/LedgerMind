@@ -1,4 +1,5 @@
 import * as React from "react";
+import { LoaderCircle } from "lucide-react";
 
 import { cn } from "../lib/utils";
 import { Icon } from "./icon";
@@ -99,15 +100,5 @@ export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
 IconButton.displayName = "IconButton";
 
 function SpinnerGlyph(): React.JSX.Element {
-  return (
-    <svg className="fu-spinner" width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden>
-      <circle cx="7" cy="7" r="5.5" stroke="currentColor" strokeOpacity="0.3" strokeWidth="2" />
-      <path
-        d="M12.5 7a5.5 5.5 0 0 0-5.5-5.5"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
+  return <LoaderCircle className="fu-spinner" size={16} strokeWidth={1.5} aria-hidden="true" />;
 }

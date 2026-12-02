@@ -170,7 +170,7 @@ export function DeliveryDialog({
   return (
     <MovementDialog
       title="Deliver goods"
-      description={`Against ${name}. Stock lines leave a warehouse at cost; other lines are delivered as quantity only.`}
+      description={`Against ${name}`}
       formId="deliver-goods-form"
       submitLabel="Deliver goods"
       pendingLabel="Delivering…"
@@ -188,24 +188,20 @@ export function DeliveryDialog({
       {setup.failed ? <SetupFailed onRetry={setup.retry} /> : null}
       {blocked ? (
         <CannotMove
-          message="Stock cannot move until you choose how it is valued."
+          message="Choose a costing method first."
           actionLabel="Open warehouses"
           onAction={() => navigate(WAREHOUSES_PATH)}
         />
       ) : null}
       {noWarehouse ? (
         <CannotMove
-          message="There is no active warehouse to deliver from."
+          message="No active warehouse."
           actionLabel="Open warehouses"
           onAction={() => navigate(WAREHOUSES_PATH)}
         />
       ) : null}
       {warehouses.isPending ? <Skeleton className="h-10 w-full" /> : null}
-      <Field
-        label="Delivery note reference"
-        help="Optional. Left empty, the delivery is numbered after the order."
-        error={submitted ? checks.reference : null}
-      >
+      <Field label="Delivery note reference" error={submitted ? checks.reference : null}>
         {(c) => (
           <Input
             {...c}
@@ -264,11 +260,8 @@ export function DeliveryDialog({
       {showChoice ? (
         <fieldset className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0">
           <legend className="mb-1 text-sm font-medium text-text">
-            Stock for this order is reserved at {reservedAt}
+            Stock reserved at {reservedAt}
           </legend>
-          <p className="m-0 text-sm text-text-2">
-            You are delivering from somewhere else. Choose what happens to the reservation.
-          </p>
           <label className="flex cursor-pointer items-start gap-3 rounded-md border border-border p-3 has-[:checked]:border-accent">
             <input
               type="radio"
@@ -283,12 +276,7 @@ export function DeliveryDialog({
                 setLocationId(null);
               }}
             />
-            <span className="flex flex-col">
-              <span className="text-sm font-medium text-text">Deliver from {reservedAt}</span>
-              <span className="text-sm text-text-2">
-                The goods leave from where they are held, and the reservation is used up.
-              </span>
-            </span>
+            <span className="text-sm font-medium text-text">Deliver from {reservedAt}</span>
           </label>
           <label className="flex cursor-pointer items-start gap-3 rounded-md border border-border p-3 has-[:checked]:border-accent">
             <input
@@ -302,15 +290,7 @@ export function DeliveryDialog({
                 setServerMismatch(false);
               }}
             />
-            <span className="flex flex-col">
-              <span className="text-sm font-medium text-text">
-                Release the reservation and deliver from here
-              </span>
-              <span className="text-sm text-text-2">
-                The reserved stock is freed for other orders, and this delivery takes unreserved
-                stock from the warehouse above.
-              </span>
-            </span>
+            <span className="text-sm font-medium text-text">Release reservation, deliver here</span>
           </label>
           {submitted && checks.resolution ? (
             <p role="alert" className="m-0 text-sm text-danger">
@@ -326,11 +306,6 @@ export function DeliveryDialog({
             { label: "Leaving stock", value: String(stockChosen.length) },
             { label: "Quantity only", value: String(chosen.length - stockChosen.length) },
           ]}
-          note={
-            needsStock
-              ? `Stock leaves at its current cost. Cost of goods sold is posted on ${date}.`
-              : null
-          }
         />
       ) : null}
     </MovementDialog>

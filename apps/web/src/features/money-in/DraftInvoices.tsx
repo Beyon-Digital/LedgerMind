@@ -4,6 +4,7 @@
 //! `kind=INVOICE&status=DRAFT`, paged by cursor.
 
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Plus } from "lucide-react";
 import * as React from "react";
 
 import {
@@ -81,8 +82,8 @@ function DraftRow({ row }: { row: HeaderRow }): React.JSX.Element {
       </Button>
       <Dialog open={confirming} onOpenChange={setConfirming}>
         <DialogContent
-          title="Discard this draft?"
-          description={`${customer}, ${row.temporary_ref}. A draft that was never issued has not touched your books, and discarding it can’t be undone.`}
+          title="Permanently discard this draft?"
+          description={`${customer} · ${row.temporary_ref}`}
           size="sm"
           footer={
             <>
@@ -145,8 +146,13 @@ export function DraftInvoices(): React.JSX.Element {
         />
       ) : rows.length === 0 ? (
         <EmptyState
-          message="You have no draft invoices. Start one and it will wait here until you issue it."
-          action={<Button onClick={() => navigate("/app/money/invoices/new")}>New invoice</Button>}
+          message="No draft invoices"
+          action={
+            <Button onClick={() => navigate("/app/money/invoices/new")}>
+              <Plus aria-hidden="true" />
+              New invoice
+            </Button>
+          }
         />
       ) : (
         <>

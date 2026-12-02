@@ -4,7 +4,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
-import { Badge, CardShell, Select, Text } from "@finops/ui";
+import { Badge, CardShell, Select } from "@finops/ui";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import {
@@ -57,12 +57,10 @@ export function TaxPackInspector(): React.JSX.Element {
   return (
     <Workbench
       title="Installed rule packs"
-      subtitle="Inspect extension versions, configuration and activation history."
       actions={packKey ? <Badge tone="neutral">pack {shortId(packKey.pack_id)}</Badge> : undefined}
     >
       <TableCard<ExtensionPackRow>
         title="Packs"
-        subtitle="Installed jurisdiction packs — pick one to inspect its config rows."
         columns={[
           { label: "Pack", width: "2fr", render: (p) => p.display_name },
           { label: "Version", width: "90px", render: (p) => p.pack_version },
@@ -83,7 +81,6 @@ export function TaxPackInspector(): React.JSX.Element {
         error={packs.error ? queryError(packs.error) : null}
         onRetry={() => void packs.refetch()}
         emptyTitle="No packs installed"
-        emptyBody="Tax packs are installed per entity — none are registered here yet."
       />
       {packKey ? (
         <>
@@ -109,7 +106,6 @@ export function TaxPackInspector(): React.JSX.Element {
           ) : null}
           <TableCard<ExtensionConfigRow>
             title="Config rows"
-            subtitle="Pack config — rates, forms, numbering, payment files, reporting maps."
             columns={[
               { label: "Key", width: "1.6fr", render: (r) => r.row_key },
               { label: "Kind", width: "110px", render: (r) => titleCase(r.row_kind) },
@@ -145,7 +141,6 @@ export function TaxPackInspector(): React.JSX.Element {
             error={pack.error ? queryError(pack.error) : null}
             onRetry={() => void pack.refetch()}
             emptyTitle="No config rows"
-            emptyBody="This pack has no config rows of this kind."
           />
           <TableCard<ExtensionActivationRow>
             title="Activation events"
@@ -163,12 +158,7 @@ export function TaxPackInspector(): React.JSX.Element {
             error={pack.error ? queryError(pack.error) : null}
             onRetry={() => void pack.refetch()}
             emptyTitle="No activations"
-            emptyBody="This pack has no activation events."
           />
-          <Text variant="small" color="tertiary">
-            Pack activation is separate from your draft tax profile. Review the relevant rules and
-            effective dates before using them.
-          </Text>
         </>
       ) : null}
     </Workbench>

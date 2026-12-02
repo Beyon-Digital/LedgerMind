@@ -331,7 +331,7 @@ describe("PartyRecordPage", () => {
     expect(await screen.findByText("same tax number, similar name")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Merge Acme Traders Pvt Ltd" }));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(/Nothing already posted changes/)).toBeTruthy();
+    expect(within(dialog).getByText(/becomes inactive and merges into/)).toBeTruthy();
     await user.click(within(dialog).getByRole("button", { name: "Merge" }));
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]?.op).toBe("commercial.party.merge");
@@ -376,7 +376,7 @@ describe("PartyRecordPage", () => {
       await screen.findByRole("button", { name: /Remove shipping address 9 Dock Lane/ }),
     );
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(/Issued documents keep the address/)).toBeTruthy();
+    expect(within(dialog).getByText("9 Dock Lane is removed from this record.")).toBeTruthy();
     await user.click(within(dialog).getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]?.payload.remove_address_ids).toEqual(["addr-2"]);
@@ -404,7 +404,7 @@ describe("PartyRecordPage", () => {
       merged_into: { party_id: "party-9", display_name: "Acme Group" },
     };
     mount();
-    expect(await screen.findByText(/This record was merged into/)).toBeTruthy();
+    expect(await screen.findByText(/Merged into/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "Acme Group" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Edit details" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Reactivate" })).toBeNull();

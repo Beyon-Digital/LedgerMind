@@ -126,11 +126,7 @@ describe("a bill's review page and its purchase order match", () => {
     mount();
     expect(await screen.findByText("Waiting for a decision")).toBeInTheDocument();
     await waitFor(() => expect(postButton()).toBeDisabled());
-    expect(
-      screen.getByText(
-        "This bill's match to the purchase order is waiting for a decision. Approve or reject the match before posting.",
-      ),
-    ).toBeInTheDocument();
+    expect(screen.getByText("Decide the purchase order match first.")).toBeInTheDocument();
   });
 
   it("posts once the match is decided", async () => {
@@ -148,7 +144,7 @@ describe("a bill's review page and its purchase order match", () => {
   it("posts a bill that was never matched", async () => {
     const user = userEvent.setup();
     mount();
-    await screen.findByText(/This bill is not matched to a purchase order/);
+    await screen.findByText(/No purchase order match/);
     await waitFor(() => expect(postButton()).toBeEnabled());
     await user.click(postButton());
     await waitFor(() => expect(sent).toHaveLength(1));
@@ -166,7 +162,7 @@ describe("a bill's review page and its purchase order match", () => {
       });
     const user = userEvent.setup();
     mount();
-    await screen.findByText(/This bill is not matched to a purchase order/);
+    await screen.findByText(/No purchase order match/);
     await waitFor(() => expect(postButton()).toBeEnabled());
     await user.click(postButton());
     const alert = await screen.findByRole("alert");
@@ -184,7 +180,7 @@ describe("a bill's review page and its purchase order match", () => {
       });
     const user = userEvent.setup();
     mount();
-    await screen.findByText(/This bill is not matched to a purchase order/);
+    await screen.findByText(/No purchase order match/);
     await waitFor(() => expect(postButton()).toBeEnabled());
     await user.click(postButton());
     expect(await screen.findByRole("alert")).not.toBeEmptyDOMElement();

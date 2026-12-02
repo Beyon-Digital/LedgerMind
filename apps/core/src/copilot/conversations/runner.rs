@@ -38,7 +38,7 @@ use crate::copilot::conversations::store;
 use crate::copilot::conversations::stream;
 use crate::copilot::conversations::types::{error_code, event, *};
 use crate::copilot::errors::CopilotStoreError;
-use crate::copilot::{lm, tools};
+use crate::copilot::{lm, metering, tools};
 use crate::db::DbRegistry;
 use crate::finance::copilot::reach::{self, ReachBinding, ReachTool};
 use crate::media::MediaBackend;
@@ -48,6 +48,10 @@ const CONTEXT_MESSAGES: i64 = 20;
 /// When a conversation exceeds this many messages post-completion, a rolling
 /// summary refresh is attempted (best-effort — never fails a run).
 const SUMMARY_THRESHOLD: i64 = 40;
+/// Steps and tool calls a chat run gets when the client sends none. Looking
+/// something up on the web takes a search and a few pages, on top of the books.
+pub const DEFAULT_STEP_BUDGET: i32 = 24;
+pub const DEFAULT_TOOL_CALL_BUDGET: i32 = 20;
 /// Default wall-clock budget for one run (seconds).
 const DEFAULT_DEADLINE_SECS: i64 = 300;
 /// Server-side token budget for a run when the client sends none, and the most
@@ -214,8 +218,9 @@ impl RunnerEngine {
         detail: &str,
     ) -> Result<bool, CopilotStoreError> {
         match store::fail_run_with_event(&self.registry, ctx, run_id, code, detail).await? {
-            Some((_run, event)) => {
+            Some((run, event)) => {
                 self.fanout.publish(&event);
+                settle_run_credits(&self.registry, ctx, &run).await;
                 Ok(true)
             }
             None => Ok(false),
@@ -244,8 +249,9 @@ impl RunnerEngine {
         )
         .await?
         {
-            Some((_run, event)) => {
+            Some((run, event)) => {
                 self.fanout.publish(&event);
+                settle_run_credits(&self.registry, ctx, &run).await;
                 Ok(true)
             }
             None => Ok(false),
@@ -261,8 +267,9 @@ impl RunnerEngine {
         reason: &str,
     ) -> Result<bool, CopilotStoreError> {
         match store::cancel_run_with_reason(&self.registry, ctx, run_id, reason).await? {
-            store::CancelOutcome::Cancelled(_run, event) => {
+            store::CancelOutcome::Cancelled(run, event) => {
                 self.fanout.publish(&event);
+                settle_run_credits(&self.registry, ctx, &run).await;
                 Ok(true)
             }
             store::CancelOutcome::WriteInProgress(_run, event) => {
@@ -291,6 +298,89 @@ impl RunnerEngine {
         ctx: &TenantContext,
         conversation_id: Uuid,
         request: StartRunRequest,
+    ) -> Result<Run, StartError> {
+        self.start_run_inner(ctx, conversation_id, request, None)
+            .await
+    }
+
+    /// `POST /runs/{id}/retry`: regenerate the answer to the question `run_id`
+    /// answered, as a NEW run of the same conversation with the same mode,
+    /// profile, model and budgets, and WITHOUT a second copy of the user's
+    /// message. It runs the very same start path as a new question (shape,
+    /// bounds, record context, attachments, model catalog, and whatever else
+    /// guards `start_run`) on the stored message, then queues the run against
+    /// that message instead of inserting one. The source run must be the
+    /// conversation's latest and finished (409 otherwise); a repeated request with
+    /// the same `idempotency_key` returns the run the first one started.
+    pub async fn start_retry(
+        &self,
+        ctx: &TenantContext,
+        source_run_id: Uuid,
+        idempotency_key: Option<String>,
+    ) -> Result<Run, StartError> {
+        let source = store::get_run(&self.registry, ctx, source_run_id)
+            .await
+            .map_err(StartError::Store)?;
+        if source.origin != RunOrigin::Chat {
+            return Err(StartError::Conflict(
+                "only an answer to a chat question can be retried".into(),
+            ));
+        }
+        if let Some(reason) = retry_block_reason(source.status, true) {
+            return Err(StartError::Conflict(reason.into()));
+        }
+        let Some(user_message_id) = source.user_message_id else {
+            return Err(StartError::Conflict(
+                "this run has no question to answer again".into(),
+            ));
+        };
+        let message = store::get_message(&self.registry, ctx, user_message_id)
+            .await
+            .map_err(StartError::Store)?;
+        let unreadable =
+            || StartError::Conflict("the original question can no longer be read".into());
+        let context_refs: Vec<ContextRef> =
+            serde_json::from_value(message.context_refs.clone()).map_err(|_| unreadable())?;
+        let attachment_ids: Vec<Uuid> =
+            serde_json::from_value(message.attachment_ids.clone()).map_err(|_| unreadable())?;
+        let request = StartRunRequest {
+            message: message
+                .content
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            mode: Some(source.mode.as_str().to_string()),
+            model_id: source.model_id.clone(),
+            context_refs: Some(context_refs),
+            attachment_ids: Some(attachment_ids),
+            idempotency_key,
+            step_budget: Some(source.step_budget),
+            tool_call_budget: Some(source.tool_call_budget),
+            token_budget: source.token_budget,
+            profile: source.profile.clone(),
+        };
+        self.start_run_inner(
+            ctx,
+            source.conversation_id,
+            request,
+            Some(RetryTarget {
+                source_run_id: source.id,
+                user_message_id,
+            }),
+        )
+        .await
+    }
+
+    /// The one start path. `retry` is `None` for a new question (the user message
+    /// is inserted with the run); for a retry it names the run being re-answered
+    /// and the existing user message, and the run is queued against that message.
+    async fn start_run_inner(
+        &self,
+        ctx: &TenantContext,
+        conversation_id: Uuid,
+        request: StartRunRequest,
+        retry: Option<RetryTarget>,
     ) -> Result<Run, StartError> {
         // The run's mode and profile come from the request's own fields, before and
         // apart from anything about context (requirement 7.6).
@@ -378,35 +468,69 @@ impl RunnerEngine {
 
         self.sweep_expired_once(ctx);
 
+        // Credits: a priced run is refused before anything is created when the
+        // person is out of AI credits. A replay of a start whose idempotency key
+        // already holds a run creates nothing, so it is not checked again.
+        self.preflight_credits(ctx, conversation_id, request.idempotency_key.as_deref())
+            .await?;
+
         // Run + initiating message share one commit point: the message only
         // lands when the run insert wins its idempotency key, so a retry can
         // never duplicate the user's turn in conversation history.
-        let (run, created) = store::create_run_and_message(
-            &self.registry,
-            ctx,
-            conversation_id,
-            store::NewRun {
-                profile,
-                mode,
-                provider_id: None,
-                model_id: request.model_id.clone(),
-                step_budget: request.step_budget.unwrap_or(16).clamp(1, 64),
-                tool_call_budget: request.tool_call_budget.unwrap_or(8).clamp(1, 32),
-                token_budget: Some(effective_token_budget(request.token_budget)),
-                deadline: Some(Utc::now() + chrono::Duration::seconds(DEFAULT_DEADLINE_SECS)),
-                idempotency_key: request.idempotency_key,
+        let new_run = store::NewRun {
+            profile,
+            mode,
+            provider_id: None,
+            model_id: request.model_id.clone(),
+            step_budget: request
+                .step_budget
+                .unwrap_or(DEFAULT_STEP_BUDGET)
+                .clamp(1, 64),
+            tool_call_budget: request
+                .tool_call_budget
+                .unwrap_or(DEFAULT_TOOL_CALL_BUDGET)
+                .clamp(1, 32),
+            token_budget: Some(effective_token_budget(request.token_budget)),
+            deadline: Some(Utc::now() + chrono::Duration::seconds(DEFAULT_DEADLINE_SECS)),
+            idempotency_key: request.idempotency_key,
+        };
+        let (run, created) = match retry {
+            None => store::create_run_and_message(
+                &self.registry,
+                ctx,
+                conversation_id,
+                new_run,
+                store::NewMessage {
+                    run_id: None,
+                    role: "user",
+                    content: json!({"type": "text", "text": text}),
+                    context_refs,
+                    attachment_ids,
+                    model_id: None,
+                },
+            )
+            .await
+            .map_err(StartError::Store)?,
+            // A retry answers the message that is already there: no second user
+            // turn, the run points at the original one.
+            Some(target) => match store::create_retry_run(
+                &self.registry,
+                ctx,
+                conversation_id,
+                target.source_run_id,
+                target.user_message_id,
+                new_run,
+            )
+            .await
+            .map_err(StartError::Store)?
+            {
+                store::RetryCreate::Created(run) => (run, true),
+                store::RetryCreate::Existing(run) => (run, false),
+                store::RetryCreate::Refused(reason) => {
+                    return Err(StartError::Conflict(reason.into()))
+                }
             },
-            store::NewMessage {
-                run_id: None,
-                role: "user",
-                content: json!({"type": "text", "text": text}),
-                context_refs,
-                attachment_ids,
-                model_id: None,
-            },
-        )
-        .await
-        .map_err(StartError::Store)?;
+        };
 
         // Idempotent retry → the run may already be past queued.
         if created && run.status == RunStatus::Queued {
@@ -416,6 +540,39 @@ impl RunnerEngine {
             });
         }
         Ok(run)
+    }
+
+    /// Refuse to start a run for a person who is out of credits. Fails open: a
+    /// billing database that cannot answer never blocks a run (it is logged),
+    /// an injected LM (tests) or a provider with no rates is never blocked.
+    async fn preflight_credits(
+        &self,
+        ctx: &TenantContext,
+        conversation_id: Uuid,
+        idempotency_key: Option<&str>,
+    ) -> Result<(), StartError> {
+        if self.lm_override.is_some() {
+            return Ok(());
+        }
+        let Ok(user_id) = Uuid::parse_str(&ctx.user_id) else {
+            return Ok(());
+        };
+        let Some(provider) = (self.lm_settings)().map(|settings| lm::provider_label(&settings))
+        else {
+            return Ok(());
+        };
+        if let Some(key) = idempotency_key {
+            if matches!(
+                store::run_id_for_idempotency_key(&self.registry, ctx, conversation_id, key).await,
+                Ok(Some(_))
+            ) {
+                return Ok(());
+            }
+        }
+        match metering::preflight(&self.registry, user_id, Some(&provider)).await {
+            Ok(()) => Ok(()),
+            Err(_) => Err(StartError::InsufficientCredits),
+        }
     }
 
     /// Restart recovery, once per tenant schema per process: queued runs
@@ -454,11 +611,14 @@ impl RunnerEngine {
     /// Execute run steps until terminal or awaiting approval. Errors are
     /// persisted as structured `run.failed` events — this never panics the
     /// caller's task.
+    #[allow(clippy::too_many_arguments)]
     async fn execute_inner(
         registry: &Arc<DbRegistry>,
         media_backend: Option<&Arc<MediaBackend>>,
         fanout: &Fanout,
         lm: &dsir::LM,
+        // What the provider says it reads as the file itself (PDFs, images).
+        provider_caps: &lm::ProviderCapabilities,
         ctx: &TenantContext,
         run_id: Uuid,
         reach_tools: &[&'static dyn ReachTool],
@@ -517,7 +677,15 @@ impl RunnerEngine {
             }
         }
 
-        let mut chat = build_chat(registry, ctx, &conversation, &run, media_backend).await?;
+        let mut chat = build_chat(
+            registry,
+            ctx,
+            &conversation,
+            &run,
+            media_backend,
+            provider_caps,
+        )
+        .await?;
         // LM-PAR-05: capability-gated advertised set — `sme.*` tools only
         // reach the model when this context canonically resolves and holds
         // their declared capabilities.
@@ -882,7 +1050,7 @@ impl RunnerEngine {
                             fanout,
                             run_id,
                             event::TOOL_COMPLETED,
-                            json!({"tool_call_id": row.id, "name": name, "status": status}),
+                            tool_completed_data(row.id, &name, status, &result),
                         )
                         .await?;
                         store::append_message(
@@ -913,7 +1081,7 @@ impl RunnerEngine {
                                 content: rig::OneOrMany::one(
                                     rig::completion::message::ToolResultContent::text(truncate(
                                         &result.to_string(),
-                                        8000,
+                                        tool_result_cap(&name),
                                     )),
                                 ),
                             },
@@ -975,6 +1143,16 @@ impl RunnerEngine {
                                 }
                             })
                             .collect();
+                        // A proposed journal carries its readable change too,
+                        // so every client can show it before anyone approves.
+                        // Reach writes carry their own.
+                        let journal_preview = match &reach_stage {
+                            Some(Ok(_)) => None,
+                            _ => {
+                                tools::journal_proposal_preview(registry, ctx, &name, &arguments)
+                                    .await
+                            }
+                        };
                         let parked = store::park_run_with_proposal(
                             registry,
                             ctx,
@@ -1004,7 +1182,13 @@ impl RunnerEngine {
                                             "kind": s.kind, "id": s.id, "version": s.version,
                                         })),
                                     }),
-                                    _ => json!({"effect": format!("{effect:?}")}),
+                                    _ => {
+                                        let mut target = json!({"effect": format!("{effect:?}")});
+                                        if let Some(preview) = journal_preview {
+                                            target["preview"] = preview;
+                                        }
+                                        target
+                                    }
                                 }),
                                 expires_at: Utc::now() + chrono::Duration::hours(24),
                                 skipped,
@@ -1121,6 +1305,7 @@ impl RunnerEngine {
         match store::cancel_run(&self.registry, ctx, run_id).await? {
             store::CancelOutcome::Cancelled(run, event) => {
                 self.fanout.publish(&event);
+                settle_run_credits(&self.registry, ctx, &run).await;
                 Ok(Some(run))
             }
             store::CancelOutcome::WriteInProgress(run, event) => {
@@ -1142,8 +1327,11 @@ impl RunnerEngine {
     ) -> Result<store::CancelOutcome, CopilotStoreError> {
         let outcome = store::cancel_run(&self.registry, ctx, run_id).await?;
         match &outcome {
-            store::CancelOutcome::Cancelled(_, event)
-            | store::CancelOutcome::WriteInProgress(_, event) => self.fanout.publish(event),
+            store::CancelOutcome::Cancelled(run, event) => {
+                self.fanout.publish(event);
+                settle_run_credits(&self.registry, ctx, run).await;
+            }
+            store::CancelOutcome::WriteInProgress(_, event) => self.fanout.publish(event),
             store::CancelOutcome::NotFound => {}
         }
         Ok(outcome)
@@ -1293,6 +1481,7 @@ impl RunnerEngine {
             if settle.run.status.is_terminal() {
                 // Settle honored a recorded cancellation or failed the run
                 // on an ambiguous outcome — no resume.
+                settle_run_credits(&self.registry, ctx, &settle.run).await;
                 return Ok(ResolveOutcome {
                     run_id: claimed.run_id,
                 });
@@ -1623,6 +1812,30 @@ async fn maybe_refresh_summary(
     }
 }
 
+/// The `tool.completed` event's data: which call finished and how, and for a
+/// report the table and chart the chat draws.
+fn tool_completed_data(call_id: Uuid, name: &str, status: &str, result: &Value) -> Value {
+    let mut data = json!({"tool_call_id": call_id, "name": name, "status": status});
+    if status == "completed" {
+        if let Some(view) = crate::copilot::reports::view_of(name, result) {
+            data["view"] = view;
+        }
+    }
+    data
+}
+
+/// How much of one tool result the model is shown. A document's words come in
+/// windows the model pages through, so that result is shown whole.
+fn tool_result_cap(tool: &str) -> usize {
+    if tool == "extract_document_text" || tool == "web_fetch" {
+        tools::EXTRACT_RESULT_CAP
+    } else if tool == "app_read" || tool == "build_report" {
+        24_000
+    } else {
+        8000
+    }
+}
+
 fn truncate(s: &str, max: usize) -> String {
     if s.len() <= max {
         s.to_string()
@@ -1732,6 +1945,91 @@ async fn emit(
     Ok(event)
 }
 
+/// The prompt and completion tokens to bill for a run. A provider that reported
+/// only totals leaves the split at zero; its total is then billed as prompt.
+fn billable_tokens(run: &Run) -> (i64, i64) {
+    if run.prompt_tokens == 0 && run.completion_tokens == 0 && run.tokens_used > 0 {
+        (run.tokens_used, 0)
+    } else {
+        (run.prompt_tokens, run.completion_tokens)
+    }
+}
+
+/// Bill a run that reached a terminal state, once (a no-op for a run still
+/// going, one that used no tokens, or one already debited). The person billed
+/// is the run's `proposed_by_user_id`: the signed-in person for a chat run, and
+/// for a triggered run the person its automation acts as. Never fails the run:
+/// a billing error is logged as `metering_error`.
+async fn settle_run_credits(registry: &DbRegistry, ctx: &TenantContext, run: &Run) {
+    if !run.status.is_terminal() {
+        return;
+    }
+    let (prompt_tokens, completion_tokens) = billable_tokens(run);
+    let purpose = if run.origin == RunOrigin::Trigger {
+        metering::PURPOSE_TRIGGER
+    } else {
+        metering::PURPOSE_CHAT
+    };
+    metering::settle_run_logged(
+        registry,
+        &metering::RunUsage {
+            run_id: run.id,
+            user_id: run.proposed_by_user_id,
+            tenant_id: Uuid::parse_str(&ctx.tenant_id).ok(),
+            conversation_id: Some(run.conversation_id),
+            purpose,
+            provider: run.effective_provider_id.clone(),
+            model: run.effective_model_id.clone(),
+            prompt_tokens,
+            completion_tokens,
+        },
+    )
+    .await;
+}
+
+/// How far back a recovery sweep looks for finished runs that were never billed.
+const RECONCILE_WINDOW_HOURS: i64 = 48;
+const RECONCILE_LIMIT: i64 = 500;
+
+/// Bill the recently finished runs of this tenant schema that have no `DEBIT`
+/// (a process died between a run ending and its settle). Idempotent: a run that
+/// is already billed is skipped, and a retry of the settle finds its debit.
+async fn reconcile_credits(registry: &DbRegistry, ctx: &TenantContext) {
+    let since = Utc::now() - chrono::Duration::hours(RECONCILE_WINDOW_HOURS);
+    let runs = match store::list_terminal_runs_since(registry, ctx, since, RECONCILE_LIMIT).await {
+        Ok(runs) => runs,
+        Err(error) => {
+            tracing::error!(%error, "metering_error: finished runs could not be listed to reconcile");
+            return;
+        }
+    };
+    if runs.is_empty() {
+        return;
+    }
+    let ids: Vec<Uuid> = runs.iter().map(|run| run.id).collect();
+    let debited = match metering::debited_runs(registry, &ids).await {
+        Ok(debited) => debited,
+        Err(error) => {
+            tracing::error!(%error, "metering_error: debits could not be listed to reconcile");
+            return;
+        }
+    };
+    for run in runs.iter().filter(|run| !debited.contains(&run.id)) {
+        settle_run_credits(registry, ctx, run).await;
+    }
+}
+
+/// [`settle_run_credits`] for a run id: re-reads the row so the tokens of the
+/// segment that just ended (and any summary fold) are included.
+async fn settle_run_id(registry: &DbRegistry, ctx: &TenantContext, run_id: Uuid) {
+    match store::get_run(registry, ctx, run_id).await {
+        Ok(run) => settle_run_credits(registry, ctx, &run).await,
+        Err(error) => {
+            tracing::error!(%run_id, %error, "metering_error: the run could not be read to bill it");
+        }
+    }
+}
+
 /// Mark the run failed with a structured error + terminal event —
 /// atomically (P0 §I). The CAS means a concurrent terminal transition wins:
 /// a cancelled run NEVER receives a late `run.failed` here.
@@ -1796,6 +2094,7 @@ async fn build_chat(
     conversation: &Conversation,
     run: &Run,
     media_backend: Option<&Arc<MediaBackend>>,
+    provider_caps: &lm::ProviderCapabilities,
 ) -> Result<dsir::Chat, RunError> {
     // ONE system string (rules, mode, workspace profile). dsir keeps only the
     // first system message, so nothing else may be a system message.
@@ -1817,6 +2116,9 @@ async fn build_chat(
     let recent = store::list_messages(registry, ctx, run.conversation_id, CONTEXT_MESSAGES)
         .await
         .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?;
+    // A retry answers the question again: the model sees history up to that
+    // question, not the answer it is replacing.
+    let recent = retry_window(recent, run.id, run.retry_of_run_id.and(run.user_message_id));
     let record = match recent.iter().find(|m| m.role == "user") {
         Some(own) => record_context::render(registry, ctx, &own.context_refs).await,
         None => None,
@@ -1851,6 +2153,11 @@ async fn build_chat(
     // text one prompt carries is bounded, so a long conversation of attachment
     // turns cannot grow the request (or the reads before it) without limit.
     let mut sections: std::collections::HashMap<Uuid, String> = std::collections::HashMap::new();
+    // Files sent as themselves ride beside the text of the message that attached
+    // them, within one budget for the whole prompt.
+    let mut native_files: std::collections::HashMap<Uuid, Vec<attachments::NativeFile>> =
+        std::collections::HashMap::new();
+    let mut native_budget = attachments::NativeBudget::default();
     let mut spent = 0usize;
     let mut read_messages = 0usize;
     for msg in recent.iter().filter(|m| m.role == "user") {
@@ -1873,29 +2180,36 @@ async fn build_chat(
             continue;
         }
         read_messages += 1;
-        let rendered = match &extractor {
+        let (rendered, files) = match &extractor {
             Some(extractor) => {
-                attachments::attachment_texts(
+                attachments::attachment_parts(
                     &ctx.tenant_id,
                     extractor,
                     &ids,
                     can_read,
                     own_message == Some(msg.id),
                     attachments::EXTRACT_TIMEOUT,
+                    provider_caps,
+                    &mut native_budget,
                 )
                 .await
             }
             // No media backend wired: say so rather than pretend.
-            None => ids
-                .iter()
-                .map(|id| attachments::Rendered {
-                    id: id.clone(),
-                    name: String::new(),
-                    content_type: String::new(),
-                    body: attachments::NOT_READABLE.to_string(),
-                })
-                .collect(),
+            None => (
+                ids.iter()
+                    .map(|id| attachments::Rendered {
+                        id: id.clone(),
+                        name: String::new(),
+                        content_type: String::new(),
+                        body: attachments::NOT_READABLE.to_string(),
+                    })
+                    .collect(),
+                Vec::new(),
+            ),
         };
+        if !files.is_empty() {
+            native_files.insert(msg.id, files);
+        }
         if let Some(section) = attachments::render_attachments(&rendered) {
             spent += section.len();
             sections.insert(msg.id, section);
@@ -1911,12 +2225,43 @@ async fn build_chat(
                 .unwrap_or_default()
                 .to_string();
             with.content = json!({"type": "text", "text": format!("{text}\n\n{section}")});
-            messages.extend(message_to_chat(&with));
+            let mut turn = message_to_chat(&with);
+            // The files themselves follow the words of the message that attached them.
+            if let (Some(files), Some(last)) = (native_files.get(&msg.id), turn.last_mut()) {
+                for file in files {
+                    last.content.push(dsir::ContentBlock::file(
+                        file.media_type,
+                        file.base64.clone(),
+                    ));
+                }
+            }
+            messages.extend(turn);
         } else {
             messages.extend(message_to_chat(msg));
         }
     }
     Ok(dsir::Chat::new(messages))
+}
+
+/// A retry run's view of history. `recent` is newest first; `retry_anchor` is the
+/// user message a retry run re-answers (`None` for every other run, which sees
+/// `recent` unchanged). Messages newer than the anchor that earlier runs wrote
+/// (the answer being replaced, its tool turns) stay in the conversation but are
+/// not replayed; the retry run's own messages (its tool turns after an approval)
+/// are kept.
+fn retry_window(recent: Vec<Message>, run_id: Uuid, retry_anchor: Option<Uuid>) -> Vec<Message> {
+    let Some(anchor) = retry_anchor else {
+        return recent;
+    };
+    let Some(at) = recent.iter().position(|m| m.id == anchor) else {
+        return recent;
+    };
+    recent
+        .into_iter()
+        .enumerate()
+        .filter(|(i, m)| *i >= at || m.run_id == Some(run_id))
+        .map(|(_, m)| m)
+        .collect()
 }
 
 fn message_to_chat(msg: &Message) -> Vec<dsir::Message> {
@@ -1978,7 +2323,10 @@ fn message_to_chat(msg: &Message) -> Vec<dsir::Message> {
                 content: rig::OneOrMany::one(rig::completion::message::ToolResultContent::text(
                     msg.content
                         .get("result")
-                        .map(|r| truncate(&r.to_string(), 8000))
+                        .map(|r| {
+                            let name = msg.content.get("name").and_then(Value::as_str);
+                            truncate(&r.to_string(), tool_result_cap(name.unwrap_or_default()))
+                        })
                         .unwrap_or_default(),
                 )),
             },
@@ -2090,6 +2438,9 @@ impl Spawned {
                 engine.execute(run_id).await;
             });
         }
+        // Runs a crash ended before they were billed (the sweep above fails
+        // `running` runs as interrupted) are billed now.
+        reconcile_credits(&self.registry, &self.ctx).await;
         true
     }
 
@@ -2138,7 +2489,9 @@ impl Spawned {
                 .await
                 .map_err(ResolveError::Run)?;
             }
-            if !settle.run.status.is_terminal() {
+            if settle.run.status.is_terminal() {
+                settle_run_credits(&self.registry, &self.ctx, &settle.run).await;
+            } else {
                 self.resume_with_tool_result(
                     execution.run_id,
                     execution.tool_call_id,
@@ -2211,7 +2564,9 @@ impl Spawned {
                 .await
                 .map_err(ResolveError::Run)?;
             }
-            if !settle.run.status.is_terminal() {
+            if settle.run.status.is_terminal() {
+                settle_run_credits(&self.registry, &self.ctx, &settle.run).await;
+            } else {
                 let provider_call_id =
                     store::get_tool_call(&self.registry, &self.ctx, execution.tool_call_id)
                         .await
@@ -2312,10 +2667,11 @@ impl Spawned {
             store::ResumeOutcome::CancelRequested(_run) => {
                 // Honor the recorded request: settle already committed the
                 // receipt; now the run leaves 'executing' as cancelled.
-                if let Ok(store::CancelOutcome::Cancelled(_, event)) =
+                if let Ok(store::CancelOutcome::Cancelled(run, event)) =
                     store::cancel_run(&self.registry, &self.ctx, run_id).await
                 {
                     self.fanout.publish(&event);
+                    settle_run_credits(&self.registry, &self.ctx, &run).await;
                 }
             }
             store::ResumeOutcome::Terminal => {}
@@ -2336,10 +2692,8 @@ impl Spawned {
     async fn execute(self, run_id: Uuid) {
         // The run's recorded model_id drives inference — a per-run override
         // selects the deployment/model on providers that support it.
-        let model_id = store::get_run(&self.registry, &self.ctx, run_id)
-            .await
-            .ok()
-            .and_then(|r| r.model_id);
+        let first_read = store::get_run(&self.registry, &self.ctx, run_id).await.ok();
+        let model_id = first_read.as_ref().and_then(|r| r.model_id.clone());
         let lm = match self.lm_override.clone() {
             Some(lm) => {
                 self.record_effective(run_id, lm::PROVIDER_OVERRIDE, Some(&lm::model_label(&lm)))
@@ -2398,11 +2752,44 @@ impl Spawned {
                 }
             }
         };
+        // A triggered run has no request to refuse, so its first segment is
+        // checked here, against the person it acts as (the run's
+        // `proposed_by_user_id`, set from the automation's `run_as_user_id`).
+        if self.lm_override.is_none() {
+            if let Some(run) = first_read
+                .as_ref()
+                .filter(|r| r.origin == RunOrigin::Trigger && r.status == RunStatus::Queued)
+            {
+                if let Some(provider) =
+                    (self.lm_settings)().map(|settings| lm::provider_label(&settings))
+                {
+                    if metering::preflight(&self.registry, run.proposed_by_user_id, Some(&provider))
+                        .await
+                        .is_err()
+                    {
+                        let _ = fail_run(
+                            &self.registry,
+                            &self.ctx,
+                            &self.fanout,
+                            run_id,
+                            error_code::INSUFFICIENT_CREDITS,
+                            metering::INSUFFICIENT_MESSAGE,
+                        )
+                        .await;
+                        return;
+                    }
+                }
+            }
+        }
+        let provider_caps = (self.lm_settings)()
+            .map(|settings| settings.capabilities())
+            .unwrap_or_default();
         let result = RunnerEngine::execute_inner(
             &self.registry,
             self.media_backend.as_ref(),
             &self.fanout,
             &lm,
+            &provider_caps,
             &self.ctx,
             run_id,
             &self.reach_tools,
@@ -2420,6 +2807,10 @@ impl Spawned {
                 self.fanout.publish(&event);
             }
         }
+        // The segment is over: a run that ended (completed, failed, cancelled)
+        // is billed for the tokens it used, summary folds included. A run parked
+        // for approval is not billed yet; it settles when it ends.
+        settle_run_id(&self.registry, &self.ctx, run_id).await;
     }
 }
 
@@ -2499,7 +2890,19 @@ pub struct StartRunRequest {
 #[derive(Debug)]
 pub enum StartError {
     Invalid(String),
+    /// The request is well-formed but the conversation's state does not allow it
+    /// (a retry of an answer that is not the latest, or still running): HTTP 409.
+    Conflict(String),
+    /// The person is out of AI credits and the provider is priced: HTTP 402
+    /// `INSUFFICIENT_CREDITS` (see [`metering::INSUFFICIENT_MESSAGE`]).
+    InsufficientCredits,
     Store(CopilotStoreError),
+}
+
+/// What a retry run answers: the run it re-answers and that run's user message.
+struct RetryTarget {
+    source_run_id: Uuid,
+    user_message_id: Uuid,
 }
 
 #[derive(Debug, Serialize)]
@@ -2518,7 +2921,50 @@ pub enum ResolveError {
 
 #[cfg(test)]
 mod tests {
-    use super::recovery_scopes;
+    use super::{recovery_scopes, run_shape, StartRunRequest};
+    use crate::copilot::conversations::types::RunMode;
+
+    fn shape(body: serde_json::Value) -> Result<super::RunShape, super::StartError> {
+        let request: StartRunRequest = serde_json::from_value(body).expect("request");
+        run_shape(&request)
+    }
+
+    /// No profile means no reach tools, whatever the mode; the general Copilot
+    /// profile is accepted in act mode only, and a profile with no reach grant is
+    /// refused.
+    #[test]
+    fn a_profile_is_only_what_the_request_names_and_only_in_act_mode() {
+        for mode in ["ask", "analyze", "act"] {
+            let bare = shape(serde_json::json!({"message": "hi", "mode": mode})).unwrap();
+            assert_eq!(bare.profile, None, "{mode}");
+        }
+        assert_eq!(
+            shape(serde_json::json!({"message": "hi"})).unwrap().profile,
+            None
+        );
+        let copilot =
+            shape(serde_json::json!({"message": "hi", "mode": "act", "profile": "agent.copilot"}))
+                .unwrap();
+        assert_eq!(copilot.mode, RunMode::Act);
+        assert_eq!(copilot.profile.as_deref(), Some("agent.copilot"));
+        let desk = shape(
+            serde_json::json!({"message": "hi", "mode": "act", "profile": "agent.ap_specialist"}),
+        )
+        .unwrap();
+        assert_eq!(desk.profile.as_deref(), Some("agent.ap_specialist"));
+        for (mode, profile) in [
+            ("ask", "agent.copilot"),
+            ("analyze", "agent.copilot"),
+            ("act", "agent.nope"),
+            ("act", "agent.controller_reviewer"),
+        ] {
+            assert!(
+                shape(serde_json::json!({"message": "hi", "mode": mode, "profile": profile}))
+                    .is_err(),
+                "{mode} {profile}"
+            );
+        }
+    }
 
     /// P1 — a recovered execution carries only the scope its stored effect
     /// requires (registry-derived), never the full write set.
@@ -2801,5 +3247,75 @@ mod tests {
         let end =
             super::finish_turn(call, Some(std::time::Duration::from_millis(50)), consumer).await;
         assert!(matches!(end, super::TurnEnd::DeadlineExceeded), "{end:?}");
+    }
+}
+
+#[cfg(test)]
+mod retry_window_tests {
+    use super::retry_window;
+    use crate::copilot::conversations::types::Message;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    fn message(role: &str, run_id: Option<Uuid>) -> Message {
+        Message {
+            id: Uuid::new_v4(),
+            conversation_id: Uuid::nil(),
+            run_id,
+            role: role.to_string(),
+            content: json!({"type": "text", "text": role}),
+            context_refs: json!([]),
+            attachment_ids: json!([]),
+            model_id: None,
+            created_at: chrono::Utc::now(),
+        }
+    }
+
+    fn ids(messages: &[Message]) -> Vec<Uuid> {
+        messages.iter().map(|m| m.id).collect()
+    }
+
+    /// Newest first: the answer being replaced (and its tool turn) come before the
+    /// question and are dropped; the retry run's own turns and everything from the
+    /// question back are kept.
+    #[test]
+    fn a_retry_does_not_replay_the_answer_it_replaces() {
+        let (first, retry) = (Uuid::new_v4(), Uuid::new_v4());
+        let old_answer = message("assistant", Some(first));
+        let old_tool = message("tool", Some(first));
+        let question = message("user", Some(first));
+        let earlier = message("assistant", Some(Uuid::new_v4()));
+        let own_tool = message("tool", Some(retry));
+        let recent = vec![
+            own_tool.clone(),
+            old_answer.clone(),
+            old_tool.clone(),
+            question.clone(),
+            earlier.clone(),
+        ];
+        let kept = retry_window(recent, retry, Some(question.id));
+        assert_eq!(ids(&kept), ids(&[own_tool, question, earlier]));
+    }
+
+    #[test]
+    fn a_new_question_sees_history_unchanged() {
+        let run = Uuid::new_v4();
+        let recent = vec![
+            message("assistant", Some(Uuid::new_v4())),
+            message("user", Some(run)),
+        ];
+        let before = ids(&recent);
+        assert_eq!(ids(&retry_window(recent, run, None)), before);
+    }
+
+    #[test]
+    fn an_anchor_outside_the_window_changes_nothing() {
+        let run = Uuid::new_v4();
+        let recent = vec![message("assistant", Some(Uuid::new_v4()))];
+        let before = ids(&recent);
+        assert_eq!(
+            ids(&retry_window(recent, run, Some(Uuid::new_v4()))),
+            before
+        );
     }
 }

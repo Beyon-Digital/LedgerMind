@@ -49,24 +49,31 @@ function params(): URLSearchParams {
 
 /** The approver's queue — requested approvals for the payments flow. Rows
  * deep-link back into this screen with the intent+approval ids. */
-export function PaymentApprovalQueue({ limit = 50 }: { limit?: number }): React.JSX.Element {
+export function usePaymentApprovals(limit = 50) {
   const queue = useQuery({
     queryKey: workspaceKeys.approvals("requested"),
     queryFn: ({ signal }) => listApprovals("REQUESTED", { signal }),
     staleTime: stale.feed,
   });
   const rows = (queue.data?.items ?? []).filter(isPaymentApproval).slice(0, limit);
+  return { queue, rows };
+}
+
+/** With `quietWhenEmpty`, an empty queue shows nothing at all: the caller has
+ * no heading to leave over an empty list. */
+export function PaymentApprovalQueue({
+  limit = 50,
+  quietWhenEmpty = false,
+}: {
+  limit?: number;
+  quietWhenEmpty?: boolean;
+}): React.JSX.Element | null {
+  const { queue, rows } = usePaymentApprovals(limit);
 
   if (queue.isLoading) return <RowSkeleton />;
   if (queue.error) return <ErrorState error={queue.error} onRetry={() => queue.refetch()} />;
   if (!rows.length) {
-    return (
-      <EmptyState
-        icon="check"
-        title="Nothing waiting for approval"
-        body="Prepared payments land here for a different person to approve."
-      />
-    );
+    return quietWhenEmpty ? null : <EmptyState icon="check" title="Nothing waiting for approval" />;
   }
   return (
     <>
@@ -149,10 +156,7 @@ export function ApprovePaymentPage(): React.JSX.Element {
   if (!intentId) {
     return (
       <div className="lm-page">
-        <PageHeader
-          title="Approve a payment"
-          subtitle="Payments prepared by someone else wait here for your independent decision."
-        />
+        <PageHeader title="Approve a payment" />
         <Card>
           <PaymentApprovalQueue />
         </Card>
@@ -194,20 +198,17 @@ export function ApprovePaymentPage(): React.JSX.Element {
   const dispatch = dispatchQ.data;
   const dispatchNote =
     dispatch && dispatchStage(dispatch.state) === "settled"
-      ? `Already settled at the provider (ref ${dispatch.provider_ref ?? dispatch.dispatch_id}).`
+      ? `Provider ref ${dispatch.provider_ref ?? dispatch.dispatch_id}`
       : null;
 
   return (
     <div className="lm-page">
-      <PageHeader
-        title="Approve, then release"
-        subtitle="A prepared payment needs a decision from someone other than the person who prepared it."
-      />
+      <PageHeader title="Approve, then release" />
       <DecisionScaffold
         title={`Pay ${targets.length} bill${targets.length === 1 ? "" : "s"}`}
         body={
           decided === "REJECT"
-            ? "Rejected — the preparer sees the reason and nothing moves."
+            ? undefined
             : stage === "prepared"
               ? "Check the amount, beneficiary and date before you approve."
               : lifecycleLabel(intent.lifecycle)
@@ -230,11 +231,6 @@ export function ApprovePaymentPage(): React.JSX.Element {
               : null
         }
         actions={[
-          {
-            label: "Back",
-            onPress: () => navigate("/app/tools/payments"),
-            variant: "ghost",
-          },
           {
             label: "Reject",
             onPress: () => (rejecting ? decide.mutate("REJECT") : setRejecting(true)),
@@ -289,11 +285,7 @@ export function ApprovePaymentPage(): React.JSX.Element {
           ))}
         </div>
         {rejecting && !decided ? (
-          <FormField
-            label="Reason"
-            hint="Sent to the preparer with the rejection."
-            style={{ marginTop: 12 }}
-          >
+          <FormField label="Reason" style={{ marginTop: 12 }}>
             <TextField
               value={reason}
               onChange={(e) => setReason(e.target.value)}
@@ -306,11 +298,6 @@ export function ApprovePaymentPage(): React.JSX.Element {
           <EmptyState
             icon="warning"
             title={stage === "approved" ? "Already approved" : lifecycleLabel(intent.lifecycle)}
-            body={
-              stage === "approved"
-                ? "This intent is approved and waiting for the releaser."
-                : "This intent is no longer waiting for a decision."
-            }
             action={
               stage === "approved" ? (
                 <Button

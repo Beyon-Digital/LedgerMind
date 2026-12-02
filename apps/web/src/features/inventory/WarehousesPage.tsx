@@ -5,13 +5,13 @@
 
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { CircleCheck, CircleOff } from "lucide-react";
+import { CircleCheck, CircleOff, Plus } from "lucide-react";
 import { PageHeader } from "@finops/ui";
 import { Badge, Button, EmptyState, InlineError, Skeleton } from "@finops/ui/primitives";
 
+import { HeaderAction } from "../../app/HeaderAction";
 import { displayMoney, usePrimaryBook } from "../../lib/finance";
 import { stale } from "../../lib/query";
-import { navigate } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
 import { CostingMethodSetup, costingMethodLabel } from "./CostingMethodSetup";
 import {
@@ -67,26 +67,23 @@ export function WarehousesPage(): React.JSX.Element {
     <div className="lm-page">
       <PageHeader
         title="Warehouses"
-        subtitle="Where your stock is kept."
         actions={
-          <>
-            <Button variant="ghost" onClick={() => navigate("/app/tools/inventory")}>
-              Inventory
-            </Button>
-            {rows.length > 0 ? (
-              <Button variant="primary" onClick={() => setCreating(true)}>
-                New warehouse
-              </Button>
-            ) : null}
-          </>
+          rows.length > 0 ? (
+            <HeaderAction
+              icon={Plus}
+              label="New warehouse"
+              primary
+              onClick={() => setCreating(true)}
+            />
+          ) : null
         }
       />
       <div className="mt-4 flex max-w-reading flex-col gap-6 px-2">
         {needsMethod && bookId ? <CostingMethodSetup bookId={bookId} /> : null}
         {policy ? (
           <p className="m-0 text-sm text-text-2">
-            Stock is valued by {costingMethodLabel(policy.method).toLowerCase()}, from{" "}
-            <span className="tabular-nums">{policy.effective_from}</span>.
+            {costingMethodLabel(policy.method)} from{" "}
+            <span className="tabular-nums">{policy.effective_from}</span>
           </p>
         ) : null}
         {warehouses.isPending ? (
@@ -105,9 +102,10 @@ export function WarehousesPage(): React.JSX.Element {
           />
         ) : rows.length === 0 ? (
           <EmptyState
-            message="No warehouses yet. Create one to start recording stock."
+            message="No warehouses yet."
             action={
               <Button variant="primary" onClick={() => setCreating(true)}>
+                <Plus aria-hidden="true" />
                 New warehouse
               </Button>
             }
@@ -150,6 +148,7 @@ export function WarehousesPage(): React.JSX.Element {
                             aria-label={`Add a location to ${warehouse.name}`}
                             onClick={() => setAddingTo(warehouse)}
                           >
+                            <Plus aria-hidden="true" />
                             Add location
                           </Button>
                           <Button

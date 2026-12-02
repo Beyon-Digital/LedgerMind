@@ -5,6 +5,7 @@
 //! inline in words and keep the dialog open.
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { FilePenLine } from "lucide-react";
 import * as React from "react";
 
 import {
@@ -12,13 +13,13 @@ import {
   Dialog,
   DialogClose,
   DialogContent,
-  DialogTrigger,
   Field,
   InlineError,
   Input,
   Textarea,
 } from "@finops/ui/primitives";
 
+import { HeaderAction } from "../../app/HeaderAction";
 import { invalidateMoneyInWrites } from "../../lib/query";
 import { navigate } from "../../lib/router";
 import type { DocumentHeader } from "./api";
@@ -33,27 +34,10 @@ import { documentRef, todayIsoDate } from "./model";
 
 export type InvoiceChangeKind = "void" | "credit" | "replace";
 
-const CHOICES: { kind: InvoiceChangeKind; label: string; effect: string; confirm: string }[] = [
-  {
-    kind: "void",
-    label: "Void it",
-    effect: "Reverses the journal entry. The invoice number stays used.",
-    confirm: "Void invoice",
-  },
-  {
-    kind: "credit",
-    label: "Issue a credit note",
-    effect:
-      "Credits the full amount back to the customer with a new credit note. The invoice stays on record.",
-    confirm: "Issue credit note",
-  },
-  {
-    kind: "replace",
-    label: "Cancel and replace",
-    effect:
-      "Voids this invoice and issues a new one with the same lines. The new invoice gets its own number.",
-    confirm: "Cancel and replace",
-  },
+const CHOICES: { kind: InvoiceChangeKind; label: string; confirm: string }[] = [
+  { kind: "void", label: "Void it", confirm: "Void invoice" },
+  { kind: "credit", label: "Issue a credit note", confirm: "Issue credit note" },
+  { kind: "replace", label: "Cancel and replace", confirm: "Cancel and replace" },
 ];
 
 const REASON_MAX = 255;
@@ -80,6 +64,8 @@ export function InvoiceChangeDialog({
   const [touched, setTouched] = React.useState(false);
   const [failure, setFailure] = React.useState<{ message: string; conflict: boolean } | null>(null);
   const [done, setDone] = React.useState<Done | null>(null);
+  // Opened by state, so the dialog has no trigger to hand focus back to.
+  const opener = React.useRef<Element | null>(null);
 
   const target = {
     header_id: header.header_id,
@@ -105,7 +91,7 @@ export function InvoiceChangeDialog({
       if (kind === "void") {
         await voidInvoice(target, input);
         return {
-          message: `Invoice ${ref} is voided. Its journal entry has been reversed.`,
+          message: `Invoice ${ref} is voided.`,
           href: null,
           hrefLabel: null,
         };
@@ -113,7 +99,7 @@ export function InvoiceChangeDialog({
       if (kind === "credit") {
         const out = await creditInvoice(target, input);
         return {
-          message: `Credit note${out.document_number ? ` ${out.document_number}` : ""} issued for the full amount of invoice ${ref}.`,
+          message: `Credit note${out.document_number ? ` ${out.document_number}` : ""} issued for invoice ${ref}.`,
           href: out.correction_header_id ? `/app/money/invoices/${out.correction_header_id}` : null,
           hrefLabel: "View credit note",
         };
@@ -126,7 +112,7 @@ export function InvoiceChangeDialog({
         return "replaced";
       }
       return {
-        message: `Invoice ${ref} is voided and its replacement is issued.`,
+        message: `Invoice ${ref} voided and replaced`,
         href: null,
         hrefLabel: null,
       };
@@ -167,12 +153,23 @@ export function InvoiceChangeDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogTrigger asChild>
-        <Button>Change this invoice</Button>
-      </DialogTrigger>
+      <HeaderAction
+        icon={FilePenLine}
+        label="Change this invoice"
+        onClick={() => onOpenChange(true)}
+      />
       <DialogContent
+        onOpenAutoFocus={() => {
+          opener.current = document.activeElement;
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          if (opener.current instanceof HTMLElement && opener.current.isConnected) {
+            opener.current.focus();
+          }
+        }}
         title="Change this invoice"
-        description={`Invoice ${ref} is issued, so it can’t be edited. Choose how to correct it.`}
+        description={`Corrections to invoice ${ref} can’t be undone.`}
         footer={
           done ? (
             <>
@@ -216,9 +213,7 @@ export function InvoiceChangeDialog({
             }}
           >
             <fieldset className="flex flex-col gap-2" disabled={change.isPending}>
-              <legend className="mb-2 text-sm font-medium text-text">
-                What do you want to do?
-              </legend>
+              <legend className="sr-only">Correction</legend>
               {CHOICES.map((c) => (
                 <label
                   key={c.kind}
@@ -235,34 +230,22 @@ export function InvoiceChangeDialog({
                     }}
                     className="mt-1 accent-accent"
                   />
-                  <span className="flex flex-col">
-                    <span className="text-sm font-medium text-text">{c.label}</span>
-                    <span className="text-sm text-text-2">{c.effect}</span>
-                  </span>
+                  <span className="text-sm font-medium text-text">{c.label}</span>
                 </label>
               ))}
             </fieldset>
-            <Field
-              label="Reason"
-              required
-              help={`${REASON_MAX} characters at most. It is kept in the audit history.`}
-              error={touched ? reasonError : null}
-            >
+            <Field label="Reason" required error={touched ? reasonError : null}>
               {(control) => (
                 <Textarea
                   {...control}
+                  placeholder={`Max ${REASON_MAX} characters`}
                   value={reason}
                   disabled={change.isPending}
                   onChange={(e) => setReason(e.target.value)}
                 />
               )}
             </Field>
-            <Field
-              label="Accounting date"
-              required
-              help="The date the reversal is booked."
-              error={touched ? dateError : null}
-            >
+            <Field label="Accounting date" required error={touched ? dateError : null}>
               {(control) => (
                 <Input
                   {...control}

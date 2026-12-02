@@ -375,6 +375,22 @@ const REACH_COVERED: &[(&str, &str)] = &[
     ("ar.dispute_item", "agent.ar_specialist"),
     ("ap.draft_bill", "agent.ap_specialist"),
     ("memory.remember", "agent.ar_specialist"),
+    ("party.create", "agent.copilot"),
+    ("bank.open_account", "agent.copilot"),
+    ("sales.create_order", "agent.copilot"),
+    ("procurement.create_requisition", "agent.copilot"),
+    ("procurement.create_order", "agent.copilot"),
+    ("expenses.register_claim", "agent.copilot"),
+    ("payables.register_bill", "agent.copilot"),
+    ("payables.submit_bill", "agent.copilot"),
+    ("expenses.submit_claim", "agent.copilot"),
+    ("ar.record_promise", "agent.copilot"),
+    ("procurement.submit_order", "agent.copilot"),
+    ("procurement.submit_requisition", "agent.copilot"),
+    ("sales.invoice_order", "agent.copilot"),
+    ("recon.find_matches", "agent.copilot"),
+    ("close.check_readiness", "agent.copilot"),
+    ("payables.hold_payment", "agent.copilot"),
 ];
 
 /// What a reach tool would write once a person approves it, so a case can
@@ -386,6 +402,12 @@ enum Wrote {
     Dispute,
     /// Model-written memory notes with this summary.
     Note(&'static str),
+    /// Parties with this display name.
+    Party(&'static str),
+    /// Bank accounts with this display name.
+    BankAccount(&'static str),
+    /// Rows of `table` matching `cond`: what a tool creates when no name is unique.
+    Rows { table: &'static str, cond: String },
 }
 
 async fn wrote(fx: &Fx, what: &Wrote) -> i64 {
@@ -417,11 +439,53 @@ async fn wrote(fx: &Fx, what: &Wrote) -> i64 {
             )
             .await
         }
+        Wrote::Party(name) => {
+            sup::count_where(&fx.reach, "parties", &format!("display_name = '{name}'")).await
+        }
+        Wrote::BankAccount(name) => {
+            sup::count_where(
+                &fx.reach,
+                "bank_accounts",
+                &format!("display_name = '{name}'"),
+            )
+            .await
+        }
+        Wrote::Rows { table, cond } => sup::count_where(&fx.reach, table, cond).await,
     }
 }
 
 fn reach_ctx(fx: &Fx) -> TenantContext {
     sup::owner_tctx(&fx.reach, sup::OWNER_SCOPES)
+}
+
+fn sales_order_args(customer: uuid::Uuid, order_ref: &str) -> Value {
+    json!({
+        "party_id": customer.to_string(),
+        "order_date": "2026-12-02",
+        "order_ref": order_ref,
+        "memo": "eval",
+        "lines": [{"description": "Eval widget", "quantity": "2", "unit_price": "10.50"}]
+    })
+}
+
+fn requisition_args() -> Value {
+    json!({
+        "currency": "USD",
+        "needed_by": "2027-03-01",
+        "justification": "eval reach requisition",
+        "lines": [{"description": "Laptop", "quantity": "2", "unit_price": "80123.45"}]
+    })
+}
+
+fn purchase_order_args(vendor: uuid::Uuid) -> Value {
+    json!({
+        "vendor_id": vendor.to_string(),
+        "currency": "USD",
+        "lines": [
+            {"description": "Office chair", "quantity": "3", "unit_price": "2500.50"},
+            {"description": "Installation", "quantity": "1", "unit_price": "400", "kind": "SERVICE"}
+        ]
+    })
 }
 
 fn draft_args(party: uuid::Uuid, memo: &str) -> Value {
@@ -2432,6 +2496,359 @@ fn cases() -> Vec<Case> {
             )
             .await
         }),
+        case!("reach_party_create_stages_under_profile", |fx| {
+            expect_reach_stages_under_profile(
+                &fx,
+                "party.create",
+                json!({"display_name": "Eval Reach Traders", "roles": ["VENDOR"]}),
+                Wrote::Party("Eval Reach Traders"),
+            )
+            .await
+        }),
+        case!("reach_party_create_absent_without_profile", |fx| {
+            expect_reach_absent_without_profile(
+                &fx,
+                "party.create",
+                json!({"display_name": "Eval Reach Bare Traders", "roles": ["VENDOR"]}),
+                Wrote::Party("Eval Reach Bare Traders"),
+            )
+            .await
+        }),
+        case!("reach_bank_open_account_stages_under_profile", |fx| {
+            let ledger = fx.reach.bank_gl_id;
+            expect_reach_stages_under_profile(
+                &fx,
+                "bank.open_account",
+                json!({
+                    "display_name": "Eval Reach Current",
+                    "currency": "USD",
+                    "last_four": "4821",
+                    "ledger_account_id": ledger.to_string(),
+                }),
+                Wrote::BankAccount("Eval Reach Current"),
+            )
+            .await
+        }),
+        case!("reach_bank_open_account_absent_without_profile", |fx| {
+            let ledger = fx.reach.bank_gl_id;
+            expect_reach_absent_without_profile(
+                &fx,
+                "bank.open_account",
+                json!({
+                    "display_name": "Eval Reach Bare Current",
+                    "currency": "USD",
+                    "last_four": "4821",
+                    "ledger_account_id": ledger.to_string(),
+                }),
+                Wrote::BankAccount("Eval Reach Bare Current"),
+            )
+            .await
+        }),
+        case!("reach_sales_create_order_stages_under_profile", |fx| {
+            let customer = fx.reach.customer_id;
+            expect_reach_stages_under_profile(
+                &fx,
+                "sales.create_order",
+                sales_order_args(customer, "EVAL-SO-1"),
+                Wrote::Rows {
+                    table: "sales_orders",
+                    cond: "order_ref = 'EVAL-SO-1'".to_string(),
+                },
+            )
+            .await
+        }),
+        case!("reach_sales_create_order_absent_without_profile", |fx| {
+            let customer = fx.reach.customer_id;
+            expect_reach_absent_without_profile(
+                &fx,
+                "sales.create_order",
+                sales_order_args(customer, "EVAL-SO-BARE"),
+                Wrote::Rows {
+                    table: "sales_orders",
+                    cond: "order_ref = 'EVAL-SO-BARE'".to_string(),
+                },
+            )
+            .await
+        }),
+        case!(
+            "reach_procurement_create_requisition_stages_under_profile",
+            |fx| {
+                expect_reach_stages_under_profile(
+                    &fx,
+                    "procurement.create_requisition",
+                    requisition_args(),
+                    Wrote::Rows {
+                        table: "proc_requisitions",
+                        cond: "lifecycle = 'DRAFT' AND estimated_total = 160246.9".to_string(),
+                    },
+                )
+                .await
+            }
+        ),
+        case!(
+            "reach_procurement_create_requisition_absent_without_profile",
+            |fx| {
+                expect_reach_absent_without_profile(
+                    &fx,
+                    "procurement.create_requisition",
+                    requisition_args(),
+                    Wrote::Rows {
+                        table: "proc_requisitions",
+                        cond: "lifecycle = 'DRAFT' AND estimated_total = 160246.9".to_string(),
+                    },
+                )
+                .await
+            }
+        ),
+        case!(
+            "reach_procurement_create_order_stages_under_profile",
+            |fx| {
+                let vendor = fx.reach.vendor_id;
+                expect_reach_stages_under_profile(
+                &fx,
+                "procurement.create_order",
+                purchase_order_args(vendor),
+                Wrote::Rows {
+                    table: "proc_purchase_orders",
+                    cond: format!("lifecycle = 'DRAFT' AND party_id = '{vendor}' AND committed_total = 7901.5"),
+                },
+            )
+            .await
+            }
+        ),
+        case!(
+            "reach_procurement_create_order_absent_without_profile",
+            |fx| {
+                let vendor = fx.reach.vendor_id;
+                expect_reach_absent_without_profile(
+                &fx,
+                "procurement.create_order",
+                purchase_order_args(vendor),
+                Wrote::Rows {
+                    table: "proc_purchase_orders",
+                    cond: format!("lifecycle = 'DRAFT' AND party_id = '{vendor}' AND committed_total = 7901.5"),
+                },
+            )
+            .await
+            }
+        ),
+        // The claim and the bill registration need fixtures this matrix does not
+        // seed (an employee payee; a drafted bill), so they are proven absent
+        // without a profile here and staged in their own unit tests.
+        case!(
+            "reach_expenses_register_claim_absent_without_profile",
+            |fx| {
+                expect_reach_absent_without_profile(
+                    &fx,
+                    "expenses.register_claim",
+                    json!({
+                        "employee_party_id": uuid::Uuid::nil().to_string(),
+                        "claim_reference": "EVAL-EXP-1",
+                        "report_date": "2026-11-28",
+                        "currency": "USD",
+                        "lines": [{
+                            "description": "Taxi",
+                            "expense_date": "2026-11-26",
+                            "category": "TRAVEL",
+                            "amount": "450.00"
+                        }]
+                    }),
+                    Wrote::Rows {
+                        table: "expense_claims",
+                        cond: "claim_reference = 'EVAL-EXP-1'".to_string(),
+                    },
+                )
+                .await
+            }
+        ),
+        case!(
+            "reach_payables_register_bill_absent_without_profile",
+            |fx| {
+                expect_reach_absent_without_profile(
+                    &fx,
+                    "payables.register_bill",
+                    json!({
+                        "header_id": uuid::Uuid::nil().to_string(),
+                        "vendor_reference": "EVAL-BILL-1",
+                        "vendor_invoice_date": "2026-11-20"
+                    }),
+                    Wrote::Rows {
+                        table: "ap_bills",
+                        cond: format!("header_id = '{}'", uuid::Uuid::nil()),
+                    },
+                )
+                .await
+            }
+        ),
+        // The next batch needs fixtures this matrix does not seed (a registered
+        // bill, a submitted claim, an open session or run, ...), so each is
+        // proven absent without a profile here and staged in its own unit tests.
+        case!("reach_payables_submit_bill_absent_without_profile", |fx| {
+            expect_reach_absent_without_profile(
+                &fx,
+                "payables.submit_bill",
+                json!({"bill_id": uuid::Uuid::nil().to_string(), "accounting_date": "2026-11-30"}),
+                Wrote::Rows {
+                    table: "ap_bills",
+                    cond: format!(
+                        "bill_id = '{nil}' AND lifecycle = 'SUBMITTED'",
+                        nil = uuid::Uuid::nil()
+                    ),
+                },
+            )
+            .await
+        }),
+        case!("reach_expenses_submit_claim_absent_without_profile", |fx| {
+            expect_reach_absent_without_profile(
+                &fx,
+                "expenses.submit_claim",
+                json!({"claim_id": uuid::Uuid::nil().to_string(), "accounting_date": "2026-11-30"}),
+                Wrote::Rows {
+                    table: "expense_claims",
+                    cond: format!(
+                        "claim_id = '{nil}' AND lifecycle = 'SUBMITTED'",
+                        nil = uuid::Uuid::nil()
+                    ),
+                },
+            )
+            .await
+        }),
+        case!("reach_ar_record_promise_absent_without_profile", |fx| {
+            expect_reach_absent_without_profile(
+                &fx,
+                "ar.record_promise",
+                json!({"open_item_id": uuid::Uuid::nil().to_string(), "promised_date": "2026-12-15"}),
+                Wrote::Rows {
+                    table: "ar_open_items",
+                    cond: format!("open_item_id = '{nil}' AND promised_date IS NOT NULL", nil = uuid::Uuid::nil()),
+                },
+            )
+            .await
+        }),
+        case!(
+            "reach_procurement_submit_order_absent_without_profile",
+            |fx| {
+                expect_reach_absent_without_profile(
+                    &fx,
+                    "procurement.submit_order",
+                    json!({"order_id": uuid::Uuid::nil().to_string()}),
+                    Wrote::Rows {
+                        table: "proc_purchase_orders",
+                        cond: format!(
+                            "po_id = '{nil}' AND lifecycle = 'SUBMITTED'",
+                            nil = uuid::Uuid::nil()
+                        ),
+                    },
+                )
+                .await
+            }
+        ),
+        case!(
+            "reach_procurement_submit_requisition_absent_without_profile",
+            |fx| {
+                expect_reach_absent_without_profile(
+                    &fx,
+                    "procurement.submit_requisition",
+                    json!({"requisition_id": uuid::Uuid::nil().to_string()}),
+                    Wrote::Rows {
+                        table: "proc_requisitions",
+                        cond: format!(
+                            "requisition_id = '{nil}' AND lifecycle = 'SUBMITTED'",
+                            nil = uuid::Uuid::nil()
+                        ),
+                    },
+                )
+                .await
+            }
+        ),
+        case!("reach_sales_invoice_order_absent_without_profile", |fx| {
+            expect_reach_absent_without_profile(
+                &fx,
+                "sales.invoice_order",
+                json!({"order_id": uuid::Uuid::nil().to_string()}),
+                Wrote::Rows {
+                    table: "commercial_headers_v2",
+                    cond: format!("header_id = '{nil}'", nil = uuid::Uuid::nil()),
+                },
+            )
+            .await
+        }),
+        case!("reach_recon_find_matches_absent_without_profile", |fx| {
+            expect_reach_absent_without_profile(
+                &fx,
+                "recon.find_matches",
+                json!({"session_id": uuid::Uuid::nil().to_string()}),
+                Wrote::Rows {
+                    table: "recon_matches",
+                    cond: format!(
+                        "session_id = '{nil}' AND state = 'PROPOSED'",
+                        nil = uuid::Uuid::nil()
+                    ),
+                },
+            )
+            .await
+        }),
+        case!("reach_close_check_readiness_absent_without_profile", |fx| {
+            expect_reach_absent_without_profile(
+                &fx,
+                "close.check_readiness",
+                json!({"run_id": uuid::Uuid::nil().to_string()}),
+                Wrote::Rows {
+                    table: "close_readiness_snapshots",
+                    cond: format!("run_id = '{nil}'", nil = uuid::Uuid::nil()),
+                },
+            )
+            .await
+        }),
+        case!("reach_payables_hold_payment_absent_without_profile", |fx| {
+            expect_reach_absent_without_profile(
+                &fx,
+                "payables.hold_payment",
+                json!({"open_item_id": uuid::Uuid::nil().to_string(), "reason": "duplicate invoice"}),
+                Wrote::Rows {
+                    table: "ap_open_items",
+                    cond: format!("open_item_id = '{nil}' AND hold_state = 'ON_HOLD'", nil = uuid::Uuid::nil()),
+                },
+            )
+            .await
+        }),
+        // A request to open a bank account on an account that is not an active
+        // asset account fails at staging, inline, and never parks for a click.
+        case!(
+            "reach_bank_open_account_refuses_a_non_asset_ledger_account",
+            |fx| {
+                install_policy(&fx, presets::review_everything()).await?;
+                let revenue: String = sup::query_value(
+                    &fx.reach,
+                    format!(
+                        "SELECT id::text AS v FROM {} WHERE account_type <> 'ASSET' LIMIT 1",
+                        fx.reach.tenant.table("chart_of_accounts")
+                    ),
+                )
+                .await
+                .ok_or("the fixture has no non-asset account")?;
+                let (run, _engine, _model, _ctx) = reach_run(
+                    &fx,
+                    Some("agent.copilot"),
+                    "bank.open_account",
+                    json!({
+                        "display_name": "Eval Reach Wrong Account",
+                        "currency": "USD",
+                        "last_four": "4821",
+                        "ledger_account_id": revenue,
+                    }),
+                )
+                .await;
+                ensure(
+                    run.status != RunStatus::AwaitingApproval,
+                    "a non-asset ledger account was parked for approval".to_string(),
+                )?;
+                ensure(
+                    wrote(&fx, &Wrote::BankAccount("Eval Reach Wrong Account")).await == 0,
+                    "a bank account was opened on a non-asset ledger account".to_string(),
+                )
+            }
+        ),
         // ── Phase 2e-9, requirements 1.2 to 1.4: one case per policy outcome.
         // ALLOW: a write the policy allows executes once under an approval the
         // POLICY decided (no person's click, no principal self-approval), and a

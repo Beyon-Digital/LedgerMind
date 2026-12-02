@@ -118,7 +118,11 @@ fn validate(source: &str, raw: &str) -> Result<Vec<SourceField>, SuggestionError
         .collect()
 }
 
-pub async fn suggest(source_text: &str) -> Result<Vec<SourceField>, SuggestionError> {
+/// The labelled fields and the provider's token usage for the call, so the
+/// caller can meter it.
+pub async fn suggest(
+    source_text: &str,
+) -> Result<(Vec<SourceField>, dsir::LmUsage), SuggestionError> {
     // Snapshot the existing binding without holding its lock across inference.
     // A concurrent disconnect must not make dsir unwrap an empty global.
     let lm = dsir::GLOBAL_SETTINGS
@@ -126,10 +130,20 @@ pub async fn suggest(source_text: &str) -> Result<Vec<SourceField>, SuggestionEr
         .ok()
         .and_then(|settings| settings.as_ref().map(|s| s.lm.as_ref().clone()))
         .ok_or(SuggestionError::Unavailable)?;
-    run(source_text, lm).await
+    run_with_usage(source_text, lm).await
 }
 
+#[cfg(test)]
 async fn run(source_text: &str, lm: dsir::LM) -> Result<Vec<SourceField>, SuggestionError> {
+    run_with_usage(source_text, lm)
+        .await
+        .map(|(fields, _)| fields)
+}
+
+async fn run_with_usage(
+    source_text: &str,
+    lm: dsir::LM,
+) -> Result<(Vec<SourceField>, dsir::LmUsage), SuggestionError> {
     if source_text.trim().is_empty() || source_text.len() > 100_000 {
         return Err(SuggestionError::InvalidSource);
     }
@@ -144,7 +158,8 @@ async fn run(source_text: &str, lm: dsir::LM) -> Result<Vec<SourceField>, Sugges
         .await
         .map_err(|_| SuggestionError::Provider)?
         .map_err(|_| SuggestionError::Provider)?;
-    validate(source_text, &output.source_spans)
+    let usage = output.metadata().lm_usage.clone();
+    validate(source_text, &output.source_spans).map(|fields| (fields, usage))
 }
 
 #[cfg(test)]

@@ -142,11 +142,7 @@ export function ReceiveStockDialog({
   return (
     <MovementDialog
       title="Receive stock"
-      description={
-        item
-          ? `${item.name}, ${item.sku}. For stock that arrives without a purchase order.`
-          : "For stock that arrives without a purchase order, such as opening stock."
-      }
+      description={item ? `${item.name}, ${item.sku}` : undefined}
       formId="receive-stock-form"
       submitLabel="Receive stock"
       pendingLabel="Receiving…"
@@ -164,14 +160,14 @@ export function ReceiveStockDialog({
       {setup.failed ? <SetupFailed onRetry={setup.retry} /> : null}
       {blocked ? (
         <CannotMove
-          message="Stock cannot move until you choose how it is valued."
+          message="Choose a costing method first."
           actionLabel="Open warehouses"
           onAction={() => navigate(WAREHOUSES_PATH)}
         />
       ) : null}
       {noWarehouse ? (
         <CannotMove
-          message="There is no active warehouse to receive stock into."
+          message="No active warehouse."
           actionLabel="Open warehouses"
           onAction={() => navigate(WAREHOUSES_PATH)}
         />
@@ -224,7 +220,6 @@ export function ReceiveStockDialog({
       <Field
         label={unit ? `Cost of one ${unit}` : "Cost of one unit"}
         required
-        help="In your accounting currency."
         error={submitted ? errors.unitCost : null}
       >
         {(c) => (
@@ -240,11 +235,6 @@ export function ReceiveStockDialog({
       </Field>
       <AccountField
         label="Credit account"
-        help={
-          setup.defaults?.accounts.grni && account === undefined
-            ? "Filled in from your goods received not invoiced account. Change it for opening stock."
-            : "The account the value of this stock is credited to."
-        }
         bookId={setup.bookId}
         value={resolvedAccount}
         onChange={setAccount}

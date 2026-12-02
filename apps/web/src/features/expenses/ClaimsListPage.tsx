@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
+import { Plus } from "lucide-react";
 
 import { PageHeader } from "@finops/ui";
 import {
@@ -12,6 +13,7 @@ import {
   Skeleton,
 } from "@finops/ui/primitives";
 
+import { HeaderAction } from "../../app/HeaderAction";
 import { displayMoney } from "../../lib/finance";
 import { navigate } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
@@ -131,12 +133,7 @@ export function ClaimsListPage(): React.JSX.Element {
     <div className="lm-page">
       <PageHeader
         title="Expenses"
-        subtitle="Claims waiting for review, and what has been decided."
-        actions={
-          <Button variant="primary" onClick={newClaim}>
-            New claim
-          </Button>
-        }
+        actions={<HeaderAction icon={Plus} label="New claim" primary onClick={newClaim} />}
       />
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Status">
@@ -175,8 +172,13 @@ export function ClaimsListPage(): React.JSX.Element {
         />
       ) : rows.length === 0 ? (
         <EmptyState
-          message={filtered ? "No claims match these filters." : "No expense claims yet."}
-          action={<Button onClick={newClaim}>New claim</Button>}
+          message={filtered ? "No matching claims" : "No expense claims yet."}
+          action={
+            <Button onClick={newClaim}>
+              <Plus aria-hidden="true" />
+              New claim
+            </Button>
+          }
         />
       ) : (
         <>

@@ -7,22 +7,22 @@ import { formatQty, type Dec } from "../inventory/decimal";
 import { entryError, type Entries } from "./receiveModel";
 import type { PoLineRow } from "./purchasesApi";
 
-/** One quantity box per line. The label is the line, the help says how much it
- * can take, and a wrong entry is named under its box once the form is sent. */
+/** One quantity box per line. The label is the line, and a wrong entry is named
+ * under its box once the form is sent. */
 export function QuantityRows({
   lines,
   entries,
   onChange,
   showErrors,
-  help,
+  placeholder,
   ceiling,
 }: {
   lines: readonly PoLineRow[];
   entries: Entries;
   onChange: (poLineId: string, text: string) => void;
   showErrors: boolean;
-  /** The sentence under a line's box. */
-  help: (line: PoLineRow) => string;
+  /** The empty box's hint, when the line has a limit to show. */
+  placeholder?: (line: PoLineRow) => string;
   /** The most a line can take, when it has a ceiling. */
   ceiling?: (line: PoLineRow) => Dec | null;
 }): React.JSX.Element {
@@ -35,7 +35,6 @@ export function QuantityRows({
           <li key={line.po_line_id}>
             <Field
               label={`${line.description}${unit}`}
-              help={help(line)}
               error={showErrors ? entryError(text, ceiling?.(line) ?? null) : null}
             >
               {(c) => (
@@ -44,6 +43,7 @@ export function QuantityRows({
                   value={text}
                   inputMode="decimal"
                   autoComplete="off"
+                  placeholder={placeholder?.(line)}
                   className="tabular-nums"
                   onChange={(e) => onChange(line.po_line_id, e.target.value)}
                 />

@@ -60,7 +60,6 @@ export function PaymentSettledPage(): React.JSX.Element {
         <Card>
           <SharedEmpty
             title="No payment selected"
-            body="Open a settled payment from the payments list."
             action={
               <Button size="sm" onClick={() => navigate("/app/tools/payments")}>
                 Open payments
@@ -110,9 +109,6 @@ export function PaymentSettledPage(): React.JSX.Element {
           </Text>
           <Badge tone="success">{payment?.lifecycle === "REVERSED" ? "Reversed" : "Settled"}</Badge>
         </div>
-        <Text variant="body" color="secondary" style={{ display: "block", marginTop: 6 }}>
-          The bank settled this payment — this is the recorded result, not a new receipt.
-        </Text>
         <Divider style={{ margin: "14px 0" }} />
         {payment ? (
           <>
@@ -137,7 +133,7 @@ export function PaymentSettledPage(): React.JSX.Element {
             ) : null}
           </>
         ) : (
-          <Kv label="Status" value="Loading payment record…" />
+          <Kv label="Status" value="Loading…" />
         )}
       </Card>
 

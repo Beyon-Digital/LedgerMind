@@ -7,18 +7,13 @@
 
 /* AIUX conversation surface (vendored from Beyon-Digital/AIUX renderers/web)
  * — @import must precede every other statement or the browser drops it. */
-@import "./aiux/styles.css";
 
 .fu-reset {
   box-sizing: border-box;
   margin: 0;
   padding: 0;
   font-family:
-    "Inter",
-    system-ui,
-    -apple-system,
-    "Segoe UI",
-    sans-serif;
+    var(--font-sans);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -230,7 +225,7 @@
   appearance: none;
   width: 20px;
   height: 20px;
-  border-radius: 5px;
+  border-radius: 8px;
   border: 1px solid var(--lm-border-strong);
   background: var(--lm-surface-primary);
   cursor: pointer;
@@ -274,7 +269,7 @@
   width: 16px;
   height: 16px;
   border-radius: 999px;
-  background: #fff;
+  background: var(--lm-surface-primary);
   transition: transform var(--lm-motion-normal, 160ms) ease;
 }
 .fu-switch:checked {
@@ -355,11 +350,19 @@
   color: var(--lm-accent-strong);
 }
 
+/* ---------- segmented control ---------- */
+.fu-segmented {
+  scrollbar-width: none;
+}
+.fu-segmented > * {
+  flex: none;
+}
+
 /* ---------- tab item ---------- */
 .fu-tab {
   border: none;
   background: transparent;
-  border-radius: 10px;
+  border-radius: 8px;
   color: var(--lm-text-secondary);
   font-family: inherit;
   font-size: 14px;
@@ -465,7 +468,7 @@
 
 /* ---------- drawer ---------- */
 .fu-drawer-scrim {
-  background: rgba(13, 18, 28, 0.4);
+  background: var(--lm-scrim);
   animation: fu-fade-in var(--lm-motion-normal, 160ms) ease;
 }
 .fu-drawer-panel {
@@ -488,7 +491,7 @@
   position: fixed;
   inset: 0;
   z-index: 80;
-  background: rgba(13, 17, 24, 0.44);
+  background: var(--lm-scrim);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -499,7 +502,7 @@
   width: 100%;
   background: var(--lm-surface-primary);
   border: 1px solid var(--lm-border-default);
-  border-radius: var(--lm-radius-3xl, 24px);
+  border-radius: var(--lm-radius-3xl, 12px);
   box-shadow: var(--lm-shadow-xl);
   animation: fu-modal-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
   max-height: calc(100vh - 48px);
@@ -529,7 +532,7 @@
     align-items: flex-end;
   }
   .fu-modal-panel {
-    border-radius: 20px 20px 0 0;
+    border-radius: 12px 12px 0 0;
     max-height: 86vh;
     animation-name: fu-sheet-in;
   }

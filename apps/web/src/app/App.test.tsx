@@ -28,6 +28,9 @@ vi.mock("./AuthScreens", () => ({
   VerifyCodePage: () => <p>Verify</p>,
   WelcomePage: () => <p>Welcome</p>,
 }));
+vi.mock("../features/workspace/ChooseWorkspacePage", () => ({
+  ChooseWorkspacePage: () => <p>Workspace choice</p>,
+}));
 import { App } from "./App";
 
 beforeEach(() => {
@@ -51,6 +54,13 @@ describe("reactive session boundary", () => {
     expect(screen.queryByTestId("private-shell")).not.toBeInTheDocument();
     expect(screen.queryByText("Synthetic accounting record")).not.toBeInTheDocument();
     expect(window.location.pathname).toBe("/app/tools/accounting");
+  });
+
+  it("shows the workspace choice outside the shell", () => {
+    window.history.replaceState({}, "", "/app/choose-workspace");
+    render(<App />);
+    expect(screen.getByText("Workspace choice")).toBeVisible();
+    expect(screen.queryByTestId("private-shell")).not.toBeInTheDocument();
   });
 
   it("reacts to a new valid session and a subsequent invalidation", () => {

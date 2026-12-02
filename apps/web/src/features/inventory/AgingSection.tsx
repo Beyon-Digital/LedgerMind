@@ -75,16 +75,14 @@ export function AgingSection({
     );
   }
   if (!data || data.row_count === 0) {
-    return <EmptyState message="No stock is on hand, so there is nothing to age." />;
+    return <EmptyState message="No stock is on hand." />;
   }
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-3">
         <h3 className="m-0 text-lg font-medium text-text">Value on hand by age</h3>
         <BucketValues buckets={data.buckets} uom={null} />
-        <p className="m-0 text-xs text-text-3">
-          Aged to {data.as_of}, counting from the day each receipt was dated.
-        </p>
+        <p className="m-0 text-xs text-text-3">Aged to {data.as_of}.</p>
       </div>
       <ul aria-label="Stock by age" className="m-0 flex list-none flex-col p-0">
         {data.rows.map((row) => (
@@ -105,8 +103,7 @@ export function AgingSection({
       </ul>
       {data.truncated ? (
         <p className="m-0 text-sm text-text-2">
-          Showing {data.rows.length} of {data.row_count} items. The totals above include all of
-          them. Narrow by warehouse or item to see the rest.
+          Showing {data.rows.length} of {data.row_count} items.
         </p>
       ) : null}
     </div>

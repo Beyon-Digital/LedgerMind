@@ -4,16 +4,32 @@ export function currentPath(): string {
   return window.location.pathname || "/";
 }
 
+/** How many screens deep in this app the current history entry is. It travels
+ * with the entry, so the browser's own Back and Forward keep it true. An entry
+ * the app did not push (a first load, a return from sign-in) is depth 0. */
+export function historyDepth(): number {
+  const state = window.history.state as { lmDepth?: unknown } | null;
+  return typeof state?.lmDepth === "number" ? state.lmDepth : 0;
+}
+
 export function navigate(path: string): void {
   if (path === `${currentPath()}${window.location.search}${window.location.hash}`) return;
-  window.history.pushState({}, "", path);
+  window.history.pushState({ lmDepth: historyDepth() + 1 }, "", path);
   window.dispatchEvent(new PopStateEvent("popstate"));
 }
 
 /** Replace a completed decision route without trapping Back in a redirect loop. */
 export function replace(path: string): void {
-  window.history.replaceState({}, "", path);
+  window.history.replaceState({ lmDepth: historyDepth() }, "", path);
   window.dispatchEvent(new PopStateEvent("popstate"));
+}
+
+/** Go back one screen. With nothing of this app behind it (a shared link, a
+ * reload in a new tab), go to the screen's parent instead, so Back never leaves
+ * the app or does nothing. */
+export function goBack(parent: string): void {
+  if (historyDepth() > 0) window.history.back();
+  else replace(parent);
 }
 
 function subscribeLocation(onChange: () => void): () => void {

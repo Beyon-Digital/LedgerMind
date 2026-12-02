@@ -7,8 +7,17 @@
   gap: 20px;
   border-bottom: 1px solid var(--lm-border-default);
   margin-bottom: 24px;
+  /* Labels stay on one line; a narrow screen scrolls the row sideways. */
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.lm-tax-tabs::-webkit-scrollbar {
+  display: none;
 }
 .lm-tax-tabs button {
+  flex: none;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -41,7 +50,7 @@
   padding: 28px;
   border: 1px solid var(--lm-border-default);
   background: var(--lm-surface-primary);
-  border-radius: 18px;
+  border-radius: 12px;
   min-width: 0;
 }
 .lm-tax-card h2 {
@@ -91,7 +100,7 @@
   color: var(--lm-text-primary);
   margin: 0;
   font-size: 15px;
-  font-weight: 550;
+  font-weight: 500;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
@@ -116,43 +125,10 @@
   padding: 14px 16px;
   background: var(--lm-surface-secondary);
   border: 1px solid var(--lm-border-default);
-  border-radius: 10px;
+  border-radius: 8px;
   color: var(--lm-text-secondary);
   font-size: 13px;
   line-height: 1.6;
-}
-.lm-tax-steps {
-  display: flex;
-  list-style: none;
-  padding: 0 0 24px;
-  margin: 24px 0;
-  gap: 22px;
-  border-bottom: 1px solid var(--lm-border-default);
-}
-.lm-tax-steps li {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  font-size: 13px;
-  color: var(--lm-text-secondary);
-}
-.lm-tax-steps span {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  border: 1px solid var(--lm-border-default);
-  font-size: 11px;
-}
-.lm-tax-steps [aria-current="step"] {
-  color: var(--lm-text-primary);
-  font-weight: 600;
-}
-.lm-tax-steps [aria-current="step"] span {
-  background: var(--lm-text-primary);
-  color: var(--lm-surface-primary);
-  border-color: var(--lm-text-primary);
 }
 .lm-tax-fieldset {
   border: 0;
@@ -247,7 +223,7 @@
   min-height: 90px;
   padding: 12px;
   border: 1px solid var(--lm-border-default);
-  border-radius: 10px;
+  border-radius: 8px;
   color: var(--lm-text-primary);
   background: var(--lm-surface-primary);
   font: inherit;
@@ -334,7 +310,7 @@
 @media (max-width: 680px) {
   .lm-tax-card {
     padding: 18px;
-    border-radius: 14px;
+    border-radius: 12px;
   }
   .lm-tax-fields,
   .lm-tax-fields--three {
@@ -343,18 +319,6 @@
   }
   .lm-tax-facts {
     gap: 20px 14px;
-  }
-  .lm-tax-steps {
-    gap: 12px;
-    justify-content: space-between;
-  }
-  .lm-tax-steps li {
-    font-size: 11px;
-    gap: 5px;
-  }
-  .lm-tax-steps span {
-    width: 20px;
-    height: 20px;
   }
   .lm-tax-next {
     padding: 16px;
@@ -382,43 +346,26 @@
   display: grid;
   gap: 20px;
 }
-.lm-gst-intro {
-  border-top: 3px solid var(--lm-accent-default);
-}
-.lm-gst-label {
+.lm-gst-step {
+  margin: 0;
   color: var(--lm-text-secondary);
-  font-size: 13px;
+  font-size: 14px;
+  font-weight: 500;
 }
-.lm-gst-steps {
+.lm-gst-panel {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 8px;
+  gap: 16px;
 }
-.lm-gst-steps button {
+.lm-gst-actions {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
-  padding: 12px;
-  border: 1px solid var(--lm-border-default);
-  background: var(--lm-surface-primary);
-  color: var(--lm-text-secondary);
-  border-radius: 10px;
-  font: inherit;
-  cursor: pointer;
+  align-items: center;
 }
-.lm-gst-steps button[aria-current] {
-  border-color: var(--lm-accent-default);
-  color: var(--lm-text-primary);
-  font-weight: 600;
-}
-.lm-gst-steps button span {
+.lm-gst-form {
   display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  border: 1px solid var(--lm-border-default);
-  border-radius: 50%;
-  flex-shrink: 0;
+  gap: 12px;
+  min-width: 0;
 }
 .lm-gst-body {
   border: 0;
@@ -432,7 +379,6 @@
   gap: 16px;
 }
 .lm-gst-fields label,
-.lm-gst-file,
 .lm-tax-field {
   display: flex;
   flex-direction: column;
@@ -446,7 +392,7 @@
 .lm-tax-field input {
   border: 1px solid var(--lm-border-default);
   padding: 10px;
-  border-radius: 7px;
+  border-radius: 8px;
   font: inherit;
   background: var(--lm-surface-primary);
   color: var(--lm-text-primary);
@@ -474,7 +420,7 @@
 }
 .lm-gst-record {
   border: 1px solid var(--lm-border-default);
-  border-radius: 10px;
+  border-radius: 8px;
   padding: 16px;
   margin: 16px 0;
 }
@@ -489,9 +435,6 @@
   margin: 0;
 }
 @media (max-width: 640px) {
-  .lm-gst-steps {
-    grid-template-columns: repeat(2, 1fr);
-  }
   .lm-gst-fields {
     grid-template-columns: 1fr;
   }

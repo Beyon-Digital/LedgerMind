@@ -1,9 +1,10 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { configureClientEnvironment, resetClientEnvironment } from "@finops/api-client";
 
+import { BackStepContext } from "../../app/back-step";
 import { ProjectsPage } from "./ProjectsPage";
 
 const json = (data: unknown, status = 200) =>
@@ -56,10 +57,21 @@ afterEach(() => {
   resetClientEnvironment();
 });
 
+/** The step the header's Back would leave, as the shell would hold it. */
+let backStep: (() => void) | null = null;
+const registerStep = (step: () => void) => {
+  backStep = step;
+  return () => {
+    backStep = null;
+  };
+};
+
 const view = () =>
   render(
     <QueryClientProvider client={client}>
-      <ProjectsPage />
+      <BackStepContext.Provider value={registerStep}>
+        <ProjectsPage />
+      </BackStepContext.Provider>
     </QueryClientProvider>,
   );
 
@@ -129,7 +141,8 @@ it("opens the detail from the row and goes back to the list", async () => {
   ).toBe(ALPHA.project_id);
   expect(document.body.textContent).not.toMatch(/aaaaaaaa|cccccccc|dddddddd/);
 
-  await userEvent.click(screen.getByRole("button", { name: "All projects" }));
+  // The header's Back returns to the list.
+  act(() => backStep!());
   expect(await screen.findByRole("button", { name: "Roof repairs" })).toBeInTheDocument();
 });
 

@@ -7,27 +7,22 @@ export const ROLE_OPTIONS = [
   {
     value: "COMPANY_OWNER",
     label: "Owner",
-    description: "Full access, including people, settings and approvals.",
   },
   {
     value: "FINANCE_MANAGER",
     label: "Finance manager",
-    description: "Records, approves and reports on the books, including tax.",
   },
   {
     value: "DATA_ENTRY",
     label: "Data entry",
-    description: "Records transactions and uploads documents. Cannot approve or see tax.",
   },
   {
     value: "EXTERNAL_AUDITOR",
     label: "Auditor",
-    description: "Read-only access to the books, tax and documents.",
   },
   {
     value: "CA_PARTNER",
     label: "Accountant (CA)",
-    description: "Reads the books and tax, and can upload documents.",
   },
 ] as const;
 
@@ -40,10 +35,6 @@ function humanise(role: string): string {
 export function roleLabel(role: string | null | undefined): string {
   if (!role) return "Member";
   return ROLE_OPTIONS.find((option) => option.value === role)?.label ?? humanise(role);
-}
-
-export function roleDescription(role: string): string {
-  return ROLE_OPTIONS.find((option) => option.value === role)?.description ?? "";
 }
 
 /** "[CODE] reason (409)" becomes "reason". */

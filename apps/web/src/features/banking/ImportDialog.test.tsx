@@ -153,7 +153,6 @@ describe("ImportDialog: CSV setup", () => {
     expect(
       within(dialog).getByRole("combobox", { name: /Which column is the description/ }),
     ).toHaveTextContent("Memo");
-    expect(within(dialog).getByText(/Files up to 4 MB/)).toBeInTheDocument();
 
     await user.click(within(dialog).getByRole("button", { name: "Check file" }));
 
@@ -345,8 +344,8 @@ describe("ImportDialog: review before commit", () => {
 
     await waitFor(() => expect(command("banking.import.commit")).toBeDefined());
     expect(command("banking.import.commit")!.payload).toEqual({ import_id: "import-1" });
-    expect(await screen.findByText("2 lines were committed from march.csv.")).toBeInTheDocument();
-    expect(screen.getByText("1 row was unreadable and skipped.")).toBeInTheDocument();
+    expect(await screen.findByText("2 lines committed from march.csv")).toBeInTheDocument();
+    expect(screen.getByText("1 row unreadable, skipped")).toBeInTheDocument();
   });
 
   it("keeps the review and shows an inline error when the commit is denied", async () => {
@@ -364,7 +363,7 @@ describe("ImportDialog: review before commit", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
       "You cannot commit bank lines. Nothing was committed, so you can try again.",
     );
-    expect(screen.queryByText(/were committed/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/lines? committed/)).not.toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Commit 2 lines" })).toBeEnabled();
   });
 
@@ -412,7 +411,6 @@ describe("ImportDialog: changing columns after a check", () => {
     );
     await user.click(within(dialog).getByRole("button", { name: "Check file" }));
     const review = await screen.findByRole("dialog", { name: "Check the lines" });
-    expect(within(review).queryByText(/earlier check was discarded/)).not.toBeInTheDocument();
 
     await user.click(within(review).getByRole("button", { name: "Change columns" }));
     const setup = await screen.findByRole("dialog", { name: "Import a statement" });
@@ -420,7 +418,6 @@ describe("ImportDialog: changing columns after a check", () => {
     await user.click(await screen.findByRole("option", { name: /day\/month\/year/ }));
     await user.click(within(setup).getByRole("button", { name: "Check file" }));
     const second = await screen.findByRole("dialog", { name: "Check the lines" });
-    expect(within(second).getByText(/earlier check was discarded/)).toBeInTheDocument();
 
     const stagesSent = commands.filter((c) => c.operation === "banking.import.stage");
     expect(stagesSent).toHaveLength(2);

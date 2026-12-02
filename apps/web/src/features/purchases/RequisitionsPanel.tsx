@@ -78,10 +78,7 @@ function RequisitionDetail({
       ) : null}
       {r ? (
         <>
-          <CardShell
-            title={`Requisition ${shortId(requisitionId)}`}
-            subtitle="Server-side state — the requisition record is ledger-authoritative."
-          >
+          <CardShell title={`Requisition ${shortId(requisitionId)}`}>
             <FactGrid
               facts={[
                 { label: "Requisition", value: r.requisition_id },
@@ -122,11 +119,9 @@ function RequisitionDetail({
             rows={lines}
             getKey={(l, i) => l.requisition_line_id ?? i}
             emptyTitle="No lines"
-            emptyBody="This requisition has no lines."
           />
           <TableCard<ProcurementRequisitionEventRow>
             title="Events"
-            subtitle="Lifecycle events — the requisition's audit trail."
             columns={[
               { label: "Seq", width: "50px", align: "right", render: (e) => String(e.seq) },
               { label: "Event", width: "1.4fr", render: (e) => titleCase(e.kind) },
@@ -136,7 +131,6 @@ function RequisitionDetail({
             rows={events}
             getKey={(e, i) => e.event_id ?? i}
             emptyTitle="No events"
-            emptyBody="No lifecycle events recorded."
           />
           <Button variant="ghost" onClick={onClose}>
             Close requisition
@@ -220,9 +214,7 @@ export function RequisitionsPanel(): React.JSX.Element {
         }),
       ].find((v): v is string => typeof v === "string" && isUuid(v));
       setReceiptInfo(
-        requisitionId
-          ? `Requisition ${shortId(requisitionId)} submitted — the server receipt is the authority.`
-          : "Submitted — the command receipt is the authority.",
+        requisitionId ? `Requisition ${shortId(requisitionId)} submitted.` : "Submitted.",
       );
       if (requisitionId && isUuid(requisitionId)) setInspecting(requisitionId);
       setShowForm(false);
@@ -256,7 +248,6 @@ export function RequisitionsPanel(): React.JSX.Element {
         ) : null}
         <TableCard<ProcurementRequisitionRow>
           title="Requisitions"
-          subtitle="Purchase requests on this book — pick one to inspect its lines and events."
           columns={[
             { label: "Requisition", width: "130px", render: (r) => shortId(r.requisition_id) },
             {
@@ -281,11 +272,10 @@ export function RequisitionsPanel(): React.JSX.Element {
           error={requisitions.error ? queryError(requisitions.error) : null}
           onRetry={() => void requisitions.refetch()}
           emptyTitle="No requisitions"
-          emptyBody="No purchase requests on this book yet — submit one with New request."
           filter={{
             search: lookupId,
             onSearchChange: setLookupId,
-            searchPlaceholder: "Filter by id or state…",
+            searchPlaceholder: "Filter id or state…",
           }}
         />
         {inspecting ? (
@@ -360,11 +350,7 @@ function FormCard({
   return (
     <div className="lm-grid-2" style={{ gridColumn: "1 / -1" }}>
       <FormField label="What do you need?">
-        <TextField
-          value={description}
-          onChange={(e) => setDescription(e.currentTarget.value)}
-          placeholder="e.g. 20 standing desks for the new floor"
-        />
+        <TextField value={description} onChange={(e) => setDescription(e.currentTarget.value)} />
       </FormField>
       <FormField label="Currency">
         <Select
@@ -405,7 +391,6 @@ function FormCard({
         <TextField
           value={justification}
           onChange={(e) => setJustification(e.currentTarget.value)}
-          placeholder="Why this purchase"
         />
       </FormField>
       {error ? <Badge tone="danger">{error}</Badge> : null}

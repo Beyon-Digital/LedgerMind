@@ -5,9 +5,11 @@
 
 import { useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
+import { Plus } from "lucide-react";
 import { PageHeader } from "@finops/ui";
 import {
   Button,
+  Disclosure,
   EmptyState,
   EntityPicker,
   Field,
@@ -17,6 +19,7 @@ import {
   type PickerItem,
 } from "@finops/ui/primitives";
 
+import { HeaderAction } from "../../app/HeaderAction";
 import { displayMoney } from "../../lib/finance";
 import { stale } from "../../lib/query";
 import { Link, navigate } from "../../lib/router";
@@ -137,9 +140,10 @@ function OrdersList({
       />
     ) : (
       <EmptyState
-        message="No sales orders yet. Create one to sell to a customer."
+        message="No sales orders yet."
         action={
           <Button variant="primary" onClick={onNew}>
+            <Plus aria-hidden="true" />
             New sales order
           </Button>
         }
@@ -197,42 +201,66 @@ export function SalesOrdersPage(): React.JSX.Element {
   const filtered = status !== ALL || customer !== null;
   // With no orders at all, the empty state carries the one primary action.
   const knownEmpty = orders.isSuccess && rows.length === 0 && !filtered;
+  // Nothing to narrow until there is something listed.
+  const showFilters = filtered || rows.length > 0;
+  const filtersSummary = [
+    "Filters",
+    [
+      status === ALL ? "" : (STATUS_OPTIONS.find((option) => option.value === status)?.label ?? ""),
+      customer?.label ?? "",
+    ]
+      .filter(Boolean)
+      .join(", "),
+  ]
+    .filter(Boolean)
+    .join(": ");
 
   return (
     <div className="lm-page">
       <PageHeader
         title="Sales"
-        subtitle="Orders from your customers, what has been delivered and what to invoice."
         actions={
           knownEmpty ? null : (
-            <Button variant="primary" onClick={() => setCreating(true)}>
-              New sales order
-            </Button>
+            <HeaderAction
+              icon={Plus}
+              label="New sales order"
+              primary
+              onClick={() => setCreating(true)}
+            />
           )
         }
       />
       <div className="mt-4 flex max-w-app flex-col gap-6 px-2">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <Field label="Status">
-            {(c) => (
-              <Select {...c} value={status} onValueChange={setStatus} options={STATUS_OPTIONS} />
-            )}
-          </Field>
-          <Field label="Customer">
-            {(c) => (
-              <EntityPicker<PickerItem>
-                {...c}
-                value={customer}
-                onChange={setCustomer}
-                search={(query, signal) => searchCustomers(query, { signal })}
-                placeholder="All customers"
-                searchPlaceholder="Search customers"
-                emptyText="No customers found"
-                clearable
-              />
-            )}
-          </Field>
-        </div>
+        {showFilters ? (
+          <Disclosure summary={filtersSummary}>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field label="Status">
+                {(c) => (
+                  <Select
+                    {...c}
+                    value={status}
+                    onValueChange={setStatus}
+                    options={STATUS_OPTIONS}
+                  />
+                )}
+              </Field>
+              <Field label="Customer">
+                {(c) => (
+                  <EntityPicker<PickerItem>
+                    {...c}
+                    value={customer}
+                    onChange={setCustomer}
+                    search={(query, signal) => searchCustomers(query, { signal })}
+                    placeholder="All customers"
+                    searchPlaceholder="Search customers"
+                    emptyText="No customers found"
+                    clearable
+                  />
+                )}
+              </Field>
+            </div>
+          </Disclosure>
+        ) : null}
         <OrdersList
           query={orders}
           rows={rows}

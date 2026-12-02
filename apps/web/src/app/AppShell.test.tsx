@@ -1,14 +1,17 @@
+import { useState } from "react";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { financeV2Api, type InboxState, type NeedItem } from "@finops/api-client";
+import { PageHeader } from "@finops/ui";
 
 import { accountingApi } from "../lib/accounting-api";
 import { clearWorkspace, resolveActiveWorkspace } from "../lib/active-workspace";
 import { copilotApi } from "../lib/copilot-api";
 import { navigate } from "../lib/router";
 import { AppShell } from "./AppShell";
+import { useBackStep } from "./back-step";
 import { useCopilotRecord, useHandToCopilot } from "./copilot-context";
 import { PANEL_DEFAULT, PANEL_MIN, PANEL_STEP, panelMaxWidth } from "./copilot-dock";
 
@@ -197,12 +200,88 @@ describe("the shell header", () => {
     expect(screen.queryByRole("link", { name: "Overview" })).not.toBeInTheDocument();
   });
 
-  it("keeps the Copilot control labelled when only its icon shows on a phone", () => {
+  it("leaves Copilot and search to the tabs and drawer on a phone", () => {
     shell(375);
-    const control = copilotControl();
-    expect(control).toHaveAccessibleName("Copilot");
+    expect(within(header()).queryByRole("button", { name: "Copilot" })).not.toBeInTheDocument();
+    expect(
+      within(header()).queryByRole("button", { name: /Search pages and chats/ }),
+    ).not.toBeInTheDocument();
+    const tabs = screen.getByRole("navigation", { name: "Primary mobile" });
+    expect(within(tabs).getByRole("link", { name: "Copilot" })).toBeVisible();
+  });
+
+  it("offers a labelled Copilot control on a phone when it can carry the open record", async () => {
+    shell(375, "/app/money/invoices/5b0d2d46", <RecordScreen record={INVOICE} />);
+    const control = await within(header()).findByRole("button", { name: "Copilot" });
     expect(within(control).getByText("Copilot")).toHaveClass("lm-sr-only");
     expect(screen.queryByTestId("copilot-dock")).not.toBeInTheDocument();
+  });
+
+  it("lists in the phone drawer only what the bottom tabs do not", async () => {
+    const user = userEvent.setup();
+    shell(375);
+    await user.click(screen.getByRole("button", { name: "Open sidebar" }));
+    const drawer = await screen.findByRole("dialog", { name: "LedgerMind" });
+    const primary = within(drawer).getByRole("navigation", { name: "Primary" });
+    expect(
+      within(primary)
+        .getAllByRole("link")
+        .map((link) => link.textContent),
+    ).toEqual(["Tax & rules", "More tools"]);
+  });
+
+  it("shows the open page's title and actions in the shared header", async () => {
+    shell(
+      1280,
+      "/app/money",
+      <PageHeader
+        title="Money"
+        subtitle="Where it stands"
+        actions={<button type="button">New invoice</button>}
+      />,
+    );
+    const title = await within(header()).findByRole("heading", { level: 1, name: "Money" });
+    expect(screen.getAllByRole("heading", { level: 1 })).toEqual([title]);
+    expect(within(header()).getByRole("button", { name: "New invoice" })).toBeVisible();
+    // The line about the page stays with the page.
+    expect(within(header()).queryByText("Where it stands")).not.toBeInTheDocument();
+    expect(screen.getByText("Where it stands")).toBeVisible();
+  });
+});
+
+describe("moving back", () => {
+  it("replaces the phone menu with Back on a screen under a tab, and returns", async () => {
+    const user = userEvent.setup();
+    shell(390, "/app/home");
+    expect(within(header()).queryByRole("button", { name: "Back" })).not.toBeInTheDocument();
+    expect(within(header()).getByRole("button", { name: "Open sidebar" })).toBeInTheDocument();
+    act(() => navigate("/app/settings"));
+    expect(
+      within(header()).queryByRole("button", { name: "Open sidebar" }),
+    ).not.toBeInTheDocument();
+    await user.click(within(header()).getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(window.location.pathname).toBe("/app/home"));
+  });
+
+  it("leaves a step inside a screen before it leaves the screen", async () => {
+    const user = userEvent.setup();
+    function Stepped() {
+      const [open, setOpen] = useState(true);
+      useBackStep(open ? () => setOpen(false) : null);
+      return <p>{open ? "Inside the step" : "At the top"}</p>;
+    }
+    shell(1280, "/app/tools/tax", <Stepped />);
+    await user.click(within(header()).getByRole("button", { name: "Back" }));
+    expect(screen.getByText("At the top")).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/app/tools/tax");
+    expect(within(header()).queryByRole("button", { name: "Back" })).not.toBeInTheDocument();
+  });
+
+  it("goes to the parent from a screen opened by its address", async () => {
+    const user = userEvent.setup();
+    shell(1280, "/app/tools/close");
+    await user.click(within(header()).getByRole("button", { name: "Back" }));
+    expect(window.location.pathname).toBe("/app/tools");
   });
 });
 

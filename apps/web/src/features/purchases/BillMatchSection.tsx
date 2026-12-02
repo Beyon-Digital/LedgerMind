@@ -1,13 +1,13 @@
 //! The purchase order match of a bill, on the bill's review page. A bill that
 //! has not been matched offers "Match to purchase order". A match outside the
-//! tolerance says plainly that it waits for an approver and that the bill cannot
-//! be posted until it is approved or rejected, and offers that decision. A
+//! tolerance says how many lines are outside it and offers the decision. A
 //! decided match shows its lines. Rejecting is terminal for the match, so it asks
 //! first in a dialog that says so; only that dialog's final button is filled
 //! danger.
 
 import { useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Link2 } from "lucide-react";
 import {
   Button,
   Dialog,
@@ -107,7 +107,7 @@ function RejectMatchDialog({
       <DialogContent
         size="sm"
         title={`Reject the match on bill ${match.vendor_reference}?`}
-        description="You cannot undo this."
+        description="This bill cannot be matched again."
         footer={
           <>
             <DialogClose asChild>
@@ -128,11 +128,7 @@ function RejectMatchDialog({
           </>
         }
       >
-        <p className="m-0 text-sm text-text-2">
-          Nothing on this bill is taken off the order, and the bill cannot be matched again. The
-          bill itself can then be posted.
-        </p>
-        <Field label="Reason" help="Optional. It is recorded with the decision.">
+        <Field label="Reason">
           {(c) => (
             <Textarea
               {...c}
@@ -157,9 +153,8 @@ function Decision({ match }: { match: BillMatchRow }): React.JSX.Element {
     <div className="flex flex-col gap-3">
       <p className="m-0 max-w-prose-spec text-sm text-text">
         {match.breach_count === 1
-          ? "One line is outside the tolerance, so this match waits for an approver."
-          : `${match.breach_count} lines are outside the tolerance, so this match waits for an approver.`}{" "}
-        The bill cannot be posted until the match is approved or rejected.
+          ? "One line is outside the tolerance."
+          : `${match.breach_count} lines are outside the tolerance.`}
       </p>
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="secondary" disabled={approve.pending} onClick={() => approve.run(null)}>
@@ -237,29 +232,23 @@ export function BillMatchSection({
           <MatchStatusBadge status={match.status} />
         </div>
         {match.status === "PENDING_TOLERANCE" ? <Decision match={match} /> : null}
-        {match.status === "REJECTED" ? (
-          <p className="m-0 max-w-prose-spec text-sm text-text-2">
-            The match was rejected. Nothing on this bill was taken off the order.
-          </p>
-        ) : null}
         <Lines match={match} />
       </div>
     );
   } else if (canMatchBill(bill.lifecycle)) {
     body = (
       <EmptyState
-        message="This bill is not matched to a purchase order. Matching checks its quantities and prices against the order and what was received."
+        message="No purchase order match."
         action={
           <Button variant="secondary" onClick={() => setMatching(true)}>
+            <Link2 aria-hidden="true" />
             Match to purchase order
           </Button>
         }
       />
     );
   } else {
-    body = (
-      <p className="m-0 text-sm text-text-2">This bill was not matched to a purchase order.</p>
-    );
+    body = <p className="m-0 text-sm text-text-2">No purchase order match.</p>;
   }
 
   return (

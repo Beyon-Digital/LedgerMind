@@ -8,7 +8,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
   Button,
-  DataCard,
   EmptyState,
   ErrorState,
   FormField,
@@ -16,6 +15,7 @@ import {
   Select,
   TextField,
 } from "@finops/ui";
+import { Disclosure } from "@finops/ui/primitives";
 
 import { navigate } from "../../lib/router";
 import { listBookAccounts, usePrimaryBook } from "../../lib/finance";
@@ -73,6 +73,8 @@ export function ReceiptPage({
   const [fundingAccountId, setFundingAccountId] = useState("");
   const [accountingDate, setAccountingDate] = useState(todayIsoDate());
   const [error, setError] = useState("");
+  /** A save found a problem with the date, which starts folded: open it and keep it open. */
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const queryClient = useQueryClient();
 
   const openItems = useMemo(
@@ -112,6 +114,7 @@ export function ReceiptPage({
       accounting_date: accountingDate,
     });
     if (invalid) {
+      if (/^Receipt date/.test(invalid)) setDetailsOpen(true);
       setError(invalid);
       return;
     }
@@ -138,13 +141,10 @@ export function ReceiptPage({
 
   return (
     <div className="lm-page">
-      <PageHeader
-        title="Record receipt"
-        subtitle="Money that landed — books the receipt and applies it to the invoice in one step."
-      />
+      <PageHeader title="Record receipt" />
 
       {loading ? (
-        <LaneLoading label="Loading open invoices…" />
+        <LaneLoading />
       ) : itemsQuery.isError ? (
         <ErrorState
           title="Open invoices unavailable"
@@ -155,7 +155,6 @@ export function ReceiptPage({
         <EmptyState
           icon="receipt"
           title="Nothing owed"
-          body="No open receivables — issue an invoice first, then record what lands."
           action={
             <Button
               variant="secondary"
@@ -168,7 +167,7 @@ export function ReceiptPage({
         />
       ) : (
         <>
-          <DataCard title="Apply to">
+          <div className="lm-form">
             <div className="lm-form">
               <FormField label="Invoice" required>
                 <Select
@@ -188,24 +187,28 @@ export function ReceiptPage({
               </FormField>
               {selectedItem ? (
                 <div className="lm-facts">
-                  <div>
-                    <div className="lm-fact-label">Invoice total</div>
-                    <div className="lm-fact-value">
-                      <Money
-                        amount={selectedItem.original_amount}
-                        currency={selectedItem.currency}
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <div className="lm-fact-label">Already received</div>
-                    <div className="lm-fact-value">
-                      <Money
-                        amount={selectedItem.allocated_total}
-                        currency={selectedItem.currency}
-                      />
-                    </div>
-                  </div>
+                  {!isZeroMoney(selectedItem.allocated_total) ? (
+                    <>
+                      <div>
+                        <div className="lm-fact-label">Invoice total</div>
+                        <div className="lm-fact-value">
+                          <Money
+                            amount={selectedItem.original_amount}
+                            currency={selectedItem.currency}
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <div className="lm-fact-label">Already received</div>
+                        <div className="lm-fact-value">
+                          <Money
+                            amount={selectedItem.allocated_total}
+                            currency={selectedItem.currency}
+                          />
+                        </div>
+                      </div>
+                    </>
+                  ) : null}
                   <div>
                     <div className="lm-fact-label">Still owed</div>
                     <div className="lm-fact-value">
@@ -223,16 +226,9 @@ export function ReceiptPage({
                 </div>
               ) : null}
             </div>
-          </DataCard>
-
-          <DataCard title="Receipt details">
             <div className="lm-form">
               <div className="lm-form-grid">
-                <FormField
-                  label={`Amount received (${selectedItem?.currency ?? "—"})`}
-                  required
-                  hint="Full or partial — what actually landed."
-                >
+                <FormField label={`Amount received (${selectedItem?.currency ?? "—"})`} required>
                   <TextField
                     value={amount}
                     onChange={(e) => setAmount(e.currentTarget.value)}
@@ -240,7 +236,7 @@ export function ReceiptPage({
                     placeholder="0.0000"
                   />
                 </FormField>
-                <FormField label="Reference" required hint="Bank/transfer reference, e.g. REC-040">
+                <FormField label="Reference" required>
                   <TextField
                     value={sourceRef}
                     onChange={(e) => setSourceRef(e.currentTarget.value)}
@@ -248,23 +244,27 @@ export function ReceiptPage({
                   />
                 </FormField>
               </div>
-              <div className="lm-form-grid">
-                <FormField label="Received into" required>
-                  <Select
-                    value={fundingAccountId}
-                    onChange={(e) => setFundingAccountId(e.currentTarget.value)}
-                    disabled={accountsQuery.isLoading}
-                  >
-                    <option value="">
-                      {accountsQuery.isLoading ? "Loading accounts…" : "Choose the account…"}
+              <FormField label="Received into" required>
+                <Select
+                  value={fundingAccountId}
+                  onChange={(e) => setFundingAccountId(e.currentTarget.value)}
+                  disabled={accountsQuery.isLoading}
+                >
+                  <option value="">
+                    {accountsQuery.isLoading ? "Loading accounts…" : "Choose the account…"}
+                  </option>
+                  {fundingAccounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.account_number} · {a.account_name}
                     </option>
-                    {fundingAccounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.account_number} · {a.account_name}
-                      </option>
-                    ))}
-                  </Select>
-                </FormField>
+                  ))}
+                </Select>
+              </FormField>
+              <Disclosure
+                key={detailsOpen ? "open" : "folded"}
+                summary="More details"
+                defaultOpen={detailsOpen}
+              >
                 <FormField label="Receipt date" required>
                   <TextField
                     value={accountingDate}
@@ -272,18 +272,18 @@ export function ReceiptPage({
                     placeholder={todayIsoDate()}
                   />
                 </FormField>
-              </div>
+              </Disclosure>
               {accountsQuery.isError ? (
                 <LaneNotice tone="warning">
                   Chart of accounts unavailable — {queryError(accountsQuery.error)}
                 </LaneNotice>
               ) : null}
             </div>
-          </DataCard>
+          </div>
 
           {error ? <LaneNotice>{error}</LaneNotice> : null}
 
-          <DecisionBar note="Books the receipt and applies it to the invoice — retrying is safe.">
+          <DecisionBar>
             <Button variant="ghost" onClick={() => navigate("/app/money/incoming")}>
               Cancel
             </Button>

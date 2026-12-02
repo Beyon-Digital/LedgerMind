@@ -258,7 +258,7 @@ describe("record screens register their record", () => {
 
   it("no GST return before a revision exists", async () => {
     mount(<GstReturnPanel tenant="tenant-a" />);
-    await screen.findByRole("heading", { name: "Let’s prepare your GST" });
+    await screen.findByRole("heading", { name: "Step 1 of 4 · Add records" });
     expect(chip()).toHaveTextContent("none");
   });
 });

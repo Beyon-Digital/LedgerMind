@@ -10,6 +10,7 @@ import {
 } from "@finops/ui/primitives";
 
 import { CopilotPanel } from "../features/ask/CopilotPanel";
+import { CreditsIndicator } from "../features/ask/CreditsIndicator";
 import { useCopilotConversations } from "../lib/copilot-hooks";
 import { Link } from "../lib/router";
 import { queryError } from "../lib/ui-hooks";
@@ -79,7 +80,7 @@ function HistoryMenu({
               />
             </div>
           ) : chats.length === 0 ? (
-            <p className="px-3 py-3 text-sm text-text-2">Your conversations will appear here.</p>
+            <p className="px-3 py-3 text-sm text-text-2">No chats yet.</p>
           ) : (
             <ul className="flex flex-col">
               {chats.map((chat) => (
@@ -218,6 +219,7 @@ export function CopilotDock({
         onKeyDown={closeOnEscape}
       >
         <h2 className="flex-1 text-sm font-semibold text-text">Copilot</h2>
+        <CreditsIndicator />
         <Button
           variant="ghost"
           size="icon"

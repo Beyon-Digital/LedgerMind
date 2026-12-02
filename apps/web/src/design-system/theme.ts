@@ -18,6 +18,9 @@ export function readThemeMode(): ThemeMode {
 export function applyTheme(mode: ThemeMode): void {
   document.documentElement.dataset.theme =
     mode === "dark" || (mode === "system" && media().matches) ? "dark" : "light";
+  // The browser's own chrome (the phone's status bar) takes the page colour.
+  const page = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+  if (page) document.querySelector('meta[name="theme-color"]')?.setAttribute("content", page);
 }
 
 export function bootstrapTheme(): ThemeMode {

@@ -33,7 +33,7 @@ import { accountChoice, type AccountChoice } from "../items/StockTracking";
 import { receiptRefusal } from "./errors";
 import { orderName } from "./orderModel";
 import { receiveGoods, type PoLineRow, type PurchaseOrderRow } from "./purchasesApi";
-import { QuantityRows, quantityWithUnit } from "./ReceiptParts";
+import { QuantityRows } from "./ReceiptParts";
 import {
   documentPlan,
   money,
@@ -139,7 +139,7 @@ export function ReceiveGoodsDialog({
   return (
     <MovementDialog
       title="Receive goods"
-      description={`Against ${name}. Stock lines go into a warehouse; other lines are booked to their own account.`}
+      description={`Against ${name}`}
       formId="receive-goods-form"
       submitLabel="Receive goods"
       pendingLabel="Receiving…"
@@ -157,25 +157,20 @@ export function ReceiveGoodsDialog({
       {setup.failed ? <SetupFailed onRetry={setup.retry} /> : null}
       {blocked ? (
         <CannotMove
-          message="Stock cannot move until you choose how it is valued."
+          message="Choose a costing method first."
           actionLabel="Open warehouses"
           onAction={() => navigate(WAREHOUSES_PATH)}
         />
       ) : null}
       {noWarehouse ? (
         <CannotMove
-          message="There is no active warehouse to put the stock into."
+          message="No active warehouse."
           actionLabel="Open warehouses"
           onAction={() => navigate(WAREHOUSES_PATH)}
         />
       ) : null}
       {warehouses.isPending && needsStock ? <Skeleton className="h-10 w-full" /> : null}
-      <Field
-        label="Delivery note reference"
-        required
-        help="The vendor's reference for this delivery."
-        error={submitted ? checks.reference : null}
-      >
+      <Field label="Delivery note reference" required error={submitted ? checks.reference : null}>
         {(c) => (
           <Input
             {...c}
@@ -202,9 +197,6 @@ export function ReceiveGoodsDialog({
         entries={entries}
         showErrors={submitted}
         onChange={(id, text) => setEntries((current) => ({ ...current, [id]: text }))}
-        help={(line) =>
-          `${quantityWithUnit(stillOnOrder(line), line)} still on order. Leave it empty to receive none of it.`
-        }
       />
       {submitted && checks.quantities ? (
         <p role="alert" className="m-0 text-sm text-danger">
@@ -233,11 +225,6 @@ export function ReceiveGoodsDialog({
       ) : null}
       <AccountField
         label="Goods received not invoiced account"
-        help={
-          setup.defaults?.accounts.grni && account === undefined
-            ? "Filled in from your account roles."
-            : "The account the value of these goods is credited to until the bill arrives."
-        }
         bookId={setup.bookId}
         value={resolvedAccount}
         onChange={setAccount}
@@ -254,11 +241,7 @@ export function ReceiveGoodsDialog({
               : []),
             { label: "Total received", value: money(add(plan.stockValue, plan.otherValue)) },
           ]}
-          note={
-            overOrder
-              ? "Some quantities are more than is on order. What the order does not allow waits for a decision, and nothing is posted until it is approved."
-              : null
-          }
+          note={overOrder ? "Over order quantity: needs approval." : null}
         />
       ) : null}
     </MovementDialog>

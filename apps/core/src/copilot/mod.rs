@@ -16,12 +16,17 @@ pub mod errors;
 pub mod eval;
 pub mod grounding;
 pub mod lm;
+pub mod metering;
 pub mod models;
 pub mod modules;
 pub mod prompts;
+pub mod read_registry;
+pub mod reports;
+pub mod screens;
 pub mod store;
 pub mod suggestions;
 pub mod tools;
+pub mod web;
 
 pub use command_gate::{GateHeld, GateOutcome, GateResult, ACTION_SCOPES};
 pub use engine::{CopilotEngine, CopilotFailure, ProposeReconciliationRequest, SuggestionRequest};

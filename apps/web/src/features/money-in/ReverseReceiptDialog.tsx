@@ -90,7 +90,7 @@ export function ReverseReceiptDialog({
       </DialogTrigger>
       <DialogContent
         title="Reverse this receipt"
-        description={`Receipt ${receiptRef} was recorded in error or the money never arrived.`}
+        description={`Invoices paid by receipt ${receiptRef} become owed again.`}
         footer={
           done ? (
             <DialogClose asChild>
@@ -110,7 +110,7 @@ export function ReverseReceiptDialog({
       >
         {done ? (
           <p role="status" className="text-base text-text">
-            Receipt {receiptRef} is reversed. The invoices it paid are owed again.
+            Receipt {receiptRef} is reversed.
           </p>
         ) : (
           <form
@@ -120,30 +120,18 @@ export function ReverseReceiptDialog({
               submit();
             }}
           >
-            <p className="text-sm text-text-2">
-              Books an entry that undoes this receipt. The invoices it was applied to owe the money
-              again.
-            </p>
-            <Field
-              label="Reason"
-              help={`Optional, ${REASON_MAX} characters at most. It is kept in the audit history.`}
-              error={touched ? reasonError : null}
-            >
+            <Field label="Reason" error={touched ? reasonError : null}>
               {(control) => (
                 <Textarea
                   {...control}
+                  placeholder={`Max ${REASON_MAX} characters`}
                   value={reason}
                   disabled={reverse.isPending}
                   onChange={(e) => setReason(e.target.value)}
                 />
               )}
             </Field>
-            <Field
-              label="Accounting date"
-              required
-              help="The date the reversal is booked."
-              error={touched ? dateError : null}
-            >
+            <Field label="Accounting date" required error={touched ? dateError : null}>
               {(control) => (
                 <Input
                   {...control}

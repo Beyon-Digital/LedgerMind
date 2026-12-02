@@ -259,6 +259,7 @@ describe("the sales orders list", () => {
     const user = userEvent.setup();
     mount();
     await screen.findByRole("list", { name: "Sales orders" });
+    await user.click(screen.getByRole("button", { name: /^Filters/ }));
     await user.click(screen.getByRole("combobox", { name: "Status" }));
     await user.click(await screen.findByRole("option", { name: "Part delivered" }));
     await waitFor(() =>
@@ -278,6 +279,7 @@ describe("the sales orders list", () => {
     orders = (url) => (url.searchParams.get("lifecycle") ? page([]) : page([ORDER_A]));
     mount();
     await screen.findByRole("list", { name: "Sales orders" });
+    await user.click(screen.getByRole("button", { name: /^Filters/ }));
     await user.click(screen.getByRole("combobox", { name: "Status" }));
     await user.click(await screen.findByRole("option", { name: "Cancelled" }));
     expect(await screen.findByText("No orders match these filters.")).toBeInTheDocument();
@@ -288,9 +290,7 @@ describe("the sales orders list", () => {
   it("says there are no orders in one sentence, and the empty state carries the one action", async () => {
     orders = () => page([]);
     mount();
-    expect(
-      await screen.findByText("No sales orders yet. Create one to sell to a customer."),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("No sales orders yet.")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "New sales order" })).toHaveLength(1);
   });
 

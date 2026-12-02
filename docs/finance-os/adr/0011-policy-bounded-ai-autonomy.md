@@ -41,6 +41,37 @@ The first such tool is `memory.remember`: Copilot saving a note about the person
 
 Owner sign-off is requested on this amendment. If declined, the tool ships as `Review::Policy` and a custom ALLOW rule could then let a model-written note skip a person.
 
+### Amendment, 2 December 2026: first `Review::Always` tools beyond the note
+
+On the owner's instruction ("first batch", in answer to a proposal naming these actions), two more operations move from `ALWAYS` to `OFFER`, each as a `Review::Always` reach tool, so a person approves every call whatever the workspace policy says:
+
+- `party.create` (`commercial.party.create`): adds a customer or vendor. The model may set the name, company or person, the CUSTOMER and VENDOR roles, an email, a GSTIN, a default currency and a note. It may not open the PAYEE role, set a credit limit, payment terms, an external reference or a tax treatment, add addresses, or create past a duplicate tax number. It only creates; a person makes the party inactive on its screen.
+- `bank.open_account` (`banking.account.open`): adds a bank account. The model sets the name, institution, currency, statement format, the last four digits (the full number never reaches the model or the record) and the asset ledger account it posts to; staging checks that account exists, is active and is an asset account, and the approver reads its number and name. It may not set a clearing account, a party or the posting role. It only creates; a person closes the account on its screen.
+
+Neither posts a journal or moves money. A new general chat profile, `agent.copilot`, carries these tools (and the existing draft, dispute and note tools) for Agent-mode chats; it is a chat profile only, not a command, and a service principal never runs as it. Agent-mode chats from the web and mobile apps name it when they start a run; a run that names no profile still carries no reach tools. The reviewed list of offered operations is pinned in `api/v2/reach_coverage.rs`; any further operation needs its own row here or a new addendum.
+
+### Amendment, 2 December 2026 (second batch): creation tools for orders, claims and bills
+
+On the owner's instruction to implement the remaining tools together, five more operations move to `OFFER`, each a `Review::Always`, creation-only, non-posting reach tool in the `agent.copilot` grant (the bill tool sits in its own group so an autonomous document run is never offered it). A person approves every call, and each preview shows names, totals and the reference, never ids:
+
+- `sales.create_order` (`sales.order.create`): a DRAFT sales order. The warehouse, stock reservation, book, tax code, unit of measure and status are never the model's; the currency may only restate the workspace's own.
+- `procurement.create_requisition` (`procurement.requisition.create`) and `procurement.create_order` (`procurement.po.create`): draft requisitions and purchase orders with no budget link, never submitted; the vendor must be active with the VENDOR role.
+- `expenses.register_claim` (`expenses.claim.register`): a draft claim for an active employee payee, paid personally, with no receipts, card or beneficiary set by the model.
+- `payables.register_bill` (`payables.bill.register`): records an existing DRAFT bill as received. The model supplies the draft's id, the vendor's invoice reference and its date; lines, amounts and payment instructions come from the draft and are never typed.
+
+Not offered, and why: `inventory.item.create` needs `entity:manage` (it binds three ledger accounts every stock movement posts against), which a reach tool must not hold. Update, upsert and approval operations stay out because the undo the activity log can run covers creation only. Excluded, floor and not-for-model operations (approvals, policy edits, payment release, filing a return) are unchanged and no instruction widens them without a new ADR.
+
+### Amendment, 2 December 2026 (third batch): requests, notes and drafts
+
+On the owner's instruction ("next batch") nine more operations move from `PLANNED` to `OFFER`, each a `Review::Always` reach tool in the `agent.copilot` grant. None posts a journal or moves money, and each binds the version of the record it acts on, so an approval goes stale if the record moved:
+
+- Requests for a person's decision (the person who then decides is a different principal, and those decide operations stay person-only): `payables.submit_bill`, `expenses.submit_claim` (the policy set is pinned server-side to the default), `procurement.submit_order`, `procurement.submit_requisition`.
+- A note: `ar.record_promise` (a customer's promise to pay; a later promise replaces it).
+- Drafts and derived records: `sales.invoice_order` (a draft invoice for what was delivered; issuing stays a person's act), `recon.find_matches` (match proposals for an open session under a pinned default policy), `close.check_readiness` (a readiness result for an open close run; it never opens a run).
+- A brake: `payables.hold_payment` blocks payment on one open payable; releasing the hold is a person-only operation.
+
+Declared `Undo::CreationOnly` because each only requests a decision, records a note, drafts or derives a record, or applies a brake a person can lift; a submitted order or requisition is unwound by a person cancelling it. The bill and hold tools sit in the `bills` group so an autonomous document run is never offered them.
+
 ## Consequences
 
 - AI writes are no longer advisory-only, and `AGENTS.md` says so. The invariant becomes: every AI write passes the policy gate and is audited before it is forwarded.

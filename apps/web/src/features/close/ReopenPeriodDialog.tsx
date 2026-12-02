@@ -8,6 +8,7 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { LockOpen } from "lucide-react";
 import type { FiscalPeriodRead } from "@finops/api-client";
 
 import {
@@ -269,30 +270,24 @@ export function ReopenPeriodDialog({
           size={size}
           aria-label={size === "compact" ? `Reopen period ${period.name}` : undefined}
         >
+          <LockOpen aria-hidden="true" />
           Reopen period
         </Button>
       </DialogTrigger>
       <DialogContent title={heading} description={span} footer={footer}>
         {done ? (
           <p role="status" className="text-sm text-text">
-            {period.name} is open again. Postings into it are possible, and its sign-offs and
-            readiness results were cleared.
+            {period.name} is open again.
           </p>
         ) : (
           <>
             <p className="text-sm text-text-2">
-              Postings into this period become possible again. Sign-offs and readiness results for
-              it are cleared.
+              Reopening allows postings and clears sign-offs and readiness results.
             </p>
 
             {!request ? (
               <>
-                <Field
-                  label="Reason"
-                  required
-                  help={`1 to ${REASON_MAX} characters. It is kept with the approval.`}
-                  error={touched && problem ? problem : null}
-                >
+                <Field label="Reason" required error={touched && problem ? problem : null}>
                   {(control) => (
                     <Textarea
                       {...control}
@@ -328,16 +323,11 @@ export function ReopenPeriodDialog({
                   </p>
                 ) : approved ? (
                   <p role="status" className="text-sm text-text">
-                    Approved. Reopening is the last step.
+                    Approved
                   </p>
-                ) : checkingAccess ? (
-                  <p role="status" className="text-sm text-text-2">
-                    Approval requested. Checking whether you can approve it…
-                  </p>
-                ) : canDecide ? (
+                ) : checkingAccess || canDecide ? (
                   <p role="status" className="text-sm text-text">
-                    Approval requested. You hold the permission to approve it, and reopening happens
-                    straight after.
+                    Approval requested
                   </p>
                 ) : (
                   <p role="status" className="text-sm text-text">

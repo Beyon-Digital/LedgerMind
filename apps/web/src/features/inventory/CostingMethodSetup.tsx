@@ -51,19 +51,13 @@ export function CostingMethodSetup({
 
   return (
     <section aria-label="Costing method" className="flex max-w-reading flex-col gap-3">
-      <div className="flex flex-col gap-1">
-        <h2
-          className={
-            inline ? "m-0 text-lg font-medium text-text" : "m-0 text-xl font-semibold text-text"
-          }
-        >
-          Choose how stock is valued
-        </h2>
-        <p className="m-0 text-sm text-text-2">
-          Stock cannot move until a method is chosen. It applies to everything you stock from the
-          date you set it.
-        </p>
-      </div>
+      <h2
+        className={
+          inline ? "m-0 text-lg font-medium text-text" : "m-0 text-xl font-semibold text-text"
+        }
+      >
+        Choose how stock is valued
+      </h2>
       <Field label="Costing method">
         {(c) => (
           <Select

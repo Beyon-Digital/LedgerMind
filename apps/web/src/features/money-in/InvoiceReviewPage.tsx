@@ -9,7 +9,7 @@ import { useCallback, useState } from "react";
 import { Button, DataCard, ErrorState, PageHeader } from "@finops/ui";
 import { Button as ActionButton, InlineError } from "@finops/ui/primitives";
 
-import { navigate } from "../../lib/router";
+import { navigate, replace } from "../../lib/router";
 import { invalidateMoneyInWrites, stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate } from "../../lib/ui-hooks";
 import { LineTaxSection } from "../suite/LineTaxSection";
@@ -123,9 +123,7 @@ export function InvoiceReviewPage({
     },
     onSuccess: (date) => {
       setRefusal(null);
-      setTaxNotice(
-        `Tax is now worked out for ${taxDateLabel(date)}. Check each line below, then issue the invoice.`,
-      );
+      setTaxNotice(`Tax recalculated for ${taxDateLabel(date)}`);
     },
     onError: (reason) =>
       setError(reason instanceof TaxSaveError ? reason.message : queryError(reason)),
@@ -164,7 +162,7 @@ export function InvoiceReviewPage({
   if (headerQuery.isLoading) {
     return (
       <div className="lm-page">
-        <PageHeader title="Review invoice" subtitle="Loading the draft…" />
+        <PageHeader title="Review invoice" />
         <LaneLoading />
       </div>
     );
@@ -191,22 +189,16 @@ export function InvoiceReviewPage({
   }
   if (header.status !== "DRAFT") {
     // Already issued/voided — the review step is moot; send to the detail.
-    navigate(`/app/money/invoices/${headerId}`);
+    // Replaced, so Back from there does not land here and bounce forward again.
+    replace(`/app/money/invoices/${headerId}`);
     return <div className="lm-page" />;
   }
 
   return (
     <div className="lm-page">
-      <PageHeader
-        title="Review invoice"
-        subtitle={`${documentRef(header)} — confirm the details before it goes to the customer.`}
-        actions={<StatusPill label="Draft" tone="neutral" />}
-      />
+      <PageHeader title="Review invoice" actions={<StatusPill label="Draft" tone="neutral" />} />
 
-      <DataCard
-        title={documentRef(header)}
-        subtitle={partyName(contactsQuery.data, header.party_id)}
-      >
+      <DataCard title={documentRef(header)}>
         <div className="lm-facts">
           <div>
             <div className="lm-fact-label">Customer</div>
@@ -233,14 +225,10 @@ export function InvoiceReviewPage({
 
       <DataCard
         title="Lines"
-        subtitle={linesQuery.isLoading ? "Loading…" : undefined}
         loading={linesQuery.isLoading}
         error={linesQuery.error ? { message: queryError(linesQuery.error) } : null}
         onRetry={() => void linesQuery.refetch()}
-        empty={{
-          title: "No lines",
-          body: "A draft needs at least one line — go back and add one.",
-        }}
+        empty={{ title: "No lines" }}
       >
         <table className="lm-lines">
           <thead>
@@ -323,7 +311,7 @@ export function InvoiceReviewPage({
 
       {confirmDiscard ? (
         <LaneNotice tone="warning">
-          Discard this draft? It can't be recovered — this is permanent.
+          Permanently discard this draft?
           <div style={{ display: "flex", gap: 10, marginTop: 8 }}>
             <Button variant="secondary" size="sm" onClick={() => setConfirmDiscard(false)}>
               Keep draft

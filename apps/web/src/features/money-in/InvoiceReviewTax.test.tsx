@@ -201,11 +201,7 @@ it("explains a changed tax for the issue date and sets the tax date to it on req
     expected_version: 3,
     tax_date: "2025-08-14",
   });
-  expect(
-    await screen.findByText(
-      "Tax is now worked out for 14 Aug 2025. Check each line below, then issue the invoice.",
-    ),
-  ).toBeVisible();
+  expect(await screen.findByText("Tax recalculated for 14 Aug 2025")).toBeVisible();
   expect(await screen.findByText(/Tax worked out for/)).toHaveTextContent("14 Aug 2025");
   expect(screen.queryByText(/Review the tax for that date/)).toBeNull();
 });

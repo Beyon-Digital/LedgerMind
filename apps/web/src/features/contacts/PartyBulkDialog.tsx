@@ -99,7 +99,6 @@ export function PartyBulkDialog({
       {open ? (
         <DialogContent
           title={`Edit ${n} ${n === 1 ? "record" : "records"}`}
-          description="Choose what to change. Anything left on No change stays as it is."
           footer={
             result ? (
               <Button variant="primary" onClick={() => onOpenChange(false)}>
@@ -134,8 +133,8 @@ export function PartyBulkDialog({
               </p>
               {result.skipped.length > 0 ? (
                 <p className="m-0 text-sm text-text-2">
-                  <span className="tabular-nums">{result.skipped.length}</span> skipped because they
-                  changed since you opened the list. Reload and try those again.
+                  <span className="tabular-nums">{result.skipped.length}</span> skipped, changed
+                  since opening
                 </p>
               ) : null}
             </div>

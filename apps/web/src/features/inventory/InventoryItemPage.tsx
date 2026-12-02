@@ -3,12 +3,12 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { ArrowLeftRight, Calculator, ClipboardCheck, PackagePlus, PackageX } from "lucide-react";
 
 import { Badge, CardShell } from "@finops/ui";
-import { Button } from "@finops/ui/primitives";
 import { useCopilotRecord } from "../../app/copilot-context";
+import { HeaderAction, HeaderOverflow } from "../../app/HeaderAction";
 import { stale, workspaceKeys } from "../../lib/query";
-import { navigate } from "../../lib/router";
 import { listBookAccounts, usePrimaryBook } from "../../lib/finance";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import {
@@ -105,36 +105,38 @@ export function InventoryItemPage({ id }: { id: string }): React.JSX.Element {
   return (
     <Workbench
       title={i ? `${i.sku} — ${i.name}` : "Inventory item"}
-      subtitle={i ? i.name : "Loading item…"}
       actions={
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="ghost" onClick={() => navigate("/app/tools/inventory")}>
-            ← Inventory
-          </Button>
-          {movement ? (
-            <>
-              <Button variant="secondary" onClick={() => setDialog("count")}>
-                Count stock
-              </Button>
-              {holdsStock ? (
-                <>
-                  <Button variant="secondary" onClick={() => setDialog("move")}>
-                    Move stock
-                  </Button>
-                  <Button variant="secondary" onClick={() => setDialog("revalue")}>
-                    Revalue
-                  </Button>
-                  <Button variant="destructive" onClick={() => setDialog("write-off")}>
-                    Write off
-                  </Button>
-                </>
-              ) : null}
-              <Button variant="primary" onClick={() => setDialog("receive")}>
-                Receive stock
-              </Button>
-            </>
-          ) : null}
-        </div>
+        movement ? (
+          <>
+            <HeaderOverflow
+              actions={[
+                { icon: ClipboardCheck, label: "Count stock", onClick: () => setDialog("count") },
+                ...(holdsStock
+                  ? [
+                      {
+                        icon: ArrowLeftRight,
+                        label: "Move stock",
+                        onClick: () => setDialog("move"),
+                      },
+                      { icon: Calculator, label: "Revalue", onClick: () => setDialog("revalue") },
+                      {
+                        icon: PackageX,
+                        label: "Write off",
+                        danger: true,
+                        onClick: () => setDialog("write-off"),
+                      },
+                    ]
+                  : []),
+              ]}
+            />
+            <HeaderAction
+              icon={PackagePlus}
+              label="Receive stock"
+              primary
+              onClick={() => setDialog("receive")}
+            />
+          </>
+        ) : null
       }
     >
       {notice ? <MovementNotice message={notice} onDismiss={() => setNotice(null)} /> : null}
@@ -166,7 +168,6 @@ export function InventoryItemPage({ id }: { id: string }): React.JSX.Element {
           void balances.refetch();
         }}
         emptyTitle="No stock"
-        emptyBody="This item has no recorded stock balances."
         columns={[
           {
             label: "Warehouse",
@@ -201,7 +202,6 @@ export function InventoryItemPage({ id }: { id: string }): React.JSX.Element {
         error={movements.error ? queryError(movements.error) : null}
         onRetry={() => void movements.refetch()}
         emptyTitle="No movements"
-        emptyBody="This item has no recorded stock movements."
         columns={[
           { label: "Date", width: "110px", render: (m) => fmtDate(m.accounting_date) },
           { label: "Kind", width: "130px", render: (m) => titleCase(m.kind) },

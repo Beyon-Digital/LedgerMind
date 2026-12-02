@@ -92,7 +92,6 @@ export function TreasuryPage(): React.JSX.Element {
   return (
     <Workbench
       title="Cash ahead"
-      subtitle="Position today and the forecast horizon — expected cash is not spendable."
       scope={
         <>
           <BookScopeSelect scope={scope} />
@@ -122,16 +121,8 @@ export function TreasuryPage(): React.JSX.Element {
             value={displayMoney(pos.totals.confirmed.booked)}
             footer={pos.functional_currency}
           />
-          <MetricCard
-            label="Expected in"
-            value={displayMoney(pos.totals.expected.inflows)}
-            footer="Not spendable yet"
-          />
-          <MetricCard
-            label="Expected out"
-            value={displayMoney(pos.totals.expected.outflows)}
-            footer="Scheduled + expected"
-          />
+          <MetricCard label="Expected in" value={displayMoney(pos.totals.expected.inflows)} />
+          <MetricCard label="Expected out" value={displayMoney(pos.totals.expected.outflows)} />
         </KPIGrid>
       ) : null}
       {pos && pos.disclosures.length > 0 ? (
@@ -149,7 +140,6 @@ export function TreasuryPage(): React.JSX.Element {
       {tab === "position" ? (
         <TableCard<CashPositionAccountRow>
           title="Accounts"
-          subtitle={`Book balances as of ${pos ? fmtDate(pos.as_of) : "—"}`}
           columns={[
             {
               label: "Account",
@@ -196,7 +186,6 @@ export function TreasuryPage(): React.JSX.Element {
           }
           onRetry={() => void positions.refetch()}
           emptyTitle="No cash accounts"
-          emptyBody="No cash accounts are registered for this book."
         />
       ) : null}
 
@@ -204,7 +193,6 @@ export function TreasuryPage(): React.JSX.Element {
         <>
           <TableCard<ForecastRunRow>
             title="Forecast runs"
-            subtitle="Recorded cash forecasts — pick one for the weekly projection."
             columns={[
               { label: "As of", width: "110px", render: (r) => fmtDate(r.as_of) },
               { label: "Kind", width: "110px", render: (r) => titleCase(r.kind) },
@@ -230,12 +218,10 @@ export function TreasuryPage(): React.JSX.Element {
             error={runs.error ? queryError(runs.error) : null}
             onRetry={() => void runs.refetch()}
             emptyTitle="No forecast runs"
-            emptyBody="No cash forecasts have been generated yet."
           />
           {runId ? (
             <TableCard<ForecastLineRow>
               title={`Forecast ${shortId(runId)}`}
-              subtitle="Weekly projection — expected amounts only."
               columns={[
                 {
                   label: "Week",
@@ -265,7 +251,6 @@ export function TreasuryPage(): React.JSX.Element {
               error={forecast.error ? queryError(forecast.error) : null}
               onRetry={() => void forecast.refetch()}
               emptyTitle="No forecast lines"
-              emptyBody="This run produced no weekly projection lines."
             />
           ) : null}
         </>
@@ -274,7 +259,6 @@ export function TreasuryPage(): React.JSX.Element {
       {tab === "suggestions" ? (
         <TableCard<TreasurySuggestionRow>
           title="Transfer suggestions"
-          subtitle="Server-proposed funding moves — review, never auto-executed."
           columns={[
             { label: "Kind", width: "130px", render: (s) => titleCase(s.kind) },
             {
@@ -315,14 +299,12 @@ export function TreasuryPage(): React.JSX.Element {
             ),
           }}
           emptyTitle="No suggestions"
-          emptyBody="The treasury engine has no pending proposals."
         />
       ) : null}
 
       {tab === "scenarios" ? (
         <TableCard<JsonRecord>
           title="Scenario evaluations"
-          subtitle="Recorded what-if runs against the cash forecast."
           columns={[
             { label: "Scenario", width: "140px", render: (e) => shortId(e.scenario_id as string) },
             {
@@ -339,14 +321,12 @@ export function TreasuryPage(): React.JSX.Element {
           error={evaluations.error ? queryError(evaluations.error) : null}
           onRetry={() => void evaluations.refetch()}
           emptyTitle="No evaluations"
-          emptyBody="No scenario evaluations have been recorded."
         />
       ) : null}
 
       {tab === "accounts" ? (
         <TableCard<TreasuryAccountRow>
           title="Cash accounts"
-          subtitle="Registered cash/bank accounts feeding the position."
           columns={[
             { label: "Key", width: "140px", render: (a) => a.cash_key },
             { label: "Role", width: "120px", render: (a) => titleCase(a.role) },
@@ -371,7 +351,6 @@ export function TreasuryPage(): React.JSX.Element {
           error={accounts.error ? queryError(accounts.error) : null}
           onRetry={() => void accounts.refetch()}
           emptyTitle="No cash accounts"
-          emptyBody="No cash accounts are registered."
         />
       ) : null}
     </Workbench>

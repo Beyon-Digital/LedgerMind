@@ -8,6 +8,7 @@
 
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Copy, UserPlus } from "lucide-react";
 import { ApiError } from "@finops/api-client";
 import {
   Badge,
@@ -15,6 +16,7 @@ import {
   Dialog,
   DialogClose,
   DialogContent,
+  Disclosure,
   EmptyState,
   Field,
   InlineError,
@@ -35,7 +37,7 @@ import {
   type InviteLink,
   type Member,
 } from "../suite/api";
-import { ROLE_OPTIONS, roleDescription, roleLabel, teamErrorMessage } from "./team-roles";
+import { ROLE_OPTIONS, roleLabel, teamErrorMessage } from "./team-roles";
 
 const FORBIDDEN_COPY = "Only a workspace owner can manage the team.";
 
@@ -148,6 +150,7 @@ function InviteForm({
                 onFocus={(event) => event.currentTarget.select()}
               />
               <Button variant="secondary" onClick={() => void copy()}>
+                <Copy aria-hidden="true" />
                 Copy link
               </Button>
             </div>
@@ -156,7 +159,7 @@ function InviteForm({
         <p role="status" aria-live="polite" className="min-h-5 text-sm text-text-2">
           {copyNote}
         </p>
-        <p className="text-sm text-text-2">This link works once and is shown only now.</p>
+        <p className="text-sm text-text-2">Shown once. Single use.</p>
         <div className="flex justify-end gap-2">
           <DialogClose asChild>
             <Button variant="primary">Done</Button>
@@ -168,7 +171,7 @@ function InviteForm({
 
   return (
     <form className="flex flex-col gap-4" onSubmit={(event) => void submit(event)}>
-      <Field label="Role" help={roleDescription(role)}>
+      <Field label="Role">
         {({ id, ...aria }) => (
           <Select
             {...aria}
@@ -180,7 +183,7 @@ function InviteForm({
           />
         )}
       </Field>
-      <Field label="Who is this for?" help="Optional. This becomes their label in the team list.">
+      <Field label="Who is this for?" help="Optional">
         {({ id, ...aria }) => (
           <Input
             {...aria}
@@ -248,7 +251,6 @@ function MemberRow({
           <span className="text-base font-medium text-text">{name}</span>
           {member.is_you ? <Badge>You</Badge> : null}
         </div>
-        <p className="text-sm text-text-2">{roleDescription(member.role)}</p>
         {error ? (
           <InlineError
             message={error}
@@ -345,8 +347,7 @@ export function TeamPanel(): React.JSX.Element {
 
   return (
     <div className="lm-team">
-      <section className="lm-team-section" aria-labelledby="team-people">
-        <h3 id="team-people">People</h3>
+      <section className="lm-team-section" aria-label="Team members">
         {members.isPending ? (
           <div className="flex flex-col gap-2" aria-busy="true">
             <Skeleton className="h-12" />
@@ -362,7 +363,7 @@ export function TeamPanel(): React.JSX.Element {
             }
           />
         ) : members.data.length === 0 ? (
-          <EmptyState message="No one has joined this workspace yet." />
+          <EmptyState message="No members yet." />
         ) : (
           <ul className="lm-team-list" aria-label="People">
             {members.data.map((member) => (
@@ -385,24 +386,13 @@ export function TeamPanel(): React.JSX.Element {
             ))}
           </ul>
         )}
-      </section>
-
-      <section className="lm-team-section" aria-labelledby="team-links">
-        <div className="lm-team-head">
-          <div className="flex flex-col gap-1">
-            <h3 id="team-links">Invite links</h3>
-            <p className="text-sm text-text-2">
-              People join through a link you share. LedgerMind never sees their email, so name each
-              link after the person it is for.
-            </p>
-          </div>
+        <div>
           <Button variant="secondary" disabled={!links.data} onClick={() => setInviteOpen(true)}>
+            <UserPlus aria-hidden="true" />
             Invite someone
           </Button>
         </div>
-        {links.isPending ? (
-          <Skeleton className="h-12" />
-        ) : links.isError ? (
+        {links.isError ? (
           <InlineError
             message="We couldn't load the invite links. Try again."
             action={
@@ -411,57 +401,58 @@ export function TeamPanel(): React.JSX.Element {
               </Button>
             }
           />
-        ) : links.data.items.length === 0 ? (
-          <EmptyState message="No invite links yet." />
-        ) : (
-          <ul className="lm-team-list" aria-label="Invite links">
-            {links.data.items.map((link) => (
-              <li key={link.id} className="lm-team-row">
-                <div className="lm-team-main">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-base font-medium text-text">
-                      {link.note?.trim() || "No note"}
-                    </span>
-                    <Badge tone={link.status === "ACCEPTED" ? "success" : "neutral"}>
-                      {STATUS_COPY[link.status] ?? link.status}
-                    </Badge>
+        ) : links.data && links.data.items.length > 0 ? (
+          // Open while a link is waiting to be used; otherwise it is history.
+          <Disclosure
+            summary="Invite links"
+            defaultOpen={links.data.items.some((link) => link.status === "PENDING")}
+          >
+            <ul className="lm-team-list" aria-label="Invite links">
+              {links.data.items.map((link) => (
+                <li key={link.id} className="lm-team-row">
+                  <div className="lm-team-main">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-base font-medium text-text">
+                        {link.note?.trim() || "No note"}
+                      </span>
+                      <Badge tone={link.status === "ACCEPTED" ? "success" : "neutral"}>
+                        {STATUS_COPY[link.status] ?? link.status}
+                      </Badge>
+                    </div>
+                    <p className="text-sm text-text-2">
+                      {roleLabel(link.role)}
+                      {" · "}
+                      {link.status === "ACCEPTED"
+                        ? `Accepted ${formatWhen(link.accepted_at)}`
+                        : link.status === "PENDING"
+                          ? `Expires ${formatWhen(link.expires_at)}`
+                          : link.status === "EXPIRED"
+                            ? `Expired ${formatWhen(link.expires_at)}`
+                            : `Created ${formatWhen(link.created_at)}`}
+                    </p>
+                    {linkError?.id === link.id ? <InlineError message={linkError.message} /> : null}
                   </div>
-                  <p className="text-sm text-text-2">
-                    {roleLabel(link.role)}
-                    {" · "}
-                    {link.status === "ACCEPTED"
-                      ? `Accepted ${formatWhen(link.accepted_at)}`
-                      : link.status === "PENDING"
-                        ? `Expires ${formatWhen(link.expires_at)}`
-                        : link.status === "EXPIRED"
-                          ? `Expired ${formatWhen(link.expires_at)}`
-                          : `Created ${formatWhen(link.created_at)}`}
-                  </p>
-                  {linkError?.id === link.id ? <InlineError message={linkError.message} /> : null}
-                </div>
-                {link.status === "PENDING" ? (
-                  <div className="lm-team-actions">
-                    <Button
-                      variant="destructive"
-                      aria-label={`Revoke link for ${link.note?.trim() || roleLabel(link.role)}`}
-                      disabled={revoke.isPending && revoke.variables.id === link.id}
-                      onClick={() => revoke.mutate(link)}
-                    >
-                      Revoke
-                    </Button>
-                  </div>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        )}
+                  {link.status === "PENDING" ? (
+                    <div className="lm-team-actions">
+                      <Button
+                        variant="destructive"
+                        aria-label={`Revoke link for ${link.note?.trim() || roleLabel(link.role)}`}
+                        disabled={revoke.isPending && revoke.variables.id === link.id}
+                        onClick={() => revoke.mutate(link)}
+                      >
+                        Revoke
+                      </Button>
+                    </div>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          </Disclosure>
+        ) : null}
       </section>
 
       <Dialog open={inviteOpen} onOpenChange={setInviteOpen}>
-        <DialogContent
-          title="Invite someone"
-          description="Create a link they can use once to join this workspace."
-        >
+        <DialogContent title="Invite someone">
           <InviteForm invitable={invitable} onCreated={() => void refreshLinks()} />
         </DialogContent>
       </Dialog>
@@ -477,7 +468,7 @@ export function TeamPanel(): React.JSX.Element {
       >
         <DialogContent
           title="Remove this person?"
-          description={`${removeTarget?.label?.trim() || "This member"} will lose access to the workspace straight away.`}
+          description={`${removeTarget?.label?.trim() || "This member"} loses access immediately.`}
           footer={
             <>
               <DialogClose asChild>

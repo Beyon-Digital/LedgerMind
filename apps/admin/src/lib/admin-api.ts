@@ -2,7 +2,9 @@ import { ApiError, apiFetch, requestJson } from "@finops/api-client";
 
 import type {
   AdminUser,
+  AiUsage,
   AuditEntry,
+  CreditAdjustInput,
   DiscoverModelsInput,
   DiscoverModelsResult,
   ListParams,
@@ -23,6 +25,7 @@ import type {
   TenantAiUsage,
   TenantDetail,
   TenantStatus,
+  UserCredits,
   UserDetail,
 } from "./types";
 
@@ -99,6 +102,15 @@ export interface AuditFilters extends ListParams {
   action?: string;
 }
 
+export interface AiUsageFilters {
+  /** YYYY-MM-DD, inclusive. */
+  from: string;
+  to: string;
+  model_id?: string;
+  user_id?: string;
+  limit?: number;
+}
+
 export interface PlanInput {
   code: string;
   name: string;
@@ -141,6 +153,15 @@ export const adminApi = {
     send<AdminUser>("POST", `/users/${encodeURIComponent(id)}/deactivate`, { reason }),
   activateUser: (id: string, reason: string) =>
     send<AdminUser>("POST", `/users/${encodeURIComponent(id)}/activate`, { reason }),
+
+  userCredits: (id: string, params: ListParams = {}, call?: Call) =>
+    get<UserCredits>(`/users/${encodeURIComponent(id)}/credits`, { ...params }, call),
+  /** `amount` is a signed decimal string. The answer carries at least the new balance. */
+  adjustUserCredits: (id: string, input: CreditAdjustInput) =>
+    send<Partial<UserCredits>>("POST", `/users/${encodeURIComponent(id)}/credits`, input),
+
+  aiUsage: (filters: AiUsageFilters, call?: Call) =>
+    get<AiUsage>("/ai-usage", { ...filters }, call),
 
   plans: (includeArchived: boolean, call?: Call) =>
     get<{ items: Plan[] }>("/plans", { include_archived: includeArchived }, call),

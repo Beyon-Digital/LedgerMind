@@ -130,7 +130,6 @@ describe("PayeePicker", () => {
     const user = userEvent.setup();
     const onPick = vi.fn();
     mount("party-1", onPick);
-    expect(screen.getByText("Needed to pay this bill")).toBeVisible();
     await user.click(screen.getByRole("combobox", { name: /Payee bank account/ }));
     await user.click(await screen.findByText("Main account, ****7890, INR"));
     expect(onPick).toHaveBeenCalledWith(
@@ -146,7 +145,7 @@ describe("PayeePicker", () => {
     const user = userEvent.setup();
     mount("party-1");
     await user.click(screen.getByRole("combobox", { name: /Payee bank account/ }));
-    expect(await screen.findByText("No bank details on file for this vendor.")).toBeVisible();
+    expect(await screen.findByText("No bank details on file.")).toBeVisible();
     expect(screen.getByRole("button", { name: "Add bank details" })).toBeVisible();
   });
 

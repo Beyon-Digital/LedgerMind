@@ -111,7 +111,7 @@ export function ReturnGoodsDialog({
       }
       onDone(
         result.deduplicated
-          ? `${reference.trim()} was already recorded, so nothing was added.`
+          ? `${reference.trim()} was already recorded.`
           : returnedSentence(reference.trim(), plan),
       );
       onOpenChange(false);
@@ -157,13 +157,9 @@ export function ReturnGoodsDialog({
           ))}
         </ul>
         <p className="m-0 text-sm text-text-2">
-          This cannot be undone.
-          {plan.stockLines > 0
-            ? " Stock leaves the warehouse it was put into, at its current cost."
-            : ""}{" "}
-          <span className="tabular-nums">{money(add(plan.stockValue, plan.otherValue))}</span> is
-          taken off goods received not invoiced. To bring the goods back you would have to receive
-          them again.
+          This cannot be undone:{" "}
+          <span className="tabular-nums">{money(add(plan.stockValue, plan.otherValue))}</span> comes
+          off goods received not invoiced.
         </p>
       </MovementDialog>
     );
@@ -172,7 +168,6 @@ export function ReturnGoodsDialog({
   return (
     <MovementDialog
       title="Return goods"
-      description={`Send goods on ${name} back to ${order.vendor_name ?? "the vendor"}. Only goods that are held and not yet billed can go back.`}
       formId="return-goods-form"
       submitLabel="Review return"
       submitVariant="secondary"
@@ -189,12 +184,7 @@ export function ReturnGoodsDialog({
       }}
     >
       {setup.failed ? <SetupFailed onRetry={setup.retry} /> : null}
-      <Field
-        label="Return note reference"
-        required
-        help="Your reference for this return."
-        error={submitted ? checks.reference : null}
-      >
+      <Field label="Return note reference" required error={submitted ? checks.reference : null}>
         {(c) => (
           <Input
             {...c}
@@ -221,9 +211,7 @@ export function ReturnGoodsDialog({
         entries={entries}
         showErrors={submitted}
         onChange={(id, text) => setEntries((current) => ({ ...current, [id]: text }))}
-        help={(line) =>
-          `${quantityWithUnit(returnable(line), line)} can go back. Leave it empty to return none of it.`
-        }
+        placeholder={(line) => `Up to ${quantityWithUnit(returnable(line), line)}`}
         ceiling={returnable}
       />
       {submitted && checks.quantities ? (
@@ -233,11 +221,6 @@ export function ReturnGoodsDialog({
       ) : null}
       <AccountField
         label="Goods received not invoiced account"
-        help={
-          setup.defaults?.accounts.grni && grni === undefined
-            ? "Filled in from your account roles."
-            : "The account that is debited to take these goods off what you owe."
-        }
         bookId={setup.bookId}
         value={grniAccount}
         onChange={setGrni}
@@ -246,11 +229,6 @@ export function ReturnGoodsDialog({
       {plan.stockLines > 0 ? (
         <AccountField
           label="Stock adjustment account"
-          help={
-            setup.defaults?.accounts.stock_adjustment && adjustment === undefined
-              ? "Filled in from your account roles. It takes any difference between the order price and the stock's cost."
-              : "It takes any difference between the order price and the stock's cost."
-          }
           bookId={setup.bookId}
           value={adjustmentAccount}
           onChange={setAdjustment}
@@ -271,7 +249,6 @@ export function ReturnGoodsDialog({
               value: money(add(plan.stockValue, plan.otherValue)),
             },
           ]}
-          note="Stock leaves at its cost, which can differ from the order price. The difference is posted to the stock adjustment account."
         />
       ) : null}
     </MovementDialog>

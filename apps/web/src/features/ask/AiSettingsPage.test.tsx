@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetClientEnvironment } from "@finops/api-client";
 
 import { clearWorkspace } from "../../lib/active-workspace";
-import { autonomyRead, install, makeWorld, routineRead, type World } from "../home/surfaceWorld";
+import { install, makeWorld, type World } from "../home/surfaceWorld";
 import { AiSettingsPage } from "./AiSettingsPage";
 
 vi.mock("../../lib/copilot-hooks", () => ({
@@ -46,9 +46,13 @@ describe("AiSettingsPage", () => {
 
   it("puts Autonomy first and offers exactly one primary action on the page", async () => {
     renderPage();
-    expect(await screen.findByRole("heading", { name: "Always needs a person" })).toBeVisible();
-    const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
-    expect(headings[0]).toBe("Autonomy");
+    expect(await screen.findByRole("group", { name: "Autonomy" })).toBeVisible();
+    const autonomy = screen.getByRole("region", { name: "Autonomy" });
+    for (const later of [screen.getByText("Model"), screen.getByText("notes card")]) {
+      expect(
+        autonomy.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
     const primaries = screen
       .getAllByRole("button")
       .filter((button) => button.className.includes("bg-accent"));
@@ -56,30 +60,11 @@ describe("AiSettingsPage", () => {
     expect(primaries[0]).toHaveTextContent("Save");
   });
 
-  it("keeps the review-first Modes words under Review everything", async () => {
+  it("links to the activity log", () => {
     renderPage();
-    expect(await screen.findByText(/never executed without your approval/)).toBeVisible();
-    expect(
-      screen.getByText("Stages a proposal you review first — nothing posts until you approve."),
-    ).toBeVisible();
-  });
-
-  it("says in Modes what runs on its own under Routine, with the exact cap", async () => {
-    renderPage(makeWorld({ autonomy: routineRead("5000.5000") }));
-    expect(
-      await screen.findByText(
-        "Stages a proposal. Journals up to INR 5000.5000 in an open period post on their own; everything else waits for your approval.",
-      ),
-    ).toBeVisible();
-    expect(screen.queryByText(/never executed without your approval/)).not.toBeInTheDocument();
-  });
-
-  it("points Modes at the custom rules under a custom set", async () => {
-    renderPage(makeWorld({ autonomy: autonomyRead({ preset: "custom", label: "Custom" }) }));
-    expect(
-      await screen.findByText(
-        "Stages a proposal. Your custom rules, listed under Autonomy, decide what runs on its own.",
-      ),
-    ).toBeVisible();
+    expect(screen.getByRole("link", { name: "AI activity" })).toHaveAttribute(
+      "href",
+      "/app/ask/activity",
+    );
   });
 });

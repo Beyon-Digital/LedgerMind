@@ -1,16 +1,14 @@
 //! Needs you on Home (requirements 2.1 and 7.9): the first five rows and how many
 //! wait in all. Tasks shows every row.
 
-import { Badge, Button, buttonVariants } from "@finops/ui/primitives";
+import { Badge, buttonVariants } from "@finops/ui/primitives";
 
-import { useHandToCopilot } from "../../app/copilot-context";
 import { useNeedsYouPreview } from "../../lib/needs-you-hooks";
 import { Link } from "../../lib/router";
 import { NeedsYouList } from "../tasks/NeedsYouList";
 
 export function NeedsYou(): React.JSX.Element {
   const state = useNeedsYouPreview();
-  const { handDocument } = useHandToCopilot();
   return (
     <section aria-labelledby="needs-you-title" className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-3">
@@ -28,16 +26,7 @@ export function NeedsYou(): React.JSX.Element {
           </Link>
         ) : null}
       </div>
-      <NeedsYouList
-        compact
-        state={state}
-        emptyMessage="Nothing is waiting on you."
-        emptyAction={
-          <Button size="compact" onClick={handDocument}>
-            Hand Copilot a document
-          </Button>
-        }
-      />
+      <NeedsYouList compact state={state} emptyMessage="Nothing waiting." />
     </section>
   );
 }

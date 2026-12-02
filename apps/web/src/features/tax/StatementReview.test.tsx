@@ -54,7 +54,7 @@ it("stores the source, requires date choices, and proposes evidence-backed match
   });
   expect(upload).toHaveBeenCalledOnce();
   expect(request).not.toHaveBeenCalled();
-  expect(screen.getByText(/Review choices are included in this export/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Export payment review" })).toBeInTheDocument();
 });
 it("reads PDFs through the extraction envelope, and refuses a card alert with several amounts", async () => {
   mockUpload();

@@ -274,7 +274,7 @@ describe("states of the section", () => {
       ),
       lines: [docLine(), docLine({ line_id: "line-2", ordinal: 2, tax_code: "IGST18" })],
     });
-    expect(screen.getByText(/Out of date\./)).toBeVisible();
+    expect(screen.getByText("Tax is out of date.")).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Work it out again" }));
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
     expect(sent).toHaveLength(1);
@@ -309,9 +309,6 @@ describe("the choice dialog", () => {
     await userEvent.click(screen.getByRole("button", { name: "Change tax for line 1" }));
     const dialog = await screen.findByRole("dialog", { name: "Change tax for line 1" });
     expect(within(dialog).getByText("Consulting services")).toBeVisible();
-    expect(
-      within(dialog).getByText(/set this from the item and the place of supply/),
-    ).toBeVisible();
     expect(within(dialog).getByRole("combobox", { name: /Tax code/ })).toHaveTextContent(
       "Recommended: GST18 (CGST 9% + SGST 9%)",
     );

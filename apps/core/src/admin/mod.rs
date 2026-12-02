@@ -20,6 +20,7 @@ use crate::{db::DbRegistry, AppState};
 
 pub mod audit;
 pub mod auth;
+pub mod credits;
 pub mod crypto;
 pub mod discovery;
 pub mod error;
@@ -139,6 +140,11 @@ pub fn router() -> Router<AppState> {
         .route(&path("/users/{id}"), get(users::detail))
         .route(&path("/users/{id}/deactivate"), post(users::deactivate))
         .route(&path("/users/{id}/activate"), post(users::activate))
+        .route(
+            &path("/users/{id}/credits"),
+            get(credits::user_credits).post(credits::adjust_user_credits),
+        )
+        .route(&path("/ai-usage"), get(credits::ai_usage))
         // Plans and prices
         .route(&path("/plans"), get(plans::list).post(plans::create))
         .route(&path("/plans/{id}"), patch(plans::update))

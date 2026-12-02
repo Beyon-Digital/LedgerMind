@@ -50,8 +50,6 @@ export interface LifecycleView {
   /** Colour only for a clearly good or bad state; the icon and words carry it. */
   tone: "neutral" | "success" | "danger";
   icon: StatusIcon;
-  /** One sentence for the order page: what the status means and what is next. */
-  summary: string;
 }
 
 const LIFECYCLE: Record<SalesLifecycle, LifecycleView> = {
@@ -59,37 +57,31 @@ const LIFECYCLE: Record<SalesLifecycle, LifecycleView> = {
     label: "Draft",
     tone: "neutral",
     icon: "draft",
-    summary: "This order is not confirmed yet. Confirm it to number it and start delivering.",
   },
   CONFIRMED: {
     label: "Confirmed",
     tone: "neutral",
     icon: "confirmed",
-    summary: "This order is confirmed. Nothing has been delivered yet.",
   },
   PARTIALLY_DELIVERED: {
     label: "Part delivered",
     tone: "neutral",
     icon: "partial",
-    summary: "Some of the goods have been delivered. Deliver the rest, or close the order short.",
   },
   DELIVERED: {
     label: "Delivered",
     tone: "success",
     icon: "delivered",
-    summary: "Everything on this order has been delivered.",
   },
   CLOSED: {
     label: "Closed",
     tone: "neutral",
     icon: "closed",
-    summary: "This order is closed. What was not delivered was cancelled.",
   },
   CANCELLED: {
     label: "Cancelled",
     tone: "neutral",
     icon: "cancelled",
-    summary: "This order was cancelled.",
   },
 };
 
@@ -217,7 +209,7 @@ export function canReturn(lifecycle: SalesLifecycle): boolean {
 export function cancelConsequence(lifecycle: SalesLifecycle): string {
   return lifecycle === "DRAFT"
     ? "The draft is cancelled and cannot be reopened."
-    : "The whole order is cancelled and cannot be reopened. Stock reserved for it is released. Nothing has been delivered.";
+    : "The whole order is cancelled and cannot be reopened.";
 }
 
 /** What closing does, in words, for the confirm dialog. */
@@ -227,7 +219,7 @@ export function closeConsequence(
 ): string {
   const open = deliverableLines(lines);
   if (lifecycle === "DELIVERED" || open.length === 0) {
-    return "Nothing is left to deliver. The order is closed and cannot be reopened. Stock reserved for it is released.";
+    return "The order is closed and cannot be reopened.";
   }
   const left = open
     .map(
@@ -235,7 +227,7 @@ export function closeConsequence(
         `${formatQty(outstandingOf(line))}${line.uom_code ? ` ${line.uom_code}` : ""} of ${line.description}`,
     )
     .join(", ");
-  return `What has not been delivered (${left}) is cancelled and cannot be delivered later. Stock reserved for it is released. What was delivered stays delivered.`;
+  return `Undelivered ${left} will be cancelled permanently.`;
 }
 
 /** Names a delivery document: "Delivery SO-000001-D1", "Return SO-000001-R1". */
@@ -267,8 +259,8 @@ export interface QuantityRow {
   label: string;
   unit: string | null;
   ceiling: Dec;
-  /** The sentence under the box. */
-  help: string;
+  /** What the empty box says: the most it can take. */
+  placeholder: string;
   /** The sentence for a quantity above the ceiling. */
   over: (ceiling: string) => string;
 }
@@ -321,7 +313,7 @@ export function deliveryRows(lines: readonly SalesLineRow[]): QuantityRow[] {
     label: line.description,
     unit: line.uom_code,
     ceiling: outstandingOf(line),
-    help: `${withUnit(outstandingOf(line), line.uom_code)} still to deliver. Leave it empty to deliver none of it.`,
+    placeholder: `Up to ${withUnit(outstandingOf(line), line.uom_code)}`,
     over: (ceiling) => `Only ${ceiling} is left to deliver.`,
   }));
 }
@@ -394,8 +386,7 @@ export function deliveryLines(
 
 /** What was recorded, in a sentence, from the server's own result. */
 export function deliveredSentence(result: DeliveryResult, kind: "delivery" | "return"): string {
-  if (result.deduplicated)
-    return `${result.deliveryRef} was already recorded, so nothing was added.`;
+  if (result.deduplicated) return `${result.deliveryRef} was already recorded.`;
   const noun = kind === "delivery" ? "Delivery" : "Return";
   const lines = plural(result.lines, "line", "lines");
   let cost = ZERO;
@@ -432,7 +423,7 @@ export function returnRows(lines: readonly DeliveryLineRow[]): QuantityRow[] {
     label: line.description ?? line.item_name ?? "Line",
     unit: line.uom_code,
     ceiling: returnableOf(line),
-    help: `${withUnit(returnableOf(line), line.uom_code)} can come back. Leave it empty to return none of it.`,
+    placeholder: `Up to ${withUnit(returnableOf(line), line.uom_code)}`,
     over: (ceiling) => `Only ${ceiling} can come back.`,
   }));
 }
@@ -454,7 +445,7 @@ export function invoiceRows(lines: readonly InvoiceStockLine[]): QuantityRow[] {
     label: line.description,
     unit: line.uom_code,
     ceiling: toDeliverOf(line),
-    help: `${withUnit(toDeliverOf(line), line.uom_code)} still to deliver. Leave it empty to deliver none of it.`,
+    placeholder: `Up to ${withUnit(toDeliverOf(line), line.uom_code)}`,
     over: (ceiling) => `Only ${ceiling} is left to deliver.`,
   }));
 }

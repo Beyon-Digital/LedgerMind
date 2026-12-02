@@ -6,12 +6,14 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Copy, Plus, RefreshCw } from "lucide-react";
 import { ApiError } from "@finops/api-client";
 import {
   Button,
   Dialog,
   DialogClose,
   DialogContent,
+  Disclosure,
   EmptyState,
   Field,
   InlineError,
@@ -44,9 +46,8 @@ const problemOf = (e: unknown): string =>
 
 const isForbidden = (e: unknown): boolean => e instanceof ApiError && e.status === 403;
 
-export function InboundEmailPanel(): React.JSX.Element {
+function useInboundEmailSettings() {
   const tenant = useActiveTenant();
-  const queryClient = useQueryClient();
   const queryKey = workspaceKeys.inboundEmail(tenant);
   const settings = useQuery({
     queryKey,
@@ -54,6 +55,25 @@ export function InboundEmailPanel(): React.JSX.Element {
     queryFn: ({ signal }) => getInboundEmail({ signal }),
     retry: false,
   });
+  return { settings, queryKey };
+}
+
+/** Email-in as one closed disclosure. Where it cannot work (the mailbox is not
+ * set up here, or this person may not change it) there is nothing to open. */
+export function EmailInSection(): React.JSX.Element | null {
+  const { settings } = useInboundEmailSettings();
+  if (settings.isError && isForbidden(settings.error)) return null;
+  if (settings.data && !settings.data.enabled) return null;
+  return (
+    <Disclosure summary="Email-in">
+      <InboundEmailPanel />
+    </Disclosure>
+  );
+}
+
+export function InboundEmailPanel(): React.JSX.Element {
+  const queryClient = useQueryClient();
+  const { settings, queryKey } = useInboundEmailSettings();
   const [draft, setDraft] = useState("");
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [problem, setProblem] = useState("");
@@ -112,11 +132,7 @@ export function InboundEmailPanel(): React.JSX.Element {
   }
   if (settings.isError) {
     if (isForbidden(settings.error)) {
-      return (
-        <p className="text-sm text-text-2">
-          Only people who manage documents can see or change email-in.
-        </p>
-      );
+      return <p className="text-sm text-text-2">Only document managers can change email-in.</p>;
     }
     return (
       <InlineError
@@ -131,7 +147,7 @@ export function InboundEmailPanel(): React.JSX.Element {
   }
   const data = settings.data;
   if (!data.enabled) {
-    return <EmptyState message="Email-in isn’t available on this server yet." />;
+    return <EmptyState message="Email-in isn’t available." />;
   }
   const address = data.route?.address ?? null;
 
@@ -170,22 +186,20 @@ export function InboundEmailPanel(): React.JSX.Element {
             <p className="break-all text-base text-text" data-testid="email-in-address">
               {address}
             </p>
-            <p className="max-w-prose-spec text-sm text-text-2">
-              Forward supplier bills here. Each attachment becomes a supplier bill in Documents and
-              is read without AI suggestions. If document automation is on, the AI assistant reads
-              it and drafts a bill that waits for your approval.
-            </p>
+            <p className="text-sm text-text-2">Forward supplier bills here.</p>
             <div className="flex flex-wrap gap-2">
               <Button variant="secondary" onClick={() => void copy()}>
+                <Copy aria-hidden="true" />
                 Copy address
               </Button>
               <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
                 <Button variant="destructive" onClick={() => setConfirmOpen(true)}>
+                  <RefreshCw aria-hidden="true" />
                   Replace address
                 </Button>
                 <DialogContent
                   title="Replace your address?"
-                  description="Mail sent to the current address will be refused from now on."
+                  description="Mail to the old address is refused."
                   footer={
                     <>
                       <DialogClose asChild>
@@ -206,13 +220,14 @@ export function InboundEmailPanel(): React.JSX.Element {
           </>
         ) : (
           <EmptyState
-            message="This workspace has no email-in address yet."
+            message="No email-in address yet."
             action={
               <Button
                 variant="primary"
                 disabled={replace.isPending}
                 onClick={() => replace.mutate()}
               >
+                <Plus aria-hidden="true" />
                 {replace.isPending ? "Creating…" : "Create address"}
               </Button>
             }
@@ -225,10 +240,6 @@ export function InboundEmailPanel(): React.JSX.Element {
           <h3 id="email-in-senders" className="text-base font-medium text-text">
             Verified senders
           </h3>
-          <p className="max-w-prose-spec text-sm text-text-2">
-            Mail is accepted only from these addresses, and only when the sender’s mail server
-            confirms it. Everything else is refused and recorded.
-          </p>
         </div>
         <form className="flex flex-wrap items-end gap-2" onSubmit={submit} noValidate>
           <Field label="Sender email" error={fieldError} className="min-w-0 flex-1">
@@ -252,6 +263,7 @@ export function InboundEmailPanel(): React.JSX.Element {
             variant={address ? "primary" : "secondary"}
             disabled={add.isPending || draft.trim() === ""}
           >
+            <Plus aria-hidden="true" />
             {add.isPending ? "Adding…" : "Add sender"}
           </Button>
         </form>

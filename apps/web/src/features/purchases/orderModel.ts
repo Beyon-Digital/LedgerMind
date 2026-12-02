@@ -47,8 +47,6 @@ export interface LifecycleView {
   /** Colour only for a clearly good or bad state; the icon and words carry it. */
   tone: "neutral" | "success" | "danger";
   icon: StatusIcon;
-  /** One sentence for the order page: what the status means and what is next. */
-  summary: string;
 }
 
 const LIFECYCLE: Record<PoLifecycle, LifecycleView> = {
@@ -56,49 +54,41 @@ const LIFECYCLE: Record<PoLifecycle, LifecycleView> = {
     label: "Draft",
     tone: "neutral",
     icon: "draft",
-    summary: "This order has not been sent for approval yet.",
   },
   SUBMITTED: {
     label: "Waiting for approval",
     tone: "neutral",
     icon: "waiting",
-    summary: "Someone with approval rights decides this order. They find it under Tasks.",
   },
   APPROVED: {
     label: "Approved",
     tone: "success",
     icon: "approved",
-    summary: "This order is approved. Nothing has arrived yet.",
   },
   REJECTED: {
     label: "Rejected",
     tone: "danger",
     icon: "rejected",
-    summary: "This order was rejected. Submit it again, or create a new order.",
   },
   PARTIALLY_RECEIVED: {
     label: "Part received",
     tone: "neutral",
     icon: "partial",
-    summary: "Some of the goods have arrived.",
   },
   RECEIVED: {
     label: "Received",
     tone: "success",
     icon: "received",
-    summary: "Everything on this order has arrived.",
   },
   CLOSED: {
     label: "Closed",
     tone: "success",
     icon: "closed",
-    summary: "This order was received and billed in full.",
   },
   CANCELLED: {
     label: "Cancelled",
     tone: "neutral",
     icon: "cancelled",
-    summary: "This order was cancelled.",
   },
 };
 
@@ -174,9 +164,9 @@ export function orderActions(lifecycle: PoLifecycle): OrderActions {
 /** What cancelling does, in words, for the confirm dialog. */
 export function cancelConsequence(lifecycle: PoLifecycle): string {
   if (lifecycle === "PARTIALLY_RECEIVED") {
-    return "The quantity that has not arrived yet is cancelled. What has already been received stays received. This cannot be undone.";
+    return "Quantity not yet received is cancelled for good.";
   }
-  return "The whole order is cancelled and cannot be reopened. Nothing has been received.";
+  return "The whole order is cancelled and cannot be reopened.";
 }
 
 const EVENTS: Record<string, string> = {
@@ -250,8 +240,8 @@ export interface OrderValues {
 }
 
 /** What a screen can hand the new-order form to start from: the vendor, the
- * currency, the values of the first line and one sentence saying where it came
- * from. The person reviews it and saves; nothing is created until they do. */
+ * currency, the values of the first line and a short note of what it is for.
+ * The person reviews it and saves; nothing is created until they do. */
 export interface PurchaseOrderPrefill {
   vendor: PickerItem | null;
   currency: string | null;

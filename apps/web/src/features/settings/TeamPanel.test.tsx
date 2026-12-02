@@ -130,7 +130,7 @@ afterEach(() => {
 });
 
 describe("people", () => {
-  it("lists people by label with role words, descriptions and a You badge", async () => {
+  it("lists people by label with role words and a You badge", async () => {
     mount();
     expect(await screen.findByText("Asha from accounts")).toBeVisible();
     // The owner has no label, so the row reads "Member" and carries "You".
@@ -138,13 +138,9 @@ describe("people", () => {
     const ownerRow = rows.find((row) => within(row).queryByText("You"));
     expect(ownerRow).toBeDefined();
     expect(within(ownerRow as HTMLElement).getByText("Member")).toBeVisible();
-    expect(
-      within(ownerRow as HTMLElement).getByText(/Full access, including people/),
-    ).toBeVisible();
     expect(within(ownerRow as HTMLElement).getByRole("combobox")).toHaveTextContent("Owner");
     const ashaRow = rows.find((row) => within(row).queryByText("Asha from accounts"));
     expect(within(ashaRow as HTMLElement).getByRole("combobox")).toHaveTextContent("Data entry");
-    expect(within(ashaRow as HTMLElement).getByText(/Records transactions/)).toBeVisible();
     // No raw ids or codes are shown.
     expect(screen.queryByText(/COMPANY_OWNER|DATA_ENTRY|m-asha|u-2/)).not.toBeInTheDocument();
   });
@@ -299,7 +295,7 @@ describe("invite links", () => {
     const input = (await within(dialog).findByLabelText("Invite link")) as HTMLInputElement;
     expect(input.readOnly).toBe(true);
     expect(input.value).toBe(`${window.location.origin}/app/join?token=${TOKEN}`);
-    expect(within(dialog).getByText("This link works once and is shown only now.")).toBeVisible();
+    expect(within(dialog).getByText("Shown once. Single use.")).toBeVisible();
     expect(world.calls).toContainEqual({
       method: "POST",
       path: "/api/v2/finance/identity/invite-links",
@@ -398,9 +394,22 @@ describe("invite links", () => {
     );
   });
 
-  it("shows a quiet empty state when there are no links", async () => {
+  it("shows nothing about links until there is one", async () => {
     mount();
-    expect(await screen.findByText("No invite links yet.")).toBeVisible();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Invite someone" })).toBeEnabled(),
+    );
+    expect(screen.queryByText("Invite links")).not.toBeInTheDocument();
+    expect(screen.queryByText("No invite links yet.")).not.toBeInTheDocument();
+  });
+
+  it("keeps links that were used or ended behind one disclosure", async () => {
+    const user = userEvent.setup();
+    world.links = [LINK({ id: "l-2", status: "ACCEPTED", note: "Old link" })];
+    mount();
+    expect(screen.queryByRole("list", { name: "Invite links" })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Invite links" }));
+    expect(await screen.findByRole("list", { name: "Invite links" })).toBeVisible();
   });
 
   it("shows a revoke failure inline", async () => {

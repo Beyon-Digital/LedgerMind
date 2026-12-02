@@ -1,75 +1,60 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Button, EmptyState, Icon, Illustration, Spinner } from "@finops/ui";
-import { Button as SpecButton } from "@finops/ui/primitives";
-import { AIConversation, AIUX_ACTIONS, type AiuxAction, type ContextEntity } from "@finops/ui/aiux";
+import { History, LoaderCircle, Settings2, ShieldCheck, SquarePen } from "lucide-react";
+import { PageHeader } from "@finops/ui";
+import {
+  Confirmation,
+  ConfirmationActions,
+  ConfirmationTitle,
+  Marker,
+  MarkerContent,
+  MarkerIcon,
+} from "@finops/ui/ai-elements";
+import { Button, InlineError, Skeleton } from "@finops/ui/primitives";
 import { rawUpload, triggerMessageText } from "@finops/api-client";
 import {
   useCancelRun,
   useCopilotConversation,
+  useMessageFeedback,
   useCopilotModels,
   useCopilotRun,
   useResolveProposal,
   useRunEvents,
   TERMINAL_RUN_STATUSES,
 } from "../../lib/copilot-hooks";
-import { copilotApi, type ConversationDetail, type RunMode } from "../../lib/copilot-api";
-import { Link, navigate } from "../../lib/router";
+import {
+  copilotApi,
+  isInsufficientCredits,
+  type ConversationDetail,
+  type RunMode,
+} from "../../lib/copilot-api";
+import { navigate } from "../../lib/router";
 import { workspaceKeys } from "../../lib/query";
 import { activeTenantId } from "../../lib/active-workspace";
 import { usePrimaryBook } from "../../lib/finance";
 import { queryError } from "../../lib/ui-hooks";
-import {
-  lmAiuxTheme,
-  messageText,
-  pendingProposalId,
-  toSnapshot,
-  useCopilotAiuxSession,
-} from "./aiux";
 import { contextRefOf, type RecordRef } from "../../app/copilot-record";
+import { HeaderAction } from "../../app/HeaderAction";
 import { addDocument } from "./addDocument";
 import { screenFiles } from "./attachmentRules";
 import { CopilotComposer } from "./CopilotComposer";
+import { CreditsIndicator } from "./CreditsIndicator";
+import { OUT_OF_CREDITS_TEXT } from "./creditWords";
+import { DEFAULT_MODE, readMode, saveMode } from "./chatMode";
+import { CopilotGreeting, CopilotSuggestions } from "./CopilotWelcome";
+import { ProposalEntryCard } from "./ProposalEntry";
+import { ProposalSummary } from "./ProposalSummary";
 import { MAX_REFERENCES } from "./ReferencePicker";
+import { Thread } from "./Thread";
+import { messageText, pendingProposalId, toolTitle, toThread } from "./thread-model";
+import { useFileDrop } from "./useFileDrop";
+import { pendingProposal as proposalOf, useProposalDetails } from "./useProposalDetails";
 import {
   CONNECTION_NOTICE_ID,
   CopilotConnectionNotice,
   copilotConnection,
   sendBlockedByConnection,
 } from "./CopilotConnectionNotice";
-import "./ask-studio.css";
-
-const PROMPTS = [
-  {
-    icon: "tasks" as const,
-    title: "What needs attention?",
-    detail: "Decisions, missing records and the next step",
-    mode: "ask" as const,
-    prompt: "What needs my attention today? Show the records and the next step.",
-  },
-  {
-    icon: "money-in" as const,
-    title: "Who owes me money?",
-    detail: "Trace open invoices to their source",
-    mode: "analyze" as const,
-    prompt: "Who owes me money right now? Show overdue invoices and their source records.",
-  },
-  {
-    icon: "money-out" as const,
-    title: "Understand my spending",
-    detail: "Review the bills behind this month’s costs",
-    mode: "analyze" as const,
-    prompt: "Help me understand my spending this month, using my bills and expense records.",
-  },
-  {
-    icon: "tax" as const,
-    title: "Get ready for tax",
-    detail: "Check your tax profile and missing records",
-    mode: "ask" as const,
-    prompt:
-      "Help me prepare for tax. Check my configured country and tax profile, identify missing information, and show the records I need to review.",
-  },
-];
 
 /** What Copilot is asked when a document is added: read it and prepare the entry. */
 const DOCUMENT_PROMPT = "Read this document and prepare the entry for my review.";
@@ -77,6 +62,9 @@ const DOCUMENT_PROMPT = "Read this document and prepare the entry for my review.
 /** The agent profile a document run executes under: it may draft a bill from the
  * document, and every draft waits for a person. */
 const DOCUMENT_PROFILE = "agent.ap_specialist";
+/** What an Agent-mode chat runs under unless a document set a desk: the profile
+ * that carries the tools Copilot may stage for a person to approve. */
+const AGENT_PROFILE = "agent.copilot";
 
 /** What a person reads when the server could not open the record in context. */
 const CONTEXT_REFUSED =
@@ -91,8 +79,6 @@ interface SendOptions {
   /** Carry the record in context; a document hand-off does not. */
   withContext?: boolean;
 }
-
-type UploadFile = { name: string; mimeType?: string; file?: File };
 
 export interface CopilotPanelProps {
   tenant: string;
@@ -137,7 +123,9 @@ export function CopilotPanel({
   const connection = copilotConnection(models);
   const sendBlocked = sendBlockedByConnection(connection);
   const [draft, setDraft] = useState(initialPrompt);
-  const [mode, setMode] = useState<RunMode>("ask");
+  const [mode, setModeState] = useState<RunMode>(
+    () => readMode(tenant, conversationId)?.mode ?? DEFAULT_MODE,
+  );
   const [modelId, setModelId] = useState("");
   const activeModel =
     availableModels.find((model) => model.model_id === modelId) ??
@@ -148,6 +136,9 @@ export function CopilotPanel({
   const [canRetryMessage, setCanRetryMessage] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [pendingRunId, setPendingRunId] = useState<string | null>(null);
+  // A retry in flight: the answer it replaces is left out of the thread until
+  // the new one is stored (or the run ends without one).
+  const [retry, setRetry] = useState<{ replaced: string; by: string } | null>(null);
   const [attachments, setAttachments] = useState<
     { id: string; name: string; sizeBytes?: number }[]
   >([]);
@@ -190,6 +181,35 @@ export function CopilotPanel({
     stream.terminal || !!(run.data?.run?.status && TERMINAL_RUN_STATUSES.has(run.data.run.status));
   const running = !!liveRunId && !settled;
   const pendingProposal = settled ? null : pendingProposalId(stream.events);
+  const proposal = useMemo(
+    () => (settled ? null : proposalOf(stream.events)),
+    [settled, stream.events],
+  );
+  const proposed = useProposalDetails(
+    proposal,
+    conversation.data,
+    liveRunId,
+    () => void conversation.refetch(),
+  );
+
+  // A returning chat opens in the mode it was left in.
+  const loadedRun = run.data?.run;
+  const loadedRunId = loadedRun?.id;
+  const loadedMode = loadedRun?.mode;
+  useEffect(() => {
+    if (!conversationId || !loadedRunId || !loadedMode) return;
+    const saved = readMode(tenant, conversationId);
+    if (saved?.afterRun === loadedRunId) {
+      setModeState(saved.mode);
+      return;
+    }
+    setModeState(loadedMode);
+    saveMode(tenant, conversationId, { mode: loadedMode, afterRun: loadedRunId });
+  }, [tenant, conversationId, loadedRunId, loadedMode]);
+  const setMode = (next: RunMode) => {
+    setModeState(next);
+    if (conversationId) saveMode(tenant, conversationId, { mode: next, afterRun: liveRunId });
+  };
   useEffect(() => {
     if (!settled || !conversationId) return;
     void queryClient.invalidateQueries({
@@ -198,9 +218,39 @@ export function CopilotPanel({
     void queryClient.invalidateQueries({ queryKey: workspaceKeys.copilotConversations(tenant) });
   }, [settled, conversationId, tenant, queryClient]);
 
+  // What a run used is known when it ends; its answer and the balance follow.
+  const sawRunning = useRef(false);
+  useEffect(() => {
+    if (running) {
+      sawRunning.current = true;
+      return;
+    }
+    if (!settled || !sawRunning.current || !liveRunId) return;
+    sawRunning.current = false;
+    void queryClient.invalidateQueries({ queryKey: workspaceKeys.copilotCredits(tenant) });
+    void queryClient.invalidateQueries({ queryKey: workspaceKeys.copilotRun(liveRunId, tenant) });
+  }, [running, settled, liveRunId, tenant, queryClient]);
+  useEffect(() => {
+    if (!retry) return;
+    const status = run.data?.run?.id === retry.by ? run.data.run.status : undefined;
+    const answered = messages.some(
+      (message) => message.run_id === retry.by && message.role === "assistant",
+    );
+    if (answered || (status && TERMINAL_RUN_STATUSES.has(status) && status !== "completed"))
+      setRetry(null);
+  }, [retry, run.data, messages]);
+  const refreshCredits = () =>
+    void queryClient.invalidateQueries({ queryKey: workspaceKeys.copilotCredits(tenant) });
+  const feedback = useMessageFeedback(conversationId ?? createdId.current);
+
   const sendNow = async (options: SendOptions = {}): Promise<boolean> => {
     const fromDraft = options.message === undefined;
-    const message = (options.message ?? draft).trim();
+    // A document with no message of the person's own is read with a plain instruction.
+    const message =
+      (options.message ?? draft).trim() ||
+      (options.message === undefined && documentProfile && attachments.length > 0
+        ? DOCUMENT_PROMPT
+        : "");
     if (
       !message ||
       inFlight.current ||
@@ -218,9 +268,11 @@ export function CopilotPanel({
     setCanRetryMessage(false);
     const attachmentIds = options.attachmentIds ?? attachments.map((attachment) => attachment.id);
     const runMode = options.mode ?? mode;
-    // A document added from the menu is read under the payables profile, which
-    // exists only in Act mode.
-    const profile = options.profile ?? (runMode === "act" ? documentProfile : undefined);
+    // A document added from the menu is read under the payables profile; every
+    // other Agent-mode run uses the general Copilot profile. Profiles exist only
+    // in Act mode.
+    const profile =
+      options.profile ?? (runMode === "act" ? (documentProfile ?? AGENT_PROFILE) : undefined);
     const contextRefs = [
       ...(context && options.withContext !== false ? [contextRefOf(context)] : []),
       ...(options.withContext === false ? [] : references.map(contextRefOf)),
@@ -306,6 +358,12 @@ export function CopilotPanel({
         queryKey: workspaceKeys.copilotConversation(selectedId, tenant),
       });
       void queryClient.invalidateQueries({ queryKey: workspaceKeys.copilotConversations(tenant) });
+      // The composer's own mode stays with the chat, also past a message the
+      // panel sent in another one.
+      saveMode(tenant, selectedId, {
+        mode: options.message === undefined ? runMode : mode,
+        afterRun: started.id,
+      });
       setPendingRunId(started.id);
       // What the person typed stays when the panel sent a message of its own.
       if (fromDraft) {
@@ -320,9 +378,15 @@ export function CopilotPanel({
       return true;
     } catch (error) {
       if (stillCurrent() && !controller.signal.aborted) {
-        const reason = queryError(error);
-        setSendError(reason.includes("context not found") ? CONTEXT_REFUSED : reason);
-        setCanRetryMessage(true);
+        if (isInsufficientCredits(error)) {
+          // The draft stays; sending again would be refused the same way.
+          setSendError(OUT_OF_CREDITS_TEXT);
+          refreshCredits();
+        } else {
+          const reason = queryError(error);
+          setSendError(reason.includes("context not found") ? CONTEXT_REFUSED : reason);
+          setCanRetryMessage(true);
+        }
       }
       return false;
     } finally {
@@ -331,28 +395,68 @@ export function CopilotPanel({
     }
   };
 
-  const attach = async (files: readonly UploadFile[]) => {
-    const uploadable = files.filter((file) => file.file);
-    if (!uploadable.length || uploading || inFlight.current) return;
+  /** Run the last answer again. The new run streams in like a sent message. */
+  const retryReply = async (runId: string) => {
+    const threadId = conversationId ?? createdId.current;
+    if (
+      !threadId ||
+      inFlight.current ||
+      uploading ||
+      running ||
+      conversation.isLoading ||
+      conversation.error ||
+      sendBlocked
+    )
+      return;
+    inFlight.current = true;
+    setSubmitting(true);
+    setSendError("");
+    setNotice("");
+    setCanRetryMessage(false);
+    const controller = new AbortController();
+    requestController.current = controller;
+    try {
+      const { run: started } = await copilotApi.retryRun(runId, { signal: controller.signal });
+      if (!stillCurrent()) return;
+      queryClient.setQueryData(workspaceKeys.copilotRun(started.id, tenant), { run: started });
+      void queryClient.invalidateQueries({
+        queryKey: workspaceKeys.copilotConversation(threadId, tenant),
+      });
+      void queryClient.invalidateQueries({ queryKey: workspaceKeys.copilotConversations(tenant) });
+      saveMode(tenant, threadId, { mode, afterRun: started.id });
+      setRetry({ replaced: runId, by: started.id });
+      setPendingRunId(started.id);
+    } catch (error) {
+      if (stillCurrent() && !controller.signal.aborted) {
+        if (isInsufficientCredits(error)) {
+          setSendError(OUT_OF_CREDITS_TEXT);
+          refreshCredits();
+        } else {
+          setSendError(queryError(error));
+        }
+      }
+    } finally {
+      inFlight.current = false;
+      if (stillCurrent()) setSubmitting(false);
+    }
+  };
+
+  const attach = async (files: readonly File[]) => {
+    if (!files.length || uploading || inFlight.current) return;
     setSendError("");
     setCanRetryMessage(false);
     // Say no before uploading anything the selected model cannot use, so a
     // refused file never reaches the vault.
-    const { accepted, refusals } = screenFiles(
-      uploadable.map((file) => file.file as File),
-      attachments.length,
-      activeModel,
-    );
+    const { accepted, refusals } = screenFiles([...files], attachments.length, activeModel);
     if (refusals.length) setSendError(refusals.join(" "));
-    const toUpload = uploadable.filter((file) => accepted.includes(file.file as File));
-    if (!toUpload.length) return;
+    if (!accepted.length) return;
     setUploading(true);
     const results = await Promise.allSettled(
-      toUpload.map((file) =>
+      accepted.map((file) =>
         rawUpload({
           name: file.name,
-          contentType: file.mimeType ?? file.file?.type ?? "application/octet-stream",
-          body: file.file!,
+          contentType: file.type || "application/octet-stream",
+          body: file,
         }),
       ),
     );
@@ -386,10 +490,9 @@ export function CopilotPanel({
    * Copilot (requirement 7.7). When the workspace's document trigger takes it (it
    * is subscribed to supplier bills, has budget today, and the extraction the
    * trigger waits for was queued), the document is with Copilot and nothing more
-   * starts, so it is never drafted twice. Otherwise an Act-mode run starts at once
-   * with the document attached under the payables profile; a run that cannot
-   * start, or a workspace whose trigger cannot be read, leaves the document
-   * attached and the request drafted for the person to send. */
+   * starts, so it is never drafted twice. Otherwise the document is attached in
+   * Act mode under the payables profile and left for the person to write their own
+   * message about it; with none written, Send uses a plain instruction to read it. */
   const addDocuments = async (files: readonly File[]) => {
     const file = files[0];
     if (!file || uploading || inFlight.current) return;
@@ -422,28 +525,14 @@ export function CopilotPanel({
         setNotice("The document is with Copilot. It will appear in Needs you when it is ready.");
         return;
       }
-      const handOver = () => {
-        setAttachments((previous) =>
-          previous.some((item) => item.id === attachment.id) ? previous : [...previous, attachment],
-        );
-        setDraft((previous) => (previous.trim() ? previous : DOCUMENT_PROMPT));
-        setMode("act");
-        setDocumentProfile(DOCUMENT_PROFILE);
-        inputRef.current?.focus();
-      };
-      if (trigger === null) {
-        handOver();
-        return;
-      }
-      setUploading(false);
-      const started = await sendNow({
-        message: DOCUMENT_PROMPT,
-        mode: "act",
-        profile: DOCUMENT_PROFILE,
-        attachmentIds: [attachment.id],
-        withContext: false,
-      });
-      if (!started && stillCurrent()) handOver();
+      // The document waits in the composer for the person's own message: nothing
+      // is sent, and nothing is written into the box for them.
+      setAttachments((previous) =>
+        previous.some((item) => item.id === attachment.id) ? previous : [...previous, attachment],
+      );
+      setMode("act");
+      setDocumentProfile(DOCUMENT_PROFILE);
+      inputRef.current?.focus();
     } catch (error) {
       if (stillCurrent()) setSendError(`The document could not be added. ${queryError(error)}`);
     } finally {
@@ -451,11 +540,13 @@ export function CopilotPanel({
     }
   };
 
-  const snapshot = useMemo(
+  const runCredits = useMemo(
+    () => new Map([[run.data?.run?.id ?? "", run.data?.run?.credits_charged]]),
+    [run.data],
+  );
+  const entries = useMemo(
     () =>
-      toSnapshot({
-        conversationId: conversationId ?? "new",
-        title: conversation.data?.conversation.title ?? "New conversation",
+      toThread({
         messages,
         liveRunId,
         runStatus: run.data?.run?.status,
@@ -463,188 +554,132 @@ export function CopilotPanel({
         streamEvents: stream.events,
         streamTerminal: stream.terminal,
         running,
-        pendingProposalId: null,
-        pendingAttachments: [],
         attachmentNames: attachmentNames.current,
-      }),
+        proposals: conversation.data?.proposals,
+        // The card with the decision buttons already shows this one.
+        hiddenProposalId: pendingProposal,
+        runCredits,
+      }).filter(
+        (entry) => !(retry && entry.kind === "assistant" && entry.runId === retry.replaced),
+      ),
     [
-      conversationId,
-      conversation.data,
+      retry,
+      runCredits,
       messages,
       liveRunId,
       run.data,
       stream.events,
       stream.terminal,
       running,
+      conversation.data?.proposals,
+      pendingProposal,
     ],
   );
-  const session = useCopilotAiuxSession(snapshot);
-  const onAction = (action: AiuxAction) => {
-    if (action.id === AIUX_ACTIONS.composerAttach) {
-      const files = action.payload?.files as ContextEntity["data"] as UploadFile[] | undefined;
-      void attach(files ?? []);
-    } else if (action.id === AIUX_ACTIONS.errorRetry) {
-      // The instruction an automatic run starts from is not something the person typed.
-      const lastUser = [...messages]
-        .reverse()
-        .find((message) => message.role === "user" && triggerMessageText(message.content) === null);
-      if (lastUser) {
-        setDraft(messageText(lastUser.content));
+  const drop = useFileDrop(
+    (files) => void attach(files),
+    !submitting && !uploading && !conversation.isLoading && !conversation.error,
+  );
+
+  /** Put the person's last message back in the box. The instruction an automatic
+   * run starts from is not something they typed, so it is never offered. */
+  const resendable = [...messages]
+    .reverse()
+    .find((message) => message.role === "user" && triggerMessageText(message.content) === null);
+  const resend = resendable
+    ? () => {
+        setDraft(messageText(resendable.content));
         inputRef.current?.focus();
       }
-    }
-  };
+    : undefined;
 
-  const noMessages = messages.length === 0 && !running && !submitting;
+  const empty = messages.length === 0 && !running && !submitting;
+  const docked = variant === "docked";
   const choosePrompt = (prompt: string, selectedMode: RunMode) => {
     setDraft(prompt);
     setMode(selectedMode);
     inputRef.current?.focus();
   };
-  const pageWelcome = (
-    <div className="lm-chat-welcome">
-      <div className="lm-chat-intro">
-        <div className="lm-chat-intro-copy">
-          <span className="lm-chat-intro-label">
-            <Icon name="ask" size={17} /> Your financial thinking partner
-          </span>
-          <h1>What can I help with?</h1>
-          <p>
-            Turn the details in your books into a clear next step. Ask a question, follow a source,
-            or prepare a decision.
-          </p>
-          <span className="lm-chat-advisory">
-            <Icon name="shield" size={15} /> You approve every change to your books.
-          </span>
-        </div>
-        <div className="lm-chat-intro-art" aria-hidden="true">
-          <Illustration name="ask" width={216} className="lm-chat-welcome-icon" />
-          <span>Clarity, with a paper trail.</span>
-        </div>
-      </div>
-      <div className="lm-chat-starters-heading">
-        <h2>A useful place to start</h2>
-        <span>Choose a question, then make it yours</span>
-      </div>
-      <div className="lm-chat-starters" role="group" aria-label="Suggested prompts">
-        {PROMPTS.map((prompt) => (
-          <button
-            type="button"
-            key={prompt.title}
-            onClick={() => choosePrompt(prompt.prompt, prompt.mode)}
-          >
-            <span className="lm-chat-starter-icon">
-              <Icon name={prompt.icon} size={22} />
-            </span>
-            <strong>{prompt.title}</strong>
-            <span className="lm-chat-starter-detail">{prompt.detail}</span>
-            <Icon name="arrow" size={15} className="lm-chat-starter-arrow" />
-          </button>
-        ))}
-      </div>
-      <div className="lm-chat-shortcuts">
-        <span>Working from a document?</span>
-        <Link href="/app/money/documents/new">
-          <Icon name="upload" size={15} />
-          Upload a receipt
-        </Link>
-        <Link href="/app/money/invoices/new">
-          <Icon name="plus" size={15} />
-          Create an invoice
-        </Link>
-        <Link href="/app/tools/tax">
-          <Icon name="document" size={15} />
-          Tax setup
-        </Link>
-      </div>
-    </div>
-  );
 
-  const dockedWelcome = (
-    <div className="flex flex-col gap-4 px-4 py-6">
-      <div className="flex flex-col gap-1">
-        <h2 className="text-xl font-semibold text-text">What can I help with?</h2>
-        <p className="text-sm text-text-2">
-          Ask about your books, or add a document and I will prepare it for your review.
-        </p>
-      </div>
-      <div role="group" aria-label="Suggested prompts" className="flex flex-col gap-1">
-        {PROMPTS.map((prompt) => (
-          <SpecButton
-            key={prompt.title}
-            variant="ghost"
-            className="h-auto justify-start py-2 text-left"
-            onClick={() => choosePrompt(prompt.prompt, prompt.mode)}
-          >
-            <span className="flex flex-col items-start">
-              <span>{prompt.title}</span>
-              <span className="text-xs font-normal text-text-3">{prompt.detail}</span>
-            </span>
-          </SpecButton>
-        ))}
-      </div>
-    </div>
-  );
-  const emptyState = variant === "docked" ? dockedWelcome : pageWelcome;
-
-  const composer = (
-    <div className="lm-composer-dock">
+  const threadFooter = running ? (
+    <div className="flex flex-col gap-3">
       {pendingProposal && liveRunId ? (
-        <section className="lm-chat-review" aria-label="Change waiting for review">
-          <div>
-            <Icon name="shield" size={18} />
-            <strong>Review before anything changes</strong>
-            <p>Copilot prepared a proposal. Check its details before you approve.</p>
-          </div>
-          <Button
-            size="sm"
-            onClick={() => navigate(`/app/ask/proposal?run=${encodeURIComponent(liveRunId)}`)}
-          >
-            Review proposed change
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={proposals.reject.isPending}
-            onClick={() => proposals.reject.mutate(pendingProposal)}
-          >
-            Reject
-          </Button>
-        </section>
+        <Confirmation aria-label="Change waiting for review">
+          <ConfirmationTitle>
+            <ShieldCheck aria-hidden="true" className="size-4 shrink-0 stroke-icon" />
+            {proposed.view?.headline ??
+              (proposal ? toolTitle(proposal.tool) : "Change waiting for review")}
+          </ConfirmationTitle>
+          {proposed.view ? <ProposalSummary view={proposed.view} /> : null}
+          {proposed.problem ? <InlineError message={proposed.problem} /> : null}
+          <ConfirmationActions>
+            <Button
+              variant="primary"
+              onClick={() => navigate(`/app/ask/proposal?run=${encodeURIComponent(liveRunId)}`)}
+            >
+              Review proposed change
+            </Button>
+            <Button
+              variant="ghost"
+              disabled={proposals.reject.isPending}
+              onClick={() => proposals.reject.mutate(pendingProposal)}
+            >
+              Reject
+            </Button>
+          </ConfirmationActions>
+        </Confirmation>
       ) : null}
+      {/* The card above already says it waits for a review. */}
+      <Marker role="status" className={pendingProposal ? "lm-sr-only" : undefined}>
+        {run.data?.run?.status === "awaiting_approval" ? null : (
+          <MarkerIcon>
+            <LoaderCircle className="motion-spin" />
+          </MarkerIcon>
+        )}
+        <MarkerContent>
+          {run.data?.run?.status === "awaiting_approval"
+            ? "Waiting for your review"
+            : "Copilot is working"}
+          {run.data?.run?.model_id ? (
+            <span className="text-text-3"> · {run.data.run.model_id}</span>
+          ) : null}
+        </MarkerContent>
+      </Marker>
+    </div>
+  ) : null;
+
+  const notices = (
+    <>
       {run.error ? (
-        <div className="lm-chat-notice" role="alert">
-          The response status could not load.{" "}
-          <button type="button" className="fu-link" onClick={() => void run.refetch()}>
-            Check status
-          </button>
-        </div>
+        <InlineError
+          message="The response status could not load."
+          action={
+            <Button size="compact" onClick={() => void run.refetch()}>
+              Check status
+            </Button>
+          }
+        />
       ) : null}
       {stream.error && running ? (
-        <div className="lm-chat-notice" role="status">
-          Reconnecting to the response. You can keep this conversation open.
-        </div>
+        <p role="status" className="text-sm text-text-2">
+          Reconnecting to the response.
+        </p>
       ) : null}
       {cancelRun.data?.writeInProgress ? (
-        <div className="lm-chat-notice" role="status">
+        <p role="status" className="text-sm text-text-2">
           An approved change is already in progress. Copilot will stop when that change settles.
-        </div>
+        </p>
       ) : null}
       {sendError || cancelRun.error || proposals.reject.error ? (
-        <div className="lm-chat-notice lm-chat-notice--error" role="alert">
-          {sendError || queryError(cancelRun.error ?? proposals.reject.error)}
+        <div role="alert" className="flex flex-col items-start gap-2 text-sm text-danger">
+          <span>{sendError || queryError(cancelRun.error ?? proposals.reject.error)}</span>
           {canRetryMessage ? (
-            <div className="lm-chat-retry">
-              <span>Your message and attachments are kept here.</span>
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={submitting || running || sendBlocked}
-                onClick={() => void sendNow()}
-              >
-                Try sending again
-              </Button>
-            </div>
+            <Button
+              size="compact"
+              disabled={submitting || running || sendBlocked}
+              onClick={() => void sendNow()}
+            >
+              Try sending again
+            </Button>
           ) : null}
         </div>
       ) : null}
@@ -654,121 +689,154 @@ export function CopilotPanel({
         onRetry={() => void models.refetch()}
       />
       {uploading ? (
-        <div className="lm-chat-notice" role="status">
+        <p role="status" className="text-sm text-text-2">
           Uploading files…
-        </div>
+        </p>
       ) : null}
       {notice ? (
-        <div className="lm-chat-notice" role="status">
+        <p role="status" className="text-sm text-text-2">
           {notice}
-        </div>
+        </p>
       ) : null}
-      {running ? (
-        <div className="lm-chat-progress" role="status">
-          <span className="lm-progress-dot" />
-          {run.data?.run?.status === "awaiting_approval"
-            ? "Waiting for your review"
-            : "Copilot is working"}
-          {run.data?.run?.model_id ? <span>{run.data.run.model_id}</span> : null}
-        </div>
-      ) : null}
-      <CopilotComposer
-        text={draft}
-        onTextChange={setDraft}
-        inputRef={inputRef}
-        mode={mode}
-        onModeChange={setMode}
-        modelId={modelId}
-        onModelChange={setModelId}
-        models={availableModels}
-        busy={submitting}
-        running={running}
-        disabled={!!conversation.error || conversation.isLoading}
-        sendDisabled={sendBlocked}
-        sendDisabledReasonId={CONNECTION_NOTICE_ID}
-        uploading={uploading}
-        stopPending={cancelRun.isPending}
-        attachments={attachments}
-        onAttach={(files) =>
-          void attach(files.map((file) => ({ name: file.name, mimeType: file.type, file })))
-        }
-        onAddDocument={(files) => void addDocuments(files)}
-        context={context}
-        onRemoveContext={onRemoveContext}
-        references={references}
-        onAddReference={(record) =>
-          setReferences((previous) =>
-            previous.length >= MAX_REFERENCES ||
-            previous.some((item) => item.kind === record.kind && item.id === record.id)
-              ? previous
-              : [...previous, record],
-          )
-        }
-        onRemoveReference={(record) =>
-          setReferences((previous) =>
-            previous.filter((item) => !(item.kind === record.kind && item.id === record.id)),
-          )
-        }
-        onRemoveAttachment={(id) =>
-          setAttachments((previous) => previous.filter((file) => file.id !== id))
-        }
-        onSubmit={() => void sendNow()}
-        onStop={() => cancelRun.mutate()}
-      />
-      <p className="lm-composer-note">
-        <Icon name="shield" size={12} />
-        {mode === "act"
-          ? "Review and approve each proposed change before it runs."
-          : "Ask and Analyze read your records. Changes always need your approval."}
-      </p>
-    </div>
+    </>
+  );
+
+  const composer = (
+    <CopilotComposer
+      text={draft}
+      onTextChange={setDraft}
+      inputRef={inputRef}
+      mode={mode}
+      onModeChange={setMode}
+      modelId={modelId}
+      onModelChange={setModelId}
+      models={availableModels}
+      busy={submitting}
+      running={running}
+      disabled={!!conversation.error || conversation.isLoading}
+      sendDisabled={sendBlocked}
+      documentReady={!!documentProfile && attachments.length > 0}
+      sendDisabledReasonId={CONNECTION_NOTICE_ID}
+      uploading={uploading}
+      stopPending={cancelRun.isPending}
+      attachments={attachments}
+      onAttach={(files) => void attach(files)}
+      onAddDocument={(files) => void addDocuments(files)}
+      context={context}
+      onRemoveContext={onRemoveContext}
+      references={references}
+      onAddReference={(record) =>
+        setReferences((previous) =>
+          previous.length >= MAX_REFERENCES ||
+          previous.some((item) => item.kind === record.kind && item.id === record.id)
+            ? previous
+            : [...previous, record],
+        )
+      }
+      onRemoveReference={(record) =>
+        setReferences((previous) =>
+          previous.filter((item) => !(item.kind === record.kind && item.id === record.id)),
+        )
+      }
+      onRemoveAttachment={(id) =>
+        setAttachments((previous) => previous.filter((file) => file.id !== id))
+      }
+      onSubmit={() => void sendNow()}
+      onStop={() => cancelRun.mutate()}
+    />
   );
 
   return (
     <section
-      className={`lm-chat-workspace lm-chat-studio${noMessages ? " lm-chat-workspace--empty" : ""}`}
       aria-label="Copilot workspace"
+      className="font-spec relative flex h-full min-h-0 flex-1 flex-col bg-bg text-text"
+      {...drop.props}
     >
-      {conversationId && variant === "page" ? (
-        <div className="lm-chat-context">
-          <div className="lm-chat-thread-label">
-            <Icon name="ask" size={17} />
-            <h1>{conversation.data?.conversation.title ?? "Conversation"}</h1>
-          </div>
-          <Link href="/app/ask">
-            New chat <Icon name="plus" size={15} />
-          </Link>
-        </div>
-      ) : null}
-      {conversation.isLoading && conversationId ? (
-        <div className="lm-chat-loading" role="status">
-          <Spinner />
-          Loading conversation…
-        </div>
-      ) : conversation.error ? (
-        <EmptyState
-          title="Conversation unavailable"
-          body={queryError(conversation.error)}
-          action={
-            <Button variant="secondary" onClick={() => void conversation.refetch()}>
-              Try again
-            </Button>
+      {docked ? null : (
+        <PageHeader
+          className="px-4"
+          title={
+            conversationId ? (conversation.data?.conversation.title ?? "Conversation") : "Copilot"
+          }
+          actions={
+            <>
+              <CreditsIndicator />
+              <HeaderAction icon={History} label="History" href="/app/ask/history" />
+              <HeaderAction icon={Settings2} label="AI settings" href="/app/ask/settings" />
+              {conversationId ? (
+                <HeaderAction icon={SquarePen} label="New chat" href="/app/ask" />
+              ) : null}
+            </>
           }
         />
-      ) : (
-        <div className="lm-aiux-host">
-          <AIConversation
-            session={session}
-            theme={lmAiuxTheme}
-            mode="embedded"
-            header={null}
-            composer={composer}
-            emptyState={emptyState}
-            capabilities={[{ id: "files.upload", enabled: !submitting && !uploading }]}
-            onAction={onAction}
-          />
-        </div>
       )}
+      {conversation.isLoading && conversationId ? (
+        <div role="status" className="mx-auto flex w-full max-w-reading flex-col gap-3 px-4 py-6">
+          <span className="lm-sr-only">Loading conversation…</span>
+          <Skeleton className="h-10" />
+          <Skeleton className="h-16" />
+        </div>
+      ) : conversation.error ? (
+        <div className="mx-auto flex w-full max-w-reading flex-col items-start gap-3 px-4 py-6">
+          <h2 className="text-xl font-semibold">Conversation unavailable</h2>
+          <p className="text-sm text-text-2">{queryError(conversation.error)}</p>
+          <Button onClick={() => void conversation.refetch()}>Try again</Button>
+        </div>
+      ) : (
+        // The composer keeps one place in the tree, so it is not remounted (and
+        // does not lose focus) when the first message turns a greeting into a thread.
+        <>
+          <div
+            className={
+              empty
+                ? "flex min-h-0 flex-1 flex-col justify-end overflow-y-auto px-4 pb-6"
+                : "min-h-0 flex-1"
+            }
+          >
+            {empty ? (
+              <CopilotGreeting docked={docked} />
+            ) : (
+              <Thread
+                entries={entries}
+                busy={running}
+                onResend={resend}
+                footer={threadFooter}
+                actions={{
+                  title: conversation.data?.conversation.title ?? "Copilot answer",
+                  conversationId: conversationId ?? createdId.current,
+                  feedback: conversation.data?.feedback,
+                  onRate: feedback.setRating,
+                  onRetry: (runId) => void retryReply(runId),
+                  retryDisabled: submitting || sendBlocked,
+                }}
+                renderProposal={(proposal) => (
+                  <ProposalEntryCard
+                    proposal={proposal}
+                    conversation={conversation.data}
+                    refresh={() => void conversation.refetch()}
+                  />
+                )}
+              />
+            )}
+          </div>
+          <div className="mx-auto flex w-full max-w-reading flex-col gap-2 px-4 pb-3">
+            {notices}
+            {composer}
+          </div>
+          {empty ? (
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-6">
+              <div className="mx-auto w-full max-w-reading">
+                <CopilotSuggestions docked={docked} onChoose={choosePrompt} />
+              </div>
+            </div>
+          ) : null}
+        </>
+      )}
+      {drop.active ? (
+        <div className="pointer-events-none absolute inset-2 flex items-center justify-center rounded-lg border border-accent bg-surface text-sm font-medium">
+          Drop files to attach
+        </div>
+      ) : null}
     </section>
   );
 }

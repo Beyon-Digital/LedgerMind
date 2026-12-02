@@ -9,8 +9,10 @@
 //! Route: `/app/money/payments/sent?intent=<id>`.
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { CircleCheck } from "lucide-react";
 import { Badge, Button, Divider, Kv, PageHeader, RecordRow, Spinner, Text } from "@finops/ui";
 
+import { HeaderAction } from "../../app/HeaderAction";
 import { navigate } from "../../lib/router";
 import { workspaceKeys } from "../../lib/query";
 import { Card, EmptyState as SharedEmpty, ErrorState } from "../common/States";
@@ -73,7 +75,6 @@ export function PaymentSentPage(): React.JSX.Element {
         <Card>
           <SharedEmpty
             title="No payment selected"
-            body="Open a released payment from the payments list."
             action={
               <Button size="sm" onClick={() => navigate("/app/tools/payments")}>
                 Open payments
@@ -127,12 +128,12 @@ export function PaymentSentPage(): React.JSX.Element {
         }
         actions={
           settled && paymentId ? (
-            <Button
-              size="md"
+            <HeaderAction
+              icon={CircleCheck}
+              label="View settled payment"
+              primary
               onClick={() => navigate(`/app/money/payments/settled?intent=${intentId}`)}
-            >
-              View settled payment
-            </Button>
+            />
           ) : undefined
         }
       />
@@ -154,16 +155,14 @@ export function PaymentSentPage(): React.JSX.Element {
               <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 12 }}>
                 <Spinner />
                 <Text variant="body" color="secondary">
-                  The provider has it — we&apos;re watching for the bank&apos;s settlement. This
-                  page updates itself; nothing needs resubmitting.
+                  Don&apos;t resubmit while the bank settles.
                 </Text>
               </div>
             ) : null}
             {failed ? (
               <Text variant="body" color="secondary" style={{ display: "block", marginTop: 12 }}>
                 The provider reports {dispatch?.state?.toLowerCase()}. The recorded payment is
-                unchanged — corrections happen from the settled-payment record, not by retrying this
-                dispatch.
+                unchanged; don&apos;t retry this dispatch.
               </Text>
             ) : null}
             <Divider style={{ margin: "14px 0" }} />

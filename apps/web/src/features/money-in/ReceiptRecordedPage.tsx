@@ -5,7 +5,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 
-import { Button, DataCard, ErrorState, PageHeader, Surface, Text } from "@finops/ui";
+import { Button, DataCard, ErrorState, PageHeader, Text } from "@finops/ui";
 import { Button as ActionButton, InlineError } from "@finops/ui/primitives";
 
 import { navigate } from "../../lib/router";
@@ -15,7 +15,7 @@ import { getSettlementDetail, listCommercialContacts } from "./api";
 import { getPaymentBySettlement } from "./invoice-changes";
 import { isZeroMoney } from "./model";
 import { ReverseReceiptDialog } from "./ReverseReceiptDialog";
-import { LaneLoading, LaneNotice, Money, partyName, StatusPill } from "./shared";
+import { LaneLoading, Money, partyName, StatusPill } from "./shared";
 
 export function ReceiptRecordedPage({
   tenant,
@@ -46,7 +46,7 @@ export function ReceiptRecordedPage({
     return (
       <div className="lm-page">
         <PageHeader title="Receipt recorded" />
-        <LaneLoading label="Reading back the settlement…" />
+        <LaneLoading />
       </div>
     );
   }
@@ -139,22 +139,6 @@ export function ReceiptRecordedPage({
         </DataCard>
       ) : null}
 
-      <Surface tone="secondary" radius="md" style={{ padding: "12px 14px" }}>
-        <Text variant="small" color="secondary">
-          {reversed
-            ? "This receipt has been reversed. The invoices it paid are owed again."
-            : "The receipt is booked and applied. Nothing is sent to the customer, and the bank feed match happens separately in Banking."}
-        </Text>
-      </Surface>
-
-      <LaneNotice tone="accent">
-        Bank matching lives in the Banking workspace —{" "}
-        <button type="button" className="fu-link" onClick={() => navigate("/app/banking")}>
-          open Banking to match this transfer
-        </button>
-        .
-      </LaneNotice>
-
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
         <Button icon="check" onClick={() => navigate("/app/money/incoming")}>
           Done
@@ -165,6 +149,9 @@ export function ReceiptRecordedPage({
           onClick={() => navigate("/app/money/receipts/new")}
         >
           Record another
+        </Button>
+        <Button variant="ghost" icon="link" onClick={() => navigate("/app/banking")}>
+          Match bank transfer
         </Button>
         {payment && !reversed && payment.payment_id && reverseBook ? (
           <ReverseReceiptDialog

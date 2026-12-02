@@ -29,9 +29,12 @@ export function SegmentedControl({ className, style, children, ...props }: Segme
   return (
     <div
       role="tablist"
-      className={cn("fu-reset", className)}
+      className={cn("fu-reset fu-segmented", className)}
       style={{
         display: "inline-flex",
+        // On a narrow screen the row scrolls inside itself, not the page.
+        maxWidth: "100%",
+        overflowX: "auto",
         alignItems: "center",
         gap: 2,
         height: 40,

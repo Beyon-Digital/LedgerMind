@@ -6,9 +6,11 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { ArrowLeftRight, Gauge, PackagePlus, Warehouse } from "lucide-react";
 
 import { Badge, Select } from "@finops/ui";
-import { Button, EmptyState, EntityPicker, Field } from "@finops/ui/primitives";
+import { Disclosure, EmptyState, EntityPicker, Field } from "@finops/ui/primitives";
+import { HeaderAction, HeaderOverflow } from "../../app/HeaderAction";
 import { stale, workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
@@ -106,22 +108,22 @@ export function InventoryPage(): React.JSX.Element {
   return (
     <Workbench
       title="Stock and costs"
-      subtitle="On-hand quantities, movements, and valuation — by item and warehouse."
       actions={
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="ghost" onClick={() => navigate(TURNAROUND_PATH)}>
-            Turnaround
-          </Button>
-          <Button variant="ghost" onClick={() => navigate(WAREHOUSES_PATH)}>
-            Warehouses
-          </Button>
-          <Button variant="secondary" onClick={() => setDialog("move")}>
-            Move stock
-          </Button>
-          <Button variant="primary" onClick={() => setDialog("receive")}>
-            Receive stock
-          </Button>
-        </div>
+        <>
+          <HeaderOverflow
+            actions={[
+              { icon: Gauge, label: "Turnaround", onClick: () => navigate(TURNAROUND_PATH) },
+              { icon: Warehouse, label: "Warehouses", onClick: () => navigate(WAREHOUSES_PATH) },
+              { icon: ArrowLeftRight, label: "Move stock", onClick: () => setDialog("move") },
+            ]}
+          />
+          <HeaderAction
+            icon={PackagePlus}
+            label="Receive stock"
+            primary
+            onClick={() => setDialog("receive")}
+          />
+        </>
       }
       scope={
         <>
@@ -142,25 +144,20 @@ export function InventoryPage(): React.JSX.Element {
     >
       {notice ? <MovementNotice message={notice} onDismiss={() => setNotice(null)} /> : null}
       {policy ? (
-        <FactGrid
-          facts={[
-            { label: "Costing method", value: titleCase(policy.method) },
-            { label: "Effective from", value: fmtDate(policy.effective_from) },
-            { label: "Version", value: String(policy.version) },
-          ]}
-        />
+        <Disclosure summary={`Costing: ${titleCase(policy.method)}`}>
+          <FactGrid
+            facts={[
+              { label: "Costing method", value: titleCase(policy.method) },
+              { label: "Effective from", value: fmtDate(policy.effective_from) },
+              { label: "Version", value: String(policy.version) },
+            ]}
+          />
+        </Disclosure>
       ) : null}
       {tab === "items" ? <ItemsList /> : null}
       {tab !== "items" ? (
         <div className="max-w-sm">
-          <Field
-            label="Item"
-            help={
-              tab === "movements"
-                ? "Movements are listed one item at a time."
-                : "Leave empty to include every item."
-            }
-          >
+          <Field label="Item">
             {(control) => (
               <EntityPicker<ItemChoice>
                 {...control}
@@ -179,7 +176,6 @@ export function InventoryPage(): React.JSX.Element {
       {tab === "balances" ? (
         <TableCard<StockBalanceRow>
           title="On hand"
-          subtitle="Physical and reserved quantities per item/warehouse."
           columns={[
             { label: "Item", width: "2fr", render: (b) => itemName(names, b.item_id) },
             {
@@ -209,16 +205,12 @@ export function InventoryPage(): React.JSX.Element {
           error={balances.error ? queryError(balances.error) : null}
           onRetry={() => void balances.refetch()}
           emptyTitle="No stock balances"
-          emptyBody="Nothing on hand for this scope."
         />
       ) : null}
-      {tab === "movements" && itemId == null ? (
-        <EmptyState message="Choose an item above to see its movements." />
-      ) : null}
+      {tab === "movements" && itemId == null ? <EmptyState message="Choose an item." /> : null}
       {tab === "movements" && itemId != null ? (
         <TableCard<StockMovementRow>
           title="Movements"
-          subtitle={item ? `Movement journal for ${item.label}` : "Choose an item above."}
           columns={[
             { label: "Date", width: "110px", render: (m) => fmtDate(m.accounting_date) },
             { label: "Kind", width: "130px", render: (m) => titleCase(m.kind) },
@@ -242,13 +234,11 @@ export function InventoryPage(): React.JSX.Element {
           error={movements.error ? queryError(movements.error) : null}
           onRetry={() => void movements.refetch()}
           emptyTitle="No movements"
-          emptyBody="No stock movements for this item."
         />
       ) : null}
       {tab === "reservations" ? (
         <TableCard<ReservationRow>
           title="Reservations"
-          subtitle="Stock held against source documents."
           columns={[
             { label: "Item", width: "2fr", render: (r) => itemName(names, r.item_id) },
             { label: "Initial", width: "100px", align: "right", render: (r) => r.qty_initial },
@@ -286,7 +276,6 @@ export function InventoryPage(): React.JSX.Element {
             ),
           }}
           emptyTitle="No reservations"
-          emptyBody="No stock reservations in this scope."
         />
       ) : null}
       {tab === "transfers" ? (
@@ -295,7 +284,6 @@ export function InventoryPage(): React.JSX.Element {
       {tab === "transfers" ? (
         <TableCard<TransferRow>
           title="Transfers"
-          subtitle="Warehouse-to-warehouse stock movements."
           columns={[
             { label: "Item", width: "2fr", render: (t) => itemName(names, t.item_id) },
             {
@@ -338,7 +326,6 @@ export function InventoryPage(): React.JSX.Element {
             ),
           }}
           emptyTitle="No transfers"
-          emptyBody="No stock transfers in this scope."
         />
       ) : null}
       {dialog === "receive" ? (

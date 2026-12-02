@@ -17,7 +17,7 @@ vi.mock("./TeamPanel", () => ({
   TeamPanel: () => <p>Team panel stub</p>,
 }));
 vi.mock("./InboundEmailPanel", () => ({
-  InboundEmailPanel: () => <p>Email-in panel stub</p>,
+  EmailInSection: () => <p>Email-in section stub</p>,
 }));
 vi.mock("../../design-system/theme", () => ({
   useTheme: () => ({ mode: "light", setMode: () => undefined }),
@@ -150,7 +150,7 @@ describe("preference draft concurrency", () => {
 });
 
 describe("access and team", () => {
-  it("names the role in words and points owners to the Team section", async () => {
+  it("names the role in words", async () => {
     vi.mocked(preferences.getCapabilityScope).mockResolvedValue({
       role: "FINANCE_MANAGER",
       granted_capabilities: ["ledger:read"],
@@ -159,16 +159,62 @@ describe("access and team", () => {
     expect(await screen.findByText("Finance manager")).toBeVisible();
     expect(screen.queryByText("FINANCE_MANAGER")).not.toBeInTheDocument();
     expect(screen.queryByText(/identity provider/i)).not.toBeInTheDocument();
-    expect(
-      screen.getByText("Workspace owners change roles and invite people in Team below."),
-    ).toBeVisible();
   });
 
-  it("renders the Team section with its navigation link", () => {
+  it("keeps access, people and email-in under one Team heading", () => {
     mount();
-    expect(screen.getByRole("link", { name: /Team/ })).toHaveAttribute("href", "#workspace-team");
     expect(screen.getByRole("heading", { name: "Team" })).toBeVisible();
     expect(screen.getByText("Team panel stub")).toBeVisible();
+    expect(screen.getByText("Email-in section stub")).toBeVisible();
+    for (const retired of ["Access", "People", "Invite links", "Preferences", "Appearance"]) {
+      expect(screen.queryByRole("heading", { name: retired })).not.toBeInTheDocument();
+    }
+    expect(screen.queryByRole("navigation", { name: "Settings sections" })).not.toBeInTheDocument();
+  });
+
+  it("lists the permissions behind the role only when asked", async () => {
+    vi.mocked(preferences.getCapabilityScope).mockResolvedValue({
+      role: "FINANCE_MANAGER",
+      granted_capabilities: ["ledger:read"],
+    } as never);
+    mount();
+    await screen.findByText("Finance manager");
+    expect(screen.queryByText("ledger:read")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Permissions" }));
+    expect(screen.getByText("ledger:read")).toBeVisible();
+  });
+});
+
+describe("one control for each choice", () => {
+  it("picks the business type and the appearance from selects, not tab strips", async () => {
+    mount();
+    expect(screen.getByLabelText("Business type")).toHaveValue("service");
+    expect(screen.getByLabelText("Appearance")).toHaveValue("light");
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Business type"), { target: { value: "retail" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save preferences" }));
+    await waitFor(() =>
+      expect(preferences.putPreferences).toHaveBeenCalledWith(
+        expect.objectContaining({ business_type: "retail" }),
+        7,
+      ),
+    );
+  });
+
+  it("shows the company name first and the rest of the profile on request", async () => {
+    vi.mocked(preferences.getEntityProfile).mockResolvedValue({
+      display_name: "Acme Traders",
+      legal_name: "Acme Traders Pvt Ltd",
+      functional_currency: "INR",
+      accounting_timezone: "Asia/Kolkata",
+      country_pack_version: "in-2026",
+    } as never);
+    mount();
+    expect(await screen.findByText("Acme Traders")).toBeVisible();
+    expect(screen.getByText("Acme Traders Pvt Ltd")).toBeVisible();
+    expect(screen.queryByText("Asia/Kolkata")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Company details" }));
+    expect(screen.getByText("Asia/Kolkata")).toBeVisible();
   });
 });
 
@@ -186,10 +232,7 @@ describe("cloud AI connection in the local app", () => {
     vi.spyOn(auth, "localStatus").mockResolvedValue({ cloud: { connected: false } });
     mount();
     expect(screen.getByRole("heading", { name: "Workspace settings" })).toBeVisible();
-    expect(screen.getByRole("link", { name: /Connections/ })).toHaveAttribute(
-      "href",
-      "#workspace-connections",
-    );
+    expect(screen.getByRole("heading", { name: "Connections" })).toBeVisible();
     const connect = await screen.findByRole("button", { name: "Connect cloud AI" });
     expect(connect).toBeEnabled();
     const labels = ["Workspace settings", "Connections", "Connect cloud AI"];

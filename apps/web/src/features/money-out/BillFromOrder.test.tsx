@@ -218,6 +218,9 @@ describe("bill from a purchase order, opened from the order", () => {
     // The line billed in full is left out.
     expect(screen.queryByRole("group", { name: "Line 3" })).toBeNull();
     expect(screen.getByRole("combobox", { name: /Vendor/ })).toHaveTextContent("Acme Supplies");
+    // The order's currency shows on the price; the currency field is behind "More details".
+    expect(lineBlock(1).getByLabelText(/Unit price \(EUR\)/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "More details" }));
     expect(screen.getByRole("combobox", { name: /Currency/ })).toHaveTextContent("EUR");
     // Goods booked to goods received not invoiced post there; the other line has
     // no account, and the page says so.
@@ -228,10 +231,7 @@ describe("bill from a purchase order, opened from the order", () => {
       "Choose an account",
     );
     expect(
-      screen.getByText(/Filled in from order PO-A: what was received and not yet billed/),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/were not booked to goods received not invoiced have no account/),
+      screen.getByText("Filled in from order PO-A · Some lines have no account"),
     ).toBeInTheDocument();
   });
 
@@ -279,19 +279,13 @@ describe("bill from a purchase order, opened from the order", () => {
     expect(lineBlock(1).getByRole("combobox", { name: /Expense account/ })).toHaveTextContent(
       "Choose an account",
     );
-    expect(
-      screen.getByText(
-        /No goods received not invoiced account is set, so choose an account on each line/,
-      ),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/Some lines have no account/)).toBeInTheDocument();
   });
 
   it("says when everything received has been billed and leaves the form as it was", async () => {
     lines = [line({ billed_qty: "10" })];
     mount();
-    expect(
-      await screen.findByText("Everything received on order PO-A has already been billed."),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Order PO-A fully billed")).toBeInTheDocument();
     expect(lineBlock(1).getByLabelText(/Description/)).toHaveValue("");
   });
 
@@ -368,11 +362,7 @@ describe("Bill from purchase order, chosen on the form", () => {
     const user = userEvent.setup();
     mount();
     await user.click(screen.getByRole("button", { name: "Bill from purchase order" }));
-    expect(
-      await screen.findByText(
-        "No order has goods received yet. Receive goods against an order first.",
-      ),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("No orders with goods received.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Use this order" })).toBeDisabled();
   });
 

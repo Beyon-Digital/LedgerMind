@@ -3,9 +3,11 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { Plus } from "lucide-react";
 import { PageHeader } from "@finops/ui";
 import { Badge, Button, EmptyState, Input, InlineError, Skeleton } from "@finops/ui/primitives";
 
+import { HeaderAction } from "../../app/HeaderAction";
 import { listCatalogItems, suiteKeys, type CatalogItem } from "../suite/api";
 import { stale } from "../../lib/query";
 import { queryError } from "../../lib/ui-hooks";
@@ -28,20 +30,19 @@ export function ItemsPage(): React.JSX.Element {
     <div className="lm-page">
       <PageHeader
         title="Items"
-        subtitle="What you sell and buy, with its tax code."
         actions={
-          <Button variant="primary" onClick={() => setEditing("new")}>
-            New item
-          </Button>
+          <HeaderAction icon={Plus} label="New item" primary onClick={() => setEditing("new")} />
         }
       />
       <div className="mt-4 flex max-w-reading flex-col gap-4 px-2">
-        <Input
-          aria-label="Search items"
-          placeholder="Search by name or code"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
+        {rows.length > 0 || q || items.isPending ? (
+          <Input
+            aria-label="Search items"
+            placeholder="Search by name or code"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        ) : null}
         {items.isPending ? (
           <div role="status" aria-label="Loading items" className="flex flex-col gap-2">
             <Skeleton className="h-11 w-full" />
@@ -57,16 +58,7 @@ export function ItemsPage(): React.JSX.Element {
             }
           />
         ) : rows.length === 0 ? (
-          <EmptyState
-            message={q ? "No items match that search." : "No items yet."}
-            action={
-              q ? undefined : (
-                <Button variant="primary" onClick={() => setEditing("new")}>
-                  New item
-                </Button>
-              )
-            }
-          />
+          <EmptyState message={q ? "No items match that search." : "No items yet."} />
         ) : (
           <ul aria-label="Items" className="m-0 flex list-none flex-col p-0">
             {rows.map((item) => (
@@ -79,9 +71,7 @@ export function ItemsPage(): React.JSX.Element {
                   <span className="text-xs text-text-3">{itemDetail(item)}</span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <Badge tone={item.status === "ACTIVE" ? "success" : "neutral"}>
-                    {item.status === "ACTIVE" ? "Active" : "Inactive"}
-                  </Badge>
+                  {item.status === "ACTIVE" ? null : <Badge tone="neutral">Inactive</Badge>}
                   <Button
                     size="compact"
                     variant="ghost"

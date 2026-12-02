@@ -54,7 +54,7 @@ describe("MemoryNotesCard", () => {
   it("shows an honest empty state", async () => {
     api.list.mockResolvedValue([]);
     renderCard();
-    expect(await screen.findByText("Copilot hasn’t saved any notes.")).toBeVisible();
+    expect(await screen.findByText("No notes yet.")).toBeVisible();
     expect(screen.queryByRole("button", { name: /forget/i })).not.toBeInTheDocument();
   });
 
@@ -78,7 +78,6 @@ describe("MemoryNotesCard", () => {
     expect(await screen.findByText("Prefers invoices in INR")).toBeVisible();
     expect(screen.getByText("Saved by you")).toBeVisible();
     expect(screen.getByText("Saved by Copilot")).toBeVisible();
-    expect(screen.getByText(/redacted record stays in the audit trail/i)).toBeVisible();
   });
 
   it("forgets a note after confirming, sends its version, and announces it", async () => {
@@ -88,7 +87,7 @@ describe("MemoryNotesCard", () => {
     renderCard();
     await user.click(await screen.findByRole("button", { name: /forget note: prefers invoices/i }));
     const dialog = await screen.findByRole("dialog", { name: "Forget this note?" });
-    expect(within(dialog).getByText(/will stop using this note/i)).toBeVisible();
+    expect(dialog).toHaveAccessibleDescription("Copilot stops using it. The audit record stays.");
     await user.click(within(dialog).getByRole("button", { name: "Forget note" }));
     await waitFor(() => expect(api.forget).toHaveBeenCalledTimes(1));
     expect(api.forget.mock.calls[0]?.[0]).toMatchObject({ evidence_id: "n-1", row_version: 3 });

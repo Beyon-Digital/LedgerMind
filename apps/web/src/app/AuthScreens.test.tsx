@@ -9,7 +9,7 @@ vi.mock("../lib/router", async (original) => ({
   navigate: mocks.navigate,
 }));
 
-import { AuthCallback, Onboarding, SignInGate, SignInPage } from "./AuthScreens";
+import { AuthCallback, Marketing, Onboarding, SignInGate, SignInPage } from "./AuthScreens";
 
 function syntheticAccessToken(): string {
   const encode = (value: object) =>
@@ -82,6 +82,12 @@ describe("authentication screens", () => {
     expect(screen.getByText(/identity provider is unavailable/)).toBeVisible();
     fireEvent.click(retry);
     expect(mocks.navigate).toHaveBeenCalledWith("/app/sign-in");
+  });
+
+  it("opens an existing workspace from the landing page without starting a new one", () => {
+    render(<Marketing />);
+    fireEvent.click(screen.getByRole("button", { name: "Open the workspace" }));
+    expect(mocks.navigate).toHaveBeenCalledWith("/app/choose-workspace");
   });
 
   it("shows configured SSO without advertising email delivery in production", async () => {

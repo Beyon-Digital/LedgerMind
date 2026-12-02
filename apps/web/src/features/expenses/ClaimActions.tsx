@@ -24,14 +24,14 @@ type Confirming = "reject" | "cancel" | null;
 const CONFIRM_COPY = {
   reject: {
     title: "Reject this claim",
-    description: "The employee won't be reimbursed for it. You can add a reason they will see.",
+    description: "The employee won't be reimbursed.",
     confirm: "Reject claim",
     reasonLabel: "Reason",
     reasonRequired: false,
   },
   cancel: {
     title: "Cancel this claim",
-    description: "A cancelled claim can't be submitted again. Say why it is being cancelled.",
+    description: "A cancelled claim can't be submitted again.",
     confirm: "Cancel claim",
     reasonLabel: "Reason",
     reasonRequired: true,
@@ -196,12 +196,7 @@ export function ClaimActions({ claim }: { claim: ClaimRow }) {
               </>
             }
           >
-            <Field
-              label={copy.reasonLabel}
-              required={copy.reasonRequired}
-              error={reasonError}
-              help={copy.reasonRequired ? undefined : "Optional."}
-            >
+            <Field label={copy.reasonLabel} required={copy.reasonRequired} error={reasonError}>
               {(control) => (
                 <Textarea
                   {...control}

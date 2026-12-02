@@ -154,6 +154,10 @@ function mount(item: CatalogItem | null = null, onOpenChange: (open: boolean) =>
 async function fillItem(user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement) {
   await user.type(within(dialog).getByLabelText(/^Code/), "WID-9");
   await user.type(within(dialog).getByLabelText(/^Name/), "Widget nine");
+  // The unit is under "More details", which opens itself once stock is tracked.
+  if (!within(dialog).queryByLabelText(/^Unit/)) {
+    await user.click(within(dialog).getByRole("button", { name: "More details" }));
+  }
   await user.type(within(dialog).getByLabelText(/^Unit/), "ea");
 }
 
@@ -184,7 +188,7 @@ describe("Track stock in the item dialog", () => {
     });
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).queryByRole("checkbox", { name: "Track stock" })).toBeNull();
-    expect(within(dialog).getByText(/cannot be tracked in stock because its code/)).toBeTruthy();
+    expect(within(dialog).getByText(/Lowercase codes can't be tracked in stock/)).toBeTruthy();
     expect(within(dialog).getByLabelText(/^Code/)).toHaveProperty("disabled", true);
     expect(within(dialog).queryByText(/Use capital letters/)).toBeNull();
   });
@@ -221,7 +225,6 @@ describe("Track stock in the item dialog", () => {
       name: /Stock adjustment account/,
     });
     expect(adjustment.textContent).toMatch(/Choose an account/);
-    expect(within(dialog).getByText(/No account is set for this yet/)).toBeTruthy();
     await user.click(within(dialog).getByRole("button", { name: "Create item" }));
     expect(await within(dialog).findByText("Choose an account.")).toBeTruthy();
     expect(sent).toHaveLength(0);

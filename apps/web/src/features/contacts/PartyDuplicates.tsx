@@ -112,7 +112,6 @@ export function MergeDialog({
       {open ? (
         <DialogContent
           title="Merge records"
-          description="Both records keep their history. Nothing already posted changes."
           footer={
             <>
               <DialogClose asChild>
@@ -147,9 +146,7 @@ export function MergeDialog({
             ))}
           </fieldset>
           <p className="m-0 text-sm text-text-2">
-            {goneName} becomes inactive and its link now opens {keptName}. Missing contact details,
-            addresses, tax numbers and roles are copied to {keptName}; open invoices, bills and
-            payments for {goneName} show under {keptName}.
+            {goneName} becomes inactive and merges into {keptName}.
           </p>
           {error ? <InlineError message={error} /> : null}
         </DialogContent>

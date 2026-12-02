@@ -6,12 +6,14 @@
 //! `screen.payment-prepare/approve/release/sent/settled` hang off this page.
 
 import { useQuery } from "@tanstack/react-query";
-import { Button, EmptyState, PageHeader, RowSkeleton, TaskRow, Text } from "@finops/ui";
+import { Plus } from "lucide-react";
+import { PageHeader, RowSkeleton, TaskRow, Text } from "@finops/ui";
 
+import { HeaderAction } from "../../app/HeaderAction";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { Card, ErrorState } from "../common/States";
-import { PaymentApprovalQueue } from "./ApprovePage";
+import { PaymentApprovalQueue, usePaymentApprovals } from "./ApprovePage";
 import {
   getPaymentIntent,
   intentStage,
@@ -72,66 +74,70 @@ function rowHref(stage: ReturnType<typeof intentStage>, intentId: string): strin
 
 export function PaymentsPage(): React.JSX.Element {
   const approved = useApprovedIntents();
+  const waiting = usePaymentApprovals();
+  // A list with nothing in it gets no heading. When both are empty, one sentence says so.
+  const waitingShown = waiting.queue.isLoading || !!waiting.queue.error || waiting.rows.length > 0;
+  const pastApprovalShown =
+    approved.isLoading || !!approved.error || (approved.data?.length ?? 0) > 0;
 
   return (
     <div className="lm-page">
       <PageHeader
         title="Payments"
-        subtitle="Prepare, approve and release — each step is a different person's decision."
         actions={
-          <Button size="md" onClick={() => navigate("/app/money/payments/prepare")}>
-            Prepare a payment
-          </Button>
+          <HeaderAction
+            icon={Plus}
+            label="Prepare a payment"
+            primary
+            onClick={() => navigate("/app/money/payments/prepare")}
+          />
         }
       />
 
-      <Card style={{ marginTop: 8 }}>
-        <Text variant="label" color="primary" style={{ display: "block", marginBottom: 8 }}>
-          Waiting for approval
-        </Text>
-        <PaymentApprovalQueue />
-      </Card>
+      {waitingShown || !pastApprovalShown ? (
+        <Card style={{ marginTop: 8 }}>
+          <Text variant="label" color="primary" style={{ display: "block", marginBottom: 8 }}>
+            Waiting for approval
+          </Text>
+          <PaymentApprovalQueue />
+        </Card>
+      ) : null}
 
-      <Card style={{ marginTop: 12 }}>
-        <Text variant="label" color="primary" style={{ display: "block", marginBottom: 8 }}>
-          Approved &amp; released
-        </Text>
-        {approved.isLoading ? <RowSkeleton /> : null}
-        {approved.error ? (
-          <ErrorState error={approved.error} onRetry={() => approved.refetch()} />
-        ) : null}
-        {approved.data?.length === 0 ? (
-          <EmptyState
-            icon="payments"
-            title="Nothing past approval yet"
-            body="Approved payments land here — releasers pick them up to send."
-          />
-        ) : null}
-        {approved.data?.map(({ approval, intent }) => {
-          const intentId = intent?.intent_id ?? approval.source_id ?? "";
-          const stage = intentStage(intent?.lifecycle);
-          return (
-            <div key={approval.approval_id} style={{ marginBottom: 8 }}>
-              <TaskRow
-                icon="payments"
-                title={
-                  intent
-                    ? `Pay ${intent.beneficiary_id.slice(0, 8)}…`
-                    : `Payment ${intentId.slice(0, 8)}…`
-                }
-                subtitle={`Value ${intent?.value_date ?? "—"} · ${stageTarget(stage)}`}
-                status={{
-                  label: lifecycleLabel(intent?.lifecycle),
-                  tone: stage === "released" ? "success" : "accent",
-                }}
-                amount={intent?.total}
-                currency={intent?.currency}
-                onClick={() => navigate(rowHref(stage, intentId))}
-              />
-            </div>
-          );
-        })}
-      </Card>
+      {pastApprovalShown ? (
+        <Card style={{ marginTop: 12 }}>
+          <Text variant="label" color="primary" style={{ display: "block", marginBottom: 8 }}>
+            Approved &amp; released
+          </Text>
+          {approved.isLoading ? <RowSkeleton /> : null}
+          {approved.error ? (
+            <ErrorState error={approved.error} onRetry={() => approved.refetch()} />
+          ) : null}
+          {approved.data?.map(({ approval, intent }) => {
+            const intentId = intent?.intent_id ?? approval.source_id ?? "";
+            const stage = intentStage(intent?.lifecycle);
+            return (
+              <div key={approval.approval_id} style={{ marginBottom: 8 }}>
+                <TaskRow
+                  icon="payments"
+                  title={
+                    intent
+                      ? `Pay ${intent.beneficiary_id.slice(0, 8)}…`
+                      : `Payment ${intentId.slice(0, 8)}…`
+                  }
+                  subtitle={`Value ${intent?.value_date ?? "—"} · ${stageTarget(stage)}`}
+                  status={{
+                    label: lifecycleLabel(intent?.lifecycle),
+                    tone: stage === "released" ? "success" : "accent",
+                  }}
+                  amount={intent?.total}
+                  currency={intent?.currency}
+                  onClick={() => navigate(rowHref(stage, intentId))}
+                />
+              </div>
+            );
+          })}
+        </Card>
+      ) : null}
     </div>
   );
 }

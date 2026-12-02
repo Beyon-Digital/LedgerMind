@@ -127,7 +127,7 @@ export function MoveStockDialog({
       attempt.succeeded();
       await client.invalidateQueries({ queryKey: workspaceKeys.tenant() });
       onDone(
-        `${formatQty(quantity as NonNullable<typeof quantity>)} ${unit} of ${(chosen as MovementItem).name} left ${nameOf(from)} for ${nameOf(toId)}. It is in transit until it is received.`,
+        `${formatQty(quantity as NonNullable<typeof quantity>)} ${unit} of ${(chosen as MovementItem).name} left ${nameOf(from)} for ${nameOf(toId)}.`,
       );
       onOpenChange(false);
     },
@@ -140,11 +140,7 @@ export function MoveStockDialog({
   return (
     <MovementDialog
       title="Move stock"
-      description={
-        item
-          ? `${item.name}, ${item.sku}. It stays in transit until the other warehouse receives it.`
-          : "The stock stays in transit until the other warehouse receives it."
-      }
+      description={item ? `${item.name}, ${item.sku}` : undefined}
       formId="move-stock-form"
       submitLabel="Move stock"
       pendingLabel="Moving…"
@@ -164,14 +160,14 @@ export function MoveStockDialog({
       {setup.failed ? <SetupFailed onRetry={setup.retry} /> : null}
       {blocked ? (
         <CannotMove
-          message="Stock cannot move until you choose how it is valued."
+          message="Choose a costing method first."
           actionLabel="Open warehouses"
           onAction={() => navigate(WAREHOUSES_PATH)}
         />
       ) : null}
       {noWarehouse ? (
         <CannotMove
-          message="There is no active warehouse to move stock between."
+          message="No active warehouse."
           actionLabel="Open warehouses"
           onAction={() => navigate(WAREHOUSES_PATH)}
         />

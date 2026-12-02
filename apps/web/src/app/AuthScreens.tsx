@@ -43,56 +43,37 @@ function AuthFrame({
   children,
 }: {
   title: string;
-  description: string;
+  description?: string;
   children: React.ReactNode;
 }): React.JSX.Element {
   return (
     <main className="lm-gate lm-auth-gate">
-      <div className="lm-auth-layout">
-        <aside className="lm-auth-story" aria-label="About LedgerMind">
-          <Link href="/" className="lm-auth-story-brand">
-            <LogoMark size={34} />
-            <strong>LedgerMind</strong>
-          </Link>
-          <div className="lm-auth-story-body">
-            <Illustration name="welcome" width={260} />
-            <h2>
-              A clear place
-              <br />
-              for your books.
-            </h2>
-            <p>Bring the paperwork, the numbers, and your next decision into one workspace.</p>
-          </div>
-          <div className="lm-auth-principle">
-            <Icon name="shield" size={18} />
-            <span>You review. You decide. LedgerMind keeps the trail.</span>
-          </div>
-        </aside>
-        <Surface tone="primary" radius="3xl" elevation="none" className="lm-gate-card lm-auth-card">
-          <div className="lm-auth-brand">
-            <LogoMark size={30} />
-            <Text variant="smallMedium" color="primary">
-              LedgerMind
-            </Text>
-          </div>
-          <div className="lm-auth-heading">
-            <Text as="h1" variant="title" color="primary">
-              {title}
-            </Text>
+      <Surface tone="primary" radius="3xl" bordered elevation="none" className="lm-gate-card">
+        <div className="lm-auth-brand">
+          <LogoMark size={30} />
+          <Text variant="smallMedium" color="primary">
+            LedgerMind
+          </Text>
+        </div>
+        <div className="lm-auth-heading">
+          <Text as="h1" variant="title" color="primary">
+            {title}
+          </Text>
+          {description ? (
             <Text variant="body" color="secondary" style={{ display: "block", marginTop: 8 }}>
               {description}
             </Text>
-          </div>
-          {children}
-        </Surface>
-      </div>
+          ) : null}
+        </div>
+        {children}
+      </Surface>
     </main>
   );
 }
 
 function OverviewLink(): React.JSX.Element {
   return (
-    <Link href="/">
+    <Link href="/" className="self-start">
       <Text variant="small" color="accent">
         Back to product overview
       </Text>
@@ -171,10 +152,7 @@ export function SignInGate(): React.JSX.Element {
   };
   if (isLocalRuntime()) {
     return (
-      <AuthFrame
-        title="Let’s reconnect your workspace."
-        description="Your books are stored on this device. The local connection may still be starting."
-      >
+      <AuthFrame title="Let’s reconnect your workspace.">
         <SessionRecovery />
         {connectionError ? (
           <Notice tone="warning" title="Connection unavailable" role="alert">
@@ -203,10 +181,7 @@ export function SignInGate(): React.JSX.Element {
     );
   }
   return (
-    <AuthFrame
-      title="Welcome back to your books."
-      description="Sign in securely to pick up where you left off."
-    >
+    <AuthFrame title="Sign in to LedgerMind">
       <SessionRecovery />
       {authConfigured() ? (
         <Button loading={signIn.busy} disabled={signIn.busy} onClick={start}>
@@ -214,7 +189,7 @@ export function SignInGate(): React.JSX.Element {
         </Button>
       ) : (
         <Notice tone="warning" title="Sign-in is unavailable">
-          Ask your workspace administrator to enable single sign-on for this workspace.
+          Ask your administrator to enable it.
         </Notice>
       )}
       {signIn.error ? (
@@ -223,16 +198,16 @@ export function SignInGate(): React.JSX.Element {
         </Notice>
       ) : null}
       {import.meta.env.DEV ? (
-        <Link href="/app/sign-in" onClick={() => rememberAuthReturnPath(returnPath)}>
+        <Link
+          href="/app/sign-in"
+          className="self-start"
+          onClick={() => rememberAuthReturnPath(returnPath)}
+        >
           <Text variant="small" color="accent">
             Development sign-in options
           </Text>
         </Link>
       ) : null}
-      <Text variant="caption" color="tertiary">
-        Single sign-on opens the central identity service to send and verify an email or phone
-        one-time code.
-      </Text>
       <OverviewLink />
     </AuthFrame>
   );
@@ -259,7 +234,7 @@ export function AuthCallback(): React.JSX.Element {
   return (
     <AuthFrame
       title={error ? "Let’s try signing in again." : "Opening your workspace…"}
-      description={error ?? "We’re finishing your secure connection. This usually takes a moment."}
+      description={error ?? undefined}
     >
       {error ? (
         <Button onClick={() => navigate(isLocalRuntime() ? "/app/settings" : "/app/sign-in")}>
@@ -319,10 +294,7 @@ export function SignInPage(): React.JSX.Element {
   };
   if (isLocalRuntime()) return <SignInGate />;
   return (
-    <AuthFrame
-      title="Sign in to LedgerMind"
-      description="One secure connection to your workspace, documents, and team."
-    >
+    <AuthFrame title="Sign in to LedgerMind">
       <SessionRecovery />
       {authConfigured() ? (
         <Button loading={signIn.busy} disabled={signIn.busy || sending} onClick={signIn.start}>
@@ -330,7 +302,7 @@ export function SignInPage(): React.JSX.Element {
         </Button>
       ) : demoAvailable === false ? (
         <Notice tone="warning" title="Sign-in is unavailable">
-          Ask your workspace administrator to enable single sign-on for this workspace.
+          Ask your administrator to enable it.
         </Notice>
       ) : null}
       {signIn.error ? (
@@ -349,7 +321,7 @@ export function SignInPage(): React.JSX.Element {
       {demoAvailable ? (
         <form className="lm-form lm-auth-demo" onSubmit={submit}>
           <Notice tone="info" title="Development preview">
-            No email is sent. Use a work email and any six digits to open the development workspace.
+            Any six digits work.
           </Notice>
           <FormField label="Work email">
             <TextField
@@ -378,10 +350,6 @@ export function SignInPage(): React.JSX.Element {
           </Button>
         </form>
       ) : null}
-      <Text variant="caption" color="tertiary">
-        Single sign-on opens the central identity service to send and verify an email or phone
-        one-time code.
-      </Text>
       <OverviewLink />
     </AuthFrame>
   );
@@ -434,14 +402,11 @@ export function VerifyCodePage(): React.JSX.Element {
   return (
     <AuthFrame
       title="Open the development workspace"
-      description={`This preview uses ${email || "your email"}. No verification email is sent.`}
+      description={`Signing in as ${email || "your email"}.`}
     >
       {demoAvailable ? (
         <form className="lm-form" onSubmit={submit}>
-          <FormField
-            label="Development code"
-            hint="Enter any six digits. This option is only available in development."
-          >
+          <FormField label="Development code" hint="Enter any six digits.">
             <TextField
               required
               inputMode="numeric"
@@ -467,12 +432,12 @@ export function VerifyCodePage(): React.JSX.Element {
         </form>
       ) : demoAvailable === false ? (
         <Notice tone="warning" title="Preview sign-in is unavailable">
-          Use single sign-on to connect to this workspace.
+          Use single sign-on.
         </Notice>
       ) : (
         <Spinner size={18} />
       )}
-      <Link href="/app/sign-in">
+      <Link href="/app/sign-in" className="self-start">
         <Text variant="small" color="accent">
           Back to sign-in options
         </Text>
@@ -610,19 +575,8 @@ export function Onboarding(): React.JSX.Element {
       >
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <LogoMark size={28} />
-          <Text variant="smallMedium" color="secondary">
-            Set up your business
-          </Text>
-        </div>
-        <div className="lm-auth-art">
-          <Illustration name="welcome" width={160} />
-        </div>
-        <div>
           <Text as="h1" variant="title" color="primary">
-            Tell us about the business.
-          </Text>
-          <Text variant="body" color="secondary" style={{ display: "block", marginTop: 8 }}>
-            We&apos;ll create a clean chart of accounts and keep these choices editable as you grow.
+            Set up your business
           </Text>
         </div>
         {phase === "provisioning" || phase === "offline" ? (
@@ -630,8 +584,7 @@ export function Onboarding(): React.JSX.Element {
             {phase === "offline" ? (
               <>
                 <Notice tone="warning" title="We lost the connection" role="alert">
-                  Your setup request is saved. Reconnect to check its progress without creating
-                  another workspace.
+                  Saved. Reconnect to check progress.
                 </Notice>
                 <Button
                   onClick={() => {
@@ -646,7 +599,7 @@ export function Onboarding(): React.JSX.Element {
               <div className="lm-auth-status" role="status">
                 <Spinner size={18} />
                 <Text variant="body" color="secondary">
-                  Preparing your workspace, books, and chart of accounts.
+                  Setting up…
                 </Text>
               </div>
             )}
@@ -720,13 +673,11 @@ export function Onboarding(): React.JSX.Element {
               >
                 <Choice
                   title="Services"
-                  subtitle="Projects, retainers, consulting"
                   selected={businessType === "service"}
                   onClick={() => setBusinessType("service")}
                 />
                 <Choice
                   title="Products"
-                  subtitle="Stock, sales, and inventory"
                   selected={businessType === "retail"}
                   onClick={() => setBusinessType("retail")}
                 />
@@ -750,9 +701,6 @@ export function Onboarding(): React.JSX.Element {
                 Cancel
               </Button>
             ) : null}
-            <Text variant="caption" color="tertiary">
-              You can invite your team from Settings after setup.
-            </Text>
           </form>
         )}
       </Surface>
@@ -788,18 +736,15 @@ export function WelcomePage(): React.JSX.Element {
         className="lm-gate-card lm-welcome-card"
       >
         <LogoMark />
-        <div className="lm-auth-art">
-          <Illustration name="success" width={176} />
-        </div>
         <div>
           <Text as="h1" variant="title" color="primary">
             Your workspace is ready.
           </Text>
-          <Text variant="body" color="secondary" style={{ display: "block", marginTop: 8 }}>
-            {workspaceName
-              ? `${workspaceName} has its own books, taxes, and a clean chart — the opening balances stay untouched until you record them.`
-              : "Your workspace has its own books, taxes, and a clean chart — the opening balances stay untouched until you record them."}
-          </Text>
+          {workspaceName ? (
+            <Text variant="body" color="secondary" style={{ display: "block", marginTop: 8 }}>
+              {workspaceName}
+            </Text>
+          ) : null}
         </div>
         <Button onClick={() => navigate("/app/ask")}>Open Copilot</Button>
       </Surface>
@@ -808,7 +753,8 @@ export function WelcomePage(): React.JSX.Element {
 }
 
 export function Marketing(): React.JSX.Element {
-  const openWorkspace = () => navigate(isLocalRuntime() ? "/app/home" : "/app/onboarding");
+  const createWorkspace = () => navigate(isLocalRuntime() ? "/app/home" : "/app/onboarding");
+  const openWorkspace = () => navigate(isLocalRuntime() ? "/app/home" : "/app/choose-workspace");
   return (
     <main className="lm-marketing lm-studio-marketing">
       <header className="lm-marketing-nav">
@@ -820,7 +766,7 @@ export function Marketing(): React.JSX.Element {
           <a href="#product">Product</a>
           <a href="#control">Your control</a>
           <Link href="/app/sign-in">Sign in</Link>
-          <Button size="sm" onClick={openWorkspace}>
+          <Button size="sm" onClick={createWorkspace}>
             {isLocalRuntime() ? "Open your books" : "Create workspace"}
           </Button>
         </nav>
@@ -842,7 +788,7 @@ export function Marketing(): React.JSX.Element {
             your records, and the questions in between.
           </p>
           <div className="lm-hero-actions">
-            <Button size="lg" onClick={openWorkspace}>
+            <Button size="lg" onClick={createWorkspace}>
               {isLocalRuntime() ? "Open your books" : "Create your workspace"}
             </Button>
             <a href="#product" className="lm-studio-text-link">

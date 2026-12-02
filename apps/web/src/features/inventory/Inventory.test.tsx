@@ -150,7 +150,7 @@ it("picks an item by name for movements and shows names instead of shortened ids
   };
   view();
   await userEvent.click(screen.getByRole("tab", { name: "Movements" }));
-  expect(screen.getByText(/Choose an item above/)).toBeInTheDocument();
+  expect(screen.getByText("Choose an item.")).toBeInTheDocument();
   expect(requests.some((r) => r.pathname.endsWith("/inventory/list_movements"))).toBe(false);
 
   await userEvent.click(screen.getByRole("combobox", { name: "Item" }));
@@ -162,7 +162,7 @@ it("picks an item by name for movements and shows names instead of shortened ids
   const movements = requests.find((r) => r.pathname.endsWith("/inventory/list_movements"))!;
   expect(movements.searchParams.get("item_id")).toBe(GADGET.item_id);
   expect(await screen.findByText("Receipt")).toBeInTheDocument();
-  expect(screen.getByText("Movement journal for Red gadget")).toBeInTheDocument();
+  expect(screen.getByRole("combobox", { name: "Item" })).toHaveTextContent("Red gadget");
   expect(document.body.textContent).not.toMatch(/dddddddd|cccccccc|aaaaaaaa|bbbbbbbb/);
 });
 

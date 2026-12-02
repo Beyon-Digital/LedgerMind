@@ -72,7 +72,6 @@ export function WarehouseDialog({ open, onOpenChange }: DialogProps): React.JSX.
       {open ? (
         <DialogContent
           title="New warehouse"
-          description="A warehouse starts with one default location. Add more later."
           footer={
             <>
               <DialogClose asChild>
@@ -103,12 +102,7 @@ export function WarehouseDialog({ open, onOpenChange }: DialogProps): React.JSX.
               if (!invalid) save.mutate();
             }}
           >
-            <Field
-              label="Code"
-              required
-              help="A short code such as MAIN or NORTH. It cannot change later."
-              error={submitted ? errors.code : null}
-            >
+            <Field label="Code" required error={submitted ? errors.code : null}>
               {(c) => (
                 <Input
                   {...c}
@@ -168,7 +162,6 @@ export function LocationDialog({
       {open ? (
         <DialogContent
           title={`Add a location to ${warehouse.name}`}
-          description="A location is a shelf, bin or room inside the warehouse."
           footer={
             <>
               <DialogClose asChild>
@@ -199,12 +192,7 @@ export function LocationDialog({
               if (!problem) save.mutate();
             }}
           >
-            <Field
-              label="Code"
-              required
-              help="For example BIN-A1."
-              error={submitted ? problem : null}
-            >
+            <Field label="Code" required error={submitted ? problem : null}>
               {(c) => (
                 <Input
                   {...c}
@@ -253,7 +241,6 @@ export function DeactivateWarehouseDialog({
         <DialogContent
           size="sm"
           title={`Deactivate ${warehouse.name}?`}
-          description={`${warehouse.code} will no longer take stock or new locations.`}
           footer={
             <>
               <DialogClose asChild>
@@ -275,8 +262,7 @@ export function DeactivateWarehouseDialog({
           }
         >
           <p className="m-0 text-sm text-text-2">
-            This cannot be undone. A deactivated warehouse can neither receive nor send stock, and
-            it cannot be switched back on.
+            This cannot be undone: {warehouse.code} stops taking stock.
           </p>
           {error ? <InlineError message={error} /> : null}
         </DialogContent>

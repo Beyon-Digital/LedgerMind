@@ -373,9 +373,7 @@ describe("delivering an invoice", () => {
     expect(within(dialog).getByLabelText(/^Widgets/)).toHaveValue("2");
     expect(within(dialog).getByLabelText(/^Gadgets/)).toHaveValue("1");
     expect(within(dialog).getByText(/Against invoice INV-000042/)).toBeInTheDocument();
-    expect(
-      within(dialog).getByText(/This completes the delivery of the invoice/),
-    ).toBeInTheDocument();
+    expect(within(dialog).getByText("Fully delivered")).toBeInTheDocument();
     expect(within(dialog).getByRole("combobox", { name: /Deliver from/ })).toHaveTextContent(
       "Main warehouse",
     );
@@ -416,9 +414,7 @@ describe("delivering an invoice", () => {
     await user.clear(within(dialog).getByLabelText(/^Widgets/));
     await user.type(within(dialog).getByLabelText(/^Widgets/), "0.5");
     await user.clear(within(dialog).getByLabelText(/^Gadgets/));
-    expect(
-      within(dialog).getByText(/Some of the invoice is still to deliver afterwards/),
-    ).toBeInTheDocument();
+    expect(within(dialog).getByText("Part delivered")).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Deliver goods" }));
     await waitFor(() => expect(commandsOf("commercial.document.fulfill")).toHaveLength(1));
     expect(commandsOf("commercial.document.fulfill")[0]!.payload).toMatchObject({
@@ -495,7 +491,7 @@ describe("returning goods from an invoice's delivery", () => {
     const dialog = await screen.findByRole("dialog", { name: "Return goods" });
     // The delivery's lines are named from the invoice's own lines.
     expect(await within(dialog).findByLabelText(/^Widgets/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/1 EA can come back/)).toBeInTheDocument();
+    expect(within(dialog).getByPlaceholderText("Up to 1 EA")).toBeInTheDocument();
     await user.type(within(dialog).getByLabelText(/^Widgets/), "1");
     await user.click(within(dialog).getByRole("button", { name: "Return goods" }));
     await waitFor(() => expect(commandsOf("sales.delivery.return")).toHaveLength(1));

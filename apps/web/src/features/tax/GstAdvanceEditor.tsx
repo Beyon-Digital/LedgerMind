@@ -5,7 +5,8 @@ import {
   type GstDraft,
   type GstRecord,
 } from "@finops/api-client";
-import { Button } from "@finops/ui";
+import { Plus } from "lucide-react";
+import { Button, FilePicker } from "@finops/ui/primitives";
 import { accountingApi } from "../../lib/accounting-api";
 import { queryError } from "../../lib/ui-hooks";
 import { SourceReview } from "./SourceReview";
@@ -23,8 +24,8 @@ const SUPPLY = {
 } as const;
 const DISPOSITION = {
   UNREVIEWED: "Needs review",
-  OUTSTANDING: "No invoice issued for this advance this month",
-  SAME_PERIOD_INVOICE: "Covered by an invoice issued this month",
+  OUTSTANDING: "Not invoiced this month",
+  SAME_PERIOD_INVOICE: "Invoiced this month",
 } as const;
 
 export function GstAdvanceAdd({
@@ -38,27 +39,19 @@ export function GstAdvanceAdd({
   onChange: (rows: GstAdvance[]) => void;
   disabled?: boolean;
 }): React.JSX.Element {
+  const full = advances.length + recordCount >= 100;
   return (
-    <section className="lm-tax-card" aria-label="Advances received">
-      <h4>Received money before issuing an invoice?</h4>
-      <p>
-        Keep client advances separate from sales invoices. The payment date, supply and tax basis
-        still need checking.
-      </p>
+    <>
       <Button
-        variant="secondary"
-        disabled={disabled || advances.length + recordCount >= 100}
+        variant="ghost"
+        disabled={disabled || full}
         onClick={() => onChange([...advances, blankGstAdvance()])}
       >
-        Add an advance (no invoice yet)
+        <Plus aria-hidden="true" />
+        Add an advance
       </Button>
-      {advances.length + recordCount >= 100 && (
-        <p>This draft already has 100 invoice and advance entries.</p>
-      )}
-      <p role="status">
-        {advances.length} advance{advances.length === 1 ? "" : "s"} recorded
-      </p>
-    </section>
+      {full && <p className="lm-tax-muted">Draft limit of 100 entries reached</p>}
+    </>
   );
 }
 
@@ -123,10 +116,6 @@ export function GstAdvanceEditor({
   return (
     <section aria-label="Check advances">
       <h3>Check advances received</h3>
-      <p>
-        A client’s pending GSTIN does not settle the advance’s tax treatment. Check the supply,
-        payment and tax details before including it.
-      </p>
       {advances.map((a, i) => (
         <details className="lm-gst-record" key={i}>
           <summary>
@@ -229,33 +218,23 @@ export function GstAdvanceEditor({
               <input
                 disabled={disabled}
                 value={a.source_ref}
-                placeholder="Payment record or document reference"
+                placeholder="Payment or document reference"
                 onChange={(e) => edit(i, { source_ref: e.target.value })}
               />
             </label>
-            <label>
-              Attach payment evidence
-              <input
-                disabled={disabled}
-                type="file"
-                accept=".pdf,.png,.jpg,.jpeg,.csv,.ofx,.qfx,.xlsx,.docx,.txt,.json"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  e.target.value = "";
-                  void attach(i, file);
-                }}
-              />
-            </label>
           </div>
+          <FilePicker
+            label="Attach payment evidence"
+            accept=".pdf,.png,.jpg,.jpeg,.csv,.ofx,.qfx,.xlsx,.docx,.txt,.json"
+            disabled={disabled}
+            className="w-fit"
+            onFiles={(files) => void attach(i, files[0])}
+          />
           {a.source_ref.startsWith("media:") && (
             <SourceReview key={a.source_ref} source={a.source_ref} />
           )}
           <details>
             <summary>Tax and invoice questions</summary>
-            <p>
-              Check whether the received amount includes GST before entering the taxable value and
-              tax. Leave unknown amounts blank.
-            </p>
             <div className="lm-gst-fields">
               <label>
                 Invoice status for this advance
@@ -300,10 +279,11 @@ export function GstAdvanceEditor({
                 </label>
               )}
               <label>
-                Place of supply (2-digit state code)
+                Place of supply
                 <input
                   disabled={disabled}
                   maxLength={2}
+                  placeholder="2-digit state code"
                   value={a.place_of_supply}
                   onChange={(e) => edit(i, { place_of_supply: e.target.value })}
                 />

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Eye } from "lucide-react";
 import { requestJson, suggestGstFields, type GstRecord } from "@finops/api-client";
 import { Button } from "@finops/ui";
 import { accountingApi } from "../../lib/accounting-api";
@@ -71,9 +72,7 @@ export function SourceReview({
       );
       if (!current()) return;
       setFields(suggestGstFields(result.extraction.text));
-      setText(
-        result.extraction.text || "No readable text was detected. Check the original document.",
-      );
+      setText(result.extraction.text || "No readable text");
     } catch (e) {
       if (current()) setError(queryError(e));
     } finally {
@@ -116,25 +115,27 @@ export function SourceReview({
     <section aria-label="Original document">
       <div className="lm-gst-imports">
         <Button variant="secondary" disabled={busy} onClick={() => void preview()}>
+          <Eye aria-hidden="true" size={16} strokeWidth={1.5} />
           View original
         </Button>
-        <Button variant="secondary" disabled={busy} onClick={() => void extract()}>
+        <Button variant="secondary" icon="document" disabled={busy} onClick={() => void extract()}>
           Read document text
         </Button>
       </div>
       <details>
         <summary>Use configured cloud extraction</summary>
-        <p>
-          This sends this document’s extracted text to your configured AI provider. Suggestions
-          still require review.
-        </p>
-        <Button variant="secondary" disabled={busy} onClick={() => void cloudSuggestions()}>
-          Send text for field suggestions
+        <Button
+          variant="secondary"
+          icon="send"
+          disabled={busy}
+          onClick={() => void cloudSuggestions()}
+        >
+          Send document text to AI provider
         </Button>
       </details>
       {onFields && Object.keys(fields).some((k) => k !== "reviewed" && k !== "notes") && (
-        <div className="lm-tax-card">
-          <h5>Suggested fields · check against the original</h5>
+        <div>
+          <h5>Suggested fields</h5>
           <dl>
             {Object.entries(fields)
               .filter(([k]) => k !== "reviewed")

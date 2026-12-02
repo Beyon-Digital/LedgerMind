@@ -4,6 +4,7 @@
 
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Plus, PowerOff, RefreshCw } from "lucide-react";
 import {
   commandIdempotencyKey,
   taxV2Api,
@@ -27,7 +28,6 @@ import {
 
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError } from "../../lib/ui-hooks";
-import { countryName } from "./tax-model";
 
 type Action =
   | { kind: "enable" }
@@ -91,9 +91,7 @@ function UpdateDetails({
       {pack?.notes ? <p className="text-sm text-text">{pack.notes}</p> : null}
       {added.length > 0 ? (
         <div className="flex flex-col gap-2">
-          <p className="text-sm font-medium text-text">
-            Accounts added to your chart if it does not have them
-          </p>
+          <p className="text-sm font-medium text-text">Accounts added if missing</p>
           <ul aria-label="Accounts added" className="flex flex-col gap-1">
             {added.map((account) => (
               <li key={account.role} className="text-sm text-text-2">
@@ -174,10 +172,10 @@ export function TaxRegistrations({
     onSuccess: async (a) => {
       setDone(
         a.kind === "enable"
-          ? `${chosen?.label ?? "Registration"} is on. Its tax codes are ready to use.`
+          ? `${chosen?.label ?? "Registration"} is on.`
           : a.kind === "disable"
-            ? `${label(a.registration)} is turned off. Posted entries keep their tax details.`
-            : `${label(a.registration)} now uses the newest version.`,
+            ? `${label(a.registration)} is turned off.`
+            : `${label(a.registration)} is updated.`,
       );
       setAction(null);
       setPicked("");
@@ -203,8 +201,8 @@ export function TaxRegistrations({
       return {
         title: "Enable a registration",
         description: chosen
-          ? `Creates ${chosen.codes} tax codes for ${chosen.label} and any tax accounts your chart is missing. Nothing is posted.`
-          : "Choose the tax system you are registered under.",
+          ? `Creates ${chosen.codes} tax codes and any missing tax accounts.`
+          : undefined,
         confirm: "Enable",
         variant: "primary" as const,
         disabled: !chosen,
@@ -212,7 +210,7 @@ export function TaxRegistrations({
     if (action.kind === "disable")
       return {
         title: `Turn off ${label(action.registration)}?`,
-        description: `Turns off ${action.registration.active_code_count} tax codes. Entries already posted keep their tax details, and you can turn this on again.`,
+        description: `Turns off ${action.registration.active_code_count} tax codes.`,
         confirm: "Turn off",
         variant: "destructive-confirm" as const,
         disabled: false,
@@ -220,7 +218,7 @@ export function TaxRegistrations({
     const newest = packs.data?.packs.find((p) => p.pack_id === action.registration.pack_id);
     return {
       title: `Update ${label(action.registration)}`,
-      description: `Moves this registration from version ${action.registration.pack_version} to ${newest ? `version ${newest.version}` : "the newest version"}. Codes the new version no longer includes are turned off. Posted entries are unchanged.`,
+      description: `Moves from version ${action.registration.pack_version} to ${newest ? `version ${newest.version}` : "the latest"}; dropped codes turn off.`,
       confirm: "Update",
       variant: "primary" as const,
       disabled: false,
@@ -235,6 +233,7 @@ export function TaxRegistrations({
         </h2>
         {canConfigure && options.length > 0 && list.length > 0 ? (
           <Button variant="secondary" onClick={() => begin({ kind: "enable" })}>
+            <Plus aria-hidden="true" />
             Enable a registration
           </Button>
         ) : null}
@@ -267,10 +266,11 @@ export function TaxRegistrations({
         />
       ) : list.length === 0 ? (
         <EmptyState
-          message={`No tax registrations are on for ${countryName(country) || "this workspace"} yet.`}
+          message="No tax registrations yet"
           action={
             canConfigure && options.length > 0 ? (
               <Button variant="primary" onClick={() => begin({ kind: "enable" })}>
+                <Plus aria-hidden="true" />
                 Enable a registration
               </Button>
             ) : undefined
@@ -299,13 +299,16 @@ export function TaxRegistrations({
                 <Badge tone={r.is_active ? "success" : "neutral"}>
                   {r.is_active ? "On" : "Off"}
                 </Badge>
-                {r.update_available ? <Badge tone="neutral">Update available</Badge> : null}
+                {r.update_available && !(canConfigure && r.is_active) ? (
+                  <Badge tone="neutral">Update available</Badge>
+                ) : null}
                 {canConfigure && r.is_active && r.update_available ? (
                   <Button
                     size="compact"
                     variant="secondary"
                     onClick={() => begin({ kind: "upgrade", registration: r })}
                   >
+                    <RefreshCw aria-hidden="true" />
                     Update
                   </Button>
                 ) : null}
@@ -315,6 +318,7 @@ export function TaxRegistrations({
                     variant="destructive"
                     onClick={() => begin({ kind: "disable", registration: r })}
                   >
+                    <PowerOff aria-hidden="true" />
                     Turn off
                   </Button>
                 ) : null}
@@ -363,10 +367,7 @@ export function TaxRegistrations({
                     />
                   )}
                 </Field>
-                <Field
-                  label={chosen?.pack.registration_label ?? "Registration number"}
-                  help="Optional. You can add it later."
-                >
+                <Field label={chosen?.pack.registration_label ?? "Registration number"}>
                   {(control) => (
                     <Input
                       {...control}
@@ -377,10 +378,7 @@ export function TaxRegistrations({
                   )}
                 </Field>
                 {chosen?.pack.approximate ? (
-                  <p className="text-sm text-text-2">
-                    These rates are bundled defaults. Check them against current law before you rely
-                    on them, because local or combined rates may differ.
-                  </p>
+                  <p className="text-sm text-text-2">Default rates, unverified</p>
                 ) : null}
               </div>
             ) : null}

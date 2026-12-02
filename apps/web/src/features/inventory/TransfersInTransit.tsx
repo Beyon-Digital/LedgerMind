@@ -6,7 +6,7 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Truck } from "lucide-react";
+import { PackagePlus, Truck } from "lucide-react";
 import { Button, EmptyState, Field, InlineError, Input, Skeleton } from "@finops/ui/primitives";
 
 import { stale, workspaceKeys } from "../../lib/query";
@@ -73,7 +73,7 @@ export function TransfersInTransit({
           }
         />
       ) : rows.length === 0 ? (
-        <EmptyState message="Nothing is in transit. Move stock to send it to another warehouse." />
+        <EmptyState message="Nothing is in transit." />
       ) : (
         <ul aria-label="Transfers in transit" className="m-0 flex list-none flex-col p-0">
           {rows.map((transfer) => {
@@ -109,6 +109,7 @@ export function TransfersInTransit({
                     aria-label={`Receive ${what}, ${route}`}
                     onClick={() => setReceiving(transfer)}
                   >
+                    <PackagePlus aria-hidden="true" />
                     Receive
                   </Button>
                   <Button
@@ -231,11 +232,6 @@ function ReceiveTransferDialog({
       <Field
         label={unit ? `Quantity received (${unit})` : "Quantity received"}
         required
-        help={
-          left
-            ? `${formatQty(left)} ${unit} is in transit. Receive part of it now and the rest later.`
-            : undefined
-        }
         error={submitted ? errors.qty : null}
       >
         {(c) => (
@@ -244,6 +240,7 @@ function ReceiveTransferDialog({
             value={qty}
             inputMode="decimal"
             autoComplete="off"
+            placeholder={left ? `Up to ${formatQty(left)} ${unit}` : undefined}
             className="tabular-nums"
             onChange={(e) => setQty(e.target.value)}
           />
@@ -316,9 +313,6 @@ function CancelTransferDialog({
   return (
     <MovementDialog
       title={`Cancel the transfer of ${what}?`}
-      description={
-        left ? `${formatQty(left)} ${unit} is still in transit from ${from}.` : undefined
-      }
       formId="cancel-transfer-form"
       submitLabel="Cancel transfer"
       submitVariant="destructive-confirm"
@@ -341,8 +335,8 @@ function CancelTransferDialog({
       }}
     >
       <p className="m-0 text-sm text-text-2">
-        This cannot be undone. What is still in transit goes back to {from}. Anything already
-        received stays where it arrived.
+        This cannot be undone
+        {left ? `: ${formatQty(left)} ${unit} returns to ${from}` : ""}.
       </p>
     </MovementDialog>
   );

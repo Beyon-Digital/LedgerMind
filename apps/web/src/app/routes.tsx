@@ -69,12 +69,13 @@ import { TreasuryPage } from "../features/treasury/TreasuryPage";
 import { JoinPage } from "../features/workspace/JoinPage";
 import { WorkspacePage } from "../features/workspace/WorkspacePage";
 import { useActiveTenant } from "../lib/ui-hooks";
-import { navigate } from "../lib/router";
+import { replace } from "../lib/router";
 import { LEGACY_REDIRECTS } from "./nav";
 
 function Redirect({ to }: { to: string }): null {
+  // Replaced, not pushed: Back must not land on an address that sends it on again.
   useEffect(() => {
-    navigate(to);
+    replace(to);
   }, [to]);
   return null;
 }
@@ -236,25 +237,9 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
     case "/app/tools/items":
       return <ItemsPage />;
     case "/app/tools/customers":
-      return (
-        <ContactsPage
-          tenant={tenant}
-          kind="CUSTOMER"
-          title="Customers"
-          description="People who pay you."
-          singular="Customer"
-        />
-      );
+      return <ContactsPage tenant={tenant} kind="CUSTOMER" title="Customers" singular="Customer" />;
     case "/app/tools/vendors":
-      return (
-        <ContactsPage
-          tenant={tenant}
-          kind="VENDOR"
-          title="Vendors"
-          description="People you pay."
-          singular="Vendor"
-        />
-      );
+      return <ContactsPage tenant={tenant} kind="VENDOR" title="Vendors" singular="Vendor" />;
     // ── Expert tools landing in Phase 4/5 — typed placeholder, no dead end ──
     case "/app/tools/payments":
       return <PaymentsPage />;

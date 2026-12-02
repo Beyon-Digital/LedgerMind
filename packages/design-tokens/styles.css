@@ -1,39 +1,45 @@
 /**
- * Legacy web custom properties (`--lm-*`), generated from the Figma variables
- * (file ow2pqKhjHANUgc2VLe4C7g, design_version 2.0.1) while the web app
- * migrates to spec.css. They no longer mirror @finops/design-tokens
- * src/themes.ts: native moved to the shared specification's palette
- * (src/palette.ts, ADR-0012) and this file keeps the old values until the
- * last legacy web screen is gone.
+ * Legacy web custom properties (`--lm-*`) for screens not yet rebuilt on the
+ * token utilities. Colours alias the shared specification (spec.css, ADR-0012);
+ * the layout and motion scales are still this file's own.
  */
 
+@import "./spec.css";
+
 :root {
-  /* Semantic color — Light */
-  --lm-bg-base: #fbfbfc;
-  --lm-bg-subtle: #f6f7f9;
-  --lm-surface-primary: #ffffff;
-  --lm-surface-secondary: #f6f7f9;
-  --lm-surface-elevated: #ffffff;
-  --lm-surface-selected: #f4f2ff;
-  --lm-text-primary: #171c25;
-  --lm-text-secondary: #5e6878;
-  --lm-text-tertiary: #5e6878;
-  --lm-text-inverse: #ffffff;
-  --lm-border-default: #e6e9ee;
-  --lm-border-strong: #7b8594;
-  --lm-accent-default: #6c63f0;
-  --lm-accent-strong: #5d54db;
-  --lm-accent-subtle: #f4f2ff;
-  --lm-info-default: #2563b8;
-  --lm-info-subtle: #eff6ff;
-  --lm-positive-default: #127a4a;
-  --lm-positive-subtle: #edf9f3;
-  --lm-warning-default: #945700;
-  --lm-warning-subtle: #fff8e8;
-  --lm-danger-default: #a92f40;
-  --lm-danger-subtle: #fff1f3;
-  --lm-action-default: #5d54db;
-  --lm-action-pressed: #4e47b9;
+  /* Semantic colour. Aliases of the shared specification's tokens (spec.css),
+   * which change with the theme; nothing here holds a colour of its own. Status
+   * is danger or success only; "info" and "warning" are neutral and rely on their
+   * words and icons. */
+  --lm-bg-base: var(--bg);
+  --lm-bg-subtle: var(--surface-2);
+  --lm-surface-primary: var(--surface);
+  --lm-surface-secondary: var(--surface-2);
+  --lm-surface-elevated: var(--surface);
+  --lm-surface-selected: var(--surface-2);
+  --lm-text-primary: var(--text);
+  --lm-text-secondary: var(--text-2);
+  --lm-text-tertiary: var(--text-3);
+  --lm-text-inverse: var(--accent-fg);
+  --lm-border-default: var(--border);
+  --lm-border-strong: var(--border-strong);
+  --lm-accent-default: var(--accent);
+  --lm-accent-strong: var(--accent);
+  --lm-accent-subtle: var(--surface-2);
+  --lm-accent-contrast: var(--accent-fg);
+  --lm-info-default: var(--text-2);
+  --lm-info-subtle: var(--surface-2);
+  --lm-positive-default: var(--success);
+  --lm-positive-subtle: var(--surface-2);
+  --lm-warning-default: var(--text);
+  --lm-warning-subtle: var(--surface-2);
+  --lm-danger-default: var(--danger);
+  --lm-danger-subtle: var(--surface-2);
+  --lm-action-default: var(--accent);
+  --lm-action-pressed: var(--accent-hover);
+  --lm-studio-hero: var(--surface-2);
+  --lm-studio-line: var(--border);
+  --lm-scrim: rgb(0 0 0 / 0.4);
 
   /* Layout scale (spacing / radius / sizing) */
   --lm-space-0: 0px;
@@ -50,18 +56,18 @@
   --lm-radius-4: 4px;
   --lm-radius-8: 8px;
   --lm-radius-12: 12px;
-  --lm-radius-16: 16px;
-  --lm-radius-20: 20px;
-  --lm-radius-24: 24px;
+  --lm-radius-16: 12px;
+  --lm-radius-20: 12px;
+  --lm-radius-24: 12px;
   --lm-radius-999: 999px;
   /* Named aliases kept for existing component CSS */
   --lm-radius-xs: 4px;
   --lm-radius-sm: 8px;
   --lm-radius-md: 12px;
-  --lm-radius-lg: 16px;
-  --lm-radius-xl: 20px;
-  --lm-radius-2xl: 24px;
-  --lm-radius-3xl: 24px;
+  --lm-radius-lg: 12px;
+  --lm-radius-xl: 12px;
+  --lm-radius-2xl: 12px;
+  --lm-radius-3xl: 12px;
   --lm-radius-full: 999px;
   --lm-control-sm: 32px;
   --lm-control-md: 40px;
@@ -72,11 +78,11 @@
   --lm-bottomnav-h: 64px;
   --lm-topbar-h: 64px;
 
-  /* Elevation (light) */
-  --lm-shadow-sm: 0 5px 9px rgba(10,15,26,0.05);
-  --lm-shadow-md: 0 6px 11px rgba(13,18,28,0.05);
-  --lm-shadow-lg: 0 8px 22px rgba(13,18,28,0.08);
-  --lm-shadow-xl: 0 12px 36px rgba(13,18,28,0.14);
+  /* Elevation: borders, not shadows. Only overlays lift. */
+  --lm-shadow-sm: none;
+  --lm-shadow-md: none;
+  --lm-shadow-lg: var(--shadow-overlay);
+  --lm-shadow-xl: var(--shadow-overlay);
 
   /* Motion — 150ms control / 220ms navigation per handoff §7 */
   --lm-motion-instant: 0ms;
@@ -98,37 +104,4 @@
     --lm-motion-slow: 0ms;
     --lm-motion-drawer: 0ms;
   }
-}
-
-[data-theme="dark"] {
-  --lm-bg-base: #0d1118;
-  --lm-bg-subtle: #171c25;
-  --lm-surface-primary: #171c25;
-  --lm-surface-secondary: #272e3a;
-  --lm-surface-elevated: #272e3a;
-  --lm-surface-selected: #272e3a;
-  --lm-text-primary: #ffffff;
-  --lm-text-secondary: #d8dde5;
-  --lm-text-tertiary: #a7afbc;
-  --lm-text-inverse: #0d1118;
-  --lm-border-default: #424b5b;
-  --lm-border-strong: #7b8594;
-  --lm-accent-default: #b9b1ff;
-  --lm-accent-strong: #b9b1ff;
-  --lm-accent-subtle: #272e3a;
-  --lm-info-default: #94c6ff;
-  --lm-info-subtle: #272e3a;
-  --lm-positive-default: #72d7a6;
-  --lm-positive-subtle: #272e3a;
-  --lm-warning-default: #f5c76e;
-  --lm-warning-subtle: #272e3a;
-  --lm-danger-default: #ff9eac;
-  --lm-danger-subtle: #272e3a;
-  --lm-action-default: #b9b1ff;
-  --lm-action-pressed: #b9b1ff;
-
-  --lm-shadow-sm: 0 5px 9px rgba(0,0,0,0.24);
-  --lm-shadow-md: 0 6px 11px rgba(0,0,0,0.28);
-  --lm-shadow-lg: 0 8px 22px rgba(0,0,0,0.36);
-  --lm-shadow-xl: 0 12px 36px rgba(0,0,0,0.5);
 }

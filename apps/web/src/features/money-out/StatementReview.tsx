@@ -7,7 +7,7 @@ import {
   type StatementTransaction,
   type StatementSource,
 } from "@finops/api-client";
-import { Button, CardShell, FormField, Illustration, Select, Text, TextField } from "@finops/ui";
+import { Button, CardShell, FormField, Select, Text, TextField } from "@finops/ui";
 import { listCashAccounts } from "../payments/paymentsLib";
 import { workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
@@ -128,11 +128,7 @@ export function StatementReview({
     }
   };
   return (
-    <CardShell
-      title="Statement transactions"
-      subtitle="Check every row against the original before importing into Banking."
-    >
-      <Illustration name="banking" width={150} />
+    <CardShell title="Statement transactions">
       <div className="lm-form">
         {suggestions.statement.account_reference ? (
           <Text variant="small">Account on source: {suggestions.statement.account_reference}</Text>
@@ -152,8 +148,7 @@ export function StatementReview({
         {rows.length ? (
           <>
             <Text variant="small" color="secondary">
-              {rows.length} suggested transactions. Negative amounts mean money out; positive
-              amounts mean money in.
+              {rows.length} suggested transactions
             </Text>
             {rows.map((row, index) => (
               <fieldset
@@ -178,7 +173,7 @@ export function StatementReview({
                       onChange={(e) => patch(index, "date", e.target.value)}
                     />
                   </FormField>
-                  <FormField label="Signed amount">
+                  <FormField label="Amount (negative = out)">
                     <TextField
                       aria-label={`Transaction ${index + 1} amount`}
                       value={row.amount}
@@ -247,20 +242,19 @@ export function StatementReview({
                   setDirty(true);
                 }}
               />
-              I checked these rows, their signs, and the destination account against the original.
+              I checked rows, signs, and account against the original.
             </label>
             {error ? <Text role="alert">{error}</Text> : null}
             {importId ? (
               <>
-                <Text role="status">
-                  Transactions imported. Match them in Banking; no journal entries were posted.
-                </Text>
+                <Text role="status">Transactions imported</Text>
                 <Button onClick={() => navigate(`/app/money/bank?import=${importId}`)}>
                   Open Banking
                 </Button>
               </>
             ) : (
               <Button
+                icon="upload"
                 disabled={!reviewed || !accountId || !bookId || !sourceRun}
                 loading={busy}
                 onClick={() => void submit()}
@@ -271,9 +265,7 @@ export function StatementReview({
           </>
         ) : (
           <Text variant="small" color="secondary">
-            No transaction rows are available yet. Extract with your configured AI provider for
-            suggestions, or use a CSV/OFX statement in Banking. This document will not create a
-            supplier bill.
+            No transaction rows yet
           </Text>
         )}
       </div>

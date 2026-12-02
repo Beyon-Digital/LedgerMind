@@ -1,6 +1,8 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
+import { Upload } from "lucide-react";
 
 import { Button, DataCard, PageHeader, RecordRow } from "@finops/ui";
+import { HeaderAction } from "../../app/HeaderAction";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
@@ -24,28 +26,22 @@ export function EvidencePage(): React.JSX.Element {
     <div className="lm-page">
       <PageHeader
         title="Evidence"
-        subtitle="The vault behind every bill, expense, and tax record."
         actions={
-          <Button icon="upload" onClick={() => navigate("/app/money/documents/new")}>
-            Add a document
-          </Button>
+          <HeaderAction
+            icon={Upload}
+            label="Add a document"
+            primary
+            onClick={() => navigate("/app/money/documents/new")}
+          />
         }
       />
       <DataCard
         title="Recorded objects"
-        subtitle={`${items.length} shown`}
+        subtitle={items.length > 0 ? `${items.length} shown` : undefined}
         loading={objects.isLoading}
         error={objects.error ? { message: queryError(objects.error) } : null}
         onRetry={() => void objects.refetch()}
-        empty={{
-          title: "No evidence yet",
-          body: "Documents land here once you upload them — recordings stay immutable.",
-          action: (
-            <Button icon="upload" onClick={() => navigate("/app/money/documents/new")}>
-              Add a document
-            </Button>
-          ),
-        }}
+        empty={{ title: "No evidence yet" }}
         footer={
           objects.hasNextPage ? (
             <Button

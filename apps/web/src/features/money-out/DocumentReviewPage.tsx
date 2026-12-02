@@ -6,7 +6,6 @@ import {
   Button,
   CardShell,
   EmptyState,
-  Illustration,
   ErrorState,
   FormField,
   PageHeader,
@@ -111,7 +110,7 @@ function ExtractedFields({ run }: { run: ExtractionRun }): React.JSX.Element {
       ) : null}
       {scalars.length === 0 && !text ? (
         <Text variant="small" color="tertiary">
-          No readable fields were found. Check the original document or retry extraction.
+          No readable fields found
         </Text>
       ) : null}
       {Array.isArray(run.warnings)
@@ -476,13 +475,6 @@ function DocumentReviewBody({
     <div className="lm-page">
       <PageHeader
         title="Check extracted details"
-        subtitle={
-          isStatement
-            ? "Check statement transactions against the original before importing into Banking."
-            : isBill
-              ? "Check suggestions against the original. Confirming creates a draft bill."
-              : "Read and keep the original document and its extracted content."
-        }
         actions={
           savedAt ? <Badge tone="neutral">{`Saved on this device · ${savedAt}`}</Badge> : undefined
         }
@@ -495,7 +487,7 @@ function DocumentReviewBody({
         </Surface>
       ) : null}
       {alreadyRegistered ? (
-        <CardShell title="Already registered" subtitle="This document produced a bill">
+        <CardShell title="Already registered">
           <Button
             icon="arrow-up-right"
             onClick={() => navigate(`/app/money/bills/${alreadyRegistered}`)}
@@ -556,16 +548,13 @@ function DocumentReviewBody({
               subtitle={
                 sourceRun
                   ? `${sourceRun.parser_name} · ${sourceRun.status.toLowerCase()}${sourceRun.review_decision != null ? " · reviewed" : ""}`
-                  : sourceRunId
-                    ? "Loading reviewed extraction…"
-                    : "No extraction run recorded yet"
+                  : undefined
               }
             >
               {sourceRun ? (
                 <ExtractedFields run={sourceRun} />
               ) : (
                 <EmptyState
-                  illustration="documents"
                   title={
                     sourceRunId
                       ? pinnedRun.error
@@ -575,20 +564,11 @@ function DocumentReviewBody({
                         ? "Reading your document"
                         : "Ready to extract"
                   }
-                  body={
-                    sourceRunId
-                      ? "Load the reviewed extraction to see its source details. Your draft is saved."
-                      : extraction.working
-                        ? "You can leave this page and return. The original is saved and processing continues."
-                        : "Extraction suggestions appear here. You can also enter details from the original."
-                  }
                 />
               )}
               {extraction.working ? (
                 <Text variant="small" role="status">
-                  {extraction.job?.state === "LEASED"
-                    ? "Extracting text and checking suggestions…"
-                    : "Waiting for the extraction worker…"}
+                  {extraction.job?.state === "LEASED" ? "Extracting…" : "Queued"}
                 </Text>
               ) : null}
               {runs.error ? (
@@ -604,16 +584,10 @@ function DocumentReviewBody({
                   onChange={(e) => setAssistWithAi(e.target.checked)}
                   disabled={extraction.working}
                 />
-                Use configured AI for field suggestions
+                Send extracted text to your AI provider
               </label>
               <Text variant="caption" color="secondary">
-                When selected, extracted text is sent to your configured AI provider. Suggestions
-                always need your review.
-              </Text>
-              <Text variant="caption" color="secondary">
-                If your workspace has turned on document automation, a supplier bill or receipt is
-                also read by the AI assistant to prepare a draft bill, whether or not this is
-                selected. The draft waits for a person to approve it.
+                If document automation is on, AI reads bills and receipts anyway.
               </Text>
               <Button
                 variant="secondary"
@@ -638,13 +612,11 @@ function DocumentReviewBody({
               source={sourceRun ? { runId: sourceRun.run_id, fields: sourceFields } : undefined}
             />
           ) : isBill ? (
-            <CardShell title="Bill details" subtitle="Suggested fields need your confirmation">
-              <Illustration name="documents" width={120} />
+            <CardShell title="Bill details">
               <div className="lm-form">
                 {sourceSuggestions.vendor_name ? (
                   <Text variant="small" color="secondary">
-                    Vendor on source: {sourceSuggestions.vendor_name}. Choose the matching contact
-                    below.
+                    Vendor on source: {sourceSuggestions.vendor_name}
                   </Text>
                 ) : null}
                 <FormField label="Vendor" required>
@@ -706,27 +678,17 @@ function DocumentReviewBody({
                       onChange={(event) => set({ vendor_invoice_date: event.target.value })}
                     />
                   </FormField>
-                  <FormField
-                    label="Currency"
-                    hint={
-                      !currency
-                        ? "Enter the document currency or wait for the workspace currency."
-                        : undefined
-                    }
-                  >
+                  <FormField label="Currency">
                     <TextField
                       disabled={busy || !!draft.header_id}
                       aria-label="Currency"
+                      placeholder="Document currency"
                       value={currency}
                       maxLength={3}
                       onChange={(event) => set({ currency: event.target.value.toUpperCase() })}
                     />
                   </FormField>
-                  <FormField
-                    label="Declared total"
-                    hint={`${currency ? `${currency} — ` : ""}exact money, four decimals`}
-                    required
-                  >
+                  <FormField label="Declared total" required>
                     <TextField
                       disabled={busy || !!draft.header_id}
                       aria-label="Declared total"
@@ -751,7 +713,6 @@ function DocumentReviewBody({
                     disabled={busy || !!draft.header_id}
                     aria-label="Memo"
                     value={draft.memo}
-                    placeholder="What this bill is for"
                     onChange={(event) => set({ memo: event.target.value })}
                   />
                 </FormField>
@@ -788,48 +749,29 @@ function DocumentReviewBody({
                     <Button variant="ghost" onClick={() => set({ line_items: [] })}>
                       Use a single line for the declared total
                     </Button>
-                    <Text variant="caption">
-                      Check that line prices include the full amount you intend to register. Tax and
-                      posting are reviewed separately.
-                    </Text>
                   </fieldset>
                 ) : null}
-                {missingBook ? (
-                  <ErrorState
-                    title="No active book"
-                    body="This workspace has no primary book yet — the bill can't be drafted until one exists."
-                  />
-                ) : null}
+                {missingBook ? <ErrorState title="No active book" /> : null}
                 {draft.header_id ? (
                   <Text variant="small" role="status">
-                    The draft bill is saved. Retry confirmation to finish registration with the same
-                    draft.
+                    Draft bill saved
                   </Text>
                 ) : null}
                 <div className="lm-sticky-cta">
                   {draft.line_items?.length &&
                   !billLinesMatchTotal(draft.line_items, draft.declared_total) ? (
                     <Text variant="small" role="alert">
-                      Check the line items: their exact total must equal the declared total. You can
-                      use a single summary line instead.
+                      Line totals must equal the declared total.
                     </Text>
                   ) : null}
                   <Button onClick={() => void confirm()} loading={busy} disabled={!canSubmit}>
                     {draft.header_id ? "Finish bill registration" : "Confirm details"}
                   </Button>
-                  <Text variant="caption" color="tertiary">
-                    Registers the bill as a draft — approval and posting stay separate.
-                  </Text>
                 </div>
               </div>
             </CardShell>
           ) : (
-            <CardShell title="Document saved" subtitle="This document is kept as evidence">
-              <Illustration name="documents" width={160} />
-              <Text variant="small">
-                Read the extracted content alongside the original. This document type does not
-                create a supplier bill.
-              </Text>
+            <CardShell title="Document saved">
               <Button variant="secondary" onClick={() => navigate("/app/money/evidence")}>
                 Open Documents
               </Button>
