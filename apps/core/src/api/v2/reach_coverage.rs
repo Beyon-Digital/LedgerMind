@@ -106,7 +106,9 @@ fn only_the_reviewed_commands_are_offered() {
         .collect();
     let expected: BTreeSet<&str> = [
         "agent.memory.record",
+        "banking.account.open",
         "commercial.document.draft",
+        "commercial.party.create",
         "receivables.open_item.dispute",
     ]
     .into_iter()
@@ -241,24 +243,43 @@ fn offered_services_never_spawn_tasks() {
             "agent.memory.record",
             include_str!("../../finance/copilot/grounding/memory.rs"),
         ),
+        (
+            "commercial.party.create",
+            include_str!("../../finance/commercial/master_data/service.rs"),
+        ),
+        (
+            "commercial.party.create",
+            include_str!("../../finance/commercial/master_data/parties.rs"),
+        ),
+        (
+            "banking.account.open",
+            include_str!("../../finance/banking/service.rs"),
+        ),
+        (
+            "banking.account.open",
+            include_str!("../../finance/banking/accounts.rs"),
+        ),
     ];
     for r in DECISIONS.iter().filter(|r| r.decision == Decision::Offer) {
-        let src = sources
+        // One op may name several source files (a service and the module it calls).
+        let files: Vec<&str> = sources
             .iter()
-            .find(|(op, _)| *op == r.op)
-            .unwrap_or_else(|| {
-                panic!(
-                    "{} is OFFER but has no service source registered in offered_services_never_spawn_tasks",
+            .filter(|(op, _)| *op == r.op)
+            .map(|(_, src)| *src)
+            .collect();
+        assert!(
+            !files.is_empty(),
+            "{} is OFFER but has no service source registered in offered_services_never_spawn_tasks",
+            r.op
+        );
+        for src in files {
+            for banned in ["tokio::spawn", "spawn_blocking", "JoinSet", "block_on("] {
+                assert!(
+                    !src.contains(banned),
+                    "the service behind {} uses {banned}; the act grant is task-local and would be lost",
                     r.op
-                )
-            })
-            .1;
-        for banned in ["tokio::spawn", "spawn_blocking", "JoinSet", "block_on("] {
-            assert!(
-                !src.contains(banned),
-                "the service behind {} uses {banned}; the act grant is task-local and would be lost",
-                r.op
-            );
+                );
+            }
         }
     }
 }

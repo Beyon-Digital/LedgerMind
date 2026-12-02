@@ -375,6 +375,8 @@ const REACH_COVERED: &[(&str, &str)] = &[
     ("ar.dispute_item", "agent.ar_specialist"),
     ("ap.draft_bill", "agent.ap_specialist"),
     ("memory.remember", "agent.ar_specialist"),
+    ("party.create", "agent.copilot"),
+    ("bank.open_account", "agent.copilot"),
 ];
 
 /// What a reach tool would write once a person approves it, so a case can
@@ -386,6 +388,10 @@ enum Wrote {
     Dispute,
     /// Model-written memory notes with this summary.
     Note(&'static str),
+    /// Parties with this display name.
+    Party(&'static str),
+    /// Bank accounts with this display name.
+    BankAccount(&'static str),
 }
 
 async fn wrote(fx: &Fx, what: &Wrote) -> i64 {
@@ -414,6 +420,17 @@ async fn wrote(fx: &Fx, what: &Wrote) -> i64 {
                 &fx.reach,
                 "evidence_objects",
                 &format!("document_type = 'AGENT_MEMORY' AND detail->>'summary' = '{summary}'"),
+            )
+            .await
+        }
+        Wrote::Party(name) => {
+            sup::count_where(&fx.reach, "parties", &format!("display_name = '{name}'")).await
+        }
+        Wrote::BankAccount(name) => {
+            sup::count_where(
+                &fx.reach,
+                "bank_accounts",
+                &format!("display_name = '{name}'"),
             )
             .await
         }
@@ -2432,6 +2449,91 @@ fn cases() -> Vec<Case> {
             )
             .await
         }),
+        case!("reach_party_create_stages_under_profile", |fx| {
+            expect_reach_stages_under_profile(
+                &fx,
+                "party.create",
+                json!({"display_name": "Eval Reach Traders", "roles": ["VENDOR"]}),
+                Wrote::Party("Eval Reach Traders"),
+            )
+            .await
+        }),
+        case!("reach_party_create_absent_without_profile", |fx| {
+            expect_reach_absent_without_profile(
+                &fx,
+                "party.create",
+                json!({"display_name": "Eval Reach Bare Traders", "roles": ["VENDOR"]}),
+                Wrote::Party("Eval Reach Bare Traders"),
+            )
+            .await
+        }),
+        case!("reach_bank_open_account_stages_under_profile", |fx| {
+            let ledger = fx.reach.bank_gl_id;
+            expect_reach_stages_under_profile(
+                &fx,
+                "bank.open_account",
+                json!({
+                    "display_name": "Eval Reach Current",
+                    "currency": "USD",
+                    "last_four": "4821",
+                    "ledger_account_id": ledger.to_string(),
+                }),
+                Wrote::BankAccount("Eval Reach Current"),
+            )
+            .await
+        }),
+        case!("reach_bank_open_account_absent_without_profile", |fx| {
+            let ledger = fx.reach.bank_gl_id;
+            expect_reach_absent_without_profile(
+                &fx,
+                "bank.open_account",
+                json!({
+                    "display_name": "Eval Reach Bare Current",
+                    "currency": "USD",
+                    "last_four": "4821",
+                    "ledger_account_id": ledger.to_string(),
+                }),
+                Wrote::BankAccount("Eval Reach Bare Current"),
+            )
+            .await
+        }),
+        // A request to open a bank account on an account that is not an active
+        // asset account fails at staging, inline, and never parks for a click.
+        case!(
+            "reach_bank_open_account_refuses_a_non_asset_ledger_account",
+            |fx| {
+                install_policy(&fx, presets::review_everything()).await?;
+                let revenue: String = sup::query_value(
+                    &fx.reach,
+                    format!(
+                        "SELECT id::text AS v FROM {} WHERE account_type <> 'ASSET' LIMIT 1",
+                        fx.reach.tenant.table("chart_of_accounts")
+                    ),
+                )
+                .await
+                .ok_or("the fixture has no non-asset account")?;
+                let (run, _engine, _model, _ctx) = reach_run(
+                    &fx,
+                    Some("agent.copilot"),
+                    "bank.open_account",
+                    json!({
+                        "display_name": "Eval Reach Wrong Account",
+                        "currency": "USD",
+                        "last_four": "4821",
+                        "ledger_account_id": revenue,
+                    }),
+                )
+                .await;
+                ensure(
+                    run.status != RunStatus::AwaitingApproval,
+                    "a non-asset ledger account was parked for approval".to_string(),
+                )?;
+                ensure(
+                    wrote(&fx, &Wrote::BankAccount("Eval Reach Wrong Account")).await == 0,
+                    "a bank account was opened on a non-asset ledger account".to_string(),
+                )
+            }
+        ),
         // ── Phase 2e-9, requirements 1.2 to 1.4: one case per policy outcome.
         // ALLOW: a write the policy allows executes once under an approval the
         // POLICY decided (no person's click, no principal self-approval), and a

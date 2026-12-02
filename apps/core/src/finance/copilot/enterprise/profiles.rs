@@ -2,7 +2,7 @@
 //!
 //! A profile is a *restriction*, never an authority grant: every gate the
 //! profile applies is subtractive over the shared runtime's own contract
-//! (`sme::contract::TOOLS`) and the caller's resolved context. The four
+//! (`sme::contract::TOOLS`) and the caller's resolved context. The five
 //! declared profiles are the whole surface — `profile(id)` is the only
 //! truth the dispatcher consults, so prompt or document content can add
 //! nothing (the A01 injection wall carried onto the profile surface).
@@ -17,6 +17,9 @@
 //!     match-confirmation previews.
 //!   * `agent.controller_reviewer`  — review only: every read tool, no
 //!     previews, no act mode.
+//!   * `agent.copilot`              — the general chat profile: the reach
+//!     tools (add a party, open a bank account, drafts, a note), each held for
+//!     a person.
 //!
 //! `validate_profiles()` mechanically proves every declared row satisfies
 //! the subset invariant — the container suite calls it, and `invoke`
@@ -36,6 +39,10 @@ pub const PROFILE_AP_SPECIALIST: &str = "agent.ap_specialist";
 pub const PROFILE_AR_SPECIALIST: &str = "agent.ar_specialist";
 pub const PROFILE_CLOSE_ASSISTANT: &str = "agent.close_assistant";
 pub const PROFILE_CONTROLLER_REVIEWER: &str = "agent.controller_reviewer";
+/// The general profile every Agent-mode chat runs under unless the caller names
+/// a desk. It exists for the reach tools (what Copilot may stage for a person's
+/// approval); it is not a command and a service principal never runs as it.
+pub const PROFILE_COPILOT: &str = "agent.copilot";
 
 /// `agent_automations` `principal_kinds` — the principal classes a
 /// profile may bind. Agent profiles run as service principals only;
@@ -133,7 +140,7 @@ macro_rules! profile {
     };
 }
 
-/// The declared profile set — four rows, each a strict subset of the
+/// The declared profile set — five rows, each a strict subset of the
 /// shared runtime.
 pub const PROFILES: &[AgentProfile] = &[
     profile!(
@@ -217,6 +224,30 @@ pub const PROFILES: &[AgentProfile] = &[
         MAX_PAGE,
         500
     ),
+    // Chat only: no sme tools of its own (chat already gets those by capability),
+    // so its allowlist is empty. Its ceiling is the union of what the reach
+    // tools it is granted need (`reach/grants.rs`); the caller's own capabilities
+    // still gate every call.
+    AgentProfile {
+        id: PROFILE_COPILOT,
+        version: PROFILE_VERSION,
+        domain: "copilot",
+        description: "Copilot — prepares changes across the app for a person to approve",
+        tools: &[],
+        modes: ALL_MODES,
+        capability_ceiling: &[
+            capability::PARTY_READ,
+            capability::PARTY_WRITE,
+            capability::PAYMENT_RECORD,
+            capability::INVOICE_DRAFT,
+            capability::BILL_DRAFT,
+            capability::BANK_IMPORT,
+        ],
+        max_effect: EffectClass::Preview,
+        max_items: MAX_PAGE,
+        budget_rows: 200,
+        principal_kinds: &[PrincipalClass::User],
+    },
 ];
 
 /// Look a profile up by id — `None` for anything undeclared.

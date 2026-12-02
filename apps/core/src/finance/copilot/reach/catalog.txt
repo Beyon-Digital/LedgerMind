@@ -32,7 +32,7 @@ assets.occurrence.post	ALWAYS
 assets.occurrence.post_due	ALWAYS
 assets.schedule.revise	EXCLUDE
 bank.statement_line	NOT_FOR_MODEL
-banking.account.open	ALWAYS
+banking.account.open	OFFER
 banking.account.update	ALWAYS
 banking.import.commit	EXCLUDE
 banking.import.parse	EXCLUDE
@@ -75,7 +75,7 @@ commercial.document.update	PLANNED
 commercial.document.void	ALWAYS
 commercial.document_series.upsert	EXCLUDE
 commercial.party.bulk_update	ALWAYS
-commercial.party.create	ALWAYS
+commercial.party.create	OFFER
 commercial.party.import_rows	ALWAYS
 commercial.party.merge	ALWAYS
 commercial.party.update	ALWAYS

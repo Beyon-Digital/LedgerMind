@@ -41,6 +41,15 @@ The first such tool is `memory.remember`: Copilot saving a note about the person
 
 Owner sign-off is requested on this amendment. If declined, the tool ships as `Review::Policy` and a custom ALLOW rule could then let a model-written note skip a person.
 
+### Amendment, 2 December 2026: first `Review::Always` tools beyond the note
+
+On the owner's instruction ("first batch", in answer to a proposal naming these actions), two more operations move from `ALWAYS` to `OFFER`, each as a `Review::Always` reach tool, so a person approves every call whatever the workspace policy says:
+
+- `party.create` (`commercial.party.create`): adds a customer or vendor. The model may set the name, company or person, the CUSTOMER and VENDOR roles, an email, a GSTIN, a default currency and a note. It may not open the PAYEE role, set a credit limit, payment terms, an external reference or a tax treatment, add addresses, or create past a duplicate tax number. It only creates; a person makes the party inactive on its screen.
+- `bank.open_account` (`banking.account.open`): adds a bank account. The model sets the name, institution, currency, statement format, the last four digits (the full number never reaches the model or the record) and the asset ledger account it posts to; staging checks that account exists, is active and is an asset account, and the approver reads its number and name. It may not set a clearing account, a party or the posting role. It only creates; a person closes the account on its screen.
+
+Neither posts a journal or moves money. A new general chat profile, `agent.copilot`, carries these tools (and the existing draft, dispute and note tools) for Agent-mode chats; it is a chat profile only, not a command, and a service principal never runs as it. Agent-mode chats from the web and mobile apps name it when they start a run; a run that names no profile still carries no reach tools. The reviewed list of offered operations is pinned in `api/v2/reach_coverage.rs`; any further operation needs its own row here or a new addendum.
+
 ## Consequences
 
 - AI writes are no longer advisory-only, and `AGENTS.md` says so. The invariant becomes: every AI write passes the policy gate and is audited before it is forwarded.

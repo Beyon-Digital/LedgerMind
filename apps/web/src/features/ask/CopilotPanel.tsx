@@ -54,6 +54,9 @@ const DOCUMENT_PROMPT = "Read this document and prepare the entry for my review.
 /** The agent profile a document run executes under: it may draft a bill from the
  * document, and every draft waits for a person. */
 const DOCUMENT_PROFILE = "agent.ap_specialist";
+/** What an Agent-mode chat runs under unless a document set a desk: the profile
+ * that carries the tools Copilot may stage for a person to approve. */
+const AGENT_PROFILE = "agent.copilot";
 
 /** What a person reads when the server could not open the record in context. */
 const CONTEXT_REFUSED =
@@ -229,9 +232,11 @@ export function CopilotPanel({
     setCanRetryMessage(false);
     const attachmentIds = options.attachmentIds ?? attachments.map((attachment) => attachment.id);
     const runMode = options.mode ?? mode;
-    // A document added from the menu is read under the payables profile, which
-    // exists only in Act mode.
-    const profile = options.profile ?? (runMode === "act" ? documentProfile : undefined);
+    // A document added from the menu is read under the payables profile; every
+    // other Agent-mode run uses the general Copilot profile. Profiles exist only
+    // in Act mode.
+    const profile =
+      options.profile ?? (runMode === "act" ? (documentProfile ?? AGENT_PROFILE) : undefined);
     const contextRefs = [
       ...(context && options.withContext !== false ? [contextRefOf(context)] : []),
       ...(options.withContext === false ? [] : references.map(contextRefOf)),

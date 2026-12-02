@@ -14,10 +14,13 @@ static TOOLS: &[&dyn ReachTool] = &[
     &super::tools::AP_DRAFT_BILL,
     &super::tools::AR_DISPUTE_ITEM,
     &super::tools::MEMORY_REMEMBER,
+    &super::tools::PARTY_CREATE,
+    &super::tools::BANK_OPEN_ACCOUNT,
 ];
 
 /// Every registered reach tool: draft invoice, draft bill, dispute an open
-/// receivable, and save a private note. None posts or moves money.
+/// receivable, save a private note, add a customer or vendor, and open a bank
+/// account. None posts or moves money.
 pub fn all_tools() -> &'static [&'static dyn ReachTool] {
     TOOLS
 }

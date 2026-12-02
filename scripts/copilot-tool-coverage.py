@@ -25,6 +25,8 @@ COVERED = {
     "commercial.document.draft": "ar.draft_invoice, ap.draft_bill",
     "receivables.open_item.dispute": "ar.dispute_item",
     "agent.memory.record": "memory.remember",
+    "commercial.party.create": "party.create",
+    "banking.account.open": "bank.open_account",
     "payments.payment.record": "sme.preview_record_payment",
     "payments.receipt.record": "sme.preview_record_receipt",
     "recon.match.confirm": "sme.preview_confirm_match",

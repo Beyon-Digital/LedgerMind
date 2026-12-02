@@ -152,8 +152,9 @@ describe("Ask with a record as context (requirement 9.4)", () => {
     await waitFor(() => expect(mockSendMode).toHaveBeenCalledTimes(1));
     expect(mockSendMode.mock.calls[0]).toEqual([
       "Is it paid?",
-      "ask",
+      "act",
       {
+        profile: "agent.copilot",
         attachment_ids: [],
         context_refs: [{ kind: "invoice", id: "hdr-1", label: "INV-7" }],
       },
@@ -174,6 +175,7 @@ describe("Ask with a record as context (requirement 9.4)", () => {
     fireEvent.press(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(mockSendMode).toHaveBeenCalledTimes(1));
     expect(mockSendMode.mock.calls[0]?.[2]).toEqual({
+      profile: "agent.copilot",
       attachment_ids: [],
       context_refs: [],
     });
@@ -199,6 +201,7 @@ describe("Ask with a record as context (requirement 9.4)", () => {
     fireEvent.press(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(mockSendMode).toHaveBeenCalledTimes(1));
     expect(mockSendMode.mock.calls[0]?.[2]).toEqual({
+      profile: "agent.copilot",
       attachment_ids: [],
       context_refs: [{ kind: "invoice", id: "A", label: "INV-A" }],
     });

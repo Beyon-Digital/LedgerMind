@@ -588,6 +588,35 @@ proptest! {
                     )
                 }
                 "memory.remember" => (json!({"summary": reason}), ToolFacts::default()),
+                "party.create" => (
+                    json!({
+                        "display_name": party,
+                        "party_kind": "ORGANIZATION",
+                        "roles": ["CUSTOMER", "VENDOR"],
+                        "email": "billing@example.com",
+                        "notes": memo,
+                    }),
+                    ToolFacts::default(),
+                ),
+                "bank.open_account" => {
+                    let mut display = serde_json::Map::new();
+                    display.insert("ledger_account_number".into(), json!(number));
+                    display.insert("ledger_account_name".into(), json!(party));
+                    (
+                        json!({
+                            "display_name": party,
+                            "institution": memo,
+                            "currency": "INR",
+                            "last_four": "4821",
+                            "connector": "CSV",
+                            "ledger_account_id": party_id,
+                        }),
+                        ToolFacts {
+                            display,
+                            ..ToolFacts::default()
+                        },
+                    )
+                }
                 other => panic!("no generator for the reach tool {other}: add one here"),
             };
             assert_total(&tool.readable(&payload, &facts), &payload)?;

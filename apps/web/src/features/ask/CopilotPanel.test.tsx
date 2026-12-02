@@ -378,6 +378,16 @@ describe("each chat keeps its mode", () => {
     expect(modeBox()).toHaveTextContent("Agent");
   });
 
+  it("runs an Agent chat under the Copilot profile", async () => {
+    mount("docked");
+    await send("Add Acme Traders as a vendor");
+    await waitFor(() => expect(copilotApi.startRun).toHaveBeenCalledOnce());
+    expect(vi.mocked(copilotApi.startRun).mock.calls[0]?.[1]).toMatchObject({
+      mode: "act",
+      profile: "agent.copilot",
+    });
+  });
+
   it("remembers the mode of a new chat's first message under the chat", async () => {
     mount("docked");
     await send("Explain the overdue invoice");

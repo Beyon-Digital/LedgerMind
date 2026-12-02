@@ -2595,7 +2595,50 @@ pub enum ResolveError {
 
 #[cfg(test)]
 mod tests {
-    use super::recovery_scopes;
+    use super::{recovery_scopes, run_shape, StartRunRequest};
+    use crate::copilot::conversations::types::RunMode;
+
+    fn shape(body: serde_json::Value) -> Result<super::RunShape, super::StartError> {
+        let request: StartRunRequest = serde_json::from_value(body).expect("request");
+        run_shape(&request)
+    }
+
+    /// No profile means no reach tools, whatever the mode; the general Copilot
+    /// profile is accepted in act mode only, and a profile with no reach grant is
+    /// refused.
+    #[test]
+    fn a_profile_is_only_what_the_request_names_and_only_in_act_mode() {
+        for mode in ["ask", "analyze", "act"] {
+            let bare = shape(serde_json::json!({"message": "hi", "mode": mode})).unwrap();
+            assert_eq!(bare.profile, None, "{mode}");
+        }
+        assert_eq!(
+            shape(serde_json::json!({"message": "hi"})).unwrap().profile,
+            None
+        );
+        let copilot =
+            shape(serde_json::json!({"message": "hi", "mode": "act", "profile": "agent.copilot"}))
+                .unwrap();
+        assert_eq!(copilot.mode, RunMode::Act);
+        assert_eq!(copilot.profile.as_deref(), Some("agent.copilot"));
+        let desk = shape(
+            serde_json::json!({"message": "hi", "mode": "act", "profile": "agent.ap_specialist"}),
+        )
+        .unwrap();
+        assert_eq!(desk.profile.as_deref(), Some("agent.ap_specialist"));
+        for (mode, profile) in [
+            ("ask", "agent.copilot"),
+            ("analyze", "agent.copilot"),
+            ("act", "agent.nope"),
+            ("act", "agent.controller_reviewer"),
+        ] {
+            assert!(
+                shape(serde_json::json!({"message": "hi", "mode": mode, "profile": profile}))
+                    .is_err(),
+                "{mode} {profile}"
+            );
+        }
+    }
 
     /// P1 — a recovered execution carries only the scope its stored effect
     /// requires (registry-derived), never the full write set.
