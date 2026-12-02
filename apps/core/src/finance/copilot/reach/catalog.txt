@@ -54,7 +54,7 @@ close.fiscal_year.open	ALWAYS
 close.period.commit	EXCLUDE
 close.period.reopen	EXCLUDE
 close.period.request_reopen	EXCLUDE
-close.readiness.evaluate	PLANNED
+close.readiness.evaluate	OFFER
 close.run.open	ALWAYS
 close.signoff.record	EXCLUDE
 commercial.account_role.map	EXCLUDE
@@ -122,7 +122,7 @@ expenses.claim.decide	EXCLUDE
 expenses.claim.post	ALWAYS
 expenses.claim.register	OFFER
 expenses.claim.resolve_duplicate	EXCLUDE
-expenses.claim.submit	PLANNED
+expenses.claim.submit	OFFER
 expenses.claim.sync	PLANNED
 expenses.claim.void	ALWAYS
 expenses.policy.activate	EXCLUDE
@@ -195,9 +195,9 @@ payables.bill.decide	EXCLUDE
 payables.bill.post	ALWAYS
 payables.bill.register	OFFER
 payables.bill.resolve_duplicate	EXCLUDE
-payables.bill.submit	PLANNED
+payables.bill.submit	OFFER
 payables.open_item.close	ALWAYS
-payables.open_item.hold	PLANNED
+payables.open_item.hold	OFFER
 payables.open_item.materialize	EXCLUDE
 payables.open_item.release_hold	ALWAYS
 payables.open_item.write_off	ALWAYS
@@ -224,7 +224,7 @@ procurement.po.decide	EXCLUDE
 procurement.po.mark_billed	EXCLUDE
 procurement.po.mark_paid	EXCLUDE
 procurement.po.retry_commit	PLANNED
-procurement.po.submit	PLANNED
+procurement.po.submit	OFFER
 procurement.receipt.decide_tolerance	EXCLUDE
 procurement.receipt.receive	ALWAYS
 procurement.receipt.record	ALWAYS
@@ -233,7 +233,7 @@ procurement.requisition.convert	ALWAYS
 procurement.requisition.create	OFFER
 procurement.requisition.decide	EXCLUDE
 procurement.requisition.retry_reserve	PLANNED
-procurement.requisition.submit	PLANNED
+procurement.requisition.submit	OFFER
 projects.allocation.run	ALWAYS
 projects.budget.close	ALWAYS
 projects.budget.create	ALWAYS
@@ -293,12 +293,12 @@ receivables.allocation.reverse	ALWAYS
 receivables.open_item.close	PLANNED
 receivables.open_item.dispute	OFFER
 receivables.open_item.materialize	EXCLUDE
-receivables.open_item.promise	PLANNED
+receivables.open_item.promise	OFFER
 receivables.open_item.resolve_dispute	ALWAYS
 receivables.open_item.write_off	ALWAYS
 receivables.quote.convert	ALWAYS
 recon.adjustment.record	ALWAYS
-recon.candidates.generate	PLANNED
+recon.candidates.generate	OFFER
 recon.line.ignore	ALWAYS
 recon.line.park	ALWAYS
 recon.match.commit	ALWAYS
@@ -323,7 +323,7 @@ sales.order.cancel	ALWAYS
 sales.order.close	ALWAYS
 sales.order.confirm	ALWAYS
 sales.order.create	OFFER
-sales.order.invoice	PLANNED
+sales.order.invoice	OFFER
 sales.order.update	PLANNED
 simulation.scenario.apply	EXCLUDE
 simulation.scenario.open	PLANNED

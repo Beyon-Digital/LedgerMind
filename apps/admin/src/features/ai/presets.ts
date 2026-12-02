@@ -1,3 +1,4 @@
+import { toMicro, trimDecimal } from "@/lib/credits";
 import type { Preset, PresetKeyMode, Provider, ProviderKind, WireApi } from "@/lib/types";
 
 export const WIRE_API_LABEL: Record<WireApi, string> = {
@@ -16,6 +17,20 @@ export const KIND_LABEL: Record<ProviderKind, string> = {
 /** The API style a stored provider uses. Rows written before the field existed use Chat Completions. */
 export function wireApiOf(provider: Pick<Provider, "wire_api" | "kind">): WireApi {
   return provider.kind === "mock" ? "chat_completions" : (provider.wire_api ?? "chat_completions");
+}
+
+/** "in 1.2 · out 3.6 · ×2" for a priced provider, "Unpriced" when it has no rates. */
+export function pricingSummary(
+  provider: Pick<Provider, "input_credits_per_1k" | "output_credits_per_1k" | "credit_multiplier">,
+): string {
+  const input = provider.input_credits_per_1k;
+  const output = provider.output_credits_per_1k;
+  if (!input && !output) return "Unpriced";
+  const rate = (value: string | null | undefined) => (value ? trimDecimal(value) : "none");
+  const parts = [`in ${rate(input)}`, `out ${rate(output)}`];
+  const multiplier = provider.credit_multiplier;
+  if (multiplier && toMicro(multiplier) !== 1_000_000n) parts.push(`×${trimDecimal(multiplier)}`);
+  return parts.join(" · ");
 }
 
 /** Kinds that cannot work without at least one model ID (Azure takes the deployment instead). */

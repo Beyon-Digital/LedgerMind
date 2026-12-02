@@ -21,6 +21,15 @@ static TOOLS: &[&dyn ReachTool] = &[
     &super::tools::PROCUREMENT_CREATE_ORDER,
     &super::tools::EXPENSES_REGISTER_CLAIM,
     &super::tools::PAYABLES_REGISTER_BILL,
+    &super::tools::PAYABLES_SUBMIT_BILL,
+    &super::tools::EXPENSES_SUBMIT_CLAIM,
+    &super::tools::AR_RECORD_PROMISE,
+    &super::tools::PROCUREMENT_SUBMIT_ORDER,
+    &super::tools::PROCUREMENT_SUBMIT_REQUISITION,
+    &super::tools::SALES_INVOICE_ORDER,
+    &super::tools::RECON_FIND_MATCHES,
+    &super::tools::CLOSE_CHECK_READINESS,
+    &super::tools::PAYABLES_HOLD_PAYMENT,
 ];
 
 /// Every registered reach tool: draft invoice, draft bill, dispute an open

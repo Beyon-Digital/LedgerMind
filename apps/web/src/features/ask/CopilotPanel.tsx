@@ -15,13 +15,19 @@ import { rawUpload, triggerMessageText } from "@finops/api-client";
 import {
   useCancelRun,
   useCopilotConversation,
+  useMessageFeedback,
   useCopilotModels,
   useCopilotRun,
   useResolveProposal,
   useRunEvents,
   TERMINAL_RUN_STATUSES,
 } from "../../lib/copilot-hooks";
-import { copilotApi, type ConversationDetail, type RunMode } from "../../lib/copilot-api";
+import {
+  copilotApi,
+  isInsufficientCredits,
+  type ConversationDetail,
+  type RunMode,
+} from "../../lib/copilot-api";
 import { navigate } from "../../lib/router";
 import { workspaceKeys } from "../../lib/query";
 import { activeTenantId } from "../../lib/active-workspace";
@@ -32,6 +38,8 @@ import { HeaderAction } from "../../app/HeaderAction";
 import { addDocument } from "./addDocument";
 import { screenFiles } from "./attachmentRules";
 import { CopilotComposer } from "./CopilotComposer";
+import { CreditsIndicator } from "./CreditsIndicator";
+import { OUT_OF_CREDITS_TEXT } from "./creditWords";
 import { DEFAULT_MODE, readMode, saveMode } from "./chatMode";
 import { CopilotGreeting, CopilotSuggestions } from "./CopilotWelcome";
 import { ProposalEntryCard } from "./ProposalEntry";
@@ -128,6 +136,9 @@ export function CopilotPanel({
   const [canRetryMessage, setCanRetryMessage] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [pendingRunId, setPendingRunId] = useState<string | null>(null);
+  // A retry in flight: the answer it replaces is left out of the thread until
+  // the new one is stored (or the run ends without one).
+  const [retry, setRetry] = useState<{ replaced: string; by: string } | null>(null);
   const [attachments, setAttachments] = useState<
     { id: string; name: string; sizeBytes?: number }[]
   >([]);
@@ -206,6 +217,31 @@ export function CopilotPanel({
     });
     void queryClient.invalidateQueries({ queryKey: workspaceKeys.copilotConversations(tenant) });
   }, [settled, conversationId, tenant, queryClient]);
+
+  // What a run used is known when it ends; its answer and the balance follow.
+  const sawRunning = useRef(false);
+  useEffect(() => {
+    if (running) {
+      sawRunning.current = true;
+      return;
+    }
+    if (!settled || !sawRunning.current || !liveRunId) return;
+    sawRunning.current = false;
+    void queryClient.invalidateQueries({ queryKey: workspaceKeys.copilotCredits(tenant) });
+    void queryClient.invalidateQueries({ queryKey: workspaceKeys.copilotRun(liveRunId, tenant) });
+  }, [running, settled, liveRunId, tenant, queryClient]);
+  useEffect(() => {
+    if (!retry) return;
+    const status = run.data?.run?.id === retry.by ? run.data.run.status : undefined;
+    const answered = messages.some(
+      (message) => message.run_id === retry.by && message.role === "assistant",
+    );
+    if (answered || (status && TERMINAL_RUN_STATUSES.has(status) && status !== "completed"))
+      setRetry(null);
+  }, [retry, run.data, messages]);
+  const refreshCredits = () =>
+    void queryClient.invalidateQueries({ queryKey: workspaceKeys.copilotCredits(tenant) });
+  const feedback = useMessageFeedback(conversationId ?? createdId.current);
 
   const sendNow = async (options: SendOptions = {}): Promise<boolean> => {
     const fromDraft = options.message === undefined;
@@ -342,11 +378,63 @@ export function CopilotPanel({
       return true;
     } catch (error) {
       if (stillCurrent() && !controller.signal.aborted) {
-        const reason = queryError(error);
-        setSendError(reason.includes("context not found") ? CONTEXT_REFUSED : reason);
-        setCanRetryMessage(true);
+        if (isInsufficientCredits(error)) {
+          // The draft stays; sending again would be refused the same way.
+          setSendError(OUT_OF_CREDITS_TEXT);
+          refreshCredits();
+        } else {
+          const reason = queryError(error);
+          setSendError(reason.includes("context not found") ? CONTEXT_REFUSED : reason);
+          setCanRetryMessage(true);
+        }
       }
       return false;
+    } finally {
+      inFlight.current = false;
+      if (stillCurrent()) setSubmitting(false);
+    }
+  };
+
+  /** Run the last answer again. The new run streams in like a sent message. */
+  const retryReply = async (runId: string) => {
+    const threadId = conversationId ?? createdId.current;
+    if (
+      !threadId ||
+      inFlight.current ||
+      uploading ||
+      running ||
+      conversation.isLoading ||
+      conversation.error ||
+      sendBlocked
+    )
+      return;
+    inFlight.current = true;
+    setSubmitting(true);
+    setSendError("");
+    setNotice("");
+    setCanRetryMessage(false);
+    const controller = new AbortController();
+    requestController.current = controller;
+    try {
+      const { run: started } = await copilotApi.retryRun(runId, { signal: controller.signal });
+      if (!stillCurrent()) return;
+      queryClient.setQueryData(workspaceKeys.copilotRun(started.id, tenant), { run: started });
+      void queryClient.invalidateQueries({
+        queryKey: workspaceKeys.copilotConversation(threadId, tenant),
+      });
+      void queryClient.invalidateQueries({ queryKey: workspaceKeys.copilotConversations(tenant) });
+      saveMode(tenant, threadId, { mode, afterRun: started.id });
+      setRetry({ replaced: runId, by: started.id });
+      setPendingRunId(started.id);
+    } catch (error) {
+      if (stillCurrent() && !controller.signal.aborted) {
+        if (isInsufficientCredits(error)) {
+          setSendError(OUT_OF_CREDITS_TEXT);
+          refreshCredits();
+        } else {
+          setSendError(queryError(error));
+        }
+      }
     } finally {
       inFlight.current = false;
       if (stillCurrent()) setSubmitting(false);
@@ -452,6 +540,10 @@ export function CopilotPanel({
     }
   };
 
+  const runCredits = useMemo(
+    () => new Map([[run.data?.run?.id ?? "", run.data?.run?.credits_charged]]),
+    [run.data],
+  );
   const entries = useMemo(
     () =>
       toThread({
@@ -466,8 +558,13 @@ export function CopilotPanel({
         proposals: conversation.data?.proposals,
         // The card with the decision buttons already shows this one.
         hiddenProposalId: pendingProposal,
-      }),
+        runCredits,
+      }).filter(
+        (entry) => !(retry && entry.kind === "assistant" && entry.runId === retry.replaced),
+      ),
     [
+      retry,
+      runCredits,
       messages,
       liveRunId,
       run.data,
@@ -663,6 +760,7 @@ export function CopilotPanel({
           }
           actions={
             <>
+              <CreditsIndicator />
               <HeaderAction icon={History} label="History" href="/app/ask/history" />
               <HeaderAction icon={Settings2} label="AI settings" href="/app/ask/settings" />
               {conversationId ? (
@@ -703,6 +801,14 @@ export function CopilotPanel({
                 busy={running}
                 onResend={resend}
                 footer={threadFooter}
+                actions={{
+                  title: conversation.data?.conversation.title ?? "Copilot answer",
+                  conversationId: conversationId ?? createdId.current,
+                  feedback: conversation.data?.feedback,
+                  onRate: feedback.setRating,
+                  onRetry: (runId) => void retryReply(runId),
+                  retryDisabled: submitting || sendBlocked,
+                }}
                 renderProposal={(proposal) => (
                   <ProposalEntryCard
                     proposal={proposal}

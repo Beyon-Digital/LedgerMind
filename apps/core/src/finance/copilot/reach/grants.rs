@@ -36,6 +36,7 @@ pub static GRANTS: &[ReachGrant] = &[
             "bills",
             "directory",
             "banking",
+            "close",
             "sales",
             "procurement",
             "expenses",

@@ -22,6 +22,7 @@ import { Text } from "@astryxdesign/core/Text";
 import { TopNav } from "@astryxdesign/core/TopNav";
 import {
   Building2,
+  ChartColumn,
   CreditCard,
   Ellipsis,
   Layers,
@@ -39,6 +40,7 @@ import { AiProvidersPage } from "@/features/ai/AiProvidersPage";
 import { AuditPage } from "@/features/audit/AuditPage";
 import { OverviewPage } from "@/features/overview/OverviewPage";
 import { PlansPage } from "@/features/plans/PlansPage";
+import { AiUsagePage } from "@/features/usage/AiUsagePage";
 import { SubscriptionsPage } from "@/features/subscriptions/SubscriptionsPage";
 import { TenantDetailPage } from "@/features/tenants/TenantDetailPage";
 import { TenantsPage } from "@/features/tenants/TenantsPage";
@@ -63,6 +65,7 @@ const NAV: NavEntry[] = [
   { name: "plans", href: "/plans", label: "Plans and prices", icon: Layers },
   { name: "subscriptions", href: "/subscriptions", label: "Subscriptions", icon: CreditCard },
   { name: "ai", href: "/ai-providers", label: "AI providers", icon: Sparkles },
+  { name: "ai-usage", href: "/ai-usage", label: "AI usage", icon: ChartColumn },
   { name: "audit", href: "/audit", label: "Audit log", icon: ScrollText },
 ];
 
@@ -77,6 +80,7 @@ const TAB_FOR_NAV: Record<string, string> = {
   plans: "billing",
   subscriptions: "billing",
   ai: "more",
+  "ai-usage": "more",
   audit: "more",
 };
 
@@ -439,6 +443,8 @@ function Routes({
       return <SubscriptionsPage />;
     case "ai":
       return <AiProvidersPage />;
+    case "ai-usage":
+      return <AiUsagePage />;
     case "audit":
       return <AuditPage />;
     default:

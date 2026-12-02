@@ -18,6 +18,7 @@ use crate::auth::TenantContext;
 use crate::copilot::command_gate::{self, GateResult, ACTION_SCOPES};
 use crate::copilot::errors::{AuditUnavailableError, CopilotStoreError};
 use crate::copilot::grounding::{build_grounding, GroundingOptions};
+use crate::copilot::metering;
 use crate::copilot::models::*;
 use crate::copilot::modules::{self, ChatModule, ReconciliationModule, SuggestionModule};
 use crate::copilot::store;
@@ -109,6 +110,29 @@ impl CopilotEngine {
         }
     }
 
+    // -- Credits ------------------------------------------------------------
+
+    /// Refuse a model call when the caller is out of AI credits (fail-open when
+    /// billing cannot answer; an unpriced provider is never refused).
+    async fn require_credits(&self, ctx: &TenantContext) -> Result<(), CopilotFailure> {
+        metering::preflight_global(&self.registry, &metering::Who::from_ctx(ctx))
+            .await
+            .map_err(|_| CopilotFailure::InsufficientCredits)
+    }
+
+    /// Bill one finished model call (it has no run): once, under a fresh key,
+    /// never failing the work.
+    async fn meter(&self, ctx: &TenantContext, purpose: &'static str, usage: &dsir::LmUsage) {
+        metering::meter_call(
+            &self.registry,
+            &metering::Who::from_ctx(ctx),
+            purpose,
+            Uuid::new_v4(),
+            usage,
+        )
+        .await;
+    }
+
     // -- Suggestions --------------------------------------------------------
 
     /// Produce and persist an advisory SUGGESTION for `ctx`.
@@ -133,14 +157,16 @@ impl CopilotEngine {
                 "no language model is bound to this runtime".to_string(),
             ));
         }
+        self.require_credits(ctx).await?;
         let module = (self.suggestion_factory)();
         let rendered = grounding.render();
-        let prediction = modules::retry_transient(
+        let (prediction, usage) = modules::retry_transient(
             |e: &dsir::PredictError| e.is_retryable(),
-            || module.forward(&rendered, &request.transaction_text),
+            || module.forward_with_usage(&rendered, &request.transaction_text),
         )
         .await
         .map_err(|e| CopilotFailure::ModelOutput(e.to_string()))?;
+        self.meter(ctx, metering::PURPOSE_SUGGEST, &usage).await;
 
         // 3. Advisory record (PENDING). Money NEVER comes from the model.
         let mut payload = serde_json::json!({
@@ -302,14 +328,16 @@ impl CopilotEngine {
                 "no language model is bound to this runtime".to_string(),
             ));
         }
+        self.require_credits(ctx).await?;
         let module = (self.reconciliation_factory)();
         let rendered = grounding.render();
-        let prediction = modules::retry_transient(
+        let (prediction, usage) = modules::retry_transient(
             |e: &dsir::PredictError| e.is_retryable(),
-            || module.forward(&rendered, &request.bank_transaction, &request.candidates),
+            || module.forward_with_usage(&rendered, &request.bank_transaction, &request.candidates),
         )
         .await
         .map_err(|e| CopilotFailure::ModelOutput(e.to_string()))?;
+        self.meter(ctx, metering::PURPOSE_RECONCILE, &usage).await;
 
         // The model returns a candidate_id over the deterministic list;
         // an unknown/malformed id means NO match — never a first-candidate
@@ -424,14 +452,17 @@ impl CopilotEngine {
                 "no language model is bound to this runtime".to_string(),
             ));
         }
+        self.require_credits(ctx).await?;
         let module = (self.chat_factory)();
         let rendered = grounding.render();
-        let prediction = modules::retry_transient(
+        let (prediction, usage) = modules::retry_transient(
             |e: &dsir::PredictError| e.is_retryable(),
-            || module.forward(&rendered, message),
+            || module.forward_with_usage(&rendered, message),
         )
         .await
         .map_err(|e| CopilotFailure::ModelOutput(e.to_string()))?;
+        self.meter(ctx, metering::PURPOSE_COPILOT_CHAT, &usage)
+            .await;
 
         let session_id = match session_id {
             Some(id) => id,
@@ -527,6 +558,8 @@ pub enum CopilotFailure {
     Validation(String),
     /// The suggestion was already accepted or rejected; carries its status.
     SuggestionNotPending(String),
+    /// The caller is out of AI credits and the provider is priced (HTTP 402).
+    InsufficientCredits,
 }
 
 impl CopilotFailure {
@@ -549,6 +582,7 @@ impl std::fmt::Display for CopilotFailure {
             CopilotFailure::ModelOutput(e) => write!(f, "model output rejected: {e}"),
             CopilotFailure::Store(e) => write!(f, "{e}"),
             CopilotFailure::Validation(msg) => write!(f, "{msg}"),
+            CopilotFailure::InsufficientCredits => write!(f, "{}", metering::INSUFFICIENT_MESSAGE),
             CopilotFailure::SuggestionNotPending(status) => write!(
                 f,
                 "SUGGESTION_NOT_PENDING: the suggestion was already decided ({status})"

@@ -12,7 +12,10 @@ import {
   copilotApi,
   isTerminalRunEvent,
   type ConversationCursor,
+  type ConversationDetail,
   type CopilotRunEvent,
+  type FeedbackRating,
+  type MessageFeedbackResult,
   type RunMode,
   type StartRunBody,
 } from "./copilot-api";
@@ -81,6 +84,18 @@ export function useCopilotModels() {
   });
 }
 
+/** The workspace's AI credit balance with its newest ledger rows. Refresh it
+ * (invalidate `workspaceKeys.copilotCredits`) when a run ends or is refused. */
+export function useAiCredits(limit = 20) {
+  const t = tenant();
+  return useQuery({
+    // Page size is part of the key — a different limit must not reuse rows.
+    queryKey: [...workspaceKeys.copilotCredits(t), { limit }],
+    staleTime: stale.feed,
+    queryFn: ({ signal }) => copilotApi.credits(limit, { signal }),
+  });
+}
+
 export function useCopilotCapabilities() {
   const t = tenant();
   return useQuery({
@@ -122,6 +137,47 @@ export function useStartRun(
       queryClient.setQueryData(workspaceKeys.copilotRun(run.id, t), { run });
     },
   });
+}
+
+/** Rate or clear the caller's rating of one assistant message. A success writes
+ * the server's answer into the cached conversation, so the buttons read it
+ * straight from there; a failure leaves the cache as it was and throws. */
+export function useMessageFeedback(conversationId: string | null) {
+  const queryClient = useQueryClient();
+  const remember = (result: MessageFeedbackResult) => {
+    if (!conversationId) return;
+    queryClient.setQueryData<ConversationDetail>(
+      workspaceKeys.copilotConversation(conversationId, tenant()),
+      (previous) => {
+        if (!previous) return previous;
+        const feedback = { ...previous.feedback };
+        if (result.rating)
+          feedback[result.message_id] = { rating: result.rating, comment: result.comment };
+        else delete feedback[result.message_id];
+        return { ...previous, feedback };
+      },
+    );
+  };
+  const rate = useMutation({
+    mutationFn: (input: { messageId: string; rating: FeedbackRating; comment?: string }) =>
+      copilotApi.setMessageFeedback(input.messageId, input.rating, input.comment),
+    onSuccess: remember,
+  });
+  const clear = useMutation({
+    mutationFn: (messageId: string) => copilotApi.clearMessageFeedback(messageId),
+    onSuccess: remember,
+  });
+  return {
+    /** `null` clears the rating. Rejects when the server refuses. */
+    setRating: async (
+      messageId: string,
+      rating: FeedbackRating | null,
+      comment?: string,
+    ): Promise<void> => {
+      if (rating === null) await clear.mutateAsync(messageId);
+      else await rate.mutateAsync({ messageId, rating, comment });
+    },
+  };
 }
 
 export function useCancelRun(runId: string | null) {

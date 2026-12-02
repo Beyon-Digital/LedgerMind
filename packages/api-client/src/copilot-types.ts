@@ -55,6 +55,13 @@ export interface CopilotRun {
   started_at: string;
   finished_at: string | null;
   updated_at: string;
+  /** AI credits the run used, a decimal string. Absent or null until known, and
+   * on servers that do not meter credits. */
+  credits_charged?: string | null;
+  /** The person's message the run answered. Servers name it `message_id` or
+   * `user_message_id`; older ones send neither. */
+  message_id?: string | null;
+  user_message_id?: string | null;
 }
 
 /** One SSE/durable event — `sequence` is the dedupe + reconnect cursor. */
@@ -98,6 +105,11 @@ export interface CopilotModel {
   context_window?: number | null;
   available: boolean;
   auto_default: boolean;
+  /** How many credits one unit of use costs on this model, relative to the
+   * standard rate (a decimal string). Absent on servers that do not meter. */
+  credit_multiplier?: string | null;
+  input_credits_per_1k?: string | null;
+  output_credits_per_1k?: string | null;
 }
 
 export interface CopilotModels {
@@ -141,13 +153,67 @@ export interface CopilotProposal {
   created_at: string;
 }
 
+export type FeedbackRating = "up" | "down";
+
+/** The caller's own rating of one assistant message. */
+export interface MessageFeedback {
+  rating: FeedbackRating;
+  comment: string | null;
+}
+
+/** `PUT|DELETE /messages/{id}/feedback`. A cleared rating is `null`. */
+export interface MessageFeedbackResult {
+  message_id: string;
+  rating: FeedbackRating | null;
+  comment: string | null;
+}
+
+/** The longest comment a rating may carry. */
+export const FEEDBACK_COMMENT_MAX = 1000;
+
 export interface ConversationDetail {
   conversation: CopilotConversation;
   /** Oldest → newest (server reverses the bounded DESC read). */
   messages: CopilotMessage[];
   /** The conversation's write proposals, oldest first. Older servers send none. */
   proposals?: CopilotProposal[];
+  /** The caller's ratings, by assistant message id. Older servers send none. */
+  feedback?: Record<string, MessageFeedback>;
 }
+
+export type AiCreditKind = "GRANT" | "DEBIT" | "REFUND" | "ADJUST" | "SIGNUP";
+
+/** One row of the AI credit ledger. Amounts are decimal strings; a debit is negative. */
+export interface AiCreditEntry {
+  id: string;
+  at: string;
+  kind: AiCreditKind;
+  amount: string;
+  balance_after: string;
+  run_id: string | null;
+  conversation_id: string | null;
+  purpose: string | null;
+  model_id: string | null;
+  prompt_tokens: number | null;
+  completion_tokens: number | null;
+  priced: boolean;
+  memo: string | null;
+}
+
+/** `GET /api/v1/copilot/credits`. */
+export interface AiCredits {
+  /** The workspace's balance, a decimal string. */
+  balance: string;
+  unit: string;
+  /** Whether a run is refused when the balance is empty. */
+  enforced: boolean;
+  /** Newest first. */
+  recent: AiCreditEntry[];
+  next_cursor: string | null;
+}
+
+/** The error code a server sends with HTTP 402 when a run cannot start for lack of credits. */
+export const INSUFFICIENT_CREDITS = "INSUFFICIENT_CREDITS";
 
 /** A grounding reference. Refs of a resolvable kind (`invoice`, `bill`, `party`,
  * `item`, `bank_line`, `gst_return`, `ai_action`) are validated before the run
@@ -185,7 +251,11 @@ export interface CancelRunResult {
 
 /** Terminal SSE event types — after one of these the run is done and the
  * stream must NOT reconnect. */
-export const TERMINAL_RUN_EVENTS = new Set(["run.completed", "run.failed", "run.cancelled"]);
+export const TERMINAL_RUN_EVENTS = new Set([
+  "run.completed",
+  "run.failed",
+  "run.cancelled",
+]);
 
 export function isTerminalRunEvent(eventType: string): boolean {
   return TERMINAL_RUN_EVENTS.has(eventType);
@@ -193,7 +263,10 @@ export function isTerminalRunEvent(eventType: string): boolean {
 
 /** What started an automatic run — mirrors `TriggerKind` in
  * `apps/core/src/copilot/conversations/types.rs`. */
-export type TriggerKind = "DOCUMENT_REGISTERED" | "BANK_IMPORT_COMMITTED" | "DAILY_SWEEP";
+export type TriggerKind =
+  | "DOCUMENT_REGISTERED"
+  | "BANK_IMPORT_COMMITTED"
+  | "DAILY_SWEEP";
 
 /** The states an automatic run is listed in (`GET /copilot/trigger-runs?status=`). */
 export type TriggerRunStatus = "awaiting_approval" | "failed" | "completed";

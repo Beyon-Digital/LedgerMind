@@ -9,6 +9,7 @@ import { ErrorNotice } from "@/components/Feedback";
 import { FormDialog } from "@/components/FormDialog";
 import { ResponsiveDialog } from "@/components/ResponsiveDialog";
 import { useBreakpoint } from "@/lib/breakpoint";
+import { trimDecimal } from "@/lib/credits";
 import { useAiPresets, useDiscoverModels, useProviderMutations, useProviders } from "@/lib/queries";
 import type { DiscoverModelsInput, Preset, Provider, ProviderInput } from "@/lib/types";
 
@@ -127,6 +128,26 @@ function limitsForUpdate(conn: Connection): Partial<ProviderInput> {
   };
 }
 
+/** Create sends the rates that were typed and always the multiplier. */
+function pricingForCreate(conn: Connection): Partial<ProviderInput> {
+  const input = conn.inputCredits.trim();
+  const output = conn.outputCredits.trim();
+  return {
+    ...(input ? { input_credits_per_1k: input } : {}),
+    ...(output ? { output_credits_per_1k: output } : {}),
+    credit_multiplier: conn.creditMultiplier.trim(),
+  };
+}
+
+/** Update sends `null` for an emptied rate so the stored rate is cleared. Decimals stay strings. */
+function pricingForUpdate(conn: Connection): Partial<ProviderInput> {
+  return {
+    input_credits_per_1k: conn.inputCredits.trim() || null,
+    output_credits_per_1k: conn.outputCredits.trim() || null,
+    credit_multiplier: conn.creditMultiplier.trim(),
+  };
+}
+
 /** The key stays in this component's state only. Closing the dialog unmounts it. */
 export function ProviderDialog({
   provider,
@@ -154,6 +175,9 @@ const EMPTY_CONNECTION: Connection = {
   maxOutputTokens: "",
   contextWindow: "",
   capabilities: {},
+  inputCredits: "",
+  outputCredits: "",
+  creditMultiplier: "1",
   apiKey: "",
 };
 
@@ -273,6 +297,7 @@ function AddProviderDialog({ onClose }: { onClose: () => void }) {
       preset: preset.id,
       ...(shape.kind === "mock" ? {} : { wire_api: conn.wireApi }),
       ...(shape.kind === "mock" ? {} : limitsForCreate(conn)),
+      ...(shape.kind === "mock" ? {} : pricingForCreate(conn)),
       ...(endpoint ? { endpoint } : {}),
       ...(shape.kind === "azure_openai" && deployment ? { deployment } : {}),
       ...(shape.kind === "azure_openai" && apiVersion ? { api_version: apiVersion } : {}),
@@ -427,6 +452,11 @@ function EditProviderDialog({ provider, onClose }: { provider: Provider; onClose
     maxOutputTokens: provider.max_output_tokens ? String(provider.max_output_tokens) : "",
     contextWindow: provider.context_window ? String(provider.context_window) : "",
     capabilities: provider.capabilities ?? {},
+    inputCredits: provider.input_credits_per_1k ? trimDecimal(provider.input_credits_per_1k) : "",
+    outputCredits: provider.output_credits_per_1k
+      ? trimDecimal(provider.output_credits_per_1k)
+      : "",
+    creditMultiplier: provider.credit_multiplier ? trimDecimal(provider.credit_multiplier) : "1",
     apiKey: "",
   });
   const [selected, setSelected] = useState<string[]>(provider.model_ids);
@@ -459,6 +489,7 @@ function EditProviderDialog({ provider, onClose }: { provider: Provider; onClose
       model_ids: selected,
       ...(shape.kind === "mock" ? {} : { wire_api: conn.wireApi }),
       ...(shape.kind === "mock" ? {} : limitsForUpdate(conn)),
+      ...(shape.kind === "mock" ? {} : pricingForUpdate(conn)),
       ...(endpoint ? { endpoint } : provider.endpoint ? { endpoint: null } : {}),
       ...(deployment ? { deployment } : provider.deployment ? { deployment: null } : {}),
       ...(apiVersion

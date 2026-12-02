@@ -303,6 +303,12 @@ fn copilot_failure(e: copilot::CopilotFailure) -> Response {
             error(StatusCode::SERVICE_UNAVAILABLE, m.to_string())
         }
         CopilotFailure::Store(s) => copilot_store_error(s),
+        CopilotFailure::InsufficientCredits => error_with_field(
+            StatusCode::PAYMENT_REQUIRED,
+            "INSUFFICIENT_CREDITS",
+            copilot::metering::INSUFFICIENT_MESSAGE,
+            None,
+        ),
         refused @ CopilotFailure::SuggestionNotPending(_) => error_with_field(
             StatusCode::CONFLICT,
             "SUGGESTION_NOT_PENDING",
@@ -1156,6 +1162,20 @@ async fn suggest_document_fields(
         Ok(r) => r,
         Err(r) => return r,
     };
+    // The call is billed in AI credits: refuse before any text is sent when the
+    // caller is out of them.
+    let who = copilot::metering::Who::from_ctx(&ctx);
+    if copilot::metering::preflight_global(registry, &who)
+        .await
+        .is_err()
+    {
+        return error_with_field(
+            StatusCode::PAYMENT_REQUIRED,
+            "INSUFFICIENT_CREDITS",
+            copilot::metering::INSUFFICIENT_MESSAGE,
+            None,
+        );
+    }
     let backend = match media_backend(&state) {
         Ok(b) => b,
         Err(r) => return r,
@@ -1203,7 +1223,17 @@ async fn suggest_document_fields(
         );
     }
     let fields = match crate::ocr::suggestions::suggest(&extraction.text).await {
-        Ok(fields) => fields,
+        Ok((fields, usage)) => {
+            copilot::metering::meter_call(
+                registry,
+                &who,
+                copilot::metering::PURPOSE_DOCUMENT,
+                Uuid::new_v4(),
+                &usage,
+            )
+            .await;
+            fields
+        }
         Err(crate::ocr::suggestions::SuggestionError::Unavailable) => return error_with_field(StatusCode::SERVICE_UNAVAILABLE, "CLOUD_EXTRACTION_UNAVAILABLE", "The configured AI provider is disconnected. Local text extraction remains available.", None),
         Err(_) => return error_with_field(StatusCode::BAD_GATEWAY, "UNVERIFIED_FIELD_SUGGESTIONS", "The AI provider did not return verifiable source fields. Review the document locally or retry.", None),
     };
@@ -1280,6 +1310,11 @@ pub fn api_router(media_max_bytes: u64) -> Router<AppState> {
         .route("/api/v1/copilot/runs/{id}", get(runs_get))
         .route("/api/v1/copilot/runs/{id}/events", get(runs_events))
         .route("/api/v1/copilot/runs/{id}/cancel", post(runs_cancel))
+        .route("/api/v1/copilot/runs/{id}/retry", post(runs_retry))
+        .route(
+            "/api/v1/copilot/messages/{id}/feedback",
+            axum::routing::put(message_feedback_put).delete(message_feedback_delete),
+        )
         .route(
             "/api/v1/copilot/proposals/{id}/approve",
             post(proposals_approve),
@@ -1289,6 +1324,7 @@ pub fn api_router(media_max_bytes: u64) -> Router<AppState> {
             post(proposals_reject),
         )
         .route("/api/v1/copilot/models", get(copilot_models))
+        .route("/api/v1/copilot/credits", get(copilot_credits))
         .route("/api/v1/copilot/capabilities", get(copilot_capabilities))
         .route(
             "/api/v1/media",
@@ -1351,6 +1387,7 @@ async fn extraction_capabilities(State(state): State<AppState>, headers: HeaderM
 // ever authoritative.
 // ---------------------------------------------------------------------------
 
+use crate::copilot::conversations::feedback::{clean_comment, FeedbackRating};
 use crate::copilot::conversations::runner::{
     ResolveError, RunnerEngine, StartError, StartRunRequest,
 };
@@ -1513,10 +1550,28 @@ async fn conversations_get(
                         Ok(proposals) => proposals,
                         Err(e) => return copilot_store_error(e),
                     };
+                // The caller's own ratings of these answers, keyed by message id.
+                let feedback: serde_json::Map<String, serde_json::Value> =
+                    match conv_store::list_feedback_for_conversation(&registry, &ctx, id).await {
+                        Ok(rows) => rows
+                            .into_iter()
+                            .map(|f| {
+                                (
+                                    f.message_id.to_string(),
+                                    serde_json::json!({
+                                        "rating": f.rating.as_str(),
+                                        "comment": f.comment,
+                                    }),
+                                )
+                            })
+                            .collect(),
+                        Err(e) => return copilot_store_error(e),
+                    };
                 Json(serde_json::json!({
                     "conversation": conversation,
                     "messages": messages,
                     "proposals": proposals,
+                    "feedback": feedback,
                 }))
                 .into_response()
             }
@@ -1538,13 +1593,169 @@ async fn conversations_start_run(
     };
     match engine.start_run(&ctx, id, body).await {
         Ok(run) => (StatusCode::ACCEPTED, Json(serde_json::json!({"run": run}))).into_response(),
-        Err(StartError::Invalid(m)) => error_with_field(
+        Err(e) => start_error_response(e),
+    }
+}
+
+/// A refused start (a new question or a retry), as the client sees it.
+fn start_error_response(e: StartError) -> Response {
+    match e {
+        StartError::Invalid(m) => error_with_field(
             StatusCode::BAD_REQUEST,
             status_code_label(StatusCode::BAD_REQUEST),
             m,
             Some("message".into()),
         ),
-        Err(StartError::Store(e)) => copilot_store_error(e),
+        StartError::Conflict(m) => error(StatusCode::CONFLICT, m),
+        StartError::InsufficientCredits => error_with_field(
+            StatusCode::PAYMENT_REQUIRED,
+            "INSUFFICIENT_CREDITS",
+            copilot::metering::INSUFFICIENT_MESSAGE,
+            None,
+        ),
+        StartError::Store(e) => copilot_store_error(e),
+    }
+}
+
+/// Optional body of `POST /runs/{id}/retry`.
+#[derive(Debug, Default, Deserialize)]
+struct RetryBody {
+    #[serde(default)]
+    idempotency_key: Option<String>,
+}
+
+/// The longest idempotency key a run row holds (`ai_runs.idempotency_key`).
+const MAX_IDEMPOTENCY_KEY_CHARS: usize = 255;
+
+/// `POST /api/v1/copilot/runs/{id}/retry` — regenerate the answer to the
+/// question run `{id}` answered. Same response as starting a run (`202 {"run"}`);
+/// the new run answers the same user message (none is inserted) with the same
+/// mode, profile, model and budgets. `409` when the run is still going or is not
+/// the conversation's latest run; `404` for a run the caller does not own. A
+/// repeat with the same `idempotency_key` returns the same run. Requires
+/// `copilot:write`, like starting a run.
+async fn runs_retry(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    ContractBytes(bytes): ContractBytes,
+) -> Response {
+    let (ctx, engine) = match run_write_scope(&state, &headers).await {
+        Ok(pair) => pair,
+        Err(r) => return r,
+    };
+    // No body at all is the common case; a body, when present, is JSON.
+    let body: RetryBody = if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+        RetryBody::default()
+    } else {
+        match serde_json::from_slice(&bytes) {
+            Ok(body) => body,
+            Err(e) => {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    format!("invalid request body: {e}"),
+                )
+            }
+        }
+    };
+    let key = body
+        .idempotency_key
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty());
+    if key
+        .as_deref()
+        .is_some_and(|k| k.chars().count() > MAX_IDEMPOTENCY_KEY_CHARS)
+    {
+        return error_with_field(
+            StatusCode::BAD_REQUEST,
+            status_code_label(StatusCode::BAD_REQUEST),
+            format!("must be at most {MAX_IDEMPOTENCY_KEY_CHARS} characters"),
+            Some("idempotency_key".into()),
+        );
+    }
+    match engine.start_retry(&ctx, id, key).await {
+        Ok(run) => (StatusCode::ACCEPTED, Json(serde_json::json!({"run": run}))).into_response(),
+        Err(e) => start_error_response(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct FeedbackBody {
+    /// `up` or `down`.
+    rating: String,
+    #[serde(default)]
+    comment: Option<String>,
+}
+
+/// `PUT /api/v1/copilot/messages/{id}/feedback` — rate one assistant answer
+/// (`{"rating":"up"|"down","comment"?}`), replacing the caller's earlier rating.
+/// Records only the caller's own opinion of their own conversation, so it is
+/// gated like reading a conversation (workspace membership), not by
+/// `copilot:write`. `404` for anything that is not an assistant answer of one of
+/// the caller's conversations; `400` for a bad rating or comment.
+async fn message_feedback_put(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(message_id): Path<Uuid>,
+    ContractJson(body): ContractJson<FeedbackBody>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(ctx) => ctx,
+        Err(r) => return r,
+    };
+    let registry = match conv_registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let Some(rating) = FeedbackRating::parse(&body.rating) else {
+        return error_with_field(
+            StatusCode::BAD_REQUEST,
+            status_code_label(StatusCode::BAD_REQUEST),
+            "must be \"up\" or \"down\"",
+            Some("rating".into()),
+        );
+    };
+    let comment = match clean_comment(body.comment.as_deref()) {
+        Ok(comment) => comment,
+        Err(message) => {
+            return error_with_field(
+                StatusCode::BAD_REQUEST,
+                status_code_label(StatusCode::BAD_REQUEST),
+                message,
+                Some("comment".into()),
+            )
+        }
+    };
+    match conv_store::put_feedback(&registry, &ctx, message_id, rating, comment).await {
+        Ok(feedback) => Json(feedback).into_response(),
+        Err(e) => copilot_store_error(e),
+    }
+}
+
+/// `DELETE /api/v1/copilot/messages/{id}/feedback` — clear the caller's rating
+/// of an answer. Same gate and `404` rule as the `PUT`; clearing an answer that
+/// has no rating is fine.
+async fn message_feedback_delete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(message_id): Path<Uuid>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(ctx) => ctx,
+        Err(r) => return r,
+    };
+    let registry = match conv_registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    match conv_store::delete_feedback(&registry, &ctx, message_id).await {
+        Ok(()) => Json(serde_json::json!({
+            "message_id": message_id,
+            "rating": null,
+            "comment": null,
+        }))
+        .into_response(),
+        Err(e) => copilot_store_error(e),
     }
 }
 
@@ -1643,8 +1854,86 @@ async fn runs_get(
         Err(r) => return r,
     };
     match conv_store::get_run(&registry, &ctx, id).await {
-        Ok(run) => Json(serde_json::json!({"run": run})).into_response(),
+        Ok(run) => {
+            let run = with_credits(&registry, run).await;
+            Json(serde_json::json!({"run": run})).into_response()
+        }
         Err(e) => copilot_store_error(e),
+    }
+}
+
+/// Fill a finished run's `credits_charged` from the global-catalog ledger. It
+/// stays `null` while the run is going or not yet billed, and a ledger that
+/// cannot answer leaves it `null` rather than failing the read.
+async fn with_credits(
+    registry: &crate::db::DbRegistry,
+    mut run: crate::copilot::conversations::types::Run,
+) -> crate::copilot::conversations::types::Run {
+    if run.status.is_terminal() {
+        match copilot::metering::run_charge(registry, run.id).await {
+            Ok(Some(charge)) => {
+                run.credits_charged = Some(copilot::metering::format_credits(&charge));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!(
+                    run_id = %run.id,
+                    error = %e,
+                    "metering_error: run charge unavailable"
+                )
+            }
+        }
+    }
+    run
+}
+
+#[derive(Debug, Deserialize)]
+struct CreditsParams {
+    #[serde(default)]
+    limit: Option<i64>,
+    #[serde(default)]
+    cursor: Option<String>,
+}
+
+/// `GET /api/v1/copilot/credits?limit=20&cursor=` — the caller's AI credits:
+/// `{balance, unit, enforced, recent[], next_cursor}`. The account is the
+/// signed-in person (not the workspace), created with the signup grant on first
+/// read. Membership-gated like the other copilot reads.
+async fn copilot_credits(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<CreditsParams>,
+) -> Response {
+    let (ctx, _) = match run_scope(&state, &headers).await {
+        Ok(pair) => pair,
+        Err(r) => return r,
+    };
+    let registry = match conv_registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let Ok(user_id) = Uuid::parse_str(&ctx.user_id) else {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "user id is not a uuid");
+    };
+    match copilot::metering::credits_view(
+        &registry,
+        user_id,
+        params.limit,
+        params.cursor.as_deref(),
+    )
+    .await
+    {
+        Ok(body) => Json(body).into_response(),
+        Err(copilot::metering::MeteringError::Invalid(m)) => error_with_field(
+            StatusCode::BAD_REQUEST,
+            status_code_label(StatusCode::BAD_REQUEST),
+            m,
+            Some("cursor".into()),
+        ),
+        Err(e) => {
+            tracing::error!(error = %e, "metering_error: credits could not be read");
+            error(StatusCode::INTERNAL_SERVER_ERROR, "credits are unavailable")
+        }
     }
 }
 
@@ -1663,6 +1952,11 @@ async fn runs_cancel(
     };
     match engine.cancel_run_detail(&ctx, id).await {
         Ok(crate::copilot::conversations::store::CancelOutcome::Cancelled(run, _)) => {
+            let registry = match conv_registry(&state) {
+                Ok(r) => r,
+                Err(r) => return r,
+            };
+            let run = with_credits(&registry, run).await;
             Json(serde_json::json!({"run": run})).into_response()
         }
         Ok(crate::copilot::conversations::store::CancelOutcome::WriteInProgress(run, _)) => (
@@ -1938,9 +2232,32 @@ async fn copilot_models(State(state): State<AppState>, headers: HeaderMap) -> Re
         Ok(pair) => pair,
         Err(r) => return r,
     };
-    let models = copilot::lm::effective_lm_settings()
-        .map(|settings| copilot::lm::advertised_models(&settings))
+    let settings = copilot::lm::effective_lm_settings().ok();
+    let mut models = settings
+        .as_ref()
+        .map(copilot::lm::advertised_models)
         .unwrap_or_default();
+    // What a model costs, so the picker can show relative cost: the provider's
+    // credits per 1,000 tokens (null when it has no rates) and its multiplier.
+    if let (Some(settings), Some(registry)) = (settings.as_ref(), state.registry.as_ref()) {
+        let code = copilot::lm::provider_label(settings);
+        if let Ok(rates) = copilot::metering::rates_for_provider(registry, &code).await {
+            let rate = |r: Option<rust_decimal::Decimal>| {
+                r.map(|v| serde_json::Value::String(v.normalize().to_string()))
+                    .unwrap_or(serde_json::Value::Null)
+            };
+            for model in models.iter_mut() {
+                if let Some(object) = model.as_object_mut() {
+                    object.insert("input_credits_per_1k".into(), rate(rates.input_per_1k));
+                    object.insert("output_credits_per_1k".into(), rate(rates.output_per_1k));
+                    object.insert(
+                        "credit_multiplier".into(),
+                        serde_json::Value::String(rates.multiplier.normalize().to_string()),
+                    );
+                }
+            }
+        }
+    }
     Json(serde_json::json!({
         "models": models,
         "auto": models.first().cloned().unwrap_or(serde_json::Value::Null),

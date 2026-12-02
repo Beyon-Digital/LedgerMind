@@ -17,6 +17,7 @@ import { formatDateTime } from "@/lib/format";
 import { useUser, useUserStatusChange } from "@/lib/queries";
 import type { UserDetail } from "@/lib/types";
 
+import { UserCreditsSection } from "./UserCredits";
 import { userName } from "./UsersPage";
 
 export function UserDetailPage({ id }: { id: string }) {
@@ -89,6 +90,8 @@ function UserDetailBody({ user }: { user: UserDetail }) {
         <MetadataListItem label="Created">{formatDateTime(user.created_at)}</MetadataListItem>
         <MetadataListItem label="User ID">{<Text type="code">{user.id}</Text>}</MetadataListItem>
       </MetadataList>
+
+      <UserCreditsSection userId={user.id} userLabel={userName(user)} />
 
       <VStack gap={3} as="section" aria-labelledby="user-memberships-heading">
         <Heading level={2} id="user-memberships-heading">

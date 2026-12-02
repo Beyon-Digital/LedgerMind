@@ -68,6 +68,7 @@ const routes: { name: string; pattern: RegExp; keys: string[] }[] = [
   { name: "plans", pattern: /^\/plans$/, keys: [] },
   { name: "subscriptions", pattern: /^\/subscriptions$/, keys: [] },
   { name: "ai", pattern: /^\/ai-providers$/, keys: [] },
+  { name: "ai-usage", pattern: /^\/ai-usage$/, keys: [] },
   { name: "audit", pattern: /^\/audit$/, keys: [] },
 ];
 

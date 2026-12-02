@@ -382,6 +382,15 @@ const REACH_COVERED: &[(&str, &str)] = &[
     ("procurement.create_order", "agent.copilot"),
     ("expenses.register_claim", "agent.copilot"),
     ("payables.register_bill", "agent.copilot"),
+    ("payables.submit_bill", "agent.copilot"),
+    ("expenses.submit_claim", "agent.copilot"),
+    ("ar.record_promise", "agent.copilot"),
+    ("procurement.submit_order", "agent.copilot"),
+    ("procurement.submit_requisition", "agent.copilot"),
+    ("sales.invoice_order", "agent.copilot"),
+    ("recon.find_matches", "agent.copilot"),
+    ("close.check_readiness", "agent.copilot"),
+    ("payables.hold_payment", "agent.copilot"),
 ];
 
 /// What a reach tool would write once a person approves it, so a case can
@@ -2671,6 +2680,138 @@ fn cases() -> Vec<Case> {
                 .await
             }
         ),
+        // The next batch needs fixtures this matrix does not seed (a registered
+        // bill, a submitted claim, an open session or run, ...), so each is
+        // proven absent without a profile here and staged in its own unit tests.
+        case!("reach_payables_submit_bill_absent_without_profile", |fx| {
+            expect_reach_absent_without_profile(
+                &fx,
+                "payables.submit_bill",
+                json!({"bill_id": uuid::Uuid::nil().to_string(), "accounting_date": "2026-11-30"}),
+                Wrote::Rows {
+                    table: "ap_bills",
+                    cond: format!(
+                        "bill_id = '{nil}' AND lifecycle = 'SUBMITTED'",
+                        nil = uuid::Uuid::nil()
+                    ),
+                },
+            )
+            .await
+        }),
+        case!("reach_expenses_submit_claim_absent_without_profile", |fx| {
+            expect_reach_absent_without_profile(
+                &fx,
+                "expenses.submit_claim",
+                json!({"claim_id": uuid::Uuid::nil().to_string(), "accounting_date": "2026-11-30"}),
+                Wrote::Rows {
+                    table: "expense_claims",
+                    cond: format!(
+                        "claim_id = '{nil}' AND lifecycle = 'SUBMITTED'",
+                        nil = uuid::Uuid::nil()
+                    ),
+                },
+            )
+            .await
+        }),
+        case!("reach_ar_record_promise_absent_without_profile", |fx| {
+            expect_reach_absent_without_profile(
+                &fx,
+                "ar.record_promise",
+                json!({"open_item_id": uuid::Uuid::nil().to_string(), "promised_date": "2026-12-15"}),
+                Wrote::Rows {
+                    table: "ar_open_items",
+                    cond: format!("open_item_id = '{nil}' AND promised_date IS NOT NULL", nil = uuid::Uuid::nil()),
+                },
+            )
+            .await
+        }),
+        case!(
+            "reach_procurement_submit_order_absent_without_profile",
+            |fx| {
+                expect_reach_absent_without_profile(
+                    &fx,
+                    "procurement.submit_order",
+                    json!({"order_id": uuid::Uuid::nil().to_string()}),
+                    Wrote::Rows {
+                        table: "proc_purchase_orders",
+                        cond: format!(
+                            "po_id = '{nil}' AND lifecycle = 'SUBMITTED'",
+                            nil = uuid::Uuid::nil()
+                        ),
+                    },
+                )
+                .await
+            }
+        ),
+        case!(
+            "reach_procurement_submit_requisition_absent_without_profile",
+            |fx| {
+                expect_reach_absent_without_profile(
+                    &fx,
+                    "procurement.submit_requisition",
+                    json!({"requisition_id": uuid::Uuid::nil().to_string()}),
+                    Wrote::Rows {
+                        table: "proc_requisitions",
+                        cond: format!(
+                            "requisition_id = '{nil}' AND lifecycle = 'SUBMITTED'",
+                            nil = uuid::Uuid::nil()
+                        ),
+                    },
+                )
+                .await
+            }
+        ),
+        case!("reach_sales_invoice_order_absent_without_profile", |fx| {
+            expect_reach_absent_without_profile(
+                &fx,
+                "sales.invoice_order",
+                json!({"order_id": uuid::Uuid::nil().to_string()}),
+                Wrote::Rows {
+                    table: "commercial_headers_v2",
+                    cond: format!("header_id = '{nil}'", nil = uuid::Uuid::nil()),
+                },
+            )
+            .await
+        }),
+        case!("reach_recon_find_matches_absent_without_profile", |fx| {
+            expect_reach_absent_without_profile(
+                &fx,
+                "recon.find_matches",
+                json!({"session_id": uuid::Uuid::nil().to_string()}),
+                Wrote::Rows {
+                    table: "recon_matches",
+                    cond: format!(
+                        "session_id = '{nil}' AND state = 'PROPOSED'",
+                        nil = uuid::Uuid::nil()
+                    ),
+                },
+            )
+            .await
+        }),
+        case!("reach_close_check_readiness_absent_without_profile", |fx| {
+            expect_reach_absent_without_profile(
+                &fx,
+                "close.check_readiness",
+                json!({"run_id": uuid::Uuid::nil().to_string()}),
+                Wrote::Rows {
+                    table: "close_readiness_snapshots",
+                    cond: format!("run_id = '{nil}'", nil = uuid::Uuid::nil()),
+                },
+            )
+            .await
+        }),
+        case!("reach_payables_hold_payment_absent_without_profile", |fx| {
+            expect_reach_absent_without_profile(
+                &fx,
+                "payables.hold_payment",
+                json!({"open_item_id": uuid::Uuid::nil().to_string(), "reason": "duplicate invoice"}),
+                Wrote::Rows {
+                    table: "ap_open_items",
+                    cond: format!("open_item_id = '{nil}' AND hold_state = 'ON_HOLD'", nil = uuid::Uuid::nil()),
+                },
+            )
+            .await
+        }),
         // A request to open a bank account on an account that is not an active
         // asset account fails at staging, inline, and never parks for a click.
         case!(

@@ -46,6 +46,13 @@ export type ThreadEntry =
       steps: ThreadStep[];
       /** Records the answer cites, as text. */
       sources: string[];
+      /** The stored message this answer is: what a rating is saved against. Absent
+       * while the answer is still only on the event stream. */
+      messageId?: string;
+      /** The run that wrote it: what a retry starts from. */
+      runId?: string;
+      /** The credits the run used, a decimal string, when the server said. */
+      credits?: string;
     };
 
 /** `CopilotMessage.content` is `unknown` JSON on the wire — extract the
@@ -267,6 +274,9 @@ function runErrorText(error: unknown): string {
 
 export const STOPPED_TEXT = "Response stopped. Check the recorded outcome.";
 
+/** The credits a run used, when the server reported them. */
+export type RunCredits = ReadonlyMap<string, string | null | undefined>;
+
 export function toThread({
   messages,
   liveRunId,
@@ -278,6 +288,7 @@ export function toThread({
   attachmentNames,
   proposals = [],
   hiddenProposalId = null,
+  runCredits,
 }: {
   messages: CopilotMessage[];
   liveRunId: string | null;
@@ -293,8 +304,12 @@ export function toThread({
   proposals?: readonly CopilotProposal[];
   /** The proposal the page is already showing with its decision buttons. */
   hiddenProposalId?: string | null;
+  /** What each run used, by run id; shown under the run's answer. */
+  runCredits?: RunCredits;
 }): ThreadEntry[] {
   const entries: ThreadEntry[] = [];
+  const creditsOf = (runId: string | null | undefined) =>
+    (runId ? runCredits?.get(runId) : null) || undefined;
   const proposalOf = new Map(proposals.map((proposal) => [proposal.tool_call_id, proposal]));
   // Report steps found in stored tool results, by run, waiting for the answer
   // of that run to carry them.
@@ -348,6 +363,9 @@ export function toThread({
         state: "complete",
         steps: message.run_id ? (reportSteps.get(message.run_id) ?? []) : [],
         sources: refs.map(refName),
+        messageId: message.id,
+        ...(message.run_id ? { runId: message.run_id } : {}),
+        ...(creditsOf(message.run_id) ? { credits: creditsOf(message.run_id) } : {}),
       });
       if (message.run_id) reportSteps.delete(message.run_id);
     }
@@ -392,6 +410,8 @@ export function toThread({
     state: stopped ? "stopped" : failed ? "failed" : running ? "streaming" : "complete",
     steps,
     sources: [],
+    runId: liveRunId,
+    ...(creditsOf(liveRunId) ? { credits: creditsOf(liveRunId) } : {}),
   });
   return entries;
 }

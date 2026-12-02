@@ -16,6 +16,7 @@ pub mod errors;
 pub mod eval;
 pub mod grounding;
 pub mod lm;
+pub mod metering;
 pub mod models;
 pub mod modules;
 pub mod prompts;

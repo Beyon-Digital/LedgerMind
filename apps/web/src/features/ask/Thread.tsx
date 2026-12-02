@@ -1,8 +1,8 @@
 //! The conversation, drawn with AI Elements: the person's message in a block, the
 //! reply as plain prose, tool calls as closed one-line steps.
 
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { Check, CircleAlert, CircleStop, Copy, FileText, Sparkle } from "lucide-react";
+import type { KeyboardEvent } from "react";
+import { CircleAlert, CircleStop, FileText, Sparkle } from "lucide-react";
 import {
   Attachment,
   AttachmentDescription,
@@ -35,7 +35,9 @@ import {
 import { Button } from "@finops/ui/primitives";
 
 import { formatBytes } from "./attachmentRules";
-import type { CopilotProposal } from "../../lib/copilot-api";
+import type { CopilotProposal, FeedbackRating, MessageFeedback } from "../../lib/copilot-api";
+import { creditsCaption } from "./creditWords";
+import { ReplyActions } from "./ReplyActions";
 import { ReportBlock } from "./ReportBlock";
 import type { ThreadEntry, ThreadStep } from "./thread-model";
 
@@ -56,27 +58,6 @@ function Step({ step }: { step: ThreadStep }): React.JSX.Element {
       </TraceCollapsible>
       {step.view ? <ReportBlock view={step.view} /> : null}
     </>
-  );
-}
-
-function CopyReply({ text }: { text: string }): React.JSX.Element {
-  const [copied, setCopied] = useState(false);
-  const timer = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(timer.current), []);
-  return (
-    <Button
-      variant="ghost"
-      size="icon"
-      aria-label={copied ? "Copied" : "Copy reply"}
-      onClick={() => {
-        void navigator.clipboard?.writeText(text).then(() => {
-          setCopied(true);
-          timer.current = window.setTimeout(() => setCopied(false), 1500);
-        });
-      }}
-    >
-      {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-    </Button>
   );
 }
 
@@ -118,14 +99,35 @@ const WHO = {
   assistant: "Assistant",
 } as const;
 
+/** What the host lends the row of actions under each finished answer. */
+export interface ReplyActionsConfig {
+  /** Names the share sheet; also the link a copied share ends with. */
+  title: string;
+  conversationId: string | null;
+  /** The caller's ratings, by message id. */
+  feedback?: Record<string, MessageFeedback>;
+  /** Save (`up`/`down`) or clear (`null`) a rating; rejects when it fails. The
+   * rating buttons are drawn only when this is given. */
+  onRate?: (messageId: string, rating: FeedbackRating | null, comment?: string) => Promise<void>;
+  /** Run the last answer again. Offered on the last answer only, and only when
+   * nothing is running. */
+  onRetry?: (runId: string) => void;
+  retryDisabled?: boolean;
+}
+
 function Entry({
   entry,
   onResend,
   renderProposal,
+  actions,
+  retryable,
 }: {
   entry: ThreadEntry;
   onResend?: () => void;
   renderProposal?: (proposal: CopilotProposal) => React.ReactNode;
+  actions?: ReplyActionsConfig;
+  /** This is the thread's last answer and nothing is running. */
+  retryable: boolean;
 }): React.JSX.Element {
   const state = entry.kind === "assistant" ? entry.state : "complete";
   return (
@@ -203,9 +205,29 @@ function Entry({
               </Button>
             ) : null}
             {entry.state === "complete" && entry.text ? (
-              <MessageFooter>
-                <CopyReply text={entry.text} />
-              </MessageFooter>
+              <>
+                <ReplyActions
+                  text={entry.text}
+                  messageId={entry.messageId}
+                  title={actions?.title ?? "Copilot answer"}
+                  conversationId={actions?.conversationId ?? null}
+                  rating={
+                    entry.messageId ? (actions?.feedback?.[entry.messageId]?.rating ?? null) : null
+                  }
+                  onRate={actions?.onRate}
+                  onRetry={
+                    retryable && entry.runId && actions?.onRetry
+                      ? () => actions.onRetry?.(entry.runId!)
+                      : undefined
+                  }
+                  retryDisabled={actions?.retryDisabled}
+                />
+                {creditsCaption(entry.credits) ? (
+                  <MessageFooter className="tabular-nums">
+                    {creditsCaption(entry.credits)}
+                  </MessageFooter>
+                ) : null}
+              </>
             ) : null}
           </MessageContent>
         </Message>
@@ -243,6 +265,7 @@ export function Thread({
   onResend,
   footer,
   renderProposal,
+  actions,
 }: {
   entries: ThreadEntry[];
   busy: boolean;
@@ -252,8 +275,12 @@ export function Thread({
   onResend?: () => void;
   /** What follows the last message: a waiting confirmation, the progress line. */
   footer?: React.ReactNode;
+  /** The row under each finished answer: copy and share always, rating and
+   * retry when the host gives their handlers. */
+  actions?: ReplyActionsConfig;
 }): React.JSX.Element {
   const lastId = entries[entries.length - 1]?.id;
+  const lastAnswerId = [...entries].reverse().find((entry) => entry.kind === "assistant")?.id;
   return (
     <MessageScrollerProvider autoScroll defaultScrollPosition="end">
       <MessageScroller>
@@ -271,6 +298,8 @@ export function Thread({
                   entry={entry}
                   onResend={entry.id === lastId ? onResend : undefined}
                   renderProposal={renderProposal}
+                  actions={actions}
+                  retryable={!busy && entry.id === lastAnswerId}
                 />
               </MessageScrollerItem>
             ))}

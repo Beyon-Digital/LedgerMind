@@ -4,6 +4,7 @@ import { ApiError, errorKind } from "./errors";
 import { TRIGGER_RUN_WINDOW_DAYS } from "./copilot-triggers";
 import { PERMISSION_TEXT } from "./surface-words";
 import type {
+  AiCredits,
   CancelRunResult,
   ConversationCursor,
   ConversationDetail,
@@ -12,16 +13,30 @@ import type {
   CopilotConversation,
   CopilotModels,
   CopilotRun,
+  FeedbackRating,
+  MessageFeedbackResult,
   StartRunBody,
   TriggerRun,
   TriggerRunsQuery,
 } from "./copilot-types";
+import { INSUFFICIENT_CREDITS } from "./copilot-types";
 
 /** The gate's verdict for an accepted suggestion. */
 interface SuggestionGateResult {
   submitted?: boolean;
   authorization_denied?: boolean;
   status?: { success?: boolean; error_details?: string | null } | null;
+}
+
+/** Whether a failed request was a refusal for lack of AI credits: HTTP 402, or
+ * the `INSUFFICIENT_CREDITS` code in whichever envelope the server used. */
+export function isInsufficientCredits(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  return (
+    error.status === 402 ||
+    error.code === INSUFFICIENT_CREDITS ||
+    error.message.includes(INSUFFICIENT_CREDITS)
+  );
 }
 
 /** Typed client for the durable Copilot REST surface
@@ -196,6 +211,42 @@ export const copilotApi = {
       );
     }
   },
+  /** Rate an assistant message (the caller's own rating; a repeat replaces it). */
+  setMessageFeedback: (
+    messageId: string,
+    rating: FeedbackRating,
+    comment?: string,
+    options: CallOptions = {},
+  ) =>
+    requestJson<MessageFeedbackResult>(
+      `/api/v1/copilot/messages/${encodeURIComponent(messageId)}/feedback`,
+      {
+        method: "PUT",
+        body: JSON.stringify(comment ? { rating, comment } : { rating }),
+      },
+      options,
+    ),
+  clearMessageFeedback: (messageId: string, options: CallOptions = {}) =>
+    requestJson<MessageFeedbackResult>(
+      `/api/v1/copilot/messages/${encodeURIComponent(messageId)}/feedback`,
+      { method: "DELETE" },
+      options,
+    ),
+  /** Run the answer again. Only the last answer of a conversation may be
+   * retried; the new run is returned like a started one. */
+  retryRun: (runId: string, options: CallOptions = {}) =>
+    requestJson<{ run: CopilotRun }>(
+      `/api/v1/copilot/runs/${encodeURIComponent(runId)}/retry`,
+      { method: "POST" },
+      options,
+    ),
+  /** The workspace's AI credit balance and its newest ledger rows. */
+  credits: (limit = 20, options: CallOptions = {}) =>
+    requestJson<AiCredits>(
+      `/api/v1/copilot/credits?limit=${encodeURIComponent(String(limit))}`,
+      {},
+      options,
+    ),
   models: (options: CallOptions = {}) =>
     requestJson<CopilotModels>("/api/v1/copilot/models", {}, options),
   capabilities: (options: CallOptions = {}) =>

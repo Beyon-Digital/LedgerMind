@@ -104,6 +104,9 @@ export const workspaceKeys = {
     [...workspaceKeys.tenant(t), "copilot", "runs", runId] as const,
   copilotCatalogs: (t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "copilot", "catalogs"] as const,
+  /** The workspace's AI credit balance and recent ledger rows (every page size). */
+  copilotCredits: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "copilot", "credits"] as const,
   copilotMemoryNotes: (t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "copilot", "memory-notes"] as const,
   /** Dependent-actions lane (payments prepare→approve→release→sent→settled).

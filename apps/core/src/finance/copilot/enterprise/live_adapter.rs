@@ -240,6 +240,8 @@ pub fn answer_charge(usage: &dsir::LmUsage, answer: &str, unreported: i64) -> i6
 pub struct LiveModelAdapter {
     source: Arc<dyn EvalLmSource>,
     enabled_tenants: HashSet<Uuid>,
+    /// When set, every answered case is recorded in the AI usage ledger.
+    metering: Option<Arc<crate::db::DbRegistry>>,
 }
 
 impl LiveModelAdapter {
@@ -247,7 +249,17 @@ impl LiveModelAdapter {
         Self {
             source,
             enabled_tenants,
+            metering: None,
         }
+    }
+
+    /// Record the tokens of every answered case in the AI usage ledger
+    /// (`copilot::metering`). An eval is queued for a workspace and no person
+    /// is present when the worker runs it, so nobody is billed: each case is
+    /// ledgered as `purpose=eval`, `priced=false`, memo `unattributed`.
+    pub fn with_metering(mut self, registry: Arc<crate::db::DbRegistry>) -> Self {
+        self.metering = Some(registry);
+        self
     }
 
     async fn ask(
@@ -289,6 +301,26 @@ impl LiveModelAdapter {
                 })??;
         let answer = response.output.content();
         let tokens = answer_charge(&response.usage, &answer, charged_tokens);
+        if let Some(registry) = &self.metering {
+            use crate::copilot::metering;
+            let (prompt_tokens, completion_tokens) = metering::tokens_of(&response.usage);
+            let (provider, _) = metering::effective_attribution();
+            metering::settle_call_logged(
+                registry,
+                &metering::RunUsage {
+                    run_id: Uuid::new_v4(),
+                    user_id: metering::UNATTRIBUTED_USER,
+                    tenant_id: target.tenant_id,
+                    conversation_id: None,
+                    purpose: metering::PURPOSE_EVAL,
+                    provider,
+                    model: Some(target.model.clone()),
+                    prompt_tokens,
+                    completion_tokens,
+                },
+            )
+            .await;
+        }
         Ok(ModelResponse {
             answer,
             tokens,

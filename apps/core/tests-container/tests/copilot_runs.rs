@@ -12,7 +12,10 @@ use core_lib::accounting::{self, AccountSpec};
 use core_lib::auth::TenantContext;
 use core_lib::copilot::conversations::dispatch;
 use core_lib::copilot::conversations::fanout::Fanout;
-use core_lib::copilot::conversations::runner::{ResolveError, RunnerEngine, StartRunRequest};
+use core_lib::copilot::conversations::feedback::{Feedback, FeedbackRating};
+use core_lib::copilot::conversations::runner::{
+    ResolveError, RunnerEngine, StartError, StartRunRequest,
+};
 use core_lib::copilot::conversations::store;
 use core_lib::copilot::conversations::types::*;
 use rig::completion::AssistantContent;
@@ -1533,7 +1536,10 @@ async fn cancel_during_inference_stages_no_write() {
             }]}),
             serde_json::json!(null),
         )),
-        frame(chunk(serde_json::json!({}), serde_json::json!("tool_calls"))),
+        frame(chunk(
+            serde_json::json!({}),
+            serde_json::json!("tool_calls"),
+        )),
         frame(serde_json::json!({
             "id": "c1", "object": "chat.completion.chunk", "created": 1, "model": "stub",
             "choices": [],
@@ -2299,7 +2305,11 @@ async fn tool_turn_deltas_sort_below_the_tool_and_final_deltas_below_completion(
     let deltas = deltas_of(&events);
     let turn1: Vec<_> = deltas.iter().filter(|(_, t, _)| *t == 1).collect();
     let turn2: Vec<_> = deltas.iter().filter(|(_, t, _)| *t == 2).collect();
-    assert_eq!(turn1.len() + turn2.len(), deltas.len(), "only turns 1 and 2");
+    assert_eq!(
+        turn1.len() + turn2.len(),
+        deltas.len(),
+        "only turns 1 and 2"
+    );
     assert!(!turn1.is_empty() && !turn2.is_empty());
 
     let tool_started = sequence_of(&events, event::TOOL_STARTED);
@@ -2644,8 +2654,8 @@ async fn cancel_between_chunks_leaves_no_delta_above_run_cancelled() {
     // could not write were discarded rather than blocking it).
     runner_exits(runner).await;
 
-    let joined = assert_deltas_end_below_terminal(&fx, &ctx, run_id, convo_id, event::RUN_CANCELLED)
-        .await;
+    let joined =
+        assert_deltas_end_below_terminal(&fx, &ctx, run_id, convo_id, event::RUN_CANCELLED).await;
     let events = store::events_after(&fx.registry, &ctx, run_id, 0, 500)
         .await
         .unwrap();
@@ -3191,7 +3201,12 @@ async fn set_run_state(fx: &Fixture, run: &Run, status: &str, error: Option<&str
         .await
         .unwrap();
     let error = error
-        .map(|code| format!("'{}'::jsonb", json!({"code": code, "message": "private detail"})))
+        .map(|code| {
+            format!(
+                "'{}'::jsonb",
+                json!({"code": code, "message": "private detail"})
+            )
+        })
         .unwrap_or_else(|| "NULL".to_string());
     let finished = if matches!(status, "completed" | "failed") {
         "NOW()"
@@ -3376,7 +3391,10 @@ async fn trigger_runs_list_is_owner_scoped_trigger_only_and_filterable() {
     let failed_rows = trigger_list(&fx, &ctx, Some(RunStatus::Failed), None).await;
     assert_eq!(failed_rows.len(), 1);
     assert_eq!(failed_rows[0].run_id, failed.id);
-    assert_eq!(failed_rows[0].error_code.as_deref(), Some("provider_unavailable"));
+    assert_eq!(
+        failed_rows[0].error_code.as_deref(),
+        Some("provider_unavailable")
+    );
     assert!(failed_rows[0].proposal.is_none());
     assert!(
         !serde_json::to_string(&failed_rows[0])
@@ -3475,4 +3493,287 @@ async fn trigger_runs_list_bounds_headlines_and_limits_the_page() {
         .await
         .unwrap();
     assert_eq!(one.len(), 1);
+}
+
+// Validates: a person rates an assistant answer as themselves: one row per
+// (message, person) that a second rating replaces and a clear removes; a
+// question cannot be rated and a foreign person cannot rate, read or clear it.
+#[tokio::test]
+async fn feedback_is_upserted_cleared_and_owner_scoped() {
+    let fx = setup("cpr_feedback").await;
+    let ctx = fx.ctx(&["copilot:write"]);
+    let other = fx.other_ctx(&["copilot:write"]);
+    let (engine, _m) =
+        scripted_engine(&fx.registry, vec![AssistantContent::text("the answer")]).await;
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let run = engine
+        .start_run(&ctx, convo.id, request("a question"))
+        .await
+        .unwrap();
+    let run = settle(&fx.registry, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::Completed);
+    let messages = store::list_messages(&fx.registry, &ctx, convo.id, 50)
+        .await
+        .unwrap();
+    let answer = messages.iter().find(|m| m.role == "assistant").unwrap().id;
+    let question = messages.iter().find(|m| m.role == "user").unwrap().id;
+
+    // Only an assistant answer can be rated.
+    let on_question =
+        store::put_feedback(&fx.registry, &ctx, question, FeedbackRating::Up, None).await;
+    assert!(matches!(
+        on_question,
+        Err(core_lib::copilot::errors::CopilotStoreError::NotFound(_))
+    ));
+
+    let first = store::put_feedback(
+        &fx.registry,
+        &ctx,
+        answer,
+        FeedbackRating::Up,
+        Some("helpful".to_string()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.rating, FeedbackRating::Up);
+    assert_eq!(first.comment.as_deref(), Some("helpful"));
+    // A second rating replaces the first (still one row).
+    let second = store::put_feedback(&fx.registry, &ctx, answer, FeedbackRating::Down, None)
+        .await
+        .unwrap();
+    assert_eq!(second.rating, FeedbackRating::Down);
+    assert_eq!(second.comment, None);
+    assert_eq!(
+        fx.count_where("ai_message_feedback", &format!("message_id = '{answer}'"))
+            .await,
+        1
+    );
+    let listed = store::list_feedback_for_conversation(&fx.registry, &ctx, convo.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        listed,
+        vec![Feedback {
+            message_id: answer,
+            rating: FeedbackRating::Down,
+            comment: None,
+        }]
+    );
+
+    // Another person in the workspace cannot rate, clear or read it.
+    assert!(
+        store::put_feedback(&fx.registry, &other, answer, FeedbackRating::Up, None)
+            .await
+            .is_err()
+    );
+    assert!(store::delete_feedback(&fx.registry, &other, answer)
+        .await
+        .is_err());
+    assert!(
+        store::list_feedback_for_conversation(&fx.registry, &other, convo.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Clearing removes the row (and clearing again is fine).
+    store::delete_feedback(&fx.registry, &ctx, answer)
+        .await
+        .unwrap();
+    store::delete_feedback(&fx.registry, &ctx, answer)
+        .await
+        .unwrap();
+    assert_eq!(fx.count("ai_message_feedback").await, 0);
+}
+
+// Validates: a retry answers the same question again as a new run (same mode,
+// shape and message) without inserting a second user message; a repeat with the
+// same key returns the same run; once a newer run exists the old one cannot be
+// retried; and a foreign person cannot retry it.
+#[tokio::test]
+async fn retry_regenerates_the_answer_without_a_new_question() {
+    let fx = setup("cpr_retry").await;
+    let ctx = fx.ctx(&["copilot:write"]);
+    let other = fx.other_ctx(&["copilot:write"]);
+    let (engine, _m) = scripted_engine(
+        &fx.registry,
+        vec![
+            AssistantContent::text("first answer"),
+            AssistantContent::text("second answer"),
+        ],
+    )
+    .await;
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let first = engine
+        .start_run(&ctx, convo.id, request("explain my cash"))
+        .await
+        .unwrap();
+    let first = settle(&fx.registry, &ctx, first.id).await;
+    assert_eq!(first.status, RunStatus::Completed);
+    assert!(first.user_message_id.is_some());
+
+    let started = engine
+        .start_retry(&ctx, first.id, Some("retry-1".to_string()))
+        .await
+        .unwrap();
+    assert_ne!(started.id, first.id);
+    assert_eq!(started.conversation_id, first.conversation_id);
+    assert_eq!(started.retry_of_run_id, Some(first.id));
+    assert_eq!(started.user_message_id, first.user_message_id);
+    assert_eq!(started.mode, first.mode);
+    let retry = settle(&fx.registry, &ctx, started.id).await;
+    assert_eq!(retry.status, RunStatus::Completed);
+
+    // The question stays single; both answers stay in history.
+    let messages = store::list_messages(&fx.registry, &ctx, convo.id, 50)
+        .await
+        .unwrap();
+    assert_eq!(messages.iter().filter(|m| m.role == "user").count(), 1);
+    let answers: Vec<_> = messages
+        .iter()
+        .filter(|m| m.role == "assistant")
+        .filter_map(|m| m.content.get("text").and_then(|t| t.as_str()))
+        .collect();
+    assert_eq!(answers.len(), 2);
+    assert!(answers.contains(&"first answer") && answers.contains(&"second answer"));
+
+    // The same key returns the same run, even though its source is no longer latest.
+    let again = engine
+        .start_retry(&ctx, first.id, Some("retry-1".to_string()))
+        .await
+        .unwrap();
+    assert_eq!(again.id, retry.id);
+
+    // Without that key the first run is no longer the latest: refused.
+    let stale = engine.start_retry(&ctx, first.id, None).await;
+    assert!(matches!(stale, Err(StartError::Conflict(_))), "{stale:?}");
+
+    // Another person's retry of the latest run is indistinguishable from absent.
+    let foreign = engine.start_retry(&other, retry.id, None).await;
+    assert!(
+        matches!(
+            foreign,
+            Err(StartError::Store(
+                core_lib::copilot::errors::CopilotStoreError::NotFound(_)
+            ))
+        ),
+        "{foreign:?}"
+    );
+    assert_eq!(fx.count("ai_runs").await, 2);
+}
+
+/// AI credits: a priced provider row in the global catalog (2 credits per 1k
+/// prompt tokens, 6 per 1k completion tokens, multiplier 1.5).
+async fn insert_priced_provider(fx: &Fixture) {
+    fx.registry
+        .catalog
+        .execute_unprepared(&format!(
+            "INSERT INTO global_catalog.ai_providers \
+             (id, code, kind, label, input_credits_per_1k, output_credits_per_1k, \
+              credit_multiplier) \
+             VALUES ('{}', 'meter-test', 'mock', 'Meter test', 2, 6, 1.5)",
+            uuid::Uuid::new_v4()
+        ))
+        .await
+        .unwrap();
+}
+
+// Settling is idempotent: a retried settle finds the debit, the balance moves
+// once, and usage that arrives later is billed as a small adjustment so the
+// run's total is always the price of all its tokens.
+#[tokio::test]
+async fn settling_a_run_twice_debits_it_once() {
+    use core_lib::copilot::metering;
+    let fx = setup("cpr_credit_settle").await;
+    insert_priced_provider(&fx).await;
+    let user = uuid::Uuid::new_v4();
+    let usage = metering::RunUsage {
+        run_id: uuid::Uuid::new_v4(),
+        user_id: user,
+        tenant_id: Some(fx.tenant),
+        conversation_id: None,
+        purpose: metering::PURPOSE_CHAT,
+        provider: Some("meter-test".to_string()),
+        model: Some("mock-model".to_string()),
+        prompt_tokens: 1500,
+        completion_tokens: 500,
+    };
+
+    // (1500/1000*2 + 500/1000*6) * 1.5 = 9 credits.
+    let first = metering::settle_run(&fx.registry, &usage)
+        .await
+        .unwrap()
+        .expect("a debit");
+    let second = metering::settle_run(&fx.registry, &usage)
+        .await
+        .unwrap()
+        .expect("the existing debit");
+    assert_eq!(first.id, second.id);
+    assert_eq!(metering::format_credits(&first.amount), "-9.000000");
+    assert!(first.priced);
+    let balance = metering::balance(&fx.registry, user).await.unwrap();
+    assert_eq!(metering::format_credits(&balance), "91.000000");
+
+    // 1000 more prompt tokens arrive after the debit: 2 * 1.5 = 3 more credits.
+    let late = metering::RunUsage {
+        prompt_tokens: 2500,
+        ..usage.clone()
+    };
+    metering::settle_run(&fx.registry, &late).await.unwrap();
+    metering::settle_run(&fx.registry, &late).await.unwrap();
+    let balance = metering::balance(&fx.registry, user).await.unwrap();
+    assert_eq!(metering::format_credits(&balance), "88.000000");
+    let charge = metering::run_charge(&fx.registry, usage.run_id)
+        .await
+        .unwrap()
+        .expect("charged");
+    assert_eq!(metering::format_credits(&charge), "12.000000");
+}
+
+// A priced run is refused (HTTP 402 at the perimeter) once the balance is at
+// zero, and nothing is created for it.
+#[tokio::test]
+async fn a_run_is_refused_when_the_account_is_out_of_credits() {
+    use core_lib::copilot::metering;
+    let fx = setup("cpr_credit_refuse").await;
+    insert_priced_provider(&fx).await;
+    let ctx = fx.ctx(&["copilot:write"]);
+    let user = uuid::Uuid::parse_str(&ctx.user_id).unwrap();
+    // Spend the whole signup grant.
+    let grant = metering::grant(
+        &fx.registry,
+        user,
+        "-100".parse().unwrap(),
+        Some("test"),
+        "test",
+    )
+    .await
+    .unwrap();
+    assert_eq!(metering::format_credits(&grant.balance_after), "0.000000");
+
+    let settings = core_lib::copilot::lm::LMSettings {
+        provider: core_lib::copilot::lm::PROVIDER_MOCK.to_string(),
+        params: std::collections::BTreeMap::from([(
+            core_lib::copilot::lm::PLATFORM_PROVIDER_CODE_PARAM.to_string(),
+            "meter-test".to_string(),
+        )]),
+    };
+    let engine = RunnerEngine::new(Arc::clone(&fx.registry), None, Fanout::default())
+        .with_lm_settings(Arc::new(move || Some(settings.clone())));
+    let convo = store::create_conversation(&fx.registry, &ctx, Some("t"))
+        .await
+        .unwrap();
+    let refused = engine.start_run(&ctx, convo.id, request("hello")).await;
+    assert!(
+        matches!(
+            refused,
+            Err(core_lib::copilot::conversations::runner::StartError::InsufficientCredits)
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(fx.count("ai_runs").await, 0);
 }

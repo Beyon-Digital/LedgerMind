@@ -161,6 +161,7 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "ai_chat_turns",
             "ai_conversations",
             "ai_executions",
+            "ai_message_feedback",
             "ai_messages",
             "ai_reconciliation_proposals",
             "ai_run_events",

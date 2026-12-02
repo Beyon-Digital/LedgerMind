@@ -44,6 +44,60 @@ async fn upgrade_global_catalog(registry: &DbRegistry) -> Result<(), Persistence
     Ok(())
 }
 
+/// Apply the tenant template to every pool workspace's schema. The migrator
+/// applies only pending revisions and is a no-op at head, so this is cheap on a
+/// normal start. A workspace that fails is logged and skipped, never blocking
+/// startup; the next start tries it again. Two processes starting together may
+/// race on a workspace: the loser's insert of the version row fails and is
+/// logged, and the revision itself is idempotent SQL.
+pub async fn upgrade_tenant_schemas(registry: &DbRegistry) {
+    let rows = match registry
+        .catalog
+        .query_all(Statement::from_string(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT target_schema_name FROM global_catalog.tenants \
+             WHERE db_connection_string IS NULL AND target_schema_name IS NOT NULL \
+             ORDER BY target_schema_name"
+                .to_string(),
+        ))
+        .await
+    {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(%error, "tenant schema upgrade: could not list workspaces");
+            return;
+        }
+    };
+    let conn = match registry.dedicated_tenant_pool_connection().await {
+        Ok(conn) => conn,
+        Err(error) => {
+            tracing::warn!(%error, "tenant schema upgrade: no tenant pool connection");
+            return;
+        }
+    };
+    for row in rows {
+        let Ok(schema) = row.try_get::<String>("", "target_schema_name") else {
+            continue;
+        };
+        let exists = conn
+            .query_one(Statement::from_sql_and_values(
+                sea_orm::DatabaseBackend::Postgres,
+                "SELECT 1 AS one FROM information_schema.schemata WHERE schema_name = $1",
+                [schema.clone().into()],
+            ))
+            .await
+            .ok()
+            .flatten()
+            .is_some();
+        if !exists {
+            continue;
+        }
+        if let Err(error) = crate::db::provisioner::apply_tenant_template(&conn, &schema).await {
+            tracing::warn!(%schema, %error, "tenant schema upgrade failed; will retry next start");
+        }
+    }
+}
+
 /// Run the full bootstrap; every step is a success no-op when already done.
 pub async fn bootstrap(registry: &DbRegistry) -> Result<BootstrapResult, PersistenceError> {
     // Step 1 — catalog migrations (idempotent).
@@ -93,6 +147,10 @@ pub async fn bootstrap(registry: &DbRegistry) -> Result<BootstrapResult, Persist
 
     // Step 3 — provision storage for the seed tenant (idempotent).
     let provisioned = provision_startup_pool_tenant(registry, tenant_id, SEED_SCHEMA).await?;
+
+    // Step 4 — bring every other workspace's schema to the template head, so a
+    // migration added after a workspace was created reaches it (best effort).
+    upgrade_tenant_schemas(registry).await;
 
     Ok(BootstrapResult {
         success: provisioned.success,

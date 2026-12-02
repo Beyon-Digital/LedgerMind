@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 use crate::auth::TenantContext;
 use crate::copilot::conversations::dispatch::{self, Dispatch};
+use crate::copilot::conversations::feedback::{Feedback, FeedbackRating};
 use crate::copilot::conversations::types::*;
 use crate::copilot::errors::CopilotStoreError;
 use crate::db::{self, DbRegistry};
@@ -250,6 +251,9 @@ fn run_from(row: &sea_orm::QueryResult) -> Result<Run> {
             .try_get::<i64>("", "completion_tokens")
             .map_err(db_err)?,
         cancellation_requested_at: opt_ts_col(row, "cancellation_requested_at")?,
+        user_message_id: opt_uuid_col(row, "user_message_id")?,
+        retry_of_run_id: opt_uuid_col(row, "retry_of_run_id")?,
+        credits_charged: None,
         started_at: ts(row, "started_at")?,
         finished_at: opt_ts_col(row, "finished_at")?,
         updated_at: ts(row, "updated_at")?,
@@ -385,7 +389,8 @@ const RUN_COLS: &str = "id::text AS id, conversation_id::text AS conversation_id
      trigger_entity_id::text AS trigger_entity_id, trigger_subject, \
      effective_provider_id, effective_model_id, \
      prompt_tokens::bigint AS prompt_tokens, completion_tokens::bigint AS completion_tokens, \
-     cancellation_requested_at, started_at, finished_at, updated_at";
+     cancellation_requested_at, user_message_id::text AS user_message_id, \
+     retry_of_run_id::text AS retry_of_run_id, started_at, finished_at, updated_at";
 const EVENT_COLS: &str =
     "run_id::text AS run_id, sequence::bigint AS sequence, event_type, data, created_at";
 const TOOL_CALL_COLS: &str =
@@ -414,7 +419,8 @@ const RUN_COLS_R: &str = "r.id::text AS id, r.conversation_id::text AS conversat
      r.effective_provider_id, r.effective_model_id, \
      r.prompt_tokens::bigint AS prompt_tokens, \
      r.completion_tokens::bigint AS completion_tokens, \
-     r.cancellation_requested_at, r.started_at, r.finished_at, r.updated_at";
+     r.cancellation_requested_at, r.user_message_id::text AS user_message_id, \
+     r.retry_of_run_id::text AS retry_of_run_id, r.started_at, r.finished_at, r.updated_at";
 const EVENT_COLS_E: &str =
     "e.run_id::text AS run_id, e.sequence::bigint AS sequence, e.event_type, e.data, e.created_at";
 const PROPOSAL_COLS_P: &str =
@@ -865,6 +871,183 @@ pub async fn fold_summary_cas(
     .await
 }
 
+/// One message of a conversation the acting user owns, by id.
+pub async fn get_message(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    message_id: Uuid,
+) -> Result<Message> {
+    let owner = owner_uuid(ctx)?;
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    format!(
+                        "SELECT {MESSAGE_COLS_M} FROM ai_messages m \
+                         JOIN ai_conversations c ON c.id = m.conversation_id \
+                         WHERE m.id = $1::uuid AND c.owner_user_id = $2::uuid"
+                    ),
+                    [message_id.to_string().into(), owner.to_string().into()],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            row.map(|r| message_from(&r))
+                .transpose()?
+                .ok_or_else(|| not_found(format!("message {message_id}")))
+        })
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// Message feedback
+// ---------------------------------------------------------------------------
+
+/// Which messages a person may rate: an assistant ANSWER (not a tool-call turn)
+/// of a conversation they own. `m` is `ai_messages`, `c` is `ai_conversations`,
+/// and `$2` is the acting user.
+const RATEABLE_MESSAGE: &str = "m.role = 'assistant' \
+     AND COALESCE(m.content->>'type', '') <> 'tool_call' \
+     AND c.owner_user_id = $2::uuid";
+
+fn feedback_from(row: &sea_orm::QueryResult) -> Result<Feedback> {
+    let rating = row.try_get::<i32>("", "rating").map_err(db_err)?;
+    Ok(Feedback {
+        message_id: Uuid::parse_str(&row.try_get::<String>("", "message_id").map_err(db_err)?)
+            .map_err(|e| storage_err(e.to_string()))?,
+        rating: FeedbackRating::from_db(rating)
+            .ok_or_else(|| storage_err(format!("unknown feedback rating {rating}")))?,
+        comment: row
+            .try_get::<Option<String>>("", "comment")
+            .map_err(db_err)?,
+    })
+}
+
+/// Record the acting user's rating of an assistant answer, replacing any earlier
+/// one. A message that is not a rateable answer of one of their conversations is
+/// indistinguishable from an absent one.
+pub async fn put_feedback(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    message_id: Uuid,
+    rating: FeedbackRating,
+    comment: Option<String>,
+) -> Result<Feedback> {
+    let user = owner_uuid(ctx)?;
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    format!(
+                        "INSERT INTO ai_message_feedback (message_id, user_id, rating, comment) \
+                         SELECT m.id, $2::uuid, $3::smallint, $4 \
+                         FROM ai_messages m \
+                         JOIN ai_conversations c ON c.id = m.conversation_id \
+                         WHERE m.id = $1::uuid AND {RATEABLE_MESSAGE} \
+                         ON CONFLICT (message_id, user_id) DO UPDATE \
+                             SET rating = EXCLUDED.rating, comment = EXCLUDED.comment, \
+                                 updated_at = NOW() \
+                         RETURNING message_id::text AS message_id, \
+                                   rating::int AS rating, comment"
+                    ),
+                    [
+                        message_id.to_string().into(),
+                        user.to_string().into(),
+                        rating.to_db().into(),
+                        comment.into(),
+                    ],
+                ),
+            )
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| not_found(format!("message {message_id}")))?;
+            feedback_from(&row)
+        })
+    })
+    .await
+}
+
+/// Remove the acting user's rating of an answer (no rating is not an error).
+pub async fn delete_feedback(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    message_id: Uuid,
+) -> Result<()> {
+    let user = owner_uuid(ctx)?;
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let visible = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    format!(
+                        "SELECT m.id::text AS id FROM ai_messages m \
+                         JOIN ai_conversations c ON c.id = m.conversation_id \
+                         WHERE m.id = $1::uuid AND {RATEABLE_MESSAGE}"
+                    ),
+                    [message_id.to_string().into(), user.to_string().into()],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            if visible.is_none() {
+                return Err(not_found(format!("message {message_id}")));
+            }
+            crate::db::observe::execute(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "DELETE FROM ai_message_feedback \
+                     WHERE message_id = $1::uuid AND user_id = $2::uuid",
+                    [message_id.to_string().into(), user.to_string().into()],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            Ok(())
+        })
+    })
+    .await
+}
+
+/// The acting user's own ratings of one conversation's messages (never anyone
+/// else's), oldest first.
+pub async fn list_feedback_for_conversation(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    conversation_id: Uuid,
+) -> Result<Vec<Feedback>> {
+    let user = owner_uuid(ctx)?;
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let rows = crate::db::observe::query_all(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT f.message_id::text AS message_id, f.rating::int AS rating, \
+                            f.comment \
+                     FROM ai_message_feedback f \
+                     JOIN ai_messages m ON m.id = f.message_id \
+                     JOIN ai_conversations c ON c.id = m.conversation_id \
+                     WHERE m.conversation_id = $1::uuid AND c.owner_user_id = $2::uuid \
+                       AND f.user_id = $2::uuid \
+                     ORDER BY f.updated_at, f.message_id",
+                    [conversation_id.to_string().into(), user.to_string().into()],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            rows.iter().map(feedback_from).collect()
+        })
+    })
+    .await
+}
+
 // ---------------------------------------------------------------------------
 // Runs
 // ---------------------------------------------------------------------------
@@ -945,7 +1128,7 @@ pub async fn create_run_and_message(
             )
             .await
             .map_err(db_err)?;
-            let run = match row {
+            let mut run = match row {
                 Some(row) => (run_from(&row)?, true),
                 None => {
                     // Idempotency hit → return the existing run untouched.
@@ -993,6 +1176,18 @@ pub async fn create_run_and_message(
                 )
                 .await
                 .map_err(db_err)?;
+                // The run remembers the message it answers (a retry reuses it).
+                crate::db::observe::execute(
+                    tx,
+                    Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "UPDATE ai_runs SET user_message_id = $1::uuid WHERE id = $2::uuid",
+                        [message_id.to_string().into(), run.0.id.to_string().into()],
+                    ),
+                )
+                .await
+                .map_err(db_err)?;
+                run.0.user_message_id = Some(message_id);
                 crate::db::observe::execute(
                     tx,
                     Statement::from_sql_and_values(
@@ -1005,6 +1200,179 @@ pub async fn create_run_and_message(
                 .map_err(db_err)?;
             }
             Ok(run)
+        })
+    })
+    .await
+}
+
+/// What [`create_retry_run`] did.
+#[derive(Debug)]
+pub enum RetryCreate {
+    /// A new run was queued.
+    Created(Run),
+    /// The idempotency key already belongs to a run (a repeated request): that
+    /// run, untouched.
+    Existing(Run),
+    /// The retry is not allowed; the reason is client-safe.
+    Refused(&'static str),
+}
+
+/// Queue a run that regenerates the answer to an existing user message: no
+/// second user message is inserted. The conversation row is locked first, so the
+/// checks below and the insert are one decision: two retries of the same answer
+/// cannot both pass "latest run", and a repeated request with the same
+/// idempotency key returns the first run (checked BEFORE eligibility, because
+/// once the retry exists its source is no longer the latest run).
+///
+/// Refused unless the source run belongs to this conversation, has ended and is
+/// the conversation's latest run ([`retry_block_reason`]), and `user_message_id`
+/// is a user message of this conversation.
+pub async fn create_retry_run(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    conversation_id: Uuid,
+    source_run_id: Uuid,
+    user_message_id: Uuid,
+    new_run: NewRun,
+) -> Result<RetryCreate> {
+    let owner = owner_uuid(ctx)?;
+    let run_id = Uuid::new_v4();
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let locked = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT id::text AS id FROM ai_conversations \
+                     WHERE id = $1::uuid AND owner_user_id = $2::uuid FOR UPDATE",
+                    [conversation_id.to_string().into(), owner.to_string().into()],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            if locked.is_none() {
+                return Err(not_found(format!("conversation {conversation_id}")));
+            }
+
+            if let Some(key) = new_run.idempotency_key.clone() {
+                let existing = crate::db::observe::query_one(
+                    tx,
+                    Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        format!(
+                            "SELECT {RUN_COLS} FROM ai_runs \
+                             WHERE conversation_id = $1::uuid AND idempotency_key = $2"
+                        ),
+                        [conversation_id.to_string().into(), key.into()],
+                    ),
+                )
+                .await
+                .map_err(db_err)?;
+                if let Some(row) = existing {
+                    return Ok(RetryCreate::Existing(run_from(&row)?));
+                }
+            }
+
+            let source = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT r.status AS status, \
+                            (r.id = (SELECT l.id FROM ai_runs l \
+                                     WHERE l.conversation_id = r.conversation_id \
+                                     ORDER BY l.started_at DESC, l.id DESC LIMIT 1)) AS is_latest \
+                     FROM ai_runs r \
+                     WHERE r.id = $1::uuid AND r.conversation_id = $2::uuid",
+                    [
+                        source_run_id.to_string().into(),
+                        conversation_id.to_string().into(),
+                    ],
+                ),
+            )
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| not_found(format!("run {source_run_id}")))?;
+            let status_raw: String = source.try_get("", "status").map_err(db_err)?;
+            let status = RunStatus::parse(&status_raw)
+                .ok_or_else(|| storage_err(format!("unknown run status {status_raw}")))?;
+            let is_latest: bool = source.try_get("", "is_latest").map_err(db_err)?;
+            if let Some(reason) = retry_block_reason(status, is_latest) {
+                return Ok(RetryCreate::Refused(reason));
+            }
+
+            let question = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT id::text AS id FROM ai_messages \
+                     WHERE id = $1::uuid AND conversation_id = $2::uuid AND role = 'user'",
+                    [
+                        user_message_id.to_string().into(),
+                        conversation_id.to_string().into(),
+                    ],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            if question.is_none() {
+                return Ok(RetryCreate::Refused(
+                    "the question for this answer is no longer available",
+                ));
+            }
+
+            let row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    format!(
+                        "INSERT INTO ai_runs \
+                         (id, conversation_id, status, mode, provider_id, model_id, \
+                          step_budget, tool_call_budget, token_budget, deadline, \
+                          idempotency_key, proposed_by_user_id, profile, \
+                          user_message_id, retry_of_run_id) \
+                         SELECT $1::uuid, c.id, 'queued', $2, $3, $4, $5, $6, $7, \
+                                $8::timestamptz, $9, c.owner_user_id, $12, \
+                                $13::uuid, $14::uuid \
+                         FROM ai_conversations c \
+                         WHERE c.id = $10::uuid AND c.owner_user_id = $11::uuid \
+                         RETURNING {RUN_COLS}"
+                    ),
+                    [
+                        run_id.to_string().into(),
+                        new_run.mode.as_str().into(),
+                        new_run.provider_id.into(),
+                        new_run.model_id.into(),
+                        new_run.step_budget.into(),
+                        new_run.tool_call_budget.into(),
+                        new_run.token_budget.into(),
+                        new_run
+                            .deadline
+                            .map(sval)
+                            .unwrap_or(sea_orm::Value::String(None)),
+                        new_run.idempotency_key.into(),
+                        conversation_id.to_string().into(),
+                        owner.to_string().into(),
+                        new_run.profile.into(),
+                        user_message_id.to_string().into(),
+                        source_run_id.to_string().into(),
+                    ],
+                ),
+            )
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| storage_err("retry run insert returned no row"))?;
+            let run = run_from(&row)?;
+            crate::db::observe::execute(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE ai_conversations SET updated_at = NOW() WHERE id = $1::uuid",
+                    [conversation_id.to_string().into()],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            Ok(RetryCreate::Created(run))
         })
     })
     .await
@@ -1831,6 +2199,81 @@ pub async fn add_usage(
             .map_err(db_err)?
             .ok_or_else(|| not_found(format!("run {run_id}")))?;
             row.try_get::<i64>("", "tokens_used").map_err(db_err)
+        })
+    })
+    .await
+}
+
+/// The id of the run that already holds `idempotency_key` in an owned
+/// conversation, if any (a replayed start must not be re-checked for credits).
+/// Owner-scoped like every conversation read.
+pub async fn run_id_for_idempotency_key(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    conversation_id: Uuid,
+    idempotency_key: &str,
+) -> Result<Option<Uuid>> {
+    let owner = owner_uuid(ctx)?;
+    let key = idempotency_key.to_string();
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT r.id::text AS id FROM ai_runs r JOIN ai_conversations c \
+                     ON c.id = r.conversation_id \
+                     WHERE r.conversation_id = $1::uuid AND r.idempotency_key = $2 \
+                     AND c.owner_user_id = $3::uuid LIMIT 1",
+                    [
+                        conversation_id.to_string().into(),
+                        key.into(),
+                        owner.to_string().into(),
+                    ],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            row.map(|r| {
+                let id: String = r.try_get("", "id").map_err(db_err)?;
+                Uuid::parse_str(&id).map_err(|e| storage_err(e.to_string()))
+            })
+            .transpose()
+        })
+    })
+    .await
+}
+
+/// Runs of any owner in this tenant schema that ended at or after `since`,
+/// newest first (at most `limit`): the metering reconciliation's input, which
+/// bills a run whose settle was lost to a crash. Schema-wide, so it must run
+/// from a recovery sweep, never from a request path that returns the rows.
+pub async fn list_terminal_runs_since(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    since: DateTime<Utc>,
+    limit: i64,
+) -> Result<Vec<Run>> {
+    let limit = limit.clamp(1, 1000);
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let rows = crate::db::observe::query_all(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    format!(
+                        "SELECT {RUN_COLS} FROM ai_runs \
+                         WHERE status IN ('completed', 'failed', 'cancelled') \
+                         AND finished_at >= $1::timestamptz \
+                         AND (prompt_tokens > 0 OR completion_tokens > 0 OR tokens_used > 0) \
+                         ORDER BY finished_at DESC LIMIT {limit}"
+                    ),
+                    [sval(since)],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            rows.iter().map(run_from).collect::<Result<Vec<Run>>>()
         })
     })
     .await

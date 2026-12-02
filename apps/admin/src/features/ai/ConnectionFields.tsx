@@ -8,8 +8,10 @@ import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 
 import { useTouchSize } from "@/lib/breakpoint";
+import { validateCreditMultiplier, validateCreditRate } from "@/lib/credits";
 import type { ProviderCapabilities, WireApi } from "@/lib/types";
 
+import { PricingFields } from "./PricingFields";
 import { deploymentProblem, endpointProblem } from "./provider-rules";
 import type { ProviderShape } from "./presets";
 
@@ -25,6 +27,10 @@ export interface Connection {
   maxOutputTokens: string;
   contextWindow: string;
   capabilities: ProviderCapabilities;
+  /** Decimal strings as typed. An empty rate means unpriced. */
+  inputCredits: string;
+  outputCredits: string;
+  creditMultiplier: string;
   /** Write-only. Lives in component state only and dies with the dialog. */
   apiKey: string;
 }
@@ -82,6 +88,9 @@ export interface ConnectionErrors {
   apiKey?: string;
   maxOutputTokens?: string;
   contextWindow?: string;
+  inputCredits?: string;
+  outputCredits?: string;
+  creditMultiplier?: string;
 }
 
 interface ValidateOptions {
@@ -126,6 +135,12 @@ export function validateConnection(
     ) {
       errors.maxOutputTokens = "The output limit cannot be larger than the context window.";
     }
+    const inputCredits = validateCreditRate(value.inputCredits);
+    const outputCredits = validateCreditRate(value.outputCredits);
+    const creditMultiplier = validateCreditMultiplier(value.creditMultiplier);
+    if (!inputCredits.ok) errors.inputCredits = inputCredits.message;
+    if (!outputCredits.ok) errors.outputCredits = outputCredits.message;
+    if (!creditMultiplier.ok) errors.creditMultiplier = creditMultiplier.message;
   }
   return errors;
 }
@@ -302,6 +317,9 @@ export function ConnectionFields({
             ))}
           </VStack>
         </VStack>
+      ) : null}
+      {kind !== "mock" ? (
+        <PricingFields value={value} onChange={onChange} errors={errors} isDisabled={isDisabled} />
       ) : null}
       {kind === "mock" ? null : storedKey && !storedKey.replacing ? (
         <VStack gap={2}>

@@ -61,6 +61,17 @@ On the owner's instruction to implement the remaining tools together, five more 
 
 Not offered, and why: `inventory.item.create` needs `entity:manage` (it binds three ledger accounts every stock movement posts against), which a reach tool must not hold. Update, upsert and approval operations stay out because the undo the activity log can run covers creation only. Excluded, floor and not-for-model operations (approvals, policy edits, payment release, filing a return) are unchanged and no instruction widens them without a new ADR.
 
+### Amendment, 2 December 2026 (third batch): requests, notes and drafts
+
+On the owner's instruction ("next batch") nine more operations move from `PLANNED` to `OFFER`, each a `Review::Always` reach tool in the `agent.copilot` grant. None posts a journal or moves money, and each binds the version of the record it acts on, so an approval goes stale if the record moved:
+
+- Requests for a person's decision (the person who then decides is a different principal, and those decide operations stay person-only): `payables.submit_bill`, `expenses.submit_claim` (the policy set is pinned server-side to the default), `procurement.submit_order`, `procurement.submit_requisition`.
+- A note: `ar.record_promise` (a customer's promise to pay; a later promise replaces it).
+- Drafts and derived records: `sales.invoice_order` (a draft invoice for what was delivered; issuing stays a person's act), `recon.find_matches` (match proposals for an open session under a pinned default policy), `close.check_readiness` (a readiness result for an open close run; it never opens a run).
+- A brake: `payables.hold_payment` blocks payment on one open payable; releasing the hold is a person-only operation.
+
+Declared `Undo::CreationOnly` because each only requests a decision, records a note, drafts or derives a record, or applies a brake a person can lift; a submitted order or requisition is unwound by a person cancelling it. The bill and hold tools sit in the `bills` group so an autonomous document run is never offered them.
+
 ## Consequences
 
 - AI writes are no longer advisory-only, and `AGENTS.md` says so. The invariant becomes: every AI write passes the policy gate and is audited before it is forwarded.

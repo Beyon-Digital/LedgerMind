@@ -12,6 +12,7 @@
 import type {
   AdminUser,
   AuditEntry,
+  CreditEntry,
   EvalUsageRow,
   OverviewAi,
   Plan,
@@ -374,6 +375,22 @@ function unscaled(value: bigint): string {
   return `${integer}.${fraction}`;
 }
 
+/** Credits are decimal strings with six places. "12.5" is 12500000n; null when not a decimal. */
+function microOf(value: string, signed = false): bigint | null {
+  const match = (signed ? /^([+-]?)(\d+)(?:\.(\d{1,6}))?$/ : /^()(\d+)(?:\.(\d{1,6}))?$/).exec(
+    value,
+  );
+  if (!match) return null;
+  const micro = BigInt(match[2] ?? "0") * 1000000n + BigInt((match[3] ?? "").padEnd(6, "0"));
+  return match[1] === "-" ? -micro : micro;
+}
+
+function microString(value: bigint): string {
+  const abs = value < 0n ? -value : value;
+  const fraction = (abs % 1000000n).toString().padStart(6, "0");
+  return `${value < 0n ? "-" : ""}${abs / 1000000n}.${fraction}`;
+}
+
 function paginate<T>(rows: T[], query: Record<string, string>): FakeResponse {
   const rawLimit = query.limit;
   let limit = 50;
@@ -626,6 +643,9 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
       model_ids: [],
       wire_api: "chat_completions",
       preset: null,
+      input_credits_per_1k: null,
+      output_credits_per_1k: null,
+      credit_multiplier: "1.000000",
       enabled: true,
       is_default: false,
       has_secret: false,
@@ -651,6 +671,9 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
       deployment: "gpt-4o",
       api_version: "2024-10-21",
       model_ids: ["gpt-4o", "gpt-4o-mini"],
+      input_credits_per_1k: "1.200000",
+      output_credits_per_1k: "3.600000",
+      credit_multiplier: "2.000000",
       is_default: true,
     },
     "sk-seeded-secret-9f3a",
@@ -741,6 +764,123 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
     if (kind === "mock" && body.wire_api !== "chat_completions")
       return invalid("A mock provider always uses chat_completions.");
     return null;
+  };
+
+  /** Credit rates are decimal strings (or null to clear); the multiplier is above 0 and at most 1000. */
+  const pricingProblem = (body: Json): FakeResponse | null => {
+    for (const key of ["input_credits_per_1k", "output_credits_per_1k"] as const) {
+      if (!(key in body) || body[key] === null) continue;
+      const value = body[key];
+      if (typeof value !== "string" || microOf(value) === null)
+        return invalid(`${key} must be a decimal string with at most 6 decimal places.`);
+    }
+    if ("credit_multiplier" in body) {
+      const value = body.credit_multiplier;
+      const micro = typeof value === "string" ? microOf(value) : null;
+      if (micro === null)
+        return invalid("credit_multiplier must be a decimal string with at most 6 decimal places.");
+      if (micro <= 0n || micro > 1000000000n)
+        return invalid("credit_multiplier must be greater than 0 and at most 1000.");
+    }
+    return null;
+  };
+
+  /** The pricing fields of a validated body, normalised to six places. */
+  const pricingFields = (body: Json): Partial<Provider> => {
+    const out: Partial<Provider> = {};
+    for (const key of ["input_credits_per_1k", "output_credits_per_1k"] as const) {
+      if (key in body)
+        out[key] = body[key] === null ? null : microString(microOf(String(body[key])) ?? 0n);
+    }
+    if ("credit_multiplier" in body)
+      out.credit_multiplier = microString(microOf(String(body.credit_multiplier)) ?? 0n);
+    return out;
+  };
+
+  /** One user's credit ledger, newest first. A new user starts with a signup grant of 100. */
+  const ledgers = new Map<string, { balance: bigint; entries: CreditEntry[] }>();
+  const ledgerFor = (user: AdminUser) => {
+    let ledger = ledgers.get(user.id);
+    if (!ledger) {
+      ledger = { balance: 100000000n, entries: [] };
+      ledger.entries.push({
+        id: nextId(8),
+        at: user.created_at,
+        kind: "SIGNUP",
+        amount: microString(100000000n),
+        balance_after: microString(100000000n),
+        memo: "Welcome credits",
+      });
+      ledgers.set(user.id, ledger);
+    }
+    return ledger;
+  };
+
+  /** Usage rows for a date range: a few runs per day on every listed model, priced by its provider. */
+  const aiUsage = (query: Record<string, string>): FakeResponse => {
+    const dayPattern = /^\d{4}-\d{2}-\d{2}$/;
+    const from = query.from ?? "";
+    const to = query.to ?? "";
+    if (!dayPattern.test(from) || !dayPattern.test(to))
+      return invalid("from and to must be dates in YYYY-MM-DD format.");
+    if (from > to) return invalid("from must be on or before to.");
+    const start = Date.parse(`${from}T00:00:00Z`);
+    const days = Math.floor((Date.parse(`${to}T00:00:00Z`) - start) / 86400000) + 1;
+    if (days > 366) return invalid("The range is at most 366 days.");
+    let limit = 200;
+    if (query.limit !== undefined) {
+      limit = Number(query.limit);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 200)
+        return invalid("limit must be between 1 and 200.");
+    }
+    const models = providers.flatMap((provider) =>
+      provider.model_ids.map((id) => ({ id, provider })),
+    );
+    const rows: Json[] = [];
+    let totalRuns = 0;
+    let totalPrompt = 0;
+    let totalCompletion = 0;
+    let totalCredits = 0n;
+    for (let day = 0; day < days; day++) {
+      const label = new Date(start + day * 86400000).toISOString().slice(0, 10);
+      models.forEach((model, index) => {
+        if (query.model_id && query.model_id !== model.id) return;
+        const runs = 3 + ((day + index) % 5);
+        const prompt = runs * 1000;
+        const completion = runs * 400;
+        const input = microOf(model.provider.input_credits_per_1k ?? "0") ?? 0n;
+        const output = microOf(model.provider.output_credits_per_1k ?? "0") ?? 0n;
+        const multiplier = microOf(model.provider.credit_multiplier ?? "1") ?? 1000000n;
+        const numerator =
+          (input * BigInt(prompt) + output * BigInt(completion)) * multiplier;
+        const denominator = 1000n * 1000000n;
+        const credits = (numerator * 2n + denominator) / (2n * denominator);
+        totalRuns += runs;
+        totalPrompt += prompt;
+        totalCompletion += completion;
+        totalCredits += credits;
+        rows.push({
+          day: label,
+          model_id: model.id,
+          runs,
+          prompt_tokens: prompt,
+          completion_tokens: completion,
+          credits: microString(credits),
+        });
+      });
+    }
+    return {
+      status: 200,
+      body: {
+        rows: rows.slice(0, limit),
+        totals: {
+          runs: totalRuns,
+          prompt_tokens: totalPrompt,
+          completion_tokens: totalCompletion,
+          credits: microString(totalCredits),
+        },
+      },
+    };
   };
 
   /**
@@ -1087,6 +1227,50 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
       const user = users.find((u) => u.id === b);
       if (!user) return notFound("User");
       if (method === "GET" && !c) return { status: 200, body: toUserDetail(user) };
+      if (c === "credits" && method === "GET") {
+        const ledger = ledgerFor(user);
+        const limit = Number(query.limit ?? 25);
+        if (!Number.isInteger(limit) || limit < 1 || limit > 200)
+          return invalid("limit must be between 1 and 200.");
+        const offset = query.cursor ? Number(Buffer.from(query.cursor, "base64url")) : 0;
+        if (!Number.isInteger(offset) || offset < 0) return invalid("Invalid cursor.");
+        const next = offset + limit < ledger.entries.length ? offset + limit : null;
+        return {
+          status: 200,
+          body: {
+            balance: microString(ledger.balance),
+            unit: "credits",
+            enforced: true,
+            recent: ledger.entries.slice(offset, offset + limit),
+            next_cursor: next === null ? null : Buffer.from(String(next)).toString("base64url"),
+          },
+        };
+      }
+      if (c === "credits" && method === "POST") {
+        const extra = rejectUnknown(body, ["amount", "memo"]);
+        if (extra) return extra;
+        const amount = typeof body.amount === "string" ? microOf(body.amount, true) : null;
+        if (amount === null)
+          return invalid("amount must be a decimal string with at most 6 decimal places.");
+        if (amount === 0n) return invalid("amount cannot be zero.");
+        if (typeof body.memo !== "string" || body.memo.trim() === "")
+          return invalid("memo is required.");
+        const ledger = ledgerFor(user);
+        ledger.balance += amount;
+        ledger.entries.unshift({
+          id: nextId(8),
+          at: iso(),
+          kind: amount > 0n ? "GRANT" : "ADJUST",
+          amount: microString(amount),
+          balance_after: microString(ledger.balance),
+          memo: body.memo.trim(),
+        });
+        record("user.credits.adjust", "user", user.id, {
+          amount: microString(amount),
+          memo: body.memo.trim(),
+        });
+        return { status: 200, body: { balance: microString(ledger.balance) } };
+      }
       if (method === "POST" && (c === "deactivate" || c === "activate")) {
         const reason = requireReason(body);
         if (typeof reason !== "string") return reason;
@@ -1225,10 +1409,15 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
           "max_output_tokens",
           "context_window",
           "capabilities",
+          "input_credits_per_1k",
+          "output_credits_per_1k",
+          "credit_multiplier",
         ]);
         if (extra) return extra;
         const wireProblem = wireApiProblem(body, String(body.kind));
         if (wireProblem) return wireProblem;
+        const priceProblem = pricingProblem(body);
+        if (priceProblem) return priceProblem;
         const limitProblem = limitsProblem(body);
         if (limitProblem) return limitProblem;
         if (typeof body.code !== "string" || !body.code.trim()) return invalid("code is required.");
@@ -1253,6 +1442,7 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
             max_output_tokens: (body.max_output_tokens as number | undefined) ?? null,
             context_window: (body.context_window as number | undefined) ?? null,
             capabilities: (body.capabilities as Provider["capabilities"] | undefined) ?? {},
+            ...pricingFields(body),
             created_at: iso(),
             updated_at: iso(),
           },
@@ -1277,10 +1467,15 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
           "max_output_tokens",
           "context_window",
           "capabilities",
+          "input_credits_per_1k",
+          "output_credits_per_1k",
+          "credit_multiplier",
         ]);
         if (extra) return extra;
         const wireProblem = wireApiProblem(body, provider.kind);
         if (wireProblem) return wireProblem;
+        const priceProblem = pricingProblem(body);
+        if (priceProblem) return priceProblem;
         const limitProblem = limitsProblem(body, provider);
         if (limitProblem) return limitProblem;
         if ("api_key" in body && (typeof body.api_key !== "string" || body.api_key === "")) {
@@ -1303,6 +1498,7 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
         ] as const) {
           if (key in body) (provider as unknown as Json)[key] = body[key];
         }
+        Object.assign(provider, pricingFields(body));
         if (typeof body.api_key === "string") {
           secrets.set(provider.id, body.api_key);
           provider.has_secret = true;
@@ -1340,6 +1536,9 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
         return { status: 204 };
       }
     }
+
+    // ai usage
+    if (a === "ai-usage" && method === "GET" && !b) return aiUsage(query);
 
     // audit
     if (a === "audit" && method === "GET") {
@@ -1386,7 +1585,7 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
     revokedTokens,
     /** The stored secret for a provider. Tests use it to prove the UI never shows it. */
     secretFor: (id: string) => secrets.get(id),
-    state: { plans, providers, audit, users, subscriptions, tenants: tenantRows },
+    state: { plans, providers, audit, users, subscriptions, tenants: tenantRows, ledgers },
   };
 }
 

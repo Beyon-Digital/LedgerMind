@@ -124,6 +124,19 @@ impl SuggestionModule {
         grounding: &str,
         transaction_text: &str,
     ) -> Result<SuggestionPrediction, dsir::PredictError> {
+        Ok(self
+            .forward_with_usage(grounding, transaction_text)
+            .await?
+            .0)
+    }
+
+    /// [`Self::forward`] plus the provider's token usage for the call, so the
+    /// caller can meter it.
+    pub async fn forward_with_usage(
+        &self,
+        grounding: &str,
+        transaction_text: &str,
+    ) -> Result<(SuggestionPrediction, dsir::LmUsage), dsir::PredictError> {
         // Untrusted text rides ONLY as the declared data field (Req 10.1).
         let prediction = match &self.lm {
             Some(lm) => {
@@ -145,16 +158,20 @@ impl SuggestionModule {
                     .await?
             }
         };
+        let usage = prediction.metadata().lm_usage.clone();
         // Clone through the Deref chain (Predicted → WithReasoning → Output);
         // the wrapper types are not destructurable from outside dsir.
         let suggested_account = prediction.suggested_account.clone();
         let rationale = prediction.rationale.clone();
         let reasoning = prediction.reasoning.clone();
-        Ok(SuggestionPrediction {
-            suggested_account,
-            rationale,
-            reasoning,
-        })
+        Ok((
+            SuggestionPrediction {
+                suggested_account,
+                rationale,
+                reasoning,
+            },
+            usage,
+        ))
     }
 }
 
@@ -195,13 +212,29 @@ impl ReconciliationModule {
         bank_transaction: &str,
         candidates: &[(Uuid, String)],
     ) -> Result<ReconciliationPrediction, PredictError> {
+        Ok(self
+            .forward_with_usage(grounding, bank_transaction, candidates)
+            .await?
+            .0)
+    }
+
+    /// [`Self::forward`] plus the provider's token usage for the call.
+    pub async fn forward_with_usage(
+        &self,
+        grounding: &str,
+        bank_transaction: &str,
+        candidates: &[(Uuid, String)],
+    ) -> Result<(ReconciliationPrediction, dsir::LmUsage), PredictError> {
         if candidates.is_empty() {
-            return Ok(ReconciliationPrediction {
-                match_confidence: Decimal::ZERO,
-                rationale: "No candidate entity was available to match.".to_string(),
-                matched_candidate_id: None,
-                matched_candidate: None,
-            });
+            return Ok((
+                ReconciliationPrediction {
+                    match_confidence: Decimal::ZERO,
+                    rationale: "No candidate entity was available to match.".to_string(),
+                    matched_candidate_id: None,
+                    matched_candidate: None,
+                },
+                dsir::LmUsage::default(),
+            ));
         }
         let bounded: Vec<&(Uuid, String)> = candidates.iter().take(MAX_RANKED_CANDIDATES).collect();
         // Deterministic rendering: "<uuid> :: <description>", one per line.
@@ -225,18 +258,22 @@ impl ReconciliationModule {
             }
             None => dsir::Predict::<RankCandidates>::new().call(input).await?,
         };
+        let usage = prediction.metadata().lm_usage.clone();
         let candidate_id = prediction.candidate_id.trim();
         // Id-based resolution only: the returned id must appear verbatim in
         // the candidate list; anything else is no match (never candidate 0).
         let matched = bounded
             .iter()
             .find(|(id, _)| id.to_string() == candidate_id);
-        Ok(ReconciliationPrediction {
-            match_confidence: confidence_or_floor(&prediction.match_confidence),
-            rationale: prediction.rationale.clone(),
-            matched_candidate_id: matched.map(|(id, _)| id.to_string()),
-            matched_candidate: matched.map(|(_, description)| description.clone()),
-        })
+        Ok((
+            ReconciliationPrediction {
+                match_confidence: confidence_or_floor(&prediction.match_confidence),
+                rationale: prediction.rationale.clone(),
+                matched_candidate_id: matched.map(|(id, _)| id.to_string()),
+                matched_candidate: matched.map(|(_, description)| description.clone()),
+            },
+            usage,
+        ))
     }
 }
 
@@ -268,6 +305,15 @@ impl ChatModule {
         grounding: &str,
         user_message: &str,
     ) -> Result<ChatPrediction, PredictError> {
+        Ok(self.forward_with_usage(grounding, user_message).await?.0)
+    }
+
+    /// [`Self::forward`] plus the provider's token usage for the call.
+    pub async fn forward_with_usage(
+        &self,
+        grounding: &str,
+        user_message: &str,
+    ) -> Result<(ChatPrediction, dsir::LmUsage), PredictError> {
         let prediction = self
             .inner
             .call(AnswerWithGroundingInput {
@@ -275,10 +321,14 @@ impl ChatModule {
                 user_message: user_message.to_string(),
             })
             .await?;
-        Ok(ChatPrediction {
-            answer: prediction.answer.clone(),
-            proposed_action: prediction.proposed_action.clone(),
-        })
+        let usage = prediction.metadata().lm_usage.clone();
+        Ok((
+            ChatPrediction {
+                answer: prediction.answer.clone(),
+                proposed_action: prediction.proposed_action.clone(),
+            },
+            usage,
+        ))
     }
 }
 

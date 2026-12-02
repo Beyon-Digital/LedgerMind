@@ -81,6 +81,8 @@ pub struct ExtractHandler {
     backend: Arc<MediaBackend>,
     data_dir: Option<PathBuf>,
     trusted_parser_host: Option<PathBuf>,
+    /// When set, AI-assisted extraction is recorded in the AI usage ledger.
+    metering: Option<Arc<crate::db::DbRegistry>>,
 }
 
 impl ExtractHandler {
@@ -94,7 +96,16 @@ impl ExtractHandler {
             backend,
             data_dir,
             trusted_parser_host: None,
+            metering: None,
         }
+    }
+
+    /// Record the tokens of AI-assisted extraction in the AI usage ledger,
+    /// billed to the person who queued the extraction (the `USER` principal of
+    /// the job's command receipt); `unattributed` when none is found.
+    pub fn with_metering(mut self, registry: Option<Arc<crate::db::DbRegistry>>) -> Self {
+        self.metering = registry;
+        self
     }
 
     /// Explicit embedding seam for test hosts; never derived from document
@@ -285,7 +296,8 @@ impl JobHandler for ExtractHandler {
                 } else {
                     Err("The configured AI model changed after this extraction was queued. Local text is saved; start extraction again to use the new model.".into())
                 } {
-                    Ok((proposed, proposed_sources, model)) => {
+                    Ok((proposed, proposed_sources, model, usage)) => {
+                        self.meter_extraction(tx, job, &usage).await;
                         suggestions = proposed;
                         sources = proposed_sources;
                         model_name = Some("dsir".into());
@@ -351,10 +363,58 @@ fn ocr_failure(error: ocr::OcrError) -> Failure {
     }
 }
 
+impl ExtractHandler {
+    /// Bill one AI-assisted extraction, once per job (a retried job reuses its
+    /// key). Never fails the extraction: a billing error is logged.
+    async fn meter_extraction(
+        &self,
+        tx: &DatabaseTransaction,
+        job: &JobRow,
+        usage: &dsir::LmUsage,
+    ) {
+        use crate::copilot::metering;
+        let Some(registry) = self.metering.as_ref() else {
+            return;
+        };
+        let requester = match job.command_id {
+            Some(command_id) => tx
+                .query_one(Statement::from_sql_and_values(
+                    DatabaseBackend::Postgres,
+                    "SELECT principal_id::text AS principal_id FROM command_receipts \
+                     WHERE command_id = $1 AND principal_kind = 'USER'",
+                    [command_id.into()],
+                ))
+                .await
+                .ok()
+                .flatten()
+                .and_then(|row| row.try_get::<String>("", "principal_id").ok())
+                .and_then(|raw| Uuid::parse_str(&raw).ok()),
+            None => None,
+        };
+        let (prompt_tokens, completion_tokens) = metering::tokens_of(usage);
+        let (provider, model) = metering::effective_attribution();
+        metering::settle_call_logged(
+            registry,
+            &metering::RunUsage {
+                run_id: metering::call_key(metering::PURPOSE_DOCUMENT, &[&job.job_id.to_string()]),
+                user_id: requester.unwrap_or(metering::UNATTRIBUTED_USER),
+                tenant_id: Some(self.ctx.tenant_id()),
+                conversation_id: None,
+                purpose: metering::PURPOSE_DOCUMENT,
+                provider,
+                model,
+                prompt_tokens,
+                completion_tokens,
+            },
+        )
+        .await;
+    }
+}
+
 async fn ai_suggestions(
     document: &DocumentText,
     document_type: &str,
-) -> Result<(Value, Vec<Value>, String), String> {
+) -> Result<(Value, Vec<Value>, String, dsir::LmUsage), String> {
     let lm = dsir::GLOBAL_SETTINGS.read().ok().and_then(|settings| {
         settings
             .as_ref()
@@ -392,11 +452,12 @@ async fn ai_suggestions(
     .map_err(|_| {
         "AI suggestions could not be completed. Local text extraction is saved for manual review."
     })?;
+    let usage = prediction.metadata().lm_usage.clone();
     let raw: Value = serde_json::from_str(prediction.result_json.trim()).map_err(|_| {
         "AI suggestions were not valid structured data. Review the extracted text manually."
     })?;
     let (suggestions, sources) = validate_suggestions(&raw, &document.pages);
-    Ok((suggestions, sources, model))
+    Ok((suggestions, sources, model, usage))
 }
 
 /// Accept a suggestion only when its field has a real page citation and its

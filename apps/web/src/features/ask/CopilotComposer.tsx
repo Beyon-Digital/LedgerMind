@@ -40,6 +40,7 @@ import { acceptFor, formatBytes } from "./attachmentRules";
 import { ReferencePicker } from "./ReferencePicker";
 import { navigate } from "../../lib/router";
 import { ContextChip } from "./ContextChip";
+import { modelOptionLabel } from "./creditWords";
 
 export interface CopilotComposerProps {
   text: string;
@@ -320,7 +321,10 @@ export function CopilotComposer({
               disabled={locked || running}
               options={[
                 { value: WORKSPACE_DEFAULT, label: "Default" },
-                ...models.map((model) => ({ value: model.model_id, label: model.model_id })),
+                ...models.map((model) => ({
+                  value: model.model_id,
+                  label: modelOptionLabel(model),
+                })),
               ]}
               onValueChange={(value) => onModelChange(value === WORKSPACE_DEFAULT ? "" : value)}
               // A long model name gives way before the send button does.

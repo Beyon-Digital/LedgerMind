@@ -34,7 +34,7 @@ export type {
   StatementTransaction,
   StatementSource,
 } from "./documents";
-export { copilotApi } from "./copilot";
+export { copilotApi, isInsufficientCredits } from "./copilot";
 export {
   triggerKindWords,
   triggerStartedText,

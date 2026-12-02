@@ -242,6 +242,12 @@ export interface Provider {
   max_output_tokens?: number | null;
   context_window?: number | null;
   capabilities?: ProviderCapabilities;
+  /** Credits charged per 1000 prompt tokens, an exact decimal string. `null` or absent: unpriced. */
+  input_credits_per_1k?: string | null;
+  /** Credits charged per 1000 completion tokens, an exact decimal string. */
+  output_credits_per_1k?: string | null;
+  /** Scales the whole charge. A decimal string above 0 and up to 1000. Absent means "1". */
+  credit_multiplier?: string;
   enabled: boolean;
   is_default: boolean;
   has_secret: boolean;
@@ -265,6 +271,10 @@ export interface ProviderInput {
   max_output_tokens?: number | null;
   context_window?: number | null;
   capabilities?: ProviderCapabilities;
+  /** Decimal strings, never numbers. `null` on PATCH clears a rate (the model becomes unpriced). */
+  input_credits_per_1k?: string | null;
+  output_credits_per_1k?: string | null;
+  credit_multiplier?: string;
   /**
    * Not listed in the contract's mutation bodies, but `Provider.enabled` exists and the UI
    * needs a way to change it. Sent on PATCH; see the report for the open contract question.
@@ -330,6 +340,66 @@ export interface AuditEntry {
   target_id: string;
   payload: Record<string, unknown>;
   created_at: string;
+}
+
+export type CreditKind = "GRANT" | "DEBIT" | "REFUND" | "ADJUST" | "SIGNUP";
+
+/** One line of a user's credit ledger. Amounts are exact decimal strings, signed. */
+export interface CreditEntry {
+  id: string;
+  at: string;
+  kind: CreditKind;
+  amount: string;
+  balance_after: string;
+  run_id?: string | null;
+  conversation_id?: string | null;
+  purpose?: string | null;
+  model_id?: string | null;
+  prompt_tokens?: number | null;
+  completion_tokens?: number | null;
+  /** False for a debit whose model had no rates, so it cost nothing. */
+  priced?: boolean | null;
+  memo?: string | null;
+}
+
+/** `GET /users/{id}/credits`. */
+export interface UserCredits {
+  balance: string;
+  unit?: string;
+  /** False when runs are not blocked at a zero balance. */
+  enforced?: boolean;
+  recent: CreditEntry[];
+  next_cursor?: string | null;
+}
+
+/** `POST /users/{id}/credits`. The server may answer with only the balance. */
+export interface CreditAdjustInput {
+  /** Signed decimal string. Positive grants, negative adjusts down. */
+  amount: string;
+  memo: string;
+}
+
+export interface AiUsageRow {
+  day: string;
+  model_id: string;
+  runs: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  /** Exact decimal string. */
+  credits: string;
+}
+
+export interface AiUsageTotals {
+  runs?: number | null;
+  prompt_tokens?: number | null;
+  completion_tokens?: number | null;
+  credits?: string | null;
+}
+
+/** `GET /ai-usage`. */
+export interface AiUsage {
+  rows: AiUsageRow[];
+  totals?: AiUsageTotals | null;
 }
 
 export interface ListParams {

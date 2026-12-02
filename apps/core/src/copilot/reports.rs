@@ -198,6 +198,20 @@ fn is_scalar(value: &Value) -> bool {
     matches!(value, Value::String(_) | Value::Number(_) | Value::Bool(_))
 }
 
+/// A column of record ids (`id`, `party_id`, ...): a person reading a table does
+/// not want them, and they are still there when named in `columns`.
+fn is_id_column(rows: &[Map<String, Value>], key: &str) -> bool {
+    (key == "id" || key.ends_with("_id"))
+        && rows
+            .iter()
+            .filter_map(|row| row.get(key))
+            .filter_map(Value::as_str)
+            .all(|text| uuid::Uuid::parse_str(text).is_ok())
+        && rows
+            .iter()
+            .any(|row| row.get(key).is_some_and(Value::is_string))
+}
+
 /// The columns to show: the named ones that exist, else the scalar keys of the
 /// first row in order, up to [`MAX_COLUMNS`].
 fn pick_columns(rows: &[Map<String, Value>], wanted: &[String]) -> Vec<String> {
@@ -212,7 +226,7 @@ fn pick_columns(rows: &[Map<String, Value>], wanted: &[String]) -> Vec<String> {
     let mut columns: Vec<String> = Vec::new();
     for row in rows.iter().take(5) {
         for (key, value) in row {
-            if is_scalar(value) && !columns.contains(key) {
+            if is_scalar(value) && !columns.contains(key) && !is_id_column(rows, key) {
                 columns.push(key.clone());
             }
         }
@@ -473,6 +487,20 @@ mod tests {
         assert_eq!(big["table"]["rows"].as_array().unwrap().len(), MAX_ROWS);
         assert_eq!(big["table_truncated"], true);
         assert!(big["table"]["rows"][0][1].as_str().unwrap().chars().count() <= MAX_CELL_CHARS);
+    }
+
+    #[test]
+    fn id_columns_are_left_out_unless_named() {
+        let rows = json!({"items": [
+            {"id": "606df114-5fa2-5a8f-b9e2-f3e0f30c3777", "name": "Cash", "party_id": "36cd4cb3-c0de-521f-8e69-14c66d7d213d", "ref_id": "R-1"},
+            {"id": "36cd4cb3-c0de-521f-8e69-14c66d7d213d", "name": "Bank", "party_id": null, "ref_id": "R-2"}
+        ]});
+        let shown = shape("r", &rows, &ReportSpec::default()).unwrap();
+        // `ref_id` holds readable references, not uuids, so it stays.
+        assert_eq!(shown["table"]["columns"], json!(["name", "ref_id"]));
+        let named = spec_of(&json!({"columns": ["id", "name"]})).unwrap();
+        let shown = shape("r", &rows, &named).unwrap();
+        assert_eq!(shown["table"]["columns"], json!(["id", "name"]));
     }
 
     #[test]
