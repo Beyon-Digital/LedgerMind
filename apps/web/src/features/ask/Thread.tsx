@@ -36,22 +36,26 @@ import { Button } from "@finops/ui/primitives";
 
 import { formatBytes } from "./attachmentRules";
 import type { CopilotProposal } from "../../lib/copilot-api";
+import { ReportBlock } from "./ReportBlock";
 import type { ThreadEntry, ThreadStep } from "./thread-model";
 
 function Step({ step }: { step: ThreadStep }): React.JSX.Element {
   return (
-    <TraceCollapsible>
-      <TraceCollapsibleTrigger>
-        <TraceIcon status={step.status} />
-        <TraceTitle>{step.title}</TraceTitle>
-        <TraceDescription>{step.statusWords}</TraceDescription>
-      </TraceCollapsibleTrigger>
-      <TraceCollapsibleContent>
-        {step.note ? <span>{step.note}</span> : null}
-        <span className="break-all font-medium">{step.operation}</span>
-        {step.duration ? <span>Took {step.duration}</span> : null}
-      </TraceCollapsibleContent>
-    </TraceCollapsible>
+    <>
+      <TraceCollapsible>
+        <TraceCollapsibleTrigger>
+          <TraceIcon status={step.status} />
+          <TraceTitle>{step.title}</TraceTitle>
+          <TraceDescription>{step.statusWords}</TraceDescription>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+          {step.note ? <span>{step.note}</span> : null}
+          <span className="break-all font-medium">{step.operation}</span>
+          {step.duration ? <span>Took {step.duration}</span> : null}
+        </TraceCollapsibleContent>
+      </TraceCollapsible>
+      {step.view ? <ReportBlock view={step.view} /> : null}
+    </>
   );
 }
 

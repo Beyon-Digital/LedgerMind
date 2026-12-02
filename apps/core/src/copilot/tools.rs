@@ -429,6 +429,50 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             ),
         },
         ToolSpec {
+            name: "app_reads",
+            description: "List the reads this app has: every list, report and record view its screens show (invoices, bills, customers, vendors, items, stock, tax, banking, payments, approvals, audit, reports and more). With no words it gives the areas; with words it gives matching reads and their parameters. Then run one with app_read.",
+            required_scope: "ledger:read",
+            effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
+            parameters: params(
+                serde_json::json!({
+                    "query": {"type": "string", "description": "words to look for, e.g. \"trial balance\" or \"inventory\"; omit for the areas"},
+                }),
+                &[],
+            ),
+        },
+        ToolSpec {
+            name: "app_read",
+            description: "Run one of the app's reads (named in app_reads) as the signed-in person, in their workspace. Returns the same data the screen shows, with exact money strings. Pass the read's parameters in `params`; use `limit` and `cursor` to page.",
+            required_scope: "ledger:read",
+            effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
+            parameters: params(
+                serde_json::json!({
+                    "read": {"type": "string", "description": "the read's name from app_reads, e.g. reporting.trial_balance"},
+                    "params": {"type": "object", "description": "the read's parameters by name"},
+                }),
+                &["read"],
+            ),
+        },
+        ToolSpec {
+            name: "build_report",
+            description: "Run one of the app's reads and show it in the chat as a table and, if asked, a bar, line or pie chart. The numbers are the read's own, never retyped. Name the columns to plot in `y` and the label column in `x`; `rows_path` points at the list of rows when the read nests it.",
+            required_scope: "ledger:read",
+            effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
+            parameters: params(
+                serde_json::json!({
+                    "read": {"type": "string", "description": "the read's name from app_reads"},
+                    "params": {"type": "object", "description": "the read's parameters by name"},
+                    "title": {"type": "string", "maxLength": 120},
+                    "chart": {"type": "string", "enum": ["bar", "line", "pie"], "description": "omit for a table only"},
+                    "x": {"type": "string", "description": "the label column"},
+                    "y": {"type": "array", "items": {"type": "string"}, "description": "numeric columns to plot (up to 4; a pie takes one)"},
+                    "columns": {"type": "array", "items": {"type": "string"}, "description": "columns to show in the table"},
+                    "rows_path": {"type": "string", "description": "dotted path to the list of rows, e.g. data.items"},
+                }),
+                &["read"],
+            ),
+        },
+        ToolSpec {
             name: "web_search",
             description: "Search the web for live information (rates, rules, notices, news, prices, company details). \
                           Returns titles, links and snippets; open the best links with web_fetch. \
@@ -1318,6 +1362,25 @@ async fn dispatch(
                 })
         }
 
+        "app_reads" => Ok(crate::copilot::reports::list_reads(arg_str_opt(
+            args, "query",
+        )?)),
+
+        "app_read" => {
+            let fctx = read_context(registry, ctx).await?;
+            crate::copilot::reports::run_read(registry, &fctx, args)
+                .await
+                .map(|(_, result)| result)
+                .map_err(report_error)
+        }
+
+        "build_report" => {
+            let fctx = read_context(registry, ctx).await?;
+            crate::copilot::reports::build(registry, &fctx, args)
+                .await
+                .map_err(report_error)
+        }
+
         "current_datetime" => Ok(crate::copilot::web::current_datetime()),
 
         "app_screens" => Ok(crate::copilot::screens::catalog(arg_str_opt(
@@ -1530,6 +1593,30 @@ async fn gate_forward(
         "status": result.status,
         "held": result.held,
     }))
+}
+
+/// The caller's canonical execution context for an app read, through the same
+/// gate the `sme.*` tools use: no canonical context, no read.
+async fn read_context(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+) -> Result<crate::finance::authorization::ResolvedExecutionContext, ToolError> {
+    crate::copilot::capabilities::canonical_ctx(registry, ctx)
+        .await
+        .ok_or_else(|| {
+            ToolError::Service(
+                "this workspace is not on the canonical lane yet, so its app reads are unavailable"
+                    .into(),
+            )
+        })
+}
+
+/// A report tool's refusal as the model sees it.
+fn report_error(error: crate::copilot::reports::ReportError) -> ToolError {
+    match error {
+        crate::copilot::reports::ReportError::Invalid(reason) => ToolError::Arguments(reason),
+        crate::copilot::reports::ReportError::Failed(reason) => ToolError::Service(reason),
+    }
 }
 
 /// A web tool's refusal as the model sees it: bad arguments or a failed call.

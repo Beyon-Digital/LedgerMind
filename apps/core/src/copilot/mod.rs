@@ -19,6 +19,8 @@ pub mod lm;
 pub mod models;
 pub mod modules;
 pub mod prompts;
+pub mod read_registry;
+pub mod reports;
 pub mod screens;
 pub mod store;
 pub mod suggestions;

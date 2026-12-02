@@ -33,6 +33,21 @@ export {
   PromptInputTextarea,
 } from "./prompt-input";
 export {
+  ReportChart,
+  REPORT_CHART_MAX_LABELS,
+  REPORT_CHART_MAX_SERIES,
+  type ReportChartData,
+  type ReportChartKind,
+  type ReportChartSeries,
+} from "./report-chart";
+export { formatAmount } from "./report-format";
+export {
+  ReportTable,
+  REPORT_TABLE_MAX_ROWS,
+  tableToCsv,
+  type ReportTableData,
+} from "./report-table";
+export {
   Trace,
   TraceCollapsible,
   TraceCollapsibleContent,

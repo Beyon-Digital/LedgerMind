@@ -903,7 +903,7 @@ impl RunnerEngine {
                             fanout,
                             run_id,
                             event::TOOL_COMPLETED,
-                            json!({"tool_call_id": row.id, "name": name, "status": status}),
+                            tool_completed_data(row.id, &name, status, &result),
                         )
                         .await?;
                         store::append_message(
@@ -1660,11 +1660,25 @@ async fn maybe_refresh_summary(
     }
 }
 
+/// The `tool.completed` event's data: which call finished and how, and for a
+/// report the table and chart the chat draws.
+fn tool_completed_data(call_id: Uuid, name: &str, status: &str, result: &Value) -> Value {
+    let mut data = json!({"tool_call_id": call_id, "name": name, "status": status});
+    if status == "completed" {
+        if let Some(view) = crate::copilot::reports::view_of(name, result) {
+            data["view"] = view;
+        }
+    }
+    data
+}
+
 /// How much of one tool result the model is shown. A document's words come in
 /// windows the model pages through, so that result is shown whole.
 fn tool_result_cap(tool: &str) -> usize {
     if tool == "extract_document_text" || tool == "web_fetch" {
         tools::EXTRACT_RESULT_CAP
+    } else if tool == "app_read" || tool == "build_report" {
+        24_000
     } else {
         8000
     }

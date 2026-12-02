@@ -84,6 +84,12 @@ pub fn capabilities() -> Vec<Capability> {
                 "extract_document_text",
             ],
         },
+        // Every read the app's screens use, and reports shaped from them.
+        Capability {
+            domain: "app",
+            version: "1",
+            tools: vec!["app_reads", "app_read", "build_report"],
+        },
         // Live data: the internet tools share one switch (`COPILOT_WEB_TOOLS`),
         // checked where the visible set is built; the date needs no network.
         Capability {

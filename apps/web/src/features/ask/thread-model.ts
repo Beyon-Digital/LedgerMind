@@ -11,6 +11,7 @@ import type {
   CopilotRunEvent,
   RunStatus,
 } from "../../lib/copilot-api";
+import { parseReportView, type ReportView } from "./report-view";
 
 /** One tool call, collapsed to its latest known state. */
 export interface ThreadStep {
@@ -22,6 +23,8 @@ export interface ThreadStep {
   statusWords: string;
   note: string;
   duration?: string;
+  /** A chart and table the tool returned, when it returned a drawable view. */
+  view?: ReportView;
 }
 
 export interface ThreadFile {
@@ -142,6 +145,7 @@ const TOOL_TITLES: Record<string, string> = {
   exchange_rate: "Exchange rate",
   current_datetime: "Today's date",
   app_screens: "App screens",
+  build_report: "Report",
 };
 
 export function toolTitle(operation: string): string {
@@ -187,7 +191,10 @@ export function toSteps(
   runId: string,
   streamTerminal: boolean,
 ): ThreadStep[] {
-  const calls = new Map<string, { operation: string; status: TraceStatus; duration?: string }>();
+  const calls = new Map<
+    string,
+    { operation: string; status: TraceStatus; duration?: string; view?: ReportView }
+  >();
   for (const event of events) {
     if (!event.event_type.includes("tool")) continue;
     const data = dataOf(event);
@@ -199,6 +206,7 @@ export function toSteps(
           ? data.id
           : String(named ?? event.event_type);
     const previous = calls.get(key);
+    const view = parseReportView(data.view) ?? previous?.view;
     calls.set(key, {
       operation: typeof named === "string" ? named : (previous?.operation ?? event.event_type),
       status: eventStatus(event),
@@ -206,6 +214,7 @@ export function toSteps(
         typeof data.duration_ms === "number"
           ? `${Math.round(data.duration_ms)}ms`
           : previous?.duration,
+      ...(view ? { view } : {}),
     });
   }
   return [...calls.entries()].map(([key, call]) => {
@@ -220,8 +229,31 @@ export function toSteps(
       statusWords: STATUS_WORDS[status],
       note: unconfirmed ? UNCONFIRMED : STATUS_NOTE[status],
       ...(call.duration ? { duration: call.duration } : {}),
+      ...(call.view && status === "done" ? { view: call.view } : {}),
     };
   });
+}
+
+/** A stored tool result that carries a drawable view, as the step it came from.
+ * This is what brings a chart back when a conversation is opened again. */
+function storedReportStep(message: CopilotMessage): ThreadStep | null {
+  if (message.role !== "tool" || !message.run_id) return null;
+  const content = message.content;
+  if (!content || typeof content !== "object") return null;
+  const record = content as Record<string, unknown>;
+  const view = parseReportView(record.result);
+  if (!view) return null;
+  const operation = typeof record.name === "string" ? record.name : "build_report";
+  const key = typeof record.tool_call_id === "string" ? record.tool_call_id : message.id;
+  return {
+    id: `${message.run_id}-tool-${key}`,
+    operation,
+    title: toolTitle(operation),
+    status: "done",
+    statusWords: STATUS_WORDS.done,
+    note: "",
+    view,
+  };
 }
 
 function runErrorText(error: unknown): string {
@@ -264,7 +296,15 @@ export function toThread({
 }): ThreadEntry[] {
   const entries: ThreadEntry[] = [];
   const proposalOf = new Map(proposals.map((proposal) => [proposal.tool_call_id, proposal]));
+  // Report steps found in stored tool results, by run, waiting for the answer
+  // of that run to carry them.
+  const reportSteps = new Map<string, ThreadStep[]>();
   for (const message of messages) {
+    const reported = storedReportStep(message);
+    if (reported && message.run_id) {
+      reportSteps.set(message.run_id, [...(reportSteps.get(message.run_id) ?? []), reported]);
+      continue;
+    }
     const call = message.content as { type?: unknown; tool_call_id?: unknown } | null;
     const proposed =
       call?.type === "tool_call" && typeof call.tool_call_id === "string"
@@ -306,10 +346,24 @@ export function toThread({
         id: message.id,
         text,
         state: "complete",
-        steps: [],
+        steps: message.run_id ? (reportSteps.get(message.run_id) ?? []) : [],
         sources: refs.map(refName),
       });
+      if (message.run_id) reportSteps.delete(message.run_id);
     }
+  }
+  // A report whose run has no stored answer: the live run draws its own from
+  // events; any other run shows the report on its own.
+  for (const [runId, steps] of reportSteps) {
+    if (runId === liveRunId) continue;
+    entries.push({
+      kind: "assistant",
+      id: `report-${runId}`,
+      text: "",
+      state: "complete",
+      steps,
+      sources: [],
+    });
   }
   if (!liveRunId) return entries;
 
