@@ -19,6 +19,12 @@ export const TODAY_SHEET = {
   title: "Today",
 } as const;
 
+export const NEW_SHEET = {
+  presentation: "modal",
+  headerShown: true,
+  title: "New",
+} as const;
+
 /** (app) group root — a plain Stack. The four v2 destinations live in
  * the nested (tabs) group; expert/secondary surfaces are stack screens
  * pushed on top (their back affordance is the platform back gesture and
@@ -55,6 +61,7 @@ export default function AppLayout(): React.JSX.Element {
   return (
     <Stack screenOptions={{ headerShown: false }}>
       <Stack.Screen name="today" options={TODAY_SHEET} />
+      <Stack.Screen name="create" options={NEW_SHEET} />
     </Stack>
   );
 }

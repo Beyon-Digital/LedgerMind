@@ -2,6 +2,7 @@
 //! sections, order and words of `.kiro/specs/standard-layout/design.md` (the
 //! web's table is `apps/web/src/app/nav.ts`), and "+ New".
 
+import type { AreaName } from "@finops/design-tokens";
 import type { IconName } from "@finops/icons";
 
 export interface MobileNavItem {
@@ -149,6 +150,9 @@ export interface NewItem {
   route: string;
   /** The server operation it leads to; hidden when the person may not. */
   operation: string;
+  icon: IconName;
+  /** The part of the business it belongs to, which colours its icon. */
+  area: AreaName;
 }
 
 export interface NewGroup {
@@ -162,7 +166,25 @@ const create = (
   label: string,
   route: string,
   operation: string,
-): NewItem => ({ id, label, route, operation });
+): NewItem => ({ id, label, route, operation, ...LOOKS[id]! });
+
+/** Each row's picture, by id. */
+const LOOKS: Record<string, { icon: IconName; area: AreaName }> = {
+  "new-invoice": { icon: "money-in", area: "sales" },
+  "new-quote": { icon: "document", area: "sales" },
+  "new-sales-order": { icon: "tasks", area: "sales" },
+  "new-payment": { icon: "wallet", area: "sales" },
+  "new-credit-note": { icon: "receipt", area: "sales" },
+  "new-customer": { icon: "customers", area: "contacts" },
+  "new-bill": { icon: "money-out", area: "purchases" },
+  "new-expense": { icon: "expenses", area: "purchases" },
+  "new-purchase-order": { icon: "procurement", area: "purchases" },
+  "new-pay-bills": { icon: "payments", area: "purchases" },
+  "new-vendor": { icon: "vendors", area: "contacts" },
+  "new-journal": { icon: "accounting", area: "accounting" },
+  "new-item": { icon: "package", area: "items" },
+  "new-document": { icon: "upload", area: "reports" },
+};
 
 const DRAFT = "commercial.document.draft";
 const PARTY = "commercial.party.create";
@@ -244,6 +266,7 @@ const OTHER_SCREENS: MobileNavItem[] = [
   item("workspace", "Switch workspace", "arrow", "/workspace"),
   item("history", "Chat history", "message", "/messages"),
   item("today", "Today", "success", "/today"),
+  item("create", "New", "plus", "/create"),
   item("expense-new", "Expense", "expenses", "/purchases/expenses/new"),
   item("bill-new", "Bill", "money-out", "/purchases/bills/new"),
   item("turnaround", "Turnaround", "clock", "/inventory/turnaround"),

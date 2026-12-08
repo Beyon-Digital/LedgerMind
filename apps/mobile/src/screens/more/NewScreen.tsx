@@ -1,15 +1,25 @@
+//! The "+ New" sheet, opened by the bar's "+".
+
 import React from "react";
-import { NativeHost } from "@finops/ui-native";
+import { useRouter } from "expo-router";
 
 import { NewMenu } from "../../components/new-menu";
+import { ScreenShell } from "../../components/shell";
 
-/** `/new` by a direct link; the "+" tab itself opens the same menu as a sheet.
- * It sets no header title: this screen is the "+" tab, and a title would become
- * that tab's visible label. */
 export function NewScreen(): React.JSX.Element {
+  const router = useRouter();
   return (
-    <NativeHost>
-      <NewMenu />
-    </NativeHost>
+    <ScreenShell
+      route="/create"
+      title="New"
+      headerAction={{
+        icon: "close",
+        label: "Close",
+        onPress: () => router.back(),
+      }}
+    >
+      {/* Close first, so the page opens over where the person was. */}
+      <NewMenu onChoose={() => router.back()} />
+    </ScreenShell>
   );
 }

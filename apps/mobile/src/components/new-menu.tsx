@@ -1,15 +1,16 @@
-//! "+ New": the web's groups, with the person's three most used first, as a
-//! native sheet of native rows. A row the role may not use is not offered. Used
-//! by the "+" tab's sheet and by the `/new` screen behind a direct link.
+//! "+ New": the web's groups, with the person's three most used first, each a
+//! large icon in its area's colour. A row the role may not use is not offered.
 
 import React, { useEffect, useState } from "react";
+import { StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
 import {
-  NativeForm,
-  NativeRow,
-  NativeSection,
-  NativeSheet,
+  AreaTile,
+  Card,
+  NText,
+  PressableScale,
   haptic,
+  useTheme,
 } from "@finops/ui-native";
 
 import { NEW_GROUPS, type NewItem } from "../lib/nav";
@@ -22,19 +23,19 @@ import {
 import { useDeniedOperations } from "../lib/settings";
 import { useActiveTenant } from "../lib/ui-hooks";
 
-/** Native content: place it inside a `NativeHost` or a `NativeSheet`. */
 export function NewMenu({
   onChoose,
 }: {
   /** Closes whatever holds the menu before the screen opens. */
   onChoose?: () => void;
 }): React.JSX.Element {
+  const { colors } = useTheme();
   const router = useRouter();
   const tenant = useActiveTenant();
   const denied = useDeniedOperations();
   const [usage, setUsage] = useState<NewUsage>({});
 
-  // Read when the menu opens, so no row moves under the finger.
+  // Read when the menu opens, so no tile moves under the finger.
   useEffect(() => {
     let live = true;
     void readNewUsage(tenant).then((read) => {
@@ -62,35 +63,53 @@ export function NewMenu({
   );
 
   return (
-    <NativeForm>
+    <View style={styles.groups}>
       {[{ id: "frequent", label: "Frequent", items: frequent }, ...groups]
         .filter((group) => group.items.length > 0)
         .map((group) => (
-          <NativeSection key={group.id} title={group.label}>
-            {group.items.map((entry) => (
-              <NativeRow
-                key={entry.id}
-                title={entry.label}
-                testID={`${group.id}-${entry.id}`}
-                onPress={() => open(entry)}
-              />
-            ))}
-          </NativeSection>
+          <Card key={group.id}>
+            <NText
+              variant="heading"
+              color={colors.textPrimary}
+              accessibilityRole="header"
+              style={styles.heading}
+            >
+              {group.label}
+            </NText>
+            <View style={styles.grid}>
+              {group.items.map((entry) => (
+                <View key={entry.id} style={styles.cell}>
+                  <PressableScale
+                    testID={`${group.id}-${entry.id}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={entry.label}
+                    onPress={() => open(entry)}
+                    style={styles.tile}
+                  >
+                    <AreaTile name={entry.icon} area={entry.area} />
+                    <NText
+                      variant="caption"
+                      color={colors.textPrimary}
+                      numberOfLines={2}
+                      style={styles.label}
+                    >
+                      {entry.label}
+                    </NText>
+                  </PressableScale>
+                </View>
+              ))}
+            </View>
+          </Card>
         ))}
-    </NativeForm>
+    </View>
   );
 }
 
-export function NewSheet({
-  open,
-  onClose,
-}: {
-  open: boolean;
-  onClose: () => void;
-}): React.JSX.Element {
-  return (
-    <NativeSheet open={open} onClose={onClose}>
-      {open ? <NewMenu onChoose={onClose} /> : null}
-    </NativeSheet>
-  );
-}
+const styles = StyleSheet.create({
+  groups: { gap: 14 },
+  heading: { marginBottom: 12 },
+  grid: { flexDirection: "row", flexWrap: "wrap", rowGap: 16 },
+  cell: { width: "25%", alignItems: "center" },
+  tile: { alignItems: "center", gap: 8, paddingHorizontal: 2 },
+  label: { textAlign: "center", fontWeight: "600" },
+});
