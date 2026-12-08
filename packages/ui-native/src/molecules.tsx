@@ -280,14 +280,7 @@ export function NavTile({
         accessibilityState={{ disabled }}
         disabled={disabled}
         onPress={onPress}
-        style={[
-          styles.tile,
-          {
-            backgroundColor: colors.surfacePrimary,
-            borderColor: colors.borderDefault,
-            opacity: disabled ? 0.5 : 1,
-          },
-        ]}
+        style={[styles.tile, { opacity: disabled ? 0.5 : 1 }]}
       >
         <IconChip icon={icon} size="lg" tone={featured ? "solid" : "accent"} />
         <NText
@@ -1268,10 +1261,8 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: "center",
     gap: 8,
-    borderWidth: 1,
-    borderRadius: radius.md,
-    paddingVertical: 16,
-    paddingHorizontal: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 4,
   },
   iconChip: { alignItems: "center", justifyContent: "center" },
   sectionTitle: { flexDirection: "row", alignItems: "center", gap: 12 },
