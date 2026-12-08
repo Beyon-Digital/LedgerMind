@@ -55,7 +55,6 @@ describe("MenuScreen", () => {
       )
       .map((node) => node.props.children);
     expect(headings).toEqual([
-      "HOME",
       "SALES",
       "PURCHASES",
       "BANKING",

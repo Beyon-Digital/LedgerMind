@@ -49,7 +49,6 @@ describe("mobile nav (standard layout)", () => {
     expect(
       MENU_SECTIONS.map((s) => [s.label, s.items.map((i) => i.route)]),
     ).toEqual([
-      ["Home", ["/home"]],
       [
         "Sales",
         [

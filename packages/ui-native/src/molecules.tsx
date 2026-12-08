@@ -157,7 +157,13 @@ export function NavSection({
   );
 }
 
-const CHIP_SIZES = { sm: [32, 16], md: [40, 20], lg: [48, 24] } as const;
+// Pictures first: they are how a place is found, so they are drawn large.
+const CHIP_SIZES = {
+  sm: [40, 22],
+  md: [48, 26],
+  lg: [56, 30],
+  xl: [80, 42],
+} as const;
 
 export type ChipTone = "accent" | "solid" | "muted" | "success" | "danger";
 
@@ -282,7 +288,7 @@ export function NavTile({
         onPress={onPress}
         style={[styles.tile, { opacity: disabled ? 0.5 : 1 }]}
       >
-        <IconChip icon={icon} size="lg" tone={featured ? "solid" : "accent"} />
+        <IconChip icon={icon} size="xl" tone={featured ? "solid" : "accent"} />
         <NText
           variant="small"
           color={colors.textPrimary}
@@ -604,13 +610,8 @@ export function EmptyState({
       {illustration ? (
         <Illustration name={illustration} width={160} />
       ) : (
-        <View
-          style={[
-            styles.emptyIcon,
-            { backgroundColor: colors.surfaceSecondary },
-          ]}
-        >
-          <NIcon name={icon} size={20} color={colors.textTertiary} />
+        <View style={{ marginBottom: 14 }}>
+          <IconChip icon={icon} size="xl" tone="muted" />
         </View>
       )}
       <NText

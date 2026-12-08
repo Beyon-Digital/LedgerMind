@@ -33,14 +33,10 @@ const item = (
   route: string,
 ): MobileNavItem => ({ id, label, icon, route });
 
-/** The Menu. The `tax` section reads "GST" for an India workspace (see
+/** The Menu. It never repeats a place the bottom bar already has, so there is
+ * no Home here. The `tax` section reads "GST" for an India workspace (see
  * `sectionLabel`). Settings is last and also holds the workspace switch. */
 export const MENU_SECTIONS: MenuSection[] = [
-  {
-    id: "home",
-    label: "Home",
-    items: [item("home-page", "Home", "home", "/home")],
-  },
   {
     id: "sales",
     label: "Sales",

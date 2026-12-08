@@ -28,7 +28,13 @@ export function DashboardCard({
   children: React.ReactNode;
 }): React.JSX.Element {
   return (
-    <CardShell icon={icon} title={title} subtitle={subtitle}>
+    <CardShell
+      icon={icon}
+      title={title}
+      subtitle={subtitle}
+      onPress={onOpen}
+      pressLabel={openLabel}
+    >
       {failed ? (
         <View style={{ gap: 8 }}>
           <Notice tone="warning">{`Couldn’t load ${title.toLowerCase()}.`}</Notice>
@@ -47,17 +53,6 @@ export function DashboardCard({
       ) : (
         <View style={{ gap: 6 }}>{children}</View>
       )}
-      {openLabel && onOpen ? (
-        <Button
-          variant="ghost"
-          size="sm"
-          onPress={onOpen}
-          // Pulled left by its own padding, so the words line up with the card's.
-          style={{ alignSelf: "flex-start", marginTop: 8, marginLeft: -12 }}
-        >
-          {openLabel}
-        </Button>
-      ) : null}
     </CardShell>
   );
 }

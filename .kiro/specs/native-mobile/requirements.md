@@ -9,6 +9,7 @@ Decision record: `docs/finance-os/adr/0015-native-mobile-ui.md`. Layout and word
 1.3 Screens SHALL use the platform's navigation header and back gesture; tab roots SHALL use a large title on iOS.
 1.4 The accent SHALL be the native tint in light and dark.
 1.5 Money SHALL be exact, tabular and never animated; status SHALL never be conveyed by colour alone; every action SHALL keep an accessible label.
+1.6 Navigation SHALL be visual: large icons with their labels, no box around each button, and no button that repeats a place already in the bottom bar. A card that sums up a page SHALL open it from its heading rather than from a separate link.
 
 ## 2. Parity with web
 
