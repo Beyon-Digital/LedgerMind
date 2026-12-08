@@ -1,0 +1,224 @@
+/* Home's pictures (ADR-0017). Marks differ by lightness, outline or direction as
+ * well as hue, stay inside the design tokens, and every one is named in words
+ * beside it. Marks may grow into place; money never moves. */
+
+.lm-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+}
+
+/* --- Today ring ------------------------------------------------------------ */
+
+.lm-ring {
+  position: relative;
+  display: grid;
+  flex-shrink: 0;
+  width: 176px;
+  height: 176px;
+}
+
+.lm-ring svg {
+  width: 100%;
+  height: 100%;
+}
+
+.lm-ring-arc {
+  fill: none;
+  stroke: var(--surface-2);
+  stroke-width: 12;
+  stroke-linecap: round;
+}
+
+.lm-ring-arc[data-filled="true"] {
+  stroke: var(--accent);
+  animation: lm-fade var(--motion-spring-lively-dur) var(--motion-ease-out) backwards;
+}
+
+.lm-ring[data-closed="true"] .lm-ring-arc {
+  stroke: var(--success);
+}
+
+.lm-ring-middle {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+/* --- What is owed: one split bar ------------------------------------------- */
+
+.lm-split {
+  display: flex;
+  gap: 2px;
+  height: 20px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--surface-2);
+  animation: lm-grow-x var(--motion-spring-lively-dur) var(--motion-spring-lively) backwards;
+  transform-origin: left;
+}
+
+.lm-split-part {
+  flex-basis: 0;
+  min-width: 8px;
+}
+
+.lm-seg-overdue {
+  background: var(--danger);
+}
+
+.lm-seg-waiting {
+  background: var(--text);
+}
+
+.lm-seg-approval {
+  background: var(--border-strong);
+}
+
+.lm-seg-draft {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 2px var(--border-strong);
+}
+
+/* --- Profit by month, around zero ------------------------------------------ */
+
+.lm-profit-plot {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 144px;
+  margin-bottom: 4px;
+}
+
+.lm-profit-zero {
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 1px;
+  background: var(--border-strong);
+}
+
+.lm-profit-bar {
+  position: absolute;
+  right: 0;
+  left: 0;
+  width: 56%;
+  max-width: 40px;
+  min-height: 2px;
+  margin: 0 auto;
+  animation: lm-grow-y var(--motion-spring-lively-dur) var(--motion-spring-lively) backwards;
+}
+
+.lm-profit-profit {
+  border-radius: 8px 8px 0 0;
+  background: var(--accent);
+  transform-origin: bottom;
+}
+
+.lm-profit-loss {
+  border-radius: 0 0 8px 8px;
+  background: var(--danger);
+  transform-origin: top;
+}
+
+/* --- Cash in and out: solid for money in, outlined for money out ----------- */
+
+.lm-cash-in {
+  background: var(--accent);
+}
+
+.lm-cash-out {
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 2px var(--text-3);
+}
+
+.lm-cash-month {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
+}
+
+.lm-cash-month[aria-pressed="true"] {
+  background: var(--surface-2);
+}
+
+.lm-cash-bars {
+  display: flex;
+  width: 100%;
+  height: 160px;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 2px;
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.lm-cash-bar {
+  width: 40%;
+  max-width: 20px;
+  border-radius: 8px 8px 0 0;
+  animation: lm-grow-y var(--motion-spring-lively-dur) var(--motion-spring-lively) backwards;
+  transform-origin: bottom;
+}
+
+/* --- Coming up: days left, and the line the dates hang on ------------------ */
+
+.lm-days {
+  position: relative;
+  display: grid;
+  flex-shrink: 0;
+  width: 56px;
+  height: 56px;
+}
+
+.lm-days svg {
+  width: 100%;
+  height: 100%;
+}
+
+.lm-days circle {
+  fill: none;
+  stroke: var(--surface-2);
+  stroke-width: 5;
+}
+
+.lm-days circle + circle {
+  stroke: var(--accent);
+  stroke-linecap: round;
+}
+
+.lm-timeline {
+  border-left: 2px solid var(--border);
+}
+
+/* --- Motion ---------------------------------------------------------------- */
+
+@keyframes lm-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes lm-grow-x {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+@keyframes lm-grow-y {
+  from {
+    transform: scaleY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lm-ring-arc[data-filled="true"],
+  .lm-split,
+  .lm-profit-bar,
+  .lm-cash-bar {
+    animation: none;
+  }
+}

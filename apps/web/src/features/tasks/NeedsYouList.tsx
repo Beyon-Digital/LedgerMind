@@ -1,7 +1,6 @@
 //! The list of Needs-you rows with every state designed: a skeleton that matches
 //! the rows, an inline error with a retry, a partial-failure note when a later
-//! page could not load, an empty sentence with one action, and the rows. Shared
-//! by Tasks (every row, paged) and Home (the first rows).
+//! page could not load, an empty sentence with one action, and the rows, paged.
 
 import { Button, EmptyState, InlineError, Skeleton } from "@finops/ui/primitives";
 
@@ -13,13 +12,10 @@ export function NeedsYouList({
   state,
   emptyMessage,
   emptyAction,
-  compact = false,
 }: {
   state: NeedsYouState;
   emptyMessage: string;
   emptyAction?: React.ReactNode;
-  /** Home: what a change does is behind a disclosure on each row. */
-  compact?: boolean;
 }): React.JSX.Element {
   if (state.failed) {
     return (
@@ -59,7 +55,7 @@ export function NeedsYouList({
       ) : null}
       <ul className="flex flex-col border-t border-border">
         {state.items.map((item) => (
-          <NeedRow key={item.key} item={item} compact={compact} />
+          <NeedRow key={item.key} item={item} />
         ))}
       </ul>
       {state.hasMore && !state.partial ? (

@@ -1,5 +1,5 @@
 //! Reads behind Needs you (AI-first surface, requirements 2.1 to 2.10): Home's
-//! first rows and Tasks' pages come from the same server read, which already
+//! count and Tasks' pages come from the same server read, which already
 //! decides who may see what and how each row can be decided. Both land under one
 //! tenant-scoped key, so one invalidation after a decision refreshes both.
 
@@ -14,7 +14,7 @@ import { financeV2Api, type NeedItem, type NeedsYouPage } from "@finops/api-clie
 import { stale, workspaceKeys } from "./query";
 import { useActiveTenant } from "./ui-hooks";
 
-/** How many rows Home shows before "See all". */
+/** How many rows Home's read asks for; Home shows only the count. */
 export const HOME_NEEDS = 5;
 /** Tasks pages through the whole list at this size. */
 const PAGE = 25;
@@ -36,27 +36,14 @@ export interface NeedsYouState {
   loadingMore: boolean;
 }
 
-/** The first rows and the count, for Home. */
-export function useNeedsYouPreview(): NeedsYouState {
+/** The first rows and the count of everything waiting, for Home's Today ring. */
+export function useNeedsYouCount() {
   const tenant = useActiveTenant();
-  const query = useQuery({
+  return useQuery({
     queryKey: workspaceKeys.needsYouHome(tenant),
     staleTime: stale.feed,
     queryFn: ({ signal }) => financeV2Api.reads.needsYou({ limit: HOME_NEEDS }, { signal }),
   });
-  const items = query.data?.items ?? [];
-  return {
-    items,
-    count: query.data?.count ?? 0,
-    loading: query.isLoading,
-    failed: query.isError,
-    partial: false,
-    error: query.error,
-    retry: () => void query.refetch(),
-    hasMore: false,
-    loadMore: () => undefined,
-    loadingMore: false,
-  };
 }
 
 /** Every row, a page at a time, for Tasks. */
