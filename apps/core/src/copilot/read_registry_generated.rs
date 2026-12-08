@@ -16,7 +16,7 @@ use std::pin::Pin;
 use sea_orm::DatabaseTransaction;
 use serde_json::Value;
 
-use super::{ReadParam, ReadSpec};
+use super::{ReadField, ReadParam, ReadSpec};
 use crate::api::v2::wire::{ApiErr, ReadCtx};
 
 /// What every lifted body may name; each source file's own `use` lines follow
@@ -11510,6 +11510,771 @@ pub static READS: &[ReadSpec] = &[
             },
         ],
     },
+];
+
+/// `(read, param, fields)` of every `spec` parameter.
+pub static SPEC_FIELDS: &[(&str, &str, &[ReadField])] = &[
+    (
+        "consolidation.read_source",
+        "member",
+        &[
+            ReadField {
+                name: "member_id",
+                kind: "uuid",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "cons_group_id",
+                kind: "uuid",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "source_entity_id",
+                kind: "uuid",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "source_tenant_id",
+                kind: "uuid",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "source_book_id",
+                kind: "uuid",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "ownership_pct",
+                kind: "decimal",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "effective_from",
+                kind: "date",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "effective_to",
+                kind: "date",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "included",
+                kind: "bool",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "status",
+                kind: "enum",
+                required: true,
+                values: &["ACTIVE", "REMOVED"],
+            },
+            ReadField {
+                name: "authorized_by",
+                kind: "uuid",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "authorized_principal_kind",
+                kind: "string",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "authorized_membership_id",
+                kind: "uuid",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "authorized_version",
+                kind: "int",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "version",
+                kind: "int",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "created_command_id",
+                kind: "uuid",
+                required: true,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "controls.list_findings",
+        "query",
+        &[
+            ReadField {
+                name: "state",
+                kind: "enum",
+                required: false,
+                values: &["OPEN", "ACKED", "RESOLVED"],
+            },
+            ReadField {
+                name: "control_key",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "limit",
+                kind: "int",
+                required: true,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "jobs.report_ambiguous",
+        "lease",
+        &[
+            ReadField {
+                name: "owner",
+                kind: "string",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "fencing",
+                kind: "int",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "lease_ms",
+                kind: "int",
+                required: true,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "payables.list_bills",
+        "filter",
+        &[
+            ReadField {
+                name: "party_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "lifecycle",
+                kind: "enum",
+                required: false,
+                values: &[
+                    "RECEIVED",
+                    "SUBMITTED",
+                    "APPROVED",
+                    "REJECTED",
+                    "POSTED",
+                    "CANCELLED",
+                    "DUPLICATE",
+                ],
+            },
+            ReadField {
+                name: "cursor",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "limit",
+                kind: "int",
+                required: true,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "payables.list_open_items",
+        "filter",
+        &[
+            ReadField {
+                name: "party_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "lifecycle",
+                kind: "enum",
+                required: false,
+                values: &["OPEN", "SETTLED", "WRITTEN_OFF", "CLOSED"],
+            },
+            ReadField {
+                name: "hold_state",
+                kind: "enum",
+                required: false,
+                values: &["NONE", "ON_HOLD"],
+            },
+            ReadField {
+                name: "cursor",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "limit",
+                kind: "int",
+                required: true,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "receivables.list_open_items",
+        "filter",
+        &[
+            ReadField {
+                name: "party_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "lifecycle",
+                kind: "enum",
+                required: false,
+                values: &["OPEN", "SETTLED", "WRITTEN_OFF", "CLOSED"],
+            },
+            ReadField {
+                name: "dispute_state",
+                kind: "enum",
+                required: false,
+                values: &["NONE", "DISPUTED", "RESOLVED"],
+            },
+            ReadField {
+                name: "cursor",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "limit",
+                kind: "int",
+                required: true,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "reporting.ap_aging",
+        "spec",
+        &[
+            ReadField {
+                name: "as_of",
+                kind: "date",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "party_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "book_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "currency",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "bucket_days",
+                kind: "list",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "limit",
+                kind: "int",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "cursor",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "reporting.ar_aging",
+        "spec",
+        &[
+            ReadField {
+                name: "as_of",
+                kind: "date",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "party_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "book_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "currency",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "bucket_days",
+                kind: "list",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "limit",
+                kind: "int",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "cursor",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "reporting.control_tie_out",
+        "spec",
+        &[
+            ReadField {
+                name: "as_of",
+                kind: "date",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "book_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "currency",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "reporting.customer_statement",
+        "spec",
+        &[
+            ReadField {
+                name: "party_id",
+                kind: "uuid",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "from",
+                kind: "date",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "to",
+                kind: "date",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "book_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "currency",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "limit",
+                kind: "int",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "cursor",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "reporting.money_snapshot",
+        "spec",
+        &[
+            ReadField {
+                name: "as_of",
+                kind: "date",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "book_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "currency",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "reporting.vendor_statement",
+        "spec",
+        &[
+            ReadField {
+                name: "party_id",
+                kind: "uuid",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "from",
+                kind: "date",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "to",
+                kind: "date",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "book_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "currency",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "limit",
+                kind: "int",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "cursor",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "temporal.account_activity",
+        "spec",
+        &[
+            ReadField {
+                name: "book_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "from",
+                kind: "date",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "to",
+                kind: "date",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "manifest_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "account_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "currency",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "cursor",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "limit",
+                kind: "int",
+                required: false,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "temporal.coverage_report",
+        "spec",
+        &[ReadField {
+            name: "book_id",
+            kind: "uuid",
+            required: false,
+            values: &[],
+        }],
+    ),
+    (
+        "temporal.journal_lines",
+        "spec",
+        &[
+            ReadField {
+                name: "book_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "from",
+                kind: "date",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "to",
+                kind: "date",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "manifest_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "account_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "currency",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "cursor",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "limit",
+                kind: "int",
+                required: false,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "temporal.lineage_drilldown",
+        "spec",
+        &[
+            ReadField {
+                name: "journal_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "line_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "manifest_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "account_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "bound_at_manifest",
+                kind: "bool",
+                required: true,
+                values: &[],
+            },
+        ],
+    ),
+];
+
+/// `(read, param, accepted words)` of the `enum` parameters.
+pub static ENUM_VALUES: &[(&str, &str, &[&str])] = &[
+    (
+        "commercial.get_by_key",
+        "account_role",
+        &[
+            "AR_CONTROL",
+            "AP_CONTROL",
+            "CUSTOMER_ADVANCE",
+            "VENDOR_ADVANCE",
+            "REVENUE_DEFAULT",
+            "EXPENSE_DEFAULT",
+            "TAX_PAYABLE",
+            "TAX_RECEIVABLE",
+            "BANK_FEES",
+            "SUSPENSE",
+            "INVENTORY",
+            "COGS",
+            "STOCK_ADJUSTMENT",
+            "GRNI",
+        ],
+    ),
+    (
+        "commercial.list_with_status",
+        "bucket",
+        &[
+            "DRAFT",
+            "AWAITING_APPROVAL",
+            "AWAITING_PAYMENT",
+            "OVERDUE",
+            "PAID",
+            "VOID",
+            "ISSUED",
+        ],
+    ),
+    (
+        "commercial.list_with_status",
+        "kind",
+        &["INVOICE", "BILL", "QUOTE", "CREDIT_NOTE", "DEBIT_NOTE"],
+    ),
+    (
+        "commercial.status_totals",
+        "kind",
+        &["INVOICE", "BILL", "QUOTE", "CREDIT_NOTE", "DEBIT_NOTE"],
+    ),
+    (
+        "copilot.list_automations",
+        "state",
+        &[
+            "NEEDS_REVIEW",
+            "DISABLED",
+            "ACTIVE",
+            "SUSPENDED",
+            "EXHAUSTED",
+            "CANCELLED",
+        ],
+    ),
+    (
+        "extensions.list_capabilities",
+        "env",
+        &["SANDBOX", "PRODUCTION"],
+    ),
+    (
+        "inventory.list_reservations",
+        "state",
+        &["ACTIVE", "RELEASED", "CONSUMED"],
+    ),
+    (
+        "inventory.list_transfers",
+        "state",
+        &["IN_TRANSIT", "COMPLETED", "CANCELLED"],
+    ),
+    (
+        "projects.get_wip_evaluation_at",
+        "kind",
+        &["EVALUATION", "RECOGNITION"],
+    ),
+    (
+        "receivables.get_settlement_by_ref",
+        "kind",
+        &["RECEIPT", "CREDIT_NOTE", "WRITE_OFF", "VOID_ABSORB"],
+    ),
+    (
+        "workflow.list_approvals",
+        "state",
+        &["REQUESTED", "APPROVED", "REJECTED", "EXPIRED", "REVOKED"],
+    ),
+    (
+        "workflow.list_previews",
+        "status",
+        &["VALID", "EXECUTED", "STALE", "EXPIRED"],
+    ),
+    (
+        "workflow.list_work_items",
+        "status",
+        &[
+            "OPEN",
+            "IN_PROGRESS",
+            "BLOCKED",
+            "SNOOZED",
+            "RESOLVED",
+            "DISMISSED",
+            "SUPERSEDED",
+        ],
+    ),
 ];
 
 /// Reads that need the pinned read-only transaction (`wire::read_tx`).

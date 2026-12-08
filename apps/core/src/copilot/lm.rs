@@ -1187,6 +1187,125 @@ mod tests {
         assert_eq!(response.tool_calls[0].function.name, "sme.cash_movement");
     }
 
+    /// A Claude model that thinks by default opens a streamed tool step with a
+    /// signed thinking block. The next step must still be accepted: no thinking
+    /// block is replayed without its signature (rig loses it), so none is sent.
+    #[tokio::test]
+    async fn anthropic_messages_wire_continues_a_tool_step_that_started_with_thinking() {
+        use axum::{response::IntoResponse, routing::post, Json, Router};
+
+        // Haiku 5.5 sends empty thinking text by default; summaries are not.
+        for thinking in ["", "weighing the invoices"] {
+            let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+            let recorder = sent.clone();
+            let app = Router::new().route(
+                "/claude/v1/messages",
+                post(move |Json(body): Json<serde_json::Value>| {
+                    let recorder = recorder.clone();
+                    async move {
+                        let unsigned = body["messages"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|m| m["content"].as_array())
+                            .flatten()
+                            .any(|b| b["type"] == "thinking" && !b["signature"].is_string());
+                        recorder.lock().unwrap().push(body);
+                        if unsigned {
+                            return (
+                                axum::http::StatusCode::BAD_REQUEST,
+                                "thinking.signature: Field required",
+                            )
+                                .into_response();
+                        }
+                        let events = [
+                            serde_json::json!({"type": "message_start", "message": {
+                                "id": "msg_1", "type": "message", "role": "assistant",
+                                "model": "m", "content": [], "stop_reason": null,
+                                "stop_sequence": null,
+                                "usage": {"input_tokens": 3, "output_tokens": 1}}}),
+                            serde_json::json!({"type": "content_block_start", "index": 0,
+                                "content_block": {"type": "thinking", "thinking": "",
+                                    "signature": ""}}),
+                            serde_json::json!({"type": "content_block_delta", "index": 0,
+                                "delta": {"type": "thinking_delta", "thinking": thinking}}),
+                            serde_json::json!({"type": "content_block_delta", "index": 0,
+                                "delta": {"type": "signature_delta", "signature": "sig"}}),
+                            serde_json::json!({"type": "content_block_stop", "index": 0}),
+                            serde_json::json!({"type": "content_block_start", "index": 1,
+                                "content_block": {"type": "tool_use", "id": "toolu_1",
+                                    "name": "app_reads", "input": {}}}),
+                            serde_json::json!({"type": "content_block_delta", "index": 1,
+                                "delta": {"type": "input_json_delta", "partial_json": "{}"}}),
+                            serde_json::json!({"type": "content_block_stop", "index": 1}),
+                            serde_json::json!({"type": "message_delta",
+                                "delta": {"stop_reason": "tool_use", "stop_sequence": null},
+                                "usage": {"output_tokens": 5}}),
+                            serde_json::json!({"type": "message_stop"}),
+                        ];
+                        let stream: String = events
+                            .iter()
+                            .map(|e| {
+                                format!(
+                                    "event: {}\ndata: {e}\n\n",
+                                    e["type"].as_str().unwrap_or_default()
+                                )
+                            })
+                            .collect();
+                        (
+                            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                            stream,
+                        )
+                            .into_response()
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            let settings = hosted_settings(format!("http://{addr}/claude/v1"), "m", "test-key")
+                .with_wire_api(WireApi::AnthropicMessages);
+            let lm = build_lm(&settings).await.expect("lm builds");
+
+            let step = |chat: dsir::Chat| {
+                let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(8);
+                let lm = &lm;
+                async move {
+                    let drain = async { while rx.recv().await.is_some() {} };
+                    let call = lm.stream_with_tool_loop_mode(
+                        chat,
+                        vec![],
+                        dsir::ToolLoopMode::CallerManaged,
+                        tx,
+                    );
+                    tokio::join!(call, drain).0
+                }
+            };
+            let first = step(one_user_chat()).await.expect("first step");
+            let call = first.tool_calls[0].clone();
+            let mut chat = first.chat;
+            chat.push_message(dsir::Message::tool_result(
+                rig::completion::message::ToolResult {
+                    id: call.id.clone(),
+                    call_id: call.call_id.clone(),
+                    content: rig::OneOrMany::one(
+                        rig::completion::message::ToolResultContent::text("[]"),
+                    ),
+                },
+            ));
+            step(chat)
+                .await
+                .unwrap_or_else(|e| panic!("second step with thinking {thinking:?}: {e}"));
+
+            let sent = sent.lock().unwrap();
+            let replayed = &sent[1]["messages"][1]["content"];
+            assert_eq!(replayed.as_array().map(Vec::len), Some(1), "{replayed}");
+            assert_eq!(replayed[0]["type"], "tool_use", "{replayed}");
+        }
+    }
+
     #[tokio::test]
     async fn responses_wire_posts_to_responses_and_chat_wire_to_chat_completions() {
         let (base, hits) = fake_openai().await;

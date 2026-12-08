@@ -72,6 +72,40 @@ On the owner's instruction ("next batch") nine more operations move from `PLANNE
 
 Declared `Undo::CreationOnly` because each only requests a decision, records a note, drafts or derives a record, or applies a brake a person can lift; a submitted order or requisition is unwound by a person cancelling it. The bill and hold tools sit in the `bills` group so an autonomous document run is never offered them.
 
+### Amendment, 8 December 2026 (fourth batch): everyday actions that post or overwrite
+
+Owner direction. Offered "Everyday actions first (recommended): issue invoices, record expenses, categorise bank lines, post bills, apply payments, edit contacts and items. Each shows you plainly what will change before you approve", the owner chose it, knowing it needs this amendment.
+
+This is the first time a reach tool may post to the books or overwrite a record. It supersedes the second batch's reason for keeping update and upsert operations out ("the undo the activity log can run covers creation only") for exactly the seven operations below: item 6 is about actions that run on their own, and none of these ever does. Seven commands move from `ALWAYS` to `OFFER`.
+
+**Unchanged.** Every tool is `Review::Always`: a person approves every call, whatever the workspace policy says, and a policy DENY still refuses. Each write runs through the same gate and one-shot grant (`act_gate::submit_command`); there is no new write path and no domain check is weakened or satisfied by the gate's approval. The floor (item 4) and the exclusions (item 5) stand: no payment release, no filing, no approval decision, no policy or automation change. No tool needs `entity:manage` or `policy:manage`. The tools are in a chat-only group (`everyday`) granted to `agent.copilot` alone, so no desk profile and no triggered run is offered one. That profile's capability ceiling gains `invoice:issue`, `bill:post`, `journal:post` and `journal:adjust`; the caller's own capabilities still gate every call.
+
+**What the approver reads.** Names and document numbers, never ids; exact four-place money strings; before and after for what changes; the ledger accounts for the two bank entries; and, where it applies, that the change cannot be undone. Money tools declare their amount and currency so amount rules apply; they also declare `period_open`. Every tool binds the record's current version, so an approval goes stale if the record moved.
+
+**Offered.**
+
+| Tool (command) | The model may set | Only when |
+|---|---|---|
+| `ar.issue_invoice` (`commercial.document.issue`) | the draft invoice, the invoice date (also the accounting date) | a sales invoice on the main book in the workspace currency, on a series that needs no approval of its own, tax settled, period open |
+| `payables.post_bill` (`payables.bill.post`) | the bill | the bill is already approved through `payables.bill.decide` (by a different person, or under the sole-approver waiver; the handler verifies and consumes that approval itself), on the main book, workspace currency, no match pending, period open |
+| `purchases.record_expense` (`purchases.expense.record`) | bank account, expense account, date, amount, description, reference | the account is an active expense account; workspace currency; period open |
+| `bank.categorize_line` (`banking.line.categorize`) | the waiting line, the account, a description | money out to an expense account, money in to an income account; no entry for that money already recorded |
+| `payments.apply_to_open_items` (`payments.unapplied.apply`) | the recorded payment, up to ten open items with amounts, the date | a receipt or payment of the same party, book and workspace currency, with that much unapplied and owed |
+| `party.update_details` (`commercial.party.update`) | display name, note | a party that can be paid (the PAYEE role or a registered beneficiary) keeps its name |
+| `catalog.update_item` (`commercial.catalog.upsert`) | name, description, standard (BASE) sales price in the workspace currency, from today | an existing active item; its code, kind, unit, HSN/SAC, tax category, stock link and status are carried over |
+
+**Restricted, and why.**
+
+- A numbering series with `requires_approval` makes issuing verify the domain's own approval over its own digest. A gate approval cannot satisfy it and is not made to, so a person issues those invoices.
+- Expenses and bank lines take no vendor, customer, tax code or evidence. With a party or a tax code the domain drafts, issues and pays a document, which carries the bill approval's separation of duties and a tax claim. A person records those, or enters a bill.
+- Bank lines cannot be matched to an existing entry or confirmed as a second payment of the same money, and cannot go to asset, liability or equity accounts (loans, transfers, owner's money, tax payments).
+- Foreign-currency documents and payments bind an exchange rate the preview does not show.
+- A model never sets payee, bank or beneficiary details, addresses (remit-to included), contact channels, tax identities or treatment, credit limits, payment terms, roles, status or currency of a party. An email address is left out too: it is where documents are sent.
+
+**Still not offered.** Creating catalog items, other price lists and currencies, `commercial.catalog.link_stock`, `commercial.terms.upsert`, party merge, import and bulk update, document void, cancel-and-replace and correction, `corrections.credit.apply`, and every other `ALWAYS`, `FLOOR` and `EXCLUDE` row. Each needs its own addendum.
+
+**Undo.** None of these appears in "Done for you", because nothing here runs without a person. The preview says what a person can do instead (void or credit an invoice, void a posted bill, reverse an allocation, edit a contact or item back) and that a recorded expense or categorised line is corrected only with a new entry.
+
 ## Consequences
 
 - AI writes are no longer advisory-only, and `AGENTS.md` says so. The invariant becomes: every AI write passes the policy gate and is audited before it is forwarded.

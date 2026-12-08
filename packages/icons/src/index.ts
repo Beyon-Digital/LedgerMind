@@ -15,6 +15,9 @@ export const iconNames = [
   "send",
   "copy",
   "star",
+  "share",
+  "thumb-up",
+  "thumb-down",
   /* Core interface icons */
   /* Finance-specific destinations */
   "tax",
@@ -121,6 +124,9 @@ const keyByName: Record<IconName, string> = {
   send: "Send",
   copy: "Copy",
   star: "Star",
+  share: "Share",
+  "thumb-up": "ThumbUp",
+  "thumb-down": "ThumbDown",
   /* Core interface artwork */
   home: "Home",
   tasks: "Tasks",

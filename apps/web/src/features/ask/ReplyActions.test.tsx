@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -333,17 +333,40 @@ describe("retry", () => {
     expect(onRetry).toHaveBeenCalledWith("run-2");
   });
 
-  it("is not offered while a run is going, or when the last answer is not a finished one", () => {
-    const onRetry = vi.fn();
-    const { rerender } = render(<Harness entries={entries} onRetry={onRetry} busy />);
+  it("is not offered while a run is going", () => {
+    render(<Harness entries={entries} onRetry={vi.fn()} busy />);
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
-    rerender(
-      <Harness
-        entries={[...entries.slice(0, 3), answer({ id: "m-4", state: "failed", text: "Failed." })]}
-        onRetry={onRetry}
-      />,
-    );
-    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  });
+
+  it.each(["failed", "stopped"] as const)(
+    "is the way forward when the last answer %s, and gone once another follows",
+    async (state) => {
+      const user = setupUser();
+      const onRetry = vi.fn();
+      const ended = answer({ id: "m-4", state, text: "It ended.", runId: "run-4" });
+      const { rerender } = render(
+        <Harness entries={[...entries.slice(0, 3), ended]} onRetry={onRetry} />,
+      );
+      const retry = screen.getByRole("button", { name: "Retry" });
+      // An icon button: named for a screen reader and on hover, with no text.
+      expect(retry).toHaveAttribute("title", "Retry");
+      expect(retry.textContent).toBe("");
+      expect(retry.closest("article")).toHaveTextContent("It ended.");
+      await user.click(retry);
+      expect(onRetry).toHaveBeenCalledWith("run-4");
+
+      rerender(<Harness entries={[ended, answer({ id: "m-5" })]} onRetry={onRetry} />);
+      expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+      const first = screen.getByText("It ended.").closest("article")!;
+      expect(within(first).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    },
+  );
+
+  it("keeps the latest answer's actions in view and leaves earlier ones to hover", () => {
+    render(<Harness entries={entries} />);
+    const [earlier, latest] = screen.getAllByRole("group", { name: "Reply actions" });
+    expect(latest).toHaveAttribute("data-latest");
+    expect(earlier).not.toHaveAttribute("data-latest");
   });
 
   it("is not offered when the host cannot retry, or the answer has no run", () => {

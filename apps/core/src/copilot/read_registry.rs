@@ -37,13 +37,148 @@ mod extra;
 /// `kind` is one of `uuid | string | int | bool | date | datetime | enum | json |
 /// spec | list` (see [`KNOWN_KINDS`]). `json`/`spec` take an object (a JSON
 /// object, or a JSON string holding one); `list` takes an array or a
-/// comma-separated string; `enum` is a wire variant name (the allowed variants
-/// are not listed here — a wrong one fails with `unknown_variant`).
+/// comma-separated string; `enum` is a wire variant name (its words are in
+/// [`values_of`]); `spec` is an object (its fields are in [`fields_of`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadParam {
     pub name: &'static str,
     pub kind: &'static str,
     pub required: bool,
+}
+
+/// One field of a `spec` parameter, as the server's decoder reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadField {
+    pub name: &'static str,
+    pub kind: &'static str,
+    pub required: bool,
+    /// The accepted words of an `enum` field.
+    pub values: &'static [&'static str],
+}
+
+/// The page size sent when a read's `spec` needs one and the caller gave none.
+pub const DEFAULT_PAGE: i64 = 50;
+
+/// Inputs the caller never chooses, with the value always sent. Reads run in a
+/// read-only transaction, so a row lock would only fail.
+pub const FIXED_PARAMS: &[(&str, &str)] = &[("for_update", "false")];
+
+/// What a bare type does not say about an input: `(read, param, what to send)`.
+const NOTES: &[(&str, &str, &str)] = &[
+    ("tax.report", "start", "a date, YYYY-MM-DD"),
+    ("tax.gst-draft", "period", "a month, YYYY-MM"),
+    (
+        "tax.catalog",
+        "entity_kind",
+        "PERSONAL, SOLE_PROPRIETOR, COMPANY, PARTNERSHIP or NONPROFIT",
+    ),
+    (
+        "payables.list_duplicate_candidates",
+        "declared_total",
+        "an exact decimal as text, e.g. \"1180.0000\"",
+    ),
+    (
+        "temporal.lineage_drilldown",
+        "spec",
+        "send exactly one of journal_id, line_id, or manifest_id with account_id",
+    ),
+    (
+        "evidence.extraction_status",
+        "job_id",
+        "send job_id or evidence_id",
+    ),
+    ("commercial.status_totals", "kind", "required"),
+    ("tax.report", "end", "a date, YYYY-MM-DD"),
+    (
+        "commercial.preview_party_import",
+        "rows",
+        "an array of rows, each {row (line number from 1), name, email, phone, \
+         roles ([\"CUSTOMER\"] and/or [\"VENDOR\"]), tax_country, tax_type, tax_number, \
+         address_city, address_region, address_postal_code, address_country, \
+         payment_terms, credit_limit, default_currency, tax_treatment, notes}",
+    ),
+];
+
+/// The note on `read`'s parameter `param`, if it has one.
+pub fn note_of(read: &str, param: &str) -> Option<&'static str> {
+    NOTES
+        .iter()
+        .find(|(r, p, _)| *r == read && *p == param)
+        .map(|(_, _, note)| *note)
+}
+
+/// The fields of `read`'s `spec` parameter `param`.
+pub fn fields_of(read: &str, param: &str) -> &'static [ReadField] {
+    generated::SPEC_FIELDS
+        .iter()
+        .find(|(r, p, _)| *r == read && *p == param)
+        .map_or(&[], |(_, _, fields)| fields)
+}
+
+/// The accepted words of `read`'s `enum` parameter `param`.
+pub fn values_of(read: &str, param: &str) -> &'static [&'static str] {
+    generated::ENUM_VALUES
+        .iter()
+        .find(|(r, p, _)| *r == read && *p == param)
+        .map_or(&[], |(_, _, values)| values)
+}
+
+/// Fill in what a caller may leave out of a `spec`, before it is decoded:
+/// fields written beside the parameter instead of inside it are moved in, a
+/// missing page size takes [`DEFAULT_PAGE`], and a number or bool sent as text
+/// is read as one.
+fn complete_specs(read: &ReadSpec, mut query: Map<String, Value>) -> Map<String, Value> {
+    for (name, value) in FIXED_PARAMS {
+        if read.params.iter().any(|p| p.name == *name) {
+            query.insert((*name).to_string(), Value::from(*value));
+        }
+    }
+    for param in read.params.iter().filter(|p| p.kind == "spec") {
+        let fields = fields_of(read.name, param.name);
+        if fields.is_empty() {
+            continue;
+        }
+        let mut object = match query.remove(param.name) {
+            Some(Value::Object(object)) => object,
+            Some(Value::String(text)) => match serde_json::from_str(&text) {
+                Ok(Value::Object(object)) => object,
+                _ => {
+                    query.insert(param.name.to_string(), Value::String(text));
+                    continue;
+                }
+            },
+            Some(Value::Null) | None => Map::new(),
+            Some(other) => {
+                query.insert(param.name.to_string(), other);
+                continue;
+            }
+        };
+        for field in fields {
+            if !read.params.iter().any(|p| p.name == field.name) {
+                if let Some(value) = query.remove(field.name) {
+                    object.entry(field.name).or_insert(value);
+                }
+            }
+            if let Some(Value::String(text)) = object.get(field.name) {
+                let typed = match field.kind {
+                    "int" => text.trim().parse::<i64>().ok().map(Value::from),
+                    "bool" => text.trim().parse::<bool>().ok().map(Value::from),
+                    _ => None,
+                };
+                if let Some(typed) = typed {
+                    object.insert(field.name.to_string(), typed);
+                }
+            }
+            if field.name == "limit" && object.get("limit").is_none_or(Value::is_null) {
+                object.insert("limit".to_string(), Value::from(DEFAULT_PAGE));
+            }
+        }
+        // An optional `spec` the caller did not give stays absent.
+        if param.required || !object.is_empty() {
+            query.insert(param.name.to_string(), Value::Object(object));
+        }
+    }
+    query
 }
 
 /// One registry read: `name` is `"<domain>.<name>"` (the REST path tail).
@@ -204,7 +339,7 @@ pub async fn run(
     query: Map<String, Value>,
 ) -> Result<Value, ReadFailure> {
     let spec = find(name).ok_or_else(unknown_read)?;
-    let query = normalise(spec, query);
+    let query = normalise(spec, complete_specs(spec, query));
     let out = if is_tx(name) {
         run_tx(registry, ctx, name, &query).await
     } else {
@@ -225,7 +360,14 @@ fn unknown_read() -> ReadFailure {
     }
 }
 
-fn failure(e: ApiErr) -> ReadFailure {
+/// Loaders that report an absent record as a storage failure.
+const ABSENT: &[&str] = &["stored_rate_missing", "snapshot_missing"];
+
+fn failure(mut e: ApiErr) -> ReadFailure {
+    if ABSENT.contains(&e.reason.as_str()) {
+        e.code = "RESOURCE_NOT_FOUND".to_string();
+        e.next_action = "verify the id or list resources".into();
+    }
     let mut reason = match &e.field {
         Some(field) => format!("{field}: {}", e.reason),
         None => e.reason.clone(),
@@ -390,6 +532,53 @@ mod tests {
 
     const GENERATED_SRC: &str = include_str!("read_registry_generated.rs");
     const EXTRA_SRC: &str = include_str!("read_registry_extra.rs");
+
+    #[test]
+    fn a_spec_is_completed_from_what_the_caller_sent() {
+        let aging = find("reporting.ar_aging").expect("the aging read");
+        let done = |sent: Value| {
+            let Value::Object(sent) = sent else {
+                unreachable!()
+            };
+            Value::Object(complete_specs(aging, sent))
+        };
+        let full = json!({"spec": {"as_of": "2026-12-08", "limit": DEFAULT_PAGE}});
+        // Inside the parameter, beside it, or as JSON text: the same request.
+        assert_eq!(done(json!({"spec": {"as_of": "2026-12-08"}})), full);
+        assert_eq!(done(json!({"as_of": "2026-12-08"})), full);
+        assert_eq!(done(json!({"spec": "{\"as_of\":\"2026-12-08\"}"})), full);
+        // A page size the caller chose is kept, and read as a number.
+        assert_eq!(
+            done(json!({"spec": {"limit": "5"}})),
+            json!({"spec": {"limit": 5}})
+        );
+        // Text that is not an object is left for the server to refuse.
+        assert_eq!(done(json!({"spec": "soon"})), json!({"spec": "soon"}));
+    }
+
+    #[test]
+    fn every_spec_and_enum_input_is_described() {
+        for read in all_specs() {
+            for p in read.params {
+                if p.kind == "spec" {
+                    assert!(
+                        !fields_of(read.name, p.name).is_empty(),
+                        "{} {}",
+                        read.name,
+                        p.name
+                    );
+                }
+                if p.kind == "enum" {
+                    assert!(
+                        !values_of(read.name, p.name).is_empty(),
+                        "{} {}",
+                        read.name,
+                        p.name
+                    );
+                }
+            }
+        }
+    }
 
     /// Every read, generated and hand-wired.
     fn all_specs() -> Vec<&'static ReadSpec> {

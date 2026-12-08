@@ -38,7 +38,7 @@ banking.import.commit	EXCLUDE
 banking.import.parse	EXCLUDE
 banking.import.process	NOT_FOR_MODEL
 banking.import.stage	ALWAYS
-banking.line.categorize	ALWAYS
+banking.line.categorize	OFFER
 books.adjustment.post	ALWAYS
 books.batch.post	ALWAYS
 books.initialize	EXCLUDE
@@ -63,7 +63,7 @@ commercial.bank_detail.store	EXCLUDE
 commercial.beneficiary.register	EXCLUDE
 commercial.beneficiary.revise	EXCLUDE
 commercial.catalog.link_stock	ALWAYS
-commercial.catalog.upsert	ALWAYS
+commercial.catalog.upsert	OFFER
 commercial.contact.map	EXCLUDE
 commercial.contacts.import	EXCLUDE
 commercial.document.cancel_replace	ALWAYS
@@ -71,7 +71,7 @@ commercial.document.correct	EXCLUDE
 commercial.document.discard	ALWAYS
 commercial.document.draft	OFFER
 commercial.document.fulfill	ALWAYS
-commercial.document.issue	ALWAYS
+commercial.document.issue	OFFER
 commercial.document.update	PLANNED
 commercial.document.void	ALWAYS
 commercial.document_series.upsert	EXCLUDE
@@ -79,7 +79,7 @@ commercial.party.bulk_update	ALWAYS
 commercial.party.create	OFFER
 commercial.party.import_rows	ALWAYS
 commercial.party.merge	ALWAYS
-commercial.party.update	ALWAYS
+commercial.party.update	OFFER
 commercial.terms.upsert	ALWAYS
 consolidation.elimination_rule.create	ALWAYS
 consolidation.elimination_rule.retire	ALWAYS
@@ -193,7 +193,7 @@ payables.allocation.apply	ALWAYS
 payables.allocation.reverse	ALWAYS
 payables.bill.cancel	ALWAYS
 payables.bill.decide	EXCLUDE
-payables.bill.post	ALWAYS
+payables.bill.post	OFFER
 payables.bill.register	OFFER
 payables.bill.resolve_duplicate	EXCLUDE
 payables.bill.submit	OFFER
@@ -211,7 +211,7 @@ payments.prepare	ALWAYS
 payments.receipt.record	EXCLUDE
 payments.refund.record	ALWAYS
 payments.release	FLOOR
-payments.unapplied.apply	ALWAYS
+payments.unapplied.apply	OFFER
 procurement.budget.close	EXCLUDE
 procurement.budget.create	EXCLUDE
 procurement.match.apply	ALWAYS
@@ -289,7 +289,7 @@ psp.settlement.land	ALWAYS
 psp.settlement.pull	PLANNED
 psp.webhook	NOT_FOR_MODEL
 psp.webhook.receive	EXCLUDE
-purchases.expense.record	ALWAYS
+purchases.expense.record	OFFER
 receivables.allocation.apply	EXCLUDE
 receivables.allocation.reverse	ALWAYS
 receivables.open_item.close	PLANNED

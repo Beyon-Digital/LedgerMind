@@ -7529,19 +7529,17 @@ async fn p17_reference(
 /// its readable lines show the settled codes and the item chosen, and running
 /// it leaves a DRAFT whose lines settled as the command's own did. No tool
 /// path issues the draft: both tools run `commercial.document.draft`, issuing
-/// stays `ALWAYS`, and the number of issued documents never moves.
+/// always needs a person, and the number of issued documents never moves.
 pub async fn p17_ai_tax_choices_are_visible_and_gated(reg: &DbRegistry, t: &Tenant) {
-    use core_lib::finance::copilot::reach::{
-        decision_for, stage::stage_in, Decision as ReachDecision,
-    };
+    use core_lib::finance::copilot::reach::{registry, stage::stage_in, Review};
     use std::sync::atomic::{AtomicUsize, Ordering};
     enable_determining_india(reg, t).await;
     let party = party_of_shape(reg, t, "P17 vendor and customer", Shape::Home).await;
     let goods_5 = make_item(reg, t, "P17-GOODS-5", CatalogItemKind::Good, Some("gst-5")).await;
     let items = [t.item_a, t.item_b, goods_5];
     assert_eq!(
-        decision_for("commercial.document.issue").map(|row| row.decision),
-        Some(ReachDecision::Always),
+        registry::review_for_op("commercial.document.issue"),
+        Review::Always,
         "issuing stays a person's act"
     );
     let serial = AtomicUsize::new(0);

@@ -45,6 +45,9 @@ use crate::media::MediaBackend;
 
 /// Messages replayed into the model context (rolling-summary window).
 const CONTEXT_MESSAGES: i64 = 20;
+/// Messages read to build that window: it reaches back to the start of a turn,
+/// and a retry to the question it answers again.
+const HISTORY_SCAN: i64 = 500;
 /// When a conversation exceeds this many messages post-completion, a rolling
 /// summary refresh is attempted (best-effort — never fails a run).
 const SUMMARY_THRESHOLD: i64 = 40;
@@ -2113,12 +2116,13 @@ async fn build_chat(
     // The records the person had open when they wrote this run's message, read
     // again under their access now (a recovered run whose person lost access
     // reads a status line). Only the run's own message is rendered.
-    let recent = store::list_messages(registry, ctx, run.conversation_id, CONTEXT_MESSAGES)
+    let recent = store::list_messages(registry, ctx, run.conversation_id, HISTORY_SCAN)
         .await
         .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?;
     // A retry answers the question again: the model sees history up to that
     // question, not the answer it is replacing.
     let recent = retry_window(recent, run.id, run.retry_of_run_id.and(run.user_message_id));
+    let recent = history_window(recent, CONTEXT_MESSAGES as usize);
     let record = match recent.iter().find(|m| m.role == "user") {
         Some(own) => record_context::render(registry, ctx, &own.context_refs).await,
         None => None,
@@ -2241,6 +2245,37 @@ async fn build_chat(
         }
     }
     Ok(dsir::Chat::new(messages))
+}
+
+/// The messages replayed, newest first: the newest `size`, reaching back to the
+/// question that started the oldest of them. A provider refuses a tool result
+/// without its call (and a call without its result), so a cut never splits a
+/// step and a call that was never answered is left out.
+fn history_window(mut recent: Vec<Message>, size: usize) -> Vec<Message> {
+    if recent.len() > size {
+        let question = recent.iter().skip(size - 1).position(|m| m.role == "user");
+        recent.truncate(question.map_or(size, |i| size + i));
+    }
+    let step = |m: &Message| -> Option<(bool, String)> {
+        let result = match (
+            m.role.as_str(),
+            m.content.get("type").and_then(Value::as_str),
+        ) {
+            ("tool", _) => true,
+            ("assistant", Some("tool_call")) => false,
+            _ => return None,
+        };
+        let id = m
+            .content
+            .get("provider_call_id")
+            .or_else(|| m.content.get("tool_call_id"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        Some((result, id.to_string()))
+    };
+    let steps: std::collections::HashSet<(bool, String)> = recent.iter().filter_map(step).collect();
+    recent.retain(|m| step(m).is_none_or(|(result, id)| steps.contains(&(!result, id))));
+    recent
 }
 
 /// A retry run's view of history. `recent` is newest first; `retry_anchor` is the
@@ -3252,7 +3287,7 @@ mod tests {
 
 #[cfg(test)]
 mod retry_window_tests {
-    use super::retry_window;
+    use super::{history_window, retry_window};
     use crate::copilot::conversations::types::Message;
     use serde_json::json;
     use uuid::Uuid;
@@ -3295,6 +3330,53 @@ mod retry_window_tests {
         ];
         let kept = retry_window(recent, retry, Some(question.id));
         assert_eq!(ids(&kept), ids(&[own_tool, question, earlier]));
+    }
+
+    /// One tool step as stored, newest first: the result, then its call.
+    fn step(id: &str, run: Uuid) -> [Message; 2] {
+        let mut result = message("tool", Some(run));
+        result.content = json!({"type": "tool_result", "provider_call_id": id});
+        let mut call = message("assistant", Some(run));
+        call.content = json!({"type": "tool_call", "provider_call_id": id});
+        [result, call]
+    }
+
+    /// A long answer is not cut inside a step, and its question stays in view.
+    #[test]
+    fn the_window_reaches_back_to_the_question() {
+        let run = Uuid::new_v4();
+        let older = message("assistant", Some(Uuid::new_v4()));
+        let question = message("user", Some(run));
+        let mut recent = vec![message("assistant", Some(run))];
+        for i in 0..4 {
+            recent.extend(step(&format!("t{i}"), run));
+        }
+        recent.push(question.clone());
+        let whole = ids(&recent);
+        recent.push(older);
+        let kept = history_window(recent, 3);
+        assert_eq!(ids(&kept), whole);
+    }
+
+    /// With the question out of reach, the cut still leaves no half step, and a
+    /// call that never got an answer is not replayed.
+    #[test]
+    fn the_window_never_replays_half_a_step() {
+        let run = Uuid::new_v4();
+        let answer = message("assistant", Some(run));
+        let [_, unanswered] = step("open", run);
+        let done = step("done", run);
+        let [result, call] = step("cut", run);
+        let recent = vec![
+            answer.clone(),
+            unanswered,
+            done[0].clone(),
+            done[1].clone(),
+            result,
+            call,
+        ];
+        let kept = history_window(recent, 5);
+        assert_eq!(ids(&kept), ids(&[answer, done[0].clone(), done[1].clone()]));
     }
 
     #[test]

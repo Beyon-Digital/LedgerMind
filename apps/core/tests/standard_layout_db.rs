@@ -26,7 +26,7 @@ use core_lib::finance::authorization::{self, ResolvedExecutionContext};
 use core_lib::finance::commands::{authority, uow::Execution};
 use core_lib::finance::commercial::documents as docs;
 use core_lib::finance::context::{self, AccountingDate};
-use core_lib::finance::copilot::reach::{decision_for, Decision};
+use core_lib::finance::copilot::reach::{decision_for, registry, Decision, Review};
 use core_lib::finance::reconciliation::engine::{MatchRule, TolerancePolicy};
 use core_lib::finance::reconciliation::service as recon;
 use core_lib::finance::settlements;
@@ -1240,10 +1240,16 @@ fn property_7_new_commands_are_governed() {
     for op in [quick_entry::OP_CATEGORIZE, quick_entry::OP_EXPENSE] {
         let policy = authority::policy_for(op).expect("authority entry");
         assert!(!policy.capabilities.is_empty(), "{op}");
+        // Offered since ADR-0011's amendment of 8 December 2026, and only as a
+        // tool a person approves on every call.
         assert_eq!(
             decision_for(op).expect("reach decision").decision,
-            Decision::Always,
-            "{op} is never offered to a model without a person"
+            Decision::Offer
+        );
+        assert_eq!(
+            registry::review_for_op(op),
+            Review::Always,
+            "{op} is never run by a model without a person"
         );
     }
 }

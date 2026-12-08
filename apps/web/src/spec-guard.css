@@ -126,6 +126,9 @@ button[data-slot="drawer-row"] {
   border-bottom: 1px solid var(--border);
   padding: 8px 12px 8px 0;
   text-align: left;
+  /* Cells wrap between words only, so an amount is never split. A table too
+   * wide for the screen scrolls instead. */
+  overflow-wrap: normal;
 }
 [data-slot="markdown"] blockquote {
   border-left: 1px solid var(--border-strong);

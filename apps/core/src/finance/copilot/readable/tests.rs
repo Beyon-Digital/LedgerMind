@@ -838,6 +838,112 @@ proptest! {
                         },
                     )
                 }
+                "ar.issue_invoice" | "payables.post_bill" => {
+                    let mut display = serde_json::Map::new();
+                    display.insert("customer".into(), json!(party));
+                    display.insert("vendor".into(), json!(party));
+                    display.insert("draft_ref".into(), json!(number));
+                    display.insert("vendor_reference".into(), json!(number));
+                    display.insert("series".into(), json!("INV"));
+                    display.insert("net".into(), json!(money));
+                    display.insert("tax".into(), json!("0.0000"));
+                    display.insert("line_count".into(), json!(1));
+                    if taxed {
+                        display.insert(
+                            "tax_by_code".into(),
+                            json!([{"code": "GST18", "rate": "18", "tax": "0.0000"}]),
+                        );
+                    }
+                    if with_lines {
+                        display.insert(
+                            "lines".into(),
+                            json!([{"description": memo, "quantity": "1", "total": money}]),
+                        );
+                    }
+                    let payload = if tool.name() == "ar.issue_invoice" {
+                        json!({"invoice_id": open_item, "issue_date": "2026-12-08"})
+                    } else {
+                        json!({"bill_id": open_item})
+                    };
+                    (
+                        payload,
+                        ToolFacts {
+                            amount: Some(money.clone()),
+                            currency: Some("INR".into()),
+                            display,
+                            ..ToolFacts::default()
+                        },
+                    )
+                }
+                "purchases.record_expense" | "bank.categorize_line" => {
+                    let mut display = serde_json::Map::new();
+                    display.insert("bank".into(), json!(party));
+                    display.insert("money_in".into(), json!(taxed));
+                    for prefix in ["bank_ledger", "expense", "category"] {
+                        display.insert(format!("{prefix}_number"), json!("5000"));
+                        display.insert(format!("{prefix}_name"), json!(party));
+                    }
+                    let payload = if tool.name() == "purchases.record_expense" {
+                        json!({
+                            "bank_account_id": party_id, "account_id": open_item,
+                            "expense_date": "2026-12-08", "amount": money,
+                            "memo": memo, "reference": number,
+                        })
+                    } else {
+                        json!({"bank_line_id": party_id, "account_id": open_item, "memo": memo})
+                    };
+                    (
+                        payload,
+                        ToolFacts {
+                            amount: Some(money.clone()),
+                            currency: Some("INR".into()),
+                            display,
+                            ..ToolFacts::default()
+                        },
+                    )
+                }
+                "payments.apply_to_open_items" => {
+                    let mut display = serde_json::Map::new();
+                    display.insert("receipt".into(), json!(taxed));
+                    display.insert("party".into(), json!(party));
+                    display.insert(
+                        "items".into(),
+                        json!([{"number": number, "owed": money, "applying": money, "after": "0.0000"}]),
+                    );
+                    (
+                        json!({
+                            "payment_id": party_id, "accounting_date": "2026-12-08",
+                            "allocations": [{"open_item_id": open_item, "amount": money}],
+                        }),
+                        ToolFacts {
+                            amount: Some(money.clone()),
+                            currency: Some("INR".into()),
+                            display,
+                            ..ToolFacts::default()
+                        },
+                    )
+                }
+                "party.update_details" | "catalog.update_item" => {
+                    let mut display = serde_json::Map::new();
+                    display.insert("name".into(), json!(party));
+                    display.insert("code".into(), json!(number));
+                    display.insert(
+                        "changes".into(),
+                        json!([{"field": "Name", "before": party, "after": number}]),
+                    );
+                    let payload = if tool.name() == "party.update_details" {
+                        json!({"party_id": party_id, "display_name": number})
+                    } else {
+                        json!({"item_id": party_id, "name": number})
+                    };
+                    (
+                        payload,
+                        ToolFacts {
+                            display,
+                            ..ToolFacts::default()
+                        },
+                    )
+                }
                 "bank.open_account" => {
                     let mut display = serde_json::Map::new();
                     display.insert("ledger_account_number".into(), json!(number));
@@ -1333,6 +1439,10 @@ fn undo_sentences_come_from_the_declaration() {
         "A person can discard the draft."
     );
     assert!(undo_sentence(Undo::CreationOnly).contains("creates something new"));
+    assert_eq!(
+        undo_sentence(Undo::Manual("This cannot be undone.")),
+        "This cannot be undone."
+    );
 }
 
 /// The rule in words is for people only. Nothing that assembles a model's

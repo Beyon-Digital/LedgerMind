@@ -370,6 +370,8 @@ Ops:
 - consolidation.member.update
 - PROPOSE-ONLY subset (own domain approval digest, so a gate approval cannot unlock it; the tool only stages through submit_command as Review::Always and a person runs the domain step; there are no direct tools): commercial.document.issue, commercial.document.void, commercial.document.cancel_replace, payables.bill.post, expenses.claim.post, expenses.claim.void, corrections.payment.correct, recon.adjustment.record, projects.wip.recognize, intercompany.operation.*
 
+Update, 8 December 2026 (ADR-0011, fourth batch): seven everyday operations from the lists above are now offered as `Review::Always` chat tools. For two the "propose-only" classification was narrower than it read: `commercial.document.issue` verifies a domain approval only when the numbering series has `requires_approval`, and `payables.bill.post` verifies the approval a person already decided on the bill, not one the caller supplies. Both therefore execute under the gate's grant in those cases, with no domain check changed.
+
 ## Excluded operations (112)
 
 - workflow.approval.decide

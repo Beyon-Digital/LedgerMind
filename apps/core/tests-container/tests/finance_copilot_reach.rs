@@ -598,7 +598,7 @@ async fn only_offered_operations_can_be_staged() {
     sup::activate(&fx).await;
     let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
     for op in [
-        "commercial.document.issue",
+        "commercial.document.void",
         "journal.post",
         "payments.release",
         "workflow.approval.decide",

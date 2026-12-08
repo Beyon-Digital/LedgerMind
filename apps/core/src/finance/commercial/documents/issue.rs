@@ -55,7 +55,7 @@ pub struct IssueOutcome {
 /// stored columns are rewritten from this single source of truth). The tax
 /// code loaded for each line is returned beside the result, parallel to
 /// `lines`, because the issue stamps its identity on the tax rows.
-async fn recalculate(
+pub(crate) async fn recalculate(
     tx: &DatabaseTransaction,
     lines: &[DocumentLine],
     header: &DocumentHeader,

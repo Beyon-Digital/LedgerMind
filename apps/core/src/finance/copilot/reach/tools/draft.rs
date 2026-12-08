@@ -708,7 +708,7 @@ impl DraftTool {
 
 /// Tax per tax code from a draft's calculation: the code, its rate as text (the
 /// sum of its components' rates) and the tax it adds, as exact strings.
-fn tax_by_code(
+pub(super) fn tax_by_code(
     calculated: &crate::finance::commercial::documents::calc::CalculatedDocument,
 ) -> Value {
     let mut order: Vec<String> = Vec::new();

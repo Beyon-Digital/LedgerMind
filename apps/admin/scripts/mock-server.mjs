@@ -20,6 +20,8 @@
  * AI usage states: every seventh tenant has no runs, provisioning and failed tenants answer
  * `available: false`, MOCK_AI_USAGE_FAIL=1 answers `/tenants/{id}/ai-usage` with 503, and
  * MOCK_AI_SKIPPED=<n> reports n skipped workspaces (and a capped sample) on the overview.
+ * Model discovery contacts no provider: the names are made up, and the answer says so in
+ * `host`, which the wizard shows beside the count.
  * Needs Node 22.18+ (runs the TypeScript backend through built-in type stripping).
  */
 import { createServer } from "node:http";
@@ -153,6 +155,9 @@ const server = createServer((request, response) => {
     if (aiSkipped > 0 && result.status === 200 && (request.url ?? "").includes("/metrics/overview")) {
       result.body.ai.skipped_tenants = aiSkipped;
       result.body.ai.capped = true;
+    }
+    if (result.status === 200 && url.pathname.endsWith("/admin/ai/models/discover")) {
+      result.body.host = `sample data (nothing was sent to ${result.body.host})`;
     }
     // MOCK_LATENCY_MS slows API answers so loading skeletons and pending buttons can be seen.
     const isMe = /\/admin\/me(\?|$)/.test(request.url ?? "");

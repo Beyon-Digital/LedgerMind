@@ -66,6 +66,11 @@ import { ScreenShell } from "../../components/shell";
 import { Sheet } from "../../components/sheet";
 import { messageText, streamedText } from "./stream-text";
 import { runErrorText } from "./runError";
+import {
+  RecoveryActions,
+  ReplyActions,
+  useMessageFeedback,
+} from "./ReplyActions";
 
 /** One event per tool-call phase (started/completed) — collapse onto the
  * call so a tool renders as a single row with its latest status. */
@@ -186,7 +191,7 @@ function AssistantBody({ text }: { text: string }): React.JSX.Element {
             }}
           />
         ) : (
-          <NText key={i} variant="body" color={colors.textPrimary}>
+          <NText key={i} selectable variant="body" color={colors.textPrimary}>
             {block.spans!.map((s, j) => (
               <NText
                 key={j}
@@ -268,6 +273,16 @@ function contextRefsOf(raw: unknown): ContextRef[] {
       typeof (r as ContextRef).kind === "string" &&
       typeof (r as ContextRef).id === "string",
   );
+}
+
+/** Retried runs, each pointing at the run that answers in its place. */
+type Retries = Record<string, string>;
+
+/** The run now standing in for `runId`: itself, unless it was retried. */
+function latestAttempt(retries: Retries, runId: string): string {
+  let id = runId;
+  while (retries[id]) id = retries[id]!;
+  return id;
 }
 
 export function CopilotScreen(): React.JSX.Element {
@@ -358,7 +373,13 @@ export function CopilotScreen(): React.JSX.Element {
     }
     return null;
   }, [messages]);
-  const liveRunId = pendingRunId ?? lastMessageRunId;
+  // A retry stores no new question, so the messages still name the old run
+  // until the new answer lands. Remembered here so leaving the chat and coming
+  // back still follows the retry.
+  const [retries, setRetries] = useState<Retries>({});
+  const liveRunId =
+    pendingRunId ??
+    (lastMessageRunId ? latestAttempt(retries, lastMessageRunId) : null);
   const run = useCopilotRun(liveRunId);
   const stream = useRunEvents(liveRunId);
   const cancelRun = useCancelRun(liveRunId);
@@ -394,6 +415,7 @@ export function CopilotScreen(): React.JSX.Element {
   const sendNow = (text: string) => {
     const message = text.trim();
     if (!message || send.isPending || createConversation.isPending) return;
+    if (retryInFlight.current) return;
     setSendError("");
     setDraft("");
     const attachment_ids = attachments.map((a) => a.id);
@@ -444,6 +466,40 @@ export function CopilotScreen(): React.JSX.Element {
       },
       onError: (error) => setSendError(queryError(error)),
     });
+  };
+
+  const [retrying, setRetrying] = useState(false);
+  const retryInFlight = useRef(false);
+  const openId = useRef(selectedId);
+  openId.current = selectedId;
+  /** Run the latest answer again. The new run streams in like a sent message. */
+  const retry = (runId: string) => {
+    const conversationId = selectedId;
+    if (!conversationId || retryInFlight.current || send.isPending) return;
+    retryInFlight.current = true;
+    setRetrying(true);
+    setSendError("");
+    const t = activeTenantId() ?? "default";
+    void copilotApi
+      .retryRun(runId)
+      .then(({ run: started }) => {
+        queryClient.setQueryData(workspaceKeys.copilotRun(started.id, t), {
+          run: started,
+        });
+        void queryClient.invalidateQueries({
+          queryKey: workspaceKeys.copilotConversation(conversationId, t),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: workspaceKeys.copilotConversations(t),
+        });
+        setRetries((previous) => ({ ...previous, [runId]: started.id }));
+        if (openId.current === conversationId) setPendingRunId(started.id);
+      })
+      .catch((error) => setSendError(queryError(error)))
+      .finally(() => {
+        retryInFlight.current = false;
+        setRetrying(false);
+      });
   };
 
   // Keyed off liveRunId — a fresh conversation must not inherit the
@@ -526,6 +582,34 @@ export function CopilotScreen(): React.JSX.Element {
   const activeTitle =
     items.find((i) => i.id === selectedId)?.title ?? "New conversation";
   const cancelled = run.data?.run?.status === "cancelled";
+  const failed = run.data?.run?.status === "failed";
+
+  const rateMessage = useMessageFeedback(selectedId);
+  const answers = messages.filter(
+    (m) => m.role === "assistant" && messageText(m.content),
+  );
+  const answeredRuns = new Set(answers.map((m) => m.run_id));
+  /** A retried answer stays out of the thread while its replacement runs and
+   * once that is stored. It comes back if the retry ends with nothing. */
+  const isReplaced = (runId: string | null): boolean => {
+    let next = runId ? retries[runId] : undefined;
+    while (next) {
+      if (answeredRuns.has(next)) return true;
+      if (next === liveRunId) return !failed && !cancelled;
+      next = retries[next];
+    }
+    return false;
+  };
+  const lastAnswerId = answers[answers.length - 1]?.id;
+  // The server retries chat questions only, never a run it started itself.
+  const retryableRunId =
+    liveRunId &&
+    !messages.some(
+      (m) => m.run_id === liveRunId && triggerMessageText(m.content),
+    )
+      ? liveRunId
+      : null;
+  const retryDisabled = retrying || busy || createConversation.isPending;
 
   return (
     <ScreenShell
@@ -632,6 +716,8 @@ export function CopilotScreen(): React.JSX.Element {
                   </NText>
                 );
               }
+              if (message.role === "assistant" && isReplaced(message.run_id))
+                return null;
               const text = messageText(message.content);
               const role = message.role === "user" ? "user" : "assistant";
               const refs =
@@ -676,6 +762,25 @@ export function CopilotScreen(): React.JSX.Element {
                         </View>
                       ))}
                     </View>
+                  ) : null}
+                  {message.role === "assistant" && text ? (
+                    <ReplyActions
+                      text={text}
+                      title={activeTitle}
+                      rating={
+                        conversation.data?.feedback?.[message.id]?.rating ??
+                        null
+                      }
+                      onRate={(rating) => rateMessage(message.id, rating)}
+                      onRetry={
+                        run.data?.run?.status === "completed" &&
+                        message.id === lastAnswerId &&
+                        message.run_id === retryableRunId
+                          ? () => retry(retryableRunId!)
+                          : undefined
+                      }
+                      retryDisabled={retryDisabled}
+                    />
                   ) : null}
                 </View>
               );
@@ -727,10 +832,16 @@ export function CopilotScreen(): React.JSX.Element {
                 Stopped before it changed anything — nothing was posted.
               </CopilotMessage>
             ) : null}
-            {run.data?.run?.status === "failed" ? (
+            {failed ? (
               <CopilotMessage role="assistant">
-                {`Copilot couldn't finish this run — ${runErrorText(run.data.run.error)}`}
+                {`Copilot couldn't finish this run — ${runErrorText(run.data?.run?.error)}`}
               </CopilotMessage>
+            ) : null}
+            {(failed || cancelled) && retryableRunId ? (
+              <RecoveryActions
+                onRetry={() => retry(retryableRunId)}
+                disabled={retryDisabled}
+              />
             ) : null}
             {stream.error ? (
               <EmptyState

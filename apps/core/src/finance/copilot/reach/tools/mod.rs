@@ -1,13 +1,18 @@
-//! The reach tools (spec `design-2b.md` section 8): chat-only, non-posting, no
-//! money movement. Each needs a person's click under both shipped presets; ALLOW
-//! only matters for a policy set the owner writes, except `memory.remember`,
-//! which is `Review::Always` and so always needs a person.
+//! The reach tools (spec `design-2b.md` section 8): chat tools, no money
+//! movement. The three drafting and dispute tools follow the workspace policy;
+//! every other one is `Review::Always` and so always needs a person, including
+//! the everyday actions that post to the books (ADR-0011, 8 December 2026).
 
+pub mod apply;
 pub mod bank;
 pub mod common;
 pub mod dispute;
 pub mod draft;
+pub mod edits;
+pub mod entries;
+pub mod everyday;
 pub mod expenses_payables;
+pub mod issuing;
 pub mod memory_remember;
 pub mod orders_flow;
 pub mod party;
@@ -16,10 +21,14 @@ pub mod review_flow;
 pub mod sales;
 pub mod submissions;
 
+pub use apply::PAYMENTS_APPLY;
 pub use bank::BANK_OPEN_ACCOUNT;
 pub use dispute::AR_DISPUTE_ITEM;
 pub use draft::{AP_DRAFT_BILL, AR_DRAFT_INVOICE};
+pub use edits::{CATALOG_UPDATE_ITEM, PARTY_UPDATE};
+pub use entries::{BANK_CATEGORIZE_LINE, PURCHASES_RECORD_EXPENSE};
 pub use expenses_payables::{EXPENSES_REGISTER_CLAIM, PAYABLES_REGISTER_BILL};
+pub use issuing::{AR_ISSUE_INVOICE, PAYABLES_POST_BILL};
 pub use memory_remember::MEMORY_REMEMBER;
 pub use orders_flow::{
     PROCUREMENT_SUBMIT_ORDER, PROCUREMENT_SUBMIT_REQUISITION, SALES_INVOICE_ORDER,
@@ -35,7 +44,7 @@ mod tests {
     use super::super::gate::{check, ReachBinding};
     use super::super::grants::GRANTS;
     use super::super::registry::all_tools;
-    use super::super::tool::{ReachTool, Undo};
+    use super::super::tool::{ReachTool, Review, Undo};
     use super::*;
     use crate::copilot::conversations::types::RunMode;
     use proptest::prelude::*;
@@ -88,6 +97,54 @@ mod tests {
                 assert_ne!(op, tool.op(), "{}", tool.name());
             }
         }
+    }
+
+    /// A write the activity log cannot undo says so in its own words, and only
+    /// a write a person always approves may be one.
+    #[test]
+    fn a_manual_undo_is_only_for_a_write_a_person_always_approves() {
+        for tool in all_tools() {
+            if let Undo::Manual(sentence) = tool.undo() {
+                assert_eq!(tool.review(), Review::Always, "{}", tool.name());
+                assert!(!sentence.trim().is_empty(), "{}", tool.name());
+            }
+        }
+    }
+
+    /// The everyday actions are chat tools of the general profile alone: no
+    /// desk profile, and so no triggered run, is ever offered one.
+    #[test]
+    fn everyday_actions_always_need_a_person_and_stay_in_chat() {
+        let names: Vec<&str> = all_tools()
+            .iter()
+            .filter(|t| t.groups().contains(&"everyday"))
+            .map(|t| {
+                assert_eq!(t.review(), Review::Always, "{}", t.name());
+                assert_eq!(t.groups(), ["everyday"], "{}", t.name());
+                for g in GRANTS {
+                    assert_eq!(
+                        g.groups.contains(&"everyday"),
+                        g.profile_id == "agent.copilot"
+                    );
+                }
+                for cap in t.caps_all() {
+                    assert!(!matches!(*cap, "entity:manage" | "policy:manage"));
+                }
+                t.name()
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "ar.issue_invoice",
+                "payables.post_bill",
+                "purchases.record_expense",
+                "bank.categorize_line",
+                "payments.apply_to_open_items",
+                "party.update_details",
+                "catalog.update_item",
+            ]
+        );
     }
 
     #[test]

@@ -1283,3 +1283,239 @@ async fn read_queries_are_valid_and_correct_against_the_real_schema() {
     conn.rollback().await.unwrap();
     db.finish().await;
 }
+
+/// A value of the kind Copilot is told a read input takes.
+fn sample_input(name: &str, kind: &str, values: &[&str], t: &Tenant) -> serde_json::Value {
+    use serde_json::{json, Value};
+    let id = match name {
+        "book_id" => t.book_id,
+        "entity_id" => t.entity_id,
+        _ => Uuid::new_v4(),
+    };
+    match kind {
+        "uuid" => json!(id.to_string()),
+        "date" => json!("2026-12-08"),
+        "datetime" => json!("2026-12-08T00:00:00+00:00"),
+        "int" => json!(1),
+        "bool" => json!(true),
+        "decimal" => json!("1.0000"),
+        "enum" => values.first().map_or(Value::Null, |v| json!(v)),
+        "list" => json!([id.to_string()]),
+        "json" => json!({}),
+        _ if name.contains("currency") => json!("INR"),
+        _ if name == "start" || name == "end" => json!("2026-12-08"),
+        _ => json!("x"),
+    }
+}
+
+/// Every read Copilot can list is callable from its published description: no
+/// input is refused for a shape it was never told, and no query breaks on the
+/// real schema. A refusal for the made-up id or value itself is fine.
+#[tokio::test]
+async fn every_copilot_read_accepts_the_inputs_it_describes() {
+    use core_lib::copilot::read_registry as reads;
+    use serde_json::{json, Map, Value};
+
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let t = setup_tenant(&db).await;
+    const SHAPE: &[&str] = &[
+        "missing_required",
+        "expected_",
+        "unknown_variant",
+        "malformed",
+        "invalid_uuid",
+        "invalid_date",
+        "invalid_datetime",
+    ];
+    let mut broken = Vec::new();
+    let mut refused: std::collections::BTreeMap<String, usize> = Default::default();
+    for read in reads::catalog() {
+        let mut params = Map::new();
+        for p in read.params.iter().filter(|p| p.required) {
+            let fields = reads::fields_of(read.name, p.name);
+            let value = if p.name == "rows" {
+                json!([{"row": 1, "name": "x", "roles": ["CUSTOMER"]}])
+            } else if fields.is_empty() {
+                sample_input(p.name, p.kind, reads::values_of(read.name, p.name), &t)
+            } else {
+                // The page size is left out on purpose: it is filled in.
+                Value::Object(
+                    fields
+                        .iter()
+                        .filter(|f| f.required && f.name != "limit")
+                        .map(|f| {
+                            (
+                                f.name.to_string(),
+                                sample_input(f.name, f.kind, f.values, &t),
+                            )
+                        })
+                        .collect(),
+                )
+            };
+            params.insert(p.name.to_string(), value);
+        }
+        if let Err(failure) = reads::run(&db.registry, &t.ctx, read.name, params.clone()).await {
+            let shape = SHAPE.iter().any(|s| failure.reason.contains(s));
+            let server = matches!(
+                failure.code.as_str(),
+                "INTERNAL" | "DEPENDENCY_UNAVAILABLE" | "unknown_read"
+            );
+            if shape || server {
+                broken.push(format!(
+                    "{}: {failure} with {}",
+                    read.name,
+                    Value::Object(params)
+                ));
+            } else {
+                let who = if failure.code == "RESOURCE_NOT_FOUND" {
+                    String::new()
+                } else {
+                    format!("{} ", read.name)
+                };
+                *refused
+                    .entry(format!("{who}{}: {}", failure.code, failure.reason))
+                    .or_default() += 1;
+            }
+        }
+    }
+    println!(
+        "{} reads run; refusals of made-up values:",
+        reads::catalog().len()
+    );
+    for (reason, count) in &refused {
+        println!("  {count} × {reason}");
+    }
+    assert!(
+        broken.is_empty(),
+        "{} reads Copilot cannot call as described:\n{}",
+        broken.len(),
+        broken.join("\n")
+    );
+
+    // The calls Copilot really made, which were refused before.
+    for (name, params) in [
+        (
+            "reporting.ar_aging",
+            json!({"spec": {"as_of": "2026-12-08"}}),
+        ),
+        ("reporting.ar_aging", json!({"as_of": "2026-12-08"})),
+        ("receivables.list_open_items", json!({"filter": {}})),
+        ("receivables.list_open_items", json!({})),
+        (
+            "payables.list_open_items",
+            json!({"filter": {"limit": "20"}}),
+        ),
+        (
+            "commercial.list_with_status",
+            json!({"kind": "INVOICE", "status": "OVERDUE"}),
+        ),
+    ] {
+        let Value::Object(params) = params else {
+            unreachable!()
+        };
+        let shown = Value::Object(params.clone());
+        reads::run(&db.registry, &t.ctx, name, params)
+            .await
+            .unwrap_or_else(|e| panic!("{name} {shown}: {e}"));
+    }
+}
+
+/// The same for Copilot's own read tools: arguments built from each tool's
+/// published JSON Schema are accepted, and none breaks on the real schema.
+#[tokio::test]
+async fn every_copilot_read_tool_accepts_the_arguments_its_schema_asks_for() {
+    use core_lib::copilot::conversations::types::ToolEffect;
+    use core_lib::copilot::tools::{self, ToolError};
+    use serde_json::{json, Map, Value};
+
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let t = setup_tenant(&db).await;
+    let row = db
+        .registry
+        .catalog
+        .query_one(Statement::from_string(
+            DatabaseBackend::Postgres,
+            format!(
+                "SELECT t.id::text AS tenant, a.user_id::text AS owner \
+                 FROM global_catalog.tenants t \
+                 JOIN global_catalog.tenant_assignments a ON a.tenant_id = t.id \
+                 WHERE t.target_schema_name = '{}'",
+                t.schema
+            ),
+        ))
+        .await
+        .unwrap()
+        .expect("the tenant");
+    let ctx = core_lib::auth::TenantContext {
+        user_id: row.try_get("", "owner").unwrap(),
+        tenant_id: row.try_get("", "tenant").unwrap(),
+        schema_name: t.schema.clone(),
+        scopes: OWNER_SCOPES.iter().map(|s| s.to_string()).collect(),
+    };
+    // These leave the machine; their own tests cover them.
+    const NETWORK: &[&str] = &["web_search", "web_fetch", "exchange_rate"];
+    let mut broken = Vec::new();
+    let mut ran = 0;
+    for spec in tools::tool_specs() {
+        if spec.effect != ToolEffect::ReadOnly || NETWORK.contains(&spec.name) {
+            continue;
+        }
+        ran += 1;
+        let mut args = Map::new();
+        for name in spec.parameters["required"].as_array().into_iter().flatten() {
+            let name = name.as_str().unwrap();
+            let schema = &spec.parameters["properties"][name];
+            let value = match (schema["enum"].get(0), schema["type"].as_str()) {
+                (Some(first), _) => first.clone(),
+                (None, Some("integer" | "number")) => json!(1),
+                (None, Some("boolean")) => json!(true),
+                (None, Some("array")) => json!([]),
+                (None, Some("object")) => json!({}),
+                _ if name.ends_with("_id") || name == "id" => json!(Uuid::new_v4().to_string()),
+                _ if ["as_of", "from", "to", "start", "end", "on"].contains(&name)
+                    || name.contains("date") =>
+                {
+                    json!("2026-12-08")
+                }
+                _ if name.contains("currency") => json!("INR"),
+                _ if name == "read" => json!("reporting.trial_balance"),
+                _ => json!("x"),
+            };
+            args.insert(name.to_string(), value);
+        }
+        let args = Value::Object(args);
+        match tools::invoke(&db.registry, &ctx, spec.name, args.clone(), None, None).await {
+            Ok(done) if done.invoked => {}
+            Ok(done) => broken.push(format!(
+                "{}: the owner is refused scope {:?}",
+                spec.name, done.denied_scope
+            )),
+            Err(e) => {
+                let text = e.to_string();
+                let shape = [
+                    "missing field",
+                    "unknown field",
+                    "invalid type",
+                    "is required",
+                ]
+                .iter()
+                .any(|s| text.contains(s));
+                let server = matches!(e, ToolError::AuditUnavailable(_))
+                    || ["db error", "database", "sql", "syntax error", "column"]
+                        .iter()
+                        .any(|s| text.to_ascii_lowercase().contains(s));
+                if shape || server {
+                    broken.push(format!("{}: {text} with {args}", spec.name));
+                } else {
+                    println!("  {}: {text} with {args}", spec.name);
+                }
+            }
+        }
+    }
+    println!("{ran} read tools run");
+    assert!(broken.is_empty(), "{}", broken.join("\n"));
+}

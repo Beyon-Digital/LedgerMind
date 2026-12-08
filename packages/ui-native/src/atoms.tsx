@@ -37,6 +37,7 @@ import {
   haptic,
   springTo,
   useReducedMotion,
+  type SpringName,
 } from "./motion";
 import { SuccessMark } from "./success-mark";
 import { useTheme } from "./theme";
@@ -64,11 +65,14 @@ export function NIcon({
   name,
   size = 18,
   color,
+  filled = false,
   style,
 }: {
   name: IconName;
   size?: number;
   color?: string;
+  /** Draw the closed shapes solid: the pressed form of a toggle. */
+  filled?: boolean;
   style?: StyleProp<ViewStyle>;
 }): React.JSX.Element {
   const { colors } = useTheme();
@@ -86,6 +90,7 @@ export function NIcon({
         <Path
           key={`s${i}`}
           d={v.d}
+          fill={filled ? resolved : undefined}
           stroke={resolved}
           strokeWidth={v.strokeWidth ?? 1.7}
           strokeLinecap="round"
@@ -301,6 +306,10 @@ export interface NIconButtonProps
   size?: number;
   variant?: "default" | "ghost";
   color?: string;
+  /** Solid glyph, for a toggle that is on. Set `accessibilityState` too. */
+  filled?: boolean;
+  /** The press release; `snappy` on error and destructive steps. */
+  release?: SpringName;
   style?: StyleProp<ViewStyle>;
 }
 
@@ -309,6 +318,7 @@ export function IconButton({
   size = 36,
   variant = "default",
   color,
+  filled,
   disabled,
   style,
   ...props
@@ -333,7 +343,12 @@ export function IconButton({
       ]}
       {...props}
     >
-      <NIcon name={icon} size={16} color={color ?? colors.textSecondary} />
+      <NIcon
+        name={icon}
+        size={16}
+        color={color ?? colors.textSecondary}
+        filled={filled}
+      />
     </PressableScale>
   );
 }

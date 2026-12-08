@@ -284,6 +284,13 @@ pub fn operation_words(op: &str) -> String {
         documents::OP_DRAFT => "Draft an invoice or bill".to_string(),
         receivables::OP_DISPUTE => "Mark an invoice as disputed".to_string(),
         PRIVATE_NOTE_OP => "Save a note".to_string(),
+        "commercial.document.issue" => "Issue an invoice".to_string(),
+        "payables.bill.post" => "Post an approved supplier bill".to_string(),
+        "purchases.expense.record" => "Record an expense already paid".to_string(),
+        "banking.line.categorize" => "Categorise a bank line".to_string(),
+        "payments.unapplied.apply" => "Apply a payment to what is owed".to_string(),
+        "commercial.party.update" => "Edit a customer or vendor".to_string(),
+        "commercial.catalog.upsert" => "Edit an item or its price".to_string(),
         other => humanize(other),
     }
 }

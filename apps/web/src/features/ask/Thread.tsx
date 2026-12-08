@@ -2,7 +2,7 @@
 //! reply as plain prose, tool calls as closed one-line steps.
 
 import type { KeyboardEvent } from "react";
-import { CircleAlert, CircleStop, FileText, Sparkle } from "lucide-react";
+import { CircleAlert, CircleStop, FileText, Pencil, RotateCcw, Sparkle } from "lucide-react";
 import {
   Attachment,
   AttachmentDescription,
@@ -37,7 +37,7 @@ import { Button } from "@finops/ui/primitives";
 import { formatBytes } from "./attachmentRules";
 import type { CopilotProposal, FeedbackRating, MessageFeedback } from "../../lib/copilot-api";
 import { creditsCaption } from "./creditWords";
-import { ReplyActions } from "./ReplyActions";
+import { ICON_BUTTON, ReplyActions } from "./ReplyActions";
 import { ReportBlock } from "./ReportBlock";
 import type { ThreadEntry, ThreadStep } from "./thread-model";
 
@@ -120,16 +120,24 @@ function Entry({
   onResend,
   renderProposal,
   actions,
-  retryable,
+  latest,
+  busy,
 }: {
   entry: ThreadEntry;
   onResend?: () => void;
   renderProposal?: (proposal: CopilotProposal) => React.ReactNode;
   actions?: ReplyActionsConfig;
-  /** This is the thread's last answer and nothing is running. */
-  retryable: boolean;
+  /** This is the thread's last answer. */
+  latest: boolean;
+  /** A run is going. */
+  busy: boolean;
 }): React.JSX.Element {
   const state = entry.kind === "assistant" ? entry.state : "complete";
+  // Only the last answer can be run again, whether it finished, failed or was stopped.
+  const runId = entry.kind === "assistant" ? entry.runId : undefined;
+  const retry =
+    latest && !busy && runId && actions?.onRetry ? () => actions.onRetry?.(runId) : undefined;
+  const resend = state === "failed" ? onResend : undefined;
   return (
     <article
       aria-label={`${WHO[entry.kind]} message, ${state}`}
@@ -199,10 +207,34 @@ function Entry({
             {entry.sources.length > 0 ? (
               <MessageFooter>Sources: {entry.sources.join(", ")}</MessageFooter>
             ) : null}
-            {entry.state === "failed" && onResend ? (
-              <Button size="compact" onClick={onResend}>
-                Edit and resend
-              </Button>
+            {(entry.state === "failed" || entry.state === "stopped") && (retry || resend) ? (
+              <div className="flex items-center gap-1">
+                {retry ? (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className={ICON_BUTTON}
+                    aria-label="Retry"
+                    title="Retry"
+                    disabled={actions?.retryDisabled}
+                    onClick={retry}
+                  >
+                    <RotateCcw aria-hidden="true" />
+                  </Button>
+                ) : null}
+                {resend ? (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className={ICON_BUTTON}
+                    aria-label="Edit and resend"
+                    title="Edit and resend"
+                    onClick={resend}
+                  >
+                    <Pencil aria-hidden="true" />
+                  </Button>
+                ) : null}
+              </div>
             ) : null}
             {entry.state === "complete" && entry.text ? (
               <>
@@ -215,12 +247,9 @@ function Entry({
                     entry.messageId ? (actions?.feedback?.[entry.messageId]?.rating ?? null) : null
                   }
                   onRate={actions?.onRate}
-                  onRetry={
-                    retryable && entry.runId && actions?.onRetry
-                      ? () => actions.onRetry?.(entry.runId!)
-                      : undefined
-                  }
+                  onRetry={retry}
                   retryDisabled={actions?.retryDisabled}
+                  latest={latest}
                 />
                 {creditsCaption(entry.credits) ? (
                   <MessageFooter className="tabular-nums">
@@ -299,7 +328,8 @@ export function Thread({
                   onResend={entry.id === lastId ? onResend : undefined}
                   renderProposal={renderProposal}
                   actions={actions}
-                  retryable={!busy && entry.id === lastAnswerId}
+                  latest={entry.id === lastAnswerId}
+                  busy={busy}
                 />
               </MessageScrollerItem>
             ))}
