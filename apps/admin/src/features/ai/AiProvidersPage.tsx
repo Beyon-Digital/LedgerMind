@@ -1,4 +1,4 @@
-import { type ComponentProps, useState } from "react";
+import { type ComponentProps, useEffect, useRef, useState } from "react";
 
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
@@ -34,6 +34,7 @@ import { sentenceCase } from "@/lib/format";
 import { useAiPresets, useProviderMutations, useProviders } from "@/lib/queries";
 import type { Provider, ProviderTestResult } from "@/lib/types";
 
+import { providerMessage } from "./provider-message";
 import { ProviderCards } from "./ProviderCards";
 import { ProviderDialog } from "./ProviderDialog";
 import { KIND_LABEL, WIRE_API_LABEL, isLocalEndpoint, pricingSummary, wireApiOf } from "./presets";
@@ -69,6 +70,11 @@ export function AiProvidersPage() {
   const [actionError, setActionError] = useState<unknown>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
   const rows = query.data?.items ?? [];
+  // The result sits above the list, which may be scrolled away from it.
+  const report = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (outcome) report.current?.scrollIntoView?.({ block: "nearest" });
+  }, [outcome]);
   const close = () => {
     setDialog(null);
     setDefault.reset();
@@ -270,7 +276,7 @@ export function AiProvidersPage() {
           />
         }
       />
-      <div role="status" aria-live="polite">
+      <div role="status" aria-live="polite" ref={report}>
         {outcome ? (
           outcome.error ? (
             <ErrorNotice error={outcome.error} title={`Test of ${outcome.provider.label} failed`} />
@@ -278,7 +284,7 @@ export function AiProvidersPage() {
             <Banner
               status={outcome.result.ok ? "success" : "error"}
               title={`${outcome.provider.label}: ${outcome.result.ok ? "connection ok" : "connection failed"}, ${outcome.result.latency_ms} ms`}
-              description={outcome.result.detail}
+              description={providerMessage(outcome.result.detail)}
               isDismissable
               onDismiss={() => setOutcome(null)}
               collapsible={false}

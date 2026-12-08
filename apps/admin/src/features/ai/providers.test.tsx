@@ -118,6 +118,26 @@ describe("AI providers", () => {
     expect(screen.getByText("401 from provider: invalid credentials")).toBeInTheDocument();
   });
 
+  it("says why a provider refused, once, in the provider's own words", async () => {
+    const backend = createFakeBackend();
+    const original = backend.handle;
+    const detail =
+      'HttpError: Invalid status code 400 Bad Request with message: {"type":"error","error":{"type":"invalid_request_error","message":"`temperature` is deprecated for this model."},"request_id":"req_1"}';
+    backend.handle = (method, target, body, bearer) =>
+      target.endsWith("/test")
+        ? { status: 200, body: { ok: false, latency_ms: 435, detail } }
+        : original(method, target, body, bearer);
+    renderApp({ backend, path: "/ai-providers" });
+    const row = (await screen.findByText("Azure OpenAI production")).closest("li") as HTMLElement;
+    await userEvent.click(within(row).getByRole("button", { name: "Test connection" }));
+    expect(
+      await screen.findByText("`temperature` is deprecated for this model. (400)"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/request_id/)).not.toBeInTheDocument();
+    // The banner is the only report: no second, pop-up one.
+    expect(screen.queryByText(/Connection test failed/)).not.toBeInTheDocument();
+  });
+
   it("sets the default only after confirmation, and only for enabled providers", async () => {
     const backend = createFakeBackend();
     renderApp({ backend, path: "/ai-providers" });

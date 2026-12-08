@@ -347,15 +347,8 @@ export function useProviderMutations() {
     }),
     test: useMutation({
       mutationFn: (id: string) => adminApi.testProvider(id),
-      meta: {
-        toast: {
-          success: (data) =>
-            (data as { ok: boolean }).ok
-              ? "Connection test passed"
-              : { error: "Connection test failed. Open the provider for details." },
-          failure: "Could not run the connection test",
-        },
-      },
+      // The page reports the result itself; a toast would say it twice.
+      meta: { inlineError: true },
     }),
     remove: useMutation({
       mutationFn: (id: string) => adminApi.deleteProvider(id),
