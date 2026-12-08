@@ -6,24 +6,31 @@ import React from "react";
 import { View } from "react-native";
 import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
-import { formatAmount, scaledMoney } from "@finops/api-client";
+import { formatAmount, moneyShare, scaledMoney } from "@finops/api-client";
 import {
   CashFlowCard,
-  Kv,
   ListRow,
   MoneyText,
-  NIcon,
+  MonthBars,
   NText,
+  SplitBar,
   useTheme,
+  type SplitTone,
 } from "@finops/ui-native";
 
 import { afterBook } from "../../lib/after-book";
 import { usePrimaryBook } from "../../lib/finance";
 import { stale, workspaceKeys } from "../../lib/query";
-import { cashFlowMonthly, incomeStatementMonthly } from "../../lib/standard";
+import {
+  cashFlowMonthly,
+  incomeStatementMonthly,
+  type DisplayStatus,
+  type IncomeMonth,
+  type StatusTotal,
+} from "../../lib/standard";
 import { useBankSummaries } from "../../lib/standard-hooks";
+import { useStatusTotals } from "../../lib/today-hooks";
 import { useActiveTenant } from "../../lib/ui-hooks";
-import { getMoneySnapshot, type MoneyFigure } from "../money/api";
 import { DashboardCard } from "./DashboardCard";
 
 const CASH_MONTHS = 6;
@@ -87,106 +94,96 @@ export function BankCard(): React.JSX.Element {
   );
 }
 
-function useSnapshot() {
-  const tenant = useActiveTenant();
-  const book = usePrimaryBook();
-  const bookId = book.data ?? null;
-  const snapshot = useQuery({
-    queryKey: [...workspaceKeys.books(tenant), "money-snapshot", bookId],
-    staleTime: stale.overview,
-    enabled: bookId != null,
-    queryFn: ({ signal }) => getMoneySnapshot(bookId, null, { signal }),
-  });
-  return {
-    figures: snapshot.data?.figures ?? [],
-    loading: book.isLoading || snapshot.isLoading,
-    failed: book.isError || snapshot.isError,
-    retry: () => void (book.isError ? book.refetch?.() : snapshot.refetch()),
-  };
-}
+const OWED: {
+  bucket: DisplayStatus;
+  name: string;
+  tone: SplitTone;
+}[] = [
+  { bucket: "OVERDUE", name: "Overdue", tone: "danger" },
+  { bucket: "AWAITING_PAYMENT", name: "Not due yet", tone: "strong" },
+  { bucket: "AWAITING_APPROVAL", name: "To approve", tone: "muted" },
+  { bucket: "DRAFT", name: "Draft", tone: "muted" },
+];
 
-const owing = (figures: MoneyFigure[], key: string): MoneyFigure[] =>
-  figures.filter((f) => f.key === key && scaledMoney(f.amount) !== 0n);
-
+/** One bar per currency: amounts in different currencies are never added. */
 function Owed({
-  figures,
-  outstanding,
-  overdue,
+  rows,
   none,
 }: {
-  figures: MoneyFigure[];
-  outstanding: string;
-  overdue: string;
+  rows: StatusTotal[];
   none: string;
 }): React.JSX.Element {
-  const { colors } = useTheme();
-  const total = owing(figures, outstanding);
-  const late = owing(figures, overdue);
-  if (total.length === 0) return <Quiet>{none}</Quiet>;
+  const live = rows.filter(
+    (row) => row.count > 0 && OWED.some((part) => part.bucket === row.bucket),
+  );
+  if (live.length === 0) return <Quiet>{none}</Quiet>;
   return (
-    <View style={{ gap: 4 }}>
-      {total.map((f) => (
-        <MoneyText
-          key={f.currency}
-          variant="title"
-          amount={formatAmount(f.amount, f.currency)}
-        />
-      ))}
-      {late.map((f) => (
-        <View
-          key={f.currency}
-          style={{ flexDirection: "row", gap: 6, alignItems: "center" }}
-        >
-          <NIcon name="warning" size={14} color={colors.dangerDefault} />
-          <NText variant="small" color={colors.dangerDefault}>
-            {`Overdue ${formatAmount(f.amount, f.currency)}`}
-          </NText>
-        </View>
-      ))}
+    <View style={{ gap: 16 }}>
+      {[...new Set(live.map((row) => row.currency))].map((currency) => {
+        const mine = live.filter((row) => row.currency === currency);
+        const whole = mine.reduce(
+          (sum, row) => sum + scaledMoney(row.total),
+          0n,
+        );
+        return (
+          <SplitBar
+            key={currency}
+            segments={OWED.flatMap((part) => {
+              const row = mine.find((r) => r.bucket === part.bucket);
+              if (!row) return [];
+              return [
+                {
+                  key: part.bucket,
+                  name: `${part.name} · ${row.count}`,
+                  share:
+                    whole > 0n
+                      ? Number((scaledMoney(row.total) * 1000n) / whole) / 1000
+                      : 0,
+                  text: formatAmount(row.total, currency),
+                  tone: part.tone,
+                },
+              ];
+            })}
+          />
+        );
+      })}
     </View>
   );
 }
 
 export function OwedCards(): React.JSX.Element {
   const router = useRouter();
-  const state = useSnapshot();
+  const invoices = useStatusTotals("INVOICE");
+  const bills = useStatusTotals("BILL");
   return (
     <>
       <DashboardCard
         icon="money-in"
         title="Invoices owed to you"
-        loading={state.loading}
-        failed={state.failed}
-        onRetry={state.retry}
+        loading={invoices.isLoading}
+        failed={invoices.isError}
+        onRetry={() => void invoices.refetch()}
         openLabel="View invoices"
         onOpen={() => router.push("/money/incoming" as never)}
       >
-        <Owed
-          figures={state.figures}
-          outstanding="ar_outstanding"
-          overdue="ar_overdue"
-          none="Nothing owed to you"
-        />
+        <Owed rows={invoices.data ?? []} none="Nothing owed to you" />
       </DashboardCard>
       <DashboardCard
         icon="money-out"
         title="Bills to pay"
-        loading={state.loading}
-        failed={state.failed}
-        onRetry={state.retry}
+        loading={bills.isLoading}
+        failed={bills.isError}
+        onRetry={() => void bills.refetch()}
         openLabel="View bills"
         onOpen={() => router.push("/money/bills" as never)}
       >
-        <Owed
-          figures={state.figures}
-          outstanding="ap_outstanding"
-          overdue="ap_overdue"
-          none="Nothing to pay"
-        />
+        <Owed rows={bills.data ?? []} none="Nothing to pay" />
       </DashboardCard>
     </>
   );
 }
+
+const PROFIT_MONTHS = 6;
 
 export function ProfitCard(): React.JSX.Element {
   const router = useRouter();
@@ -197,50 +194,71 @@ export function ProfitCard(): React.JSX.Element {
     queryKey: [...workspaceKeys.reports(tenant), "income-monthly", bookId],
     staleTime: stale.overview,
     enabled: book.data !== undefined,
-    queryFn: ({ signal }) => incomeStatementMonthly(1, bookId, { signal }),
+    queryFn: ({ signal }) =>
+      incomeStatementMonthly(PROFIT_MONTHS, bookId, { signal }),
   });
   const income = afterBook(book, read);
   const rows = income.data ?? [];
+  const moved = rows.some((row) => scaledMoney(row.net_profit) !== 0n);
   return (
     <DashboardCard
       icon="reports"
       title="Profit and loss"
-      subtitle={rows[0] ? monthWords(rows[0].month) : "This month"}
+      subtitle={`Last ${PROFIT_MONTHS} months`}
       loading={income.isLoading}
       failed={income.isError}
       onRetry={() => void income.refetch()}
       openLabel="View reports"
       onOpen={() => router.push("/reports" as never)}
     >
-      {rows.length === 0 ? (
-        <Quiet>No income or expenses this month</Quiet>
-      ) : null}
-      {rows.map((row) => (
-        <View key={row.currency}>
-          <Kv
-            label="Income"
-            value={
-              <MoneyText amount={formatAmount(row.income, row.currency)} />
-            }
+      {!moved ? <Quiet>No profit or loss yet</Quiet> : null}
+      {(moved ? [...new Set(rows.map((row) => row.currency))] : []).map(
+        (currency) => (
+          <ProfitChart
+            key={currency}
+            rows={rows.filter((row) => row.currency === currency)}
           />
-          <Kv
-            label="Expenses"
-            value={
-              <MoneyText amount={formatAmount(row.expense, row.currency)} />
-            }
-          />
-          <Kv
-            label="Net profit"
-            value={
-              <MoneyText
-                variant="strong"
-                amount={formatAmount(row.net_profit, row.currency)}
-              />
-            }
-          />
-        </View>
-      ))}
+        ),
+      )}
     </DashboardCard>
+  );
+}
+
+/** The latest month's figure, large, over its months. */
+function ProfitChart({ rows }: { rows: IncomeMonth[] }): React.JSX.Element {
+  const { colors } = useTheme();
+  const latest = rows[rows.length - 1]!;
+  const loss = scaledMoney(latest.net_profit) < 0n;
+  const largest = rows.reduce(
+    (best, row) =>
+      moneyShare(row.net_profit, best) >= 1 ? row.net_profit : best,
+    latest.net_profit,
+  );
+  return (
+    <View style={{ gap: 14 }}>
+      <View>
+        <MoneyText
+          variant="display"
+          color={loss ? colors.dangerDefault : colors.textPrimary}
+          amount={formatAmount(latest.net_profit, latest.currency)}
+        />
+        <NText variant="small" color={colors.textSecondary}>
+          {`Net ${loss ? "loss" : "profit"} · ${monthWords(latest.month)}`}
+        </NText>
+      </View>
+      <MonthBars
+        bars={rows.map((row) => {
+          const negative = scaledMoney(row.net_profit) < 0n;
+          return {
+            key: row.month,
+            month: monthWords(row.month).split(" ")[0]!,
+            share: moneyShare(row.net_profit, largest),
+            negative,
+            words: `${monthWords(row.month)}: ${negative ? "loss" : "profit"} ${formatAmount(row.net_profit, row.currency)}`,
+          };
+        })}
+      />
+    </View>
   );
 }
 

@@ -3,16 +3,15 @@ import React from "react";
 import { ScreenShell } from "../../components/shell";
 import { ComingUp } from "./ComingUp";
 import { BankCard, CashFlow, OwedCards, ProfitCard } from "./MoneyCards";
-import { NeedsYou } from "./NeedsYou";
+import { TodayCard } from "./TodayCard";
 
-/** Home — a fixed dashboard, the same for everyone (requirements 2.1, 2.2):
- * what needs you, the bank accounts, what you are owed and what you owe, profit
- * and loss, cash in and out, and what is coming up. Done for you is the Inbox's
- * second tab. */
+/** Home — a fixed dashboard, the same for everyone (ADR-0017): today's ring,
+ * the bank accounts, what you are owed and what you owe, profit and loss, cash
+ * in and out, and what is coming up. The rows that need you are the Inbox's. */
 export function HomeScreen(): React.JSX.Element {
   return (
     <ScreenShell route="/home" title="Home">
-      <NeedsYou />
+      <TodayCard />
       <BankCard />
       <OwedCards />
       <ProfitCard />

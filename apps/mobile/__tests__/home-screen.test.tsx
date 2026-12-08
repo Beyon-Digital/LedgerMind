@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, screen, waitFor } from "@testing-library/react-native";
+import { fireEvent, screen } from "@testing-library/react-native";
 import fc from "fast-check";
 import {
   financeV2Api,
@@ -12,8 +12,8 @@ import {
   bankAccountSummaries,
   cashFlowMonthly,
   incomeStatementMonthly,
+  statusTotals,
 } from "../src/lib/standard";
-import { getMoneySnapshot } from "../src/screens/money/api";
 import { ComingRow } from "../src/screens/home/ComingUp";
 import { DoneRow } from "../src/screens/home/DoneForYou";
 import { HomeScreen } from "../src/screens/home/HomeScreen";
@@ -41,8 +41,8 @@ jest.mock("../src/lib/standard", () => ({
   bankAccountSummaries: jest.fn(),
   cashFlowMonthly: jest.fn(),
   incomeStatementMonthly: jest.fn(),
+  statusTotals: jest.fn(),
 }));
-jest.mock("../src/screens/money/api", () => ({ getMoneySnapshot: jest.fn() }));
 jest.mock("../src/lib/finance", () => ({
   usePrimaryBook: () => ({
     data: "book-1",
@@ -64,12 +64,30 @@ interface World {
   coming?: ComingUpItem[];
 }
 
-const FIGURES = [
-  { key: "ar_outstanding", currency: "INR", amount: "1234.5000" },
-  { key: "ar_overdue", currency: "INR", amount: "200.0000" },
-  { key: "ap_outstanding", currency: "INR", amount: "900.2500" },
-  { key: "ap_overdue", currency: "INR", amount: "0.0000" },
-];
+const TOTALS = {
+  INVOICE: [
+    {
+      currency: "INR",
+      bucket: "OVERDUE" as const,
+      count: 2,
+      total: "200.0000",
+    },
+    {
+      currency: "INR",
+      bucket: "AWAITING_PAYMENT" as const,
+      count: 1,
+      total: "1234.5000",
+    },
+  ],
+  BILL: [
+    {
+      currency: "INR",
+      bucket: "AWAITING_PAYMENT" as const,
+      count: 1,
+      total: "900.2500",
+    },
+  ],
+};
 
 function server(world: World = {}) {
   const needs = world.needs ?? [];
@@ -85,10 +103,7 @@ function server(world: World = {}) {
     count: (world.coming ?? []).length,
     items: world.coming ?? [],
   }));
-  jest.mocked(getMoneySnapshot).mockResolvedValue({
-    as_of: "2026-11-20",
-    figures: FIGURES,
-  });
+  jest.mocked(statusTotals).mockImplementation(async (kind) => TOTALS[kind]);
   jest.mocked(bankAccountSummaries).mockResolvedValue([
     {
       bank_account_id: "bank-1",
@@ -129,88 +144,53 @@ function server(world: World = {}) {
 
 const mount = () => mountScreen(<HomeScreen />);
 
-describe("Home: Needs you", () => {
-  it("shows the first rows and how many wait in all, and See all opens the Inbox", async () => {
-    server({
-      needs: [
-        needItem({
-          key: "approval:a1",
-          title: "Approve a bill",
-          amount: "450.0000",
-          currency: "INR",
-        }),
-        needItem({ key: "approval:a2", id: "a2", title: "Approve a change" }),
-      ],
-      needsCount: 7,
-    });
+describe("Home: Today", () => {
+  it("shows what is left, and each row opens where it is done", async () => {
+    server({ needs: [needItem()], needsCount: 3 });
     mount();
-    await screen.findByText("Approve a bill");
-    expect(screen.getByText("₹450.00")).toBeTruthy();
-    expect(screen.getByText("7 waiting")).toBeTruthy();
-    fireEvent.press(screen.getByText("See all 7"));
+    fireEvent.press(await screen.findByLabelText("Inbox: 3 to decide"));
     expect(mockPush).toHaveBeenLastCalledWith("/tasks");
+    expect(screen.getByLabelText("Bank: 3 to review")).toBeTruthy();
+    fireEvent.press(screen.getByLabelText("To collect: 2 overdue"));
+    expect(mockPush).toHaveBeenLastCalledWith("/money/incoming");
+    expect(screen.getByLabelText("To pay: All clear")).toBeTruthy();
+    expect(screen.getByLabelText("Today: 1 of 4 done")).toBeTruthy();
+    expect(screen.queryByText("All clear", { exact: true })).toBeTruthy();
   });
 
-  it("keeps what a change does behind a disclosure on Home, and opens it on request", async () => {
-    server({
-      needs: [
-        needItem({
-          title: "Approve a change",
-          readable: {
-            version: 2,
-            headline: "Post a journal of 80.0000 INR",
-            amount: "80.0000",
-            currency: "INR",
-            changes: [],
-            accounts: { kind: "none", reason: "No ledger account is touched." },
-            tax: {
-              kind: "none",
-              reason: "No tax is recorded on this journal.",
-            },
-            lines: [],
-            model_text: [],
-            undo: "A person can undo it by posting a reversing journal.",
-          },
-        }),
-      ],
-    });
-    mount();
-    await screen.findByText("Approve a change");
-    expect(
-      screen.queryByText("No tax is recorded on this journal."),
-    ).toBeNull();
-    fireEvent.press(screen.getByLabelText("What it changes"));
-    expect(
-      screen.getByText("No tax is recorded on this journal."),
-    ).toBeTruthy();
-  });
-
-  it("is not there at all when nothing waits", async () => {
+  it("closes the ring and starts a streak once everything is done", async () => {
     server();
+    jest.mocked(bankAccountSummaries).mockResolvedValue([
+      {
+        bank_account_id: "bank-1",
+        display_name: "HDFC Current",
+        currency: "INR",
+        status: "ACTIVE",
+        funding_account_id: "acc-bank",
+        book_balance: "10.0000",
+        to_review_count: 0,
+      },
+    ]);
+    jest.mocked(statusTotals).mockResolvedValue([]);
     mount();
-    await screen.findByText("HDFC Current");
-    await waitFor(() => expect(screen.queryByText("Needs you")).toBeNull());
-    expect(screen.queryByLabelText("Loading what needs you")).toBeNull();
+    expect(await screen.findByLabelText("Today: 4 of 4 done")).toBeTruthy();
+    expect(await screen.findByLabelText("1 day streak")).toBeTruthy();
+    expect(screen.queryByLabelText("Inbox: All clear")).toBeNull();
   });
 
-  it("says the list could not load, and tries again", async () => {
+  it("never counts a read that failed as done, and offers it again", async () => {
     server();
-    jest
-      .mocked(financeV2Api.reads.needsYou)
-      .mockRejectedValueOnce(new Error("down"));
+    jest.mocked(statusTotals).mockRejectedValue(new Error("404"));
     mount();
-    await screen.findByText(/Couldn’t load what needs you\. down/);
-    fireEvent.press(screen.getByText("Try again"));
-    await waitFor(() => expect(screen.queryByText("Needs you")).toBeNull(), {
-      timeout: 5000,
-    });
-    expect(financeV2Api.reads.needsYou).toHaveBeenCalledTimes(2);
+    expect(await screen.findByLabelText("Try again: Today")).toBeTruthy();
+    expect(screen.queryByLabelText("Today: 4 of 4 done")).toBeNull();
+    expect(screen.queryByLabelText(/^To collect/)).toBeNull();
   });
 });
 
 describe("Home: the dashboard", () => {
   it("shows the cards in the fixed order with the server's exact money", async () => {
-    server({ needs: [needItem({ title: "Approve a bill" })] });
+    server();
     mount();
     await screen.findByText("₹1,23,45,67,89,01,23,45,67,890.1234");
     await screen.findByText("₹1,234.50");
@@ -218,11 +198,10 @@ describe("Home: the dashboard", () => {
     await screen.findByText("Nothing is due in the next 14 days");
     const titles = screen
       .getAllByText(
-        /^(Needs you|Bank accounts|Invoices owed to you|Bills to pay|Profit and loss|Cash in and out|Coming up)$/,
+        /^(Bank accounts|Invoices owed to you|Bills to pay|Profit and loss|Cash in and out|Coming up)$/,
       )
       .map((node) => node.props.children);
     expect(titles).toEqual([
-      "Needs you",
       "Bank accounts",
       "Invoices owed to you",
       "Bills to pay",
@@ -230,10 +209,11 @@ describe("Home: the dashboard", () => {
       "Cash in and out",
       "Coming up",
     ]);
-    expect(screen.getByText("3 to review")).toBeTruthy();
-    expect(screen.getByText("Overdue ₹200.00")).toBeTruthy();
+    // Once on the Today ring, once on the account itself.
+    expect(screen.getAllByText("3 to review")).toHaveLength(2);
+    expect(screen.getByLabelText("Overdue · 2 ₹200.00")).toBeTruthy();
     expect(screen.getByText("₹900.25")).toBeTruthy();
-    expect(screen.queryByText("Overdue ₹0.00")).toBeNull();
+    expect(screen.getByLabelText(/Nov 2026: profit ₹3,200\.00/)).toBeTruthy();
     // Done for you is in the Inbox now.
     expect(screen.queryByText("Done for you")).toBeNull();
   });
