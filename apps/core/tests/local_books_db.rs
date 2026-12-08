@@ -99,6 +99,8 @@ impl Install {
                'state=' || (SELECT migration_state FROM {s}.legal_entity_profile), \
                'primary_books=' || (SELECT COUNT(*) FROM {s}.books WHERE kind = 'PRIMARY'), \
                'periods=' || (SELECT COUNT(*) FROM {s}.fiscal_periods), \
+               'year_starts=' || (SELECT string_agg( \
+                    EXTRACT(MONTH FROM start_date)::int::text, ',') FROM {s}.fiscal_years), \
                'accounts=' || (SELECT (COUNT(*) > 0)::text FROM {s}.chart_of_accounts), \
                'roles=' || (SELECT (COUNT(*) > 0)::text FROM {s}.account_role_mappings), \
                'series=' || (SELECT (COUNT(*) > 0)::text FROM {s}.commercial_document_series)) AS v",
@@ -120,7 +122,9 @@ impl Install {
     }
 }
 
-const READY: &str = "state=SEEDED primary_books=1 periods=12 accounts=true roles=true series=true";
+/// April to March, India's financial year.
+const READY: &str =
+    "state=SEEDED primary_books=1 periods=12 year_starts=4 accounts=true roles=true series=true";
 
 #[tokio::test]
 async fn a_new_install_has_books_and_a_second_start_changes_nothing() {
@@ -198,5 +202,22 @@ async fn legacy_postings_are_left_for_the_migration() {
         .books()
         .await
         .starts_with("state=MAPPED primary_books=0"));
+    install.finish().await;
+}
+
+/// Settings can change the year, and a person's own choice is kept.
+#[tokio::test]
+async fn a_year_the_person_chose_is_kept() {
+    let Some(install) = Install::create().await else {
+        return;
+    };
+    map_as_legacy(&install).await;
+    install
+        .run("UPDATE {s}.workspace_preferences SET fiscal_year_start_month = 1, version = 1")
+        .await;
+    books::open(&install.registry, install.tenant)
+        .await
+        .expect("start");
+    assert!(install.books().await.contains(" year_starts=1 "));
     install.finish().await;
 }

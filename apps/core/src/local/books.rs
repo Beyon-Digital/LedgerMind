@@ -33,14 +33,22 @@ pub async fn open(registry: &DbRegistry, tenant_id: Uuid) -> Result<Uuid, Identi
     tx.execute_unprepared(&format!("SET LOCAL search_path TO \"{safe}\", public"))
         .await?;
     tx.execute_unprepared(ddl::TENANT_DDL).await?;
-    // The bootstrap seed schema carries no `workspace_preferences` row.
+    // The bootstrap seed schema carries no `workspace_preferences` row. The
+    // desktop workspace is Indian, whose financial year starts in April.
     tx.execute_unprepared(
         "INSERT INTO workspace_preferences \
          (base_currency,country,fiscal_year_start_month,business_type) \
-         VALUES ('INR','IN',1,'service') ON CONFLICT (singleton) DO NOTHING",
+         VALUES ('INR','IN',4,'service') ON CONFLICT (singleton) DO NOTHING",
     )
     .await?;
     if needs_books(&tx, tenant_id).await? {
+        // Earlier versions wrote January without asking. No books depend on it
+        // yet; a year the person saved in Settings (version above 0) stays.
+        tx.execute_unprepared(
+            "UPDATE workspace_preferences SET fiscal_year_start_month = 4 \
+             WHERE country = 'IN' AND fiscal_year_start_month = 1 AND version = 0",
+        )
+        .await?;
         seed_books(&tx, tenant_id, &name).await?;
     }
     tx.commit().await?;
