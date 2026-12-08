@@ -18,6 +18,7 @@ import {
 import { AskCopilotButton } from "../../components/ask-copilot-button";
 import { ScreenShell } from "../../components/shell";
 import { movementIcon } from "../../lib/row-icons";
+import { ReorderRules } from "./ReorderRules";
 import { useBaseCurrency } from "../../lib/base-currency";
 import { formatAmount } from "@finops/api-client";
 
@@ -111,6 +112,9 @@ export function InventoryItemScreen(): React.JSX.Element {
           />
         ))}
       </DataCard>
+      {it ? (
+        <ReorderRules itemId={itemId} itemName={it.name} uom={it.base_uom} />
+      ) : null}
       <DataCard
         icon="refresh"
         title="Movement journal"

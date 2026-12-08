@@ -96,14 +96,20 @@ describe("mobile nav (standard layout)", () => {
     ]);
   });
 
-  // "Sales order" is the one web row with no native form yet.
   it("gives + New the web's groups, rows and operations", () => {
     expect(
       NEW_GROUPS.map((g) => [g.label, g.items.map((i) => i.label)]),
     ).toEqual([
       [
         "Customer",
-        ["Invoice", "Quote", "Receive payment", "Credit note", "Customer"],
+        [
+          "Invoice",
+          "Quote",
+          "Sales order",
+          "Receive payment",
+          "Credit note",
+          "Customer",
+        ],
       ],
       ["Vendor", ["Bill", "Expense", "Purchase order", "Pay bills", "Vendor"]],
       ["Other", ["Journal entry", "Item", "Upload document"]],

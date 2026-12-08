@@ -1,6 +1,6 @@
 //! One sales order: who it is for and where it stands, its next steps, its
-//! lines and what was delivered. Confirming, closing and cancelling cannot be
-//! taken back, so each asks first. Nothing here shows an id.
+//! lines and what was delivered or returned. Confirming, closing and cancelling
+//! cannot be taken back, so each asks first. Nothing here shows an id.
 
 import React, { useState } from "react";
 import { View } from "react-native";
@@ -19,9 +19,12 @@ import {
 } from "@finops/ui-native";
 
 import { ScreenShell } from "../../components/shell";
+import { useBaseCurrency } from "../../lib/base-currency";
+import { useCan } from "../../lib/items";
 import { invalidateMoneyInWrites, stale } from "../../lib/query";
 import {
   cancelSalesOrder,
+  canReturn,
   closeConsequence,
   closeSalesOrder,
   confirmSalesOrder,
@@ -34,11 +37,13 @@ import {
   orderActions,
   salesOrderKeys,
   type ConfirmedOrder,
+  type Delivery,
   type SalesLine,
   type SalesOrderDetail,
 } from "../../lib/sales";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { LaneLoading } from "../money/shared";
+import { DeliverSheet, ReturnSheet } from "./DeliverySheets";
 import { confirmFirst, useSalesCommand } from "./parts";
 
 function confirmedSentence(result: ConfirmedOrder, currency: string): string {
@@ -119,6 +124,10 @@ function OrderView({
   const client = useQueryClient();
   const id = order.sales_order_id;
   const [notice, setNotice] = useState<string | null>(null);
+  const [delivering, setDelivering] = useState(false);
+  const [returning, setReturning] = useState<Delivery | null>(null);
+  const can = useCan();
+  const base = useBaseCurrency();
   const deliveries = useQuery({
     queryKey: salesOrderKeys.deliveries(tenant, id),
     staleTime: stale.feed,
@@ -166,6 +175,9 @@ function OrderView({
   const busy = commands.some((c) => c.pending);
   const error = commands.find((c) => c.error)?.error;
   const actions = orderActions(order.lifecycle, order.lines);
+  const edit = actions.edit && can("sales.order.update");
+  const deliver = actions.deliver && can("sales.delivery.record");
+  const returnable = canReturn(order.lifecycle) && can("sales.delivery.return");
   const customer = order.customer_name ?? "Customer";
   const name = order.order_number
     ? `Order ${order.order_number}`
@@ -176,7 +188,7 @@ function OrderView({
     command.start();
   };
   // One primary action: the next step of the order.
-  const primary = actions.confirm ? "confirm" : "invoice";
+  const primary = actions.confirm ? "confirm" : deliver ? "deliver" : "invoice";
 
   return (
     <ScreenShell
@@ -243,6 +255,8 @@ function OrderView({
           </NativeSection>
 
           {actions.confirm ||
+          edit ||
+          deliver ||
           actions.invoice ||
           actions.close ||
           actions.cancel ? (
@@ -260,12 +274,32 @@ function OrderView({
                   }
                 />
               ) : null}
+              {deliver ? (
+                <NativeButton
+                  label="Deliver goods"
+                  disabled={busy}
+                  onPress={() => {
+                    setNotice(null);
+                    setDelivering(true);
+                  }}
+                />
+              ) : null}
               {actions.invoice ? (
                 <NativeButton
                   label="Draft invoice"
                   variant={primary === "invoice" ? "primary" : "secondary"}
                   disabled={busy}
                   onPress={() => start(invoice)}
+                />
+              ) : null}
+              {edit ? (
+                <NativeButton
+                  label="Edit order"
+                  variant="secondary"
+                  disabled={busy}
+                  onPress={() =>
+                    router.push(`/sales/orders/new?edit=${id}` as never)
+                  }
                 />
               ) : null}
               {actions.close ? (
@@ -328,23 +362,56 @@ function OrderView({
             ) : deliveries.data.length === 0 ? (
               <NativeRow title="No deliveries yet" />
             ) : (
-              deliveries.data.map((delivery) => (
-                <NativeRow
-                  key={delivery.delivery_id}
-                  title={`${delivery.doc_kind === "RETURN" ? "Return" : "Delivery"} ${delivery.delivery_ref}`}
-                  subtitle={[
-                    shortDate(delivery.delivery_date),
-                    delivery.warehouse_name,
-                    `${delivery.line_count} ${delivery.line_count === 1 ? "line" : "lines"}`,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                />
-              ))
+              deliveries.data.map((delivery) => {
+                const corrects = deliveries.data.find(
+                  (d) => d.delivery_id === delivery.returns_delivery_id,
+                );
+                const back = returnable && delivery.doc_kind === "DELIVERY";
+                return (
+                  <NativeRow
+                    key={delivery.delivery_id}
+                    title={`${delivery.doc_kind === "RETURN" ? "Return" : "Delivery"} ${delivery.delivery_ref}`}
+                    subtitle={[
+                      shortDate(delivery.delivery_date),
+                      delivery.warehouse_name,
+                      `${delivery.line_count} ${delivery.line_count === 1 ? "line" : "lines"}`,
+                      corrects ? `Corrects ${corrects.delivery_ref}` : null,
+                      hasQuantity(delivery.total_value ?? "") && base
+                        ? `${delivery.doc_kind === "RETURN" ? "Cost reversed" : "Cost"} ${formatMoney(delivery.total_value, base)}`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                    value={back ? "Return goods" : undefined}
+                    onPress={
+                      back
+                        ? () => {
+                            setNotice(null);
+                            setReturning(delivery);
+                          }
+                        : undefined
+                    }
+                  />
+                );
+              })
             )}
           </NativeSection>
         </NativeForm>
       </NativeHost>
+      {delivering ? (
+        <DeliverSheet
+          order={order}
+          onClose={() => setDelivering(false)}
+          onDone={setNotice}
+        />
+      ) : null}
+      {returning ? (
+        <ReturnSheet
+          delivery={returning}
+          onClose={() => setReturning(null)}
+          onDone={setNotice}
+        />
+      ) : null}
     </ScreenShell>
   );
 }

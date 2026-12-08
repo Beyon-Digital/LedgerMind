@@ -187,6 +187,7 @@ export interface SalesOrder {
   requested_date: string | null;
   lifecycle: SalesLifecycle;
   reserve_stock: boolean;
+  warehouse_id: string | null;
   warehouse_name: string | null;
   book_id: string;
   ordered_total: string;
@@ -198,6 +199,15 @@ export interface SalesOrder {
 
 export interface SalesLine {
   sales_line_id: string;
+  catalog_item_id: string | null;
+  item_name: string | null;
+  stock_linked: boolean;
+  /** The stock item the line is delivered from; `null` when not in stock. */
+  inv_item_id: string | null;
+  discount_percent: string;
+  tax_code: string | null;
+  reservation_state: string | null;
+  reserved_qty: string;
   description: string;
   uom_code: string | null;
   ordered_qty: string;
@@ -223,6 +233,21 @@ export interface Delivery {
   delivery_date: string;
   warehouse_name: string | null;
   line_count: number;
+  book_id: string;
+  /** The delivery a return corrects. */
+  returns_delivery_id: string | null;
+  /** Exact money text: the cost that left (or came back). */
+  total_value: string;
+}
+
+export interface DeliveryLine {
+  delivery_line_id: string;
+  description: string | null;
+  item_name: string | null;
+  uom_code: string | null;
+  qty: string;
+  /** What later returns took back. */
+  returned_qty: string;
 }
 
 export const listSalesOrders = (
@@ -264,6 +289,12 @@ export const listOrderDeliveries = async (
     )
   ).items;
 
+export const getDelivery = (
+  deliveryId: string,
+  options: CallOptions = {},
+): Promise<(Delivery & { lines: DeliveryLine[] }) | null> =>
+  readOne("sales/get_delivery", { delivery_id: deliveryId }, options);
+
 export const salesOrderKeys = {
   root: (tenant: string) =>
     [...workspaceKeys.tenant(tenant), "sales-orders"] as const,
@@ -273,6 +304,8 @@ export const salesOrderKeys = {
     [...salesOrderKeys.root(tenant), "order", id] as const,
   deliveries: (tenant: string, id: string) =>
     [...salesOrderKeys.root(tenant), "deliveries", id] as const,
+  delivery: (tenant: string, id: string) =>
+    [...salesOrderKeys.root(tenant), "delivery", id] as const,
 };
 
 export const LIFECYCLE_WORDS: Record<SalesLifecycle, string> = {
@@ -300,8 +333,18 @@ export function deliveryProgress(
 export const hasQuantity = (text: string): boolean =>
   !text.startsWith("-") && /[1-9]/.test(text);
 
+/** A delivery of the order can be corrected by a return: a live or closed one. */
+export const canReturn = (lifecycle: SalesLifecycle): boolean =>
+  lifecycle === "CONFIRMED" ||
+  lifecycle === "PARTIALLY_DELIVERED" ||
+  lifecycle === "DELIVERED" ||
+  lifecycle === "CLOSED";
+
 export interface OrderActions {
   confirm: boolean;
+  /** A draft's terms and lines can be changed. */
+  edit: boolean;
+  deliver: boolean;
   invoice: boolean;
   cancel: boolean;
   close: "Close short" | "Close order" | null;
@@ -315,6 +358,8 @@ export function orderActions(
   const holdsNothing = !lines.some((l) => hasQuantity(l.net_delivered));
   return {
     confirm: lifecycle === "DRAFT",
+    edit: lifecycle === "DRAFT",
+    deliver: live && lines.some((l) => hasQuantity(l.outstanding)),
     invoice:
       (live || lifecycle === "DELIVERED" || lifecycle === "CLOSED") &&
       lines.some((l) => hasQuantity(l.invoiceable_qty)),
@@ -357,7 +402,7 @@ export class SalesRefused extends Error {
   }
 }
 
-async function run(
+export async function runSalesCommand(
   operation: string,
   payload: JsonRecord,
   key: string,
@@ -407,7 +452,7 @@ export async function confirmSalesOrder(
   order: OrderVersion,
   key: string,
 ): Promise<ConfirmedOrder> {
-  const out = await run(
+  const out = await runSalesCommand(
     "sales.order.confirm",
     versioned(order),
     key,
@@ -430,7 +475,7 @@ export async function cancelSalesOrder(
   order: OrderVersion,
   key: string,
 ): Promise<void> {
-  await run(
+  await runSalesCommand(
     "sales.order.cancel",
     { ...versioned(order), reason: null },
     key,
@@ -442,7 +487,7 @@ export async function closeSalesOrder(
   order: OrderVersion,
   key: string,
 ): Promise<void> {
-  await run(
+  await runSalesCommand(
     "sales.order.close",
     { ...versioned(order), reason: null },
     key,
@@ -455,7 +500,7 @@ export async function draftInvoiceFromOrder(
   order: OrderVersion,
   key: string,
 ): Promise<string> {
-  const out = await run(
+  const out = await runSalesCommand(
     "sales.order.invoice",
     { sales_order_id: order.sales_order_id },
     key,
@@ -470,7 +515,7 @@ export async function convertQuote(
   key: string,
   bookId: string | null,
 ): Promise<string> {
-  const out = await run(
+  const out = await runSalesCommand(
     "receivables.quote.convert",
     { quote_header_id: headerId },
     key,
@@ -486,7 +531,7 @@ export async function creditInvoice(
   input: { reason: string; accounting_date: string },
   key: string,
 ): Promise<{ headerId: string; number: string }> {
-  const out = await run(
+  const out = await runSalesCommand(
     "commercial.document.correct",
     {
       original_header_id: invoice.header_id,
@@ -524,6 +569,7 @@ export function outcomeUnknown(error: unknown): boolean {
 }
 
 const RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/capability:inventory:issue/, "Your role can’t take stock out."],
   [/capability|FORBIDDEN/, "Your role can’t do this."],
   [/APPROVAL_REQUIRED/, "This needs an approval first."],
   [/APPROVAL_STALE/, "The approval is out of date. Ask for a new one."],
@@ -549,6 +595,55 @@ const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/nothing_to_invoice/, "Everything delivered has been invoiced already."],
   [/order_not_invoiceable/, "Confirm the order before invoicing it."],
   [/quote_not_issued/, "Issue the quote first."],
+  [/lines_required/, "Add at least one line."],
+  [/too_many_lines/, "An order can have at most 500 lines."],
+  [/party_not_customer/, "That party is not set up as a customer."],
+  [/party_inactive/, "That customer is inactive."],
+  [/warehouse_required_to_reserve/, "Choose the warehouse to reserve at."],
+  [/warehouse_inactive/, "That warehouse is inactive. Choose another."],
+  [
+    /order_currency_not_functional/,
+    "Orders are in the currency the books are kept in.",
+  ],
+  [/catalog_item_inactive/, "One of the items is inactive."],
+  [/discount_percent_invalid|discount_overflow/, "A discount is 0 to 100."],
+  [/total_overflow/, "That order total is too large."],
+  [
+    /uom_not_convertible/,
+    "A line uses a unit its item cannot be converted from.",
+  ],
+  [
+    /qty_not_exact_in_base_uom/,
+    "A quantity comes to a part of a unit the item is counted in.",
+  ],
+  [/update_requires_draft/, "Only a draft can be changed. Reload to see it."],
+  [
+    /insufficient_available/,
+    "Not enough unreserved stock there. Deliver less, or from another warehouse.",
+  ],
+  [
+    /insufficient_physical/,
+    "Not enough stock on hand there. Deliver less, or from another warehouse.",
+  ],
+  [
+    /reservation_location_mismatch/,
+    "Stock is reserved at a different place. Choose what happens to it.",
+  ],
+  [/order_not_deliverable/, "This order is not open for deliveries."],
+  [/order_not_returnable/, "Nothing can be returned on this order now."],
+  [
+    /delivery_exceeds|return_exceeds/,
+    "That is more than the line has left. Reload and try again.",
+  ],
+  [/delivery_is_a_return/, "A return cannot be returned."],
+  [
+    /sales_orders:(?![0-9a-f]{8}-)/i,
+    "An order with this reference already exists for this customer.",
+  ],
+  [
+    /sales_deliveries:(?![0-9a-f]{8}-)/i,
+    "A document with this reference already exists.",
+  ],
 ];
 
 export function salesRefusal(error: unknown, fallback: string): string {

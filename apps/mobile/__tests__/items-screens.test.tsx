@@ -3,11 +3,12 @@
 
 import React from "react";
 import { Alert } from "react-native";
-import { fireEvent, screen, waitFor } from "@testing-library/react-native";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react-native";
 import { financeV2Api, requestJson } from "@finops/api-client";
 
 import { ItemEditorScreen } from "../src/screens/items/ItemEditorScreen";
 import { ItemsScreen } from "../src/screens/items/ItemsScreen";
+import { ReorderRules } from "../src/screens/inventory/ReorderRules";
 import { TurnaroundScreen } from "../src/screens/inventory/TurnaroundScreen";
 import { WarehousesScreen } from "../src/screens/inventory/WarehousesScreen";
 import { mountScreen, stopQueries } from "../test-support/mount";
@@ -338,5 +339,76 @@ describe("Turnaround", () => {
     fireEvent.press(screen.getByLabelText("Stock turns"));
     expect(await screen.findAllByText("Not enough activity")).toHaveLength(2);
     expect(screen.getByText("₹100.00")).toBeTruthy();
+  });
+});
+
+describe("reorder rules on a stock item", () => {
+  const rule = {
+    item_id: "inv-1",
+    warehouse_id: "w1",
+    warehouse_name: "Main store",
+    uom: "EA",
+    reorder_point: "10.00000000",
+    reorder_qty: "25",
+    lead_time_days: 7,
+    preferred_vendor_party_id: null,
+    vendor_name: null,
+    on_hand: "4",
+    reserved: "0",
+    on_order: "0",
+    open_demand: "0",
+    projected: "4",
+    due: true,
+    suggested_qty: "25",
+    rule_version: 3,
+  };
+  const mount = () =>
+    mountScreen(<ReorderRules itemId="inv-1" itemName="Widget" uom="EA" />);
+
+  it("adds a rule at a warehouse that has none", async () => {
+    reads["inventory/reorder_suggestions"] = { items: [], exceptions: [] };
+    mount();
+    fireEvent.press(await screen.findByText("Add a reorder rule"));
+    fireEvent.press(screen.getByText("Save rule"));
+    expect(screen.getByText("Enter a quantity above zero.")).toBeTruthy();
+    expect(command).not.toHaveBeenCalled();
+    fireEvent.changeText(screen.getByLabelText("Reorder point (EA)"), "5");
+    fireEvent.changeText(screen.getByLabelText("Reorder quantity (EA)"), "20");
+    fireEvent.press(screen.getByText("Save rule"));
+    await waitFor(() => expect(command).toHaveBeenCalled());
+    expect(command.mock.calls[0]![0]).toBe("inventory.replenishment.set");
+    expect(command.mock.calls[0]![1]).toEqual({
+      item_id: "inv-1",
+      warehouse_id: "w1",
+      expected_version: 0,
+      reorder_point: "5",
+      reorder_qty: "20",
+      lead_time_days: 0,
+      preferred_vendor_party_id: null,
+    });
+  });
+
+  it("says where the item stands and removes a rule after asking", async () => {
+    reads["inventory/reorder_suggestions"] = {
+      items: [rule],
+      exceptions: [],
+    };
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    mount();
+    expect(await screen.findByText("Reorder due. Order 25 EA.")).toBeTruthy();
+    fireEvent.press(
+      screen.getByLabelText("Change the reorder rule at Main store"),
+    );
+    fireEvent.press(screen.getByText("Remove rule"));
+    expect(command).not.toHaveBeenCalled();
+    act(() => alert.mock.calls[0]![2]![1]!.onPress!());
+    await waitFor(() =>
+      expect(command.mock.calls[0]![1]).toEqual({
+        item_id: "inv-1",
+        warehouse_id: "w1",
+        expected_version: 3,
+        clear: true,
+      }),
+    );
   });
 });

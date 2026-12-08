@@ -7,6 +7,7 @@ import { financeV2Api, requestJson } from "@finops/api-client";
 
 import { AllContactsScreen } from "../src/screens/contacts/AllContactsScreen";
 import { ContactRecordScreen } from "../src/screens/contacts/ContactRecordScreen";
+import { ContactsScreen } from "../src/screens/contacts/ContactsScreen";
 import { mountScreen, stopQueries } from "../test-support/mount";
 
 const mockPush = jest.fn();
@@ -129,6 +130,37 @@ afterEach(() => {
   jest.restoreAllMocks();
   jest.clearAllMocks();
   mockParams = {};
+});
+
+describe("a new customer", () => {
+  it("warns of similar records as the name is typed, and opens one", async () => {
+    mockParams = { new: "1" };
+    reads["commercial/list_contacts"] = page([]);
+    reads["commercial/find_party_duplicates"] = {
+      items: [
+        {
+          party_id: "p1",
+          display_name: "Zed Traders",
+          status: "ACTIVE",
+          reasons: ["name"],
+          row_version: 1,
+        },
+      ],
+    };
+    mountScreen(
+      <ContactsScreen kind="CUSTOMER" title="Customers" plural="Customers" />,
+    );
+    fireEvent.changeText(
+      await screen.findByPlaceholderText("Ada Supplies"),
+      "Zed",
+    );
+    expect(
+      await screen.findByText("Similar records already exist."),
+    ).toBeTruthy();
+    expect(screen.getByText("similar name")).toBeTruthy();
+    fireEvent.press(screen.getByText("Zed Traders"));
+    expect(mockPush).toHaveBeenLastCalledWith("/contacts/p1");
+  });
 });
 
 describe("All contacts", () => {

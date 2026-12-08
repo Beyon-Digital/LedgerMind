@@ -16,6 +16,7 @@ import {
   CreditNotesScreen,
   QuotesScreen,
 } from "../src/screens/sales/SalesDocumentsScreen";
+import { SalesOrderFormScreen } from "../src/screens/sales/SalesOrderFormScreen";
 import { SalesOrderScreen } from "../src/screens/sales/SalesOrderScreen";
 import { SalesOrdersScreen } from "../src/screens/sales/SalesOrdersScreen";
 import QuoteNewRoute from "../src/app/(app)/sales/quotes/new";
@@ -399,6 +400,225 @@ describe("sales orders", () => {
     mockParams = { id: "nope" };
     mountScreen(<SalesOrderScreen />);
     expect(await screen.findByText("Order not found")).toBeTruthy();
+  });
+});
+
+const orderLine = (over: Record<string, unknown> = {}) => ({
+  sales_line_id: "sl1",
+  catalog_item_id: null,
+  item_name: null,
+  stock_linked: true,
+  inv_item_id: "inv-1",
+  discount_percent: "0",
+  tax_code: "GST18",
+  reservation_state: null,
+  reserved_qty: "0",
+  description: "Widget",
+  uom_code: "EA",
+  ordered_qty: "5",
+  unit_price: "100.0000",
+  extended_amount: "500.0000",
+  delivered_qty: "0",
+  returned_qty: "0",
+  cancelled_qty: "0",
+  net_delivered: "0",
+  outstanding: "5",
+  invoiced_qty: "0",
+  invoiceable_qty: "0",
+  ...over,
+});
+
+const stockSetup = () => {
+  reads["commercial/list_contacts"] = page([
+    { id: "c1", party_id: "p1", name: "Zed Traders" },
+  ]);
+  reads["commercial/list_catalog_items"] = page([]);
+  reads["inventory/list_warehouses"] = page([
+    { warehouse_id: "w1", code: "MAIN", name: "Main", lifecycle: "ACTIVE" },
+  ]);
+  reads["inventory/list_locations"] = page([]);
+  reads["context/get_entity_profile"] = { functional_currency: "INR" };
+  reads["inventory/stock_defaults"] = {
+    accounts: {},
+    costing_policy: { method: "WEIGHTED_AVERAGE" },
+  };
+};
+
+describe("a sales order form", () => {
+  beforeEach(stockSetup);
+
+  it("marks what is missing, then creates a draft with exact amounts", async () => {
+    outcomes["sales.order.create"] = {
+      state: "SUCCEEDED",
+      result: { order: { sales_order_id: "so-new" } },
+    };
+    mountScreen(<SalesOrderFormScreen />);
+
+    fireEvent.press(
+      await screen.findByRole("button", { name: "Create order" }),
+    );
+    expect(screen.getByText("Choose a customer.")).toBeTruthy();
+    expect(sent).toHaveLength(0);
+
+    fireEvent.press(screen.getByLabelText("Customer: Choose a customer"));
+    fireEvent.press(await screen.findByText("Zed Traders"));
+    fireEvent.changeText(screen.getByLabelText("Description, line 1"), "Audit");
+    fireEvent.changeText(screen.getByLabelText("Quantity, line 1"), "3");
+    fireEvent.changeText(
+      screen.getByLabelText("Unit price, line 1"),
+      "12345678901.2345",
+    );
+    fireEvent.changeText(screen.getByLabelText("Discount, line 1"), "10");
+    // Line total and order total, rounded as the server rounds.
+    await waitFor(() =>
+      expect(screen.getAllByText("₹33,33,33,33,033.3331")).toHaveLength(2),
+    );
+    fireEvent.press(screen.getByRole("button", { name: "Create order" }));
+
+    await waitFor(() =>
+      expect(mockReplace).toHaveBeenCalledWith("/sales/orders/so-new"),
+    );
+    expect(sent[0]).toMatchObject({
+      operation: "sales.order.create",
+      payload: {
+        book_id: "book-1",
+        party_id: "p1",
+        reserve_stock: false,
+        warehouse_id: null,
+        lines: [
+          {
+            ordered_qty: "3",
+            unit_price: "12345678901.2345",
+            discount_percent: "10",
+          },
+        ],
+      },
+    });
+  });
+
+  it("edits a draft at the version read, keeping its tax code", async () => {
+    mockParams = { edit: "so1" };
+    reads["sales/get_order"] = {
+      ...order,
+      lifecycle: "DRAFT",
+      warehouse_id: null,
+      lines: [orderLine()],
+    };
+    mountScreen(<SalesOrderFormScreen />);
+    fireEvent.changeText(await screen.findByLabelText("Quantity, line 1"), "7");
+    fireEvent.press(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(sent[0]?.operation).toBe("sales.order.update"));
+    expect(sent[0]?.payload).toMatchObject({
+      sales_order_id: "so1",
+      expected_version: 2,
+      lines: [{ ordered_qty: "7", tax_code: "GST18" }],
+    });
+  });
+
+  it("does not edit an order that is no longer a draft", async () => {
+    mockParams = { edit: "so1" };
+    reads["sales/get_order"] = { ...order, lines: [orderLine()] };
+    mountScreen(<SalesOrderFormScreen />);
+    expect(await screen.findByText("Only a draft can be changed")).toBeTruthy();
+  });
+});
+
+describe("goods on a sales order", () => {
+  beforeEach(() => {
+    stockSetup();
+    mockParams = { id: "so1" };
+  });
+
+  it("delivers what is outstanding from the warehouse", async () => {
+    reads["sales/get_order"] = {
+      ...order,
+      warehouse_id: null,
+      lines: [orderLine()],
+    };
+    reads["sales/list_deliveries"] = page([]);
+    outcomes["sales.delivery.record"] = {
+      state: "SUCCEEDED",
+      result: { delivery: { delivery_ref: "SO-1-D1" }, lines: [{}] },
+    };
+    mountScreen(<SalesOrderScreen />);
+
+    fireEvent.press(
+      await screen.findByRole("button", { name: "Deliver goods" }),
+    );
+    expect(await screen.findByLabelText("Deliver from: Main")).toBeTruthy();
+    fireEvent.changeText(screen.getByLabelText("Widget (EA)"), "9");
+    const send = () =>
+      fireEvent.press(
+        screen.getAllByRole("button", { name: "Deliver goods" }).at(-1)!,
+      );
+    send();
+    expect(screen.getByText("Only 5 is left to deliver.")).toBeTruthy();
+    expect(sent).toHaveLength(0);
+    fireEvent.changeText(screen.getByLabelText("Widget (EA)"), "2.50");
+    send();
+
+    expect(
+      await screen.findByText("Delivery SO-1-D1 recorded: 1 line."),
+    ).toBeTruthy();
+    expect(sent[0]).toMatchObject({
+      operation: "sales.delivery.record",
+      payload: {
+        sales_order_id: "so1",
+        warehouse_id: "w1",
+        release_reservations: false,
+        lines: [{ sales_line_id: "sl1", qty: "2.5", location_id: null }],
+      },
+    });
+  });
+
+  it("returns goods from a delivery after asking", async () => {
+    reads["sales/get_order"] = {
+      ...order,
+      lifecycle: "DELIVERED",
+      lines: [orderLine({ outstanding: "0", net_delivered: "5" })],
+    };
+    const delivery = {
+      delivery_id: "d1",
+      doc_kind: "DELIVERY",
+      delivery_ref: "SO-1-D1",
+      delivery_date: "2026-11-02",
+      warehouse_name: "Main",
+      line_count: 1,
+      book_id: "book-1",
+      returns_delivery_id: null,
+      total_value: "0.0000",
+    };
+    reads["sales/list_deliveries"] = page([delivery]);
+    reads["sales/get_delivery"] = {
+      ...delivery,
+      lines: [
+        {
+          delivery_line_id: "dl1",
+          description: "Widget",
+          uom_code: "EA",
+          qty: "5",
+          returned_qty: "1",
+        },
+      ],
+    };
+    mountScreen(<SalesOrderScreen />);
+
+    fireEvent.press(await screen.findByText("Return goods"));
+    fireEvent.changeText(await screen.findByLabelText("Widget (EA)"), "4");
+    fireEvent.press(
+      screen.getAllByRole("button", { name: "Return goods" }).at(-1)!,
+    );
+    expect(sent).toHaveLength(0);
+    agree();
+    await waitFor(() =>
+      expect(sent[0]).toMatchObject({
+        operation: "sales.delivery.return",
+        payload: {
+          delivery_id: "d1",
+          lines: [{ delivery_line_id: "dl1", qty: "4" }],
+        },
+      }),
+    );
   });
 });
 

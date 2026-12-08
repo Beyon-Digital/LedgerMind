@@ -61,7 +61,13 @@ export function ReleasePaymentScreen(): React.JSX.Element {
           intent?.book_id ?? "",
           accountingDate || undefined,
         ),
-        { bookId: intent?.book_id ?? null },
+        {
+          bookId: intent?.book_id ?? null,
+          recovery: {
+            back: `/payments/release?intent=${intentId}`,
+            open: (route) => router.push(route as never),
+          },
+        },
       ),
     onSuccess: async (out) => {
       setError(null);

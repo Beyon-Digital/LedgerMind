@@ -109,6 +109,19 @@ export interface PartyDuplicate {
   row_version: number;
 }
 
+/** Records that look like this one: by name, email or tax number. */
+export const findPartyDuplicates = async (
+  params: { name?: string; email?: string },
+  options: CallOptions = {},
+): Promise<PartyDuplicate[]> =>
+  (
+    await read<{ items?: PartyDuplicate[] }>(
+      "commercial/find_party_duplicates",
+      params,
+      options,
+    )
+  ).items ?? [];
+
 export interface PaymentTerms {
   payment_terms_id: string;
   code: string;

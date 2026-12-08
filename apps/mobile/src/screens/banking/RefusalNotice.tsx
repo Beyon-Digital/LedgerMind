@@ -33,7 +33,7 @@ export function RefusalNotice({
           variant="secondary"
           onPress={() => {
             onLeave?.();
-            router.push("/money/documents/new" as never);
+            router.push("/purchases/bills/new" as never);
           }}
         >
           Enter as a bill

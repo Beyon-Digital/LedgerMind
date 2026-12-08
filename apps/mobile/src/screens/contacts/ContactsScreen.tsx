@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Alert } from "react-native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -7,12 +7,14 @@ import {
   DataCard,
   FormField,
   ListRow,
+  Notice,
   NText,
   TextField,
   useTheme,
 } from "@finops/ui-native";
 
 import { accountingApi, type Contact } from "../../lib/api";
+import { duplicateReasons, findPartyDuplicates } from "../../lib/contacts";
 import { activeTenantId } from "../../lib/workspace";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
@@ -43,6 +45,24 @@ function ContactEditor({
   const [notes, setNotes] = useState(editing?.notes ?? "");
   const [error, setError] = useState("");
   const queryClient = useQueryClient();
+  const router = useRouter();
+  const tenant = useActiveTenant();
+  // Look for similar records once typing pauses: a heads-up, never a block.
+  const [probe, setProbe] = useState({ name: "", email: "" });
+  const typedEmail = (email ?? "").trim();
+  const typedName = name.trim();
+  useEffect(() => {
+    const timer = setTimeout(
+      () => setProbe({ name: typedName, email: typedEmail }),
+      300,
+    );
+    return () => clearTimeout(timer);
+  }, [typedName, typedEmail]);
+  const similar = useQuery({
+    queryKey: [...workspaceKeys.contacts(tenant), "similar", probe],
+    enabled: !editing && (probe.name.length >= 2 || probe.email.includes("@")),
+    queryFn: ({ signal }) => findPartyDuplicates(probe, { signal }),
+  });
   const save = useMutation({
     mutationFn: () =>
       editing
@@ -124,6 +144,27 @@ function ContactEditor({
           placeholder="Payment terms, context…"
         />
       </FormField>
+      {similar.data?.length ? (
+        <>
+          <Notice tone="warning">Similar records already exist.</Notice>
+          {similar.data.map((match) => (
+            <ListRow
+              key={match.party_id}
+              title={match.display_name}
+              subtitle={[
+                duplicateReasons(match.reasons),
+                match.status === "INACTIVE" ? "Inactive" : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+              onPress={() => {
+                onClose();
+                router.push(`/contacts/${match.party_id}` as never);
+              }}
+            />
+          ))}
+        </>
+      ) : null}
       {error ? (
         <NText variant="small" color={colors.dangerDefault}>
           {error}

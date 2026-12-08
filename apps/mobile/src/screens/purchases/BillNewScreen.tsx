@@ -40,6 +40,7 @@ import {
 import {
   APPROVE_CAPABILITIES,
   approveBill,
+  CURRENCIES,
   createVendor,
   draftManualBill,
   hasBillErrors,
@@ -67,23 +68,6 @@ import {
 import { LineTaxCard } from "../money/LineTaxCard";
 import { taxView, type LineTaxRow } from "../money/lineTaxView";
 import { confirm, Field, Loading } from "./shared";
-
-const CURRENCIES = [
-  "INR",
-  "USD",
-  "EUR",
-  "GBP",
-  "AUD",
-  "CAD",
-  "SGD",
-  "AED",
-  "JPY",
-  "CHF",
-  "CNY",
-  "HKD",
-  "NZD",
-  "ZAR",
-];
 
 const BILLABLE: PoLifecycle[] = ["PARTIALLY_RECEIVED", "RECEIVED", "CLOSED"];
 

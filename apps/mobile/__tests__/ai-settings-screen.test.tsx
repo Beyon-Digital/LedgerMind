@@ -112,6 +112,19 @@ describe("AI settings on the phone", () => {
     await screen.findByText(/Someone else changed these settings/);
   });
 
+  it("shows what always needs a person and what Copilot can never do", async () => {
+    read(autonomyRead());
+    mount();
+    expect(await screen.findByText("Always needs a person")).toBeTruthy();
+    expect(
+      screen.getByText("• Releasing a payment always needs a person"),
+    ).toBeTruthy();
+    expect(screen.getByText("Copilot can never")).toBeTruthy();
+    expect(
+      screen.getByText("• Copilot can never decide an approval"),
+    ).toBeTruthy();
+  });
+
   it("is read only for a person who may not manage policy", async () => {
     read(routineRead("12345678901234567890.1234", { can_change: false }));
     mount();

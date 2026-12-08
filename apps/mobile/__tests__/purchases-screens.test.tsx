@@ -18,6 +18,7 @@ import { PaymentsScreen } from "../src/screens/payments/PaymentsScreen";
 import { ProcurementScreen } from "../src/screens/procurement/ProcurementScreen";
 import { BillNewScreen } from "../src/screens/purchases/BillNewScreen";
 import { PaymentsMadeScreen } from "../src/screens/purchases/PaymentsMadeScreen";
+import { PurchaseOrderNewScreen } from "../src/screens/purchases/PurchaseOrderNewScreen";
 import { PurchaseOrderScreen } from "../src/screens/purchases/PurchaseOrderScreen";
 import { VendorCreditNewScreen } from "../src/screens/purchases/VendorCreditNewScreen";
 import { VendorCreditsScreen } from "../src/screens/purchases/VendorCreditsScreen";
@@ -414,6 +415,55 @@ describe("a purchase order", () => {
   });
 });
 
+describe("a new purchase order", () => {
+  it("needs an account, then creates the whole order", async () => {
+    const command = jest
+      .spyOn(financeV2Api, "commandWithRecovery")
+      .mockResolvedValue(answer({ po: { po_id: "po-new" } }));
+    mountScreen(<PurchaseOrderNewScreen />);
+    fireEvent.press(await screen.findByLabelText("Vendor: Choose a vendor"));
+    fireEvent.press(await screen.findByText("Acme Supplies"));
+    await screen.findByLabelText("Currency: INR");
+    fireEvent.changeText(screen.getByLabelText("Your reference"), "PO-7");
+    fireEvent.changeText(
+      screen.getByLabelText("Description, line 1"),
+      "Cartons",
+    );
+    fireEvent.changeText(screen.getByLabelText("Quantity, line 1"), "20");
+    fireEvent.changeText(screen.getByLabelText("Unit price, line 1"), "12.5");
+    press("Create order");
+    expect(
+      screen.getByText("Choose the account this cost belongs to."),
+    ).toBeTruthy();
+    expect(command).not.toHaveBeenCalled();
+
+    fireEvent.press(
+      screen.getByLabelText("Account, line 1: Choose an account"),
+    );
+    fireEvent.press(await screen.findByText("Office supplies"));
+    press("Create order");
+    await waitFor(() =>
+      expect(mockReplace).toHaveBeenCalledWith("/purchases/orders/po-new"),
+    );
+    expect(command.mock.calls[0]![0]).toBe("procurement.po.create");
+    expect(command.mock.calls[0]![1]).toMatchObject({
+      book_id: "book-1",
+      party_id: "party-acme",
+      currency: "INR",
+      po_ref: "PO-7",
+      lines: [
+        {
+          line_kind: "GOODS",
+          ordered_qty: "20",
+          unit_price: "12.5",
+          over_tolerance_pct: "0",
+          account_id: "acc-office",
+        },
+      ],
+    });
+  });
+});
+
 describe("payments made", () => {
   it("lists payments with their exact amounts and opens the contact", async () => {
     reads["settlements/list_payments"] = {
@@ -568,5 +618,7 @@ describe("the ways in", () => {
     await screen.findByText("Waiting for approval");
     fireEvent.press(screen.getByText("Acme Supplies"));
     expect(mockPush).toHaveBeenLastCalledWith("/purchases/orders/po-1");
+    press("New purchase order");
+    expect(mockPush).toHaveBeenLastCalledWith("/purchases/orders/new");
   });
 });

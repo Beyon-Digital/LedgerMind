@@ -173,8 +173,7 @@ const DRAFT = "commercial.document.draft";
 const PARTY = "commercial.party.create";
 
 /** "+ New": the web's rows, groups and order. `?new=` asks the screen to open
- * its create form. The web's "Sales order" row is left out until the phone has a
- * sales order form: only actions with a native screen are listed. */
+ * its create form. */
 export const NEW_GROUPS: NewGroup[] = [
   {
     id: "customer",
@@ -182,6 +181,12 @@ export const NEW_GROUPS: NewGroup[] = [
     items: [
       create("new-invoice", "Invoice", "/money/invoices/new", DRAFT),
       create("new-quote", "Quote", "/sales/quotes/new", DRAFT),
+      create(
+        "new-sales-order",
+        "Sales order",
+        "/sales/orders/new",
+        "sales.order.create",
+      ),
       create(
         "new-payment",
         "Receive payment",
@@ -211,7 +216,7 @@ export const NEW_GROUPS: NewGroup[] = [
       create(
         "new-purchase-order",
         "Purchase order",
-        "/procurement?new=1",
+        "/purchases/orders/new",
         "procurement.po.create",
       ),
       create("new-pay-bills", "Pay bills", "/payments", "payments.prepare"),

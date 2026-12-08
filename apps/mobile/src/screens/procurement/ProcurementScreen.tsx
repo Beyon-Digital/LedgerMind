@@ -1,5 +1,5 @@
-import { useLocalSearchParams } from "expo-router";
-import React, { useState } from "react";
+import { useRouter } from "expo-router";
+import React, { useRef, useState } from "react";
 import { ScrollView, StyleSheet, View } from "react-native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -17,7 +17,9 @@ import {
 import { ApiError, formatAmount, formatMoney } from "@finops/api-client";
 
 import { usePrimaryBook } from "../../lib/finance";
+import { useCan } from "../../lib/items";
 import { invalidateLedgerWrites, stale, workspaceKeys } from "../../lib/query";
+import { recoveryRoute } from "../../lib/settings";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import {
   createRequisition,
@@ -52,8 +54,10 @@ function RequestSheet({
   onSubmitted: (requisitionId: string | null) => void;
 }): React.JSX.Element {
   const { colors } = useTheme();
+  const router = useRouter();
   const tenant = useActiveTenant();
   const queryClient = useQueryClient();
+  const attemptKey = useRef("");
   const [currency, setCurrency] = useState("INR");
   const [description, setDescription] = useState("");
   const [quantity, setQuantity] = useState("1");
@@ -65,6 +69,7 @@ function RequestSheet({
   const submit = useMutation({
     mutationFn: async () => {
       const idempotencyKey = `req-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      attemptKey.current = idempotencyKey;
       return createRequisition(
         {
           book_id: bookId,
@@ -102,12 +107,23 @@ function RequestSheet({
       setJustification("");
       void invalidateLedgerWrites(queryClient, tenant);
     },
-    onError: (e) =>
+    onError: (e) => {
       setError(
         e instanceof ApiError
           ? `${e.code ?? "error"}: ${e.message}`
           : queryError(e),
-      ),
+      );
+      const recovery = recoveryRoute(e, {
+        operation: "procurement.requisition.create",
+        idempotencyKey: attemptKey.current,
+        back: "/procurement",
+      });
+      if (recovery) {
+        // The sheet is a modal: it would stay over the recovery screen.
+        onClose();
+        router.push(recovery as never);
+      }
+    },
   });
   const valid =
     currency.trim().length === 3 && description.trim() && quantity.trim();
@@ -206,11 +222,10 @@ export function ProcurementScreen(): React.JSX.Element {
   const tenant = useActiveTenant();
   const book = usePrimaryBook();
   const bookId = book.data ?? null;
-  const params = useLocalSearchParams<{ new?: string }>();
-  const [formOpen, setFormOpen] = useState(params?.new === "1");
-  const [tab, setTab] = useState<"orders" | "requests">(
-    params?.new === "1" ? "requests" : "orders",
-  );
+  const router = useRouter();
+  const mayOrder = useCan()("procurement.po.create");
+  const [formOpen, setFormOpen] = useState(false);
+  const [tab, setTab] = useState<"orders" | "requests">("orders");
   const [inspecting, setInspecting] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState<string | null>(null);
 
@@ -233,14 +248,25 @@ export function ProcurementScreen(): React.JSX.Element {
       title="Purchase orders"
       scroll={false}
       bleed
-      headerAction={{
-        icon: "plus",
-        label: "Request a purchase",
-        onPress: () => {
-          setTab("requests");
-          setFormOpen(true);
+      headerActions={[
+        ...(mayOrder
+          ? [
+              {
+                icon: "plus" as const,
+                label: "New purchase order",
+                onPress: () => router.push("/purchases/orders/new" as never),
+              },
+            ]
+          : []),
+        {
+          icon: "send",
+          label: "Request a purchase",
+          onPress: () => {
+            setTab("requests");
+            setFormOpen(true);
+          },
         },
-      }}
+      ]}
     >
       <View style={styles.tabs}>
         <StatusTabs

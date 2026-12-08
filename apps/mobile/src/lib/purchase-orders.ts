@@ -47,7 +47,7 @@ export function add(a: Dec, b: Dec): Dec {
   return { units: rescale(a, scale) + rescale(b, scale), scale };
 }
 
-const sub = (a: Dec, b: Dec): Dec =>
+export const sub = (a: Dec, b: Dec): Dec =>
   add(a, { units: -b.units, scale: b.scale });
 
 export const isPositive = (a: Dec): boolean => a.units > 0n;
@@ -678,6 +678,152 @@ export const putIntoStock = (
 };
 
 // ---------------------------------------------------------------------------
+// a new order (web `features/purchases/orderModel`)
+// ---------------------------------------------------------------------------
+
+export interface OrderLineDraft {
+  /** Local row identity; never sent. */
+  rowId: number;
+  itemId: string;
+  /** The item is kept in stock, so its account comes from the item. */
+  tracked: boolean;
+  kind: "GOODS" | "SERVICE";
+  description: string;
+  uom: string;
+  quantity: string;
+  unitPrice: string;
+  tolerance: string;
+  accountId: string;
+}
+
+export interface OrderForm {
+  vendorId: string;
+  currency: string | null;
+  reference: string;
+  lines: OrderLineDraft[];
+}
+
+export const blankOrderLine = (rowId: number): OrderLineDraft => ({
+  rowId,
+  itemId: "",
+  tracked: false,
+  kind: "GOODS",
+  description: "",
+  uom: "",
+  quantity: "1",
+  unitPrice: "",
+  tolerance: "",
+  accountId: "",
+});
+
+export interface OrderLineErrors {
+  description?: string;
+  quantity?: string;
+  unitPrice?: string;
+  tolerance?: string;
+  uom?: string;
+  account?: string;
+}
+
+export interface OrderErrors {
+  vendor?: string;
+  currency?: string;
+  reference?: string;
+  lines: Array<OrderLineErrors | undefined>;
+}
+
+const priceOf = (text: string): Dec | null => {
+  const value = parseDec(text);
+  return value && value.scale <= MONEY_SCALE ? value : null;
+};
+
+function validateOrderLine(line: OrderLineDraft): OrderLineErrors | undefined {
+  const errors: OrderLineErrors = {};
+  const description = line.description.trim();
+  if (!description) errors.description = "Describe what you are ordering.";
+  else if (description.length > 512)
+    errors.description = "Use up to 512 characters.";
+  const quantity = parseDec(line.quantity);
+  if (!quantity || !isPositive(quantity))
+    errors.quantity = "Enter a quantity above zero, up to 8 decimals.";
+  if (!priceOf(line.unitPrice))
+    errors.unitPrice = "Enter a price with up to 4 decimals.";
+  const tolerance = line.tolerance.trim() ? priceOf(line.tolerance) : ZERO;
+  if (!tolerance || isOver(tolerance, { units: 100n, scale: 0 }))
+    errors.tolerance = "Enter a percentage from 0 to 100.";
+  if (line.uom.trim().length > 32) errors.uom = "Use up to 32 characters.";
+  if (!line.tracked && !line.accountId)
+    errors.account = "Choose the account this cost belongs to.";
+  return Object.keys(errors).length ? errors : undefined;
+}
+
+export function validateOrder(form: OrderForm): OrderErrors {
+  const errors: OrderErrors = { lines: form.lines.map(validateOrderLine) };
+  if (!form.vendorId) errors.vendor = "Choose a vendor.";
+  if (!form.currency) errors.currency = "Choose a currency.";
+  if (form.reference.trim().length > 64)
+    errors.reference = "Use up to 64 characters.";
+  return errors;
+}
+
+export const hasOrderErrors = ({ lines, ...rest }: OrderErrors): boolean =>
+  Object.values(rest).some(Boolean) || lines.some(Boolean);
+
+/** `round4(quantity x unit price)`, the server's rule. */
+export function orderLineAmount(line: OrderLineDraft): string | null {
+  const quantity = parseDec(line.quantity);
+  const price = priceOf(line.unitPrice);
+  if (!quantity || !isPositive(quantity) || !price) return null;
+  return decimalMoney({
+    units: quantity.units * price.units,
+    scale: quantity.scale + price.scale,
+  });
+}
+
+export function orderTotal(lines: OrderLineDraft[]): string | null {
+  let total = ZERO;
+  for (const line of lines) {
+    const amount = orderLineAmount(line);
+    if (!amount) return null;
+    total = add(total, decimal(amount));
+  }
+  return decimalMoney(total);
+}
+
+/** A draft order; it is submitted for approval from the order screen. */
+export async function createPurchaseOrder(
+  form: OrderForm,
+  bookId: string,
+  key: string,
+): Promise<string> {
+  const out = await runPurchaseCommand(
+    "procurement.po.create",
+    {
+      book_id: bookId,
+      party_id: form.vendorId,
+      budget_id: null,
+      currency: form.currency ?? "",
+      po_ref: form.reference.trim() || null,
+      lines: form.lines.map((line) => ({
+        requisition_line_id: null,
+        dimension_set_id: null,
+        line_kind: line.tracked ? "GOODS" : line.kind,
+        description: line.description.trim(),
+        catalog_item_id: line.itemId || null,
+        uom_code: line.uom.trim() || null,
+        ordered_qty: line.quantity.trim(),
+        unit_price: line.unitPrice.trim(),
+        over_tolerance_pct: line.tolerance.trim() || "0",
+        account_id: line.tracked ? null : line.accountId || null,
+      })),
+    },
+    key,
+    bookId,
+  );
+  return String((out.po as { po_id?: string } | undefined)?.po_id ?? "");
+}
+
+// ---------------------------------------------------------------------------
 // refusals in words
 // ---------------------------------------------------------------------------
 
@@ -724,6 +870,14 @@ const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [
     /period:[0-9a-f-]+:state=|fiscal_period_missing|covering_period_missing/,
     "That date is not in an open accounting period.",
+  ],
+  [/lines_required/, "Add at least one line."],
+  [/party_not_vendor/, "That party is not set up as a vendor."],
+  [/over_tolerance_invalid/, "The tolerance must be from 0 up to 100."],
+  [/decimal_scale_exceeded/, "Use fewer decimal places."],
+  [
+    /proc_purchase_orders:(?![0-9a-f]{8}-)/i,
+    "An order with this reference already exists. Choose another reference.",
   ],
   [/capability:/, "You do not have permission to do this."],
 ];

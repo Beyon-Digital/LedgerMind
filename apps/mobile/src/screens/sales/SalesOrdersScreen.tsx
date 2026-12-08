@@ -7,6 +7,7 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
 import { formatMoney } from "@finops/api-client";
 import {
+  Button,
   FilterChips,
   NativeRow,
   SearchField,
@@ -16,6 +17,7 @@ import type { IconName } from "@finops/icons";
 
 import { SearchPicker } from "../../components/search-picker";
 import { ScreenShell } from "../../components/shell";
+import { useCan } from "../../lib/items";
 import { usePartyOptions } from "../../lib/pickers";
 import { stale } from "../../lib/query";
 import {
@@ -73,9 +75,20 @@ export function SalesOrdersScreen(): React.JSX.Element {
     getNextPageParam: (last) => last.next_cursor ?? undefined,
   });
   const rows = list.data?.pages.flatMap((page) => page.items) ?? [];
+  const mayCreate = useCan()("sales.order.create");
+  const create = () => router.push("/sales/orders/new" as never);
 
   return (
-    <ScreenShell title="Sales orders" scroll={false} bleed>
+    <ScreenShell
+      title="Sales orders"
+      scroll={false}
+      bleed
+      headerActions={
+        mayCreate
+          ? [{ icon: "plus", label: "New sales order", onPress: create }]
+          : []
+      }
+    >
       <View style={styles.above}>
         <FilterChips options={CHIPS} value={status} onChange={setStatus} />
         <SearchPicker
@@ -99,6 +112,13 @@ export function SalesOrdersScreen(): React.JSX.Element {
         noun="sales orders"
         filtered={status !== "ALL" || partyId !== "" || q !== ""}
         icon="document"
+        emptyAction={
+          mayCreate ? (
+            <Button variant="secondary" onPress={create}>
+              New sales order
+            </Button>
+          ) : undefined
+        }
         onRefresh={async () => {
           await list.refetch();
         }}

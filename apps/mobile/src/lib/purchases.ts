@@ -156,6 +156,24 @@ export const purchaseKeys = {
 // manual bill: form and checks
 // ---------------------------------------------------------------------------
 
+/** The currencies a document form offers, besides the books' own. */
+export const CURRENCIES = [
+  "INR",
+  "USD",
+  "EUR",
+  "GBP",
+  "AUD",
+  "CAD",
+  "SGD",
+  "AED",
+  "JPY",
+  "CHF",
+  "CNY",
+  "HKD",
+  "NZD",
+  "ZAR",
+];
+
 export interface BillLineDraft {
   /** Local row identity; never sent. */
   rowId: number;

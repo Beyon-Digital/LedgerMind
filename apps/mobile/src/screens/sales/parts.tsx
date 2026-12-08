@@ -144,19 +144,25 @@ export function useSalesCommand<T>({
   start: () => void;
   pending: boolean;
   error: string | null;
+  /** The last try may have been recorded: the form waits on the same one. */
+  unknown: boolean;
   clear: () => void;
 } {
   const key = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [unknown, setUnknown] = useState(false);
   const mutation = useMutation({
     meta: success ? { success } : undefined,
     mutationFn: () => run((key.current ??= attemptKey(prefix))),
     onSuccess: (result) => {
       key.current = null;
+      setUnknown(false);
       return onDone(result);
     },
     onError: (reason) => {
-      if (!outcomeUnknown(reason)) key.current = null;
+      const lost = outcomeUnknown(reason);
+      if (!lost) key.current = null;
+      setUnknown(lost);
       setError(salesRefusal(reason, fallback));
     },
   });
@@ -167,6 +173,7 @@ export function useSalesCommand<T>({
     },
     pending: mutation.isPending,
     error,
+    unknown,
     clear: () => setError(null),
   };
 }

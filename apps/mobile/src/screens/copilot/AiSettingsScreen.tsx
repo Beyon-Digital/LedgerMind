@@ -1,7 +1,8 @@
-//! AI settings, with the web's sections: Autonomy (a person who may manage
-//! policy chooses a preset and confirms what will start; anyone else, and
-//! anyone looking at a custom set, reads it), the models, the person's private
-//! notes and the tool count. The server enforces what Copilot may never do.
+//! AI settings: Autonomy (a person who may manage policy chooses a preset and
+//! confirms what will start; anyone else, and anyone looking at a custom set,
+//! reads it), what always needs a person and what Copilot can never do
+//! (ai-first-surface 5.1), the models, the person's private notes and the tool
+//! count. The server enforces the limits.
 
 import React, { useState } from "react";
 import { Alert, View } from "react-native";
@@ -30,6 +31,7 @@ import {
   TextField,
   useTheme,
 } from "@finops/ui-native";
+import type { IconName } from "@finops/icons";
 
 import { Disclosure } from "../../components/disclosure";
 import { ScreenShell } from "../../components/shell";
@@ -239,6 +241,36 @@ function AutonomySection(): React.JSX.Element {
           </NText>
         </View>
       )}
+      <Limits
+        icon="users"
+        title="Always needs a person"
+        items={autonomy.always_person}
+      />
+      <Limits icon="close" title="Copilot can never" items={autonomy.never} />
+    </View>
+  );
+}
+
+/** The server's own words for a limit, one line each. */
+function Limits({
+  icon,
+  title,
+  items,
+}: {
+  icon: IconName;
+  title: string;
+  items: readonly string[];
+}): React.JSX.Element | null {
+  const { colors } = useTheme();
+  if (items.length === 0) return null;
+  return (
+    <View style={{ gap: 6 }}>
+      <SectionTitle icon={icon} title={title} />
+      {items.map((item) => (
+        <NText key={item} variant="label" color={colors.textSecondary}>
+          {`• ${item}`}
+        </NText>
+      ))}
     </View>
   );
 }

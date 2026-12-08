@@ -133,6 +133,7 @@ export const suiteKeys = (tenant: string) => {
   return {
     root,
     catalog: (q: string) => [...root, "catalog", q] as const,
+    activeItems: () => [...root, "active-items"] as const,
     catalogItem: (id: string) => [...root, "catalog-item", id] as const,
     stockItems: () => [...root, "stock-items"] as const,
     warehouses: () => [...root, "warehouses"] as const,
@@ -193,6 +194,11 @@ const RULES: ReadonlyArray<readonly [RegExp, string]> = [
     /account_inactive|chart_of_accounts:|account_missing/,
     "One of the accounts is not available. Choose another.",
   ],
+  [
+    /inv_replenishment_rules:/,
+    "This reorder rule changed or is gone. Reload and try again.",
+  ],
+  [/party_not_vendor/, "That party is not a vendor. Choose a vendor."],
   [/capability:/, "You do not have permission to do this."],
 ];
 
@@ -228,6 +234,24 @@ export const listCatalogItems = (
   params: { q?: string; status?: string; limit?: number; cursor?: string },
   options: CallOptions = {},
 ) => readPage<CatalogItem>("commercial/list_catalog_items", params, options);
+
+/** Every active item for a line's picker, which searches on the phone. */
+export async function listActiveItems(
+  options: CallOptions = {},
+): Promise<CatalogItem[]> {
+  const items: CatalogItem[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < 10; page++) {
+    const next = await listCatalogItems(
+      { status: "ACTIVE", limit: 200, cursor },
+      options,
+    );
+    items.push(...next.items);
+    if (!next.next_cursor) break;
+    cursor = next.next_cursor;
+  }
+  return items;
+}
 
 /** There is no read of one item, so the list is walked (inactive ones too). */
 export async function findCatalogItem(
@@ -513,6 +537,10 @@ export interface ReorderLine {
   suggested_qty: string | null;
   last_price: string | null;
   currency: string | null;
+  /** The version of the rule, which a change must carry. */
+  rule_version: number;
+  /** Projected available is at or below the reorder point. */
+  due: boolean;
 }
 
 export interface ReorderException {
@@ -591,6 +619,68 @@ export const getReorderSuggestions = async (
   }>("inventory/reorder_suggestions", { ...scope, due_only: true }, options);
   return { items: out.items ?? [], exceptions: out.exceptions ?? [] };
 };
+
+/** Every reorder rule of one item, due or not. */
+export const getReorderRules = async (
+  itemId: string,
+  options: CallOptions = {},
+) => {
+  const out = await read<{
+    items?: ReorderLine[];
+    exceptions?: ReorderException[];
+  }>(
+    "inventory/reorder_suggestions",
+    { item_id: itemId, due_only: false },
+    options,
+  );
+  return { items: out.items ?? [], exceptions: out.exceptions ?? [] };
+};
+
+/** Sets or clears the rule of one item at one warehouse. */
+export const setReplenishment = (
+  input: { item_id: string; warehouse_id: string; expected_version: number } & (
+    | { clear: true }
+    | {
+        reorder_point: string;
+        reorder_qty: string;
+        lead_time_days: number;
+        preferred_vendor_party_id: string | null;
+      }
+  ),
+  key: string,
+) => run("inventory.replenishment.set", { ...input }, key);
+
+export interface RuleValues {
+  warehouseId: string;
+  point: string;
+  qty: string;
+  lead: string;
+}
+
+export function validateRule(values: RuleValues) {
+  const quantity = /^\d{1,20}(\.\d{1,8})?$/;
+  const lead = values.lead.trim();
+  return {
+    warehouse: values.warehouseId ? null : "Choose a warehouse.",
+    point: quantity.test(values.point.trim())
+      ? null
+      : "Enter a number, zero or more.",
+    qty:
+      quantity.test(values.qty.trim()) && /[1-9]/.test(values.qty)
+        ? null
+        : "Enter a quantity above zero.",
+    lead:
+      /^\d{1,3}$/.test(lead) && Number(lead) <= 365
+        ? null
+        : "Enter whole days from 0 to 365.",
+  };
+}
+
+/** The rule in one sentence. */
+export function ruleSentence(line: ReorderLine): string {
+  const vendor = line.vendor_name ? ` from ${line.vendor_name}` : "";
+  return `Reorder at or below ${trimZeros(line.reorder_point)} ${line.uom}, ${trimZeros(line.reorder_qty)} ${line.uom} at a time${vendor}. Lead time ${daysText(String(line.lead_time_days))}.`;
+}
 
 export const getTurnaround = (range: Range, options: CallOptions = {}) =>
   read<TurnaroundFigures>("inventory/turnaround", range, options);
