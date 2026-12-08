@@ -26,11 +26,10 @@ function allFieldValues(root: HTMLElement): string[] {
 describe("AI providers", () => {
   it("lists providers with key presence and hint, never the key", async () => {
     renderApp({ path: "/ai-providers" });
-    const table = await screen.findByRole("table", { name: "AI providers" });
-    expect(within(table).getByText("Stored, ends in 9f3a")).toBeInTheDocument();
-    expect(within(table).getByText("Not set")).toBeInTheDocument();
+    const list = await screen.findByRole("list", { name: "AI providers" });
+    expect(within(list).getByText("Stored, ends in 9f3a")).toBeInTheDocument();
+    expect(within(list).getByText("Not set")).toBeInTheDocument();
     expect(document.body.textContent).not.toContain(SEEDED_KEY);
-    expect(screen.getByText(/applies to the running API immediately/i)).toBeInTheDocument();
   });
 
   it("never renders or prefills an existing key when editing", async () => {
@@ -92,7 +91,7 @@ describe("AI providers", () => {
 
   it("tests a connection and shows ok, latency and detail", async () => {
     renderApp({ path: "/ai-providers" });
-    const row = (await screen.findByText("Azure OpenAI production")).closest("tr") as HTMLElement;
+    const row = (await screen.findByText("Azure OpenAI production")).closest("li") as HTMLElement;
     await userEvent.click(within(row).getByRole("button", { name: "Test connection" }));
     expect(
       await screen.findByText("Azure OpenAI production: connection ok, 184 ms"),
@@ -111,7 +110,7 @@ describe("AI providers", () => {
           }
         : original(method, target, body, bearer);
     renderApp({ backend, path: "/ai-providers" });
-    const row = (await screen.findByText("Azure OpenAI production")).closest("tr") as HTMLElement;
+    const row = (await screen.findByText("Azure OpenAI production")).closest("li") as HTMLElement;
     await userEvent.click(within(row).getByRole("button", { name: "Test connection" }));
     expect(
       await screen.findByText("Azure OpenAI production: connection failed, 12 ms"),

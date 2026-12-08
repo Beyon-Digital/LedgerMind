@@ -66,6 +66,7 @@ function NewCustomerSheet({
   const queryClient = useQueryClient();
   const tenant = activeTenantId() ?? "default";
   const create = useMutation({
+    meta: { success: "Customer added" },
     mutationFn: () =>
       createCustomerParty(tenant, {
         display_name: name.trim(),
@@ -246,6 +247,7 @@ export function InvoiceNewScreen({
   }
 
   const save = useMutation({
+    meta: { success: "Draft saved" },
     mutationFn: () =>
       editing && draft
         ? updateInvoiceDraft(
@@ -342,6 +344,7 @@ export function InvoiceNewScreen({
 
   return (
     <ScreenShell
+      route="/money/incoming"
       title={editing ? "Edit draft invoice" : "New invoice"}
       scroll={false}
     >
@@ -375,7 +378,7 @@ export function InvoiceNewScreen({
             />
           ) : (
             <>
-              <DataCard title="Customer & terms">
+              <DataCard icon="customers" title="Customer & terms">
                 <FormField label="Customer">
                   <View
                     style={{
@@ -433,6 +436,7 @@ export function InvoiceNewScreen({
               </DataCard>
 
               <DataCard
+                icon="tasks"
                 title="Lines"
                 subtitle="Description, quantity and unit price — tax and totals are calculated on issue."
               >

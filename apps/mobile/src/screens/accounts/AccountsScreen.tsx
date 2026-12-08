@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { StyleSheet, View } from "react-native";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
@@ -11,6 +11,8 @@ import {
   Segmented,
   TextField,
   useTheme,
+  NavTile,
+  TileGrid,
 } from "@finops/ui-native";
 
 import { accountingApi } from "../../lib/api";
@@ -24,6 +26,9 @@ import { invalidateLedgerWrites, stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
 import { Sheet } from "../../components/sheet";
+import { accountTypeIcon } from "../../lib/row-icons";
+import { useBaseCurrency } from "../../lib/base-currency";
+import { formatMoney } from "@finops/api-client";
 
 const ACCOUNT_TYPES = [
   { value: "ASSET", label: "Asset" },
@@ -112,6 +117,7 @@ function NewAccountSheet({
           options={ACCOUNT_TYPES.map((t) => ({
             value: t.value,
             label: t.label,
+            icon: accountTypeIcon(t.value),
           }))}
         />
       </FormField>
@@ -292,9 +298,12 @@ function JournalEntrySheet({
 
 export function AccountsScreen(): React.JSX.Element {
   const tenant = useActiveTenant();
+  const base = useBaseCurrency();
   const router = useRouter();
   const [accountOpen, setAccountOpen] = useState(false);
-  const [entryOpen, setEntryOpen] = useState(false);
+  // "+ New" lands here with `?new=journal` to open the entry form.
+  const params = useLocalSearchParams<{ new?: string }>();
+  const [entryOpen, setEntryOpen] = useState(params?.new === "journal");
   const [search, setSearch] = useState("");
   const book = usePrimaryBook();
   const bookId = book.data ?? null;
@@ -313,31 +322,28 @@ export function AccountsScreen(): React.JSX.Element {
   );
 
   return (
-    <ScreenShell title="Accounting">
-      <View style={styles.actions}>
-        <Button
-          variant="secondary"
-          onPress={() => setAccountOpen(true)}
-          style={styles.action}
-        >
-          New account
-        </Button>
-        <Button
+    <ScreenShell route="/accounting/accounts" title="Chart of accounts">
+      <TileGrid>
+        <NavTile
+          featured
+          icon="plus"
+          label="Journal entry"
           disabled={book.isLoading || bookId == null}
           onPress={() => setEntryOpen(true)}
-          style={styles.action}
-        >
-          Journal entry
-        </Button>
-        <Button
-          variant="secondary"
+        />
+        <NavTile
+          icon="accounting"
+          label="New account"
+          onPress={() => setAccountOpen(true)}
+        />
+        <NavTile
+          icon="book"
+          label="Journal explorer"
           onPress={() => router.push("/journal" as never)}
-          style={styles.action}
-        >
-          Journal explorer
-        </Button>
-      </View>
+        />
+      </TileGrid>
       <DataCard
+        icon="accounting"
         title="Chart of accounts"
         loading={book.isLoading || accounts.isLoading}
         error={
@@ -359,14 +365,14 @@ export function AccountsScreen(): React.JSX.Element {
         {rows.map((account) => (
           <ListRow
             key={account.id}
-            icon="accounting"
+            icon={accountTypeIcon(account.account_type)}
             title={account.account_name}
             subtitle={`${account.account_number} · ${account.account_type}`}
             status={{
               label: account.is_active ? "Active" : "Inactive",
               tone: account.is_active ? "success" : "neutral",
             }}
-            amount={account.balance}
+            amount={formatMoney(account.balance, base)}
             onPress={() =>
               router.push(
                 `/accounting/accounts/${account.account_number}` as never,
@@ -391,7 +397,5 @@ export function AccountsScreen(): React.JSX.Element {
 }
 
 const styles = StyleSheet.create({
-  actions: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
-  action: { flexBasis: "47%", flexGrow: 1 },
   entryRow: { flexDirection: "row", gap: 8 },
 });

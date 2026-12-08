@@ -6,6 +6,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
   ThemeProvider,
+  ToastHost,
   useTheme,
   type ThemeMode,
   type ThemePersister,
@@ -70,6 +71,7 @@ export default function RootLayout(): React.JSX.Element {
           <ThemedStatusBar />
           <QueryClientProvider client={client}>
             <Stack screenOptions={{ headerShown: false, animation: "fade" }} />
+            <ToastHost />
           </QueryClientProvider>
         </ThemeProvider>
       </SafeAreaProvider>

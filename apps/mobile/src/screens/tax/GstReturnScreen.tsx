@@ -18,6 +18,7 @@ import {
   type GstDraft,
   type GstDraftInput,
   type GstRecord,
+  formatMoney,
 } from "@finops/api-client";
 import {
   Button,
@@ -36,6 +37,13 @@ import {
   GstAdvanceSummaryNative,
 } from "./GstAdvanceNative";
 const STEPS = ["Add records", "Check questions", "Review totals", "Export"];
+const STEP_ICONS = ["plus", "search", "accounting", "send"] as const;
+const KIND_ICONS = {
+  PURCHASE: "money-out",
+  SALE: "money-in",
+  PURCHASE_CREDIT: "refresh",
+  SALE_CREDIT: "refresh",
+} as const;
 export function GstReturnScreen(): React.JSX.Element {
   const tenant = useActiveTenant();
   const [period, setPeriod] = useState(new Date().toISOString().slice(0, 7));
@@ -247,7 +255,7 @@ function Editor({
     return <NText accessibilityRole="text">Loading your GST draft…</NText>;
   if (query.error)
     return (
-      <CardShell title="We couldn’t load this month">
+      <CardShell icon="warning" title="We couldn’t load this month">
         <NText>{queryError(query.error)}</NText>
         <Button onPress={() => void query.refetch()}>Try again</Button>
       </CardShell>
@@ -255,6 +263,7 @@ function Editor({
   return (
     <View style={{ gap: 16 }}>
       <CardShell
+        icon="tax"
         title="Let’s prepare your GST"
         subtitle="Monthly draft · GSTR-1 and GSTR-3B working papers"
       >
@@ -267,6 +276,7 @@ function Editor({
         {STEPS.map((label, i) => (
           <Button
             key={label}
+            icon={STEP_ICONS[i]}
             disabled={busy}
             variant={i === step ? "primary" : "secondary"}
             onPress={() => setStep(i)}
@@ -276,7 +286,7 @@ function Editor({
         ))}
       </View>
       {step === 0 && (
-        <CardShell title="Your business and records">
+        <CardShell icon="workspace" title="Your business and records">
           <FormField label="Business name">
             <TextField
               accessibilityLabel="Business name"
@@ -344,6 +354,7 @@ function Editor({
           />
           {input.records.map((r, i) => (
             <CardShell
+              icon="document"
               key={i}
               title={`Document ${i + 1} · ${r.reviewed ? "Reviewed" : "Needs review"}`}
             >
@@ -352,6 +363,7 @@ function Editor({
               ).map((kind) => (
                 <Button
                   key={kind}
+                  icon={KIND_ICONS[kind]}
                   disabled={busy}
                   variant={r.kind === kind ? "primary" : "secondary"}
                   onPress={() => row(i, { kind })}
@@ -441,7 +453,7 @@ function Editor({
               </Button>
             </CardShell>
           ))}
-          <CardShell title="Match purchase bills with GSTR-2B">
+          <CardShell icon="link" title="Match purchase bills with GSTR-2B">
             <NText>
               Draft GSTR-2B is normally generated on{" "}
               {gstr2bExpectedDate(period)}. Recompute it after changing IMS
@@ -480,7 +492,7 @@ function Editor({
             records={input.records}
             onBusyChange={setBusy}
           />
-          <CardShell title="Anything missing?">
+          <CardShell icon="search" title="Anything missing?">
             {(
               [
                 ["registration_confirmed", "Registration and GSTIN checked"],
@@ -502,7 +514,7 @@ function Editor({
         </>
       )}
       {step === 2 && (
-        <CardShell title="Saved totals">
+        <CardShell icon="accounting" title="Saved totals">
           {dirty && <NText>Save changes to refresh these totals.</NText>}
           {saved ? (
             <>
@@ -523,7 +535,8 @@ function Editor({
                           key={field}
                           style={{ fontVariant: ["tabular-nums"] }}
                         >
-                          {field.replaceAll("_", " ")}: ₹{amount}
+                          {field.replaceAll("_", " ")}:{" "}
+                          {formatMoney(amount, "INR")}
                         </NText>
                       ),
                     )}
@@ -555,7 +568,7 @@ function Editor({
         </CardShell>
       )}
       {step === 3 && (
-        <CardShell title="Your review package">
+        <CardShell icon="documents" title="Your review package">
           <NText>
             Share draft records, totals, sources and open questions with your
             accountant. Supported sales also have CSV files for the official GST

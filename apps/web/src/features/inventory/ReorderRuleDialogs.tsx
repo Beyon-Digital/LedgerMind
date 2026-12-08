@@ -79,6 +79,7 @@ export function ReorderRuleDialog({
   const patch = (next: Partial<RuleValues>) => setValues((prev) => ({ ...prev, ...next }));
 
   const save = useMutation({
+    meta: { success: "Reorder rule saved" },
     mutationFn: () =>
       setReplenishment(toRuleInput(values, item.item_id, existing?.rule_version ?? 0), key.current),
     onSuccess: async () => {
@@ -249,6 +250,7 @@ export function RemoveRuleDialog({
   const key = useRef(newAttemptKey("replenishment-clear"));
 
   const confirm = useMutation({
+    meta: { success: "Reorder rule removed" },
     mutationFn: () =>
       setReplenishment(
         {

@@ -139,6 +139,11 @@ describe("suspend and reactivate", () => {
   });
 });
 
+async function showTable(region: string) {
+  const section = await screen.findByRole("region", { name: region });
+  await userEvent.click(within(section).getByRole("button", { name: "Show table" }));
+}
+
 describe("tenant AI usage", () => {
   /** Seeded tenants by index: 0 ran chat on three models and evals, 6 ran nothing, 16 is provisioning. */
   const tenantAt = (backend: ReturnType<typeof createFakeBackend>, index: number) =>
@@ -150,7 +155,17 @@ describe("tenant AI usage", () => {
     const id = tenantAt(backend, 0);
     renderApp({ backend, path: `/tenants/${id}` });
 
-    const table = await screen.findByRole("table", { name: "AI usage by provider and model" });
+    // Ranked bars lead; the tables with every column are one press away.
+    const bars = await screen.findByRole("list", { name: "AI tokens by model" });
+    expect(within(bars).getAllByRole("listitem")).toHaveLength(3);
+    expect(within(bars).getByText("135,000 tokens")).toHaveClass(tabular);
+    const evalBars = screen.getByRole("list", { name: "Eval tokens by model" });
+    expect(within(evalBars).getByText("80,000 tokens")).toHaveClass(tabular);
+    expect(screen.queryByRole("table", { name: "AI usage by provider and model" })).toBeNull();
+    await showTable("By provider and model");
+    await showTable("Eval runs");
+
+    const table = screen.getByRole("table", { name: "AI usage by provider and model" });
     expect(within(table).getAllByRole("row")).toHaveLength(4); // header + 3 pairs
     expect(within(table).getByText("openrouter-eu")).toBeInTheDocument();
     expect(within(table).getByText("anthropic/claude-sonnet-4.5-2025-09-29")).toBeInTheDocument();
@@ -175,13 +190,14 @@ describe("tenant AI usage", () => {
     const id = tenantAt(backend, 0);
     renderApp({ backend, path: `/tenants/${id}` });
     const section = await screen.findByRole("region", { name: "AI usage" });
-    await screen.findByRole("table", { name: "AI usage by provider and model" });
+    await screen.findByRole("list", { name: "AI tokens by model" });
     await userEvent.click(within(section).getByRole("radio", { name: "90 days" }));
     await waitFor(() =>
       expect(
         backend.calls.some((c) => c.path === `/tenants/${id}/ai-usage` && c.query.days === "90"),
       ).toBe(true),
     );
+    await showTable("By provider and model");
     const table = await screen.findByRole("table", { name: "AI usage by provider and model" });
     expect(await within(table).findByText("270")).toBeInTheDocument(); // gpt-4o runs over 90 days
   });
@@ -190,9 +206,10 @@ describe("tenant AI usage", () => {
     const backend = createFakeBackend();
     renderApp({ backend, path: `/tenants/${tenantAt(backend, 6)}` });
     expect(await screen.findByText("No AI runs in this period.")).toBeInTheDocument();
-    expect(
-      screen.queryByRole("table", { name: "AI usage by provider and model" }),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "AI tokens by model" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show table" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Show 90 days" }));
+    await waitFor(() => expect(screen.getByRole("radio", { name: "90 days" })).toBeChecked());
   });
 
   it("says the workspace cannot be read when the server reports it unavailable", async () => {
@@ -253,15 +270,16 @@ describe("tenant AI usage", () => {
     expect(within(section).getByText("Could not load AI usage")).toBeInTheDocument();
     fail = false;
     await userEvent.click(within(section).getByRole("button", { name: "Try again" }));
-    expect(
-      await screen.findByRole("table", { name: "AI usage by provider and model" }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("list", { name: "AI tokens by model" })).toBeInTheDocument();
   });
 
   it("lists usage as cards on a phone, keeping long model ids", async () => {
     setViewportWidth(375);
     const backend = createFakeBackend();
     renderApp({ backend, path: `/tenants/${tenantAt(backend, 0)}` });
+    const bars = await screen.findByRole("list", { name: "AI tokens by model" });
+    expect(within(bars).getByText("anthropic/claude-sonnet-4.5-2025-09-29")).toBeInTheDocument();
+    await showTable("By provider and model");
     const list = await screen.findByRole("list", { name: "AI usage by provider and model" });
     expect(within(list).getByText("anthropic/claude-sonnet-4.5-2025-09-29")).toBeInTheDocument();
     expect(

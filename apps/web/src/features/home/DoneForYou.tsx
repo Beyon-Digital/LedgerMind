@@ -19,6 +19,7 @@ import {
   Button,
   buttonVariants,
   EmptyState,
+  IconChip,
   InlineError,
   Skeleton,
 } from "@finops/ui/primitives";
@@ -35,6 +36,7 @@ import { Link } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
 import { ReadablePreview } from "../ask/ReadablePreview";
 import { compensationLink, recordHref } from "./doneForYouWords";
+import { operationIcon } from "./rowIcons";
 import { UndoDialog } from "./UndoDialog";
 
 /** How many rows show before "Show more". */
@@ -64,15 +66,20 @@ export function DoneRow({
   return (
     <li className="flex flex-col gap-3 border-b border-border py-4 last:border-b-0">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="flex min-w-0 flex-col gap-1">
-          <p className="m-0 text-sm font-medium text-text">{title}</p>
-          <p className="m-0 text-xs text-text-3">
-            {[`By ${item.channel_words}`, ran ? `Ran ${ran}` : null].filter(Boolean).join(" · ")}
-          </p>
+        <div className="flex min-w-0 gap-3">
+          <IconChip icon={operationIcon(item.operation)} />
+          <div className="flex min-w-0 flex-col gap-1">
+            <p className="m-0 text-sm font-medium text-text">{title}</p>
+            <p className="m-0 text-xs text-text-3">
+              {[`By ${item.channel_words}`, ran ? `Ran ${ran}` : null].filter(Boolean).join(" · ")}
+            </p>
+          </div>
         </div>
         <div className="flex shrink-0 items-center gap-3 sm:flex-col sm:items-end sm:gap-1">
           {amount ? (
-            <p className="m-0 text-sm font-medium tabular-nums text-text">{amount}</p>
+            <p className="m-0 text-sm font-medium whitespace-nowrap tabular-nums text-text">
+              {amount}
+            </p>
           ) : null}
           <Badge tone={settled ? "success" : "neutral"}>{item.state_words}</Badge>
         </div>
@@ -178,15 +185,12 @@ export function DoneForYou(): React.JSX.Element {
   const more = ordered.length > shown || state.hasMore;
 
   return (
-    <section aria-labelledby="done-for-you-title" className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-3">
-        <h2 id="done-for-you-title" className="m-0 text-xl font-semibold text-text">
-          Done for you
-        </h2>
-        {state.unreviewed > 0 ? (
+    <section aria-label="Done for you" className="flex flex-col gap-4">
+      {state.unreviewed > 0 ? (
+        <div>
           <Badge tone="neutral">{`${state.unreviewed} to check`}</Badge>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
       {state.failed ? (
         <InlineError
           message={`Couldn’t load what Copilot did. ${queryError(state.error)}`}
@@ -202,7 +206,7 @@ export function DoneForYou(): React.JSX.Element {
           <Skeleton className="h-16 w-full" />
         </div>
       ) : rows.length === 0 ? (
-        <EmptyState message="Nothing yet." />
+        <EmptyState icon="sparkles" message="Nothing yet." />
       ) : (
         <div className="flex flex-col gap-3">
           {state.partial ? (

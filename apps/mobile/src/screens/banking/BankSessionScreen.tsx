@@ -20,6 +20,7 @@ import {
   RowSkeleton,
   TextField,
   useTheme,
+  SectionTitle,
 } from "@finops/ui-native";
 
 import { stale, workspaceKeys } from "../../lib/query";
@@ -39,8 +40,17 @@ import {
   sessionOpenPayload,
 } from "../../lib/payments";
 import { ScreenShell } from "../../components/shell";
+import { formatMoney } from "@finops/api-client";
 
 const MONEY_RE = /^-?\d+(\.\d{1,4})?$/;
+
+/** A statement line's resolution in the words the app uses. */
+function resolutionWords(resolution: string): string {
+  if (resolution === "PENDING") return "To review";
+  if (resolution === "PARKED") return "Set aside";
+  if (resolution === "IGNORED") return "Excluded";
+  return resolution.charAt(0) + resolution.slice(1).toLowerCase();
+}
 
 function SessionDashboard({
   sessionId,
@@ -115,28 +125,32 @@ function SessionDashboard({
     <View style={{ gap: 12 }}>
       {s ? (
         <CardShell>
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-            }}
-          >
-            <NText variant="strong" color={colors.textPrimary}>
-              {s.window_start} → {s.window_end}
-            </NText>
-            <Badge tone={s.status === "OPEN" ? "info" : "neutral"}>
-              {s.status}
-            </Badge>
-          </View>
+          <SectionTitle
+            icon="calendar"
+            title={`${s.window_start} → ${s.window_end}`}
+            aside={
+              <Badge tone={s.status === "OPEN" ? "info" : "neutral"}>
+                {s.status}
+              </Badge>
+            }
+          />
           <NText
             variant="small"
             color={colors.textSecondary}
             style={{ marginTop: 6 }}
           >
-            <MoneyText amount={s.opening_balance} variant="small" /> →{" "}
-            <MoneyText amount={s.closing_balance} variant="small" /> ·{" "}
-            {s.lines_resolved}/{s.lines_total} resolved
+            <MoneyText
+              amount={s.opening_balance}
+              currency={s.currency}
+              variant="small"
+            />{" "}
+            →{" "}
+            <MoneyText
+              amount={s.closing_balance}
+              currency={s.currency}
+              variant="small"
+            />{" "}
+            · {s.lines_resolved}/{s.lines_total} resolved
           </NText>
         </CardShell>
       ) : null}
@@ -184,13 +198,13 @@ function SessionDashboard({
       ) : null}
 
       {openMatches.length ? (
-        <CardShell title="Suggested matches">
+        <CardShell icon="link" title="Suggested matches">
           {openMatches.map((m) => (
             <ListRow
               key={m.match_id}
-              icon="check"
+              icon="link"
               title={m.rule.toLowerCase().replace(/_/g, " ")}
-              subtitle={`diff ${m.difference}`}
+              subtitle={`diff ${formatMoney(m.difference, s?.currency)}`}
               status={{
                 label: m.state === "CONFIRMED" ? "Confirmed" : "Suggested",
                 tone: "info",
@@ -203,18 +217,24 @@ function SessionDashboard({
         </CardShell>
       ) : null}
 
-      <CardShell title="Statement lines">
+      <CardShell icon="bank" title="Statement lines">
         {(lines.data?.items ?? []).map((l) => (
           <ListRow
             key={l.bank_line_id}
-            icon="bank"
+            icon={l.direction === "CREDIT" ? "money-in" : "money-out"}
             title={l.booking_date}
             subtitle={l.direction.toLowerCase()}
             status={{
-              label: l.resolution.toLowerCase(),
+              label: resolutionWords(l.resolution),
               tone: l.resolution === "PENDING" ? "warning" : "neutral",
             }}
-            trailingTop={<MoneyText amount={l.amount} variant="small" />}
+            trailingTop={
+              <MoneyText
+                amount={l.amount}
+                currency={l.currency}
+                variant="small"
+              />
+            }
             onPress={
               l.resolution === "PENDING"
                 ? () =>
@@ -228,6 +248,7 @@ function SessionDashboard({
         {lines.isLoading ? <RowSkeleton /> : null}
         {s && (lines.data?.items ?? []).length === 0 ? (
           <EmptyState
+            icon="bank"
             title="No lines in this window"
             body="Import a statement covering the window, then run Find matches."
           />
@@ -303,10 +324,11 @@ function OpenSessionForm(): React.JSX.Element {
           ) : null}
         </Notice>
       ) : null}
-      <CardShell title="Statement window">
+      <CardShell icon="calendar" title="Statement window">
         {accounts.map((a) => (
           <Choice
             key={a.bank_account_id!}
+            icon="bank"
             title={a.cash_key}
             subtitle={a.currency}
             selected={accountId === a.bank_account_id}
@@ -371,7 +393,7 @@ function OpenSessionForm(): React.JSX.Element {
 export function BankSessionScreen(): React.JSX.Element {
   const { session } = useLocalSearchParams<{ session?: string }>();
   return (
-    <ScreenShell title="Bank matching" scroll>
+    <ScreenShell route="/banking/session" title="Reconcile" scroll>
       {session ? <SessionDashboard sessionId={session} /> : <OpenSessionForm />}
     </ScreenShell>
   );

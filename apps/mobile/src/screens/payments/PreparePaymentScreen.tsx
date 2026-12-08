@@ -149,6 +149,7 @@ export function PreparePaymentScreen(): React.JSX.Element {
       return (
         <CardShell>
           <EmptyState
+            icon="book"
             title="No active book"
             body="This workspace has no primary finance book, so payments can't be prepared."
           />
@@ -162,7 +163,7 @@ export function PreparePaymentScreen(): React.JSX.Element {
           </Notice>
         ) : null}
 
-        <CardShell title="Vendor">
+        <CardShell icon="vendors" title="Vendor">
           {contacts.isLoading ? <RowSkeleton /> : null}
           {contacts.error ? (
             <NText variant="small" color={colors.dangerDefault}>
@@ -172,6 +173,7 @@ export function PreparePaymentScreen(): React.JSX.Element {
           {vendors.map((v) => (
             <Choice
               key={v.party_id!}
+              initials={v.name.slice(0, 2)}
               title={v.name}
               selected={partyId === v.party_id}
               onPress={() => {
@@ -183,14 +185,16 @@ export function PreparePaymentScreen(): React.JSX.Element {
           ))}
           {!contacts.isLoading && !contacts.error && vendors.length === 0 ? (
             <EmptyState
+              icon="vendors"
               title="No vendors yet"
-              body="Add a vendor under Money going out first."
+              body="Add a vendor first."
             />
           ) : null}
         </CardShell>
 
         {partyId ? (
           <CardShell
+            icon="receipt"
             title="Bills to pay"
             subtitle="Amounts default to the open balance — adjust before submitting."
           >
@@ -202,6 +206,7 @@ export function PreparePaymentScreen(): React.JSX.Element {
             ) : null}
             {!openItems.isLoading && !openItems.error && items.length === 0 ? (
               <EmptyState
+                icon="receipt"
                 title="Nothing open"
                 body="Every bill for this vendor is settled, written off or on hold."
               />
@@ -212,6 +217,7 @@ export function PreparePaymentScreen(): React.JSX.Element {
               return (
                 <View key={item.open_item_id} style={{ marginTop: 8, gap: 6 }}>
                   <Choice
+                    icon="receipt"
                     title={item.document_number}
                     subtitle={`due ${item.due_date ?? "—"}`}
                     selected={on}
@@ -265,12 +271,13 @@ export function PreparePaymentScreen(): React.JSX.Element {
         ) : null}
 
         {partyId ? (
-          <CardShell title="Send from">
+          <CardShell icon="bank" title="Send from">
             <FormField label="Funding account">
               <View style={{ gap: 6 }}>
                 {funding.map((a) => (
                   <Choice
                     key={a.cash_account_id}
+                    icon="bank"
                     title={a.cash_key}
                     subtitle={a.currency}
                     selected={fundingAccountId === a.account_id}
@@ -294,8 +301,12 @@ export function PreparePaymentScreen(): React.JSX.Element {
             <FormField label="Connector">
               <Segmented
                 options={[
-                  { value: "SANDBOX" as const, label: "Sandbox" },
-                  { value: "LIVE" as const, label: "Live" },
+                  {
+                    value: "SANDBOX" as const,
+                    label: "Sandbox",
+                    icon: "shield",
+                  },
+                  { value: "LIVE" as const, label: "Live", icon: "send" },
                 ]}
                 value={connector}
                 onChange={setConnector}
@@ -320,7 +331,7 @@ export function PreparePaymentScreen(): React.JSX.Element {
   })();
 
   return (
-    <ScreenShell title="Prepare a payment" scroll={false}>
+    <ScreenShell route="/payments" title="Prepare a payment" scroll={false}>
       <ScrollView
         contentContainerStyle={{ paddingBottom: 16 }}
         showsVerticalScrollIndicator={false}

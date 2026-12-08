@@ -1,144 +1,97 @@
-import { useState } from "react";
-import { useInfiniteQuery } from "@tanstack/react-query";
+//! Purchases → Bills: the standard list. The payables record adds the vendor's
+//! own invoice number and flags a possible duplicate, and says which screen a
+//! bill opens: duplicate, approved, or review.
+
+import { useQuery } from "@tanstack/react-query";
 import { FilePlus, Upload } from "lucide-react";
+import { buttonVariants } from "@finops/ui/primitives";
 
-import { Button, DataCard, MoneyText, PageHeader, RecordRow, Segmented, Text } from "@finops/ui";
 import { HeaderAction } from "../../app/HeaderAction";
-import { navigate } from "../../lib/router";
+import { Link, navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
-import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
-import { moneyOutReads } from "./api";
+import { shortDate, useActiveTenant } from "../../lib/ui-hooks";
+import { DocumentList } from "../lists/DocumentList";
+import { DiscardDraft } from "../money-in/DraftInvoices";
+import { moneyOutReads, type Bill } from "./api";
 
-const LIFECYCLES = [
-  { value: "", label: "All" },
-  { value: "received", label: "Received" },
-  { value: "submitted", label: "Submitted" },
-  { value: "approved", label: "Approved" },
-  { value: "posted", label: "Posted" },
-] as const;
+const NEW_BILL = "/app/money/bills/new";
+/** Pages of payables records read for those two facts; older rows go without. */
+const RECORD_PAGES = 10;
 
-type LifecycleFilter = (typeof LIFECYCLES)[number]["value"];
+async function billRecords(): Promise<Map<string, Bill>> {
+  const records = new Map<string, Bill>();
+  let cursor: string | undefined;
+  for (let page = 0; page < RECORD_PAGES; page++) {
+    const result = await moneyOutReads.listBills({ cursor, limit: 50 });
+    for (const bill of result.items ?? []) records.set(bill.bill_id, bill);
+    if (!result.next_cursor) break;
+    cursor = result.next_cursor;
+  }
+  return records;
+}
 
-const LIFECYCLE_TONES: Record<string, "neutral" | "accent" | "success" | "warning" | "danger"> = {
-  RECEIVED: "neutral",
-  SUBMITTED: "accent",
-  APPROVED: "warning",
-  POSTED: "success",
-  REJECTED: "danger",
-  CANCELLED: "neutral",
-  DUPLICATE: "danger",
-};
-
-/** Bills intake list — the entry point for flow.document's back half and
- * flow.bill. Not a design-map screen of its own; it exists so the lane's
- * bill-review / duplicate / approved surfaces are reachable. */
 export function BillsPage(): React.JSX.Element {
   const tenant = useActiveTenant();
-  const [lifecycle, setLifecycle] = useState<LifecycleFilter>("");
-  const bills = useInfiniteQuery({
-    queryKey: [...workspaceKeys.tenant(tenant), "money-out", "bills", lifecycle],
+  const records = useQuery({
+    queryKey: [...workspaceKeys.tenant(tenant), "money-out", "bill-records"],
     staleTime: stale.feed,
-    queryFn: ({ pageParam }) =>
-      moneyOutReads.listBills({
-        lifecycle: (lifecycle || undefined) as
-          | "received"
-          | "submitted"
-          | "approved"
-          | "rejected"
-          | "posted"
-          | "cancelled"
-          | "duplicate"
-          | undefined,
-        cursor: pageParam || undefined,
-        limit: 50,
-      }),
-    initialPageParam: "",
-    getNextPageParam: (last) => last.next_cursor ?? undefined,
+    queryFn: billRecords,
   });
-  const items = bills.data?.pages.flatMap((page) => page.items) ?? [];
-
   return (
-    <div className="lm-page">
-      <PageHeader
-        title="Bills"
-        actions={
-          <>
-            <HeaderAction
-              icon={FilePlus}
-              label="Enter a bill"
-              onClick={() => navigate("/app/money/bills/new")}
-            />
-            <HeaderAction
-              icon={Upload}
-              label="Add a bill document"
-              primary
-              onClick={() => navigate("/app/money/documents/new")}
-            />
-          </>
-        }
-      />
-      <Segmented
-        options={LIFECYCLES.map((entry) => ({ value: entry.value, label: entry.label }))}
-        value={lifecycle}
-        onChange={setLifecycle}
-        aria-label="Filter bills by status"
-      />
-      <DataCard
-        title="Registered bills"
-        subtitle={items.length > 0 ? `${items.length} shown` : undefined}
-        loading={bills.isLoading}
-        error={bills.error ? { message: queryError(bills.error) } : null}
-        onRetry={() => void bills.refetch()}
-        empty={{ title: "No bills here yet" }}
-        footer={
-          bills.hasNextPage ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => void bills.fetchNextPage()}
-              loading={bills.isFetchingNextPage}
-            >
-              Load more bills
-            </Button>
-          ) : undefined
-        }
-      >
-        {items.map((bill) => (
-          <RecordRow
-            key={bill.bill_id}
-            icon="receipt"
-            title={bill.vendor_reference}
-            subtitle={shortDate(bill.vendor_invoice_date)}
-            trailingTop={<MoneyText amount={bill.declared_total} variant="smallMedium" />}
-            trailingBottom={
-              bill.document_number ? (
-                <Text variant="caption" color="tertiary">
-                  {bill.document_number}
-                </Text>
-              ) : undefined
-            }
-            status={{
-              label:
-                bill.duplicate_state === "SUSPECT"
-                  ? "Possible duplicate"
-                  : bill.lifecycle.charAt(0) + bill.lifecycle.slice(1).toLowerCase(),
-              tone:
-                bill.duplicate_state === "SUSPECT"
-                  ? "warning"
-                  : (LIFECYCLE_TONES[bill.lifecycle] ?? "neutral"),
-            }}
-            onClick={() =>
-              navigate(
-                bill.duplicate_state === "SUSPECT"
-                  ? `/app/money/bills/${bill.bill_id}/duplicate`
-                  : bill.lifecycle === "POSTED"
-                    ? `/app/money/bills/${bill.bill_id}/approved`
-                    : `/app/money/bills/${bill.bill_id}`,
-              )
-            }
+    <DocumentList
+      kind="BILL"
+      title="Bills"
+      noun="bills"
+      icon="receipt"
+      actions={
+        <>
+          <HeaderAction icon={Upload} label="Add a bill document" href="/app/money/documents/new" />
+          <HeaderAction
+            icon={FilePlus}
+            label="New bill"
+            primary
+            onClick={() => navigate(NEW_BILL)}
           />
-        ))}
-      </DataCard>
-    </div>
+        </>
+      }
+      emptyMessage="No bills yet."
+      emptyAction={
+        <Link
+          href={NEW_BILL}
+          data-slot="button"
+          className={buttonVariants({ variant: "secondary" })}
+        >
+          New bill
+        </Link>
+      }
+      row={(entry, base) => {
+        const record = entry.bill_id ? records.data?.get(entry.bill_id) : undefined;
+        const suspect = record?.duplicate_state === "SUSPECT";
+        const posted = record
+          ? record.lifecycle === "POSTED"
+          : entry.status === "ISSUED" && entry.display_status !== "VOID";
+        const page = entry.bill_id ? `/app/money/bills/${entry.bill_id}` : null;
+        return {
+          ...base,
+          meta: record
+            ? `${record.vendor_reference} · ${
+                entry.due_date
+                  ? `Due ${shortDate(entry.due_date)}`
+                  : shortDate(record.vendor_invoice_date)
+              }`
+            : base.meta,
+          badge: suspect ? { label: "Possible duplicate", tone: "danger" } : base.badge,
+          href: page
+            ? suspect
+              ? `${page}/duplicate`
+              : posted
+                ? `${page}/approved`
+                : page
+            : undefined,
+          // A draft that never became a bill can only be removed.
+          action: !page && entry.status === "DRAFT" ? <DiscardDraft row={entry} /> : undefined,
+        };
+      }}
+    />
   );
 }

@@ -7,7 +7,8 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
-import { PageHeader, RowSkeleton, TaskRow, Text } from "@finops/ui";
+import { PageHeader, RowSkeleton, TaskRow } from "@finops/ui";
+import { SectionTitle } from "@finops/ui/primitives";
 
 import { HeaderAction } from "../../app/HeaderAction";
 import { navigate } from "../../lib/router";
@@ -61,6 +62,19 @@ function stageTarget(stage: ReturnType<typeof intentStage>): string {
   }
 }
 
+function stageIcon(stage: ReturnType<typeof intentStage>) {
+  switch (stage) {
+    case "approved":
+      return "check" as const;
+    case "released":
+      return "send" as const;
+    case "parked":
+      return "warning" as const;
+    default:
+      return "document" as const;
+  }
+}
+
 function rowHref(stage: ReturnType<typeof intentStage>, intentId: string): string {
   switch (stage) {
     case "approved":
@@ -83,7 +97,7 @@ export function PaymentsPage(): React.JSX.Element {
   return (
     <div className="lm-page">
       <PageHeader
-        title="Payments"
+        title="Pay bills"
         actions={
           <HeaderAction
             icon={Plus}
@@ -96,18 +110,18 @@ export function PaymentsPage(): React.JSX.Element {
 
       {waitingShown || !pastApprovalShown ? (
         <Card style={{ marginTop: 8 }}>
-          <Text variant="label" color="primary" style={{ display: "block", marginBottom: 8 }}>
+          <SectionTitle icon="clock" className="mb-3">
             Waiting for approval
-          </Text>
+          </SectionTitle>
           <PaymentApprovalQueue />
         </Card>
       ) : null}
 
       {pastApprovalShown ? (
         <Card style={{ marginTop: 12 }}>
-          <Text variant="label" color="primary" style={{ display: "block", marginBottom: 8 }}>
+          <SectionTitle icon="send" className="mb-3">
             Approved &amp; released
-          </Text>
+          </SectionTitle>
           {approved.isLoading ? <RowSkeleton /> : null}
           {approved.error ? (
             <ErrorState error={approved.error} onRetry={() => approved.refetch()} />
@@ -118,7 +132,7 @@ export function PaymentsPage(): React.JSX.Element {
             return (
               <div key={approval.approval_id} style={{ marginBottom: 8 }}>
                 <TaskRow
-                  icon="payments"
+                  icon={stageIcon(stage)}
                   title={
                     intent
                       ? `Pay ${intent.beneficiary_id.slice(0, 8)}…`
@@ -130,7 +144,7 @@ export function PaymentsPage(): React.JSX.Element {
                     tone: stage === "released" ? "success" : "accent",
                   }}
                   amount={intent?.total}
-                  currency={intent?.currency}
+                  currency={intent?.currency ?? null}
                   onClick={() => navigate(rowHref(stage, intentId))}
                 />
               </div>

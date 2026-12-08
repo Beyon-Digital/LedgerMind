@@ -19,11 +19,11 @@ import {
   getProject,
   getProjectBudget,
   getWipEvaluation,
-  money,
   shortId,
   titleCase,
 } from "../../lib/workbench";
 import { ScreenShell } from "../../components/shell";
+import { formatAmount } from "@finops/api-client";
 
 const isUuid = (v: string) =>
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(
@@ -81,7 +81,7 @@ export function ProjectsScreen(): React.JSX.Element {
   const w = wip.data;
 
   return (
-    <ScreenShell title="Projects">
+    <ScreenShell route="/projects" title="Projects">
       <Segmented<LookupKind>
         value={kind}
         onChange={(k) => {
@@ -90,13 +90,14 @@ export function ProjectsScreen(): React.JSX.Element {
           setInput("");
         }}
         options={[
-          { value: "project", label: "Project" },
-          { value: "cost-center", label: "Cost ctr" },
-          { value: "budget", label: "Budget" },
-          { value: "wip", label: "WIP" },
+          { value: "project", label: "Project", icon: "projects" },
+          { value: "cost-center", label: "Cost ctr", icon: "group" },
+          { value: "budget", label: "Budget", icon: "wallet" },
+          { value: "wip", label: "WIP", icon: "clock" },
         ]}
       />
       <CardShell
+        icon="search"
         title="Look up"
         subtitle={
           kind === "cost-center"
@@ -123,7 +124,11 @@ export function ProjectsScreen(): React.JSX.Element {
         </View>
       </CardShell>
       {active.error ? (
-        <CardShell title="Lookup failed" subtitle={queryError(active.error)}>
+        <CardShell
+          icon="warning"
+          title="Lookup failed"
+          subtitle={queryError(active.error)}
+        >
           <NText variant="small" color={colors.textTertiary}>
             Check the id — `{lookup}` — or retry.
           </NText>
@@ -131,6 +136,7 @@ export function ProjectsScreen(): React.JSX.Element {
       ) : null}
       {kind === "project" && p ? (
         <CardShell
+          icon="projects"
           title={`${p.code} — ${p.name}`}
           subtitle={titleCase(p.lifecycle)}
         >
@@ -145,6 +151,7 @@ export function ProjectsScreen(): React.JSX.Element {
       ) : null}
       {kind === "cost-center" && cc ? (
         <CardShell
+          icon="group"
           title={`${cc.code} — ${cc.name}`}
           subtitle={titleCase(cc.lifecycle)}
         >
@@ -155,15 +162,16 @@ export function ProjectsScreen(): React.JSX.Element {
       ) : null}
       {kind === "budget" && b ? (
         <CardShell
+          icon="wallet"
           title={b.name}
           subtitle={`${titleCase(b.lifecycle)} · enforcement ${titleCase(b.enforcement)}`}
         >
-          <Kv label="Limit" value={money(b.limit_amount)} />
-          <Kv label="Committed" value={money(b.committed)} />
-          <Kv label="Accrued" value={money(b.accrued)} />
-          <Kv label="Invoiced" value={money(b.invoiced)} />
-          <Kv label="Paid" value={money(b.paid)} />
-          <Kv label="Released" value={money(b.released)} />
+          <Kv label="Limit" value={formatAmount(b.limit_amount, b.currency)} />
+          <Kv label="Committed" value={formatAmount(b.committed, b.currency)} />
+          <Kv label="Accrued" value={formatAmount(b.accrued, b.currency)} />
+          <Kv label="Invoiced" value={formatAmount(b.invoiced, b.currency)} />
+          <Kv label="Paid" value={formatAmount(b.paid, b.currency)} />
+          <Kv label="Released" value={formatAmount(b.released, b.currency)} />
           <Kv
             label="Period"
             value={`${fmtDate(b.period_start)} → ${fmtDate(b.period_end)}`}
@@ -172,23 +180,21 @@ export function ProjectsScreen(): React.JSX.Element {
       ) : null}
       {kind === "wip" && w ? (
         <CardShell
+          icon="clock"
           title={`WIP ${titleCase(w.kind)}`}
           subtitle={`As of ${fmtDate(w.as_of)}`}
         >
           <Kv label="Evaluation" value={w.evaluation_id} />
           <Kv label="Project" value={shortId(w.project_id)} />
-          <Kv label="Cost" value={money(w.cost_total)} />
-          <Kv label="Billed" value={money(w.billed_total)} />
-          <Kv label="WIP" value={money(w.wip_amount)} />
+          <Kv label="Cost" value={formatAmount(w.cost_total, w.currency)} />
+          <Kv label="Billed" value={formatAmount(w.billed_total, w.currency)} />
+          <Kv label="WIP" value={formatAmount(w.wip_amount, w.currency)} />
           <Kv label="Approval" value={shortId(w.approval_id)} />
         </CardShell>
       ) : null}
       {lookup == null && !active.isLoading ? (
-        <CardShell title="Nothing to show">
-          <NText
-            variant="small"
-            color={colors.textSecondary}
-          >
+        <CardShell icon="projects" title="Nothing to show">
+          <NText variant="small" color={colors.textSecondary}>
             There is no project list read in the v2 API yet — open a project,
             budget or WIP evaluation by id above.
           </NText>

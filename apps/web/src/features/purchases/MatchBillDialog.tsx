@@ -42,7 +42,6 @@ import {
   type LineEntry,
 } from "./matchModel";
 import { ToleranceBadge } from "./MatchParts";
-import { priceText } from "./orderModel";
 import {
   listPoLines,
   listPurchaseOrders,
@@ -51,6 +50,7 @@ import {
   type PurchaseOrderRow,
 } from "./purchasesApi";
 import { formatQty } from "../inventory/decimal";
+import { formatAmount } from "@finops/api-client";
 
 /** What matching needs to know about a bill. */
 export interface BillToMatch {
@@ -70,7 +70,7 @@ const MODE_OPTIONS: ReadonlyArray<{ value: MatchMode; label: string }> = [
 ];
 
 function orderLabel(order: PurchaseOrderRow): string {
-  return `${order.po_ref ? `Order ${order.po_ref}` : "Order"} · ${fmtDate(order.created_at)} · ${order.committed_total} ${order.currency}`;
+  return `${order.po_ref ? `Order ${order.po_ref}` : "Order"} · ${fmtDate(order.created_at)} · ${formatAmount(order.committed_total, order.currency)}`;
 }
 
 function toleranceSentence(policy: MatchPolicy | null | undefined): string {
@@ -87,7 +87,9 @@ function LinePreviewBlock({
   orderLine,
   receiptLines,
   policy,
+  currency,
 }: {
+  currency: string;
   billLine: BillLine;
   entry: LineEntry;
   orderLine: PoLineRow;
@@ -106,8 +108,8 @@ function LinePreviewBlock({
   const difference = formatQty(preview.priceDifference);
   const priceSentence =
     difference === "0"
-      ? `Price matches order: ${priceText(orderLine.unit_price)}`
-      : `Price ${priceText(billLine.unit_price)}, order ${priceText(orderLine.unit_price)}: ${difference.startsWith("-") ? "" : "+"}${difference}${preview.pricePercent ? ` (${percentText(preview.pricePercent)})` : ""}`;
+      ? `Price matches order: ${formatAmount(orderLine.unit_price, currency)}`
+      : `Price ${formatAmount(billLine.unit_price, currency)}, order ${formatAmount(orderLine.unit_price, currency)}: ${difference.startsWith("-") ? "" : "+"}${formatAmount(difference, currency)}${preview.pricePercent ? ` (${percentText(preview.pricePercent)})` : ""}`;
   const quantitySentence =
     preview.excess.units > 0n
       ? `Receipts fund ${formatQty(preview.funded)}, billed ${billLine.quantity} (${percentText(preview.qtyPercent)} over).`
@@ -351,7 +353,7 @@ export function MatchBillDialog({
                 <div className="flex flex-col gap-1">
                   <span className="text-sm font-medium text-text">{billLine.description}</span>
                   <span className="text-xs tabular-nums text-text-3">
-                    {billLine.quantity} at {priceText(billLine.unit_price)}
+                    {billLine.quantity} at {formatAmount(billLine.unit_price, bill.currency)}
                   </span>
                 </div>
                 <Field label="Order line">
@@ -407,6 +409,7 @@ export function MatchBillDialog({
                       />
                     ) : null}
                     <LinePreviewBlock
+                      currency={bill.currency}
                       billLine={billLine}
                       entry={entry}
                       orderLine={orderLine}

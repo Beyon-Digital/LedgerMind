@@ -7,12 +7,27 @@ import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { VisuallyHidden } from "@astryxdesign/core/VisuallyHidden";
-import { Check } from "lucide-react";
+import { Check, HardDrive, LockOpen, type LucideIcon, SearchX, WifiOff, Zap } from "lucide-react";
 
 import { EmptyBlock, ErrorNotice } from "@/components/Feedback";
 import type { Preset } from "@/lib/types";
 
 import { matchesPreset, monogram, presetBadges } from "./presets";
+
+/** A picture for each fact `presetBadges` states. */
+const BADGE_ICONS: Record<string, LucideIcon> = {
+  "Responses API": Zap,
+  "No network": WifiOff,
+  "No key needed": LockOpen,
+  Local: HardDrive,
+};
+
+function FactBadge({ label }: { label: string }) {
+  const Icon = BADGE_ICONS[label];
+  return (
+    <Badge variant="neutral" label={label} icon={Icon ? <Icon aria-hidden="true" /> : undefined} />
+  );
+}
 
 interface PresetPickerProps {
   presets: Preset[] | undefined;
@@ -108,6 +123,7 @@ export function PresetPicker({
       <EmptyBlock
         title={`No provider matches "${query.trim()}".`}
         description='Try another name, or choose "Custom (OpenAI-compatible)".'
+        icon={<SearchX aria-hidden="true" />}
         action={
           <Button
             label="Clear search"
@@ -147,7 +163,7 @@ export function PresetPicker({
                   {badges.length > 0 ? (
                     <HStack gap={1} wrap="wrap" className="preset-badges">
                       {badges.map((badge) => (
-                        <Badge key={badge} variant="neutral" label={badge} />
+                        <FactBadge key={badge} label={badge} />
                       ))}
                     </HStack>
                   ) : null}

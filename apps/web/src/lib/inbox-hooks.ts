@@ -26,6 +26,18 @@ export function useInboxState() {
   });
 }
 
+/** How many items wait, for the menu's Inbox badge. It reads the bell's own
+ * answer and leaves the polling to the bell. */
+export function useInboxCount(): number {
+  const tenant = useActiveTenant();
+  const state = useQuery<InboxState>({
+    queryKey: workspaceKeys.inboxState(tenant),
+    staleTime: INBOX_POLL_MS,
+    queryFn: ({ signal }) => financeV2Api.reads.inboxState({ signal }),
+  });
+  return state.data?.count ?? 0;
+}
+
 /** A fresh key for each attempt. Receipts are unique per workspace on the
  * operation and key, and a receipt is refused to anyone but the person who made
  * it, so a key derived from the time alone would be shared by every member who

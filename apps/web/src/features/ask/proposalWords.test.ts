@@ -25,7 +25,7 @@ describe("a proposal in words", () => {
       }),
       names,
     );
-    expect(view?.headline).toBe("Post a journal of 0.3000 INR");
+    expect(view?.headline).toBe("Post a journal of ₹0.30");
     expect(view?.accounts).toMatchObject({ total_debit: "0.3000", total_credit: "0.3000" });
   });
 
@@ -48,7 +48,7 @@ describe("a proposal in words", () => {
       { lines: [{ account_number: "1000", amount: "100", side: "debit", tax_code: "GST18" }] },
       names,
     );
-    expect(view?.headline).toBe("Post a taxed journal of 100.0000 INR before tax");
+    expect(view?.headline).toBe("Post a taxed journal of ₹100.00 before tax");
     expect(lines(view)[0]).toMatchObject({ name: "Cash · GST18", debit: "100.0000" });
   });
 

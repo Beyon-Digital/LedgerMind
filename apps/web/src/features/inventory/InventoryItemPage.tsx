@@ -15,7 +15,6 @@ import {
   FactGrid,
   TableCard,
   Workbench,
-  displayMoney,
   fmtDate,
   statusTone,
   titleCase,
@@ -30,17 +29,21 @@ import {
 import { sign, parseDec } from "./decimal";
 import { CountStockDialog } from "./CountStockDialog";
 import { MoveStockDialog } from "./MoveStockDialog";
+import { MovementKind } from "./MovementKind";
 import { MovementNotice } from "./MovementParts";
 import { ReceiveStockDialog } from "./ReceiveStockDialog";
 import { ReorderRules } from "./ReorderRules";
 import { RevalueDialog, WriteOffDialog } from "./AdjustValueDialogs";
 import { TransfersInTransit } from "./TransfersInTransit";
 import { useWarehouseNames, warehouseName } from "./warehouses";
+import { useBaseCurrency } from "../../lib/base-currency";
+import { formatAmount } from "@finops/api-client";
 
 type StockDialogKind = "receive" | "count" | "write-off" | "revalue" | "move";
 
 export function InventoryItemPage({ id }: { id: string }): React.JSX.Element {
   const tenant = useActiveTenant();
+  const base = useBaseCurrency();
   const warehouses = useWarehouseNames();
   const item = useQuery({
     queryKey: [...workspaceKeys.ledger(tenant), "inv-item", id],
@@ -141,7 +144,7 @@ export function InventoryItemPage({ id }: { id: string }): React.JSX.Element {
     >
       {notice ? <MovementNotice message={notice} onDismiss={() => setNotice(null)} /> : null}
       {i ? (
-        <CardShell title="Item">
+        <CardShell icon="package" title="Item">
           <FactGrid
             facts={[
               { label: "SKU", value: i.sku },
@@ -160,6 +163,7 @@ export function InventoryItemPage({ id }: { id: string }): React.JSX.Element {
         </CardShell>
       ) : null}
       <TableCard<StockBalanceRow>
+        icon="inventory"
         title="On hand"
         loading={item.isLoading || balances.isLoading}
         error={item.error || balances.error ? queryError(item.error ?? balances.error) : null}
@@ -180,13 +184,13 @@ export function InventoryItemPage({ id }: { id: string }): React.JSX.Element {
             label: "Unit cost",
             width: "120px",
             align: "right",
-            render: (b) => displayMoney(b.unit_cost),
+            render: (b) => formatAmount(b.unit_cost, base),
           },
           {
             label: "Value",
             width: "140px",
             align: "right",
-            render: (b) => displayMoney(b.value),
+            render: (b) => formatAmount(b.value, base),
           },
         ]}
         rows={balances.data?.items ?? []}
@@ -197,6 +201,7 @@ export function InventoryItemPage({ id }: { id: string }): React.JSX.Element {
       ) : null}
       <TransfersInTransit itemId={id} onDone={setNotice} />
       <TableCard<StockMovementRow>
+        icon="clock"
         title="Movement journal"
         loading={movements.isLoading}
         error={movements.error ? queryError(movements.error) : null}
@@ -204,7 +209,7 @@ export function InventoryItemPage({ id }: { id: string }): React.JSX.Element {
         emptyTitle="No movements"
         columns={[
           { label: "Date", width: "110px", render: (m) => fmtDate(m.accounting_date) },
-          { label: "Kind", width: "130px", render: (m) => titleCase(m.kind) },
+          { label: "Kind", width: "190px", render: (m) => <MovementKind kind={m.kind} /> },
           {
             label: "Warehouse",
             width: "110px",
@@ -216,7 +221,7 @@ export function InventoryItemPage({ id }: { id: string }): React.JSX.Element {
             label: "Value change",
             width: "130px",
             align: "right",
-            render: (m) => displayMoney(m.value_delta),
+            render: (m) => formatAmount(m.value_delta, base),
           },
         ]}
         rows={movements.data?.items ?? []}

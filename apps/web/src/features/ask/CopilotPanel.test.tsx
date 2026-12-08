@@ -305,7 +305,7 @@ describe("proposals stay in the chat", () => {
     const card = await screen.findByRole("region", { name: "Proposed change, Rejected" });
     expect(card).toHaveTextContent("Post a journal of 25.0000 USD dated 2026-06-15");
     expect(card).toHaveTextContent("1000 Cash");
-    expect(card).toHaveTextContent("Credit 25.0000");
+    expect(card).toHaveTextContent("Credit $25.00");
     expect(card).toHaveTextContent("Rejected");
     expect(within(card).getByRole("link", { name: "View" })).toHaveAttribute(
       "href",

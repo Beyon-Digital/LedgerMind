@@ -3,12 +3,13 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { financeV2Api, type InboxState, type NeedItem } from "@finops/api-client";
+import { financeV2Api, taxV2Api, type InboxState, type NeedItem } from "@finops/api-client";
 import { PageHeader } from "@finops/ui";
 
 import { accountingApi } from "../lib/accounting-api";
 import { clearWorkspace, resolveActiveWorkspace } from "../lib/active-workspace";
 import { copilotApi } from "../lib/copilot-api";
+import * as preferences from "../lib/preferences";
 import { navigate } from "../lib/router";
 import { AppShell } from "./AppShell";
 import { useBackStep } from "./back-step";
@@ -161,6 +162,9 @@ beforeEach(() => {
     messages: [],
   }));
   vi.spyOn(financeV2Api.reads, "inboxState").mockResolvedValue(STATE);
+  vi.spyOn(taxV2Api, "profile").mockResolvedValue({ country: "IN" } as never);
+  vi.spyOn(preferences, "getPreferences").mockResolvedValue({ country: "IN" } as never);
+  vi.spyOn(preferences, "getDeniedOperations").mockResolvedValue(new Set());
   vi.spyOn(financeV2Api, "workflowInboxMarkSeen").mockResolvedValue({
     receipt: { result: { advanced: true } },
   } as unknown as Awaited<ReturnType<typeof financeV2Api.workflowInboxMarkSeen>>);
@@ -200,6 +204,61 @@ describe("the shell header", () => {
     expect(screen.queryByRole("link", { name: "Overview" })).not.toBeInTheDocument();
   });
 
+  it("lists Copilot, Inbox with its count, the sections and Settings", async () => {
+    shell(1280, "/app/home");
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    await within(nav).findByRole("link", { name: "GST" });
+    await within(nav).findByRole("link", { name: /^Inbox\W+3 waiting$/ });
+    expect(
+      within(nav)
+        .getAllByRole("link")
+        .map((link) => link.getAttribute("href")),
+    ).toEqual([
+      "/app/ask",
+      "/app/tasks",
+      "/app/home",
+      "/app/money/incoming",
+      "/app/money/bills",
+      "/app/money/bank",
+      "/app/tools/items",
+      "/app/tools/reports",
+      "/app/tools/accounting",
+      "/app/tools/tax",
+      "/app/tools/contacts",
+    ]);
+    const side = screen.getByRole("complementary", { name: "Workspace sidebar" });
+    expect(within(side).getByRole("link", { name: "Settings" })).toHaveAttribute(
+      "href",
+      "/app/settings",
+    );
+    expect(within(side).queryByText("Your chats")).not.toBeInTheDocument();
+  });
+
+  it("opens the current section's pages and marks the open one", () => {
+    shell(1280, "/app/tools/purchases/po-1");
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    const pages = within(nav).getByRole("list", { name: "Purchases" });
+    expect(within(pages).getByRole("link", { name: "Purchase orders" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(within(nav).getByRole("link", { name: "Purchases" })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
+    expect(within(nav).queryByRole("list", { name: "Sales" })).not.toBeInTheDocument();
+  });
+
+  it("offers + New beside the menu, and in the header when the sidebar is closed", async () => {
+    const user = userEvent.setup();
+    shell(1280, "/app/tools/tax");
+    await user.click(screen.getByRole("button", { name: "New" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Invoice" }));
+    expect(window.location.pathname).toBe("/app/money/invoices/new");
+    await user.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+    expect(within(header()).getByRole("button", { name: "New" })).toBeVisible();
+  });
+
   it("leaves Copilot and search to the tabs and drawer on a phone", () => {
     shell(375);
     expect(within(header()).queryByRole("button", { name: "Copilot" })).not.toBeInTheDocument();
@@ -217,17 +276,29 @@ describe("the shell header", () => {
     expect(screen.queryByTestId("copilot-dock")).not.toBeInTheDocument();
   });
 
-  it("lists in the phone drawer only what the bottom tabs do not", async () => {
+  it("lists every section in the phone's Menu, with each one's pages in reach", async () => {
     const user = userEvent.setup();
     shell(375);
-    await user.click(screen.getByRole("button", { name: "Open sidebar" }));
+    await user.click(screen.getByRole("button", { name: "Menu" }));
     const drawer = await screen.findByRole("dialog", { name: "LedgerMind" });
     const primary = within(drawer).getByRole("navigation", { name: "Primary" });
-    expect(
-      within(primary)
-        .getAllByRole("link")
-        .map((link) => link.textContent),
-    ).toEqual(["Tax & rules", "More tools"]);
+    for (const name of ["Sales", "Purchases", "Banking", "Items", "Reports", "Accounting"]) {
+      expect(within(primary).getByRole("button", { name })).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
+    }
+    for (const name of ["Home", "GST"]) {
+      expect(await within(primary).findByRole("link", { name })).toBeVisible();
+    }
+    expect(within(primary).getByRole("button", { name: "Contacts" })).toBeVisible();
+    await user.click(within(primary).getByRole("button", { name: "Purchases" }));
+    expect(within(primary).getByRole("link", { name: "Documents" })).toHaveAttribute(
+      "href",
+      "/app/money/evidence",
+    );
+    expect(within(drawer).getByRole("link", { name: "Settings" })).toBeVisible();
+    expect(within(drawer).getByRole("button", { name: "Switch workspace" })).toBeVisible();
   });
 
   it("shows the open page's title and actions in the shared header", async () => {
@@ -250,15 +321,16 @@ describe("the shell header", () => {
 });
 
 describe("moving back", () => {
-  it("replaces the phone menu with Back on a screen under a tab, and returns", async () => {
+  it("adds Back on a phone screen outside the bottom bar, and returns", async () => {
     const user = userEvent.setup();
     shell(390, "/app/home");
     expect(within(header()).queryByRole("button", { name: "Back" })).not.toBeInTheDocument();
-    expect(within(header()).getByRole("button", { name: "Open sidebar" })).toBeInTheDocument();
     act(() => navigate("/app/settings"));
+    // The menu stays in the bottom bar, not in the header.
     expect(
       within(header()).queryByRole("button", { name: "Open sidebar" }),
     ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Menu" })).toBeVisible();
     await user.click(within(header()).getByRole("button", { name: "Back" }));
     await waitFor(() => expect(window.location.pathname).toBe("/app/home"));
   });
@@ -279,9 +351,9 @@ describe("moving back", () => {
 
   it("goes to the parent from a screen opened by its address", async () => {
     const user = userEvent.setup();
-    shell(1280, "/app/tools/close");
+    shell(1280, "/app/money/bills/b1");
     await user.click(within(header()).getByRole("button", { name: "Back" }));
-    expect(window.location.pathname).toBe("/app/tools");
+    expect(window.location.pathname).toBe("/app/money/bills");
   });
 });
 
@@ -646,24 +718,22 @@ describe("shell dialogs", () => {
     opener.focus();
     await user.click(opener);
     const dialog = await screen.findByRole("dialog", { name: "Search LedgerMind" });
-    expect(within(dialog).getByRole("searchbox", { name: "Search pages and chats" })).toHaveFocus();
+    expect(
+      within(dialog).getByRole("searchbox", { name: "Search pages, records and chats" }),
+    ).toHaveFocus();
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(opener).toHaveFocus();
   });
 
-  it("switches the theme with the select primitive inside the account dialog", async () => {
+  it("finds a page by its name and opens it", async () => {
     const user = userEvent.setup();
     shell(1280);
-    const opener = screen.getByRole("button", { name: /Settings & account/ });
-    await user.click(opener);
-    const dialog = await screen.findByRole("dialog", { name: "Settings & account" });
-    await user.click(within(dialog).getByRole("combobox"));
-    await user.click(await screen.findByRole("option", { name: "Dark" }));
-    expect(document.documentElement.dataset.theme).toBe("dark");
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(opener).toHaveFocus();
+    await user.keyboard("{Control>}k{/Control}");
+    const dialog = await screen.findByRole("dialog", { name: "Search LedgerMind" });
+    await user.type(within(dialog).getByRole("searchbox"), "journal");
+    await user.click(within(dialog).getByRole("button", { name: "Journal entries" }));
+    expect(window.location.pathname).toBe("/app/tools/journal");
   });
 
   it("lists workspaces in the switch dialog and closes it with Escape", async () => {

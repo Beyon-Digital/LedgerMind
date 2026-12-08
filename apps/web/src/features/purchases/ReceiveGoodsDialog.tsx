@@ -51,7 +51,7 @@ export function ReceiveGoodsDialog({
   onOpenChange,
   onDone,
 }: {
-  order: Pick<PurchaseOrderRow, "po_id" | "po_ref" | "vendor_name">;
+  order: Pick<PurchaseOrderRow, "po_id" | "po_ref" | "vendor_name" | "currency">;
   lines: readonly PoLineRow[];
   onOpenChange: (open: boolean) => void;
   onDone: (message: string) => void;
@@ -234,12 +234,15 @@ export function ReceiveGoodsDialog({
         <PreviewPanel
           rows={[
             ...(plan.stockLines > 0
-              ? [{ label: "Into stock", value: money(plan.stockValue) }]
+              ? [{ label: "Into stock", value: money(plan.stockValue, order.currency) }]
               : []),
             ...(plan.otherLines > 0
-              ? [{ label: "Booked to accounts", value: money(plan.otherValue) }]
+              ? [{ label: "Booked to accounts", value: money(plan.otherValue, order.currency) }]
               : []),
-            { label: "Total received", value: money(add(plan.stockValue, plan.otherValue)) },
+            {
+              label: "Total received",
+              value: money(add(plan.stockValue, plan.otherValue), order.currency),
+            },
           ]}
           note={overOrder ? "Over order quantity: needs approval." : null}
         />

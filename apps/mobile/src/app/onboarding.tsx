@@ -322,8 +322,8 @@ export default function OnboardingScreen(): React.JSX.Element {
                 value={businessType}
                 onChange={(v) => setBusinessType(v as "service" | "retail")}
                 options={[
-                  { value: "service", label: "Services" },
-                  { value: "retail", label: "Products" },
+                  { value: "service", label: "Services", icon: "tool" },
+                  { value: "retail", label: "Products", icon: "package" },
                 ]}
               />
             </View>

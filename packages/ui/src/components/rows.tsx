@@ -53,7 +53,7 @@ export interface TransactionRowProps extends Omit<RowShellProps, "children"> {
   status?: { label: string; tone: BadgeTone };
   /** Signed Monetary_String ("- 24,890.0000"). */
   amount: string;
-  currency?: string;
+  currency?: string | null;
   checked?: boolean;
   onCheckedChange?: (checked: boolean) => void;
   onMore?: () => void;
@@ -237,7 +237,7 @@ export interface TaskRowProps extends Omit<RowShellProps, "children"> {
   icon?: IconName;
   /** Trailing affordance — chevron by default, or a money figure. */
   amount?: string;
-  currency?: string;
+  currency?: string | null;
   /** Optional accent edge marking urgency. */
   urgent?: boolean;
 }
@@ -316,7 +316,7 @@ export interface MoneyRowProps extends Omit<RowShellProps, "children"> {
   subtitle?: string;
   /** Signed Monetary_String rendered right-aligned. */
   amount: string;
-  currency?: string;
+  currency?: string | null;
   status?: { label: string; tone: BadgeTone };
   icon?: IconName;
   /** Visual direction cue — in (positive/inbound) vs out. */
@@ -524,6 +524,7 @@ export function EmptyState({
 }: EmptyStateProps) {
   return (
     <div
+      data-slot="empty-state"
       className={cn("fu-reset", className)}
       style={{
         display: "flex",
@@ -550,7 +551,7 @@ export function EmptyState({
             height: 48,
             borderRadius: 12,
             background: "var(--lm-surface-secondary)",
-            color: "var(--lm-text-tertiary)",
+            color: "var(--lm-accent-default)",
             marginBottom: 4,
           }}
         >

@@ -5,6 +5,7 @@ import { ListChecks, Plus, Upload, X } from "lucide-react";
 import {
   Button,
   DataCard,
+  EmptyState,
   FormField,
   Modal,
   PageHeader,
@@ -21,9 +22,11 @@ import { accountingApi, type Contact } from "../../lib/accounting-api";
 import { navigate } from "../../lib/router";
 import { findPartyDuplicates } from "../suite/api";
 import { DuplicateList, recordHref } from "./PartyDuplicates";
+import { useNewParam } from "../../lib/new-param";
 import { PartyBulkDialog } from "./PartyBulkDialog";
 import { PartyImportDialog } from "./PartyImportDialog";
 import { queryError } from "../../lib/ui-hooks";
+import { partyInitials } from "./partyModel";
 
 /** Creates the party with the basics, then opens its record so the rest
  * (addresses, tax numbers, terms, bank details) is added where it is shown. */
@@ -163,6 +166,7 @@ export function ContactsPage({
   singular: string;
 }): React.JSX.Element {
   const [creating, setCreating] = useState(false);
+  useNewParam(() => setCreating(true));
   const [importing, setImporting] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -237,6 +241,7 @@ export function ContactsPage({
         </div>
       ) : null}
       <DataCard
+        icon="users"
         title={title}
         subtitle={contacts.length > 0 ? `${contacts.length} records` : undefined}
         filter={{
@@ -247,12 +252,17 @@ export function ContactsPage({
         loading={contactsQuery.isLoading}
         error={contactsQuery.error ? { message: queryError(contactsQuery.error) } : null}
         onRetry={() => void contactsQuery.refetch()}
-        empty={{ title: `No ${title.toLowerCase()} yet` }}
       >
+        {contacts.length === 0 ? (
+          <EmptyState
+            icon={kind === "CUSTOMER" ? "customers" : "vendors"}
+            title={`No ${title.toLowerCase()} yet`}
+          />
+        ) : null}
         {contacts.map((contact) => (
           <RecordRow
             key={contact.id}
-            initials={contact.name.slice(0, 1).toUpperCase()}
+            initials={partyInitials(contact.name)}
             title={contact.name}
             subtitle={[contact.email, contact.phone].filter(Boolean).join(" · ") || "—"}
             status={contact.is_active ? undefined : { label: "Inactive", tone: "neutral" }}

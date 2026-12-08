@@ -6,6 +6,13 @@ import { createFakeBackend } from "@/test/fake-backend";
 import { renderApp } from "@/test/render";
 import { expectMessage } from "@/test/utils";
 
+/** Opens the table behind one of the overview's bar comparisons. */
+async function showTable(section: string) {
+  const region = await screen.findByRole("region", { name: section });
+  await userEvent.click(within(region).getByRole("button", { name: "Show table" }));
+  return region;
+}
+
 describe("overview", () => {
   it("renders MRR from exact strings without float conversion", async () => {
     const backend = createFakeBackend();
@@ -26,7 +33,17 @@ describe("overview", () => {
   });
 
   it("shows KPI tiles, signups chart with a text alternative, and subscription breakdown", async () => {
-    renderApp();
+    const backend = createFakeBackend();
+    let pastDue = 0;
+    const original = backend.handle;
+    backend.handle = (method, target, body, bearer) => {
+      const result = original(method, target, body, bearer);
+      if (target.includes("/metrics/overview")) {
+        pastDue = (result.body as { subscriptions: { past_due: number } }).subscriptions.past_due;
+      }
+      return result;
+    };
+    renderApp({ backend });
     const kpis = await screen.findByRole("region", { name: "Key figures" });
     for (const label of [
       "Tenants",
@@ -41,7 +58,16 @@ describe("overview", () => {
     const chart = await screen.findByRole("img", { name: /Daily signups from/ });
     expect(chart).toBeInTheDocument();
     expect(screen.getByRole("table", { name: "Daily signups" }) ?? true).toBeTruthy();
-    expect(screen.getByRole("progressbar", { name: "Past due" })).toBeInTheDocument();
+    const statuses = within(screen.getByRole("list", { name: "Subscription status" }));
+    const rows = statuses.getAllByRole("listitem");
+    expect(rows).toHaveLength(4);
+    for (const [index, label] of ["Active", "Trialing", "Past due", "Canceled"].entries()) {
+      expect(rows[index]).toHaveTextContent(new RegExp(`^${label}\\d`));
+    }
+    expect(rows[2]).toHaveTextContent(new RegExp(`^Past due${pastDue}(<1|\\d+)%$`));
+    expect(screen.getByRole("list", { name: "By model" })).toBeInTheDocument();
+    expect(screen.queryByRole("table", { name: "AI usage by model" })).not.toBeInTheDocument();
+    await showTable("By model");
     expect(screen.getByRole("table", { name: "AI usage by model" })).toBeInTheDocument();
   });
 
@@ -88,7 +114,9 @@ describe("overview AI usage", () => {
 
   it("splits usage by provider and model and shows eval spend apart", async () => {
     renderApp();
-    const table = await screen.findByRole("table", { name: "AI usage by model" });
+    await showTable("By model");
+    await showTable("Eval runs");
+    const table = screen.getByRole("table", { name: "AI usage by model" });
     expect(
       within(table)
         .getAllByRole("columnheader")
@@ -108,13 +136,22 @@ describe("overview AI usage", () => {
   it("ranks top workspaces among sampled workspaces and links each to its tenant", async () => {
     const backend = createFakeBackend();
     renderApp({ backend });
-    const table = await screen.findByRole("table", {
+    const section = await screen.findByRole("region", {
       name: "Top workspaces among sampled workspaces",
     });
+    const bars = within(section).getByRole("list", {
+      name: "Top workspaces among sampled workspaces",
+    });
+    const barLinks = within(bars)
+      .getAllByRole("link")
+      .map((link) => link.getAttribute("href"));
+    await showTable("Top workspaces among sampled workspaces");
+    const table = screen.getByRole("table", { name: "Top workspaces among sampled workspaces" });
     expect(
       screen.getByText(/^Ranked by chat and eval tokens among sampled workspaces, the \d+ newest/),
     ).toBeInTheDocument();
     const links = within(table).getAllByRole("link");
+    expect(links.map((link) => link.getAttribute("href"))).toEqual(barLinks);
     expect(links.length).toBeGreaterThan(0);
     expect(links.length).toBeLessThanOrEqual(10);
     const ids = new Set(backend.state.tenants.map((row) => row.tenant.id));
@@ -127,7 +164,7 @@ describe("overview AI usage", () => {
 
   it("notes skipped or capped sampling only when it happened", async () => {
     renderApp();
-    await screen.findByRole("table", { name: "Top workspaces among sampled workspaces" });
+    await screen.findByRole("list", { name: "Top workspaces among sampled workspaces" });
     expect(screen.queryByText(/not counted/)).not.toBeInTheDocument();
   });
 
@@ -153,15 +190,16 @@ describe("overview AI usage", () => {
       delete ai.by_tenant_scope;
     });
     renderApp({ backend });
-    const table = await screen.findByRole("table", { name: "AI usage by model" });
+    await showTable("By model");
+    const table = screen.getByRole("table", { name: "AI usage by model" });
     expect(
       within(table)
         .getAllByRole("columnheader")
         .map((h) => h.textContent),
     ).toEqual(["Model", "Runs", "Tokens"]);
-    expect(screen.queryByRole("table", { name: "Eval runs" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Eval runs" })).not.toBeInTheDocument();
     expect(
-      screen.queryByRole("table", { name: "Top workspaces among sampled workspaces" }),
+      screen.queryByRole("region", { name: "Top workspaces among sampled workspaces" }),
     ).not.toBeInTheDocument();
   });
 });
@@ -222,7 +260,8 @@ describe("audit log", () => {
 
     await userEvent.click(screen.getByRole("link", { name: "Audit log" }));
     const table = await screen.findByRole("table", { name: "Audit log" });
-    expect(await within(table).findByText("user.deactivate")).toBeInTheDocument();
+    const code = await within(table).findByText("user.deactivate");
+    expect(code.closest("tr")?.querySelector(".icon-chip .lucide-user-x")).not.toBeNull();
     const trigger = within(table).getAllByRole("button", {
       name: /View payload/,
     })[0] as HTMLElement;

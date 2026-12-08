@@ -6,9 +6,11 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiError } from "@finops/api-client";
+import { ApiError, formatAmount } from "@finops/api-client";
 
+import type { IconName } from "@finops/icons";
 import { Badge, Button, CardShell, FormField, Select, TextField } from "@finops/ui";
+import { IconChip } from "@finops/ui/primitives";
 import { routeCommandError } from "../common/RecoveryPages";
 import { invalidateLedgerWrites, stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
@@ -16,7 +18,6 @@ import {
   BookScopeSelect,
   FactGrid,
   TableCard,
-  displayMoney,
   fmtDate,
   fmtDateTime,
   pick,
@@ -34,6 +35,14 @@ import {
   type ProcurementRequisitionLineRow,
   type ProcurementRequisitionRow,
 } from "../../lib/workbench";
+
+/** Where a request stands, as a picture; the State column says it in words. */
+function stateIcon(lifecycle: string): IconName {
+  const tone = statusTone(lifecycle);
+  if (tone === "success") return "success";
+  if (tone === "danger") return "error";
+  return tone === "warning" ? "clock" : "document";
+}
 
 const isUuid = (v: string) => /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(v.trim());
 
@@ -58,6 +67,7 @@ function RequisitionDetail({
     <>
       {detail.isLoading ? (
         <TableCard
+          icon="procurement"
           title={`Requisition ${shortId(requisitionId)}`}
           columns={[{ label: "", render: () => "" }]}
           rows={[]}
@@ -67,6 +77,7 @@ function RequisitionDetail({
         />
       ) : detail.error ? (
         <TableCard
+          icon="procurement"
           title={`Requisition ${shortId(requisitionId)}`}
           columns={[{ label: "", render: () => "" }]}
           rows={[]}
@@ -78,7 +89,7 @@ function RequisitionDetail({
       ) : null}
       {r ? (
         <>
-          <CardShell title={`Requisition ${shortId(requisitionId)}`}>
+          <CardShell icon="procurement" title={`Requisition ${shortId(requisitionId)}`}>
             <FactGrid
               facts={[
                 { label: "Requisition", value: r.requisition_id },
@@ -88,8 +99,8 @@ function RequisitionDetail({
                   label: "State",
                   value: <Badge tone={statusTone(r.lifecycle)}>{titleCase(r.lifecycle)}</Badge>,
                 },
-                { label: "Estimated total", value: displayMoney(r.estimated_total) },
-                { label: "Reserved", value: displayMoney(r.reserved_amount) },
+                { label: "Estimated total", value: formatAmount(r.estimated_total, r.currency) },
+                { label: "Reserved", value: formatAmount(r.reserved_amount, r.currency) },
                 { label: "Needed by", value: fmtDate(r.needed_by) },
                 { label: "Justification", value: pick(r.justification) },
                 {
@@ -103,6 +114,7 @@ function RequisitionDetail({
             />
           </CardShell>
           <TableCard<ProcurementRequisitionLineRow>
+            icon="tasks"
             title="Lines"
             columns={[
               { label: "Description", width: "2fr", render: (l) => l.description },
@@ -112,7 +124,7 @@ function RequisitionDetail({
                 label: "Est. unit price",
                 width: "130px",
                 align: "right",
-                render: (l) => displayMoney(l.estimated_unit_price),
+                render: (l) => formatAmount(l.estimated_unit_price, r.currency),
               },
               { label: "UoM", width: "70px", render: (l) => pick(l.uom_code) },
             ]}
@@ -121,6 +133,7 @@ function RequisitionDetail({
             emptyTitle="No lines"
           />
           <TableCard<ProcurementRequisitionEventRow>
+            icon="clock"
             title="Events"
             columns={[
               { label: "Seq", width: "50px", align: "right", render: (e) => String(e.seq) },
@@ -173,6 +186,7 @@ export function RequisitionsPanel(): React.JSX.Element {
   );
 
   const submit = useMutation({
+    meta: { success: "Requisition submitted" },
     mutationFn: async () => {
       const idempotencyKey = crypto.randomUUID();
       const spec = {
@@ -239,6 +253,7 @@ export function RequisitionsPanel(): React.JSX.Element {
       <div className="lm-wb-body">
         {receiptInfo ? (
           <TableCard
+            icon="inbox"
             title="Submitted"
             columns={[{ label: "", render: () => receiptInfo }]}
             rows={[1]}
@@ -249,7 +264,16 @@ export function RequisitionsPanel(): React.JSX.Element {
         <TableCard<ProcurementRequisitionRow>
           title="Requisitions"
           columns={[
-            { label: "Requisition", width: "130px", render: (r) => shortId(r.requisition_id) },
+            {
+              label: "Requisition",
+              width: "160px",
+              render: (r) => (
+                <span className="flex items-center gap-2">
+                  <IconChip icon={stateIcon(r.lifecycle)} size="sm" />
+                  {shortId(r.requisition_id)}
+                </span>
+              ),
+            },
             {
               label: "State",
               width: "110px",
@@ -259,7 +283,7 @@ export function RequisitionsPanel(): React.JSX.Element {
               label: "Est. total",
               width: "130px",
               align: "right",
-              render: (r) => displayMoney(r.estimated_total),
+              render: (r) => formatAmount(r.estimated_total, r.currency),
             },
             { label: "Currency", width: "90px", render: (r) => r.currency },
             { label: "Needed by", width: "120px", render: (r) => fmtDate(r.needed_by) },

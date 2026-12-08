@@ -13,11 +13,12 @@ import {
   Dialog,
   DialogClose,
   DialogContent,
-  Disclosure,
   EmptyState,
   Field,
+  IconChip,
   InlineError,
   Input,
+  SectionTitle,
   Skeleton,
 } from "@finops/ui/primitives";
 
@@ -33,6 +34,7 @@ import {
 } from "../../lib/inbound-email";
 import { stale, workspaceKeys } from "../../lib/query";
 import { useActiveTenant } from "../../lib/ui-hooks";
+import { initialsOf } from "./team-roles";
 
 const PROBLEM: Record<InboundFailure, string> = {
   forbidden: "You don’t have permission to change this. Ask a workspace owner for access.",
@@ -58,17 +60,12 @@ function useInboundEmailSettings() {
   return { settings, queryKey };
 }
 
-/** Email-in as one closed disclosure. Where it cannot work (the mailbox is not
- * set up here, or this person may not change it) there is nothing to open. */
-export function EmailInSection(): React.JSX.Element | null {
+/** Whether Email-in has anything to offer here. It does not where the mailbox is
+ * not set up, or where this person may not change it. */
+export function useEmailInAvailable(): boolean {
   const { settings } = useInboundEmailSettings();
-  if (settings.isError && isForbidden(settings.error)) return null;
-  if (settings.data && !settings.data.enabled) return null;
-  return (
-    <Disclosure summary="Email-in">
-      <InboundEmailPanel />
-    </Disclosure>
-  );
+  if (settings.isError && isForbidden(settings.error)) return false;
+  return settings.data?.enabled !== false;
 }
 
 export function InboundEmailPanel(): React.JSX.Element {
@@ -147,7 +144,7 @@ export function InboundEmailPanel(): React.JSX.Element {
   }
   const data = settings.data;
   if (!data.enabled) {
-    return <EmptyState message="Email-in isn’t available." />;
+    return <EmptyState icon="mail" message="Email-in isn’t available." />;
   }
   const address = data.route?.address ?? null;
 
@@ -178,9 +175,9 @@ export function InboundEmailPanel(): React.JSX.Element {
       {problem ? <InlineError message={problem} /> : null}
 
       <section aria-labelledby="email-in-address" className="flex flex-col gap-3">
-        <h3 id="email-in-address" className="text-base font-medium text-text">
+        <SectionTitle as="h3" id="email-in-address" icon="mail">
           Your address
-        </h3>
+        </SectionTitle>
         {address ? (
           <>
             <p className="break-all text-base text-text" data-testid="email-in-address">
@@ -220,6 +217,7 @@ export function InboundEmailPanel(): React.JSX.Element {
           </>
         ) : (
           <EmptyState
+            icon="mail"
             message="No email-in address yet."
             action={
               <Button
@@ -236,11 +234,9 @@ export function InboundEmailPanel(): React.JSX.Element {
       </section>
 
       <section aria-labelledby="email-in-senders" className="flex flex-col gap-3">
-        <div className="flex flex-col gap-1">
-          <h3 id="email-in-senders" className="text-base font-medium text-text">
-            Verified senders
-          </h3>
-        </div>
+        <SectionTitle as="h3" id="email-in-senders" icon="shield">
+          Verified senders
+        </SectionTitle>
         <form className="flex flex-wrap items-end gap-2" onSubmit={submit} noValidate>
           <Field label="Sender email" error={fieldError} className="min-w-0 flex-1">
             {({ id, invalid, ...aria }) => (
@@ -268,7 +264,7 @@ export function InboundEmailPanel(): React.JSX.Element {
           </Button>
         </form>
         {data.senders.length === 0 ? (
-          <EmptyState message="No verified senders yet." />
+          <EmptyState icon="shield" message="No verified senders yet." />
         ) : (
           <ul
             aria-label="Verified senders"
@@ -277,11 +273,11 @@ export function InboundEmailPanel(): React.JSX.Element {
             {data.senders.map((sender) => {
               const pending = remove.isPending && remove.variables === sender.address;
               return (
-                <li
-                  key={sender.sender_id}
-                  className="flex min-h-11 items-center justify-between gap-4 py-2"
-                >
-                  <span className="min-w-0 break-all text-sm text-text">{sender.address}</span>
+                <li key={sender.sender_id} className="flex min-h-11 items-center gap-3 py-2">
+                  <IconChip initials={initialsOf(sender.address)} size="sm" />
+                  <span className="min-w-0 flex-1 break-all text-sm text-text">
+                    {sender.address}
+                  </span>
                   <Button
                     variant="ghost"
                     size="compact"

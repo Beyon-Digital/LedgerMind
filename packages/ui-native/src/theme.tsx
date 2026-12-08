@@ -11,6 +11,7 @@ import { useColorScheme } from "react-native";
 import {
   darkColors,
   lightColors,
+  motion,
   radius,
   sizing,
   spacing,
@@ -27,6 +28,7 @@ export interface NativeTheme {
   colors: SemanticColors;
   spacing: typeof spacing;
   radius: typeof radius;
+  motion: typeof motion;
   sizing: typeof sizing;
   typography: typeof typography;
   setMode: (mode: ThemeMode) => void;
@@ -78,6 +80,7 @@ export function ThemeProvider({
       colors: resolved === "dark" ? darkColors : lightColors,
       spacing,
       radius,
+      motion,
       sizing,
       typography,
       setMode,

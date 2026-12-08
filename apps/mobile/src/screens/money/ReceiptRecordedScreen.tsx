@@ -9,6 +9,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import {
   Button,
+  CompletionHero,
   DataCard,
   ErrorState,
   NText,
@@ -50,7 +51,7 @@ export function ReceiptRecordedScreen(): React.JSX.Element {
 
   if (detailQuery.isLoading) {
     return (
-      <ScreenShell title="Receipt recorded">
+      <ScreenShell route="/money/incoming" title="Receipt recorded">
         <LaneLoading />
       </ScreenShell>
     );
@@ -58,7 +59,7 @@ export function ReceiptRecordedScreen(): React.JSX.Element {
   const detail = detailQuery.data;
   if (detailQuery.isError || !detail) {
     return (
-      <ScreenShell title="Receipt recorded">
+      <ScreenShell route="/money/incoming" title="Receipt recorded">
         <ErrorState
           title="Couldn't confirm the receipt"
           body={
@@ -76,13 +77,33 @@ export function ReceiptRecordedScreen(): React.JSX.Element {
   const applied = allocations.filter((a) => a.kind === "APPLY");
 
   return (
-    <ScreenShell title={`Receipt ${settlement.source_ref} recorded`}>
-      <StatusPill label="Recorded" tone="success" />
-      <NText variant="small" color={colors.textSecondary}>
-        {`${shortDate(settlement.accounting_date)} · ${partyName(contactsQuery.data, settlement.party_id)}`}
-      </NText>
+    <ScreenShell
+      route="/money/incoming"
+      title={`Receipt ${settlement.source_ref} recorded`}
+    >
+      <CompletionHero
+        title="Receipt recorded"
+        detail={`${shortDate(settlement.accounting_date)} · ${partyName(contactsQuery.data, settlement.party_id)}`}
+        primaryAction={
+          <Button block onPress={() => router.push("/money/incoming" as never)}>
+            Done
+          </Button>
+        }
+        secondaryAction={
+          <Button
+            variant="secondary"
+            icon="receipt"
+            block
+            onPress={() => router.push("/money/receipts/new" as never)}
+          >
+            Record another
+          </Button>
+        }
+      >
+        <StatusPill label="Recorded" tone="success" />
+      </CompletionHero>
 
-      <DataCard title="Settlement">
+      <DataCard icon="money-in" title="Settlement">
         <View style={styles.facts}>
           <Fact label="Reference">{settlement.source_ref}</Fact>
           <Fact label="Received">
@@ -110,7 +131,7 @@ export function ReceiptRecordedScreen(): React.JSX.Element {
       </DataCard>
 
       {applied.length ? (
-        <DataCard title="Applied to">
+        <DataCard icon="link" title="Applied to">
           {applied.map((a) => (
             <View key={a.allocation_id} style={styles.allocRow}>
               <NText variant="small" color={colors.textSecondary}>
@@ -141,22 +162,6 @@ export function ReceiptRecordedScreen(): React.JSX.Element {
           Open Banking to match this transfer
         </NText>
       </Pressable>
-
-      <Button
-        icon="check"
-        block
-        onPress={() => router.push("/money/incoming" as never)}
-      >
-        Done
-      </Button>
-      <Button
-        variant="secondary"
-        icon="receipt"
-        block
-        onPress={() => router.push("/money/receipts/new" as never)}
-      >
-        Record another
-      </Button>
     </ScreenShell>
   );
 }

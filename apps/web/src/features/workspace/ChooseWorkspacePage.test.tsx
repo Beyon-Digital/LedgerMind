@@ -72,7 +72,7 @@ describe("ChooseWorkspacePage", () => {
     mount();
     await user.click(await screen.findByRole("button", { name: "Jester one" }));
     expect(activeTenantId()).toBe("tenant-b");
-    expect(window.location.pathname).toBe("/app/ask");
+    expect(window.location.pathname).toBe("/app/home");
   });
 
   it("offers a new workspace as a separate choice", async () => {

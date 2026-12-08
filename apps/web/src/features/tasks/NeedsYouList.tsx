@@ -43,7 +43,7 @@ export function NeedsYouList({
     );
   }
   if (state.items.length === 0) {
-    return <EmptyState message={emptyMessage} action={emptyAction} />;
+    return <EmptyState icon="success" message={emptyMessage} action={emptyAction} />;
   }
   return (
     <div className="flex flex-col gap-3">

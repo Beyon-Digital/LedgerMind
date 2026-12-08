@@ -199,6 +199,7 @@ export function StatementReview({
   };
   return (
     <CardShell
+      icon="bank"
       title="Statement transactions"
       subtitle="Check the suggested rows against the original."
     >
@@ -210,6 +211,7 @@ export function StatementReview({
           </NText>
           {rows.map((row, index) => (
             <CardShell
+              icon="bank"
               key={index}
               title={`Transaction ${index + 1}${row.source_page ? ` · page ${row.source_page}` : ""}`}
             >

@@ -38,6 +38,7 @@ banking.import.commit	EXCLUDE
 banking.import.parse	EXCLUDE
 banking.import.process	NOT_FOR_MODEL
 banking.import.stage	ALWAYS
+banking.line.categorize	ALWAYS
 books.adjustment.post	ALWAYS
 books.batch.post	ALWAYS
 books.initialize	EXCLUDE
@@ -288,6 +289,7 @@ psp.settlement.land	ALWAYS
 psp.settlement.pull	PLANNED
 psp.webhook	NOT_FOR_MODEL
 psp.webhook.receive	EXCLUDE
+purchases.expense.record	ALWAYS
 receivables.allocation.apply	EXCLUDE
 receivables.allocation.reverse	ALWAYS
 receivables.open_item.close	PLANNED

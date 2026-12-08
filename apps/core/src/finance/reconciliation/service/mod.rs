@@ -7,6 +7,7 @@
 
 pub mod adjustments;
 pub mod api;
+pub mod categorized;
 pub mod ddl;
 pub mod digest;
 pub mod error;

@@ -22,16 +22,20 @@ import {
   NText,
   RowSkeleton,
   useTheme,
+  SectionTitle,
 } from "@finops/ui-native";
+import type { IconName } from "@finops/icons";
 
 import { ScreenShell } from "../../components/shell";
 import { useAutonomy } from "../../lib/autonomy-hooks";
 import { queryError } from "../../lib/ui-hooks";
 
 function Words({
+  icon,
   title,
   items,
 }: {
+  icon: IconName;
   title: string;
   items: readonly string[];
 }): React.JSX.Element | null {
@@ -39,13 +43,7 @@ function Words({
   if (items.length === 0) return null;
   return (
     <View style={{ gap: 6 }}>
-      <NText
-        variant="strong"
-        color={colors.textPrimary}
-        accessibilityRole="header"
-      >
-        {title}
-      </NText>
+      <SectionTitle icon={icon} title={title} />
       {items.map((item) => (
         <NText key={item} variant="label" color={colors.textSecondary}>
           {`• ${item}`}
@@ -62,17 +60,11 @@ function AutonomyCard({ autonomy }: { autonomy: Autonomy }): React.JSX.Element {
   return (
     <View style={{ gap: 16 }}>
       <View style={{ gap: 10 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <NText
-            variant="heading"
-            color={colors.textPrimary}
-            style={{ flex: 1 }}
-            accessibilityRole="header"
-          >
-            Autonomy
-          </NText>
-          <Badge tone="neutral">{autonomy.label}</Badge>
-        </View>
+        <SectionTitle
+          icon="shield"
+          title="Autonomy"
+          aside={<Badge tone="neutral">{autonomy.label}</Badge>}
+        />
         <NText variant="body" color={colors.textPrimary}>
           {autonomy.summary}
         </NText>
@@ -131,8 +123,12 @@ function AutonomyCard({ autonomy }: { autonomy: Autonomy }): React.JSX.Element {
       ) : null}
 
       <Divider />
-      <Words title="Always needs a person" items={autonomy.always_person} />
-      <Words title="Copilot can never" items={autonomy.never} />
+      <Words
+        icon="users"
+        title="Always needs a person"
+        items={autonomy.always_person}
+      />
+      <Words icon="close" title="Copilot can never" items={autonomy.never} />
       <Divider />
 
       <NText variant="label" color={colors.textSecondary}>
@@ -150,7 +146,7 @@ export function AiSettingsScreen(): React.JSX.Element {
   const read = useAutonomy();
   const autonomy = read.data;
   return (
-    <ScreenShell title="AI settings">
+    <ScreenShell route="/ask/settings" title="AI settings">
       {read.isLoading ? (
         <View
           accessibilityLabel="Loading autonomy settings"

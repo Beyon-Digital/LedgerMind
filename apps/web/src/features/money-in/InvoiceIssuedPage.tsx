@@ -5,8 +5,10 @@
 
 import { useQuery } from "@tanstack/react-query";
 
-import { Button, DataCard, ErrorState, PageHeader } from "@finops/ui";
+import { ErrorState, PageHeader, RowSkeleton } from "@finops/ui";
+import { Button, CompletionHero } from "@finops/ui/primitives";
 
+import { CompletionSkeleton } from "../common/CompletionSkeleton";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate } from "../../lib/ui-hooks";
@@ -16,9 +18,10 @@ import {
   listCommercialContacts,
   listDocumentLines,
 } from "./api";
+import { documentPath, documentWords } from "./kinds";
 import { documentRef } from "./model";
 import { PrintInvoiceButton } from "./PrintInvoiceButton";
-import { LaneLoading, LaneNotice, Money, partyName, StatusPill } from "./shared";
+import { LaneNotice, Money, partyName, SectionCard } from "./shared";
 
 export function InvoiceIssuedPage({
   tenant,
@@ -53,8 +56,7 @@ export function InvoiceIssuedPage({
   if (headerQuery.isLoading) {
     return (
       <div className="lm-page">
-        <PageHeader title="Invoice issued" />
-        <LaneLoading />
+        <CompletionSkeleton />
       </div>
     );
   }
@@ -74,27 +76,52 @@ export function InvoiceIssuedPage({
 
   const item = itemQuery.data;
   const issued = header.status === "ISSUED";
+  const words = documentWords(header.kind);
+  const invoice = words.noun === "invoice";
 
   return (
     <div className="lm-page lm-print-area">
-      <PageHeader
-        title={issued ? `Invoice ${documentRef(header)} issued` : "Invoice"}
-        actions={
-          <StatusPill
-            label={issued ? "Issued" : header.status}
-            tone={issued ? "accent" : "neutral"}
-          />
-        }
-      />
+      {issued ? (
+        <CompletionHero
+          as="h1"
+          className="lm-no-print"
+          title={`${words.title} ${documentRef(header)} issued`}
+          detail={partyName(contactsQuery.data, header.party_id)}
+          primary={
+            <Button variant="primary" onClick={() => navigate(documentPath(header.kind, headerId))}>
+              View {words.noun}
+            </Button>
+          }
+          secondary={
+            item ? (
+              <Button
+                variant="secondary"
+                onClick={() => navigate(`/app/money/receipts/new/${item.open_item_id}`)}
+              >
+                Receive payment
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : (
+        <>
+          <PageHeader title={words.title} subtitle={header.status} />
+          <div className="lm-no-print">
+            <Button variant="primary" onClick={() => navigate(documentPath(header.kind, headerId))}>
+              View {words.noun}
+            </Button>
+          </div>
+        </>
+      )}
 
-      <DataCard title="What the customer owes">
+      <SectionCard icon="money-in" title={invoice ? "What the customer owes" : words.title}>
         <div className="lm-facts">
           <div>
             <div className="lm-fact-label">Customer</div>
             <div className="lm-fact-value">{partyName(contactsQuery.data, header.party_id)}</div>
           </div>
           <div>
-            <div className="lm-fact-label">Invoice number</div>
+            <div className="lm-fact-label">{words.title} number</div>
             <div className="lm-fact-value">{header.document_number ?? "—"}</div>
           </div>
           <div>
@@ -110,7 +137,7 @@ export function InvoiceIssuedPage({
             </div>
           </div>
           <div>
-            <div className="lm-fact-label">Amount due</div>
+            <div className="lm-fact-label">{invoice ? "Amount due" : "Total"}</div>
             <div className="lm-fact-value">
               <Money
                 amount={item?.open_amount ?? header.gross_total}
@@ -120,54 +147,48 @@ export function InvoiceIssuedPage({
             </div>
           </div>
         </div>
-      </DataCard>
+      </SectionCard>
 
-      <DataCard title="Lines" loading={linesQuery.isLoading}>
-        <table className="lm-lines">
-          <thead>
-            <tr>
-              <th>Description</th>
-              <th className="lm-lines-num">Qty</th>
-              <th className="lm-lines-num">Unit price</th>
-              <th className="lm-lines-num">Amount</th>
-            </tr>
-          </thead>
-          <tbody>
-            {(linesQuery.data ?? []).map((line) => (
-              <tr key={line.line_id}>
-                <td>{line.description}</td>
-                <td className="lm-lines-num">{line.quantity}</td>
-                <td className="lm-lines-num">
-                  <Money amount={line.unit_price} currency={header.currency} variant="body" />
-                </td>
-                <td className="lm-lines-num">
-                  <Money amount={line.gross_amount} currency={header.currency} variant="body" />
-                </td>
+      <SectionCard icon="tasks" title="Lines">
+        {linesQuery.isLoading ? (
+          Array.from({ length: 3 }, (_, i) => <RowSkeleton key={i} />)
+        ) : (
+          <table className="lm-lines">
+            <thead>
+              <tr>
+                <th>Description</th>
+                <th className="lm-lines-num">Qty</th>
+                <th className="lm-lines-num">Unit price</th>
+                <th className="lm-lines-num">Amount</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </DataCard>
+            </thead>
+            <tbody>
+              {(linesQuery.data ?? []).map((line) => (
+                <tr key={line.line_id}>
+                  <td>{line.description}</td>
+                  <td className="lm-lines-num">{line.quantity}</td>
+                  <td className="lm-lines-num">
+                    <Money amount={line.unit_price} currency={header.currency} variant="body" />
+                  </td>
+                  <td className="lm-lines-num">
+                    <Money amount={line.gross_amount} currency={header.currency} variant="body" />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </SectionCard>
 
-      {item == null && issued ? (
-        <LaneNotice tone="warning">Receivable not ready yet.</LaneNotice>
+      {item == null && issued && invoice ? (
+        <LaneNotice tone="warning">Payment details not ready yet.</LaneNotice>
       ) : null}
 
-      <div className="lm-no-print" style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-        <Button icon="check" onClick={() => navigate(`/app/money/invoices/${headerId}`)}>
-          View invoice
-        </Button>
-        {item ? (
-          <Button
-            variant="secondary"
-            icon="receipt"
-            onClick={() => navigate(`/app/money/receipts/new/${item.open_item_id}`)}
-          >
-            Record payment
-          </Button>
-        ) : null}
-        {issued ? <PrintInvoiceButton /> : null}
-      </div>
+      {issued ? (
+        <div className="lm-no-print">
+          <PrintInvoiceButton />
+        </div>
+      ) : null}
     </div>
   );
 }

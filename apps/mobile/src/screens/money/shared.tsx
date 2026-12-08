@@ -15,10 +15,9 @@ import {
 } from "@finops/ui-native";
 
 import { Sheet } from "../../components/sheet";
-import { currencySymbol } from "./model";
 import type { CommercialContact } from "./api";
 
-/** Money rendered as MoneyText + the currency symbol — "—" when absent. */
+/** An amount in its currency — "—" when absent. */
 export function Money({
   amount,
   currency,
@@ -48,7 +47,8 @@ export function Money({
   }
   return (
     <MoneyText
-      amount={`${currencySymbol(currency)}${amount}`}
+      amount={amount}
+      currency={currency ?? null}
       variant={variant}
       color={color ?? colors.textPrimary}
     />

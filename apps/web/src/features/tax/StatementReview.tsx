@@ -9,8 +9,9 @@ import {
   type StatementFormat,
   type StatementImport,
   type StatementImportOptions,
+  formatMoney,
 } from "@finops/api-client";
-import { Button, FilePicker } from "@finops/ui/primitives";
+import { Button, FilePicker, Skeleton } from "@finops/ui/primitives";
 import { accountingApi } from "../../lib/accounting-api";
 import { queryError } from "../../lib/ui-hooks";
 
@@ -176,7 +177,12 @@ export function StatementReview({
           disabled={busy}
           onFiles={(files) => void load(files[0])}
         />
-        {busy && <p role="status">Saving…</p>}
+        {busy && (
+          <div role="status" aria-label="Saving the statement" className="flex flex-col gap-2">
+            <Skeleton className="h-4 w-48" />
+            <Skeleton className="h-10 w-full" />
+          </div>
+        )}
         {source && (
           <>
             <p>{name} · original saved</p>
@@ -314,7 +320,7 @@ export function StatementReview({
               <summary>Read extracted text</summary>
               <pre className="lm-gst-source-text">{text}</pre>
             </details>
-            <Button variant="primary" disabled={busy} onClick={parse}>
+            <Button variant="secondary" disabled={busy} onClick={parse}>
               <Search aria-hidden="true" />
               Find payment matches
             </Button>
@@ -343,7 +349,7 @@ export function StatementReview({
                   aria-label={`Payment ${index + 1}`}
                 >
                   <strong>
-                    {line.date} · {line.currency} {line.amount} ·{" "}
+                    {line.date} · {formatMoney(line.amount, line.currency)} ·{" "}
                     {line.direction === "DEBIT" ? "Money out" : "Money in"}
                   </strong>
                   <p style={{ overflowWrap: "anywhere" }}>{line.description}</p>

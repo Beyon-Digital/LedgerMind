@@ -41,6 +41,8 @@ import {
 } from "./MovementParts";
 import { receiveStock } from "./stockApi";
 import { WAREHOUSES_PATH } from "./warehouses";
+import { useBaseCurrency } from "../../lib/base-currency";
+import { formatAmount } from "@finops/api-client";
 
 export function ReceiveStockDialog({
   item,
@@ -53,6 +55,7 @@ export function ReceiveStockDialog({
   onDone: (message: string) => void;
 }): React.JSX.Element {
   const client = useQueryClient();
+  const base = useBaseCurrency();
   const warehouses = useActiveWarehouses();
   const setup = useMovementDefaults();
   const [picked, setPicked] = useState<ItemChoice | null>(null);
@@ -96,9 +99,9 @@ export function ReceiveStockDialog({
       ? (() => {
           const out = receiptOutcome(balance.reading, quantity, cost);
           return [
-            { label: "Adds to stock", value: formatMoney(out.valueChange) },
+            { label: "Adds to stock", value: formatAmount(formatMoney(out.valueChange), base) },
             { label: "On hand after", value: `${formatQty(out.quantityAfter)} ${unit}` },
-            { label: "Stock value after", value: formatMoney(out.valueAfter) },
+            { label: "Stock value after", value: formatAmount(formatMoney(out.valueAfter), base) },
           ];
         })()
       : null;
@@ -129,6 +132,7 @@ export function ReceiveStockDialog({
           `Received ${formatQty(quantity as NonNullable<typeof quantity>)} ${unit} of ${(chosen as MovementItem).name}`,
           unit,
           result,
+          base,
         ),
       );
       onOpenChange(false);

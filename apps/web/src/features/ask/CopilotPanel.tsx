@@ -10,7 +10,7 @@ import {
   MarkerContent,
   MarkerIcon,
 } from "@finops/ui/ai-elements";
-import { Button, InlineError, Skeleton } from "@finops/ui/primitives";
+import { Button, IconChip, InlineError, Skeleton } from "@finops/ui/primitives";
 import { rawUpload, triggerMessageText } from "@finops/api-client";
 import {
   useCancelRun,
@@ -35,6 +35,7 @@ import { usePrimaryBook } from "../../lib/finance";
 import { queryError } from "../../lib/ui-hooks";
 import { contextRefOf, type RecordRef } from "../../app/copilot-record";
 import { HeaderAction } from "../../app/HeaderAction";
+import { settingsHref } from "../../app/nav";
 import { addDocument } from "./addDocument";
 import { screenFiles } from "./attachmentRules";
 import { CopilotComposer } from "./CopilotComposer";
@@ -620,7 +621,7 @@ export function CopilotPanel({
             </Button>
             <Button
               variant="ghost"
-              disabled={proposals.reject.isPending}
+              pending={proposals.reject.isPending}
               onClick={() => proposals.reject.mutate(pendingProposal)}
             >
               Reject
@@ -762,7 +763,7 @@ export function CopilotPanel({
             <>
               <CreditsIndicator />
               <HeaderAction icon={History} label="History" href="/app/ask/history" />
-              <HeaderAction icon={Settings2} label="AI settings" href="/app/ask/settings" />
+              <HeaderAction icon={Settings2} label="AI settings" href={settingsHref("ai")} />
               {conversationId ? (
                 <HeaderAction icon={SquarePen} label="New chat" href="/app/ask" />
               ) : null}
@@ -778,6 +779,7 @@ export function CopilotPanel({
         </div>
       ) : conversation.error ? (
         <div className="mx-auto flex w-full max-w-reading flex-col items-start gap-3 px-4 py-6">
+          <IconChip icon="warning" size="lg" tone="muted" />
           <h2 className="text-xl font-semibold">Conversation unavailable</h2>
           <p className="text-sm text-text-2">{queryError(conversation.error)}</p>
           <Button onClick={() => void conversation.refetch()}>Try again</Button>

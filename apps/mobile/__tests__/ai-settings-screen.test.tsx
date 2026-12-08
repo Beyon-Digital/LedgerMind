@@ -64,7 +64,9 @@ describe("AI settings on the phone: Autonomy, read only", () => {
     read(routineRead("12345678901234567890.1234"));
     mount();
     await screen.findByText("Routine on its own");
-    expect(screen.getByText("Cap: INR 12345678901234567890.1234")).toBeTruthy();
+    expect(
+      screen.getByText("Cap: ₹1,23,45,67,89,01,23,45,67,890.1234"),
+    ).toBeTruthy();
   });
 
   it("lists custom rules in words and says they cannot be edited here", async () => {

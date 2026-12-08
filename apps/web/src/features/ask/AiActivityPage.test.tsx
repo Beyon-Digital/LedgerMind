@@ -119,7 +119,7 @@ describe("AI activity, the list", () => {
     expect(rows).toHaveLength(3);
     expect(rows[0]).toHaveTextContent("Post a journal of 1200.0000 INR");
     expect(rows[0]).toHaveTextContent("REST");
-    expect(rows[0]).toHaveTextContent("INR 1200.0000");
+    expect(rows[0]).toHaveTextContent("₹1,200.00");
     expect(rows[0]).toHaveTextContent("Done on its own");
     expect(rows[1]).toHaveTextContent("Create invoice INV-7 for Acme");
     expect(rows[1]).toHaveTextContent("Chat");
@@ -136,7 +136,7 @@ describe("AI activity, the list", () => {
         activity: [activityEntry({ amount: "999999999999999999999999.9999", currency: "INR" })],
       }),
     );
-    const amount = await screen.findByText("INR 999999999999999999999999.9999");
+    const amount = await screen.findByText("₹9,99,99,99,99,99,99,99,99,99,99,999.9999");
     const cell = amount.closest("td") as HTMLElement;
     expect(cell.className).toContain("text-right");
     expect(cell.className).toContain("tabular-nums");
@@ -235,7 +235,7 @@ describe("AI activity, the list", () => {
     const rows = screen.getAllByRole("listitem");
     expect(rows).toHaveLength(2);
     expect(rows[0]).toHaveTextContent("Done on its own");
-    expect(rows[0]).toHaveTextContent("INR 1200.0000");
+    expect(rows[0]).toHaveTextContent("₹1,200.00");
     expect(rows[0]).toHaveTextContent("REST");
     expect(rows[1]).toHaveTextContent("Held and waiting");
   });
@@ -247,7 +247,7 @@ describe("AI activity, states", () => {
     expect(await screen.findByText("No AI activity yet.")).toBeVisible();
     expect(screen.getByRole("link", { name: "Review autonomy settings" })).toHaveAttribute(
       "href",
-      "/app/ask/settings",
+      "/app/settings?tab=ai",
     );
     expect(screen.queryByRole("button", { name: "Clear filters" })).not.toBeInTheDocument();
   });

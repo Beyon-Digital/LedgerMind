@@ -7,6 +7,7 @@
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 
+import type { IconName } from "@finops/icons";
 import { DataCard, PageHeader, Select, Segmented, Text } from "@finops/ui";
 import { listBookOptions, type BookOption } from "../../lib/workbench";
 import { usePrimaryBook, displayMoney } from "../../lib/finance";
@@ -257,6 +258,8 @@ interface TableCardProps<T> {
   emptyTitle: string;
   emptyBody?: string;
   emptyAction?: React.ReactNode;
+  /** What the card holds: drawn by the title and on its empty state. */
+  icon?: IconName;
   filter?: React.ComponentProps<typeof DataCard>["filter"];
   footer?: React.ReactNode;
 }
@@ -274,6 +277,7 @@ export function TableCard<T>({
   emptyTitle,
   emptyBody,
   emptyAction,
+  icon,
   filter,
   footer,
 }: TableCardProps<T>): React.JSX.Element {
@@ -290,6 +294,7 @@ export function TableCard<T>({
   return (
     <DataCard
       title={title}
+      icon={icon}
       subtitle={subtitle}
       filter={idleSearch ? undefined : filter}
       loading={loading}

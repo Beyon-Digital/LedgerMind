@@ -117,3 +117,28 @@
     gap: 0;
   }
 }
+
+/* The sidebar holds the whole menu, so the brand takes one short row. */
+.lm-shell .lm-sidebar-brand {
+  min-height: 56px;
+  padding: 8px 12px;
+}
+.lm-sidebar-top,
+.lm-sidebar-menu {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 12px 12px;
+}
+.lm-sidebar-menu {
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.lm-shell .lm-sidebar-top .lm-sidebar-search {
+  width: 100%;
+  margin: 0;
+}
+.lm-shell .lm-sidebar-foot {
+  padding: 12px 12px 0;
+}

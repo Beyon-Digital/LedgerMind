@@ -17,6 +17,7 @@ import {
   type GstRecord,
   type StatementImport,
   type StatementImportOptions,
+  formatMoney,
 } from "@finops/api-client";
 import { pickDocument, uploadDocument } from "../../lib/documents";
 import { queryError } from "../../lib/ui-hooks";
@@ -204,7 +205,7 @@ export function StatementReviewNative({
         {open ? "Hide payment review" : "Check bank or card payments"}
       </Button>
       {open && (
-        <CardShell title="Match payments to documents">
+        <CardShell icon="link" title="Match payments to documents">
           <NText>
             Your original stays in Documents. Payments stay separate from GST
             totals.
@@ -367,9 +368,7 @@ export function StatementReviewNative({
             <>
               <NText>
                 {result.lines.length} payment rows read ·{" "}
-                {result.partial
-                  ? "Partial evidence"
-                  : "Coverage needs checking"}
+                {result.partial ? "Partial records" : "Coverage needs checking"}
               </NText>
               {result.issues.map((issue, index) => (
                 <NText key={index}>{issue}</NText>
@@ -382,8 +381,9 @@ export function StatementReviewNative({
                 };
                 return (
                   <CardShell
+                    icon="bank"
                     key={line.id}
-                    title={`${line.date} · ${line.currency} ${line.amount}`}
+                    title={`${line.date} · ${formatMoney(line.amount, line.currency)}`}
                   >
                     <NText>
                       {line.direction === "DEBIT" ? "Money out" : "Money in"} ·{" "}

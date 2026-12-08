@@ -147,11 +147,14 @@ impl PayableError {
 
     /// Storage/dependency fault — the environment failed the operation.
     pub fn dependency(reason: impl Into<String>) -> Self {
-        Self::new(
-            vocab::DEPENDENCY_UNAVAILABLE,
-            reason,
-            "inspect storage/dependency health before retrying",
-        )
+        let reason = reason.into();
+        // A missing account choice is the workspace's to fix, not a fault.
+        let next_action = if reason.starts_with("role_unmapped:") {
+            "choose an account for this posting role, then retry"
+        } else {
+            "inspect storage/dependency health before retrying"
+        };
+        Self::new(vocab::DEPENDENCY_UNAVAILABLE, reason, next_action)
     }
 
     pub fn storage(e: sea_orm::DbErr) -> Self {

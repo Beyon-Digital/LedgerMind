@@ -83,7 +83,7 @@ export function InvoiceDetailScreen(): React.JSX.Element {
 
   if (headerQuery.isLoading) {
     return (
-      <ScreenShell title="Invoice">
+      <ScreenShell route="/money/incoming" title="Invoice">
         <LaneLoading />
       </ScreenShell>
     );
@@ -91,7 +91,7 @@ export function InvoiceDetailScreen(): React.JSX.Element {
   const header = headerQuery.data;
   if (headerQuery.isError || !header) {
     return (
-      <ScreenShell title="Invoice">
+      <ScreenShell route="/money/incoming" title="Invoice">
         <ErrorState
           title="Invoice unavailable"
           body={
@@ -113,7 +113,7 @@ export function InvoiceDetailScreen(): React.JSX.Element {
   );
 
   return (
-    <ScreenShell title={documentRef(header)}>
+    <ScreenShell route="/money/incoming" title={documentRef(header)}>
       <View style={styles.statusRow}>
         <StatusPill label={badge.label} tone={badge.tone} />
         <NText
@@ -158,7 +158,7 @@ export function InvoiceDetailScreen(): React.JSX.Element {
         }}
       />
 
-      <DataCard title="Invoice">
+      <DataCard icon="document" title="Invoice">
         <View style={styles.facts}>
           <Fact label="Invoice number">
             {header.document_number ?? header.temporary_ref}
@@ -190,7 +190,7 @@ export function InvoiceDetailScreen(): React.JSX.Element {
       </DataCard>
 
       {item ? (
-        <DataCard title="Payment status">
+        <DataCard icon="wallet" title="Payment status">
           <View style={styles.facts}>
             <Fact label="Original amount">
               <Money amount={item.original_amount} currency={item.currency} />
@@ -224,12 +224,12 @@ export function InvoiceDetailScreen(): React.JSX.Element {
             ? "Loading payment status…"
             : itemQuery.isError
               ? `Payment status unavailable — ${queryError(itemQuery.error)}`
-              : "No receivable found for this invoice yet — try refreshing."}
+              : "No amount due found for this invoice yet — try refreshing."}
         </LaneNotice>
       ) : null}
 
       {allocations.length ? (
-        <DataCard title="Payments received">
+        <DataCard icon="money-in" title="Payments received">
           {allocations.map((a) => (
             <View key={a.allocation_id} style={styles.allocRow}>
               <NText variant="small" color={colors.textSecondary}>
@@ -241,7 +241,7 @@ export function InvoiceDetailScreen(): React.JSX.Element {
         </DataCard>
       ) : null}
 
-      <DataCard title="Lines" loading={linesQuery.isLoading}>
+      <DataCard icon="tasks" title="Lines" loading={linesQuery.isLoading}>
         {(linesQuery.data ?? []).map((line) => (
           <View key={line.line_id} style={styles.lineRow}>
             <View style={{ flex: 1, minWidth: 0 }}>

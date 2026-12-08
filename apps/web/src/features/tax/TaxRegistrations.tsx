@@ -20,8 +20,10 @@ import {
   DialogContent,
   EmptyState,
   Field,
+  IconChip,
   InlineError,
   Input,
+  SectionTitle,
   Select,
   Skeleton,
 } from "@finops/ui/primitives";
@@ -110,9 +112,12 @@ export function TaxRegistrations({
   tenant,
   country,
   notice,
+  embedded = false,
 }: {
   tenant: string;
   country: string;
+  /** Inside a group that already carries the heading. */
+  embedded?: boolean;
   /** Shown once above the list, for example after a profile save enabled one. */
   notice?: string;
 }): React.JSX.Element {
@@ -226,11 +231,12 @@ export function TaxRegistrations({
   })();
 
   return (
-    <section aria-labelledby="tax-registrations-heading" className="mt-8 flex flex-col gap-3">
+    <section
+      aria-label="Tax registrations"
+      className={embedded ? "flex flex-col gap-3" : "mt-8 flex flex-col gap-3"}
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 id="tax-registrations-heading" className="text-xl font-semibold text-text">
-          Tax registrations
-        </h2>
+        {embedded ? null : <SectionTitle icon="shield">Tax registrations</SectionTitle>}
         {canConfigure && options.length > 0 && list.length > 0 ? (
           <Button variant="secondary" onClick={() => begin({ kind: "enable" })}>
             <Plus aria-hidden="true" />
@@ -266,6 +272,7 @@ export function TaxRegistrations({
         />
       ) : list.length === 0 ? (
         <EmptyState
+          icon="tax"
           message="No tax registrations yet"
           action={
             canConfigure && options.length > 0 ? (
@@ -281,9 +288,14 @@ export function TaxRegistrations({
           {list.map((r) => (
             <li
               key={r.id}
-              className="flex min-h-11 flex-wrap items-center justify-between gap-3 border-b border-border py-3 last:border-b-0"
+              className="flex min-h-11 flex-wrap items-center gap-3 border-b border-border py-3 last:border-b-0"
             >
-              <div className="flex min-w-0 flex-col gap-1">
+              <IconChip
+                initials={r.jurisdiction}
+                size="sm"
+                tone={r.is_active ? "accent" : "muted"}
+              />
+              <div className="flex min-w-0 grow basis-1/2 flex-col gap-1">
                 <span className="text-sm font-medium text-text">
                   {label(r)} · {r.jurisdiction}
                 </span>

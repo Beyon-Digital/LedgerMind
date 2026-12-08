@@ -21,8 +21,16 @@ describe("subscriptions", () => {
     const backend = createFakeBackend();
     renderApp({ backend, path: "/subscriptions" });
     await screen.findByRole("table", { name: "Subscriptions" });
-    await userEvent.click(screen.getByRole("combobox", { name: /status/i }));
-    await userEvent.click(await screen.findByRole("option", { name: "Past due" }));
+    const filter = screen.getByRole("group", { name: "Status" });
+    expect(within(filter).getByRole("button", { name: "All statuses" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await userEvent.click(within(filter).getByRole("button", { name: "Past due" }));
+    expect(within(filter).getByRole("button", { name: "Past due" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     await waitFor(() =>
       expect(backend.calls.some((c) => c.query.status === "PAST_DUE")).toBe(true),
     );
@@ -32,6 +40,18 @@ describe("subscriptions", () => {
       expect(badges.length).toBeGreaterThan(0);
       expect(within(table).queryByText("Trialing")).not.toBeInTheDocument();
     });
+  });
+
+  it("offers a way on from each empty state", async () => {
+    const backend = createFakeBackend();
+    backend.state.subscriptions.length = 0;
+    renderApp({ backend, path: "/subscriptions" });
+    expect(await screen.findByText("No subscriptions yet.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "View tenants" })).toHaveAttribute("href", "/tenants");
+    await userEvent.click(screen.getByRole("button", { name: "Trialing" }));
+    expect(await screen.findByText("No subscriptions have this status.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Show all statuses" }));
+    expect(await screen.findByText("No subscriptions yet.")).toBeInTheDocument();
   });
 
   it("cancels at period end by default", async () => {

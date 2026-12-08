@@ -311,7 +311,7 @@ describe("a purchase order page", () => {
     expect(screen.getByText("Part received")).toBeInTheDocument();
     expect(screen.getByText("1 of 2 lines received · Part billed")).toBeInTheDocument();
     const summary = within(screen.getByRole("region", { name: "Order summary" }));
-    expect(summary.getByText("239.4568")).toBeInTheDocument();
+    expect(summary.getByText("€239.4568")).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/11111111|aaaaaaaa|l-1|r-1/);
   });
 
@@ -340,15 +340,15 @@ describe("a purchase order page", () => {
       expect(first.getByText(label).nextElementSibling).toHaveTextContent(value);
     }
     // A unit price keeps every digit; the amount is money to four places.
-    expect(first.getByText("12.34567891")).toBeInTheDocument();
-    expect(first.getByText("123.4568")).toBeInTheDocument();
+    expect(first.getByText("€12.34567891")).toBeInTheDocument();
+    expect(first.getByText("€123.4568")).toBeInTheDocument();
     const second = within(install!);
     expect(second.getByText("Service · 6100 Office supplies")).toBeInTheDocument();
     expect(second.getByText("Ordered").nextElementSibling).toHaveTextContent("5.5");
     expect(second.getByText("Returned").nextElementSibling).toHaveTextContent("1");
     expect(second.getByText("Cancelled").nextElementSibling).toHaveTextContent("1");
-    expect(second.getByText("2.00")).toBeInTheDocument();
-    expect(screen.getByText("Order total").nextElementSibling).toHaveTextContent("239.4568 EUR");
+    expect(second.getByText("€2.00")).toBeInTheDocument();
+    expect(screen.getByText("Order total").nextElementSibling).toHaveTextContent("€239.4568");
   });
 
   it("stacks each line into one block until the order's own width fits the columns", async () => {
@@ -695,7 +695,7 @@ describe("receiving, returning and putting goods into stock", () => {
     mount();
     await user.click(await screen.findByRole("button", { name: "Put into stock" }));
     const dialog = await screen.findByRole("dialog", { name: "Put into stock" });
-    await waitFor(() => expect(within(dialog).getAllByText("4.0000")).toHaveLength(2));
+    await waitFor(() => expect(within(dialog).getAllByText("€4.00")).toHaveLength(2));
     await user.click(within(dialog).getByRole("button", { name: "Put into stock" }));
     await waitFor(() => expect(commandsOf("procurement.match.receive")).toHaveLength(1));
     expect(commandsOf("procurement.match.receive")[0]?.payload).toMatchObject({
@@ -812,7 +812,7 @@ describe("bills, matches and the tie-out on an order page", () => {
     );
     expect(await section.findByText("Ledger agrees")).toBeInTheDocument();
     expect(section.getByText("Received").nextElementSibling).toHaveTextContent("123.4568");
-    expect(section.getByText("Billed").nextElementSibling).toHaveTextContent("50.0000");
+    expect(section.getByText("Billed").nextElementSibling).toHaveTextContent("50.00");
     expect(section.getByText("In the ledger").nextElementSibling).toHaveTextContent("73.4568");
   });
 

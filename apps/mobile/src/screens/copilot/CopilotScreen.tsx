@@ -29,7 +29,9 @@ import {
   NIcon,
   NText,
   Spinner,
+  haptic,
   useTheme,
+  type ApprovalDecision,
 } from "@finops/ui-native";
 import {
   contextRefOf,
@@ -239,7 +241,7 @@ const PROMPTS = [
   "What needs my attention today?",
   "Who owes me money right now?",
   "Which bills are waiting on me?",
-  "Show money coming in this month",
+  "Show payments received this month",
 ];
 
 /** Run modes per design: ask + analyze are read-only; act may stage a
@@ -362,6 +364,20 @@ export function CopilotScreen(): React.JSX.Element {
   const cancelRun = useCancelRun(liveRunId);
   const proposals = useResolveProposal(liveRunId);
   const pendingProposal = pendingProposalId(stream.events);
+  /** The decision on this run's proposal, kept on screen as the outcome after
+   * the event stream stops listing the proposal as waiting. */
+  const [decision, setDecision] = useState<{
+    runId: string | null;
+    proposalId: string;
+    verdict: ApprovalDecision;
+  } | null>(null);
+  // A later proposal on the same run is a new decision, not the old outcome.
+  const decided =
+    decision &&
+    decision.runId === liveRunId &&
+    (!pendingProposal || pendingProposal === decision.proposalId)
+      ? decision.verdict
+      : undefined;
 
   const queryClient = useQueryClient();
   const newChat = () => {
@@ -488,6 +504,22 @@ export function CopilotScreen(): React.JSX.Element {
     });
   }, [settled, selectedId, queryClient]);
   const running = !!liveRunId && !settled;
+  // A light tap when a run the person watched finishes well. A run that was
+  // already finished when the screen opened stays quiet.
+  const watchedRun = useRef<string | null>(null);
+  useEffect(() => {
+    if (running) watchedRun.current = liveRunId;
+  }, [running, liveRunId]);
+  const runStatus = run.data?.run?.status;
+  useEffect(() => {
+    if (!settled || !liveRunId || watchedRun.current !== liveRunId) return;
+    if (runStatus === "completed") {
+      watchedRun.current = null;
+      haptic.light();
+    } else if (runStatus === "failed" || runStatus === "cancelled") {
+      watchedRun.current = null;
+    }
+  }, [settled, liveRunId, runStatus]);
   const busy = send.isPending || running;
   const streamText = streamedText(stream.events);
 
@@ -497,7 +529,8 @@ export function CopilotScreen(): React.JSX.Element {
 
   return (
     <ScreenShell
-      title="Ask LedgerMind"
+      route="/ask"
+      title="Copilot"
       scroll={false}
       headerAction={{
         icon: "sparkles",
@@ -578,6 +611,7 @@ export function CopilotScreen(): React.JSX.Element {
             {selectedId && conversation.isLoading ? <Spinner /> : null}
             {selectedId && conversation.error ? (
               <EmptyState
+                icon="warning"
                 title="Conversation unavailable"
                 body={queryError(conversation.error)}
               />
@@ -695,23 +729,47 @@ export function CopilotScreen(): React.JSX.Element {
             ) : null}
             {run.data?.run?.status === "failed" ? (
               <CopilotMessage role="assistant">
-                {`Ask couldn't finish this run — ${runErrorText(run.data.run.error)}`}
+                {`Copilot couldn't finish this run — ${runErrorText(run.data.run.error)}`}
               </CopilotMessage>
             ) : null}
             {stream.error ? (
               <EmptyState
+                icon="refresh"
                 title="Live updates paused"
                 body="The event stream dropped; results still appear once the run settles."
               />
             ) : null}
-            {pendingProposal ? (
+            {pendingProposal || decided ? (
               <CopilotApprovalCard
                 title="Proposed write"
-                detail="Ask staged a change. Review it — nothing posts until you approve."
+                detail="Copilot staged a change. Review it — nothing posts until you approve."
                 approving={proposals.approve.isPending}
                 rejecting={proposals.reject.isPending}
-                onApprove={() => proposals.approve.mutate(pendingProposal)}
-                onReject={() => proposals.reject.mutate(pendingProposal)}
+                decided={decided}
+                onApprove={() =>
+                  proposals.approve.mutate(pendingProposal!, {
+                    onSuccess: () => {
+                      haptic.success();
+                      setDecision({
+                        runId: liveRunId,
+                        proposalId: pendingProposal!,
+                        verdict: "approved",
+                      });
+                    },
+                  })
+                }
+                onReject={() =>
+                  proposals.reject.mutate(pendingProposal!, {
+                    onSuccess: () => {
+                      haptic.light();
+                      setDecision({
+                        runId: liveRunId,
+                        proposalId: pendingProposal!,
+                        verdict: "rejected",
+                      });
+                    },
+                  })
+                }
               />
             ) : null}
           </ScrollView>
@@ -846,7 +904,7 @@ export function CopilotScreen(): React.JSX.Element {
             disabled={createConversation.isPending}
             placeholder={
               selectedId
-                ? "Ask LedgerMind…"
+                ? "Message Copilot…"
                 : "Ask anything — we'll start a conversation"
             }
             prompts={PROMPTS}
@@ -856,7 +914,6 @@ export function CopilotScreen(): React.JSX.Element {
       <Sheet
         open={pickerOpen}
         title="Conversations"
-        subtitle="Your Ask history for this workspace"
         onClose={() => setPickerOpen(false)}
       >
         <Button
@@ -871,7 +928,7 @@ export function CopilotScreen(): React.JSX.Element {
           {items.map((item) => (
             <ListRow
               key={item.id}
-              icon="sparkles"
+              icon="message"
               title={item.title ?? "Conversation"}
               subtitle={
                 item.updated_at ? shortDate(item.updated_at) : undefined

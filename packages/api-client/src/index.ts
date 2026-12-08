@@ -55,6 +55,7 @@ export {
   displayMoney,
   rollupJournalLines,
 } from "./money";
+export { formatMoney } from "./money-format";
 export * from "./types";
 export * from "./copilot-types";
 export { sha256Hex, commandIdempotencyKey } from "./idempotency";

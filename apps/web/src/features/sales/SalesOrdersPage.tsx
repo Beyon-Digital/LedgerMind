@@ -13,6 +13,7 @@ import {
   EmptyState,
   EntityPicker,
   Field,
+  IconChip,
   InlineError,
   Select,
   Skeleton,
@@ -20,11 +21,12 @@ import {
 } from "@finops/ui/primitives";
 
 import { HeaderAction } from "../../app/HeaderAction";
-import { displayMoney } from "../../lib/finance";
 import { stale } from "../../lib/query";
 import { Link, navigate } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
+import { partyInitials } from "../contacts/partyModel";
 import { fmtDate } from "../workbench/helpers";
+import { useNewParam } from "../../lib/new-param";
 import { SalesOrderDialog } from "./SalesOrderDialog";
 import { StatusBadge } from "./SalesParts";
 import {
@@ -36,6 +38,7 @@ import {
 } from "./salesApi";
 import { LIFECYCLE_ORDER, deliveryProgress, lifecycleView } from "./salesModel";
 import { salesOrderPath } from "./salesPaths";
+import { formatAmount } from "@finops/api-client";
 
 const ALL = "ALL";
 const PAGE_SIZE = 50;
@@ -58,26 +61,30 @@ function OrderRow({ order }: { order: SalesOrderRow }): React.JSX.Element {
         href={salesOrderPath(order.sales_order_id)}
         className="grid grid-cols-1 gap-2 py-3 text-text no-underline hover:bg-surface-2 @3xl:grid-cols-12 @3xl:items-center @3xl:gap-3 @3xl:px-2"
       >
-        <div className="flex min-w-0 flex-col gap-1 @3xl:col-span-3">
-          <span className="text-sm font-medium text-text">{customer}</span>
-          <span className="text-xs text-text-3">
-            {[
-              order.order_number ?? "Not numbered yet",
-              order.order_ref,
-              fmtDate(order.order_date),
-              plural(order.line_count, "line", "lines"),
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-          </span>
+        <div className="flex min-w-0 items-center gap-3 @3xl:col-span-3">
+          <IconChip initials={partyInitials(customer)} size="sm" />
+          <div className="flex min-w-0 flex-col gap-1">
+            <span className="text-sm font-medium text-text">{customer}</span>
+            <span className="text-xs text-text-3">
+              {[
+                order.order_number ?? "Not numbered yet",
+                order.order_ref,
+                fmtDate(order.order_date),
+                plural(order.line_count, "line", "lines"),
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </span>
+          </div>
         </div>
         <div className="@3xl:col-span-3">
           <StatusBadge lifecycle={order.lifecycle} />
         </div>
         <div className="text-sm text-text-2 @3xl:col-span-3">{deliveryProgress(order)}</div>
         <div className="text-sm text-text @3xl:col-span-3 @3xl:text-right">
-          <span className="font-medium tabular-nums">{displayMoney(order.ordered_total)}</span>{" "}
-          <span className="text-text-2">{order.currency}</span>
+          <span className="font-medium whitespace-nowrap tabular-nums">
+            {formatAmount(order.ordered_total, order.currency)}
+          </span>
         </div>
       </Link>
     </li>
@@ -131,6 +138,7 @@ function OrdersList({
   if (rows.length === 0) {
     return filtered ? (
       <EmptyState
+        icon="filter"
         message="No orders match these filters."
         action={
           <Button variant="secondary" onClick={onClearFilters}>
@@ -140,6 +148,7 @@ function OrdersList({
       />
     ) : (
       <EmptyState
+        icon="document"
         message="No sales orders yet."
         action={
           <Button variant="primary" onClick={onNew}>
@@ -183,6 +192,7 @@ function OrdersList({
 
 export function SalesOrdersPage(): React.JSX.Element {
   const [creating, setCreating] = useState(false);
+  useNewParam(() => setCreating(true));
   const [status, setStatus] = useState<string>(ALL);
   const [customer, setCustomer] = useState<PickerItem | null>(null);
   const lifecycle = status === ALL ? undefined : (status as SalesLifecycle);
@@ -218,7 +228,7 @@ export function SalesOrdersPage(): React.JSX.Element {
   return (
     <div className="lm-page">
       <PageHeader
-        title="Sales"
+        title="Sales orders"
         actions={
           knownEmpty ? null : (
             <HeaderAction

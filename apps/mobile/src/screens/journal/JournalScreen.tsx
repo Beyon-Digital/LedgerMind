@@ -36,9 +36,10 @@ export function JournalScreen(): React.JSX.Element {
   );
 
   return (
-    <ScreenShell title="Journal">
+    <ScreenShell route="/accounting/accounts" title="Journal">
       <DataCard
-        title="Committed journals"
+        icon="accounting"
+        title="Journal entries"
         subtitle="Every posted entry, newest first — open one for lines and command provenance."
         loading={book.isLoading || journals.isLoading}
         error={
@@ -69,7 +70,7 @@ export function JournalScreen(): React.JSX.Element {
         {rows.map((j) => (
           <ListRow
             key={j.id}
-            icon="accounting"
+            icon={j.reversal_of ? "refresh" : "accounting"}
             title={j.description || `Journal ${j.head_seq}`}
             subtitle={`${fmtDate(j.accounting_date)} · seq ${j.head_seq} · ${shortId(j.command_id)}`}
             trailingBottom={

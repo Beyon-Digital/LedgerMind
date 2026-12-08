@@ -6,15 +6,20 @@ import {
   type TaxEntityKind,
   type TaxProfile,
   type TaxRuleDefinition,
+  formatMoney,
 } from "@finops/api-client";
-import { Badge, Button, FormField, Select, Skeleton, TextField } from "@finops/ui";
-import { Disclosure } from "@finops/ui/primitives";
+import { Badge, Button, FormField, Select, TextField } from "@finops/ui";
+import { ChoiceTiles, SectionTitle, Skeleton } from "@finops/ui/primitives";
+import type { IconName } from "@finops/icons";
 import { useBackStep } from "../../app/back-step";
 import { getPreferences } from "../../lib/preferences";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError } from "../../lib/ui-hooks";
+import { listExtensionPacks } from "../../lib/workbench";
 import { CustomRuleEditor } from "./CustomRuleEditor";
+import { SetupGroup } from "./SetupGroup";
+import { TaxPackInspector } from "./TaxPackInspector";
 import { TaxRegistrations } from "./TaxRegistrations";
 import {
   COMMON_COUNTRIES,
@@ -32,6 +37,14 @@ import {
   sourcesFromText,
   validDate,
 } from "./tax-model";
+
+const ENTITY_ICONS: Record<TaxEntityKind, IconName> = {
+  PERSONAL: "home",
+  SOLE_PROPRIETOR: "tools",
+  COMPANY: "workspace",
+  PARTNERSHIP: "users",
+  NONPROFIT: "star",
+};
 
 function SourceList({ sources }: { sources: string[] }): React.JSX.Element {
   if (!sources.length) return <p className="lm-tax-muted">No sources attached</p>;
@@ -56,9 +69,52 @@ function SourceList({ sources }: { sources: string[] }): React.JSX.Element {
 }
 
 export function TaxSetupPanel({ tenant }: { tenant: string }): React.JSX.Element {
+  return (
+    <div className="lm-tax-layout">
+      <ProfileGroups tenant={tenant} />
+      <RulePacksGroup tenant={tenant} />
+    </div>
+  );
+}
+
+/** The installed rule packs and their history, closed until someone asks. */
+function RulePacksGroup({ tenant }: { tenant: string }): React.JSX.Element {
+  const [open, setOpen] = useState(false);
+  // Same key as the inspector, so this read is shared, not repeated.
+  const packs = useQuery({
+    queryKey: workspaceKeys.tax(tenant),
+    queryFn: ({ signal }) => listExtensionPacks({ signal }),
+    staleTime: stale.taxPacks,
+  });
+  const count = packs.data?.items.length ?? 0;
+  return (
+    <SetupGroup
+      icon="package"
+      title="Rule packs"
+      summary={
+        packs.isPending
+          ? "Loading…"
+          : packs.error
+            ? "Could not load"
+            : count
+              ? `${count} installed`
+              : "None installed"
+      }
+      open={open}
+      onToggle={() => setOpen((value) => !value)}
+    >
+      <TaxPackInspector />
+    </SetupGroup>
+  );
+}
+
+type GroupKey = "profile" | "registrations" | "preview";
+
+function ProfileGroups({ tenant }: { tenant: string }): React.JSX.Element {
   const client = useQueryClient();
   const [editing, setEditing] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [toggled, setToggled] = useState<Partial<Record<GroupKey, boolean>>>({});
   const profileKey = [...workspaceKeys.tax(tenant), "profile"];
   const profile = useQuery({
     queryKey: profileKey,
@@ -70,12 +126,19 @@ export function TaxSetupPanel({ tenant }: { tenant: string }): React.JSX.Element
     queryFn: ({ signal }) => getPreferences({ signal }),
     staleTime: stale.tenants,
   });
+  // Same key as the registrations list, so this read is shared, not repeated.
+  const registrations = useQuery({
+    queryKey: [...workspaceKeys.tax(tenant), "registrations"],
+    queryFn: ({ signal }) => taxV2Api.registrations({ include_inactive: true }, { signal }),
+    enabled: Boolean(profile.data),
+    staleTime: stale.tax,
+  });
   if (profile.isPending)
     return (
       <div className="lm-tax-card" role="status" aria-label="Loading tax profile">
-        <Skeleton width="45%" height={24} />
-        <Skeleton width="90%" />
-        <Skeleton width="65%" />
+        <Skeleton className="h-6 w-48" />
+        <Skeleton className="h-4 w-full" />
+        <Skeleton className="h-4 w-48" />
       </div>
     );
   if (profile.error)
@@ -109,20 +172,40 @@ export function TaxSetupPanel({ tenant }: { tenant: string }): React.JSX.Element
         }}
       />
     );
+  const needsRules = current.readiness === "NEEDS_RULES";
+  const active = (registrations.data?.registrations ?? []).filter((r) => r.is_active);
+  const updates = active.some((r) => r.update_available);
+  // The one group that needs something done starts open.
+  const needsAction: GroupKey | null = needsRules
+    ? "profile"
+    : registrations.data &&
+        (updates || (active.length === 0 && current.plugin_id !== "custom-rules"))
+      ? "registrations"
+      : null;
+  const group = (key: GroupKey) => {
+    const open = toggled[key] ?? needsAction === key;
+    return { open, onToggle: () => setToggled((value) => ({ ...value, [key]: !open })) };
+  };
   return (
-    <div className="lm-tax-layout">
+    <>
       {saved && (
         <div role="status" className="lm-tax-notice">
-          {current.readiness === "NEEDS_RULES" || current.plugin_id === "custom-rules"
+          {needsRules || current.plugin_id === "custom-rules"
             ? "Tax profile saved."
             : "Tax profile saved and its registration is on."}
         </div>
       )}
-      <div className="lm-tax-card">
-        <div className="lm-tax-row">
-          <h2>Your tax profile</h2>
-          <Badge tone="neutral">Draft · revision {current.version}</Badge>
-        </div>
+      <SetupGroup
+        icon="tax"
+        title="Your tax profile"
+        summary={
+          needsRules
+            ? "Rules not chosen"
+            : entityLabel(current.entity_kind) + " · " + countryName(current.country)
+        }
+        aside={<Badge tone="neutral">Draft · revision {current.version}</Badge>}
+        {...group("profile")}
+      >
         <dl className="lm-tax-facts">
           <div>
             <dt>Country</dt>
@@ -147,34 +230,33 @@ export function TaxSetupPanel({ tenant }: { tenant: string }): React.JSX.Element
             </dd>
           </div>
         </dl>
-        <div className="lm-tax-next">
-          <div className="lm-tax-actions">
-            <Button
-              icon="settings"
-              onClick={() => {
-                setSaved(false);
-                setEditing(true);
-              }}
-            >
-              {current.readiness === "NEEDS_RULES" ? "Choose rules" : "Edit profile"}
-            </Button>
-            <Button
-              variant="secondary"
-              icon="ask"
-              onClick={() =>
-                navigate(
-                  "/app/ask?prompt=" +
-                    encodeURIComponent(
-                      "Review my saved tax profile revision " +
-                        current.version +
-                        ". Explain the configured rules, their sources, and what still needs review.",
-                    ),
-                )
-              }
-            >
-              Ask Copilot
-            </Button>
-          </div>
+        <div className="lm-tax-actions">
+          <Button
+            variant={needsRules ? "primary" : "secondary"}
+            icon="settings"
+            onClick={() => {
+              setSaved(false);
+              setEditing(true);
+            }}
+          >
+            {needsRules ? "Choose rules" : "Edit profile"}
+          </Button>
+          <Button
+            variant="ghost"
+            icon="ask"
+            onClick={() =>
+              navigate(
+                "/app/ask?prompt=" +
+                  encodeURIComponent(
+                    "Review my saved tax profile revision " +
+                      current.version +
+                      ". Explain the configured rules, their sources, and what still needs review.",
+                  ),
+              )
+            }
+          >
+            Ask Copilot
+          </Button>
         </div>
         <details className="lm-tax-rule-options">
           <summary>Rule sources and saved version</summary>
@@ -184,19 +266,43 @@ export function TaxSetupPanel({ tenant }: { tenant: string }): React.JSX.Element
           </p>
           <code className="lm-tax-digest">{current.snapshot_digest}</code>
         </details>
-      </div>
-      <TaxPreviewCard
-        key={tenant + ":" + current.version}
-        tenant={tenant}
-        profile={current}
-        currency={preferences.data?.base_currency}
-      />
-      <TaxRegistrations
-        key={tenant + ":registrations:" + current.version}
-        tenant={tenant}
-        country={current.country}
-      />
-    </div>
+      </SetupGroup>
+      <SetupGroup
+        icon="shield"
+        title="Tax registrations"
+        summary={
+          registrations.isPending
+            ? "Loading…"
+            : registrations.error
+              ? "Could not load"
+              : (active.length ? `${active.length} on` : "None on") +
+                (updates ? " · Update available" : "")
+        }
+        {...group("registrations")}
+      >
+        <TaxRegistrations
+          key={tenant + ":registrations:" + current.version}
+          tenant={tenant}
+          country={current.country}
+          embedded
+        />
+      </SetupGroup>
+      {current.codes.length > 0 && (
+        <SetupGroup
+          icon="chart"
+          title="Preview a calculation"
+          summary={`${current.codes.length} tax ${current.codes.length === 1 ? "rule" : "rules"}`}
+          {...group("preview")}
+        >
+          <TaxPreviewCard
+            key={tenant + ":" + current.version}
+            tenant={tenant}
+            profile={current}
+            currency={preferences.data?.base_currency}
+          />
+        </SetupGroup>
+      )}
+    </>
   );
 }
 
@@ -368,7 +474,9 @@ function TaxProfileEditor({
   return (
     <div className="lm-tax-card lm-tax-editor">
       <div className="lm-tax-row">
-        <h2>{profile ? "Edit tax setup" : "Let's set up your taxes"}</h2>
+        <SectionTitle icon="tax" className="flex-1">
+          {profile ? "Edit tax setup" : "Let's set up your taxes"}
+        </SectionTitle>
         {onCancel && (
           <Button variant="ghost" disabled={saving} onClick={onCancel}>
             Cancel
@@ -426,24 +534,23 @@ function TaxProfileEditor({
                   />
                 </FormField>
               )}
-              <FormField label="Accounting profile" htmlFor={id + "-kind"} required>
-                <Select
-                  id={id + "-kind"}
-                  size="md"
+              <div className="col-span-full flex flex-col gap-2">
+                <span className="text-sm font-medium text-text">Accounting profile</span>
+                <ChoiceTiles<TaxEntityKind | "">
+                  label="Accounting profile"
                   value={kind}
-                  onChange={(event) => {
-                    setKind(event.target.value as TaxEntityKind);
+                  disabled={saving}
+                  options={ENTITY_KINDS.map((entry) => ({
+                    ...entry,
+                    icon: ENTITY_ICONS[entry.value],
+                  }))}
+                  onChange={(value) => {
+                    setKind(value as TaxEntityKind);
                     resetRules();
                   }}
-                >
-                  <option value="">Choose profile</option>
-                  {ENTITY_KINDS.map((entry) => (
-                    <option key={entry.value} value={entry.value}>
-                      {entry.label}
-                    </option>
-                  ))}
-                </Select>
-              </FormField>
+                  className="grid-cols-2 md:grid-cols-3 lg:grid-cols-5"
+                />
+              </div>
               <FormField label="Period starts" htmlFor={id + "-start"} required>
                 <TextField
                   id={id + "-start"}
@@ -467,7 +574,17 @@ function TaxProfileEditor({
           )}
           {step === 1 && (
             <div className="lm-tax-rule-selection">
-              {catalog.isFetching && <p role="status">Loading…</p>}
+              {catalog.isFetching && (
+                <div
+                  role="status"
+                  aria-label="Loading rule engines"
+                  className="flex flex-col gap-2"
+                >
+                  <Skeleton className="h-11 w-full" />
+                  <Skeleton className="h-11 w-full" />
+                  <Skeleton className="h-11 w-full" />
+                </div>
+              )}
               {catalog.error && (
                 <div role="alert">
                   <p>{queryError(catalog.error)}</p>
@@ -653,7 +770,7 @@ function TaxPreviewCard({
   tenant: string;
   profile: TaxProfile;
   currency?: string;
-}): React.JSX.Element | null {
+}): React.JSX.Element {
   const id = useId();
   const firstRule =
     profile.codes.find((rule) => previewDateRange(profile, rule).available) ?? profile.codes[0];
@@ -683,128 +800,133 @@ function TaxPreviewCard({
         { signal },
       ),
   });
-  if (!profile.codes.length) return null;
   const result = preview.data;
   return (
-    <Disclosure summary="Preview a calculation">
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (valid) void preview.refetch();
-        }}
-      >
-        <div className="lm-tax-fields">
-          <FormField label="Tax rule" htmlFor={id + "-code"} required>
-            <Select
-              id={id + "-code"}
-              size="md"
-              value={code}
-              onChange={(event) => {
-                setCode(event.target.value);
-                const nextRule = profile.codes.find((rule) => rule.code === event.target.value);
-                const nextDates = previewDateRange(profile, nextRule);
-                if (date < nextDates.start || date > nextDates.end) setDate(nextDates.start);
-                setMode(nextRule?.inclusive ? "INCLUSIVE" : "EXCLUSIVE");
-              }}
-            >
-              {profile.codes.map((rule) => (
-                <option
-                  key={rule.code}
-                  value={rule.code}
-                  disabled={!previewDateRange(profile, rule).available}
-                >
-                  {rule.name} · {rule.code}
-                </option>
-              ))}
-            </Select>
-          </FormField>
-          <FormField
-            label={currency ? "Amount (" + currency + ")" : "Amount"}
-            htmlFor={id + "-amount"}
-            required
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (valid) void preview.refetch();
+      }}
+    >
+      <div className="lm-tax-fields">
+        <FormField label="Tax rule" htmlFor={id + "-code"} required>
+          <Select
+            id={id + "-code"}
+            size="md"
+            value={code}
+            onChange={(event) => {
+              setCode(event.target.value);
+              const nextRule = profile.codes.find((rule) => rule.code === event.target.value);
+              const nextDates = previewDateRange(profile, nextRule);
+              if (date < nextDates.start || date > nextDates.end) setDate(nextDates.start);
+              setMode(nextRule?.inclusive ? "INCLUSIVE" : "EXCLUSIVE");
+            }}
           >
-            <TextField
-              id={id + "-amount"}
-              size="md"
-              inputMode="decimal"
-              value={amount}
-              placeholder="0.0000"
-              onChange={(event) => setAmount(event.target.value)}
-            />
-          </FormField>
-          <FormField label="Document date" htmlFor={id + "-date"} required>
-            <TextField
-              id={id + "-date"}
-              size="md"
-              type="date"
-              min={dateRange.start}
-              max={dateRange.end}
-              value={date}
-              onChange={(event) => setDate(event.target.value)}
-            />
-          </FormField>
-          <FormField label="Price treatment" htmlFor={id + "-mode"}>
-            <Select
-              id={id + "-mode"}
-              size="md"
-              value={mode}
-              onChange={(event) => setMode(event.target.value as "EXCLUSIVE" | "INCLUSIVE")}
-            >
-              <option value="EXCLUSIVE">Add tax to the amount</option>
-              <option value="INCLUSIVE">Amount includes tax</option>
-            </Select>
-          </FormField>
-        </div>
-        {!dateRange.available && (
-          <p className="lm-tax-notice">Rule inactive in this reporting period</p>
-        )}
-        <div className="lm-tax-actions">
-          <Button
-            type="submit"
-            variant="secondary"
-            icon="tax"
-            loading={preview.isFetching}
-            disabled={!valid}
-          >
-            Calculate preview
-          </Button>
-        </div>
-        {preview.error && (
-          <p role="alert" className="lm-tax-error">
-            {queryError(preview.error)}
-          </p>
-        )}
-        {result && (
-          <div className="lm-tax-result" aria-live="polite">
-            <dl className="lm-tax-facts">
-              <div>
-                <dt>Before tax</dt>
-                <dd>{result.calculation.base_amount}</dd>
-              </div>
-              <div>
-                <dt>Tax</dt>
-                <dd>{result.calculation.tax_amount}</dd>
-              </div>
-              <div>
-                <dt>Total {currency ? "(" + currency + ")" : ""}</dt>
-                <dd>{result.calculation.gross_amount}</dd>
-              </div>
-            </dl>
-            {result.calculation.components.map((part, index) => (
-              <div className="lm-tax-row" key={index}>
-                <span>
-                  {part.name} · {part.rate}%
-                </span>
-                <strong>{part.tax_amount}</strong>
-              </div>
+            {profile.codes.map((rule) => (
+              <option
+                key={rule.code}
+                value={rule.code}
+                disabled={!previewDateRange(profile, rule).available}
+              >
+                {rule.name} · {rule.code}
+              </option>
             ))}
-            <p className="lm-tax-muted">
-              Profile revision {result.profile_version} · {result.plugin_id} v
-              {result.plugin_version} · Review required
-            </p>
-          </div>
-        )}
-      </form>
-    </Disclosure>
+          </Select>
+        </FormField>
+        <FormField
+          label={currency ? "Amount (" + currency + ")" : "Amount"}
+          htmlFor={id + "-amount"}
+          required
+        >
+          <TextField
+            id={id + "-amount"}
+            size="md"
+            inputMode="decimal"
+            value={amount}
+            placeholder="0.0000"
+            onChange={(event) => setAmount(event.target.value)}
+          />
+        </FormField>
+        <FormField label="Document date" htmlFor={id + "-date"} required>
+          <TextField
+            id={id + "-date"}
+            size="md"
+            type="date"
+            min={dateRange.start}
+            max={dateRange.end}
+            value={date}
+            onChange={(event) => setDate(event.target.value)}
+          />
+        </FormField>
+        <FormField label="Price treatment" htmlFor={id + "-mode"}>
+          <Select
+            id={id + "-mode"}
+            size="md"
+            value={mode}
+            onChange={(event) => setMode(event.target.value as "EXCLUSIVE" | "INCLUSIVE")}
+          >
+            <option value="EXCLUSIVE">Add tax to the amount</option>
+            <option value="INCLUSIVE">Amount includes tax</option>
+          </Select>
+        </FormField>
+      </div>
+      {!dateRange.available && (
+        <p className="lm-tax-notice">Rule inactive in this reporting period</p>
+      )}
+      <div className="lm-tax-actions">
+        <Button
+          type="submit"
+          variant="secondary"
+          icon="tax"
+          loading={preview.isFetching}
+          disabled={!valid}
+        >
+          Calculate preview
+        </Button>
+      </div>
+      {preview.error && (
+        <p role="alert" className="lm-tax-error">
+          {queryError(preview.error)}
+        </p>
+      )}
+      {result && (
+        <div className="lm-tax-result" aria-live="polite">
+          <dl className="lm-tax-facts">
+            <div>
+              <dt>Before tax</dt>
+              <dd className="whitespace-nowrap tabular-nums">
+                {formatMoney(result.calculation.base_amount, currency)}
+              </dd>
+            </div>
+            <div>
+              <dt>Tax</dt>
+              <dd className="whitespace-nowrap tabular-nums">
+                {formatMoney(result.calculation.tax_amount, currency)}
+              </dd>
+            </div>
+            <div>
+              <dt>Total {currency ? "(" + currency + ")" : ""}</dt>
+              <dd className="whitespace-nowrap tabular-nums">
+                {formatMoney(result.calculation.gross_amount, currency)}
+              </dd>
+            </div>
+          </dl>
+          {result.calculation.components.map((part, index) => (
+            <div className="lm-tax-row" key={index}>
+              <span>
+                {part.name} · {part.rate}%
+              </span>
+              <strong className="whitespace-nowrap tabular-nums">
+                {formatMoney(part.tax_amount, currency)}
+              </strong>
+            </div>
+          ))}
+          <p className="lm-tax-muted">
+            Profile revision {result.profile_version} · {result.plugin_id} v{result.plugin_version}{" "}
+            · Review required
+          </p>
+        </div>
+      )}
+    </form>
   );
 }

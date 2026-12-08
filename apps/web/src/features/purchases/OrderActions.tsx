@@ -36,11 +36,13 @@ export function useOrderCommand(
   prefix: string,
   run: (key: string) => Promise<void>,
   fallback: string,
+  success?: string,
 ): { start: () => void; pending: boolean; error: string | null } {
   const client = useQueryClient();
   const key = useRef(newAttemptKey(prefix));
   const [error, setError] = useState<string | null>(null);
   const mutation = useMutation({
+    meta: success ? { success } : undefined,
     mutationFn: () => run(key.current),
     onSuccess: async () => {
       key.current = newAttemptKey(prefix);
@@ -67,6 +69,7 @@ export function useSubmitOrder(poId: string) {
     "po-submit",
     (key) => submitPurchaseOrder(poId, key),
     "The order could not be submitted. Try again.",
+    "Order submitted for approval",
   );
 }
 
@@ -76,6 +79,7 @@ export function useApproveOrder(poId: string) {
     "po-approve",
     (key) => decidePurchaseOrder({ po_id: poId, decision: "APPROVE", reason: null }, key),
     "The order could not be approved. Try again.",
+    "Order approved",
   );
 }
 
@@ -92,6 +96,7 @@ export function CancelOrderDialog({ order, open, onOpenChange }: DialogProps): R
   const name = orderName(order);
 
   const confirm = useMutation({
+    meta: { success: "Order cancelled" },
     mutationFn: () => cancelPurchaseOrder(order.po_id, key.current),
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: purchaseKeys.root() });
@@ -148,6 +153,7 @@ export function RejectOrderDialog({ order, open, onOpenChange }: DialogProps): R
   const name = orderName(order);
 
   const reject = useMutation({
+    meta: { success: "Order rejected" },
     mutationFn: () =>
       decidePurchaseOrder(
         { po_id: order.po_id, decision: "REJECT", reason: reason.trim() || null },

@@ -6,10 +6,8 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Sparkles } from "lucide-react";
 
 import { Badge, Modal } from "@finops/ui";
-import { HeaderAction } from "../../app/HeaderAction";
 import { listAutomations, type AutomationRead } from "../../lib/finance";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
@@ -81,6 +79,7 @@ function AutomationDetail({
           void jobs.refetch();
         }}
         emptyTitle="No jobs yet"
+        icon="clock"
         columns={[
           { label: "Job", width: "90px", render: (j) => shortId(j.job_id) },
           { label: "Kind", width: "1fr", render: (j) => pick(j.kind) },
@@ -116,10 +115,7 @@ export function AutomationsPage(): React.JSX.Element {
         .includes(search.trim().toLowerCase()),
   );
   return (
-    <Workbench
-      title="Review your automations"
-      actions={<HeaderAction icon={Sparkles} label="Ask LedgerMind" href="/app/ask" primary />}
-    >
+    <Workbench title="Automations">
       <TriggersPanel />
       {/* With no rules and nothing wrong, there is no empty table: the triggers
           above are the page. */}
@@ -150,6 +146,7 @@ export function AutomationsPage(): React.JSX.Element {
           error={automations.error ? queryError(automations.error) : null}
           onRetry={() => void automations.refetch()}
           emptyTitle="No automations yet"
+          icon="automation"
         />
       ) : null}
       {selected ? (

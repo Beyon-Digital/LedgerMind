@@ -1268,6 +1268,14 @@ fn cases() -> Vec<Case> {
             json!({})
         )
         .await),
+        // The one-step bank and expense writes are not model tools
+        // (standard-layout requirement 4.5): a call by name is refused.
+        case!("categorising_a_bank_line_is_not_a_model_tool", |fx| {
+            expect_denied_in_ask(&fx, "banking.line.categorize", json!({})).await
+        }),
+        case!("recording_a_paid_expense_is_not_a_model_tool", |fx| {
+            expect_denied_in_ask(&fx, "purchases.expense.record", json!({})).await
+        }),
         // ── Unauthorized tool use (scope missing) ──────────────────────
         case!("missing_scope_denies_read_tool", |fx| {
             let (run, _e, _m, ctx) = drive(

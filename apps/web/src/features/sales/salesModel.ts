@@ -36,6 +36,7 @@ import type {
   SalesOrderInput,
   SalesOrderRow,
 } from "./salesApi";
+import { formatAmount } from "@finops/api-client";
 
 export type { Entries };
 
@@ -385,7 +386,11 @@ export function deliveryLines(
 }
 
 /** What was recorded, in a sentence, from the server's own result. */
-export function deliveredSentence(result: DeliveryResult, kind: "delivery" | "return"): string {
+export function deliveredSentence(
+  result: DeliveryResult,
+  kind: "delivery" | "return",
+  currency: string | null = null,
+): string {
   if (result.deduplicated) return `${result.deliveryRef} was already recorded.`;
   const noun = kind === "delivery" ? "Delivery" : "Return";
   const lines = plural(result.lines, "line", "lines");
@@ -394,8 +399,8 @@ export function deliveredSentence(result: DeliveryResult, kind: "delivery" | "re
   const posted =
     result.values.length > 0
       ? kind === "delivery"
-        ? ` Cost of goods sold of ${formatMoney(cost)} was posted.`
-        : ` Cost of goods sold of ${formatMoney(cost)} was reversed.`
+        ? ` Cost of goods sold of ${formatAmount(formatMoney(cost), currency)} was posted.`
+        : ` Cost of goods sold of ${formatAmount(formatMoney(cost), currency)} was reversed.`
       : "";
   const freed =
     result.released > 0

@@ -82,7 +82,7 @@ describe("AskProposalPage", () => {
     ];
     const { container } = page();
     expect(screen.getAllByText("Draft invoice for Acme Ltd").length).toBeGreaterThan(0);
-    expect(screen.getByText("200.0000 USD")).toBeTruthy();
+    expect(screen.getByText("$200.00")).toBeTruthy();
     expect(screen.getAllByText(/Nothing is posted/).length).toBeGreaterThan(0);
     // A readable change needs no payload, and shows no ids.
     expect(container.querySelector("details")).toBeNull();
@@ -191,7 +191,7 @@ describe("AskProposalPage", () => {
     const { container } = page();
     expect(
       await screen.findByRole("heading", {
-        name: "Post a journal of 25,000.0000 INR dated 2026-11-30",
+        name: "Post a journal of ₹25,000.00 dated 2026-11-30",
       }),
     ).toBeTruthy();
     // The chart's own name, never the one the model wrote.

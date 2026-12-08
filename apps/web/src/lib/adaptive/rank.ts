@@ -59,7 +59,7 @@ export interface RankInput {
   actions: Action[];
   /** The current screen, as remembered (record ids removed). */
   screen: string;
-  /** `null` on screens that may suggest anything (Home, Tasks, More tools). */
+  /** `null` on a screen that may suggest anything (Home). */
   area: Area | null;
   /** Ids the screen already offers as its own buttons. */
   owned: readonly string[];

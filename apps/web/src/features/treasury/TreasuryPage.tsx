@@ -1,22 +1,23 @@
-//! `screen.treasury` (expert-workbench) — "Cash ahead": the cash position
-//! (confirmed/scheduled/expected totals), per-account balances, forecast
-//! runs with their weekly lines, transfer suggestions, and scenario
-//! evaluations. All money stays Monetary_String — totals render as the
+//! `screen.treasury` (expert-workbench) — "Cash flow forecast": the newest
+//! forecast's weekly lines first, then tabs for the cash position
+//! (confirmed/scheduled/expected totals and per-account balances), past
+//! forecast runs, transfer suggestions, scenario evaluations and cash
+//! accounts. All money stays Monetary_String — totals render as the
 //! server sent them (the "expected_cash_is_not_available_funds" disclosure
 //! rides along verbatim).
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
-import { Badge, CardShell, KPIGrid, MetricCard, Select, Text } from "@finops/ui";
+import type { IconName } from "@finops/icons";
+import { Badge, KPIGrid, MoneyText, Select, Surface, Text } from "@finops/ui";
+import { IconChip, Tabs, TabsContent, TabsList, TabsTrigger } from "@finops/ui/primitives";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import {
   BookScopeSelect,
-  ScopeTabs,
   TableCard,
   Workbench,
-  displayMoney,
   fmtDate,
   pick,
   shortId,
@@ -38,8 +39,78 @@ import {
   type TreasurySuggestionRow,
 } from "../../lib/workbench";
 import type { JsonRecord } from "@finops/api-client";
+import { formatAmount } from "@finops/api-client";
 
-type TreasuryTab = "position" | "forecast" | "suggestions" | "scenarios" | "accounts";
+type TreasuryTab = "position" | "runs" | "suggestions" | "scenarios" | "accounts";
+
+const VIEWS: ReadonlyArray<{ value: TreasuryTab; label: string }> = [
+  { value: "position", label: "Position" },
+  { value: "runs", label: "Past forecasts" },
+  { value: "suggestions", label: "Suggestions" },
+  { value: "scenarios", label: "Scenarios" },
+  { value: "accounts", label: "Accounts" },
+];
+
+const ROLE_ICON: Record<string, IconName> = {
+  OPERATING_CASH: "bank",
+  RESTRICTED_CASH: "shield",
+  CLEARING: "refresh",
+};
+
+const SUGGESTION_ICON: Record<string, IconName> = {
+  SCHEDULE_PAYMENT: "calendar",
+  FUND_DEFICIT_PREP: "bank",
+  ACCELERATE_RECEIPT: "money-in",
+};
+
+function withIcon(icon: IconName, text: string): React.JSX.Element {
+  return (
+    <span className="flex items-center gap-2">
+      <IconChip icon={icon} size="sm" />
+      {text}
+    </span>
+  );
+}
+
+/** One total of the cash position. The amount is shown exactly as the other
+ * summary cards show it. */
+function CashFigure({
+  icon,
+  label,
+  value,
+  footer,
+}: {
+  icon: IconName;
+  label: string;
+  value: string;
+  footer?: string;
+}): React.JSX.Element {
+  return (
+    <Surface
+      tone="primary"
+      radius="xl"
+      bordered
+      elevation="md"
+      // Same box as the shared metric card; the legacy reset outranks utilities.
+      style={{ padding: "16px 18px", minWidth: 0 }}
+    >
+      <div className="flex items-center gap-3">
+        <IconChip icon={icon} size="sm" />
+        <Text variant="small" color="secondary" truncate>
+          {label}
+        </Text>
+      </div>
+      <div className="mt-3">
+        <MoneyText amount={value} variant="title" />
+      </div>
+      {footer ? (
+        <Text variant="small" color="secondary" truncate>
+          {footer}
+        </Text>
+      ) : null}
+    </Surface>
+  );
+}
 
 export function TreasuryPage(): React.JSX.Element {
   const tenant = useActiveTenant();
@@ -57,14 +128,16 @@ export function TreasuryPage(): React.JSX.Element {
   const runs = useQuery({
     queryKey: [...workspaceKeys.tenant(tenant), "forecast-runs"],
     staleTime: stale.overview,
-    enabled: tab === "forecast",
     queryFn: ({ signal }) => listForecastRuns(20, { signal }),
   });
+  // The list is newest first, so the newest forecast shows until one is picked.
+  const shownRunId = runId ?? runs.data?.[0]?.forecast_run_id ?? null;
+  const shownRun = runs.data?.find((r) => r.forecast_run_id === shownRunId);
   const forecast = useQuery({
-    queryKey: [...workspaceKeys.tenant(tenant), "forecast", runId],
+    queryKey: [...workspaceKeys.tenant(tenant), "forecast", shownRunId],
     staleTime: stale.overview,
-    enabled: tab === "forecast" && runId != null,
-    queryFn: ({ signal }) => getForecast(runId as string, { signal }),
+    enabled: shownRunId != null,
+    queryFn: ({ signal }) => getForecast(shownRunId as string, { signal }),
   });
   const suggestions = useQuery({
     queryKey: [...workspaceKeys.tenant(tenant), "treasury-suggestions", suggestionStatus],
@@ -90,269 +163,304 @@ export function TreasuryPage(): React.JSX.Element {
   const evalList: JsonRecord[] = evaluations.data ?? [];
 
   return (
-    <Workbench
-      title="Cash ahead"
-      scope={
-        <>
-          <BookScopeSelect scope={scope} />
-          <ScopeTabs<TreasuryTab>
-            value={tab}
-            onChange={setTab}
-            options={[
-              { value: "position", label: "Position" },
-              { value: "forecast", label: "Forecast" },
-              { value: "suggestions", label: "Suggestions" },
-              { value: "scenarios", label: "Scenarios" },
-              { value: "accounts", label: "Accounts" },
-            ]}
-          />
-        </>
-      }
-    >
-      {pos ? (
-        <KPIGrid>
-          <MetricCard
-            label="Available"
-            value={displayMoney(pos.totals.confirmed.available)}
-            footer={`Confirmed at ${fmtDate(pos.as_of)}`}
-          />
-          <MetricCard
-            label="Booked"
-            value={displayMoney(pos.totals.confirmed.booked)}
-            footer={pos.functional_currency}
-          />
-          <MetricCard label="Expected in" value={displayMoney(pos.totals.expected.inflows)} />
-          <MetricCard label="Expected out" value={displayMoney(pos.totals.expected.outflows)} />
-        </KPIGrid>
-      ) : null}
-      {pos && pos.disclosures.length > 0 ? (
-        <CardShell title="Disclosures">
-          <div style={{ padding: "4px 16px 12px", display: "grid", gap: 4 }}>
-            {pos.disclosures.map((d) => (
-              <Text key={d} variant="small" color="secondary">
-                {titleCase(d)}
-              </Text>
-            ))}
-          </div>
-        </CardShell>
-      ) : null}
+    <Workbench title="Cash flow forecast" scope={<BookScopeSelect scope={scope} />}>
+      <TableCard<ForecastLineRow>
+        icon="trend"
+        title="Forecast"
+        subtitle={
+          shownRun
+            ? [
+                `As of ${fmtDate(shownRun.as_of)}`,
+                titleCase(shownRun.kind),
+                `${shownRun.horizon_weeks} weeks`,
+                shownRun.functional_currency,
+                shownRun.stale_sources ? "Stale" : "Fresh",
+              ].join(" · ")
+            : undefined
+        }
+        columns={[
+          { label: "Week", width: "70px", align: "right", render: (l) => String(l.week_index) },
+          { label: "Start", width: "110px", render: (l) => fmtDate(l.week_start) },
+          { label: "End", width: "110px", render: (l) => fmtDate(l.week_end) },
+          { label: "Measure", width: "1.4fr", render: (l) => titleCase(l.measure) },
+          {
+            label: "Amount",
+            width: "140px",
+            align: "right",
+            render: (l) => formatAmount(l.amount, shownRun?.functional_currency),
+          },
+          {
+            label: "Sources",
+            width: "70px",
+            align: "right",
+            render: (l) => String(l.source_count),
+          },
+        ]}
+        rows={forecast.data?.lines ?? []}
+        getKey={(l, i) => `${l.week_index}-${l.measure}-${i}`}
+        loading={runs.isLoading || forecast.isLoading}
+        error={runs.error || forecast.error ? queryError(runs.error ?? forecast.error) : null}
+        onRetry={() => void (runs.error ? runs.refetch() : forecast.refetch())}
+        emptyTitle={shownRunId ? "No forecast lines" : "No forecast runs"}
+      />
 
-      {tab === "position" ? (
-        <TableCard<CashPositionAccountRow>
-          title="Accounts"
-          columns={[
-            {
-              label: "Account",
-              width: "120px",
-              render: (a) => a.cash_key || shortId(a.account_id),
-            },
-            { label: "Role", width: "120px", render: (a) => titleCase(a.role) },
-            { label: "Currency", width: "80px", render: (a) => a.currency },
-            {
-              label: "Status",
-              width: "90px",
-              render: (a) => <Badge tone={statusTone(a.status)}>{titleCase(a.status)}</Badge>,
-            },
-            {
-              label: "Book balance",
-              width: "130px",
-              align: "right",
-              render: (a) => displayMoney(a.book_balance),
-            },
-            {
-              label: "Functional",
-              width: "130px",
-              align: "right",
-              render: (a) => displayMoney(a.book_balance_functional),
-            },
-            {
-              label: "Restricted",
-              width: "110px",
-              align: "right",
-              render: (a) => displayMoney(a.restricted),
-            },
-            {
-              label: "Available",
-              width: "130px",
-              align: "right",
-              render: (a) => displayMoney(a.available),
-            },
-          ]}
-          rows={pos?.accounts ?? []}
-          getKey={(a) => a.cash_account_id}
-          loading={scope.loading || positions.isLoading}
-          error={
-            scope.error || positions.error ? (scope.error ?? queryError(positions.error)) : null
-          }
-          onRetry={() => void positions.refetch()}
-          emptyTitle="No cash accounts"
-        />
-      ) : null}
+      <Tabs value={tab} onValueChange={(next) => setTab(next as TreasuryTab)}>
+        <TabsList aria-label="Cash view">
+          {VIEWS.map((view) => (
+            <TabsTrigger key={view.value} value={view.value}>
+              {view.label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        <TabsContent value={tab}>
+          {tab === "position" ? (
+            <>
+              {pos ? (
+                <KPIGrid>
+                  <CashFigure
+                    icon="money"
+                    label="Available"
+                    value={formatAmount(pos.totals.confirmed.available, pos.functional_currency)}
+                    footer={`Confirmed at ${fmtDate(pos.as_of)}`}
+                  />
+                  <CashFigure
+                    icon="book"
+                    label="Booked"
+                    value={formatAmount(pos.totals.confirmed.booked, pos.functional_currency)}
+                    footer={pos.functional_currency}
+                  />
+                  <CashFigure
+                    icon="money-in"
+                    label="Expected in"
+                    value={formatAmount(pos.totals.expected.inflows, pos.functional_currency)}
+                  />
+                  <CashFigure
+                    icon="money-out"
+                    label="Expected out"
+                    value={formatAmount(pos.totals.expected.outflows, pos.functional_currency)}
+                  />
+                </KPIGrid>
+              ) : null}
+              {pos && pos.disclosures.length > 0 ? (
+                <ul aria-label="Disclosures" className="m-0 flex list-none flex-col gap-1 p-0">
+                  {pos.disclosures.map((d) => (
+                    <li key={d} className="text-sm text-text-2">
+                      {titleCase(d)}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              <TableCard<CashPositionAccountRow>
+                icon="bank"
+                title="Balances"
+                columns={[
+                  {
+                    label: "Account",
+                    width: "170px",
+                    render: (a) =>
+                      withIcon(ROLE_ICON[a.role] ?? "bank", a.cash_key || shortId(a.account_id)),
+                  },
+                  { label: "Role", width: "120px", render: (a) => titleCase(a.role) },
+                  { label: "Currency", width: "80px", render: (a) => a.currency },
+                  {
+                    label: "Status",
+                    width: "90px",
+                    render: (a) => <Badge tone={statusTone(a.status)}>{titleCase(a.status)}</Badge>,
+                  },
+                  {
+                    label: "Book balance",
+                    width: "130px",
+                    align: "right",
+                    render: (a) => formatAmount(a.book_balance, a.currency),
+                  },
+                  {
+                    label: "Functional",
+                    width: "130px",
+                    align: "right",
+                    render: (a) =>
+                      formatAmount(a.book_balance_functional, pos?.functional_currency),
+                  },
+                  {
+                    label: "Restricted",
+                    width: "110px",
+                    align: "right",
+                    render: (a) => formatAmount(a.restricted, a.currency),
+                  },
+                  {
+                    label: "Available",
+                    width: "130px",
+                    align: "right",
+                    render: (a) => formatAmount(a.available, a.currency),
+                  },
+                ]}
+                rows={pos?.accounts ?? []}
+                getKey={(a) => a.cash_account_id}
+                loading={scope.loading || positions.isLoading}
+                error={
+                  scope.error || positions.error
+                    ? (scope.error ?? queryError(positions.error))
+                    : null
+                }
+                onRetry={() => void positions.refetch()}
+                emptyTitle="No cash accounts"
+              />
+            </>
+          ) : null}
 
-      {tab === "forecast" ? (
-        <>
-          <TableCard<ForecastRunRow>
-            title="Forecast runs"
-            columns={[
-              { label: "As of", width: "110px", render: (r) => fmtDate(r.as_of) },
-              { label: "Kind", width: "110px", render: (r) => titleCase(r.kind) },
-              {
-                label: "Horizon",
-                width: "80px",
-                align: "right",
-                render: (r) => `${r.horizon_weeks}w`,
-              },
-              { label: "Currency", width: "80px", render: (r) => r.functional_currency },
-              {
-                label: "Stale",
-                width: "80px",
-                render: (r) =>
-                  r.stale_sources ? <Badge tone="warning">Stale</Badge> : <Badge>Fresh</Badge>,
-              },
-              { label: "Run", width: "90px", render: (r) => shortId(r.forecast_run_id) },
-            ]}
-            rows={runs.data ?? []}
-            getKey={(r) => r.forecast_run_id}
-            onRowClick={(r) => setRunId(r.forecast_run_id)}
-            loading={runs.isLoading}
-            error={runs.error ? queryError(runs.error) : null}
-            onRetry={() => void runs.refetch()}
-            emptyTitle="No forecast runs"
-          />
-          {runId ? (
-            <TableCard<ForecastLineRow>
-              title={`Forecast ${shortId(runId)}`}
+          {tab === "runs" ? (
+            <TableCard<ForecastRunRow>
+              icon="trend"
+              title="Past forecasts"
               columns={[
+                { label: "As of", width: "110px", render: (r) => fmtDate(r.as_of) },
+                { label: "Kind", width: "110px", render: (r) => titleCase(r.kind) },
                 {
-                  label: "Week",
-                  width: "70px",
+                  label: "Horizon",
+                  width: "80px",
                   align: "right",
-                  render: (l) => String(l.week_index),
+                  render: (r) => `${r.horizon_weeks}w`,
                 },
-                { label: "Start", width: "110px", render: (l) => fmtDate(l.week_start) },
-                { label: "End", width: "110px", render: (l) => fmtDate(l.week_end) },
-                { label: "Measure", width: "1.4fr", render: (l) => titleCase(l.measure) },
+                { label: "Currency", width: "80px", render: (r) => r.functional_currency },
                 {
-                  label: "Amount",
-                  width: "140px",
-                  align: "right",
-                  render: (l) => displayMoney(l.amount),
+                  label: "Stale",
+                  width: "80px",
+                  render: (r) =>
+                    r.stale_sources ? <Badge tone="warning">Stale</Badge> : <Badge>Fresh</Badge>,
                 },
                 {
-                  label: "Sources",
-                  width: "70px",
-                  align: "right",
-                  render: (l) => String(l.source_count),
+                  label: "Shown",
+                  width: "80px",
+                  render: (r) => (r.forecast_run_id === shownRunId ? "Shown" : "—"),
                 },
               ]}
-              rows={forecast.data?.lines ?? []}
-              getKey={(l, i) => `${l.week_index}-${l.measure}-${i}`}
-              loading={forecast.isLoading}
-              error={forecast.error ? queryError(forecast.error) : null}
-              onRetry={() => void forecast.refetch()}
-              emptyTitle="No forecast lines"
+              rows={runs.data ?? []}
+              getKey={(r) => r.forecast_run_id}
+              onRowClick={(r) => setRunId(r.forecast_run_id)}
+              loading={runs.isLoading}
+              error={runs.error ? queryError(runs.error) : null}
+              onRetry={() => void runs.refetch()}
+              emptyTitle="No forecast runs"
             />
           ) : null}
-        </>
-      ) : null}
 
-      {tab === "suggestions" ? (
-        <TableCard<TreasurySuggestionRow>
-          title="Transfer suggestions"
-          columns={[
-            { label: "Kind", width: "130px", render: (s) => titleCase(s.kind) },
-            {
-              label: "Status",
-              width: "100px",
-              render: (s) => <Badge tone={statusTone(s.status)}>{titleCase(s.status)}</Badge>,
-            },
-            { label: "Value date", width: "110px", render: (s) => fmtDate(s.value_date) },
-            { label: "Currency", width: "80px", render: (s) => s.currency },
-            {
-              label: "Amount",
-              width: "130px",
-              align: "right",
-              render: (s) => displayMoney(s.amount),
-            },
-            { label: "Beneficiary", width: "110px", render: (s) => shortId(s.beneficiary_id) },
-            { label: "Note", width: "1.4fr", render: (s) => pick(s.note) },
-          ]}
-          rows={suggestions.data ?? []}
-          getKey={(s) => s.suggestion_id}
-          loading={suggestions.isLoading}
-          error={suggestions.error ? queryError(suggestions.error) : null}
-          onRetry={() => void suggestions.refetch()}
-          filter={{
-            extra: (
-              <Select
-                size="md"
-                value={suggestionStatus}
-                onChange={(e) => setSuggestionStatus(e.currentTarget.value)}
-                aria-label="Suggestion status"
-              >
-                <option value="">All statuses</option>
-                <option value="PENDING">Pending</option>
-                <option value="ACCEPTED">Accepted</option>
-                <option value="DENIED">Denied</option>
-                <option value="EXPIRED">Expired</option>
-              </Select>
-            ),
-          }}
-          emptyTitle="No suggestions"
-        />
-      ) : null}
+          {tab === "suggestions" ? (
+            <TableCard<TreasurySuggestionRow>
+              icon="arrow"
+              title="Transfer suggestions"
+              columns={[
+                {
+                  label: "Kind",
+                  width: "200px",
+                  render: (s) => withIcon(SUGGESTION_ICON[s.kind] ?? "payments", titleCase(s.kind)),
+                },
+                {
+                  label: "Status",
+                  width: "100px",
+                  render: (s) => <Badge tone={statusTone(s.status)}>{titleCase(s.status)}</Badge>,
+                },
+                { label: "Value date", width: "110px", render: (s) => fmtDate(s.value_date) },
+                { label: "Currency", width: "80px", render: (s) => s.currency },
+                {
+                  label: "Amount",
+                  width: "130px",
+                  align: "right",
+                  render: (s) => formatAmount(s.amount, s.currency),
+                },
+                { label: "Beneficiary", width: "110px", render: (s) => shortId(s.beneficiary_id) },
+                { label: "Note", width: "1.4fr", render: (s) => pick(s.note) },
+              ]}
+              rows={suggestions.data ?? []}
+              getKey={(s) => s.suggestion_id}
+              loading={suggestions.isLoading}
+              error={suggestions.error ? queryError(suggestions.error) : null}
+              onRetry={() => void suggestions.refetch()}
+              filter={{
+                extra: (
+                  <Select
+                    size="md"
+                    value={suggestionStatus}
+                    onChange={(e) => setSuggestionStatus(e.currentTarget.value)}
+                    aria-label="Suggestion status"
+                  >
+                    <option value="">All statuses</option>
+                    <option value="PENDING">Pending</option>
+                    <option value="ACCEPTED">Accepted</option>
+                    <option value="DENIED">Denied</option>
+                    <option value="EXPIRED">Expired</option>
+                  </Select>
+                ),
+              }}
+              emptyTitle="No suggestions"
+            />
+          ) : null}
 
-      {tab === "scenarios" ? (
-        <TableCard<JsonRecord>
-          title="Scenario evaluations"
-          columns={[
-            { label: "Scenario", width: "140px", render: (e) => shortId(e.scenario_id as string) },
-            {
-              label: "Run",
-              width: "140px",
-              render: (e) => shortId((e.evaluation_id as string) ?? (e.run_id as string)),
-            },
-            { label: "Evaluated", width: "150px", render: (e) => pick(e.evaluated_at as string) },
-            { label: "Detail", width: "2fr", render: (e) => JSON.stringify(e).slice(0, 140) },
-          ]}
-          rows={evalList}
-          getKey={(_, i) => i}
-          loading={evaluations.isLoading}
-          error={evaluations.error ? queryError(evaluations.error) : null}
-          onRetry={() => void evaluations.refetch()}
-          emptyTitle="No evaluations"
-        />
-      ) : null}
+          {tab === "scenarios" ? (
+            <TableCard<JsonRecord>
+              icon="chart"
+              title="Scenario evaluations"
+              columns={[
+                {
+                  label: "Scenario",
+                  width: "140px",
+                  render: (e) => shortId(e.scenario_id as string),
+                },
+                {
+                  label: "Run",
+                  width: "140px",
+                  render: (e) => shortId((e.evaluation_id as string) ?? (e.run_id as string)),
+                },
+                {
+                  label: "Evaluated",
+                  width: "150px",
+                  render: (e) => pick(e.evaluated_at as string),
+                },
+                { label: "Detail", width: "2fr", render: (e) => JSON.stringify(e).slice(0, 140) },
+              ]}
+              rows={evalList}
+              getKey={(_, i) => i}
+              loading={evaluations.isLoading}
+              error={evaluations.error ? queryError(evaluations.error) : null}
+              onRetry={() => void evaluations.refetch()}
+              emptyTitle="No evaluations"
+            />
+          ) : null}
 
-      {tab === "accounts" ? (
-        <TableCard<TreasuryAccountRow>
-          title="Cash accounts"
-          columns={[
-            { label: "Key", width: "140px", render: (a) => a.cash_key },
-            { label: "Role", width: "120px", render: (a) => titleCase(a.role) },
-            { label: "Currency", width: "80px", render: (a) => a.currency },
-            {
-              label: "Status",
-              width: "100px",
-              render: (a) => <Badge tone={statusTone(a.status)}>{titleCase(a.status)}</Badge>,
-            },
-            {
-              label: "Restricted",
-              width: "120px",
-              align: "right",
-              render: (a) => displayMoney(a.restricted_amount),
-            },
-            { label: "Reason", width: "1.4fr", render: (a) => pick(a.restricted_reason) },
-            { label: "Account", width: "90px", render: (a) => shortId(a.account_id) },
-          ]}
-          rows={accounts.data ?? []}
-          getKey={(a) => a.cash_account_id}
-          loading={accounts.isLoading}
-          error={accounts.error ? queryError(accounts.error) : null}
-          onRetry={() => void accounts.refetch()}
-          emptyTitle="No cash accounts"
-        />
-      ) : null}
+          {tab === "accounts" ? (
+            <TableCard<TreasuryAccountRow>
+              icon="wallet"
+              title="Cash accounts"
+              columns={[
+                {
+                  label: "Key",
+                  width: "180px",
+                  render: (a) => withIcon(ROLE_ICON[a.role] ?? "bank", a.cash_key),
+                },
+                { label: "Role", width: "120px", render: (a) => titleCase(a.role) },
+                { label: "Currency", width: "80px", render: (a) => a.currency },
+                {
+                  label: "Status",
+                  width: "100px",
+                  render: (a) => <Badge tone={statusTone(a.status)}>{titleCase(a.status)}</Badge>,
+                },
+                {
+                  label: "Restricted",
+                  width: "120px",
+                  align: "right",
+                  render: (a) => formatAmount(a.restricted_amount, a.currency),
+                },
+                { label: "Reason", width: "1.4fr", render: (a) => pick(a.restricted_reason) },
+                { label: "Account", width: "90px", render: (a) => shortId(a.account_id) },
+              ]}
+              rows={accounts.data ?? []}
+              getKey={(a) => a.cash_account_id}
+              loading={accounts.isLoading}
+              error={accounts.error ? queryError(accounts.error) : null}
+              onRetry={() => void accounts.refetch()}
+              emptyTitle="No cash accounts"
+            />
+          ) : null}
+        </TabsContent>
+      </Tabs>
     </Workbench>
   );
 }

@@ -1,14 +1,19 @@
 import { useState } from "react";
 
-import { Selector } from "@astryxdesign/core/Selector";
+import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
+import { VStack } from "@astryxdesign/core/Stack";
+import { Text } from "@astryxdesign/core/Text";
 import { TextArea } from "@astryxdesign/core/TextArea";
 import { TextInput } from "@astryxdesign/core/TextInput";
 
 import { ActionDialog } from "@/components/ActionDialog";
 import { FormDialog } from "@/components/FormDialog";
+import { useTouchSize } from "@/lib/breakpoint";
 import { formatMoney, validateCurrency, validatePlanCode, validatePriceAmount } from "@/lib/money";
 import { usePlanMutations } from "@/lib/queries";
 import type { Plan, Price, PriceInterval } from "@/lib/types";
+
+import { intervalIcon } from "./interval-icon";
 
 interface PlanDialogProps {
   /** Omit to create a plan. */
@@ -81,12 +86,13 @@ export function PlanDialog({ plan, onClose }: PlanDialogProps) {
   );
 }
 
-const INTERVAL_OPTIONS = [
+const INTERVAL_OPTIONS: { value: PriceInterval; label: string }[] = [
   { value: "MONTH", label: "Month" },
   { value: "YEAR", label: "Year" },
 ];
 
 export function PriceDialog({ plan, onClose }: { plan: Plan; onClose: () => void }) {
+  const touch = useTouchSize();
   const { addPrice } = usePlanMutations();
   const [currency, setCurrency] = useState("INR");
   const [interval, setInterval] = useState<PriceInterval>("MONTH");
@@ -127,12 +133,28 @@ export function PriceDialog({ plan, onClose }: { plan: Plan; onClose: () => void
         status={showCurrencyError ? { type: "error", message: currencyCheck.message } : undefined}
         statusVariant="detached"
       />
-      <Selector
-        label="Billing interval"
-        value={interval}
-        onChange={(value) => setInterval(value as PriceInterval)}
-        options={INTERVAL_OPTIONS}
-      />
+      <VStack gap={2}>
+        <Text type="label">Billing interval</Text>
+        <SegmentedControl
+          label="Billing interval"
+          value={interval}
+          onChange={(value) => setInterval(value as PriceInterval)}
+          layout="fill"
+          size={touch}
+        >
+          {INTERVAL_OPTIONS.map((option) => {
+            const Icon = intervalIcon(option.value);
+            return (
+              <SegmentedControlItem
+                key={option.value}
+                value={option.value}
+                label={option.label}
+                icon={<Icon aria-hidden="true" />}
+              />
+            );
+          })}
+        </SegmentedControl>
+      </VStack>
       <TextInput
         label="Amount"
         description="Greater than zero, up to 4 decimal places."

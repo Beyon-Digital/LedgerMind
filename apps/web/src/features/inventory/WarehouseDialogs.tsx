@@ -55,6 +55,7 @@ export function WarehouseDialog({ open, onOpenChange }: DialogProps): React.JSX.
   const invalid = Boolean(errors.code || errors.name);
 
   const save = useMutation({
+    meta: { success: "Warehouse added" },
     mutationFn: () => createWarehouse({ code: code.trim(), name: name.trim() }, key.current),
     onSuccess: async () => {
       key.current = newAttemptKey("warehouse");
@@ -144,6 +145,7 @@ export function LocationDialog({
   const problem = codeError(code);
 
   const save = useMutation({
+    meta: { success: "Location added" },
     mutationFn: () =>
       createLocation({ warehouse_id: warehouse.warehouse_id, code: code.trim() }, key.current),
     onSuccess: async () => {
@@ -221,6 +223,7 @@ export function DeactivateWarehouseDialog({
   const key = useRef(newAttemptKey("warehouse-deactivate"));
 
   const confirm = useMutation({
+    meta: { success: "Warehouse deactivated" },
     mutationFn: () => deactivateWarehouse(warehouse.warehouse_id, key.current),
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: suiteKeys.root() });

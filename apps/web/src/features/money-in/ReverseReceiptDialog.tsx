@@ -86,11 +86,11 @@ export function ReverseReceiptDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogTrigger asChild>
-        <Button>Reverse this receipt</Button>
+        <Button>Reverse this payment</Button>
       </DialogTrigger>
       <DialogContent
-        title="Reverse this receipt"
-        description={`Invoices paid by receipt ${receiptRef} become owed again.`}
+        title="Reverse this payment"
+        description={`Invoices paid by payment ${receiptRef} become owed again.`}
         footer={
           done ? (
             <DialogClose asChild>
@@ -99,10 +99,10 @@ export function ReverseReceiptDialog({
           ) : (
             <>
               <DialogClose asChild>
-                <Button disabled={reverse.isPending}>Keep receipt</Button>
+                <Button disabled={reverse.isPending}>Keep payment</Button>
               </DialogClose>
               <Button variant="destructive-confirm" disabled={reverse.isPending} onClick={submit}>
-                {reverse.isPending ? "Reversing" : "Reverse receipt"}
+                {reverse.isPending ? "Reversing" : "Reverse payment"}
               </Button>
             </>
           )
@@ -110,7 +110,7 @@ export function ReverseReceiptDialog({
       >
         {done ? (
           <p role="status" className="text-base text-text">
-            Receipt {receiptRef} is reversed.
+            Payment {receiptRef} is reversed.
           </p>
         ) : (
           <form

@@ -101,12 +101,7 @@ export function DecisionScaffold({
 
       {amount ? (
         <div style={{ marginTop: 14 }}>
-          <MoneyText
-            amount={amount}
-            currency={currency ?? undefined}
-            variant="money"
-            color="primary"
-          />
+          <MoneyText amount={amount} currency={currency ?? null} variant="money" color="primary" />
         </div>
       ) : null}
 

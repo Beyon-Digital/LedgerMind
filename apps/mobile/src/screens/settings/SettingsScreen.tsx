@@ -67,6 +67,7 @@ function CompanyProfileCard(): React.JSX.Element {
   });
   return (
     <CardShell
+      icon="workspace"
       title="Company profile"
       subtitle="The legal entity and book behind this workspace."
     >
@@ -134,6 +135,7 @@ function PreferencesCard(): React.JSX.Element {
 
   return (
     <CardShell
+      icon="settings"
       title="Preferences"
       subtitle="Currency, country, and how the financial year starts."
       aside={
@@ -228,8 +230,8 @@ function PreferencesCard(): React.JSX.Element {
                 value={draft.business_type}
                 onChange={(v) => field({ business_type: v })}
                 options={[
-                  { value: "service", label: "Services" },
-                  { value: "retail", label: "Products" },
+                  { value: "service", label: "Services", icon: "tool" },
+                  { value: "retail", label: "Products", icon: "package" },
                 ]}
               />
             </View>
@@ -305,6 +307,7 @@ function AccessCard(): React.JSX.Element {
   });
   return (
     <CardShell
+      icon="shield"
       title="Access"
       subtitle="Your membership and what this workspace lets you do."
     >
@@ -354,12 +357,13 @@ function AccessCard(): React.JSX.Element {
 export function SettingsScreen(): React.JSX.Element {
   const { colors, mode, setMode } = useTheme();
   return (
-    <ScreenShell title="Settings">
+    <ScreenShell route="/settings" title="Settings">
       <View style={{ gap: 14 }}>
         <CompanyProfileCard />
         <AccessCard />
         <PreferencesCard />
         <CardShell
+          icon="image"
           title="Appearance"
           subtitle="Light, dark, or match the system."
         >

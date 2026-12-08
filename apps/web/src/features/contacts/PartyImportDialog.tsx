@@ -6,13 +6,16 @@
 import { useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Download } from "lucide-react";
+import type { IconName } from "@finops/icons";
 import {
   Badge,
   Button,
   Dialog,
   DialogClose,
   DialogContent,
+  IconChip,
   InlineError,
+  SuccessMark,
 } from "@finops/ui/primitives";
 
 import {
@@ -54,6 +57,13 @@ const ACTION_LABEL: Record<ImportPreviewItem["action"], string> = {
   update: "Update",
   duplicate: "Needs a decision",
   invalid: "Can't import",
+};
+
+const ACTION_ICON: Record<ImportPreviewItem["action"], IconName> = {
+  create: "plus",
+  update: "refresh",
+  duplicate: "copy",
+  invalid: "warning",
 };
 
 function describe(item: ImportPreviewItem): string {
@@ -265,6 +275,11 @@ export function PartyImportDialog({
                           })
                         }
                       />
+                      <IconChip
+                        icon={ACTION_ICON[item.action]}
+                        size="sm"
+                        tone={item.action === "invalid" ? "danger" : "accent"}
+                      />
                       <div className="flex min-w-0 flex-1 flex-col gap-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-sm font-medium text-text">
@@ -287,16 +302,20 @@ export function PartyImportDialog({
           ) : null}
 
           {step.name === "done" ? (
-            <p role="status" className="m-0 text-base text-text">
-              Imported <span className="tabular-nums">{step.result.created}</span> new and updated{" "}
-              <span className="tabular-nums">{step.result.updated}</span>
-              {step.result.unchanged > 0 ? (
-                <>
-                  ; <span className="tabular-nums">{step.result.unchanged}</span> already up to date
-                </>
-              ) : null}
-              .
-            </p>
+            <div className="flex items-start gap-3">
+              <SuccessMark />
+              <p role="status" className="m-0 text-base text-text">
+                Imported <span className="tabular-nums">{step.result.created}</span> new and updated{" "}
+                <span className="tabular-nums">{step.result.updated}</span>
+                {step.result.unchanged > 0 ? (
+                  <>
+                    ; <span className="tabular-nums">{step.result.unchanged}</span> already up to
+                    date
+                  </>
+                ) : null}
+                .
+              </p>
+            </div>
           ) : null}
           {error ? <InlineError message={error} /> : null}
         </DialogContent>

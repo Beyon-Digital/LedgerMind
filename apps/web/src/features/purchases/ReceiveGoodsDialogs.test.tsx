@@ -22,7 +22,7 @@ const NORTH_ID = "22222222-2222-4222-8222-222222222222";
 const MAIN_LOC = "33333333-3333-4333-8333-333333333333";
 const WIDGET_ITEM = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
-const ORDER = { po_id: PO, po_ref: "PO-A", vendor_name: "Acme Supplies" };
+const ORDER = { po_id: PO, po_ref: "PO-A", vendor_name: "Acme Supplies", currency: "INR" };
 
 const line = (over: Partial<PoLineRow> & Pick<PoLineRow, "po_line_id" | "seq">): PoLineRow => ({
   line_kind: "GOODS",
@@ -222,9 +222,9 @@ describe("Receive goods", () => {
     expect(screen.getByLabelText(/^Installation/)).toHaveValue("1");
     // 10 x 2.5 into stock; 5.5 x 2 and 1 x 40 booked: exact money.
     const panel = within(await screen.findByRole("status"));
-    expect(panel.getByText("25.0000")).toBeInTheDocument();
-    expect(panel.getByText("51.0000")).toBeInTheDocument();
-    expect(panel.getByText("76.0000")).toBeInTheDocument();
+    expect(panel.getByText("₹25.00")).toBeInTheDocument();
+    expect(panel.getByText("₹51.00")).toBeInTheDocument();
+    expect(panel.getByText("₹76.00")).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/l-widgets|aaaaaaaa|acct-/);
   });
 
@@ -559,10 +559,11 @@ describe("Return goods", () => {
 
 const receiptRow = (
   over: Partial<ReceiptRow> = {},
-): Pick<ReceiptRow, "receipt_id" | "receipt_ref" | "goods_line_count"> => ({
+): Pick<ReceiptRow, "receipt_id" | "receipt_ref" | "goods_line_count" | "currency"> => ({
   receipt_id: "r-2",
   receipt_ref: "GRN-2",
   goods_line_count: 2,
+  currency: "INR",
   ...over,
 });
 
@@ -607,9 +608,9 @@ describe("Put into stock", () => {
         onDone={onDone}
       />,
     );
-    expect(await screen.findByText("10.0000")).toBeInTheDocument();
-    expect(screen.getByText("51.0000")).toBeInTheDocument();
-    expect(screen.getByText("61.0000")).toBeInTheDocument();
+    expect(await screen.findByText("₹10.00")).toBeInTheDocument();
+    expect(screen.getByText("₹51.00")).toBeInTheDocument();
+    expect(screen.getByText("₹61.00")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Put into stock" }));
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]?.op).toBe("procurement.match.receive");

@@ -22,6 +22,7 @@ import {
   Text,
   TextField,
 } from "@finops/ui";
+import { SectionTitle } from "@finops/ui/primitives";
 
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
@@ -94,7 +95,7 @@ function QueueRow({ approval }: { approval: ApprovalRow }): React.JSX.Element {
         subtitle={`Intent ${intentId.slice(0, 8)}…`}
         status={{ label: "Requested", tone: "accent" }}
         amount={approval.amount ?? undefined}
-        currency={approval.currency ?? undefined}
+        currency={approval.currency ?? null}
         onClick={() =>
           navigate(
             `/app/money/payments/approve?intent=${intentId}&approval=${approval.approval_id}`,
@@ -259,9 +260,9 @@ export function ApprovePaymentPage(): React.JSX.Element {
           ) : null}
         </div>
         <div style={{ marginTop: 14 }}>
-          <Text variant="small" color="tertiary" style={{ display: "block", marginBottom: 6 }}>
+          <SectionTitle icon="receipt" as="h3" className="mb-2">
             Targets
-          </Text>
+          </SectionTitle>
           {targets.map((t) => (
             <div
               key={t.open_item_id}
@@ -296,7 +297,7 @@ export function ApprovePaymentPage(): React.JSX.Element {
         ) : null}
         {stage !== "prepared" && !decided ? (
           <EmptyState
-            icon="warning"
+            icon={stage === "approved" ? "check" : "warning"}
             title={stage === "approved" ? "Already approved" : lifecycleLabel(intent.lifecycle)}
             action={
               stage === "approved" ? (

@@ -45,6 +45,7 @@ import {
   type Entries,
   type Resolution,
 } from "./salesModel";
+import { useBaseCurrency } from "../../lib/base-currency";
 
 type OrderRef = Pick<
   SalesOrderRow,
@@ -69,6 +70,7 @@ export function DeliveryDialog({
   onDone: (message: string) => void;
 }): React.JSX.Element {
   const client = useQueryClient();
+  const base = useBaseCurrency();
   const rows = deliveryRows(lines);
   const warehouses = useActiveWarehouses();
   const setup = useMovementDefaults();
@@ -150,7 +152,7 @@ export function DeliveryDialog({
     onSuccess: async (result) => {
       attempt.succeeded();
       await client.invalidateQueries({ queryKey: workspaceKeys.tenant() });
-      onDone(deliveredSentence(result, "delivery"));
+      onDone(deliveredSentence(result, "delivery", base));
       onOpenChange(false);
     },
     onError: (reason) => {

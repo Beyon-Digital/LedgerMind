@@ -4,7 +4,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Badge,
   Button,
-  CardShell,
   ErrorState,
   FormField,
   MoneyText,
@@ -13,6 +12,8 @@ import {
   Text,
   TextField,
 } from "@finops/ui";
+import type { IconName } from "@finops/icons";
+import { IconChip, Skeleton } from "@finops/ui/primitives";
 import { accountingApi } from "../../lib/accounting-api";
 import { useCopilotRecord } from "../../app/copilot-context";
 import { usePrimaryBook } from "../../lib/finance";
@@ -20,6 +21,7 @@ import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { getDocumentHeader, listDocumentLines } from "../money-in/api";
+import { SectionCard } from "../money-in/shared";
 import { useTotalsPreview } from "../money-in/InvoiceTotalsPreview";
 import { LineTaxSection } from "../suite/LineTaxSection";
 import type { ExecutionResult } from "@finops/api-client";
@@ -56,17 +58,29 @@ const EVENT_LABELS: Record<string, string> = {
   DUPLICATE_CLEARED: "Cleared — not a duplicate",
 };
 
+const EVENT_ICONS: Record<string, IconName> = {
+  REGISTERED: "inbox",
+  SUBMITTED: "send",
+  APPROVED: "check",
+  REJECTED: "error",
+  POSTED: "book",
+  CANCELLED: "close",
+  DUPLICATE_CONFIRMED: "copy",
+  DUPLICATE_CLEARED: "copy",
+};
+
 function EventRow({ event }: { event: BillEvent }): React.JSX.Element {
   return (
     <div
       style={{
         display: "flex",
-        justifyContent: "space-between",
+        alignItems: "center",
         gap: 12,
         padding: "8px 0",
         borderBottom: "1px solid var(--lm-border-default)",
       }}
     >
+      <IconChip icon={EVENT_ICONS[event.kind] ?? "clock"} size="sm" />
       <div>
         <Text as="div" variant="smallMedium" color="primary">
           {EVENT_LABELS[event.kind] ?? event.kind.replace(/_/g, " ")}
@@ -179,7 +193,18 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
   if (!bill) {
     return (
       <div className="lm-page">
-        <PageHeader title="Review a bill" subtitle={detail.isLoading ? "Loading…" : undefined} />
+        <PageHeader title="Review a bill" />
+        {detail.isLoading ? (
+          <div role="status" aria-label="Loading the bill" className="lm-grid-2">
+            <div className="flex flex-col gap-4">
+              <Skeleton className="h-24 w-full" />
+              <Skeleton className="h-48 w-full" />
+            </div>
+            <div className="flex flex-col gap-4">
+              <Skeleton className="h-32 w-full" />
+            </div>
+          </div>
+        ) : null}
       </div>
     );
   }
@@ -224,9 +249,12 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
               gap: 12,
             }}
           >
-            <Text variant="smallMedium" color="primary">
-              Possible duplicate
-            </Text>
+            <span className="flex items-center gap-3">
+              <IconChip icon="warning" size="sm" />
+              <Text variant="smallMedium" color="primary">
+                Possible duplicate
+              </Text>
+            </span>
             <Button
               variant="secondary"
               size="sm"
@@ -239,7 +267,11 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
       ) : null}
       <div className="lm-grid-2">
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <CardShell title="Bill" subtitle={bill.document_number ?? "Not posted yet"}>
+          <SectionCard
+            icon="receipt"
+            title="Bill"
+            subtitle={bill.document_number ?? "Not posted yet"}
+          >
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               {[
                 ["Vendor", vendorName],
@@ -266,7 +298,7 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
                 </Text>
                 <MoneyText
                   amount={bill.declared_total}
-                  currency={bill.currency === "INR" ? "₹" : ""}
+                  currency={bill.currency}
                   variant="bodyMedium"
                 />
               </div>
@@ -278,11 +310,11 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
                 icon="file"
                 onClick={() => navigate(`/app/money/evidence/${bill.evidence_id}`)}
               >
-                Follow the evidence
+                View document
               </Button>
             ) : null}
-          </CardShell>
-          <CardShell title="History">
+          </SectionCard>
+          <SectionCard icon="clock" title="History">
             {(detail.data?.events ?? []).length === 0 ? (
               <Text variant="small" color="tertiary">
                 No events yet.
@@ -292,11 +324,11 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
                 <EventRow key={event.event_id} event={event} />
               ))
             )}
-          </CardShell>
+          </SectionCard>
           <BillMatchSection bill={bill} />
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <CardShell title="Next step">
+          <SectionCard icon="arrow" title="Next step">
             <div className="lm-form">
               {bill.lifecycle === "RECEIVED" ? (
                 <>
@@ -447,7 +479,7 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
                 </>
               ) : null}
             </div>
-          </CardShell>
+          </SectionCard>
         </div>
       </div>
       {showTax && taxHeader && linesQuery.data ? (
@@ -463,7 +495,7 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
             query={taxPreview}
             action="register"
             readOnly
-            readOnlyNote="Registered bill: tax is locked."
+            readOnlyNote="This bill’s tax is locked."
             onChanged={() => taxPreview.refetch().then(() => undefined)}
           />
         </div>

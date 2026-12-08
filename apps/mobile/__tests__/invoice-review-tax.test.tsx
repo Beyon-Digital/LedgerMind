@@ -300,7 +300,7 @@ it("shows each line's tax and how it was settled as text, and what is left to ch
   expect(
     within(first).getByText("Set from item and place of supply"),
   ).toBeTruthy();
-  expect(within(first).getAllByText(/180\.0000/).length).toBeGreaterThan(0);
+  expect(within(first).getAllByText(/₹180\.00/).length).toBeGreaterThan(0);
 
   const second = screen.getByLabelText("Tax for line 2");
   expect(

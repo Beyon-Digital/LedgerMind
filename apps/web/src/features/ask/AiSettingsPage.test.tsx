@@ -59,12 +59,4 @@ describe("AiSettingsPage", () => {
     expect(primaries).toHaveLength(1);
     expect(primaries[0]).toHaveTextContent("Save");
   });
-
-  it("links to the activity log", () => {
-    renderPage();
-    expect(screen.getByRole("link", { name: "AI activity" })).toHaveAttribute(
-      "href",
-      "/app/ask/activity",
-    );
-  });
 });

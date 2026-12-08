@@ -27,6 +27,8 @@ pub static OPS: &[&str] = &[
     crate::finance::commercial::master_data::OP_PARTY_IMPORT_ROWS,
     crate::finance::commercial::master_data::OP_PARTY_BULK_UPDATE,
     crate::finance::commercial::master_data::OP_CATALOG_LINK_STOCK,
+    crate::finance::quick_entry::OP_CATEGORIZE,
+    crate::finance::quick_entry::OP_EXPENSE,
 ];
 /// Reads live in [`reads::READS`]; this alias keeps the capability report's
 /// `suite::READS` chain simple.
@@ -285,6 +287,73 @@ async fn open_fiscal_year(
     .await
 }
 
+/// `banking.line.categorize` — see `finance::quick_entry`.
+async fn categorize_bank_line(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    use crate::finance::quick_entry::{categorize_line, CategorizeSpec, OP_CATEGORIZE};
+    wire::command(state, headers, body, OP_CATEGORIZE, |c| {
+        Box::pin(async move {
+            // Matching a recorded entry needs neither an account nor a memo.
+            let match_journal_id = c.opt_uuid("match_journal_id")?;
+            let (account_id, memo) = match match_journal_id {
+                Some(_) => (
+                    c.opt_uuid("account_id")?,
+                    c.opt_string("memo")?.unwrap_or_default(),
+                ),
+                None => (Some(c.uuid("account_id")?), c.string("memo")?),
+            };
+            let spec = CategorizeSpec {
+                bank_line_id: c.uuid("bank_line_id")?,
+                book_id: c.uuid("book_id")?,
+                account_id,
+                party_id: c.opt_uuid("party_id")?,
+                tax_code: c.opt_string("tax_code")?,
+                memo,
+                accounting_date: c.opt_date("accounting_date")?,
+                match_journal_id,
+                confirm_separate_entry: wire::opt_bool_field(c.payload, "confirm_separate_entry")?
+                    .unwrap_or(false),
+            };
+            Ok(categorize_line(c.registry, c.ctx, c.key(), spec).await?)
+        })
+    })
+    .await
+}
+
+/// `purchases.expense.record` — see `finance::quick_entry`.
+async fn record_expense(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    use crate::finance::quick_entry::{ExpenseSpec, OP_EXPENSE};
+    wire::command(state, headers, body, OP_EXPENSE, |c| {
+        Box::pin(async move {
+            let spec = ExpenseSpec {
+                book_id: c.uuid("book_id")?,
+                bank_account_id: c.uuid("bank_account_id")?,
+                expense_date: c.date("expense_date")?,
+                currency: c.string("currency")?,
+                amount: c.money("amount")?,
+                account_id: c.uuid("account_id")?,
+                vendor_party_id: c.opt_uuid("vendor_party_id")?,
+                tax_code: c.opt_string("tax_code")?,
+                reference: c.opt_string("reference")?,
+                memo: c.string("memo")?,
+                evidence_id: c.opt_uuid("evidence_id")?,
+            };
+            Ok(
+                crate::finance::quick_entry::record_expense(c.registry, c.ctx, c.key(), spec)
+                    .await?,
+            )
+        })
+    })
+    .await
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .merge(reads::router())
@@ -316,5 +385,13 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/commands/commercial.catalog.link_stock",
             post(link_catalog_stock),
+        )
+        .route(
+            "/api/v2/finance/commands/banking.line.categorize",
+            post(categorize_bank_line),
+        )
+        .route(
+            "/api/v2/finance/commands/purchases.expense.record",
+            post(record_expense),
         )
 }

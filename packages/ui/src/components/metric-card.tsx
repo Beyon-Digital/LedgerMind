@@ -11,7 +11,7 @@ export interface MetricCardProps extends React.HTMLAttributes<HTMLDivElement> {
   label: string;
   /** Monetary_String — stays a string end to end. */
   value: string;
-  currency?: string;
+  currency?: string | null;
   /** Delta chip, e.g. "+12.4%". */
   delta?: string;
   deltaTone?: BadgeTone;

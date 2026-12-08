@@ -8,6 +8,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import {
   Button,
+  ChoiceTiles,
   Dialog,
   DialogClose,
   DialogContent,
@@ -36,6 +37,7 @@ import {
 import { workspaceKeys } from "../../lib/query";
 import { useActiveTenant } from "../../lib/ui-hooks";
 import {
+  ADDRESS_ICON,
   ADDRESS_KINDS,
   COUNTRIES,
   CURRENCIES,
@@ -66,6 +68,7 @@ export function usePartyUpdate(party: PartyRecord) {
   const tenant = useActiveTenant();
   const attempt = useRef(newAttemptKey("party-update"));
   const mutation = useMutation({
+    meta: { success: "Contact saved" },
     mutationFn: (patch: PartyPatch) => updateParty(party, patch, attempt.current),
     onSuccess: async () => {
       attempt.current = newAttemptKey("party-update");
@@ -462,17 +465,19 @@ export function AddressDialog({
       error={error}
       onSubmit={() => void submit()}
     >
-      <Field label="Kind">
-        {(c) => (
-          <Select
-            id={c.id}
-            aria-describedby={c["aria-describedby"]}
-            value={form.kind}
-            onValueChange={(v) => set("kind", v as AddressForm["kind"])}
-            options={ADDRESS_KINDS.map((k) => ({ value: k.value, label: k.label }))}
-          />
-        )}
-      </Field>
+      <div className="flex flex-col gap-2">
+        <span aria-hidden="true" className="text-sm font-medium text-text">
+          Kind
+        </span>
+        <ChoiceTiles<AddressForm["kind"]>
+          layout="bar"
+          label="Kind"
+          value={form.kind}
+          onChange={(v) => set("kind", v)}
+          options={ADDRESS_KINDS.map((k) => ({ ...k, icon: ADDRESS_ICON[k.value] }))}
+          className="md:grid-cols-3 lg:grid-cols-3"
+        />
+      </div>
       <Field label="Street address" required error={submitted ? (errors.line1 ?? null) : null}>
         {(c) => (
           <Input

@@ -1,267 +1,162 @@
+//! The standard accounting menu (ADR-0014, `.kiro/specs/standard-layout`): one
+//! table of sections and their pages, and where every address belongs in it. The
+//! sidebar's highlight, the header's title and icon, Back and page search all
+//! read from here.
+
 import type { IconName } from "@finops/icons";
 
-export interface NavEntry {
-  id: string;
+export interface PageEntry {
   label: string;
   href: string;
+  /** The name in search, where the menu's is too short on its own. */
+  search?: string;
+}
+
+export type SectionId =
+  | "home"
+  | "sales"
+  | "purchases"
+  | "banking"
+  | "items"
+  | "reports"
+  | "accounting"
+  | "tax"
+  | "contacts"
+  | "copilot"
+  | "inbox"
+  | "settings";
+
+export interface Section {
+  id: SectionId;
+  label: string;
   icon: IconName;
+  href: string;
+  /** Listed under the section while it is current. Empty for a single screen. */
+  pages: PageEntry[];
 }
 
-/** Copilot is the starting point; accounting workspaces stay one click away. */
-export const DESTINATIONS: NavEntry[] = [
-  { id: "home", label: "Home", href: "/app/home", icon: "home" },
-  { id: "ask", label: "Copilot", href: "/app/ask", icon: "ask" },
-  { id: "tasks", label: "Tasks", href: "/app/tasks", icon: "tasks" },
-  { id: "money", label: "Money", href: "/app/money", icon: "money" },
-  { id: "tax", label: "Tax & rules", href: "/app/tools/tax", icon: "tax" },
-];
+export const HOME: Section = {
+  id: "home",
+  label: "Home",
+  icon: "home",
+  href: "/app/home",
+  pages: [],
+};
+export const COPILOT: Section = {
+  id: "copilot",
+  label: "Copilot",
+  icon: "ask",
+  href: "/app/ask",
+  pages: [],
+};
+export const INBOX: Section = {
+  id: "inbox",
+  label: "Inbox",
+  icon: "inbox",
+  href: "/app/tasks",
+  pages: [],
+};
+export const SETTINGS: Section = {
+  id: "settings",
+  label: "Settings",
+  icon: "settings",
+  href: "/app/settings",
+  pages: [],
+};
 
-/** Secondary shell entries — "More tools" hub, workspace switcher,
- * settings. Rendered below the destinations in the wide sidebar and as
- * rail cells on medium widths; reachable from the compact top bar menu. */
-export const SECONDARY_ENTRIES: NavEntry[] = [
-  { id: "tools", label: "More tools", href: "/app/tools", icon: "tools" },
-  { id: "workspace", label: "Workspace", href: "/app/workspace", icon: "workspace" },
-  { id: "settings", label: "Settings", href: "/app/settings", icon: "settings" },
-];
+/** The reconciliation screen is Banking's own page with its session in view. */
+export const RECONCILE_HREF = "/app/money/bank?view=reconcile";
 
-/** Expert tool hub entries — the "More tools" surface groups every
- * role-scoped workbench. Grouping follows the handoff's expert-tools
- * list; availability is capability-filtered at render time. */
-export interface ToolEntry extends NavEntry {
-  /** Short description for the tools grid card. */
-  blurb: string;
-  /** Roles this surface is representative for (informational). */
-  roles: string[];
-  group: "money" | "records" | "control" | "people";
+function section(id: SectionId, label: string, icon: IconName, pages: PageEntry[]): Section {
+  return { id, label, icon, href: pages[0]!.href, pages };
 }
 
-export const TOOL_ENTRIES: ToolEntry[] = [
-  {
-    id: "incoming",
-    label: "Money coming in",
-    href: "/app/money/incoming",
-    icon: "money-in",
-    blurb: "Invoices, receipts and what customers owe",
-    roles: ["owner"],
-    group: "money",
-  },
-  {
-    id: "outgoing",
-    label: "Money going out",
-    href: "/app/money/bills",
-    icon: "money-out",
-    blurb: "Bills, expenses and payments",
-    roles: ["owner", "preparer", "approver", "releaser"],
-    group: "money",
-  },
-  {
-    id: "bank",
-    label: "Bank activity",
-    href: "/app/money/bank",
-    icon: "bank",
-    blurb: "Imported transactions and matching",
-    roles: ["owner"],
-    group: "money",
-  },
-  {
-    id: "payments",
-    label: "Payments",
-    href: "/app/tools/payments",
-    icon: "payments",
-    blurb: "Prepare, approve and release transfers",
-    roles: ["preparer", "approver", "releaser"],
-    group: "money",
-  },
-  {
-    id: "expenses",
-    label: "Expenses",
-    href: "/app/tools/expenses",
-    icon: "expenses",
-    blurb: "Employee expense submission and review",
-    roles: ["employee", "approver"],
-    group: "money",
-  },
-  {
-    id: "accounting",
-    label: "Accounting",
-    href: "/app/tools/accounting",
-    icon: "accounting",
-    blurb: "Chart of accounts, journal and periods",
-    roles: ["accountant", "controller"],
-    group: "records",
-  },
-  {
-    id: "close",
-    label: "Close the month",
-    href: "/app/tools/close",
-    icon: "close-period",
-    blurb: "Period checklist, blockers and close preview",
-    roles: ["controller"],
-    group: "records",
-  },
-  {
-    id: "reports",
-    label: "Reports",
-    href: "/app/tools/reports",
-    icon: "reports",
-    blurb: "Business reports with source and freshness",
-    roles: ["owner", "accountant", "auditor"],
-    group: "records",
-  },
-  {
-    id: "sales",
-    label: "Sales",
-    href: "/app/tools/sales",
-    icon: "receipt",
-    blurb: "Sales orders, deliveries and invoices from orders",
-    roles: ["preparer"],
-    group: "records",
-  },
-  {
-    id: "purchases",
-    label: "Purchases",
-    href: "/app/tools/purchases",
-    icon: "procurement",
-    blurb: "Purchase orders and requests to buy",
-    roles: ["preparer"],
-    group: "records",
-  },
-  {
-    id: "inventory",
-    label: "Inventory",
-    href: "/app/tools/inventory",
-    icon: "inventory",
-    blurb: "Stock, item costs and adjustments",
-    roles: ["operator"],
-    group: "records",
-  },
-  {
-    id: "projects",
-    label: "Projects",
-    href: "/app/tools/projects",
-    icon: "projects",
-    blurb: "Project profitability and time",
-    roles: ["owner"],
-    group: "records",
-  },
-  {
-    id: "assets",
-    label: "Assets",
-    href: "/app/tools/assets",
-    icon: "assets",
-    blurb: "Fixed assets and depreciation schedules",
-    roles: ["accountant"],
-    group: "records",
-  },
-  {
-    id: "tax",
-    label: "Tax",
-    href: "/app/tools/tax",
-    icon: "tax",
-    blurb: "Tax readiness and filings",
-    roles: ["accountant", "controller"],
-    group: "control",
-  },
-  {
-    id: "treasury",
-    label: "Cash ahead",
-    href: "/app/tools/treasury",
-    icon: "treasury",
-    blurb: "Forecast, runway and treasury positions",
-    roles: ["owner", "controller"],
-    group: "control",
-  },
-  {
-    id: "group",
-    label: "Group reporting",
-    href: "/app/tools/group",
-    icon: "group",
-    blurb: "Consolidated view across entities",
-    roles: ["controller"],
-    group: "control",
-  },
-  {
-    id: "automations",
-    label: "Automations",
-    href: "/app/tools/automations",
-    icon: "automation",
-    blurb: "Rules, reminders and review of agent activity",
-    roles: ["owner"],
-    group: "control",
-  },
-  {
-    id: "ai-activity",
-    label: "AI activity",
-    href: "/app/ask/activity",
-    icon: "audit",
-    blurb: "What Copilot tried to change, and how each change ended",
-    roles: ["owner", "auditor"],
-    group: "control",
-  },
-  {
-    id: "audit",
-    label: "Audit",
-    href: "/app/tools/audit",
-    icon: "audit",
-    blurb: "Auditor workspace — evidence and trail",
-    roles: ["auditor"],
-    group: "control",
-  },
-  {
-    id: "documents",
-    label: "Documents",
-    href: "/app/money/evidence",
-    icon: "documents",
-    blurb: "Source vault and extraction review",
-    roles: ["owner", "accountant"],
-    group: "records",
-  },
-  {
-    id: "items",
-    label: "Items",
-    href: "/app/tools/items",
-    icon: "inventory",
-    blurb: "What you sell and buy, with its tax code",
-    roles: ["owner", "accountant"],
-    group: "records",
-  },
-  {
-    id: "customers",
-    label: "Customers",
-    href: "/app/tools/customers",
-    icon: "customers",
-    blurb: "People who pay you",
-    roles: ["owner"],
-    group: "people",
-  },
-  {
-    id: "vendors",
-    label: "Vendors",
-    href: "/app/tools/vendors",
-    icon: "vendors",
-    blurb: "People you pay",
-    roles: ["owner"],
-    group: "people",
-  },
+export const SECTIONS: Section[] = [
+  HOME,
+  section("sales", "Sales", "money-in", [
+    { label: "Invoices", href: "/app/money/incoming" },
+    { label: "Quotes", href: "/app/sales/quotes" },
+    { label: "Sales orders", href: "/app/tools/sales" },
+    { label: "Payments received", href: "/app/sales/payments" },
+    { label: "Credit notes", href: "/app/sales/credit-notes" },
+    { label: "Projects", href: "/app/tools/projects" },
+  ]),
+  section("purchases", "Purchases", "money-out", [
+    { label: "Bills", href: "/app/money/bills" },
+    { label: "Expenses", href: "/app/tools/expenses" },
+    { label: "Purchase orders", href: "/app/tools/purchases" },
+    { label: "Payments made", href: "/app/purchases/payments" },
+    { label: "Pay bills", href: "/app/money/payments" },
+    { label: "Vendor credits", href: "/app/purchases/vendor-credits" },
+    { label: "Documents", href: "/app/money/evidence" },
+  ]),
+  section("banking", "Banking", "bank", [
+    { label: "Accounts", href: "/app/money/bank", search: "Bank accounts" },
+    { label: "To review", href: "/app/money/bank/review", search: "Bank lines to review" },
+    { label: "Reconcile", href: RECONCILE_HREF },
+  ]),
+  section("items", "Items", "package", [
+    { label: "Items", href: "/app/tools/items" },
+    { label: "Stock", href: "/app/tools/inventory" },
+    { label: "Warehouses", href: "/app/tools/inventory/warehouses" },
+  ]),
+  section("reports", "Reports", "reports", [
+    { label: "Reports", href: "/app/tools/reports" },
+    { label: "Cash flow forecast", href: "/app/tools/treasury" },
+    { label: "Group reporting", href: "/app/tools/group" },
+  ]),
+  section("accounting", "Accounting", "accounting", [
+    { label: "Chart of accounts", href: "/app/tools/accounting" },
+    { label: "Journal entries", href: "/app/tools/journal" },
+    { label: "Close books", href: "/app/tools/close" },
+    { label: "Fixed assets", href: "/app/tools/assets" },
+  ]),
+  // Returns and tax setup share one screen, which has its own tabs.
+  { id: "tax", label: "Tax", icon: "tax", href: "/app/tools/tax", pages: [] },
+  section("contacts", "Contacts", "customers", [
+    { label: "All", href: "/app/tools/contacts", search: "All contacts" },
+    { label: "Customers", href: "/app/tools/customers" },
+    { label: "Vendors", href: "/app/tools/vendors" },
+  ]),
 ];
 
-export const TOOL_GROUPS: Array<{ id: ToolEntry["group"]; label: string }> = [
-  { id: "money", label: "Money" },
-  { id: "records", label: "Records" },
-  { id: "control", label: "Control" },
-  { id: "people", label: "People" },
+/** The sections for a workspace: the tax section is "GST" in India. */
+export function sectionsFor(country: string | null | undefined): Section[] {
+  if (country !== "IN") return SECTIONS;
+  return SECTIONS.map((entry) => (entry.id === "tax" ? { ...entry, label: "GST" } : entry));
+}
+
+export type SettingsTab = "business" | "team" | "tax" | "ai" | "email" | "appearance" | "audit";
+export type AiView = "settings" | "activity" | "automations";
+
+export const SETTINGS_TABS: Array<{ id: SettingsTab; label: string }> = [
+  { id: "business", label: "Business" },
+  { id: "team", label: "Team" },
+  { id: "tax", label: "Tax" },
+  { id: "ai", label: "AI" },
+  { id: "email", label: "Email-in" },
+  { id: "appearance", label: "Appearance" },
+  { id: "audit", label: "Audit log" },
 ];
 
-/** v1 → v2 path redirects. Old deep links keep working by landing on the
- * v2 surface that owns the journey. */
+export function settingsHref(tab: SettingsTab, view?: AiView): string {
+  if (tab === "business") return SETTINGS.href;
+  const query = view && view !== "settings" ? `&view=${view}` : "";
+  return `${SETTINGS.href}?tab=${tab}${query}`;
+}
+
+/** Removed and renamed addresses. Old links keep working by landing on the
+ * screen that took over. */
 export const LEGACY_REDIRECTS: Record<string, string> = {
   "/app/overview": "/app/home",
   "/app/inbox": "/app/tasks",
+  "/app/money": "/app/home",
+  "/app/tools": "/app/home",
   "/app/copilot": "/app/ask",
   "/app/messages": "/app/ask/history",
   "/app/banking": "/app/money/bank",
   "/app/sales/invoices": "/app/money/incoming",
+  "/app/money/outgoing": "/app/money/bills",
   "/app/accounting": "/app/tools/accounting",
   "/app/accounting/accounts": "/app/tools/accounting",
   "/app/inventory": "/app/tools/inventory",
@@ -269,32 +164,111 @@ export const LEGACY_REDIRECTS: Record<string, string> = {
   "/app/documents": "/app/money/evidence",
   "/app/tools/documents": "/app/money/evidence",
   "/app/purchases/bills": "/app/money/bills",
-  "/app/automations": "/app/tools/automations",
   "/app/sales/customers": "/app/tools/customers",
   "/app/purchases/vendors": "/app/tools/vendors",
   "/app/tools/procurement": "/app/tools/purchases",
+  "/app/ask/settings": settingsHref("ai"),
+  "/app/ask/activity": settingsHref("ai", "activity"),
+  "/app/automations": settingsHref("ai", "automations"),
+  "/app/tools/automations": settingsHref("ai", "automations"),
+  "/app/tools/audit": settingsHref("audit"),
 };
 
-const ALL_ENTRIES = [...DESTINATIONS, ...SECONDARY_ENTRIES, ...TOOL_ENTRIES];
+/** Screens whose address does not start with their page's. */
+const BELONGS: Array<[RegExp, string]> = [
+  [/^\/app\/money\/(invoices|receipts)(\/|$)/, "/app/money/incoming"],
+  [/^\/app\/money\/documents(\/|$)/, "/app/money/evidence"],
+  [/^\/app\/tools\/payments(\/|$)/, "/app/money/payments"],
+  [/^\/app\/tools\/expense(\/|$)/, "/app/tools/expenses"],
+  [/^\/app\/purchases\/expenses(\/|$)/, "/app/tools/expenses"],
+  [/^\/app\/money\/bank\/(match|matched)$/, RECONCILE_HREF],
+  [/^\/app\/workspace$/, SETTINGS.href],
+];
 
-export function isActive(path: string, href: string): boolean {
-  return path === href || path.startsWith(`${href}/`);
+export interface Place {
+  section: Section;
+  /** The menu page the screen is, or sits under; none for a single screen. */
+  page: PageEntry | null;
+  /** The screen is the menu entry itself, not something under it. */
+  exact: boolean;
 }
 
-/** The nav entry matching the current path (longest href wins). */
-export function activeNavEntry(path: string): NavEntry | undefined {
-  return ALL_ENTRIES.filter((item) => isActive(path, item.href)).sort(
-    (a, b) => b.href.length - a.href.length,
-  )[0];
+const under = (path: string, href: string): boolean => path === href || path.startsWith(`${href}/`);
+
+/** Where an address belongs in the menu. */
+export function placeOf(path: string, search = "", sections = SECTIONS): Place | null {
+  const all = [...sections, COPILOT, INBOX, SETTINGS];
+  const entry = (href: string, exact: boolean): Place | null => {
+    for (const item of all) {
+      const page = item.pages.find((candidate) => candidate.href === href);
+      if (page) return { section: item, page, exact };
+      if (item.pages.length === 0 && item.href === href) {
+        return { section: item, page: null, exact };
+      }
+    }
+    return null;
+  };
+  if (path === "/app/money/bank") {
+    const query = new URLSearchParams(search);
+    if (query.has("session")) return entry(RECONCILE_HREF, false);
+    if (query.get("view") === "reconcile") return entry(RECONCILE_HREF, true);
+  }
+  const alias = BELONGS.find(([pattern]) => pattern.test(path));
+  if (alias) return entry(alias[1], false);
+  // The longest address wins, so Warehouses is not taken for Stock.
+  const href = all
+    .flatMap((item) => (item.pages.length ? item.pages.map((page) => page.href) : [item.href]))
+    .filter((candidate) => under(path, candidate))
+    .sort((a, b) => b.length - a.length)[0];
+  return href ? entry(href, href === path) : null;
 }
 
-/** The primary destination owning a path (for nav highlighting); expert
- * surfaces report "tools" so More-tools shows as active. */
-export function activeDestination(path: string): string {
-  const entry = activeNavEntry(path);
-  if (!entry) return "ask";
-  if (DESTINATIONS.some((d) => d.id === entry.id)) return entry.id;
-  if (entry.href.startsWith("/app/money")) return "money";
-  if (entry.href.startsWith("/app/ask")) return "ask";
-  return entry.id === "workspace" || entry.id === "settings" ? entry.id : "tools";
+/** Every address the menu links straight to, without its query. */
+export const MENU_PATHS: ReadonlySet<string> = new Set(
+  [...SECTIONS, COPILOT, INBOX, SETTINGS].flatMap((item) =>
+    [item.href, ...item.pages.map((page) => page.href)].map((href) => href.split("?")[0]!),
+  ),
+);
+
+export interface SearchEntry {
+  label: string;
+  href: string;
+  icon: IconName;
+  /** Other words that find it. */
+  keywords: string;
+}
+
+/** Every screen page search can open. */
+export function searchablePages(sections = SECTIONS): SearchEntry[] {
+  const menu = [COPILOT, INBOX, ...sections].flatMap((item) =>
+    item.pages.length
+      ? item.pages.map((page) => ({
+          label: page.search ?? page.label,
+          href: page.href,
+          icon: item.icon,
+          keywords: item.label,
+        }))
+      : [{ label: item.label, href: item.href, icon: item.icon, keywords: "" }],
+  );
+  const settings: SearchEntry[] = [
+    { label: SETTINGS.label, href: SETTINGS.href, icon: SETTINGS.icon, keywords: "Business" },
+    ...(
+      [
+        ["Team", settingsHref("team"), "people roles invite"],
+        ["Tax setup", settingsHref("tax"), "GST registration"],
+        ["AI settings", settingsHref("ai"), "Copilot model autonomy"],
+        ["AI activity", settingsHref("ai", "activity"), "Copilot log"],
+        ["Automations", settingsHref("ai", "automations"), "rules reminders"],
+        ["Email-in", settingsHref("email"), "mailbox"],
+        ["Appearance", settingsHref("appearance"), "theme dark light"],
+        ["Audit log", settingsHref("audit"), "trail approvals"],
+      ] as const
+    ).map(([label, href, keywords]) => ({
+      label,
+      href,
+      icon: SETTINGS.icon,
+      keywords: `Settings ${keywords}`,
+    })),
+  ];
+  return [...menu, ...settings];
 }

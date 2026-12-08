@@ -7,6 +7,7 @@ import {
   Badge,
   Button,
   CardShell,
+  CompletionHero,
   ErrorState,
   ListRow,
   MoneyText,
@@ -47,7 +48,7 @@ export function BillApprovedScreen(): React.JSX.Element {
 
   if (detail.error) {
     return (
-      <ScreenShell title="Bill approved">
+      <ScreenShell route="/money/bills" title="Bill approved">
         <ErrorState
           title="Couldn't load the bill"
           body={queryError(detail.error)}
@@ -58,7 +59,7 @@ export function BillApprovedScreen(): React.JSX.Element {
   }
   if (!bill) {
     return (
-      <ScreenShell title="Bill approved">
+      <ScreenShell route="/money/bills" title="Bill approved">
         <NText variant="body" color={colors.textSecondary}>
           {detail.isLoading ? "Loading…" : "Bill not found."}
         </NText>
@@ -69,12 +70,24 @@ export function BillApprovedScreen(): React.JSX.Element {
   const rows = schedule.data ? [schedule.data] : [];
 
   return (
-    <ScreenShell title="Bill approved">
-      <NText variant="body" color={colors.textSecondary}>
-        On the books — approval is not settlement.
-      </NText>
-      <Badge tone="success">{bill.lifecycle}</Badge>
+    <ScreenShell route="/money/bills" title="Bill approved">
+      <CompletionHero
+        title="Bill approved"
+        detail="On the books. Approval is not payment."
+        primaryAction={
+          <Button
+            icon="wallet"
+            onPress={() => router.push("/payments" as never)}
+            block
+          >
+            Go to payments
+          </Button>
+        }
+      >
+        <Badge tone="success">{bill.lifecycle}</Badge>
+      </CompletionHero>
       <CardShell
+        icon="receipt"
         title="Approved bill"
         subtitle={bill.document_number ?? undefined}
       >
@@ -87,11 +100,16 @@ export function BillApprovedScreen(): React.JSX.Element {
         <ListRow
           title="Declared total"
           trailingTop={
-            <MoneyText amount={bill.declared_total} variant="smallMedium" />
+            <MoneyText
+              amount={bill.declared_total}
+              currency={bill.currency}
+              variant="smallMedium"
+            />
           }
         />
       </CardShell>
       <CardShell
+        icon="calendar"
         title="Payment schedule"
         subtitle="Due dates and states from the posted schedule"
       >
@@ -126,24 +144,25 @@ export function BillApprovedScreen(): React.JSX.Element {
                   : "")
               }
               trailingTop={
-                <MoneyText amount={row.amount} variant="smallMedium" />
+                <MoneyText
+                  amount={row.amount}
+                  currency={bill.currency}
+                  variant="smallMedium"
+                />
               }
             />
           ))
         )}
       </CardShell>
-      <CardShell title="What's next" subtitle="This lane stops at approval">
+      <CardShell
+        icon="arrow"
+        title="What's next"
+        subtitle="This lane stops at approval"
+      >
         <NText variant="small" color={colors.textSecondary}>
           Paying a bill is a separate, guarded step — the payments lane handles
           bank runs, allocations, and releases.
         </NText>
-        <Button
-          icon="wallet"
-          onPress={() => router.push("/payments" as never)}
-          block
-        >
-          Go to payments
-        </Button>
         <NText variant="caption" color={colors.textTertiary}>
           The payments lane ships with the money-out payments phase — this route
           is its entry placeholder.
@@ -158,7 +177,7 @@ export function BillApprovedScreen(): React.JSX.Element {
           }
           block
         >
-          Follow the evidence
+          Documents
         </Button>
       ) : null}
     </ScreenShell>

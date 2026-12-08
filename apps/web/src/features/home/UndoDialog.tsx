@@ -120,7 +120,9 @@ export function UndoDialog({
       >
         <div className="flex flex-col gap-3">
           <p className="m-0 text-sm font-medium text-text">{itemTitle(item)}</p>
-          {amount ? <p className="m-0 text-sm tabular-nums text-text-2">{amount}</p> : null}
+          {amount ? (
+            <p className="m-0 text-sm whitespace-nowrap tabular-nums text-text-2">{amount}</p>
+          ) : null}
           {already ? (
             <p role="status" className="m-0 text-sm text-text">
               {[

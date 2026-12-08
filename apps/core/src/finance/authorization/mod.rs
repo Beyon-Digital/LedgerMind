@@ -26,6 +26,7 @@ pub mod ddl;
 pub mod error;
 pub mod resolve;
 pub mod roles;
+pub mod system;
 pub mod types;
 
 pub use adapters::{

@@ -5,9 +5,10 @@
 
 import { useQuery } from "@tanstack/react-query";
 
-import { Button, DataCard, ErrorState, PageHeader, Text } from "@finops/ui";
-import { Button as ActionButton, InlineError } from "@finops/ui/primitives";
+import { ErrorState, PageHeader, Text } from "@finops/ui";
+import { Button, CompletionHero, InlineError } from "@finops/ui/primitives";
 
+import { CompletionSkeleton } from "../common/CompletionSkeleton";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate } from "../../lib/ui-hooks";
@@ -15,7 +16,7 @@ import { getSettlementDetail, listCommercialContacts } from "./api";
 import { getPaymentBySettlement } from "./invoice-changes";
 import { isZeroMoney } from "./model";
 import { ReverseReceiptDialog } from "./ReverseReceiptDialog";
-import { LaneLoading, Money, partyName, StatusPill } from "./shared";
+import { Money, partyName, SectionCard } from "./shared";
 
 export function ReceiptRecordedPage({
   tenant,
@@ -45,8 +46,7 @@ export function ReceiptRecordedPage({
   if (detailQuery.isLoading) {
     return (
       <div className="lm-page">
-        <PageHeader title="Receipt recorded" />
-        <LaneLoading />
+        <CompletionSkeleton />
       </div>
     );
   }
@@ -54,9 +54,9 @@ export function ReceiptRecordedPage({
   if (detailQuery.isError || !detail) {
     return (
       <div className="lm-page">
-        <PageHeader title="Receipt recorded" />
+        <PageHeader title="Payment received" />
         <ErrorState
-          title="Couldn't confirm the receipt"
+          title="Couldn't confirm the payment"
           body={detailQuery.error ? queryError(detailQuery.error) : "The settlement doesn't exist."}
           onRetry={() => void detailQuery.refetch()}
         />
@@ -72,32 +72,41 @@ export function ReceiptRecordedPage({
 
   return (
     <div className="lm-page">
-      <PageHeader
-        title={`Receipt ${settlement.source_ref} ${reversed ? "reversed" : "recorded"}`}
-        subtitle={`${shortDate(settlement.accounting_date)} · ${partyName(contactsQuery.data, settlement.party_id)}`}
-        actions={
-          <StatusPill
-            label={reversed ? "Reversed" : "Recorded"}
-            tone={reversed ? "neutral" : "success"}
-          />
-        }
-      />
+      {reversed ? (
+        <PageHeader
+          title={`Payment ${settlement.source_ref} reversed`}
+          subtitle={`${shortDate(settlement.accounting_date)} · ${partyName(contactsQuery.data, settlement.party_id)}`}
+        />
+      ) : (
+        <CompletionHero
+          as="h1"
+          title={`Payment ${settlement.source_ref} received`}
+          detail={`${shortDate(settlement.accounting_date)} · ${partyName(contactsQuery.data, settlement.party_id)}`}
+          amount={
+            <Money
+              amount={settlement.declared_total}
+              currency={settlement.currency}
+              variant="heading"
+            />
+          }
+          primary={
+            <Button variant="primary" onClick={() => navigate("/app/money/incoming")}>
+              Done
+            </Button>
+          }
+          secondary={
+            <Button variant="secondary" onClick={() => navigate("/app/money/receipts/new")}>
+              Record another
+            </Button>
+          }
+        />
+      )}
 
-      <DataCard title="Settlement">
+      <SectionCard icon="wallet" title="Settlement">
         <div className="lm-facts">
           <div>
             <div className="lm-fact-label">Reference</div>
             <div className="lm-fact-value">{settlement.source_ref}</div>
-          </div>
-          <div>
-            <div className="lm-fact-label">Received</div>
-            <div className="lm-fact-value">
-              <Money
-                amount={settlement.declared_total}
-                currency={settlement.currency}
-                variant="heading"
-              />
-            </div>
           </div>
           <div>
             <div className="lm-fact-label">Applied to invoices</div>
@@ -114,10 +123,10 @@ export function ReceiptRecordedPage({
             </div>
           ) : null}
         </div>
-      </DataCard>
+      </SectionCard>
 
       {applied.length ? (
-        <DataCard title="Applied to">
+        <SectionCard icon="link" title="Applied to">
           {applied.map((a) => (
             <div
               key={a.allocation_id}
@@ -136,21 +145,16 @@ export function ReceiptRecordedPage({
               <Money amount={a.amount} currency={a.currency} />
             </div>
           ))}
-        </DataCard>
+        </SectionCard>
       ) : null}
 
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-        <Button icon="check" onClick={() => navigate("/app/money/incoming")}>
-          Done
-        </Button>
-        <Button
-          variant="secondary"
-          icon="receipt"
-          onClick={() => navigate("/app/money/receipts/new")}
-        >
-          Record another
-        </Button>
-        <Button variant="ghost" icon="link" onClick={() => navigate("/app/banking")}>
+        {reversed ? (
+          <Button variant="primary" onClick={() => navigate("/app/money/incoming")}>
+            Done
+          </Button>
+        ) : null}
+        <Button variant="ghost" onClick={() => navigate("/app/banking")}>
           Match bank transfer
         </Button>
         {payment && !reversed && payment.payment_id && reverseBook ? (
@@ -164,11 +168,11 @@ export function ReceiptRecordedPage({
       </div>
       {paymentQuery.isError ? (
         <InlineError
-          message="Couldn’t check whether this receipt can be reversed."
+          message="Couldn’t check whether this payment can be reversed."
           action={
-            <ActionButton size="compact" onClick={() => void paymentQuery.refetch()}>
+            <Button size="compact" onClick={() => void paymentQuery.refetch()}>
               Try again
-            </ActionButton>
+            </Button>
           }
         />
       ) : null}

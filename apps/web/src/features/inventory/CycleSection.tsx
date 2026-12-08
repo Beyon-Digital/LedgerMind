@@ -103,7 +103,7 @@ export function CycleSection({
       />
     );
   }
-  if (!data?.overall) return <EmptyState message={emptyMessage} />;
+  if (!data?.overall) return <EmptyState icon="clock" message={emptyMessage} />;
   return (
     <div className="@container flex flex-col gap-3">
       <p className="m-0 text-sm text-text">{cycleSentence(data.overall)}.</p>

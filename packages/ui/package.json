@@ -27,6 +27,7 @@
     "format": "prettier --check \"src/**/*.{ts,tsx}\""
   },
   "dependencies": {
+    "@finops/api-client": "*",
     "@finops/design-tokens": "*",
     "@finops/icons": "*",
     "@shadcn/react": "0.3.1",

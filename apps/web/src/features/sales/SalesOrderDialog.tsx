@@ -53,6 +53,7 @@ import {
   type LineValues,
   type OrderValues,
 } from "./salesModel";
+import { formatAmount } from "@finops/api-client";
 
 const NO_WAREHOUSE = "none";
 
@@ -412,7 +413,7 @@ export function SalesOrderDialog({ open, onOpenChange, onSaved, draft }: Props):
                         <p className="m-0 text-right text-sm text-text-2">
                           Line total{" "}
                           <span className="font-medium tabular-nums text-text">
-                            {formatMoney(amount)}
+                            {formatAmount(formatMoney(amount), currency)}
                           </span>
                         </p>
                       ) : null}
@@ -433,9 +434,8 @@ export function SalesOrderDialog({ open, onOpenChange, onSaved, draft }: Props):
                 <p className="m-0 text-sm text-text-2">
                   Order total{" "}
                   <span className="text-base font-semibold tabular-nums text-text">
-                    {total ?? "–"}
+                    {total ? formatAmount(total, currency) : "–"}
                   </span>
-                  {currency ? ` ${currency}` : ""}
                 </p>
               </div>
             </section>

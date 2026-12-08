@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Alert } from "react-native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useLocalSearchParams } from "expo-router";
 import {
   Button,
   DataCard,
@@ -145,18 +146,18 @@ export function ContactsScreen({
   kind,
   title,
   plural,
-  description,
 }: {
   kind: "CUSTOMER" | "VENDOR";
   title: string;
   plural: string;
-  description: string;
 }): React.JSX.Element {
   const { colors } = useTheme();
   const tenant = useActiveTenant();
+  // "+ New" lands here with `?new=1` to open the form straight away.
+  const params = useLocalSearchParams<{ new?: string }>();
   const [editor, setEditor] = useState<EditorState>({
     contact: null,
-    open: false,
+    open: params?.new === "1",
   });
   const [search, setSearch] = useState("");
   const contacts = useQuery({
@@ -191,17 +192,18 @@ export function ContactsScreen({
   );
 
   return (
-    <ScreenShell title={title}>
-      <Button
-        icon="plus"
-        onPress={() => setEditor({ contact: null, open: true })}
-        block
-      >
-        New {plural.slice(0, -1).toLowerCase()}
-      </Button>
+    <ScreenShell
+      route={kind === "VENDOR" ? "/purchases/vendors" : "/sales/customers"}
+      title={title}
+      headerAction={{
+        icon: "plus",
+        label: `New ${plural.slice(0, -1).toLowerCase()}`,
+        onPress: () => setEditor({ contact: null, open: true }),
+      }}
+    >
       <DataCard
+        icon={kind === "VENDOR" ? "vendors" : "customers"}
         title={plural}
-        subtitle={description}
         loading={contacts.isLoading}
         error={contacts.error ? { message: queryError(contacts.error) } : null}
         onRetry={() => void contacts.refetch()}
@@ -212,7 +214,14 @@ export function ContactsScreen({
         }}
         empty={{
           title: `No ${plural.toLowerCase()} yet`,
-          body: `Add your first ${plural.slice(0, -1).toLowerCase()} to keep their details beside the ledger.`,
+          action: (
+            <Button
+              variant="secondary"
+              onPress={() => setEditor({ contact: null, open: true })}
+            >
+              {`New ${plural.slice(0, -1).toLowerCase()}`}
+            </Button>
+          ),
         }}
       >
         {rows.map((contact) => (

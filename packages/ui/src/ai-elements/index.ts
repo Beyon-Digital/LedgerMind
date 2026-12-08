@@ -13,6 +13,7 @@ export {
   Confirmation,
   ConfirmationActions,
   ConfirmationDescription,
+  ConfirmationOutcomeMark,
   ConfirmationTitle,
 } from "./confirmation";
 export { Markdown, safeUrl } from "./markdown";

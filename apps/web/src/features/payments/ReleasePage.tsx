@@ -138,7 +138,7 @@ export function ReleasePaymentPage(): React.JSX.Element {
               ? {
                   tone: "warning",
                   title: "Live release disabled",
-                  body: `Not sent · work item ${disabledWorkItem.slice(0, 8)}…`,
+                  body: `Not sent · see the audit log (${disabledWorkItem.slice(0, 8)}…)`,
                 }
               : null
         }

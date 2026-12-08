@@ -13,7 +13,9 @@ import {
   DialogContent,
   DialogTrigger,
   EmptyState,
+  IconChip,
   InlineError,
+  SectionTitle,
   Skeleton,
 } from "@finops/ui/primitives";
 
@@ -96,9 +98,9 @@ export function MemoryNotesCard(): React.JSX.Element {
 
   return (
     <section aria-labelledby="private-notes-heading" className="flex flex-col gap-3">
-      <h2 id="private-notes-heading" className="text-lg font-semibold text-text">
+      <SectionTitle id="private-notes-heading" icon="book">
         Private notes
-      </h2>
+      </SectionTitle>
 
       <p role="status" className="sr-only">
         {announce}
@@ -122,11 +124,14 @@ export function MemoryNotesCard(): React.JSX.Element {
       ) : notes.data && notes.data.length > 0 ? (
         <ul className="flex flex-col divide-y divide-border">
           {notes.data.map((note) => (
-            <li
-              key={note.evidence_id}
-              className="flex flex-wrap items-start justify-between gap-3 py-3"
-            >
-              <div className="flex min-w-0 flex-col gap-1">
+            <li key={note.evidence_id} className="flex flex-wrap items-start gap-3 py-3">
+              <IconChip
+                icon={
+                  note.origin === "person" ? "users" : note.origin === "model" ? "ask" : "clock"
+                }
+                size="sm"
+              />
+              <div className="flex min-w-0 grow basis-1/2 flex-col gap-1">
                 <p className="text-base text-text">{note.summary}</p>
                 <p className="flex flex-wrap items-center gap-2 text-sm text-text-2">
                   <Badge>{ORIGIN_LABEL[note.origin]}</Badge>
@@ -148,7 +153,7 @@ export function MemoryNotesCard(): React.JSX.Element {
           ))}
         </ul>
       ) : (
-        <EmptyState message="No notes yet." />
+        <EmptyState icon="book" message="No notes yet." />
       )}
     </section>
   );

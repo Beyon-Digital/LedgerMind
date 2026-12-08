@@ -38,6 +38,10 @@
     display: none !important;
   }
 
+  .lm-print-area [data-slot="icon-chip"] {
+    display: none !important;
+  }
+
   .lm-print-area table {
     break-inside: avoid;
   }

@@ -1,11 +1,11 @@
-//! UX v2.0.1 lifecycle lane — `screen.settings` ("Settings and access"): three
-//! sections. Company (the entity read and the workspace preferences, GET/PUT
-//! /api/v1/preferences with optimistic-concurrency versioning), Team (the
-//! caller's role, the people, their invite links and Email-in, one disclosure)
-//! and, only on a local run, Connections. Appearance is one quiet row.
+//! `screen.settings`: one page with a tab for each area. Business (the entity
+//! read, the workspace preferences with optimistic-concurrency versioning and, on
+//! a local run, Connections), Team, Tax, AI, Email-in, Appearance and the audit
+//! log. Tabs that are screens of their own elsewhere are mounted as they are.
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { LogOut } from "lucide-react";
 
 import {
   Badge,
@@ -18,7 +18,16 @@ import {
   Select,
   Skeleton,
 } from "@finops/ui";
-import { Disclosure } from "@finops/ui/primitives";
+import {
+  ChoiceTiles,
+  Disclosure,
+  IconChip,
+  SectionTitle,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@finops/ui/primitives";
 import { ApiError } from "@finops/api-client";
 import {
   getCapabilityScope,
@@ -27,14 +36,30 @@ import {
   putPreferences,
   type WorkspacePreferences,
 } from "../../lib/preferences";
-import { authConfigured, beginCloudConnect, disconnectCloud, localStatus } from "../../lib/auth";
+import {
+  authConfigured,
+  beginCloudConnect,
+  disconnectCloud,
+  localStatus,
+  signOut,
+} from "../../lib/auth";
 import { stale, workspaceKeys } from "../../lib/query";
+import { replace, useSearch } from "../../lib/router";
 import { isLocalRuntime } from "../../lib/runtime-config";
 import { useTheme, type ThemeMode } from "../../design-system/theme";
 import { useActiveTenant, queryError } from "../../lib/ui-hooks";
-import { EmailInSection } from "./InboundEmailPanel";
+import { HeaderAction } from "../../app/HeaderAction";
+import { SETTINGS_TABS, settingsHref, type AiView, type SettingsTab } from "../../app/nav";
+import { AiActivityPage } from "../ask/AiActivityPage";
+import { AiSettingsPage } from "../ask/AiSettingsPage";
+import { AuditLog } from "../audit/AuditPage";
+import { AutomationsPage } from "../automations/AutomationsPage";
+import { TaxSetupPanel } from "../tax/TaxSetupPanel";
+import "../tax/tax.css";
+import { EmbeddedPage } from "./EmbeddedPage";
+import { InboundEmailPanel, useEmailInAvailable } from "./InboundEmailPanel";
 import { TeamPanel } from "./TeamPanel";
-import { roleLabel } from "./team-roles";
+import { initialsOf, roleLabel } from "./team-roles";
 import "./settings-studio.css";
 
 const MONTHS = [
@@ -108,15 +133,21 @@ function CloudAiCard(): React.JSX.Element | null {
         </Notice>
       ) : (
         <>
-          <div className="flex flex-col gap-1">
-            <span className="text-base font-medium text-text">
-              {connected ? "Cloud connection active" : "No cloud connection"}
-            </span>
-            {connected ? (
-              <span className="break-words text-sm text-text-2">
-                {status.data?.cloud?.model || "Connected provider"}
+          <div className="flex items-center gap-3">
+            <IconChip
+              icon={connected ? "sparkles" : "link"}
+              tone={connected ? "success" : "muted"}
+            />
+            <div className="flex min-w-0 flex-col gap-1">
+              <span className="text-base font-medium text-text">
+                {connected ? "Cloud connection active" : "No cloud connection"}
               </span>
-            ) : null}
+              {connected ? (
+                <span className="break-words text-sm text-text-2">
+                  {status.data?.cloud?.model || "Connected provider"}
+                </span>
+              ) : null}
+            </div>
           </div>
           {connected || configured ? (
             <div>
@@ -173,9 +204,12 @@ function CompanyProfile(): React.JSX.Element | null {
   const legal = data.legal_name && data.legal_name !== data.display_name ? data.legal_name : null;
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-col gap-1">
-        <span className="text-base font-medium text-text">{data.display_name}</span>
-        {legal ? <span className="text-sm text-text-2">{legal}</span> : null}
+      <div className="flex items-center gap-3">
+        <IconChip initials={initialsOf(data.display_name)} />
+        <div className="flex min-w-0 flex-col gap-1">
+          <span className="text-base font-medium text-text">{data.display_name}</span>
+          {legal ? <span className="text-sm text-text-2">{legal}</span> : null}
+        </div>
       </div>
       <Disclosure summary="Company details">
         <div>
@@ -419,9 +453,12 @@ function YourRole(): React.JSX.Element | null {
   if (!data) return null;
   return (
     <div className="flex flex-col gap-3">
-      <p className="m-0 text-sm text-text-2">
-        Your role: <span className="font-medium text-text">{roleLabel(data.role)}</span>
-      </p>
+      <div className="flex items-center gap-3">
+        <IconChip icon="shield" size="sm" />
+        <p className="m-0 text-sm text-text-2">
+          Your role: <span className="font-medium text-text">{roleLabel(data.role)}</span>
+        </p>
+      </div>
       {data.granted_capabilities.length > 0 ? (
         // Permission codes are for whoever is debugging access.
         <Disclosure summary="Permissions">
@@ -438,61 +475,142 @@ function YourRole(): React.JSX.Element | null {
   );
 }
 
-function SectionHeading({ id, children }: { id: string; children: string }): React.JSX.Element {
-  return (
-    <h2 id={id} className="m-0 text-xl font-semibold text-text">
-      {children}
-    </h2>
-  );
-}
-
 const THEME_CHOICES: Array<{ value: ThemeMode; label: string }> = [
   { value: "light", label: "Light" },
   { value: "dark", label: "Dark" },
   { value: "system", label: "System" },
 ];
 
-export function SettingsPage(): React.JSX.Element {
-  const tenant = useActiveTenant();
+function BusinessTab({ tenant }: { tenant: string }): React.JSX.Element {
+  return (
+    <div className="flex max-w-reading flex-col gap-8">
+      <section aria-label="Company" className="flex flex-col gap-4">
+        <CompanyProfile />
+        <PreferencesCard key={tenant} />
+      </section>
+      {isLocalRuntime() ? (
+        <section aria-labelledby="settings-connections" className="flex flex-col gap-4">
+          <SectionTitle id="settings-connections" icon="link">
+            Connections
+          </SectionTitle>
+          <CloudAiCard />
+        </section>
+      ) : null}
+    </div>
+  );
+}
+
+function AppearanceTab(): React.JSX.Element {
   const { mode, setMode } = useTheme();
   return (
+    <div className="flex max-w-reading items-center justify-between gap-4">
+      <label htmlFor="settings-appearance" className="text-sm font-medium text-text">
+        Appearance
+      </label>
+      <Select
+        id="settings-appearance"
+        value={mode}
+        onChange={(e) => setMode(e.currentTarget.value as ThemeMode)}
+      >
+        {THEME_CHOICES.map((choice) => (
+          <option key={choice.value} value={choice.value}>
+            {choice.label}
+          </option>
+        ))}
+      </Select>
+    </div>
+  );
+}
+
+const AI_VIEWS: Array<{ value: AiView; label: string; icon: "settings" | "clock" | "automation" }> =
+  [
+    { value: "settings", label: "Settings", icon: "settings" },
+    { value: "activity", label: "Activity", icon: "clock" },
+    { value: "automations", label: "Automations", icon: "automation" },
+  ];
+
+function AiTab({ view }: { view: AiView }): React.JSX.Element {
+  return (
+    <div className="flex flex-col gap-6">
+      <ChoiceTiles
+        layout="bar"
+        label="AI"
+        value={view}
+        options={AI_VIEWS}
+        onChange={(next) => replace(settingsHref("ai", next))}
+      />
+      <EmbeddedPage key={view}>
+        {view === "activity" ? (
+          <AiActivityPage />
+        ) : view === "automations" ? (
+          <AutomationsPage />
+        ) : (
+          <AiSettingsPage />
+        )}
+      </EmbeddedPage>
+    </div>
+  );
+}
+
+/** One Settings page. The open tab lives in the address, so old links and Back
+ * land on the right one; changing tab replaces it rather than adding to Back. */
+export function SettingsPage(): React.JSX.Element {
+  const tenant = useActiveTenant();
+  const query = new URLSearchParams(useSearch());
+  const emailIn = useEmailInAvailable();
+  const tabs = SETTINGS_TABS.filter((entry) => entry.id !== "email" || emailIn);
+  const tab = tabs.find((entry) => entry.id === query.get("tab"))?.id ?? "business";
+  const view = AI_VIEWS.find((entry) => entry.value === query.get("view"))?.value ?? "settings";
+
+  return (
     <div className="lm-page">
-      <PageHeader title="Workspace settings" />
-      <div className="mt-4 flex max-w-reading flex-col gap-12">
-        <section aria-labelledby="settings-company" className="flex flex-col gap-4">
-          <SectionHeading id="settings-company">Company</SectionHeading>
-          <CompanyProfile />
-          <PreferencesCard key={tenant} />
-        </section>
-        <section aria-labelledby="settings-team" className="flex flex-col gap-4">
-          <SectionHeading id="settings-team">Team</SectionHeading>
-          <YourRole />
-          <TeamPanel key={tenant} />
-          <EmailInSection key={tenant} />
-        </section>
-        {isLocalRuntime() ? (
-          <section aria-labelledby="settings-connections" className="flex flex-col gap-4">
-            <SectionHeading id="settings-connections">Connections</SectionHeading>
-            <CloudAiCard />
-          </section>
-        ) : null}
-        <div className="flex items-center justify-between gap-4">
-          <label htmlFor="settings-appearance" className="text-sm font-medium text-text">
-            Appearance
-          </label>
-          <Select
-            id="settings-appearance"
-            value={mode}
-            onChange={(e) => setMode(e.currentTarget.value as ThemeMode)}
-          >
-            {THEME_CHOICES.map((choice) => (
-              <option key={choice.value} value={choice.value}>
-                {choice.label}
-              </option>
-            ))}
-          </Select>
-        </div>
-      </div>
+      <PageHeader
+        title="Settings"
+        actions={
+          isLocalRuntime() ? null : (
+            <HeaderAction
+              icon={LogOut}
+              label="Sign out"
+              // The session lifecycle clears local state and owns provider
+              // navigation; its signed-out notice exposes revocation errors.
+              onClick={() => void signOut().catch(() => undefined)}
+            />
+          )
+        }
+      />
+      <Tabs value={tab} onValueChange={(next) => replace(settingsHref(next as SettingsTab))}>
+        <TabsList aria-label="Settings">
+          {tabs.map((entry) => (
+            <TabsTrigger key={entry.id} value={entry.id}>
+              {entry.label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        <TabsContent value={tab} className="pt-6">
+          {tab === "business" ? (
+            <BusinessTab tenant={tenant} />
+          ) : tab === "team" ? (
+            <div className="flex max-w-reading flex-col gap-6">
+              <YourRole />
+              <TeamPanel key={tenant} />
+            </div>
+          ) : tab === "tax" ? (
+            <div className="lm-tax-page">
+              <TaxSetupPanel key={tenant} tenant={tenant} />
+            </div>
+          ) : tab === "ai" ? (
+            <AiTab view={view} />
+          ) : tab === "email" ? (
+            <div className="max-w-reading">
+              <InboundEmailPanel key={tenant} />
+            </div>
+          ) : tab === "appearance" ? (
+            <AppearanceTab />
+          ) : (
+            <AuditLog />
+          )}
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

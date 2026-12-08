@@ -10,7 +10,9 @@ import {
   Button,
   buttonVariants,
   EmptyState,
+  IconChip,
   InlineError,
+  SectionTitle,
   Skeleton,
 } from "@finops/ui/primitives";
 
@@ -20,23 +22,31 @@ import { openHref } from "../../app/notifications";
 import { COMING_UP_DAYS, useComingUp } from "../../lib/coming-up-hooks";
 import { Link } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
+import { comingIcon } from "./rowIcons";
 
 export function ComingRow({ item }: { item: ComingUpItem }): React.JSX.Element {
   const { ask, handDocument } = useHandToCopilot();
   const amount = item.amount ? formatAmount(item.amount, item.currency) : null;
+  // The server's sentence quotes the stored figure; show it as the row does.
+  const why = amount ? item.why.replace(`${item.amount} ${item.currency}`, amount) : item.why;
   const href = openHref(item.open);
   const record = item.record;
   const kind = record && isRecordKind(record.kind) ? record.kind : null;
   return (
     <li className="flex flex-col gap-2 border-b border-border py-3 last:border-b-0">
       <div className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
-        <div className="flex min-w-0 flex-col gap-1">
-          <p className="m-0 text-sm font-medium text-text">{item.title}</p>
-          <p className="m-0 text-sm text-text-2">{item.why}</p>
+        <div className="flex min-w-0 gap-3">
+          <IconChip icon={comingIcon(item.kind)} />
+          <div className="flex min-w-0 flex-col gap-1">
+            <p className="m-0 text-sm font-medium text-text">{item.title}</p>
+            <p className="m-0 text-sm text-text-2">{why}</p>
+          </div>
         </div>
         <div className="flex shrink-0 items-center gap-3 sm:flex-col sm:items-end sm:gap-1">
           {amount ? (
-            <p className="m-0 text-sm font-medium tabular-nums text-text">{amount}</p>
+            <p className="m-0 text-sm font-medium whitespace-nowrap tabular-nums text-text">
+              {amount}
+            </p>
           ) : null}
           <span className="flex items-center gap-2 text-xs text-text-3">
             {item.overdue ? <Badge tone="danger">Overdue</Badge> : null}
@@ -78,9 +88,9 @@ export function ComingUp(): React.JSX.Element {
   const items = query.data?.items ?? [];
   return (
     <section aria-labelledby="coming-up-title" className="flex flex-col gap-4">
-      <h2 id="coming-up-title" className="m-0 text-xl font-semibold text-text">
+      <SectionTitle icon="calendar" id="coming-up-title">
         Coming up
-      </h2>
+      </SectionTitle>
       {query.isError ? (
         <InlineError
           message={`Couldn’t load what is coming up. ${queryError(query.error)}`}
@@ -96,7 +106,7 @@ export function ComingUp(): React.JSX.Element {
           <Skeleton className="h-12 w-full" />
         </div>
       ) : items.length === 0 ? (
-        <EmptyState message={`Nothing due in ${COMING_UP_DAYS} days.`} />
+        <EmptyState icon="calendar" message={`Nothing due in ${COMING_UP_DAYS} days.`} />
       ) : (
         <div className="flex flex-col gap-4">
           {groupByDay(items).map((group) => (

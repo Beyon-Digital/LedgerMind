@@ -744,8 +744,10 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
     const output = pick("max_output_tokens");
     const context = pick("context_window");
     const bad = (value: unknown, min: number, max: number) =>
-      value !== null && (!Number.isInteger(value) || (value as number) < min || (value as number) > max);
-    if (bad(output, 16, 1_000_000)) return invalid("max_output_tokens must be between 16 and 1000000.");
+      value !== null &&
+      (!Number.isInteger(value) || (value as number) < min || (value as number) > max);
+    if (bad(output, 16, 1_000_000))
+      return invalid("max_output_tokens must be between 16 and 1000000.");
     if (bad(context, 1_024, 10_000_000))
       return invalid("context_window must be between 1024 and 10000000.");
     if (typeof output === "number" && typeof context === "number" && output > context)
@@ -827,11 +829,11 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
     const start = Date.parse(`${from}T00:00:00Z`);
     const days = Math.floor((Date.parse(`${to}T00:00:00Z`) - start) / 86400000) + 1;
     if (days > 366) return invalid("The range is at most 366 days.");
-    let limit = 200;
+    let limit = 100;
     if (query.limit !== undefined) {
       limit = Number(query.limit);
-      if (!Number.isInteger(limit) || limit < 1 || limit > 200)
-        return invalid("limit must be between 1 and 200.");
+      if (!Number.isInteger(limit) || limit < 1 || limit > 500)
+        return invalid("limit must be between 1 and 500.");
     }
     const models = providers.flatMap((provider) =>
       provider.model_ids.map((id) => ({ id, provider })),
@@ -841,7 +843,8 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
     let totalPrompt = 0;
     let totalCompletion = 0;
     let totalCredits = 0n;
-    for (let day = 0; day < days; day++) {
+    // Newest day first, as the server orders them.
+    for (let day = days - 1; day >= 0; day--) {
       const label = new Date(start + day * 86400000).toISOString().slice(0, 10);
       models.forEach((model, index) => {
         if (query.model_id && query.model_id !== model.id) return;
@@ -851,8 +854,7 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
         const input = microOf(model.provider.input_credits_per_1k ?? "0") ?? 0n;
         const output = microOf(model.provider.output_credits_per_1k ?? "0") ?? 0n;
         const multiplier = microOf(model.provider.credit_multiplier ?? "1") ?? 1000000n;
-        const numerator =
-          (input * BigInt(prompt) + output * BigInt(completion)) * multiplier;
+        const numerator = (input * BigInt(prompt) + output * BigInt(completion)) * multiplier;
         const denominator = 1000n * 1000000n;
         const credits = (numerator * 2n + denominator) / (2n * denominator);
         totalRuns += runs;
@@ -861,6 +863,7 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
         totalCredits += credits;
         rows.push({
           day: label,
+          provider_id: model.provider.code,
           model_id: model.id,
           runs,
           prompt_tokens: prompt,
@@ -872,7 +875,7 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
     return {
       status: 200,
       body: {
-        rows: rows.slice(0, limit),
+        items: rows.slice(0, limit),
         totals: {
           runs: totalRuns,
           prompt_tokens: totalPrompt,

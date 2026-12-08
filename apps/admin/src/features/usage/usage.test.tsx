@@ -25,7 +25,7 @@ function serveUsage(
 }
 
 const FIXED = {
-  rows: [
+  items: [
     {
       day: "2026-12-01",
       model_id: "gpt-4o",
@@ -53,9 +53,16 @@ const FIXED = {
   ],
 };
 
+/** The figures behind the charts, opened from the page. */
 async function table() {
+  const open = screen.queryByRole("table", { name: "AI usage" });
+  if (open) return open;
+  await userEvent.click(await screen.findByRole("button", { name: "Show table" }));
   return screen.findByRole("table", { name: "AI usage" });
 }
+
+const customRange = async () =>
+  userEvent.click(await screen.findByRole("radio", { name: "Custom" }));
 
 describe("AI usage page", () => {
   afterEach(() => {
@@ -141,17 +148,105 @@ describe("AI usage page", () => {
   });
 
   it("tolerates missing and partial totals", () => {
-    expect(usageTotals({ rows: [] })).toMatchObject({
+    expect(usageTotals({ items: [] })).toMatchObject({
       runs: 0,
       prompt_tokens: 0,
       completion_tokens: 0,
       credits: "0.000000",
     });
-    expect(usageTotals({ rows: FIXED.rows, totals: { runs: 7 } })).toMatchObject({
+    expect(usageTotals({ items: FIXED.items, totals: { runs: 7 } })).toMatchObject({
       runs: 7,
       prompt_tokens: 1_515_000,
       credits: "1234567.800000",
     });
+  });
+
+  it("shows the server's response as it is, including a row with no model", async () => {
+    const backend = createFakeBackend();
+    // The body of `GET /api/v2/admin/ai-usage` (apps/core/src/admin/credits.rs).
+    serveUsage(backend, {
+      from: "2026-11-08T00:00:00+00:00",
+      to: null,
+      items: [
+        {
+          day: "2026-12-01",
+          provider_id: null,
+          model_id: null,
+          runs: 2,
+          prompt_tokens: 20,
+          completion_tokens: 10,
+          credits: "0.000000",
+        },
+      ],
+      totals: { runs: 2, prompt_tokens: 20, completion_tokens: 10, credits: "0.000000" },
+    });
+    renderApp({ backend, path: "/ai-usage" });
+    const rows = within(await table()).getAllByRole("row");
+    expect(rows).toHaveLength(3);
+    expect(within(rows[1] as HTMLElement).getByText("Unknown model")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("combobox", { name: "Model" }));
+    expect(await screen.findByRole("option", { name: "All models" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "Unknown model" })).not.toBeInTheDocument();
+  });
+
+  it("draws totals, a column for every day and a bar for each model", async () => {
+    const backend = createFakeBackend();
+    const { from, to } = defaultRange();
+    serveUsage(backend, {
+      items: [
+        { ...FIXED.items[0], day: to, model_id: "gpt-4o", runs: 3, credits: "3.000000" },
+        { ...FIXED.items[0], day: from, model_id: "gpt-4o-mini", runs: 1, credits: "1.000000" },
+      ],
+    });
+    renderApp({ backend, path: "/ai-usage" });
+    const totals = await screen.findByRole("group", { name: "Totals" });
+    const credits = within(totals).getByRole("button", { name: /Credits/ });
+    expect(credits).toHaveAttribute("aria-pressed", "true");
+    expect(credits).toHaveTextContent("4.00");
+    expect(credits).toHaveTextContent("1.00 per run");
+
+    const chart = screen.getByRole("group", { name: /Credits per day/ });
+    expect(chart.querySelectorAll(".usage-column")).toHaveLength(30);
+    expect(chart.querySelectorAll(".usage-bar:not([data-empty])")).toHaveLength(2);
+
+    const models = within(screen.getByRole("list", { name: "Usage by model" })).getAllByRole(
+      "button",
+    );
+    expect(models.map((model) => model.textContent)).toEqual([
+      "gpt-4o3.0075%",
+      "gpt-4o-mini1.0025%",
+    ]);
+
+    await userEvent.click(within(totals).getByRole("button", { name: /Runs/ }));
+    expect(screen.getByRole("heading", { name: "Runs per day" })).toBeInTheDocument();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  });
+
+  it("reads out a day from the keyboard", async () => {
+    const backend = createFakeBackend();
+    const { from, to } = defaultRange();
+    serveUsage(backend, { items: [{ ...FIXED.items[0], day: to }] });
+    renderApp({ backend, path: "/ai-usage" });
+    const chart = await screen.findByRole("group", { name: /Credits per day/ });
+    expect(screen.getByText(new RegExp(`^${to}: 0.10 credits, 12 runs`))).toBeInTheDocument();
+    chart.focus();
+    await userEvent.keyboard("{ArrowLeft}");
+    expect(screen.queryByText(new RegExp(`^${to}:`))).not.toBeInTheDocument();
+    expect(from < to).toBe(true);
+  });
+
+  it("starts on runs when nothing was priced, and filters from a model bar", async () => {
+    const backend = createFakeBackend();
+    serveUsage(backend, {
+      items: [{ ...FIXED.items[0], day: defaultRange().to, credits: "0.000000" }],
+    });
+    renderApp({ backend, path: "/ai-usage" });
+    expect(await screen.findByRole("heading", { name: "Runs per day" })).toBeInTheDocument();
+    const bar = within(screen.getByRole("list", { name: "Usage by model" })).getByRole("button");
+    await userEvent.click(bar);
+    await waitFor(() =>
+      expect(usageCalls(backend).some((c) => c.query.model_id === "gpt-4o")).toBe(true),
+    );
   });
 
   it("filters by model and sends the model id to the API", async () => {
@@ -177,6 +272,7 @@ describe("AI usage page", () => {
     const backend = createFakeBackend();
     renderApp({ backend, path: "/ai-usage" });
     await table();
+    await customRange();
     const from = screen.getByRole("combobox", { name: "From" });
     await userEvent.clear(from);
     await userEvent.type(from, "December 1, 2026");
@@ -193,6 +289,7 @@ describe("AI usage page", () => {
     renderApp({ backend, path: "/ai-usage" });
     await table();
     const before = usageCalls(backend).length;
+    await customRange();
     const from = screen.getByRole("combobox", { name: "From" });
     await userEvent.clear(from);
     await userEvent.tab();
@@ -206,7 +303,7 @@ describe("AI usage page", () => {
 
   it("says so when the range has no usage", async () => {
     const backend = createFakeBackend();
-    serveUsage(backend, { rows: [] });
+    serveUsage(backend, { items: [] });
     renderApp({ backend, path: "/ai-usage" });
     await expectMessage(screen, "No AI usage in this range.");
     expect(screen.getByRole("button", { name: "Export CSV" })).toHaveAttribute(
@@ -233,7 +330,7 @@ describe("AI usage page", () => {
   it("says when a full page may hide more rows", async () => {
     const backend = createFakeBackend();
     serveUsage(backend, {
-      rows: Array.from({ length: USAGE_ROW_LIMIT }, (_, index) => ({
+      items: Array.from({ length: USAGE_ROW_LIMIT }, (_, index) => ({
         day: `2026-01-${String((index % 28) + 1).padStart(2, "0")}`,
         model_id: `model-${index}`,
         runs: 1,
@@ -252,8 +349,8 @@ describe("AI usage page", () => {
   it("exports the rows as a CSV file without calling the server again", async () => {
     const backend = createFakeBackend();
     serveUsage(backend, {
-      rows: [
-        ...FIXED.rows,
+      items: [
+        ...FIXED.items,
         {
           day: "2026-12-02",
           model_id: "=cmd|calc",

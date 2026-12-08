@@ -18,15 +18,23 @@ export function AutomationsScreen(): React.JSX.Element {
   });
 
   return (
-    <ScreenShell title="Automations">
+    <ScreenShell route="/automations" title="Automations">
       <DataCard
+        icon="automation"
         title="Rules"
         subtitle="Safe, reviewable rules for reminders, categorization, and matching"
         loading={automations.isLoading}
-        error={automations.error ? { message: queryError(automations.error) } : null}
+        error={
+          automations.error ? { message: queryError(automations.error) } : null
+        }
         onRetry={() => void automations.refetch()}
         aside={
-          <Button size="sm" variant="secondary" icon="sparkles" onPress={() => router.push("/copilot" as never)}>
+          <Button
+            size="sm"
+            variant="secondary"
+            icon="sparkles"
+            onPress={() => router.push("/copilot" as never)}
+          >
             Ask Copilot
           </Button>
         }

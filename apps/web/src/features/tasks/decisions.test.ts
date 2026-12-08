@@ -28,15 +28,15 @@ describe("relativeWords", () => {
 });
 
 describe("formatAmount", () => {
-  it("puts the currency code in front and never a symbol", () => {
-    expect(formatAmount("12500.0000", "INR")).toBe("INR 12500.0000");
-    expect(formatAmount("12500.0000", null)).toBe("12500.0000");
+  it("writes the amount in its currency, grouped, with a dash for a non-amount", () => {
+    expect(formatAmount("12500.0000", "INR")).toBe("₹12,500.00");
+    expect(formatAmount("12500.0000", null)).toBe("12,500.00");
     expect(formatAmount("12,500", "USD")).toBe("USD —");
   });
 });
 
 describe("describePayload", () => {
-  it("hides identifiers and nested objects, and prefixes money with the currency", () => {
+  it("hides identifiers and nested objects, and writes money in the currency", () => {
     const fields = describePayload(
       {
         memo: "Rent",
@@ -49,7 +49,7 @@ describe("describePayload", () => {
     );
     expect(fields).toEqual([
       { label: "Memo", value: "Rent" },
-      { label: "Total amount", value: "EUR 10.5000" },
+      { label: "Total amount", value: "€10.50" },
     ]);
   });
 });

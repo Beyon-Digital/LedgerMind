@@ -2727,7 +2727,7 @@ impl Spawned {
                     model.is_some(),
                 );
                 // The stop names where to act: the admin console on a server,
-                // Workspace settings, Connections in the local app, or another
+                // Settings, Connections in the local app, or another
                 // model.
                 let local = std::env::var(crate::local::LOCAL_MODE_ENV).ok();
                 match (built, resolve_failure(failure, local.as_deref())) {
@@ -3081,7 +3081,7 @@ mod tests {
     // mode marker, `resolve_failure` is `None` only for a resolved run; every
     // failure stops with `model_not_configured` and a non-empty detail that
     // names a place to act: the admin console on a server, the Cloud AI
-    // connect control under Workspace settings, Connections in the local app,
+    // connect control under Settings, Connections in the local app,
     // or another model when the chosen one is gone. A trigger-started run
     // stops the same way in the worker's `agent.run` lane, and its job then
     // finishes once with that code as the reason, never a retry (2e-8,

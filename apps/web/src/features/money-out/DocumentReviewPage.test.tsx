@@ -226,6 +226,11 @@ function mount() {
   return { ...view, client, reviewEvidence: (id: string) => view.rerender(review(id)) };
 }
 
+/** A bill's form carries its values; the raw text read from it is one tap away. */
+async function openReadout() {
+  fireEvent.click(await screen.findByRole("button", { name: "Text read from the document" }));
+}
+
 describe("document review against the shared REST transport", () => {
   it("waits for a known currency before confirming instead of guessing while the profile loads", async () => {
     let resolveProfile!: (response: Response) => void;
@@ -250,6 +255,7 @@ describe("document review against the shared REST transport", () => {
       expect(screen.getByRole("textbox", { name: "Declared total" })).toHaveValue("1000.0000"),
     );
     const confirm = screen.getByRole("button", { name: "Confirm details" });
+    expect(screen.getByRole("region", { name: "Register bill" })).toContainElement(confirm);
     expect(screen.getByRole("textbox", { name: "Currency" })).toHaveValue("");
     expect(confirm).toBeDisabled();
     expect(
@@ -325,6 +331,7 @@ describe("document review against the shared REST transport", () => {
         { runs, next_cursor: null },
       );
     });
+    await openReadout();
     expect(await screen.findByText("Late extracted source")).toBeVisible();
     expect(screen.getByRole("textbox", { name: "Currency" })).toHaveValue("INR");
     expect(screen.getByRole("textbox", { name: "Memo" })).toHaveValue("");
@@ -383,6 +390,7 @@ describe("document review against the shared REST transport", () => {
       }),
     );
     const view = mount();
+    await openReadout();
     expect(await screen.findByText("First source")).toBeVisible();
     expect(screen.getByRole("textbox", { name: "Vendor reference" })).toBeDisabled();
     object = { ...evidence(), evidence_id: "evidence-next" };
@@ -403,6 +411,7 @@ describe("document review against the shared REST transport", () => {
     );
     expect(screen.getByRole("textbox", { name: "Vendor reference" })).toBeEnabled();
     expect(screen.getByRole("textbox", { name: "Declared total" })).toHaveValue("200.0000");
+    await openReadout();
     expect(screen.getByText("Second source")).toBeVisible();
     expect(screen.queryByText("First source")).not.toBeInTheDocument();
     expect(
@@ -452,6 +461,7 @@ describe("document review against the shared REST transport", () => {
       { timeout: 5000 },
     );
     const downloads = requests.filter((request) => request.path.endsWith("/download"));
+    await openReadout();
     expect(await screen.findByText("Reviewed source text")).toBeVisible();
     expect(screen.getByText(/Vendor on source: Reviewed supplier/)).toBeVisible();
     expect(screen.queryByText("Newer source text")).not.toBeInTheDocument();
@@ -520,10 +530,10 @@ describe("document review against the shared REST transport", () => {
     mount();
     expect(await screen.findByText("Reviewed statement text")).toBeVisible();
     expect(await screen.findByText("Account on source: Reviewed account")).toBeVisible();
-    expect(screen.getByText("Opening balance: 12.0000")).toBeVisible();
+    expect(screen.getByText("Opening balance: ₹12.00")).toBeVisible();
     expect(screen.getByText(/Period: 2026-09-01/)).toBeVisible();
     expect(screen.queryByText("Newer statement text")).not.toBeInTheDocument();
-    expect(screen.queryByText("Opening balance: 900.0000")).not.toBeInTheDocument();
+    expect(screen.queryByText("Opening balance: ₹900.00")).not.toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Transaction 1 amount" })).toHaveValue("-1.5000");
   });
 
@@ -553,7 +563,7 @@ describe("document review against the shared REST transport", () => {
     expect(await screen.findByRole("textbox", { name: "Transaction 1 amount" })).toHaveValue(
       "-350.0000",
     );
-    expect(screen.queryByText("Bill details")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Register bill" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Confirm details" })).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "Vendor reference" })).not.toBeInTheDocument();
   });
@@ -564,7 +574,7 @@ describe("document review against the shared REST transport", () => {
     expect(await screen.findByText("Document saved")).toBeVisible();
     expect(await screen.findByText("Source document text")).toBeVisible();
     expect(screen.getByRole("button", { name: "Open Documents" })).toBeEnabled();
-    expect(screen.queryByText("Bill details")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Register bill" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Confirm details" })).not.toBeInTheDocument();
   });
 
@@ -742,6 +752,7 @@ describe("document review against the shared REST transport", () => {
     );
     expect(screen.getByRole("textbox", { name: "Currency" })).toHaveValue("USD");
     expect(screen.getByLabelText("Due date")).toHaveValue("2026-11-01");
+    await openReadout();
     expect(screen.getByText("Original invoice source")).toBeVisible();
   });
 

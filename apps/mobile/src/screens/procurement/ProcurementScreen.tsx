@@ -1,3 +1,4 @@
+import { useLocalSearchParams } from "expo-router";
 import React, { useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -12,7 +13,7 @@ import {
   TextField,
   useTheme,
 } from "@finops/ui-native";
-import { ApiError } from "@finops/api-client";
+import { ApiError, formatAmount, formatMoney } from "@finops/api-client";
 
 import { usePrimaryBook } from "../../lib/finance";
 import { invalidateLedgerWrites, stale, workspaceKeys } from "../../lib/query";
@@ -23,7 +24,6 @@ import {
   fmtDateTime,
   getRequisition,
   listRequisitions,
-  money,
   pick,
   shortId,
   statusTone,
@@ -204,7 +204,8 @@ export function ProcurementScreen(): React.JSX.Element {
   const tenant = useActiveTenant();
   const book = usePrimaryBook();
   const bookId = book.data ?? null;
-  const [formOpen, setFormOpen] = useState(false);
+  const params = useLocalSearchParams<{ new?: string }>();
+  const [formOpen, setFormOpen] = useState(params?.new === "1");
   const [inspecting, setInspecting] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState<string | null>(null);
 
@@ -222,24 +223,23 @@ export function ProcurementScreen(): React.JSX.Element {
   const d = detail.data;
 
   return (
-    <ScreenShell title="Procurement">
-      <View style={styles.actions}>
-        <Button
-          style={{ flex: 1 }}
-          disabled={book.isLoading || bookId == null}
-          onPress={() => setFormOpen(true)}
-        >
-          Request a purchase
-        </Button>
-      </View>
+    <ScreenShell
+      route="/procurement"
+      title="Purchase orders"
+      headerAction={{
+        icon: "plus",
+        label: "Request a purchase",
+        onPress: () => setFormOpen(true),
+      }}
+    >
       {submitted ? (
         <NText variant="small" color={colors.positiveDefault}>
           {submitted}
         </NText>
       ) : null}
       <DataCard
-        title="Requisitions"
-        subtitle="Purchase requests on this book — tap one to inspect."
+        icon="procurement"
+        title="Purchase requests"
         loading={requisitions.isLoading}
         error={
           requisitions.error
@@ -248,8 +248,7 @@ export function ProcurementScreen(): React.JSX.Element {
         }
         onRetry={() => void requisitions.refetch()}
         empty={{
-          title: "No requisitions",
-          body: "No purchase requests yet — submit one above.",
+          title: "No purchase requests yet",
         }}
       >
         {(requisitions.data?.items ?? []).map((r) => (
@@ -257,7 +256,7 @@ export function ProcurementScreen(): React.JSX.Element {
             key={r.requisition_id}
             icon="procurement"
             title={`Requisition ${shortId(r.requisition_id)}`}
-            subtitle={`${r.currency} ${money(r.estimated_total)} · needed ${fmtDate(r.needed_by)}`}
+            subtitle={`${formatAmount(r.estimated_total, r.currency)} · needed ${fmtDate(r.needed_by)}`}
             status={{
               label: titleCase(r.lifecycle),
               tone: statusTone(r.lifecycle),
@@ -269,15 +268,25 @@ export function ProcurementScreen(): React.JSX.Element {
       {d ? (
         <>
           <CardShell
+            icon="procurement"
             title={`Requisition ${shortId(d.requisition.requisition_id)}`}
             subtitle={`${d.requisition.currency} · ${titleCase(d.requisition.lifecycle)}`}
           >
             <Kv label="Lifecycle" value={titleCase(d.requisition.lifecycle)} />
             <Kv
               label="Estimated total"
-              value={money(d.requisition.estimated_total)}
+              value={formatAmount(
+                d.requisition.estimated_total,
+                d.requisition.currency,
+              )}
             />
-            <Kv label="Reserved" value={money(d.requisition.reserved_amount)} />
+            <Kv
+              label="Reserved"
+              value={formatAmount(
+                d.requisition.reserved_amount,
+                d.requisition.currency,
+              )}
+            />
             <Kv label="Needed by" value={fmtDate(d.requisition.needed_by)} />
             <Kv
               label="Requester"
@@ -291,6 +300,7 @@ export function ProcurementScreen(): React.JSX.Element {
             <Kv label="Created" value={fmtDateTime(d.requisition.created_at)} />
           </CardShell>
           <DataCard
+            icon="tasks"
             title="Lines"
             loading={detail.isLoading}
             empty={{
@@ -303,11 +313,12 @@ export function ProcurementScreen(): React.JSX.Element {
                 key={l.requisition_line_id}
                 icon="procurement"
                 title={l.description || titleCase(l.line_kind)}
-                subtitle={`${l.quantity} × ${pick(l.estimated_unit_price)} · ${pick(l.uom_code)}`}
+                subtitle={`${l.quantity} × ${l.estimated_unit_price ? formatMoney(l.estimated_unit_price, d.requisition.currency) : "—"} · ${pick(l.uom_code)}`}
               />
             ))}
           </DataCard>
           <DataCard
+            icon="clock"
             title="Events"
             loading={detail.isLoading}
             empty={{
@@ -318,7 +329,7 @@ export function ProcurementScreen(): React.JSX.Element {
             {d.events.map((e) => (
               <ListRow
                 key={e.event_id}
-                icon="shield"
+                icon="clock"
                 title={titleCase(e.kind)}
                 subtitle={`seq ${e.seq} · ${fmtDateTime(e.created_at)}`}
               />
@@ -327,6 +338,7 @@ export function ProcurementScreen(): React.JSX.Element {
         </>
       ) : inspecting ? (
         <DataCard
+          icon="search"
           title="Requisition"
           loading={detail.isLoading}
           error={detail.error ? { message: queryError(detail.error) } : null}
@@ -340,7 +352,7 @@ export function ProcurementScreen(): React.JSX.Element {
         </DataCard>
       ) : null}
       <RequestSheet
-        open={formOpen}
+        open={formOpen && bookId != null}
         bookId={bookId ?? ""}
         onClose={() => setFormOpen(false)}
         onSubmitted={(id) => {
@@ -358,6 +370,5 @@ export function ProcurementScreen(): React.JSX.Element {
 }
 
 const styles = StyleSheet.create({
-  actions: { flexDirection: "row", gap: 10 },
   row: { flexDirection: "row", gap: 8 },
 });

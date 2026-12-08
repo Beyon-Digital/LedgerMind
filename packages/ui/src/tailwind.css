@@ -201,6 +201,16 @@
     transform: translateX(-100%);
   }
 }
+@keyframes spec-slide-in-up {
+  from {
+    transform: translateY(100%);
+  }
+}
+@keyframes spec-slide-out-down {
+  to {
+    transform: translateY(100%);
+  }
+}
 @keyframes spec-slide-out-left {
   to {
     transform: translateX(-100%);
@@ -235,19 +245,30 @@
     animation: spec-fade-out 120ms ease-out forwards;
   }
 }
-/* Dialogs. */
+/* Dialogs. The spring has no overshoot; it is compressed to a quick 260ms. */
 @utility motion-pop-in {
-  animation: spec-pop-in 180ms ease-out;
+  animation: spec-pop-in 260ms var(--motion-spring-smooth);
   &[data-state="closed"] {
     animation: spec-pop-out 140ms ease-out forwards;
   }
 }
 /* The side drawer. */
 @utility motion-drawer-left {
-  animation: spec-slide-in-left 200ms ease-out;
+  animation: spec-slide-in-left 280ms var(--motion-spring-smooth);
   &[data-state="closed"] {
     animation: spec-slide-out-left 160ms ease-out forwards;
   }
+}
+/* The bottom sheet. */
+@utility motion-sheet-up {
+  animation: spec-slide-in-up 280ms var(--motion-spring-smooth);
+  &[data-state="closed"] {
+    animation: spec-slide-out-down 160ms ease-out forwards;
+  }
+}
+/* A sheet leaves part of the page in view above it. */
+@utility max-h-sheet {
+  max-height: 85dvh;
 }
 @utility w-drawer {
   width: min(288px, calc(100vw - 56px));
@@ -256,13 +277,137 @@
 @utility pb-safe {
   padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
 }
+/* Expressive feedback (ADR-0013). Springs come from the shared tokens
+ * (--motion-spring-*, generated into @finops/design-tokens/motion.css). Money
+ * never animates; these only move icons, marks, toasts and rows. */
+@keyframes spec-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+}
+@keyframes spec-toast-out {
+  to {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+@keyframes spec-mark-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+@keyframes spec-check-draw {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes spec-ring-draw {
+  from {
+    stroke-dashoffset: 63;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes spec-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+@keyframes spec-tint {
+  from {
+    background-color: var(--surface-2);
+  }
+}
+/* Toasts slide up on the smooth spring and leave quickly. */
+@utility motion-toast {
+  animation: spec-toast-in var(--motion-spring-smooth-dur) var(--motion-spring-smooth);
+  &[data-state="closed"] {
+    animation: spec-toast-out 140ms ease-out forwards;
+  }
+}
+/* A success mark settles with a light overshoot (lively) or a larger one
+ * (celebrate, completion pages only). */
+@utility motion-mark-lively {
+  animation: spec-mark-pop var(--motion-spring-lively-dur) var(--motion-spring-lively) backwards;
+}
+@utility motion-mark-celebrate {
+  animation: spec-mark-pop var(--motion-spring-celebrate-dur) var(--motion-spring-celebrate)
+    backwards;
+}
+@utility motion-draw-ring {
+  stroke-dasharray: 63;
+  animation: spec-ring-draw 260ms ease-out backwards;
+}
+@utility motion-draw-check {
+  stroke-dasharray: 24;
+  animation: spec-check-draw 200ms ease-out 140ms backwards;
+}
+/* Loading placeholders breathe; the pulse never touches layout. */
+@utility motion-pulse {
+  animation: spec-pulse 1.6s ease-in-out infinite;
+}
+/* A row leaving a list: its content takes a tint, then the row collapses. */
+@utility motion-row-leave {
+  display: grid;
+  grid-template-rows: 1fr;
+  & > * {
+    min-height: 0;
+    overflow: hidden;
+    transition: background-color 120ms ease-out;
+  }
+  &[data-leaving="true"] {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition:
+      grid-template-rows var(--motion-spring-snappy-dur) var(--motion-spring-snappy) 140ms,
+      opacity 160ms ease-out 140ms;
+  }
+  &[data-leaving="true"][data-tone="success"] > * {
+    background-color: color-mix(in srgb, var(--success) 10%, transparent);
+  }
+  &[data-leaving="true"][data-tone="neutral"] > * {
+    background-color: var(--surface-2);
+  }
+}
+/* Swipe to dismiss a toast. */
+[data-slot="toast"][data-swipe="move"] {
+  transform: translateY(var(--radix-toast-swipe-move-y));
+}
+[data-slot="toast"][data-swipe="cancel"] {
+  transform: translateY(0);
+  transition: transform 200ms ease-out;
+}
+[data-slot="toast"][data-swipe="end"] {
+  animation: spec-toast-out 140ms ease-out forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .motion-spin,
   .motion-fade-in,
   .motion-drop-in,
   .motion-pop-in,
-  .motion-drawer-left {
+  .motion-drawer-left,
+  .motion-sheet-up,
+  .motion-toast,
+  .motion-mark-lively,
+  .motion-mark-celebrate,
+  .motion-draw-ring,
+  .motion-draw-check {
     animation-duration: 1ms;
+    animation-delay: 0ms;
     animation-iteration-count: 1;
+  }
+  .motion-pulse {
+    animation: none;
+  }
+  .motion-row-leave {
+    transition-duration: 1ms;
+    transition-delay: 0ms;
   }
 }

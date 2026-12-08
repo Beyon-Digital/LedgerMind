@@ -117,7 +117,7 @@ export function StockTracking({
         );
       })}
       {defaults && defaults.costing_policy === null && bookId ? (
-        <CostingMethodSetup bookId={bookId} inline />
+        <CostingMethodSetup bookId={bookId} />
       ) : null}
     </div>
   );

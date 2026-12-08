@@ -77,7 +77,8 @@ describe("AskProposalScreen", () => {
     mount();
     expect(screen.getByText("Post a journal of 25.0000 USD")).toBeTruthy();
     expect(screen.getByText("Ledger accounts")).toBeTruthy();
-    expect(screen.getByText("25.0000 USD")).toBeTruthy();
+    // The total and the account lines, all in the same currency.
+    expect(screen.getAllByText("$25.00")).toHaveLength(4);
     expect(screen.getByText("“copilot gate journal”")).toBeTruthy();
     expect(screen.queryByText(/"headline"/)).toBeNull();
     expect(screen.getByText("Technical details")).toBeTruthy();

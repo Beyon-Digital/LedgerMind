@@ -4,25 +4,31 @@
 import {
   AlarmClock,
   BadgePercent,
+  Banknote,
+  BookOpen,
   CalendarCheck,
   ChartColumn,
   CheckCheck,
   ClipboardCheck,
   FilePlus,
+  FileMinus,
+  FileQuestion,
   FileText,
   FileUp,
   Landmark,
+  Package,
   ReceiptText,
   Send,
+  ShoppingCart,
+  Truck,
   Sparkles,
   Store,
   UserPlus,
   Wallet,
-  Zap,
   type LucideIcon,
 } from "lucide-react";
 
-import type { Facts } from "./store";
+import type { Facts, Visit } from "./store";
 
 /** The part of the product a screen belongs to. */
 export type Area = "money" | "in" | "out" | "bank" | "documents" | "books" | "stock" | "tax" | "ai";
@@ -89,7 +95,7 @@ export const ACTIONS: Action[] = [
   },
   {
     id: "record-receipt",
-    label: "Record receipt",
+    label: "Receive payment",
     icon: ReceiptText,
     href: "/app/money/receipts/new",
     areas: ["money", "in", "bank"],
@@ -190,7 +196,7 @@ export const ACTIONS: Action[] = [
   },
   {
     id: "close-books",
-    label: "Close the period",
+    label: "Close books",
     icon: CalendarCheck,
     href: "/app/tools/close",
     areas: ["books"],
@@ -212,12 +218,118 @@ export const ACTIONS: Action[] = [
     areas: ["tax", "books"],
     signal: (f) => missing(f.taxRegistrations, 2),
   },
-  {
-    id: "automations",
-    label: "Automatic AI tasks",
-    icon: Zap,
-    href: "/app/tools/automations",
-    areas: ["ai"],
-    operation: "agent.automation.register",
-  },
 ];
+
+export type NewGroup = "customer" | "vendor" | "other";
+
+/** One row of "+ New": what a person can start from any screen. */
+export interface NewItem {
+  id: string;
+  label: string;
+  icon: LucideIcon;
+  group: NewGroup;
+  href: string;
+  /** The server operation it leads to; hidden when the person may not. */
+  operation?: string;
+  /** The address is a form of its own, so each visit to it counts as use. A
+   * list that also starts the record only counts when chosen from the menu. */
+  form?: boolean;
+}
+
+export const NEW_GROUPS: Array<{ id: NewGroup; label: string }> = [
+  { id: "customer", label: "Customer" },
+  { id: "vendor", label: "Vendor" },
+  { id: "other", label: "Other" },
+];
+
+const item = (
+  group: NewGroup,
+  id: string,
+  label: string,
+  icon: LucideIcon,
+  href: string,
+  operation: string,
+  form = false,
+): NewItem => ({ group, id, label, icon, href, operation, form });
+
+const DRAFT = "commercial.document.draft";
+const PARTY = "commercial.party.create";
+
+export const NEW_ITEMS: NewItem[] = [
+  item("customer", "invoice", "Invoice", FileText, "/app/money/invoices/new", DRAFT, true),
+  item("customer", "quote", "Quote", FileQuestion, "/app/sales/quotes?new=1", DRAFT),
+  item(
+    "customer",
+    "sales-order",
+    "Sales order",
+    ShoppingCart,
+    "/app/tools/sales?new=1",
+    "sales.order.create",
+  ),
+  item(
+    "customer",
+    "receive-payment",
+    "Receive payment",
+    Banknote,
+    "/app/money/receipts/new",
+    "payments.receipt.record",
+    true,
+  ),
+  item("customer", "credit-note", "Credit note", FileMinus, "/app/sales/credit-notes?new=1", DRAFT),
+  item("customer", "customer", "Customer", UserPlus, "/app/tools/customers?new=1", PARTY),
+  item("vendor", "bill", "Bill", FilePlus, "/app/money/bills/new", DRAFT, true),
+  item(
+    "vendor",
+    "expense",
+    "Expense",
+    ReceiptText,
+    "/app/purchases/expenses/new",
+    "purchases.expense.record",
+    true,
+  ),
+  item(
+    "vendor",
+    "purchase-order",
+    "Purchase order",
+    Truck,
+    "/app/tools/purchases?new=1",
+    "procurement.po.create",
+  ),
+  item("vendor", "pay-bills", "Pay bills", Send, "/app/money/payments", "payments.prepare"),
+  item("vendor", "vendor", "Vendor", Store, "/app/tools/vendors?new=1", PARTY),
+  item(
+    "other",
+    "journal-entry",
+    "Journal entry",
+    BookOpen,
+    "/app/tools/accounting?new=journal",
+    "journal.post",
+  ),
+  item("other", "item", "Item", Package, "/app/tools/items?new=1", "commercial.catalog.upsert"),
+  item(
+    "other",
+    "upload-document",
+    "Upload document",
+    FileUp,
+    "/app/money/documents/new",
+    "evidence.register",
+    true,
+  ),
+];
+
+/** How many "+ New" rows are repeated at the top as Frequent. */
+export const FREQUENT_NEW = 3;
+
+/** What a person's use of one row is remembered as. */
+export const newTarget = (entry: NewItem): string => (entry.form ? entry.href : `new:${entry.id}`);
+
+/** The rows this person uses most, most used first. Unused rows never show. */
+export function frequentNew(items: readonly NewItem[], visits: readonly Visit[]): NewItem[] {
+  const uses = new Map<string, number>();
+  for (const visit of visits) uses.set(visit.to, (uses.get(visit.to) ?? 0) + 1);
+  const count = (entry: NewItem) => uses.get(newTarget(entry)) ?? 0;
+  return items
+    .filter((entry) => count(entry) > 0)
+    .sort((a, b) => count(b) - count(a))
+    .slice(0, FREQUENT_NEW);
+}

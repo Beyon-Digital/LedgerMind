@@ -6,8 +6,9 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
+import type { IconName } from "@finops/icons";
 import { Badge, CardShell } from "@finops/ui";
-import { Disclosure, EmptyState } from "@finops/ui/primitives";
+import { Disclosure, EmptyState, IconChip } from "@finops/ui/primitives";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import {
@@ -29,6 +30,14 @@ import {
   type AssetScheduleVersionRow,
 } from "../../lib/workbench";
 import type { JsonRecord } from "@finops/api-client";
+
+/** What each schedule is for. */
+const SUBJECT_ICON: Record<string, IconName> = {
+  ASSET: "assets",
+  PREPAID: "calendar",
+  ACCRUAL: "clock",
+  LEASE: "workspace",
+};
 
 function specLines(spec: AssetScheduleVersionRow["spec"]): Array<[string, string]> {
   if (spec == null || typeof spec !== "object" || Array.isArray(spec)) return [];
@@ -99,14 +108,23 @@ export function AssetsPage(): React.JSX.Element {
   const activeError = lookup?.kind === "schedule" ? schedule.error : profile.error;
 
   return (
-    <Workbench title="Assets & schedules">
-      {nothingHere ? <EmptyState message="No assets yet." /> : null}
+    <Workbench title="Fixed assets">
+      {nothingHere ? <EmptyState icon="assets" message="No assets yet." /> : null}
       {showSchedules ? (
         <TableCard<AssetScheduleRow>
           title="Schedules"
           columns={[
             { label: "Schedule", width: "130px", render: (r) => shortId(r.schedule_id) },
-            { label: "Subject", width: "130px", render: (r) => titleCase(r.subject_kind) },
+            {
+              label: "Subject",
+              width: "150px",
+              render: (r) => (
+                <span className="flex items-center gap-2">
+                  <IconChip icon={SUBJECT_ICON[r.subject_kind] ?? "document"} size="sm" />
+                  {titleCase(r.subject_kind)}
+                </span>
+              ),
+            },
             { label: "Subject id", width: "130px", render: (r) => shortId(r.subject_id) },
             { label: "Source", width: "110px", render: (r) => titleCase(r.source_kind) },
             {
@@ -137,18 +155,19 @@ export function AssetsPage(): React.JSX.Element {
       ) : null}
 
       {showProfiles ? (
-        <Disclosure summary="Profiles">
+        <Disclosure summary="Depreciation methods">
           <TableCard<AssetProfileRow>
-            title="Adapter profiles"
+            icon="settings"
+            title="Depreciation methods"
             columns={[
               { label: "Code", width: "130px", render: (r) => r.code },
-              { label: "Adapter", width: "1fr", render: (r) => titleCase(r.adapter) },
+              { label: "Method", width: "1fr", render: (r) => titleCase(r.adapter) },
               {
                 label: "Status",
                 width: "90px",
                 render: (r) => <Badge tone={statusTone(r.status)}>{titleCase(r.status)}</Badge>,
               },
-              { label: "Profile id", width: "110px", render: (r) => shortId(r.profile_id) },
+              { label: "Method id", width: "110px", render: (r) => shortId(r.profile_id) },
             ]}
             rows={profRows}
             getKey={(r) => r.profile_id}
@@ -156,18 +175,18 @@ export function AssetsPage(): React.JSX.Element {
             loading={profiles.isLoading}
             error={profiles.error ? queryError(profiles.error) : null}
             onRetry={() => void profiles.refetch()}
-            emptyTitle="No adapter profiles"
+            emptyTitle="No depreciation methods"
             filter={{
               search: profFilter,
               onSearchChange: setProfFilter,
-              searchPlaceholder: "Filter profiles…",
+              searchPlaceholder: "Filter methods…",
             }}
           />
         </Disclosure>
       ) : null}
 
       {activeError ? (
-        <CardShell title="Lookup failed" subtitle={queryError(activeError)}>
+        <CardShell icon="warning" title="Lookup failed" subtitle={queryError(activeError)}>
           <div style={{ padding: "4px 16px 14px" }}>
             <Badge tone="danger">{`Couldn't load ${lookup?.id ?? ""}`}</Badge>
           </div>
@@ -177,6 +196,7 @@ export function AssetsPage(): React.JSX.Element {
       {lookup?.kind === "schedule" && s ? (
         <>
           <CardShell
+            icon="calendar"
             title={`Schedule ${shortId(s.schedule_id)}`}
             aside={<Badge tone="neutral">v{s.version}</Badge>}
           >
@@ -192,6 +212,7 @@ export function AssetsPage(): React.JSX.Element {
             />
           </CardShell>
           <TableCard
+            icon="file"
             title="Schedule spec"
             columns={[
               { label: "Field", width: "180px", render: (r: [string, string]) => r[0] },
@@ -206,13 +227,14 @@ export function AssetsPage(): React.JSX.Element {
 
       {lookup?.kind === "profile" && pr ? (
         <CardShell
+          icon="assets"
           title={`${pr.code} — ${titleCase(pr.adapter)}`}
           aside={<Badge tone={statusTone(pr.status)}>{titleCase(pr.status)}</Badge>}
         >
           <FactGrid
             facts={[
               { label: "Profile", value: pr.profile_id },
-              { label: "Adapter", value: pr.adapter },
+              { label: "Method", value: pr.adapter },
               { label: "Code", value: pr.code },
               { label: "Status", value: titleCase(pr.status) },
               {

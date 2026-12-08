@@ -5,11 +5,12 @@
  * upgraded to the same shape by `readableView`. The raw payload never shows
  * unless a person opens the closed "Technical details".
  *
- * Money is an exact string end to end: every amount is displayed as the digits
- * the server sent, with the currency code, and is never converted to a number.
+ * Money is an exact string end to end: every amount is written by `formatMoney`
+ * (grouped, in its currency, never rounded or converted to a number). Sentences
+ * and before/after text the server wrote are shown as they came.
  */
 import * as React from "react";
-import type { ReadableView, RuleWords } from "@finops/api-client";
+import { formatMoney, type ReadableView, type RuleWords } from "@finops/api-client";
 
 export { readableView } from "@finops/api-client";
 export type { ReadableView } from "@finops/api-client";
@@ -20,12 +21,7 @@ const TAX_ROLE_WORDS = {
 } as const;
 
 function Money({ value, currency }: { value: string; currency?: string | null }) {
-  return (
-    <span className="tabular-nums">
-      {value}
-      {currency ? ` ${currency}` : ""}
-    </span>
-  );
+  return <span className="whitespace-nowrap tabular-nums">{formatMoney(value, currency)}</span>;
 }
 
 function Empty() {
@@ -177,8 +173,12 @@ export function ReadablePreview({
                       </span>
                     ) : null}
                   </th>
-                  <td className="py-2 pr-2 text-right tabular-nums">{line.debit}</td>
-                  <td className="py-2 text-right tabular-nums">{line.credit}</td>
+                  <td className="py-2 pr-2 text-right whitespace-nowrap tabular-nums">
+                    {formatMoney(line.debit, currency)}
+                  </td>
+                  <td className="py-2 text-right whitespace-nowrap tabular-nums">
+                    {formatMoney(line.credit, currency)}
+                  </td>
                 </tr>
               ))}
               {accounts.more ? (
@@ -194,8 +194,12 @@ export function ReadablePreview({
                 <th scope="row" className="py-2 pr-2 text-left font-medium">
                   Total
                 </th>
-                <td className="py-2 pr-2 text-right tabular-nums">{accounts.total_debit}</td>
-                <td className="py-2 text-right tabular-nums">{accounts.total_credit}</td>
+                <td className="py-2 pr-2 text-right whitespace-nowrap tabular-nums">
+                  {formatMoney(accounts.total_debit, currency)}
+                </td>
+                <td className="py-2 text-right whitespace-nowrap tabular-nums">
+                  {formatMoney(accounts.total_credit, currency)}
+                </td>
               </tr>
             </tfoot>
           </table>
@@ -236,7 +240,9 @@ export function ReadablePreview({
                     ) : null}
                   </td>
                   <td className="py-2 pr-2 text-right tabular-nums">{line.quantity}</td>
-                  <td className="py-2 text-right tabular-nums">{line.unit_price}</td>
+                  <td className="py-2 text-right whitespace-nowrap tabular-nums">
+                    {formatMoney(line.unit_price, currency)}
+                  </td>
                 </tr>
               ))}
             </tbody>

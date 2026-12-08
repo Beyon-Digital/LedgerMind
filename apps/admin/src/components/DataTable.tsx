@@ -45,7 +45,7 @@ interface DataTableProps<T> {
   isPending: boolean;
   error: unknown;
   onRetry: () => void;
-  empty: { title: string; description?: string; action?: ReactNode };
+  empty: { title: string; description?: string; action?: ReactNode; icon?: ReactNode };
   hasMore?: boolean;
   isLoadingMore?: boolean;
   onLoadMore?: () => void;

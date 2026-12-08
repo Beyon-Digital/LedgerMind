@@ -1,21 +1,50 @@
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import { Button } from "@astryxdesign/core/Button";
-import { Heading } from "@astryxdesign/core/Heading";
+import { Icon } from "@astryxdesign/core/Icon";
 import { Link } from "@astryxdesign/core/Link";
 import { MetadataList, MetadataListItem } from "@astryxdesign/core/MetadataList";
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import { Skeleton } from "@astryxdesign/core/Skeleton";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
+import {
+  Activity,
+  ArrowLeftRight,
+  Bot,
+  CalendarClock,
+  CalendarDays,
+  CalendarRange,
+  CircleDollarSign,
+  CirclePause,
+  CirclePlay,
+  CircleX,
+  CreditCard,
+  FlaskConical,
+  Hash,
+  Hourglass,
+  Landmark,
+  Layers,
+  Loader,
+  type LucideIcon,
+  MessageSquare,
+  Reply,
+  Sparkles,
+  Table2,
+  Type,
+  Unplug,
+  Users,
+} from "lucide-react";
 
 import { ActionDialog } from "@/components/ActionDialog";
-import { EvalUsageTable, UsageTable } from "@/components/AiUsageTables";
+import { EvalUsageTable, UsageTable, usageRowId } from "@/components/AiUsageTables";
+import { BarList } from "@/components/BarList";
 import { DataTable } from "@/components/DataTable";
 import { EmptyBlock, ErrorNotice, PanelSkeleton } from "@/components/Feedback";
 import { PageHeader } from "@/components/PageHeader";
 import { Stat } from "@/components/Stat";
 import { StatusBadge } from "@/components/StatusBadge";
+import { NameCell, SectionTitle } from "@/components/Visual";
 import { useTouchSize } from "@/lib/breakpoint";
 import { formatCount, formatDate, formatDateTime, intervalLabel, sentenceCase } from "@/lib/format";
 import { formatMoney } from "@/lib/money";
@@ -24,12 +53,14 @@ import type {
   SubscriptionDetail,
   TenantAiUsage,
   TenantDetail,
+  UsageRow,
   WorkspaceUnavailableReason,
 } from "@/lib/types";
 import {
   AssignPlanDialog,
   CancelSubscriptionDialog,
 } from "@/features/subscriptions/SubscriptionDialogs";
+import { RoleBadge } from "@/features/users/RoleBadge";
 
 type Dialogs = "suspend" | "reactivate" | "assign" | "cancel" | null;
 
@@ -84,6 +115,7 @@ function TenantDetailBody({ tenant }: { tenant: TenantDetail }) {
               label="Reactivate tenant"
               variant="primary"
               size={touch}
+              icon={<CirclePlay aria-hidden="true" />}
               onClick={() => setDialog("reactivate")}
             />
           ) : (
@@ -91,6 +123,7 @@ function TenantDetailBody({ tenant }: { tenant: TenantDetail }) {
               label="Suspend tenant"
               variant="secondary"
               size={touch}
+              icon={<CirclePause aria-hidden="true" />}
               onClick={() => setDialog("suspend")}
             />
           )
@@ -98,33 +131,43 @@ function TenantDetailBody({ tenant }: { tenant: TenantDetail }) {
       />
 
       <MetadataList label={{ position: "top" }} columns={columns} aria-label="Tenant details">
-        <MetadataListItem label="Status">{<StatusBadge status={tenant.status} />}</MetadataListItem>
-        <MetadataListItem label="Legal entity">
+        <MetadataListItem label="Status" icon={<Icon icon={Activity} size="sm" />}>
+          {<StatusBadge status={tenant.status} />}
+        </MetadataListItem>
+        <MetadataListItem label="Legal entity" icon={<Icon icon={Landmark} size="sm" />}>
           {sentenceCase(tenant.entity_status)}
         </MetadataListItem>
-        <MetadataListItem label="Members">{String(tenant.member_count)}</MetadataListItem>
-        <MetadataListItem label="Created">{formatDateTime(tenant.created_at)}</MetadataListItem>
-        <MetadataListItem label="Tenant ID">
+        <MetadataListItem label="Members" icon={<Icon icon={Users} size="sm" />}>
+          {String(tenant.member_count)}
+        </MetadataListItem>
+        <MetadataListItem label="Created" icon={<Icon icon={CalendarDays} size="sm" />}>
+          {formatDateTime(tenant.created_at)}
+        </MetadataListItem>
+        <MetadataListItem label="Tenant ID" icon={<Icon icon={Hash} size="sm" />}>
           {<Text type="code">{tenant.id}</Text>}
         </MetadataListItem>
       </MetadataList>
 
       <VStack gap={3} as="section" aria-labelledby="tenant-sub-heading">
         <HStack gap={3} hAlign="between" vAlign="center" wrap="wrap">
-          <Heading level={2} id="tenant-sub-heading">
+          <SectionTitle icon={CreditCard} id="tenant-sub-heading">
             Subscription
-          </Heading>
+          </SectionTitle>
           <HStack gap={2}>
             <Button
               label={subscription ? "Change plan" : "Assign plan"}
               size={touch}
               variant="secondary"
+              icon={
+                subscription ? <ArrowLeftRight aria-hidden="true" /> : <Layers aria-hidden="true" />
+              }
               onClick={() => setDialog("assign")}
             />
             {hasLiveSubscription && !subscription?.cancel_at_period_end ? (
               <Button
                 label="Cancel subscription"
                 variant="secondary"
+                icon={<CircleX aria-hidden="true" />}
                 onClick={() => setDialog("cancel")}
               />
             ) : null}
@@ -133,16 +176,19 @@ function TenantDetailBody({ tenant }: { tenant: TenantDetail }) {
         {subscription ? (
           <SubscriptionSummary subscription={subscription} />
         ) : (
-          <EmptyBlock title="This tenant has no subscription." />
+          <EmptyBlock
+            title="This tenant has no subscription."
+            icon={<CreditCard aria-hidden="true" />}
+          />
         )}
       </VStack>
 
       <VStack gap={3} as="section" aria-labelledby="tenant-members-heading">
-        <Heading level={2} id="tenant-members-heading">
+        <SectionTitle icon={Users} id="tenant-members-heading">
           Members
-        </Heading>
+        </SectionTitle>
         {tenant.members.length === 0 ? (
-          <EmptyBlock title="This tenant has no members." />
+          <EmptyBlock title="This tenant has no members." icon={<Users aria-hidden="true" />} />
         ) : (
           <DataTable
             label="Tenant members"
@@ -159,17 +205,25 @@ function TenantDetailBody({ tenant }: { tenant: TenantDetail }) {
                 header: "Email",
                 card: "title",
                 render: (member) => (
-                  <Link href={`/users/${encodeURIComponent(member.user_id)}`} color="accent">
-                    {member.email}
-                  </Link>
+                  <NameCell name={member.email}>
+                    <Link href={`/users/${encodeURIComponent(member.user_id)}`} color="accent">
+                      {member.email}
+                    </Link>
+                  </NameCell>
                 ),
                 cardRender: (member) => (
-                  <Text weight="medium" wordBreak="break-all">
-                    {member.email}
-                  </Text>
+                  <NameCell name={member.email}>
+                    <Text weight="medium" wordBreak="break-all">
+                      {member.email}
+                    </Text>
+                  </NameCell>
                 ),
               },
-              { key: "role", header: "Role", render: (member) => <Text>{member.role}</Text> },
+              {
+                key: "role",
+                header: "Role",
+                render: (member) => <RoleBadge role={member.role} />,
+              },
               {
                 key: "granted_scopes",
                 header: "Scopes",
@@ -228,6 +282,12 @@ function TenantDetailBody({ tenant }: { tenant: TenantDetail }) {
 
 const AI_RANGES = [7, 30, 90] as const;
 
+const UNAVAILABLE_ICONS: Record<WorkspaceUnavailableReason, LucideIcon> = {
+  workspace_provisioning: Loader,
+  workspace_failed: CircleX,
+  workspace_unavailable: Unplug,
+};
+
 const UNAVAILABLE_WORDS: Record<WorkspaceUnavailableReason, string> = {
   workspace_provisioning: "This workspace is still being set up, so its AI usage cannot be read.",
   workspace_failed: "This workspace failed to set up, so its AI usage cannot be read.",
@@ -242,9 +302,9 @@ function TenantAiUsageSection({ id }: { id: string }) {
   return (
     <VStack gap={3} as="section" aria-labelledby="tenant-ai-heading">
       <HStack gap={3} hAlign="between" vAlign="center" wrap="wrap">
-        <Heading level={2} id="tenant-ai-heading">
+        <SectionTitle icon={Sparkles} id="tenant-ai-heading">
           AI usage
-        </Heading>
+        </SectionTitle>
         <SegmentedControl
           label="AI usage range"
           size={touch}
@@ -265,7 +325,10 @@ function TenantAiUsageSection({ id }: { id: string }) {
           onRetry={() => void query.refetch()}
         />
       ) : (
-        <TenantAiUsageBody usage={query.data} />
+        <TenantAiUsageBody
+          usage={query.data}
+          onShowLongest={days === 90 ? undefined : () => setDays(90)}
+        />
       )}
     </VStack>
   );
@@ -278,6 +341,7 @@ function TenantAiUsageSkeleton() {
       <div className="stat-grid stat-grid-auto">
         {Array.from({ length: 4 }, (_, index) => (
           <VStack key={index} gap={1} className="stat">
+            <Skeleton height="var(--spacing-8)" width="var(--spacing-8)" index={index} />
             <Skeleton height="var(--spacing-5)" width="55%" index={index} />
             <Skeleton height="var(--stat-value-h)" width="35%" index={index} />
           </VStack>
@@ -288,50 +352,148 @@ function TenantAiUsageSkeleton() {
   );
 }
 
-function TenantAiUsageBody({ usage }: { usage: TenantAiUsage }) {
+function TenantAiUsageBody({
+  usage,
+  onShowLongest,
+}: {
+  usage: TenantAiUsage;
+  onShowLongest?: () => void;
+}) {
   if (!usage.available) {
+    const reason = usage.unavailable_reason ?? "workspace_unavailable";
+    const ReasonIcon = UNAVAILABLE_ICONS[reason] ?? Unplug;
     return (
       <EmptyBlock
-        title={
-          UNAVAILABLE_WORDS[usage.unavailable_reason ?? "workspace_unavailable"] ??
-          UNAVAILABLE_WORDS.workspace_unavailable
-        }
+        title={UNAVAILABLE_WORDS[reason] ?? UNAVAILABLE_WORDS.workspace_unavailable}
+        icon={<ReasonIcon aria-hidden="true" />}
       />
     );
   }
   if (usage.runs === 0 && usage.eval.runs === 0) {
-    return <EmptyBlock title="No AI runs in this period." />;
+    return (
+      <EmptyBlock
+        title="No AI runs in this period."
+        icon={<Sparkles aria-hidden="true" />}
+        action={
+          onShowLongest ? (
+            <Button label="Show 90 days" variant="secondary" onClick={onShowLongest} />
+          ) : undefined
+        }
+      />
+    );
   }
   const range = `Last ${usage.range_days} days`;
   return (
     <VStack gap={6}>
       {/* Token totals run long, so on a phone each figure takes the full width. */}
       <div className="stat-grid stat-grid-auto">
-        <Stat label="Runs" value={formatCount(usage.runs)} hint={range} />
-        <Stat label="Tokens" value={formatCount(usage.tokens)} />
-        <Stat label="Prompt tokens" value={formatCount(usage.prompt_tokens)} />
-        <Stat label="Completion tokens" value={formatCount(usage.completion_tokens)} />
+        <Stat label="Runs" icon={Activity} value={formatCount(usage.runs)} hint={range} />
+        <Stat label="Tokens" icon={Type} value={formatCount(usage.tokens)} />
+        <Stat label="Prompt tokens" icon={MessageSquare} value={formatCount(usage.prompt_tokens)} />
+        <Stat label="Completion tokens" icon={Reply} value={formatCount(usage.completion_tokens)} />
       </div>
-      <VStack gap={3}>
-        <Heading level={3}>By provider and model</Heading>
-        <UsageTable
-          label="AI usage by provider and model"
-          rows={usage.by_provider_model}
-          empty="No chat runs in this period."
-        />
-      </VStack>
-      <VStack gap={3}>
-        <Heading level={3}>Eval runs</Heading>
+      <ModelBreakdown
+        id="tenant-ai-models-heading"
+        title="By provider and model"
+        icon={Bot}
+        barsLabel="AI tokens by model"
+        rows={usage.by_provider_model}
+        empty="No chat runs in this period."
+        table={
+          <UsageTable
+            label="AI usage by provider and model"
+            rows={usage.by_provider_model}
+            empty="No chat runs in this period."
+          />
+        }
+      />
+      <ModelBreakdown
+        id="tenant-ai-evals-heading"
+        title="Eval runs"
+        icon={FlaskConical}
+        barsLabel="Eval tokens by model"
+        rows={usage.eval.by_provider_model}
+        empty="No eval runs in this period."
+        table={
+          <EvalUsageTable
+            label="Eval runs"
+            rows={usage.eval.by_provider_model}
+            empty="No eval runs in this period."
+          />
+        }
+      >
         <div className="stat-grid stat-grid-auto">
-          <Stat label="Eval runs" value={formatCount(usage.eval.runs)} />
-          <Stat label="Eval tokens" value={formatCount(usage.eval.tokens)} />
+          <Stat label="Eval runs" icon={FlaskConical} value={formatCount(usage.eval.runs)} />
+          <Stat label="Eval tokens" icon={Type} value={formatCount(usage.eval.tokens)} />
         </div>
-        <EvalUsageTable
-          label="Eval runs"
-          rows={usage.eval.by_provider_model}
-          empty="No eval runs in this period."
-        />
-      </VStack>
+      </ModelBreakdown>
+    </VStack>
+  );
+}
+
+/** Tokens per model as ranked bars, with every column one press away in the table. */
+function ModelBreakdown({
+  id,
+  title,
+  icon,
+  barsLabel,
+  rows,
+  empty,
+  table,
+  children,
+}: {
+  id: string;
+  title: string;
+  icon: LucideIcon;
+  barsLabel: string;
+  rows: Pick<UsageRow, "provider_id" | "model_id" | "runs" | "tokens">[];
+  empty: string;
+  table: ReactNode;
+  children?: ReactNode;
+}) {
+  const touch = useTouchSize();
+  const [showTable, setShowTable] = useState(false);
+  const EmptyIcon = icon;
+  const ranked = [...rows].sort((a, b) => b.tokens - a.tokens);
+  // The provider is only part of the name when the model id alone would not tell rows apart.
+  const shared = (model: string) => rows.filter((row) => row.model_id === model).length > 1;
+
+  return (
+    <VStack gap={3} as="section" aria-labelledby={id}>
+      <SectionTitle icon={icon} level={3} id={id}>
+        {title}
+      </SectionTitle>
+      {children}
+      {rows.length === 0 ? (
+        <EmptyBlock title={empty} icon={<EmptyIcon aria-hidden="true" />} />
+      ) : (
+        <>
+          <div className="usage-panel">
+            <BarList
+              label={barsLabel}
+              items={ranked.map((row) => ({
+                key: usageRowId(row),
+                name: shared(row.model_id) ? `${row.model_id} · ${row.provider_id}` : row.model_id,
+                icon: Bot,
+                value: row.tokens,
+                display: `${formatCount(row.tokens)} tokens`,
+                note: `${formatCount(row.runs)} ${row.runs === 1 ? "run" : "runs"}`,
+              }))}
+            />
+          </div>
+          <div>
+            <Button
+              label={showTable ? "Hide table" : "Show table"}
+              variant="ghost"
+              size={touch}
+              icon={<Table2 aria-hidden="true" />}
+              aria-expanded={showTable}
+              onClick={() => setShowTable((open) => !open)}
+            />
+          </div>
+          {showTable ? table : null}
+        </>
+      )}
     </VStack>
   );
 }
@@ -340,8 +502,10 @@ export function SubscriptionSummary({ subscription }: { subscription: Subscripti
   const columns = useTouchSize() === "lg" ? "single" : "multi";
   return (
     <MetadataList label={{ position: "top" }} columns={columns} aria-label="Subscription details">
-      <MetadataListItem label="Plan">{`${subscription.plan_name} (${subscription.plan_code})`}</MetadataListItem>
-      <MetadataListItem label="Status">
+      <MetadataListItem label="Plan" icon={<Icon icon={Layers} size="sm" />}>
+        {`${subscription.plan_name} (${subscription.plan_code})`}
+      </MetadataListItem>
+      <MetadataListItem label="Status" icon={<Icon icon={Activity} size="sm" />}>
         {
           <HStack gap={2} vAlign="center">
             <StatusBadge status={subscription.status} />
@@ -351,15 +515,26 @@ export function SubscriptionSummary({ subscription }: { subscription: Subscripti
           </HStack>
         }
       </MetadataListItem>
-      <MetadataListItem label="Price">{`${formatMoney(subscription.amount, subscription.currency)} per ${intervalLabel(subscription.interval)}`}</MetadataListItem>
-      <MetadataListItem label="Current period">{`${formatDate(subscription.current_period_start)} to ${formatDate(subscription.current_period_end)}`}</MetadataListItem>
+      <MetadataListItem label="Price" icon={<Icon icon={CircleDollarSign} size="sm" />}>
+        {`${formatMoney(subscription.amount, subscription.currency)} per ${intervalLabel(subscription.interval)}`}
+      </MetadataListItem>
+      <MetadataListItem
+        label="Current period"
+        icon={
+          <Icon icon={subscription.interval === "YEAR" ? CalendarRange : CalendarDays} size="sm" />
+        }
+      >
+        {`${formatDate(subscription.current_period_start)} to ${formatDate(subscription.current_period_end)}`}
+      </MetadataListItem>
       {subscription.trial_ends_at ? (
-        <MetadataListItem label="Trial ends">
+        <MetadataListItem label="Trial ends" icon={<Icon icon={Hourglass} size="sm" />}>
           {formatDate(subscription.trial_ends_at)}
         </MetadataListItem>
       ) : null}
       {subscription.canceled_at ? (
-        <MetadataListItem label="Canceled">{formatDate(subscription.canceled_at)}</MetadataListItem>
+        <MetadataListItem label="Canceled" icon={<Icon icon={CalendarClock} size="sm" />}>
+          {formatDate(subscription.canceled_at)}
+        </MetadataListItem>
       ) : null}
     </MetadataList>
   );

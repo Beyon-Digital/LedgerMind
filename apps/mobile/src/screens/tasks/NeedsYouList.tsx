@@ -1,7 +1,7 @@
 //! The list of Needs-you rows with every state designed: a skeleton that matches
 //! the rows, an error with a retry, a partial-failure note when a later page
 //! could not load, an empty sentence with one action, and the rows. Shared by
-//! Tasks (every row, paged) and Home (the first rows).
+//! the Inbox (every row, paged) and Home (the first rows).
 
 import React from "react";
 import { View } from "react-native";
@@ -22,7 +22,7 @@ export function NeedsYouList({
 }: {
   state: NeedsYouState;
   emptyTitle: string;
-  emptyBody: string;
+  emptyBody?: string;
   emptyAction?: React.ReactNode;
   /** Home: what a change does is behind a disclosure on each row. */
   compact?: boolean;

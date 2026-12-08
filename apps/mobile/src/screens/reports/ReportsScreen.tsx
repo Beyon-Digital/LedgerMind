@@ -15,12 +15,15 @@ import { accountingApi } from "../../lib/api";
 import { stale, workspaceKeys } from "../../lib/query";
 import { monthLabel, queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
+import { formatMoney } from "@finops/api-client";
+import { useBaseCurrency } from "../../lib/base-currency";
 
 type ReportKind = "income" | "balance" | "trial";
 
 export function ReportsScreen(): React.JSX.Element {
   const { colors } = useTheme();
   const tenant = useActiveTenant();
+  const base = useBaseCurrency();
   const [kind, setKind] = useState<ReportKind>("income");
   const income = useQuery({
     queryKey: workspaceKeys.incomeStatement(tenant),
@@ -80,7 +83,11 @@ export function ReportsScreen(): React.JSX.Element {
       title: "Balance sheet",
       subtitle: monthLabel(),
       columns: ["Amount"],
-      sections: [balance.data.assets, balance.data.liabilities, balance.data.equity].map((s) => ({
+      sections: [
+        balance.data.assets,
+        balance.data.liabilities,
+        balance.data.equity,
+      ].map((s) => ({
         name: s.name,
         rows: s.rows.map((r) => ({
           accountNumber: r.account_number,
@@ -114,28 +121,32 @@ export function ReportsScreen(): React.JSX.Element {
   }
 
   return (
-    <ScreenShell title="Reports">
+    <ScreenShell route="/reports" title="Reports">
       <Segmented<ReportKind>
         value={kind}
         onChange={setKind}
         options={[
-          { value: "income", label: "P&L" },
-          { value: "balance", label: "Balance sheet" },
-          { value: "trial", label: "Trial balance" },
+          { value: "income", label: "P&L", icon: "trend" },
+          { value: "balance", label: "Balance sheet", icon: "accounting" },
+          { value: "trial", label: "Trial balance", icon: "book" },
         ]}
       />
       <View style={styles.metricGrid}>
         <MetricCard
+          icon="trend"
           label="Net income"
-          value={income.data?.net_income ?? "—"}
+          value={income.data ? formatMoney(income.data.net_income, base) : "—"}
           footer="This period"
           tone="accent"
           loading={loading}
           style={styles.metric}
         />
         <MetricCard
+          icon="assets"
           label="Total assets"
-          value={balance.data?.assets.total ?? "—"}
+          value={
+            balance.data ? formatMoney(balance.data.assets.total, base) : "—"
+          }
           footer="Balance sheet"
           loading={loading}
           style={styles.metric}
@@ -150,14 +161,25 @@ export function ReportsScreen(): React.JSX.Element {
       ) : null}
       {report ? (
         <FinancialReport
+          icon="reports"
           title={report.title}
           subtitle={report.subtitle}
           columns={report.columns}
           sections={report.sections}
           totals={report.totals}
+          currency={base}
         />
       ) : (
-        <CardShell title={kind === "income" ? "Profit & loss" : kind === "balance" ? "Balance sheet" : "Trial balance"}>
+        <CardShell
+          icon="reports"
+          title={
+            kind === "income"
+              ? "Profit & loss"
+              : kind === "balance"
+                ? "Balance sheet"
+                : "Trial balance"
+          }
+        >
           <NText variant="small" color={colors.textTertiary}>
             {loading ? "Loading…" : "No data for this statement yet."}
           </NText>

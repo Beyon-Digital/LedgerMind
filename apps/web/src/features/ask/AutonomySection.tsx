@@ -23,10 +23,12 @@ import {
   DialogClose,
   DialogContent,
   Field,
+  IconChip,
   InlineError,
   Input,
   RadioGroup,
   RadioOption,
+  SectionTitle,
   Skeleton,
 } from "@finops/ui/primitives";
 
@@ -101,7 +103,10 @@ function PresetForm({
   return (
     <div className="flex flex-col gap-4">
       <fieldset className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0">
-        <legend className="mb-3 p-0 text-base font-semibold text-text">Autonomy</legend>
+        <legend className="mb-3 flex items-center gap-3 p-0 text-base font-semibold text-text">
+          <IconChip icon="shield" size="sm" />
+          Autonomy
+        </legend>
         <RadioGroup
           value={choice ?? ""}
           onValueChange={(next) => {
@@ -222,7 +227,7 @@ export function AutonomySection(): React.JSX.Element {
             <p className="m-0 text-sm font-medium text-text">No policy is active</p>
           ) : autonomy.preset === "custom" ? (
             <div className="flex flex-col gap-2">
-              <h2 className="m-0 text-base font-semibold text-text">Custom rules</h2>
+              <SectionTitle icon="settings">Custom rules</SectionTitle>
               {autonomy.rules.length > 0 ? (
                 <ul className="m-0 flex list-none flex-col gap-2 p-0 text-sm text-text-2">
                   {autonomy.rules.map((rule) => (
@@ -249,6 +254,7 @@ export function AutonomySection(): React.JSX.Element {
           ) : (
             <div className="flex flex-col gap-1">
               <p className="m-0 flex flex-wrap items-center gap-2 text-base font-medium text-text">
+                <IconChip icon="shield" size="sm" />
                 Autonomy <Badge>{autonomy.label}</Badge>
               </p>
               <p className="m-0 text-sm text-text-2">{autonomy.who_can_change}</p>

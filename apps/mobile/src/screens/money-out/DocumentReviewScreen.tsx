@@ -501,7 +501,7 @@ function DocumentReviewBody({
 
   if (object.error) {
     return (
-      <ScreenShell title="Check extracted details">
+      <ScreenShell route="/money/evidence" title="Check extracted details">
         <ErrorState
           title="Couldn't load the document"
           body={queryError(object.error)}
@@ -512,7 +512,7 @@ function DocumentReviewBody({
   }
 
   return (
-    <ScreenShell title="Check extracted details">
+    <ScreenShell route="/money/evidence" title="Check extracted details">
       <NText variant="body" color={colors.textSecondary}>
         {isStatement
           ? "Check statement transactions against the original before importing into Banking."
@@ -531,6 +531,7 @@ function DocumentReviewBody({
         </Surface>
       ) : null}
       <CardShell
+        icon="document"
         title="Document"
         subtitle={
           object.data
@@ -611,6 +612,7 @@ function DocumentReviewBody({
       </CardShell>
       {sourceRun ? (
         <CardShell
+          icon="sparkles"
           title="Extraction"
           subtitle={`${sourceRun.parser_name} ${sourceRun.parser_version} · ${sourceRun.status}`}
         >
@@ -668,14 +670,15 @@ function DocumentReviewBody({
           onSourceRunChange={setStatementRunId}
         />
       ) : !isBill ? (
-        <CardShell title="Document saved">
+        <CardShell icon="success" title="Document saved">
           <NText>
-            The original and extracted content stay available as evidence. This
+            The original and extracted content stay available in Documents. This
             document type does not create a supplier bill.
           </NText>
         </CardShell>
       ) : alreadyRegistered ? (
         <CardShell
+          icon="copy"
           title="Already registered"
           subtitle="This document produced a bill"
         >
@@ -691,6 +694,7 @@ function DocumentReviewBody({
         </CardShell>
       ) : (
         <CardShell
+          icon="search"
           title="Details to check"
           subtitle="Edited fields go back as your review"
         >
@@ -784,7 +788,7 @@ function DocumentReviewBody({
             />
           </FormField>
           {draft.line_items?.length ? (
-            <CardShell title="Suggested line items">
+            <CardShell icon="tasks" title="Suggested line items">
               {draft.line_items.map((line, index) => (
                 <CardShell key={index} title={`Line ${index + 1}`}>
                   {(["description", "quantity", "unit_price"] as const).map(

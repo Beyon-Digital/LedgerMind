@@ -15,6 +15,8 @@ import {
   ErrorState,
   FormField,
   TextField,
+  haptic,
+  toast,
   useTheme,
 } from "@finops/ui-native";
 
@@ -42,6 +44,7 @@ import {
   Money,
   partyName,
 } from "./shared";
+import { formatMoney } from "@finops/api-client";
 
 export function ReceiptScreen(): React.JSX.Element {
   const params = useLocalSearchParams<{ openItemId?: string }>();
@@ -141,8 +144,14 @@ export function ReceiptScreen(): React.JSX.Element {
         return;
       }
       const settlementId = receiptResultField(result, "settlement_id");
-      if (settlementId) router.push(`/money/receipts/${settlementId}` as never);
-      else router.push("/money/incoming" as never);
+      if (settlementId) {
+        // The recorded-receipt page is the confirmation.
+        router.push(`/money/receipts/${settlementId}` as never);
+      } else {
+        haptic.success();
+        toast.success("Receipt recorded");
+        router.push("/money/incoming" as never);
+      }
     } catch (reason) {
       setError(queryError(reason));
     }
@@ -156,7 +165,7 @@ export function ReceiptScreen(): React.JSX.Element {
     (openItemId != null && selectedItemQuery.isLoading && !selectedItem);
 
   return (
-    <ScreenShell title="Record receipt" scroll={false}>
+    <ScreenShell route="/money/incoming" title="Receive payment" scroll={false}>
       <View style={{ flex: 1 }}>
         <ScrollView
           contentContainerStyle={styles.body}
@@ -174,7 +183,7 @@ export function ReceiptScreen(): React.JSX.Element {
             <EmptyState
               icon="receipt"
               title="Nothing owed"
-              body="No open receivables — issue an invoice first, then record what lands."
+              body="No open invoices — issue an invoice first."
               action={
                 <Button
                   variant="secondary"
@@ -187,7 +196,7 @@ export function ReceiptScreen(): React.JSX.Element {
             />
           ) : (
             <>
-              <DataCard title="Apply to">
+              <DataCard icon="receipt" title="Apply to">
                 <FormField label="Invoice">
                   <FieldPicker
                     value={selectedItemId}
@@ -195,7 +204,7 @@ export function ReceiptScreen(): React.JSX.Element {
                     options={openItems.map((i) => ({
                       value: i.open_item_id,
                       label: `${i.document_number} · ${partyName(contactsQuery.data, i.party_id)}`,
-                      subtitle: `${i.open_amount} ${i.currency} open`,
+                      subtitle: `${formatMoney(i.open_amount, i.currency)} open`,
                     }))}
                     onChange={(v) => {
                       setSelectedItemId(v);
@@ -229,7 +238,7 @@ export function ReceiptScreen(): React.JSX.Element {
                 ) : null}
               </DataCard>
 
-              <DataCard title="Receipt details">
+              <DataCard icon="wallet" title="Receipt details">
                 <FormField
                   label={`Amount received (${selectedItem?.currency ?? "—"})`}
                   hint="Full or partial — what actually landed."
@@ -302,7 +311,7 @@ export function ReceiptScreen(): React.JSX.Element {
             loading={record.isPending}
             disabled={openItems.length === 0 && !selectedItem}
           >
-            Record receipt
+            Receive payment
           </Button>
         </DecisionBar>
       </View>

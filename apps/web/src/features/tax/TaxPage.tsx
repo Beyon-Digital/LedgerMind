@@ -7,7 +7,6 @@ import { getPreferences } from "../../lib/preferences";
 import { stale, workspaceKeys } from "../../lib/query";
 import { useActiveTenant } from "../../lib/ui-hooks";
 import { taxTabs, type TaxTabKey } from "./tax-model";
-import { TaxPackInspector } from "./TaxPackInspector";
 import { TaxSetupPanel } from "./TaxSetupPanel";
 import "./tax.css";
 import { GstReturnPanel } from "./GstReturnPanel";
@@ -49,8 +48,8 @@ function TaxWorkspace({ tenant }: { tenant: string }): React.JSX.Element {
   };
   return (
     <div className="lm-page lm-tax-page">
-      <PageHeader title="Taxes" />
-      <div className="lm-tax-tabs" role="tablist" aria-label="Tax workspace">
+      <PageHeader title={tabs.some((entry) => entry.key === "gst") ? "GST" : "Tax"} />
+      <div className="lm-tax-tabs" role="tablist" aria-label="Tax area">
         {tabs.map(({ key, label, icon }) => (
           <button
             key={key}
@@ -71,10 +70,8 @@ function TaxWorkspace({ tenant }: { tenant: string }): React.JSX.Element {
       <div role="tabpanel" id={id + "-panel-" + tab} aria-labelledby={id + "-tab-" + tab}>
         {tab === "gst" ? (
           <GstReturnPanel key={tenant} tenant={tenant} />
-        ) : tab === "setup" ? (
-          <TaxSetupPanel key={tenant} tenant={tenant} />
         ) : (
-          <TaxPackInspector />
+          <TaxSetupPanel key={tenant} tenant={tenant} />
         )}
       </div>
     </div>

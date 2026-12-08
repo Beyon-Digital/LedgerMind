@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@finops/api-client";
@@ -16,11 +17,21 @@ import { SettingsPage } from "./SettingsPage";
 vi.mock("./TeamPanel", () => ({
   TeamPanel: () => <p>Team panel stub</p>,
 }));
+const emailIn = vi.hoisted(() => ({ available: true }));
 vi.mock("./InboundEmailPanel", () => ({
-  EmailInSection: () => <p>Email-in section stub</p>,
+  InboundEmailPanel: () => <p>Email-in panel stub</p>,
+  useEmailInAvailable: () => emailIn.available,
 }));
+vi.mock("../ask/AiSettingsPage", () => ({ AiSettingsPage: () => <p>AI settings stub</p> }));
+vi.mock("../ask/AiActivityPage", () => ({ AiActivityPage: () => <p>AI activity stub</p> }));
+vi.mock("../automations/AutomationsPage", () => ({
+  AutomationsPage: () => <p>Automations stub</p>,
+}));
+vi.mock("../audit/AuditPage", () => ({ AuditLog: () => <p>Audit log stub</p> }));
+vi.mock("../tax/TaxSetupPanel", () => ({ TaxSetupPanel: () => <p>Tax setup stub</p> }));
+const theme = vi.hoisted(() => ({ setMode: vi.fn() }));
 vi.mock("../../design-system/theme", () => ({
-  useTheme: () => ({ mode: "light", setMode: () => undefined }),
+  useTheme: () => ({ mode: "light", setMode: theme.setMode }),
 }));
 
 const INITIAL: preferences.PreferenceView = {
@@ -40,7 +51,8 @@ function deferred<T>() {
   });
   return { promise, resolve };
 }
-function mount() {
+function mount(address = "/app/settings") {
+  window.history.replaceState({}, "", address);
   render(
     <QueryClientProvider client={client}>
       <SettingsPage />
@@ -48,6 +60,7 @@ function mount() {
   );
 }
 beforeEach(() => {
+  emailIn.available = true;
   localStorage.clear();
   clearWorkspace();
   resolveActiveWorkspace({
@@ -155,21 +168,20 @@ describe("access and team", () => {
       role: "FINANCE_MANAGER",
       granted_capabilities: ["ledger:read"],
     } as never);
-    mount();
+    mount("/app/settings?tab=team");
     expect(await screen.findByText("Finance manager")).toBeVisible();
     expect(screen.queryByText("FINANCE_MANAGER")).not.toBeInTheDocument();
     expect(screen.queryByText(/identity provider/i)).not.toBeInTheDocument();
   });
 
-  it("keeps access, people and email-in under one Team heading", () => {
-    mount();
-    expect(screen.getByRole("heading", { name: "Team" })).toBeVisible();
+  it("keeps access and people in the Team tab, and Email-in in its own", () => {
+    mount("/app/settings?tab=team");
+    expect(screen.getByRole("tab", { name: "Team", selected: true })).toBeVisible();
     expect(screen.getByText("Team panel stub")).toBeVisible();
-    expect(screen.getByText("Email-in section stub")).toBeVisible();
-    for (const retired of ["Access", "People", "Invite links", "Preferences", "Appearance"]) {
-      expect(screen.queryByRole("heading", { name: retired })).not.toBeInTheDocument();
-    }
-    expect(screen.queryByRole("navigation", { name: "Settings sections" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Email-in panel stub")).not.toBeInTheDocument();
+    cleanup();
+    mount("/app/settings?tab=email");
+    expect(screen.getByText("Email-in panel stub")).toBeVisible();
   });
 
   it("lists the permissions behind the role only when asked", async () => {
@@ -177,7 +189,7 @@ describe("access and team", () => {
       role: "FINANCE_MANAGER",
       granted_capabilities: ["ledger:read"],
     } as never);
-    mount();
+    mount("/app/settings?tab=team");
     await screen.findByText("Finance manager");
     expect(screen.queryByText("ledger:read")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Permissions" }));
@@ -185,12 +197,53 @@ describe("access and team", () => {
   });
 });
 
+const tabNames = () => screen.getAllByRole("tab").map((tab) => tab.textContent);
+
+describe("one page, one tab for each area", () => {
+  it("offers every area, and leaves out Email-in where it cannot work", () => {
+    mount();
+    expect(tabNames()).toEqual([
+      "Business",
+      "Team",
+      "Tax",
+      "AI",
+      "Email-in",
+      "Appearance",
+      "Audit log",
+    ]);
+    cleanup();
+    emailIn.available = false;
+    mount("/app/settings?tab=email");
+    expect(tabNames()).not.toContain("Email-in");
+    expect(screen.getByRole("tab", { name: "Business", selected: true })).toBeVisible();
+  });
+
+  it("puts the tab in the address without adding to Back", async () => {
+    mount();
+    const before = window.history.length;
+    await userEvent.click(screen.getByRole("tab", { name: "Audit log" }));
+    expect(window.location.search).toBe("?tab=audit");
+    expect(screen.getByText("Audit log stub")).toBeVisible();
+    await userEvent.click(screen.getByRole("tab", { name: "Tax" }));
+    expect(screen.getByText("Tax setup stub")).toBeVisible();
+    expect(window.history.length).toBe(before);
+  });
+
+  it("holds AI settings, activity and automations in the AI tab", async () => {
+    mount("/app/settings?tab=ai");
+    expect(screen.getByText("AI settings stub")).toBeVisible();
+    await userEvent.click(screen.getByRole("radio", { name: "Activity" }));
+    expect(window.location.search).toBe("?tab=ai&view=activity");
+    expect(screen.getByText("AI activity stub")).toBeVisible();
+    await userEvent.click(screen.getByRole("radio", { name: "Automations" }));
+    expect(screen.getByText("Automations stub")).toBeVisible();
+  });
+});
+
 describe("one control for each choice", () => {
-  it("picks the business type and the appearance from selects, not tab strips", async () => {
+  it("picks the business type from a select", async () => {
     mount();
     expect(screen.getByLabelText("Business type")).toHaveValue("service");
-    expect(screen.getByLabelText("Appearance")).toHaveValue("light");
-    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Business type"), { target: { value: "retail" } });
     fireEvent.click(screen.getByRole("button", { name: "Save preferences" }));
     await waitFor(() =>
@@ -199,6 +252,15 @@ describe("one control for each choice", () => {
         7,
       ),
     );
+  });
+
+  it("switches the theme in the Appearance tab", () => {
+    mount("/app/settings?tab=appearance");
+    expect(screen.getByRole("combobox", { name: "Appearance" })).toHaveValue("light");
+    fireEvent.change(screen.getByRole("combobox", { name: "Appearance" }), {
+      target: { value: "dark" },
+    });
+    expect(theme.setMode).toHaveBeenCalledWith("dark");
   });
 
   it("shows the company name first and the rest of the profile on request", async () => {
@@ -224,18 +286,18 @@ describe("cloud AI connection in the local app", () => {
   // they name must be on this page, in that order, ending at the control that
   // connects a provider.
   const LOCAL_DETAIL =
-    "No AI provider is configured. On the computer running LedgerMind, open Workspace settings, then Connections, and choose Connect cloud AI.";
+    "No AI provider is configured. On the computer running LedgerMind, open Settings, then Connections, and choose Connect cloud AI.";
 
   it("has every place the no-provider words send a local user to", async () => {
     vi.spyOn(runtimeConfig, "isLocalRuntime").mockReturnValue(true);
     vi.spyOn(auth, "authConfigured").mockReturnValue(true);
     vi.spyOn(auth, "localStatus").mockResolvedValue({ cloud: { connected: false } });
     mount();
-    expect(screen.getByRole("heading", { name: "Workspace settings" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Settings" })).toBeVisible();
     expect(screen.getByRole("heading", { name: "Connections" })).toBeVisible();
     const connect = await screen.findByRole("button", { name: "Connect cloud AI" });
     expect(connect).toBeEnabled();
-    const labels = ["Workspace settings", "Connections", "Connect cloud AI"];
+    const labels = ["Settings", "Connections", "Connect cloud AI"];
     let from = 0;
     for (const label of labels) {
       const at = LOCAL_DETAIL.indexOf(label, from);

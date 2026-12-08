@@ -12,6 +12,7 @@
 //! controller-integrated per `docs/finance-os/proposals/P03/registration.md`.
 
 pub mod ddl;
+pub mod defaults;
 pub mod directory;
 pub mod ids;
 pub mod mapping;

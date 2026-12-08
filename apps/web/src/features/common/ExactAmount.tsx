@@ -2,19 +2,21 @@ import { Fragment, type CSSProperties } from "react";
 import { MoneyText, type MoneyTextProps } from "@finops/ui";
 import { typography } from "@finops/design-tokens";
 import "./exact-amount.css";
+import { formatMoney } from "@finops/api-client";
 
 interface ExactAmountProps extends Omit<MoneyTextProps, "currency"> {
   currencyContext?: string;
 }
 
-/** Presentation grouping only: never parse, round, truncate or convert to float. */
+/** Presentation only, by `formatMoney`: never parsed to a number, rounded or
+ * cut. A very large amount may wrap between its groups, never inside one. */
 export function ExactAmount({ currencyContext, ...props }: ExactAmountProps): React.JSX.Element {
   const { amount, variant = "strong", className, style } = props;
-  const [whole = "", fraction] = amount.split(".");
+  const [whole = ""] = amount.split(".");
   if (!/^-?\d+(\.\d+)?$/.test(amount) || whole.replace("-", "").length < 15) {
-    return <MoneyText {...props} />;
+    return <MoneyText {...props} currency={currencyContext ?? null} />;
   }
-  const groups = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",").split(",");
+  const groups = formatMoney(amount, currencyContext).split(",");
   const type = typography[variant];
   const numberStyle: CSSProperties = {
     display: "block",
@@ -34,7 +36,7 @@ export function ExactAmount({ currencyContext, ...props }: ExactAmountProps): Re
           <Fragment key={index}>
             <span className="lm-exact-group">
               {group}
-              {index < groups.length - 1 ? "," : fraction !== undefined ? `.${fraction}` : ""}
+              {index < groups.length - 1 ? "," : ""}
             </span>
             {index < groups.length - 1 ? <wbr /> : null}
           </Fragment>

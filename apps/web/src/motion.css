@@ -14,8 +14,6 @@
     [role="radio"],
     a[data-slot="button"],
     .lm-navlink,
-    .lm-chatlink,
-    .lm-sidebar-history-all,
     .lm-header-link,
     .fu-btn,
     .fu-iconbtn,
@@ -23,12 +21,25 @@
     .fu-navtab,
     .fu-row--clickable,
     [data-slot="chat-row"],
-    [data-slot="drawer-row"]
+    [data-slot="drawer-row"],
+    [data-slot="tool-tile"]
   ) {
   transition-property: background-color, border-color, color, opacity, box-shadow, scale;
   transition-duration: 150ms;
   transition-timing-function: ease-out;
   -webkit-tap-highlight-color: transparent;
+}
+
+/* Buttons are pressed in quickly and released on the shared `lively` spring
+ * (ADR-0013); the scale entry is the sixth in each list above. */
+:is([data-slot="button"], .fu-btn, [data-slot="tool-tile"]) {
+  transition-duration: 150ms, 150ms, 150ms, 150ms, 150ms, var(--motion-spring-lively-dur, 150ms);
+  transition-timing-function: ease-out, ease-out, ease-out, ease-out, ease-out,
+    var(--motion-spring-lively, ease-out);
+}
+:is([data-slot="button"], .fu-btn, [data-slot="tool-tile"]):active {
+  transition-duration: 150ms, 150ms, 150ms, 150ms, 150ms, 80ms;
+  transition-timing-function: ease-out;
 }
 
 /* Controls: buttons, tabs, chips. */
@@ -41,15 +52,15 @@
     .fu-btn,
     .fu-iconbtn,
     .fu-tab,
-    .fu-navtab
+    .fu-navtab,
+    [data-slot="tool-tile"]
   ):not(:disabled, [aria-disabled="true"]):active {
-  scale: 0.96;
+  scale: var(--motion-press-scale, 0.96);
 }
 
 /* Wide rows and cards move less, so the press reads without the row jumping. */
 :is(
     .lm-navlink,
-    .lm-chatlink,
     .lm-workspace-button,
     .fu-row--clickable,
     [data-slot="chat-row"],
@@ -59,7 +70,7 @@
     [role="option"],
     [aria-label="Suggested prompts"] button
   ):not(:disabled, [aria-disabled="true"]):active {
-  scale: 0.99;
+  scale: var(--motion-press-scale-row, 0.99);
 }
 
 /* Tabs: the open tab's rule fades across (its colour transitions, above) and the

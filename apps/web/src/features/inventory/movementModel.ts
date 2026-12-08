@@ -21,6 +21,7 @@ import {
 } from "./decimal";
 import type { BalanceReading } from "./movementData";
 import type { MovementResult } from "./stockApi";
+import { formatAmount } from "@finops/api-client";
 
 /** Quantity text: a positive number with at most eight decimals. */
 export function parseQuantity(text: string): Dec | null {
@@ -158,9 +159,9 @@ export function outflowShortfall(reading: BalanceReading, qty: Dec, unit: string
     : "None of this stock is available to take out.";
 }
 
-/** Money as the server writes it: four decimals, plus a sign for a change. */
-export function signedMoney(value: Dec): string {
-  const text = formatMoney(value);
+/** An exact money value as the screen shows it, plus a sign for a change. */
+export function signedMoney(value: Dec, currency: string | null = null): string {
+  const text = formatAmount(formatMoney(value), currency);
   return sign(value) > 0 ? `+${text}` : text;
 }
 
@@ -171,9 +172,14 @@ export function signedQty(value: Dec): string {
 }
 
 /** One sentence from the server's own result, shown once a movement is done. */
-export function resultSentence(done: string, unit: string, result: MovementResult): string {
+export function resultSentence(
+  done: string,
+  unit: string,
+  result: MovementResult,
+  currency: string | null = null,
+): string {
   const quantity = parseDec(result.quantity, QTY_SCALE);
   const value = parseDec(result.value, MONEY_SCALE);
   if (!quantity || !value) return `${done}.`;
-  return `${done}. On hand is now ${formatQty(quantity)} ${unit}, worth ${formatMoney(value)}.`;
+  return `${done}. On hand is now ${formatQty(quantity)} ${unit}, worth ${formatAmount(formatMoney(value), currency)}.`;
 }

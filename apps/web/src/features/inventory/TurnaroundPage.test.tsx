@@ -249,24 +249,21 @@ function mount() {
   );
 }
 
-const openTab = (name: string) => userEvent.click(screen.getByRole("tab", { name }));
+const openTab = (name: string) => userEvent.click(screen.getByRole("radio", { name }));
 
 describe("TurnaroundPage", () => {
   it("opens on what to reorder, one report at a time, each figure in words", async () => {
     mount();
     expect(screen.getByRole("status", { name: "Loading the reorder list" })).toBeTruthy();
-    // One report is open; the others are a tab away, not on the page.
-    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+    // One report is open; the others are a tile away, not on the page.
+    expect(screen.getAllByRole("radio").map((tile) => tile.textContent)).toEqual([
       "Needs reordering",
       "Stock turns",
       "Order to delivery",
       "Purchase order to receipt",
       "Stock by age",
     ]);
-    expect(screen.getByRole("tab", { name: "Needs reordering" })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
+    expect(screen.getByRole("radio", { name: "Needs reordering" })).toBeChecked();
     expect(screen.queryByRole("status", { name: "Loading stock turns" })).toBeNull();
     expect(screen.queryByRole("status", { name: "Loading stock by age" })).toBeNull();
 
@@ -280,7 +277,7 @@ describe("TurnaroundPage", () => {
       within(list).getByText("12 on hand, less 2 reserved, less 4 promised to customers."),
     ).toBeTruthy();
     expect(
-      within(list).getByText(/Acme Supplies · approved price 12\.5000 EUR · lead time 7 days/),
+      within(list).getByText(/Acme Supplies · approved price €12\.50 · lead time 7 days/),
     ).toBeTruthy();
     expect(screen.queryByText("0.32")).toBeNull();
 
@@ -288,8 +285,8 @@ describe("TurnaroundPage", () => {
     await openTab("Stock turns");
     expect(await screen.findByText("0.32")).toBeTruthy();
     expect(screen.getByText("93.5 days")).toBeTruthy();
-    expect(screen.getByText("300.0000")).toBeTruthy();
-    expect(screen.getByText("935.0000")).toBeTruthy();
+    expect(screen.getByText("300.00")).toBeTruthy();
+    expect(screen.getByText("935.00")).toBeTruthy();
     expect(screen.getByText("2026-06-01 to 2026-06-30")).toBeTruthy();
     expect(screen.queryByRole("list", { name: "Items to reorder" })).toBeNull();
 
@@ -310,7 +307,7 @@ describe("TurnaroundPage", () => {
     await openTab("Stock by age");
     const byAge = await screen.findByRole("list", { name: "Stock by age" });
     expect(within(byAge).getByText(/60 EA worth/)).toBeTruthy();
-    expect(screen.getAllByText("400.0000").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("400.00").length).toBeGreaterThan(0);
 
     // Names and codes only: no id reaches the page.
     expect(document.body.textContent).not.toMatch(/11111111|22222222|33333333|eeeeeeee/);
@@ -389,7 +386,8 @@ describe("TurnaroundPage", () => {
     expect(screen.getByRole("button", { name: "Set a reorder rule" })).toBeTruthy();
     await openTab("Stock turns");
     expect(await screen.findAllByText("Not enough activity")).toHaveLength(2);
-    expect(screen.queryByText("0.00")).toBeNull();
+    // The only zeros are the two money figures: neither measure reads as zero.
+    expect(screen.getAllByText("0.00")).toHaveLength(2);
     await openTab("Order to delivery");
     expect(await screen.findByText("No completed sales lines.")).toBeTruthy();
     await openTab("Purchase order to receipt");

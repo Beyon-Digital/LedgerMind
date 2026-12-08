@@ -4,6 +4,8 @@
 //! and nothing uses a binary float: quantities and money are `BigInt` decimals
 //! that follow the server's rounding (money to four places, halves to even).
 
+import type { IconName } from "@finops/icons";
+
 import type { PickerItem } from "@finops/ui/primitives";
 
 import {
@@ -13,7 +15,6 @@ import {
   add,
   compare,
   formatMoney,
-  formatQty,
   inboundValue,
   parseDec,
   sign,
@@ -187,6 +188,29 @@ const EVENTS: Record<string, string> = {
   COMMIT_RETRIED: "Budget check run again",
 };
 
+const EVENT_ICONS: Record<string, IconName> = {
+  CREATED: "plus",
+  SUBMITTED: "send",
+  APPROVED: "check",
+  REJECTED: "close",
+  RECEIPT_POSTED: "inbox",
+  RETURN_POSTED: "back",
+  RECEIVED: "package",
+  CLOSED: "success",
+  CANCELLED: "close",
+  BILLED: "receipt",
+  PAID: "payments",
+  TOLERANCE_FLAGGED: "warning",
+  TOLERANCE_RESOLVED: "check",
+  BUDGET_DENIED: "warning",
+  COMMIT_RETRIED: "refresh",
+};
+
+/** The picture beside a history line. */
+export function eventIcon(kind: string): IconName {
+  return EVENT_ICONS[kind] ?? "clock";
+}
+
 export function eventLabel(kind: string): string {
   return EVENTS[kind] ?? "Updated";
 }
@@ -196,18 +220,6 @@ export function eventLabel(kind: string): string {
 export function orderName(order: Pick<PurchaseOrderRow, "po_ref" | "vendor_name">): string {
   if (order.po_ref) return `order ${order.po_ref}`;
   return order.vendor_name ? `order to ${order.vendor_name}` : "this order";
-}
-
-/** A unit price as a person reads it: every digit the server holds, with at
- * least two decimal places (`12` reads `12.00`, `2.5` reads `2.50`). Nothing is
- * rounded. */
-export function priceText(value: string): string {
-  const parsed = parseDec(value, 12);
-  if (!parsed) return value;
-  const text = formatQty(parsed);
-  const places = text.includes(".") ? (text.split(".")[1] ?? "").length : 0;
-  if (places >= 2) return text;
-  return `${text}${places === 0 ? "." : ""}${"0".repeat(2 - places)}`;
 }
 
 // ---------------------------------------------------------------------------

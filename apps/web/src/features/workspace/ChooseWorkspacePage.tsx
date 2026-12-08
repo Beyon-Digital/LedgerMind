@@ -5,17 +5,18 @@
 import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ChevronRight, LogOut, Plus } from "lucide-react";
-import { Button, InlineError, Skeleton } from "@finops/ui/primitives";
+import { Button, IconChip, InlineError, Skeleton } from "@finops/ui/primitives";
 
 import { accountingApi } from "../../lib/accounting-api";
 import { selectWorkspace } from "../../lib/active-workspace";
 import { signOut } from "../../lib/auth";
 import { workspaceKeys } from "../../lib/query";
+import { initialsOf } from "../settings/team-roles";
 import { historyDepth, navigate, replace } from "../../lib/router";
 
 function open(tenantId: string): void {
   selectWorkspace(tenantId);
-  replace("/app/ask");
+  replace("/app/home");
 }
 
 export function ChooseWorkspacePage(): React.JSX.Element {
@@ -73,10 +74,14 @@ export function ChooseWorkspacePage(): React.JSX.Element {
                 <li key={mapping.tenant_id} className="border-b border-border">
                   <Button
                     variant="ghost"
-                    className="h-11 w-full justify-between"
+                    className="h-12 w-full justify-start gap-3"
                     onClick={() => open(mapping.tenant_id)}
                   >
-                    <span className="truncate">
+                    <IconChip
+                      initials={initialsOf(mapping.label ?? mapping.name ?? mapping.tenant_id)}
+                      size="sm"
+                    />
+                    <span className="min-w-0 flex-1 truncate text-left">
                       {mapping.label ?? mapping.name ?? mapping.tenant_id}
                     </span>
                     <ChevronRight aria-hidden="true" />

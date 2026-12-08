@@ -7,17 +7,23 @@
 import React, { useMemo, useState } from "react";
 import { View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
+import Animated, { FadeOut } from "react-native-reanimated";
 import {
   Badge,
   Button,
   CardShell,
+  CopilotApprovalCard,
   EmptyState,
   Kv,
   NText,
   Notice,
   ReadableChange,
   RowSkeleton,
+  haptic,
+  useReducedMotion,
   useTheme,
+  type ApprovalDecision,
+  IconChip,
 } from "@finops/ui-native";
 import { readableView, type CopilotRunEvent } from "@finops/api-client";
 
@@ -74,23 +80,32 @@ export function AskProposalScreen(): React.JSX.Element {
   const run = useCopilotRun(runId ?? null);
   const stream = useRunEvents(runId ?? null);
   const { approve, reject } = useResolveProposal(runId ?? null);
+  const reduced = useReducedMotion();
   const [decisionError, setDecisionError] = useState<string | null>(null);
-  const pending = useMemo(
+  const waiting = useMemo(
     () => pendingProposal(stream.events),
     [stream.events],
   );
+  /** Once decided, the proposal stays on screen as the outcome: the event
+   * stream drops it from the waiting list the moment the decision lands. */
+  const [decision, setDecision] = useState<{
+    verdict: ApprovalDecision;
+    proposal: NonNullable<ReturnType<typeof pendingProposal>>;
+  } | null>(null);
+  const pending = decision?.proposal ?? waiting;
   const readable = useMemo(
     () => readableView(pending?.preview ?? null),
     [pending],
   );
 
   return (
-    <ScreenShell title="Approve proposal" scroll>
+    <ScreenShell route="/ask" title="Approve proposal" scroll>
       {!runId ? (
         <CardShell>
           <EmptyState
+            icon="sparkles"
             title="No run selected"
-            body="Proposals open here from an Ask run waiting on approval."
+            body="Proposals open here from a Copilot run waiting on approval."
           />
         </CardShell>
       ) : run.isLoading ? (
@@ -103,6 +118,7 @@ export function AskProposalScreen(): React.JSX.Element {
             </Notice>
           ) : null}
           <CardShell
+            icon="sparkles"
             title={readable?.headline ?? pending.tool}
             subtitle="Staged — it does not run until you approve it."
           >
@@ -118,49 +134,68 @@ export function AskProposalScreen(): React.JSX.Element {
               />
             </View>
           </CardShell>
-          <View style={{ flexDirection: "row", gap: 10 }}>
-            <View style={{ flex: 1 }}>
-              <Button
-                variant="danger"
-                block
-                loading={reject.isPending}
-                disabled={approve.isPending || reject.isPending}
-                onPress={() => {
-                  setDecisionError(null);
-                  reject.mutate(pending.proposalId, {
-                    onError: (e) =>
-                      setDecisionError(
-                        e instanceof Error ? e.message : "Reject failed.",
-                      ),
-                  });
-                }}
-              >
-                Reject
-              </Button>
-            </View>
-            <View style={{ flex: 1 }}>
-              <Button
-                block
-                loading={approve.isPending}
-                disabled={approve.isPending || reject.isPending}
-                onPress={() => {
-                  setDecisionError(null);
-                  approve.mutate(pending.proposalId, {
-                    onError: (e) =>
-                      setDecisionError(
-                        e instanceof Error ? e.message : "Approve failed.",
-                      ),
-                  });
-                }}
-              >
-                Approve & run
-              </Button>
-            </View>
-          </View>
+          {decision ? (
+            <CopilotApprovalCard
+              title={readable?.headline ?? pending.tool}
+              decided={decision.verdict}
+            />
+          ) : (
+            <Animated.View
+              exiting={reduced ? undefined : FadeOut.duration(120)}
+              style={{ flexDirection: "row", gap: 10 }}
+            >
+              <View style={{ flex: 1 }}>
+                <Button
+                  variant="danger"
+                  block
+                  loading={reject.isPending}
+                  disabled={approve.isPending || reject.isPending}
+                  onPress={() => {
+                    setDecisionError(null);
+                    reject.mutate(pending.proposalId, {
+                      onSuccess: () => {
+                        haptic.light();
+                        setDecision({ verdict: "rejected", proposal: pending });
+                      },
+                      onError: (e) =>
+                        setDecisionError(
+                          e instanceof Error ? e.message : "Reject failed.",
+                        ),
+                    });
+                  }}
+                >
+                  Reject
+                </Button>
+              </View>
+              <View style={{ flex: 1 }}>
+                <Button
+                  block
+                  loading={approve.isPending}
+                  disabled={approve.isPending || reject.isPending}
+                  onPress={() => {
+                    setDecisionError(null);
+                    approve.mutate(pending.proposalId, {
+                      onSuccess: () => {
+                        haptic.success();
+                        setDecision({ verdict: "approved", proposal: pending });
+                      },
+                      onError: (e) =>
+                        setDecisionError(
+                          e instanceof Error ? e.message : "Approve failed.",
+                        ),
+                    });
+                  }}
+                >
+                  Approve & run
+                </Button>
+              </View>
+            </Animated.View>
+          )}
         </View>
       ) : (
         <CardShell>
           <EmptyState
+            icon="sparkles"
             title={
               run.data?.run.status === "cancelled"
                 ? "Run cancelled"
@@ -192,9 +227,21 @@ export function AskResultScreen(): React.JSX.Element {
   const done = status !== null && TERMINAL_RUN_STATUSES.has(status);
 
   return (
-    <ScreenShell title="Result" scroll>
+    <ScreenShell route="/ask" title="Result" scroll>
       <CardShell>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+          <IconChip
+            icon={
+              status === "completed"
+                ? "success"
+                : status === "failed"
+                  ? "error"
+                  : status === "cancelled"
+                    ? "close"
+                    : "clock"
+            }
+            tone={status === "failed" ? "danger" : "accent"}
+          />
           <NText variant="headingSm" color={colors.textPrimary}>
             {status === "completed"
               ? "Done"
@@ -233,7 +280,7 @@ export function AskResultScreen(): React.JSX.Element {
           style={{ marginTop: 12, alignSelf: "flex-start" }}
           onPress={() => router.back()}
         >
-          Back to Ask
+          Back to Copilot
         </Button>
       </CardShell>
     </ScreenShell>
@@ -246,9 +293,10 @@ export function AskCancelledScreen(): React.JSX.Element {
   const run = useCopilotRun(runId ?? null);
 
   return (
-    <ScreenShell title="Cancelled" scroll>
+    <ScreenShell route="/ask" title="Cancelled" scroll>
       <CardShell>
         <EmptyState
+          icon="close"
           title="Nothing was written"
           body={
             run.data?.run.status === "cancelled"
@@ -257,7 +305,7 @@ export function AskCancelledScreen(): React.JSX.Element {
           }
           action={
             <Button size="sm" variant="secondary" onPress={() => router.back()}>
-              Back to Ask
+              Back to Copilot
             </Button>
           }
         />

@@ -8,23 +8,21 @@ import { useQuery } from "@tanstack/react-query";
 import { PageHeader } from "@finops/ui";
 import {
   Button,
+  ChoiceTiles,
   Disclosure,
   EntityPicker,
   Field,
   InlineError,
   Select,
   Skeleton,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
+  type ChoiceOption,
 } from "@finops/ui/primitives";
 
-import { displayMoney } from "../../lib/finance";
 import { stale } from "../../lib/query";
 import { queryError } from "../../lib/ui-hooks";
 import { AgingSection } from "./AgingSection";
 import { CycleSection } from "./CycleSection";
+import { IconFact } from "./IconFact";
 import { searchItemChoices, type ItemChoice } from "./items";
 import { ReorderList } from "./ReorderList";
 import {
@@ -39,43 +37,50 @@ import {
 } from "./turnaroundApi";
 import { PERIODS, daysOnHandText, periodRange, turnsText, type Period } from "./turnaroundModel";
 import { useWarehouseNames } from "./warehouses";
+import { useBaseCurrency } from "../../lib/base-currency";
+import { formatAmount } from "@finops/api-client";
 
 export const TURNAROUND_PATH = "/app/tools/inventory/turnaround";
 
 const ALL = "__all__";
 
 /** The five reads, one open at a time. */
-const REPORTS = [
-  { value: "reorder", label: "Needs reordering" },
-  { value: "turns", label: "Stock turns" },
-  { value: "orders", label: "Order to delivery" },
-  { value: "purchases", label: "Purchase order to receipt" },
-  { value: "age", label: "Stock by age" },
-] as const;
+type Report = "reorder" | "turns" | "orders" | "purchases" | "age";
+
+const REPORTS: ReadonlyArray<ChoiceOption<Report>> = [
+  { value: "reorder", label: "Needs reordering", icon: "procurement" },
+  { value: "turns", label: "Stock turns", icon: "refresh" },
+  { value: "orders", label: "Order to delivery", icon: "send" },
+  { value: "purchases", label: "Purchase order to receipt", icon: "inbox" },
+  { value: "age", label: "Stock by age", icon: "clock" },
+];
 
 function Measure({
+  icon,
   label,
   value,
   muted,
 }: {
+  icon: React.ComponentProps<typeof IconFact>["icon"];
   label: string;
   value: string;
   muted?: boolean;
 }): React.JSX.Element {
   return (
-    <div className="flex flex-col gap-1">
-      <dt className="text-sm text-text-2">{label}</dt>
-      <dd
-        className={`m-0 text-xl font-semibold tabular-nums ${muted ? "text-text-2" : "text-text"}`}
-      >
-        {value}
-      </dd>
-    </div>
+    <IconFact
+      icon={icon}
+      label={label}
+      valueClassName={`text-xl font-semibold tabular-nums ${muted ? "text-text-2" : "text-text"}`}
+    >
+      {value}
+    </IconFact>
   );
 }
 
 export function TurnaroundPage(): React.JSX.Element {
+  const base = useBaseCurrency();
   const [today] = useState(() => new Date());
+  const [report, setReport] = useState<Report>("reorder");
   const [period, setPeriod] = useState<Period>("30");
   const [warehouse, setWarehouse] = useState<string>(ALL);
   const [item, setItem] = useState<ItemChoice | null>(null);
@@ -175,55 +180,74 @@ export function TurnaroundPage(): React.JSX.Element {
           </div>
         </Disclosure>
 
-        <Tabs defaultValue="reorder" className="flex flex-col gap-6">
-          <TabsList aria-label="Turnaround reports" className="overflow-x-auto">
-            {REPORTS.map((report) => (
-              <TabsTrigger key={report.value} value={report.value}>
-                {report.label}
-              </TabsTrigger>
-            ))}
-          </TabsList>
+        <ChoiceTiles<Report>
+          layout="bar"
+          label="Turnaround reports"
+          value={report}
+          onChange={setReport}
+          options={REPORTS}
+        />
 
-          <TabsContent value="reorder">
+        <section
+          aria-label={REPORTS.find((r) => r.value === report)?.label}
+          className="flex flex-col gap-4"
+        >
+          {report === "reorder" ? (
             <ReorderList
               data={suggestions.data}
               loading={suggestions.isPending}
               error={suggestions.error}
               onRetry={() => void suggestions.refetch()}
             />
-          </TabsContent>
+          ) : null}
 
-          <TabsContent value="turns">
-            {f ? <p className="m-0 text-sm text-text-2">{`${f.from} to ${f.to}`}</p> : null}
-            {figures.isPending ? (
-              <div role="status" aria-label="Loading stock turns" className="flex flex-col gap-2">
-                <Skeleton className="h-6 w-full" />
-                <Skeleton className="h-6 w-full" />
-              </div>
-            ) : figures.error ? (
-              <InlineError
-                message={`Stock turns could not be loaded. ${queryError(figures.error)}`}
-                action={
-                  <Button size="compact" onClick={() => void figures.refetch()}>
-                    Try again
-                  </Button>
-                }
-              />
-            ) : f ? (
-              <dl className="m-0 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                <Measure label="Stock turns" value={turnsText(f.turns)} muted={f.turns === null} />
-                <Measure
-                  label="Days on hand"
-                  value={daysOnHandText(f.days_on_hand)}
-                  muted={f.days_on_hand === null}
+          {report === "turns" ? (
+            <>
+              {f ? <p className="m-0 text-sm text-text-2">{`${f.from} to ${f.to}`}</p> : null}
+              {figures.isPending ? (
+                <div role="status" aria-label="Loading stock turns" className="flex flex-col gap-2">
+                  <Skeleton className="h-6 w-full" />
+                  <Skeleton className="h-6 w-full" />
+                </div>
+              ) : figures.error ? (
+                <InlineError
+                  message={`Stock turns could not be loaded. ${queryError(figures.error)}`}
+                  action={
+                    <Button size="compact" onClick={() => void figures.refetch()}>
+                      Try again
+                    </Button>
+                  }
                 />
-                <Measure label="Cost of goods sold" value={displayMoney(f.cogs)} />
-                <Measure label="Average stock value" value={displayMoney(f.average_value)} />
-              </dl>
-            ) : null}
-          </TabsContent>
+              ) : f ? (
+                <dl className="m-0 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  <Measure
+                    icon="refresh"
+                    label="Stock turns"
+                    value={turnsText(f.turns)}
+                    muted={f.turns === null}
+                  />
+                  <Measure
+                    icon="calendar"
+                    label="Days on hand"
+                    value={daysOnHandText(f.days_on_hand)}
+                    muted={f.days_on_hand === null}
+                  />
+                  <Measure
+                    icon="money-out"
+                    label="Cost of goods sold"
+                    value={formatAmount(f.cogs, base)}
+                  />
+                  <Measure
+                    icon="inventory"
+                    label="Average stock value"
+                    value={formatAmount(f.average_value, base)}
+                  />
+                </dl>
+              ) : null}
+            </>
+          ) : null}
 
-          <TabsContent value="orders">
+          {report === "orders" ? (
             <CycleSection
               label="Order to delivery"
               data={orderCycle.data}
@@ -233,9 +257,9 @@ export function TurnaroundPage(): React.JSX.Element {
               withLead={false}
               emptyMessage="No completed sales lines."
             />
-          </TabsContent>
+          ) : null}
 
-          <TabsContent value="purchases">
+          {report === "purchases" ? (
             <CycleSection
               label="Purchase order to receipt"
               data={poCycle.data}
@@ -245,17 +269,17 @@ export function TurnaroundPage(): React.JSX.Element {
               withLead
               emptyMessage="No completed purchase lines."
             />
-          </TabsContent>
+          ) : null}
 
-          <TabsContent value="age">
+          {report === "age" ? (
             <AgingSection
               data={aging.data}
               loading={aging.isPending}
               error={aging.error}
               onRetry={() => void aging.refetch()}
             />
-          </TabsContent>
-        </Tabs>
+          ) : null}
+        </section>
       </div>
     </div>
   );

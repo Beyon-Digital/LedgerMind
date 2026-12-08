@@ -4,9 +4,10 @@ import {
   type GstAdvance,
   type GstDraft,
   type GstRecord,
+  formatMoney,
 } from "@finops/api-client";
 import { Plus } from "lucide-react";
-import { Button, FilePicker } from "@finops/ui/primitives";
+import { Button, FilePicker, IconChip, SectionTitle } from "@finops/ui/primitives";
 import { accountingApi } from "../../lib/accounting-api";
 import { queryError } from "../../lib/ui-hooks";
 import { SourceReview } from "./SourceReview";
@@ -115,10 +116,13 @@ export function GstAdvanceEditor({
   }
   return (
     <section aria-label="Check advances">
-      <h3>Check advances received</h3>
+      <SectionTitle as="h3" icon="money-in">
+        Check advances received
+      </SectionTitle>
       {advances.map((a, i) => (
         <details className="lm-gst-record" key={i}>
           <summary>
+            <IconChip icon="money-in" size="sm" className="mr-2 align-middle" />
             Advance {i + 1} · {a.counterparty || "Client details needed"} ·{" "}
             {a.reviewed ? "Reviewed" : "Needs review"}
             {a.excluded ? " · Excluded" : ""}
@@ -361,7 +365,10 @@ export function GstAdvanceSummary({ draft }: { draft: GstDraft }): React.JSX.Ele
   if (!review || review.rows.length === 0) return null;
   return (
     <section>
-      <h4>Advances received</h4>
+      <h4 className="flex items-center gap-2">
+        <IconChip icon="money-in" size="sm" />
+        Advances received
+      </h4>
       <p>
         {review.included} included in advance schedules · {review.needs_review} need review ·{" "}
         {review.linked_invoices} covered by linked invoices
@@ -376,7 +383,7 @@ export function GstAdvanceSummary({ draft }: { draft: GstDraft }): React.JSX.Ele
               {Object.entries(row.totals).map(([field, amount]) => (
                 <div key={field}>
                   <dt>{field.replaceAll("_", " ").toUpperCase()}</dt>
-                  <dd>₹{amount}</dd>
+                  <dd className="whitespace-nowrap tabular-nums">{formatMoney(amount, "INR")}</dd>
                 </div>
               ))}
             </dl>

@@ -147,7 +147,7 @@ describe("AI activity on the phone", () => {
     ]);
     mount();
     await screen.findByText("Post a journal of 1200.0000 INR");
-    expect(screen.getAllByText("INR 1200.0000").length).toBe(2);
+    expect(screen.getAllByText("₹1,200.00").length).toBe(2);
     expect(screen.getByText("Done on its own")).toBeTruthy();
     expect(screen.getByText("Held and waiting")).toBeTruthy();
     expect(screen.getByText("Changed without review")).toBeTruthy();

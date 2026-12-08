@@ -1,22 +1,25 @@
 import { useState } from "react";
 
 import { Button } from "@astryxdesign/core/Button";
-import { Heading } from "@astryxdesign/core/Heading";
+import { Icon } from "@astryxdesign/core/Icon";
 import { Link } from "@astryxdesign/core/Link";
 import { MetadataList, MetadataListItem } from "@astryxdesign/core/MetadataList";
 import { VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
+import { Activity, Building2, CalendarDays, Hash, UserCheck, UserX } from "lucide-react";
 
 import { ActionDialog } from "@/components/ActionDialog";
 import { DataTable } from "@/components/DataTable";
 import { EmptyBlock, ErrorNotice, PanelSkeleton } from "@/components/Feedback";
 import { PageHeader } from "@/components/PageHeader";
 import { StatusBadge } from "@/components/StatusBadge";
+import { NameCell, SectionTitle } from "@/components/Visual";
 import { useTouchSize } from "@/lib/breakpoint";
 import { formatDateTime } from "@/lib/format";
 import { useUser, useUserStatusChange } from "@/lib/queries";
 import type { UserDetail } from "@/lib/types";
 
+import { RoleBadge } from "./RoleBadge";
 import { UserCreditsSection } from "./UserCredits";
 import { userName } from "./UsersPage";
 
@@ -66,6 +69,7 @@ function UserDetailBody({ user }: { user: UserDetail }) {
               label="Deactivate user"
               variant="secondary"
               size={touch}
+              icon={<UserX aria-hidden="true" />}
               onClick={() => setDialog("deactivate")}
             />
           ) : (
@@ -73,6 +77,7 @@ function UserDetailBody({ user }: { user: UserDetail }) {
               label="Activate user"
               variant="primary"
               size={touch}
+              icon={<UserCheck aria-hidden="true" />}
               onClick={() => setDialog("activate")}
             />
           )
@@ -83,22 +88,31 @@ function UserDetailBody({ user }: { user: UserDetail }) {
         columns={touch === "lg" ? "single" : "multi"}
         aria-label="User details"
       >
-        <MetadataListItem label="Status">
+        <MetadataListItem label="Status" icon={<Icon icon={Activity} size="sm" />}>
           {<StatusBadge status={user.is_active ? "ACTIVE" : "INACTIVE"} />}
         </MetadataListItem>
-        <MetadataListItem label="Tenants">{String(user.tenant_count)}</MetadataListItem>
-        <MetadataListItem label="Created">{formatDateTime(user.created_at)}</MetadataListItem>
-        <MetadataListItem label="User ID">{<Text type="code">{user.id}</Text>}</MetadataListItem>
+        <MetadataListItem label="Tenants" icon={<Icon icon={Building2} size="sm" />}>
+          {String(user.tenant_count)}
+        </MetadataListItem>
+        <MetadataListItem label="Created" icon={<Icon icon={CalendarDays} size="sm" />}>
+          {formatDateTime(user.created_at)}
+        </MetadataListItem>
+        <MetadataListItem label="User ID" icon={<Icon icon={Hash} size="sm" />}>
+          {<Text type="code">{user.id}</Text>}
+        </MetadataListItem>
       </MetadataList>
 
       <UserCreditsSection userId={user.id} userLabel={userName(user)} />
 
       <VStack gap={3} as="section" aria-labelledby="user-memberships-heading">
-        <Heading level={2} id="user-memberships-heading">
+        <SectionTitle icon={Building2} id="user-memberships-heading">
           Memberships
-        </Heading>
+        </SectionTitle>
         {user.memberships.length === 0 ? (
-          <EmptyBlock title="This user belongs to no tenants." />
+          <EmptyBlock
+            title="This user belongs to no tenants."
+            icon={<Building2 aria-hidden="true" />}
+          />
         ) : (
           <DataTable
             label="User memberships"
@@ -115,19 +129,25 @@ function UserDetailBody({ user }: { user: UserDetail }) {
                 header: "Tenant",
                 card: "title",
                 render: (membership) => (
-                  <Link
-                    href={`/tenants/${encodeURIComponent(membership.tenant_id)}`}
-                    color="accent"
-                  >
-                    {membership.tenant_name}
-                  </Link>
+                  <NameCell name={membership.tenant_name}>
+                    <Link
+                      href={`/tenants/${encodeURIComponent(membership.tenant_id)}`}
+                      color="accent"
+                    >
+                      {membership.tenant_name}
+                    </Link>
+                  </NameCell>
                 ),
-                cardRender: (membership) => <Text weight="medium">{membership.tenant_name}</Text>,
+                cardRender: (membership) => (
+                  <NameCell name={membership.tenant_name}>
+                    <Text weight="medium">{membership.tenant_name}</Text>
+                  </NameCell>
+                ),
               },
               {
                 key: "role",
                 header: "Role",
-                render: (membership) => <Text>{membership.role}</Text>,
+                render: (membership) => <RoleBadge role={membership.role} />,
               },
               {
                 key: "granted_scopes",

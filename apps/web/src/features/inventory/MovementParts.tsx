@@ -281,7 +281,9 @@ export function PreviewPanel({
         {rows.map((row) => (
           <div key={row.label} className="flex flex-wrap items-baseline justify-between gap-x-4">
             <dt className="text-sm text-text-2">{row.label}</dt>
-            <dd className="m-0 text-sm font-medium tabular-nums text-text">{row.value}</dd>
+            <dd className="m-0 text-sm font-medium whitespace-nowrap tabular-nums text-text">
+              {row.value}
+            </dd>
           </div>
         ))}
       </dl>

@@ -90,22 +90,6 @@ export function todayIsoDate(now: Date = new Date()): string {
   return now.toISOString().slice(0, 10);
 }
 
-/** Currency display prefix — a symbol for the majors, the ISO code
- * otherwise ("USD "/"AED "). Rendering only; the wire value stays a code. */
-const CURRENCY_SYMBOLS: Record<string, string> = {
-  INR: "₹",
-  USD: "$",
-  EUR: "€",
-  GBP: "£",
-  JPY: "¥",
-};
-
-export function currencySymbol(currency: string | null | undefined): string {
-  const code = (currency ?? "").toUpperCase();
-  if (!code) return "";
-  return CURRENCY_SYMBOLS[code] ?? `${code} `;
-}
-
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 export function isIsoDate(v: string): boolean {
   return ISO_DATE.test(v.trim());
@@ -164,11 +148,11 @@ export function validateReceiptInput(input: {
   }
   if (isZeroMoney(input.amount.trim())) return "Amount must be greater than zero.";
   if (!input.source_ref.trim()) {
-    return "A receipt reference is required (e.g. the bank/reference number).";
+    return "A payment reference is required (e.g. the bank/reference number).";
   }
   if (!input.funding_account_id) return "Choose the account the money was received into.";
   if (!input.accounting_date.trim() || !isIsoDate(input.accounting_date)) {
-    return "Receipt date must be YYYY-MM-DD.";
+    return "Payment date must be YYYY-MM-DD.";
   }
   return null;
 }

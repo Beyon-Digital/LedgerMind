@@ -1,6 +1,7 @@
 //! One table shape for every report. The screen renders it and the CSV export
-//! reads it, so what is exported is exactly what is shown. Money cells hold the
-//! four-decimal text the server sent: nothing here parses or adds amounts.
+//! reads it, so the same rows are exported as shown. Money cells hold the
+//! four-decimal text the server sent: nothing here parses or adds amounts. The
+//! screen writes them in their currency; the export keeps the exact text.
 
 import { displayMoney } from "../../lib/finance";
 import type {
@@ -17,6 +18,8 @@ import { formatDay } from "./period";
 export interface ReportColumn {
   label: string;
   align?: "right";
+  /** Its cells are amounts of money. */
+  money?: true;
 }
 
 /** `section` heads a group, `total` closes one, `note` carries a sentence. */
@@ -30,6 +33,9 @@ export interface ReportRow {
 export interface ReportTable {
   columns: ReportColumn[];
   rows: ReportRow[];
+  /** The column naming each row's currency; without one, amounts are in the
+   * books' currency. */
+  currencyColumn?: number;
 }
 
 const money = displayMoney;
@@ -62,7 +68,7 @@ function sectionRows(section: StatementSection): ReportRow[] {
 const STATEMENT_COLUMNS: ReportColumn[] = [
   { label: "Account" },
   { label: "Name" },
-  { label: "Amount", align: "right" },
+  { label: "Amount", align: "right", money: true },
 ];
 
 export function incomeTable(data: IncomeStatement): ReportTable | null {
@@ -115,9 +121,9 @@ export function trialTable(data: TrialBalance): ReportTable | null {
     columns: [
       { label: "Account" },
       { label: "Name" },
-      { label: "Debits", align: "right" },
-      { label: "Credits", align: "right" },
-      { label: "Net balance", align: "right" },
+      { label: "Debits", align: "right", money: true },
+      { label: "Credits", align: "right", money: true },
+      { label: "Net balance", align: "right", money: true },
     ],
     rows: [
       ...data.rows.map(
@@ -175,7 +181,9 @@ export function agingTable(
     { label: "Document" },
     { label: "Due date" },
     { label: "Currency" },
-    ...labels.map((label): ReportColumn => ({ label: bucketLabel(label), align: "right" })),
+    ...labels.map(
+      (label): ReportColumn => ({ label: bucketLabel(label), align: "right", money: true }),
+    ),
   ];
   const blanks = (): string[] => labels.map(() => "");
 
@@ -207,7 +215,7 @@ export function agingTable(
       ],
     }),
   );
-  return { columns, rows: [...lines, ...totals] };
+  return { columns, rows: [...lines, ...totals], currencyColumn: 3 };
 }
 
 const LINE_LABELS: Record<string, string> = {
@@ -288,9 +296,10 @@ export function statementTable(pages: readonly StatementPage[]): ReportTable | n
       { label: "Date" },
       { label: "Activity" },
       { label: "Reference" },
-      { label: "Amount", align: "right" },
+      { label: "Amount", align: "right", money: true },
     ],
     rows,
+    currencyColumn: 0,
   };
 }
 
@@ -299,14 +308,15 @@ export function tieOutTable(data: TieOut): ReportTable | null {
   if (data.rows.length === 0 && data.gaps.length === 0) return null;
   const width = 8;
   return {
+    currencyColumn: 2,
     columns: [
       { label: "Side" },
       { label: "Control account" },
       { label: "Currency" },
-      { label: "GL balance", align: "right" },
-      { label: "Subledger", align: "right" },
-      { label: "Held", align: "right" },
-      { label: "Difference", align: "right" },
+      { label: "GL balance", align: "right", money: true },
+      { label: "Subledger", align: "right", money: true },
+      { label: "Held", align: "right", money: true },
+      { label: "Difference", align: "right", money: true },
       { label: "Status" },
     ],
     rows: [
@@ -314,7 +324,7 @@ export function tieOutTable(data: TieOut): ReportTable | null {
         (r): ReportRow => ({
           kind: "line",
           cells: [
-            r.side === "AR" ? "Receivables" : r.side === "AP" ? "Payables" : r.side,
+            r.side === "AR" ? "Invoices" : r.side === "AP" ? "Bills" : r.side,
             r.account_number,
             r.currency,
             money(r.gl_balance),

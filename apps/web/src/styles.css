@@ -566,13 +566,7 @@ button {
    * shell, which a focus change could then scroll into view. */
   overflow-y: auto;
 }
-.lm-sidebar-nav {
-  padding: 0 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: none;
-}
+
 .lm-navlink {
   border: 0;
   background: transparent;
@@ -597,7 +591,6 @@ button {
   flex: 1;
 }
 .lm-navlink:hover,
-.lm-chatlink:hover,
 .lm-actionrow:hover,
 .lm-workspace-add {
   margin-top: 12px;
@@ -609,17 +602,12 @@ button {
   background: var(--lm-surface-selected);
 }
 .lm-navlink:focus-visible,
-.lm-chatlink:focus-visible,
 .lm-actionrow:focus-visible,
 .lm-workspace-button:focus-visible {
   outline: 2px solid var(--lm-border-strong);
   outline-offset: 2px;
 }
-.lm-navlink--active,
-.lm-chatlink--active {
-  background: var(--lm-surface-selected);
-  font-weight: 500;
-}
+
 .lm-sidebar-search {
   width: calc(100% - 20px);
   margin: 0 10px 12px;
@@ -630,73 +618,7 @@ button {
   font-size: 11px;
   color: var(--lm-text-tertiary);
 }
-.lm-chat-history {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 96px;
-  margin: 22px 0 0;
-  overflow: hidden;
-}
-.lm-sidebar-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 16px 3px 22px;
-}
-.lm-sidebar-section-head h2 {
-  font-size: 12px;
-  line-height: 18px;
-  font-weight: 500;
-  color: var(--lm-text-tertiary);
-}
-.lm-chat-history-list {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 0 10px;
-  scrollbar-width: thin;
-}
-.lm-chatlink {
-  display: block;
-  min-height: 36px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--lm-text-primary);
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.lm-sidebar-hint {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  padding: 8px 12px;
-  font-size: 12px;
-  line-height: 19px;
-  color: var(--lm-text-tertiary);
-}
-.lm-sidebar-history-all {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 8px 22px;
-  font-size: 12px;
-  color: var(--lm-text-secondary);
-}
-.lm-sidebar-load {
-  border: 0;
-  background: transparent;
-  font: inherit;
-  font-size: 12px;
-  color: var(--lm-text-secondary);
-  padding: 9px 12px;
-  text-align: left;
-  width: 100%;
-}
+
 .lm-sidebar-foot {
   flex: none;
   /* The workspace switcher and settings stay in reach while the rest scrolls. */
@@ -804,13 +726,7 @@ button {
 .lm-main:focus {
   outline: none;
 }
-.lm-settings-theme {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 8px 12px 16px;
-}
+
 .lm-actionrow {
   width: 100%;
   min-height: 44px;

@@ -1,6 +1,7 @@
-/** Number formatting for report charts and tables. Money arrives as exact decimal
- * strings; Intl formats a decimal string exactly where the engine supports it
- * (and as a number where it does not). */
+/** Number formatting for report charts and tables. Money (a currency is given)
+ * is written by the shared exact-string formatter. Intl is left for what is not
+ * money (credits) and for the compact axis ticks, which are drawing geometry. */
+import { formatMoney } from "@finops/api-client";
 
 export type AmountMode = "full" | "compact";
 
@@ -16,22 +17,12 @@ function formatter(currency: string | null, mode: AmountMode): Intl.NumberFormat
   try {
     let made: Intl.NumberFormat;
     if (currency) {
-      const base = new Intl.NumberFormat(locale, { style: "currency", currency });
-      const digits = base.resolvedOptions().minimumFractionDigits ?? 2;
-      made =
-        mode === "compact"
-          ? new Intl.NumberFormat(locale, {
-              style: "currency",
-              currency,
-              notation: "compact",
-              maximumFractionDigits: 1,
-            })
-          : new Intl.NumberFormat(locale, {
-              style: "currency",
-              currency,
-              minimumFractionDigits: digits,
-              maximumFractionDigits: Math.max(digits, 4),
-            });
+      made = new Intl.NumberFormat(locale, {
+        style: "currency",
+        currency,
+        notation: "compact",
+        maximumFractionDigits: 1,
+      });
     } else {
       made =
         mode === "compact"
@@ -52,6 +43,7 @@ export function formatAmount(
   currency: string | null,
   mode: AmountMode = "full",
 ): string {
+  if (currency && mode === "full") return formatMoney(String(value), currency);
   const format = formatter(currency, mode) ?? formatter(null, mode);
   if (!format) return String(value);
   try {

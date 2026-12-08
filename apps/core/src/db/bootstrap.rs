@@ -152,6 +152,10 @@ pub async fn bootstrap(registry: &DbRegistry) -> Result<BootstrapResult, Persist
     // migration added after a workspace was created reaches it (best effort).
     upgrade_tenant_schemas(registry).await;
 
+    // Step 5 — canonical workspaces get whatever numbering series and posting
+    // accounts they are missing (best effort; nothing of theirs is changed).
+    crate::finance::identity::defaults::sweep(registry).await;
+
     Ok(BootstrapResult {
         success: provisioned.success,
         tenant_id,

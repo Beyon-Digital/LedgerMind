@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -6,6 +6,7 @@ import {
   Text as RNText,
   TextInput as RNTextInput,
   View,
+  type LayoutChangeEvent,
   type PressableProps,
   type StyleProp,
   type TextInputProps,
@@ -15,9 +16,47 @@ import {
 } from "react-native";
 import Svg, { Path } from "react-native-svg";
 import { glyphFor, type IconName } from "@finops/icons";
-import { sizing } from "@finops/design-tokens";
+import {
+  radius as radiusTokens,
+  sizing,
+  type RadiusToken,
+} from "@finops/design-tokens";
+import Animated, {
+  cancelAnimation,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withSequence,
+  withTiming,
+} from "react-native-reanimated";
 
+import { formatMoney } from "@finops/api-client";
+import {
+  PressableScale,
+  effectEasing,
+  haptic,
+  springTo,
+  useReducedMotion,
+} from "./motion";
+import { SuccessMark } from "./success-mark";
 import { useTheme } from "./theme";
+
+/** A slightly darker shade of a hex colour; anything else is returned as is. */
+function darken(color: string, amount: number): string {
+  const match = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color);
+  if (!match) return color;
+  const hex =
+    match[1]!.length === 3
+      ? match[1]!
+          .split("")
+          .map((c) => c + c)
+          .join("")
+      : match[1]!;
+  const channel = (i: number) =>
+    Math.round(parseInt(hex.slice(i * 2, i * 2 + 2), 16) * (1 - amount));
+  const toHex = (n: number) => n.toString(16).padStart(2, "0");
+  return `#${toHex(channel(0))}${toHex(channel(1))}${toHex(channel(2))}`;
+}
 
 type Variant = keyof ReturnType<typeof useTheme>["typography"];
 
@@ -86,14 +125,23 @@ export function NText({
 
 export function MoneyText({
   amount,
+  currency,
   variant = "strong",
   color,
   style,
   ...props
-}: { amount: string } & Omit<NTextProps, "children">): React.JSX.Element {
+}: {
+  amount: string;
+  /** ISO currency code of the amount (`null` while it is unknown). When given,
+   * the amount is written by `formatMoney`; when omitted it is shown as is. */
+  currency?: string | null;
+} & Omit<NTextProps, "children">): React.JSX.Element {
   // Signed zero arrives from the wire for rows that are exactly zero —
   // display the unsigned form (a nonzero sign is preserved verbatim).
-  const display = amount.replace(/^-(?=0+(\.0+)?$)/, "");
+  const display =
+    currency === undefined
+      ? amount.replace(/^-(?=0+(\.0+)?$)/, "")
+      : formatMoney(amount, currency);
   return (
     <NText variant={variant} color={color} style={style} {...props}>
       {display}
@@ -110,7 +158,11 @@ export interface NButtonProps
   size?: ButtonSize;
   icon?: IconName;
   block?: boolean;
+  /** The action is in flight: a spinner replaces the label, the width holds. */
   loading?: boolean;
+  /** The action just finished: a drawn check replaces the label for a moment.
+   * The caller clears it. */
+  succeeded?: boolean;
   style?: StyleProp<ViewStyle>;
   children: React.ReactNode;
 }
@@ -121,12 +173,16 @@ export function Button({
   icon,
   block = false,
   loading = false,
+  succeeded = false,
   disabled,
   style,
   children,
+  accessibilityLabel,
+  onLayout,
   ...props
 }: NButtonProps): React.JSX.Element {
   const { colors } = useTheme();
+  const [idleWidth, setIdleWidth] = useState<number | undefined>();
   const heights: Record<ButtonSize, number> = {
     sm: sizing.controlSm,
     md: sizing.controlMd,
@@ -157,21 +213,44 @@ export function Button({
     danger: {
       bg: colors.dangerDefault,
       fg: colors.textInverse,
-      pressedBg: colors.dangerDefault,
+      pressedBg: darken(colors.dangerDefault, 0.14),
       border: "transparent",
     },
   };
   const p = palette[variant];
   const isDisabled = disabled || loading;
+  const showsMark = succeeded && !loading;
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      // The width of the resting label is what the spinner and the check hold.
+      if (!loading && !succeeded) setIdleWidth(event.nativeEvent.layout.width);
+      onLayout?.(event);
+    },
+    [loading, succeeded, onLayout],
+  );
+  // The label is hidden while the spinner or the check shows; keep the name.
+  const name =
+    accessibilityLabel ??
+    (typeof children === "string" && (loading || succeeded)
+      ? children
+      : undefined);
   return (
-    <Pressable
+    <PressableScale
+      release={variant === "danger" ? "snappy" : "lively"}
       accessibilityRole="button"
-      disabled={isDisabled}
+      accessibilityLabel={name && showsMark ? `${name}, done` : name}
+      accessibilityState={{
+        disabled: Boolean(isDisabled),
+        busy: loading,
+      }}
+      disabled={isDisabled || succeeded}
+      onLayout={handleLayout}
       style={({ pressed }) => [
         styles.button,
         {
           height: heights[size],
           paddingHorizontal: size === "sm" ? 12 : 16,
+          minWidth: loading || succeeded ? idleWidth : undefined,
           backgroundColor: isDisabled
             ? variant === "primary" || variant === "danger"
               ? colors.surfaceSecondary
@@ -183,9 +262,7 @@ export function Button({
           opacity:
             isDisabled && (variant === "secondary" || variant === "ghost")
               ? 0.5
-              : pressed && variant !== "primary"
-                ? 0.88
-                : 1,
+              : 1,
           alignSelf: block ? "stretch" : "flex-start",
         },
         style,
@@ -194,6 +271,8 @@ export function Button({
     >
       {loading ? (
         <ActivityIndicator size="small" color={p.fg} />
+      ) : showsMark ? (
+        <SuccessMark size={22} ring={false} color={p.fg} />
       ) : (
         <>
           {icon ? (
@@ -212,7 +291,7 @@ export function Button({
           </NText>
         </>
       )}
-    </Pressable>
+    </PressableScale>
   );
 }
 
@@ -236,26 +315,26 @@ export function IconButton({
 }: NIconButtonProps): React.JSX.Element {
   const { colors } = useTheme();
   return (
-    <Pressable
+    <PressableScale
       accessibilityRole="button"
       disabled={disabled}
-      style={({ pressed }) => [
+      style={[
         {
           width: size,
           height: size,
-          borderRadius: 12,
+          borderRadius: radiusTokens.sm,
           alignItems: "center",
           justifyContent: "center",
           backgroundColor:
             variant === "ghost" ? "transparent" : colors.surfaceSecondary,
-          opacity: disabled ? 0.5 : pressed ? 0.7 : 1,
+          opacity: disabled ? 0.5 : 1,
         },
         style,
       ]}
       {...props}
     >
       <NIcon name={icon} size={16} color={color ?? colors.textSecondary} />
-    </Pressable>
+    </PressableScale>
   );
 }
 
@@ -379,6 +458,10 @@ export function Avatar({
   );
 }
 
+/** Width the thumb travels: track 44, minus the 2px border and 1px padding on
+ * both sides, minus the 18px thumb. */
+const SWITCH_TRAVEL = 20;
+
 export function NSwitch({
   value,
   onValueChange,
@@ -387,6 +470,14 @@ export function NSwitch({
   onValueChange: (next: boolean) => void;
 }): React.JSX.Element {
   const { colors } = useTheme();
+  const reduced = useReducedMotion();
+  const thumbX = useSharedValue(value ? SWITCH_TRAVEL : 0);
+  useEffect(() => {
+    thumbX.value = springTo(value ? SWITCH_TRAVEL : 0, "lively", reduced);
+  }, [value, reduced, thumbX]);
+  const thumbMotion = useAnimatedStyle(() => ({
+    transform: [{ translateX: thumbX.value }],
+  }));
   /** The off track is outlined in the tertiary text colour and the thumb takes
    * it too, so both clear 3:1 against the page in either theme; the specification's
    * border tones are decorative and do not. The thumb's side carries the state
@@ -396,11 +487,14 @@ export function NSwitch({
     <Pressable
       accessibilityRole="switch"
       accessibilityState={{ checked: value }}
-      onPress={() => onValueChange(!value)}
+      onPress={() => {
+        haptic.selection();
+        onValueChange(!value);
+      }}
       style={{
         width: 44,
         height: 26,
-        borderRadius: 13,
+        borderRadius: radiusTokens.full,
         borderWidth: 2,
         borderColor: track,
         backgroundColor: value ? colors.accentDefault : colors.surfaceSecondary,
@@ -408,17 +502,27 @@ export function NSwitch({
         justifyContent: "center",
       }}
     >
-      <View
-        style={{
-          width: 18,
-          height: 18,
-          borderRadius: 9,
-          backgroundColor: value ? colors.textInverse : colors.textTertiary,
-          alignSelf: value ? "flex-end" : "flex-start",
-        }}
+      <Animated.View
+        style={[
+          {
+            width: 18,
+            height: 18,
+            borderRadius: radiusTokens.full,
+            backgroundColor: value ? colors.textInverse : colors.textTertiary,
+            alignSelf: "flex-start",
+          },
+          thumbMotion,
+        ]}
       />
     </Pressable>
   );
+}
+
+interface SegmentBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 export function Segmented<T extends string>({
@@ -427,12 +531,49 @@ export function Segmented<T extends string>({
   onChange,
   style,
 }: {
-  options: Array<{ value: T; label: string }>;
+  /** With icons, each choice shows its picture above its label. */
+  options: Array<{ value: T; label: string; icon?: IconName }>;
   value: T;
   onChange: (value: T) => void;
   style?: StyleProp<ViewStyle>;
 }): React.JSX.Element {
   const { colors } = useTheme();
+  const reduced = useReducedMotion();
+  const [boxes, setBoxes] = useState<Partial<Record<T, SegmentBox>>>({});
+  const active = boxes[value];
+  const left = useSharedValue(0);
+  const top = useSharedValue(0);
+  const width = useSharedValue(0);
+  const height = useSharedValue(0);
+  const placed = useSharedValue(0);
+  useEffect(() => {
+    if (!active) return;
+    if (placed.value === 0 || reduced) {
+      // The first placement, and every placement under reduced motion, is a cut.
+      left.value = active.x;
+      top.value = active.y;
+      width.value = active.width;
+      height.value = active.height;
+      placed.value = 1;
+      return;
+    }
+    left.value = springTo(active.x, "snappy", false);
+    top.value = springTo(active.y, "snappy", false);
+    width.value = springTo(active.width, "snappy", false);
+    height.value = springTo(active.height, "snappy", false);
+  }, [active, reduced, left, top, width, height, placed]);
+  const thumb = useAnimatedStyle(() => ({
+    transform: [{ translateX: left.value }, { translateY: top.value }],
+    width: width.value,
+    height: height.value,
+  }));
+  const raised = {
+    backgroundColor: colors.surfaceElevated,
+    shadowColor: "#000",
+    shadowOpacity: 0.06,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 1 },
+  };
   return (
     <View
       style={[
@@ -441,28 +582,51 @@ export function Segmented<T extends string>({
         style,
       ]}
     >
+      {active ? (
+        <Animated.View
+          pointerEvents="none"
+          style={[styles.segmentThumb, raised, thumb]}
+        />
+      ) : null}
       {options.map((opt) => {
-        const active = opt.value === value;
+        const selected = opt.value === value;
         return (
           <Pressable
             key={opt.value}
             accessibilityRole="button"
-            accessibilityState={{ selected: active }}
-            onPress={() => onChange(opt.value)}
+            accessibilityState={{ selected }}
+            onLayout={(event) => {
+              const { x, y, width: w, height: h } = event.nativeEvent.layout;
+              setBoxes((prev) => {
+                const was = prev[opt.value];
+                return was &&
+                  was.x === x &&
+                  was.y === y &&
+                  was.width === w &&
+                  was.height === h
+                  ? prev
+                  : { ...prev, [opt.value]: { x, y, width: w, height: h } };
+              });
+            }}
+            onPress={() => {
+              if (!selected) haptic.selection();
+              onChange(opt.value);
+            }}
             style={[
-              styles.segment,
-              active && {
-                backgroundColor: colors.surfaceElevated,
-                shadowColor: "#000",
-                shadowOpacity: 0.06,
-                shadowRadius: 4,
-                shadowOffset: { width: 0, height: 1 },
-              },
+              opt.icon ? styles.segmentWithIcon : styles.segment,
+              selected && !active && raised,
             ]}
           >
+            {opt.icon ? (
+              <NIcon
+                name={opt.icon}
+                size={18}
+                color={selected ? colors.accentStrong : colors.textTertiary}
+              />
+            ) : null}
             <NText
               variant="label"
-              color={active ? colors.textPrimary : colors.textTertiary}
+              color={selected ? colors.textPrimary : colors.textTertiary}
               numberOfLines={1}
             >
               {opt.label}
@@ -490,24 +654,44 @@ export function Divider({
 export function Skeleton({
   width,
   height = 14,
-  radius: r = 6,
+  radius: r = "xs",
   style,
 }: {
   width?: number | `${number}%`;
   height?: number;
-  radius?: number;
+  /** A radius token, or a number for a shape that follows its content. */
+  radius?: RadiusToken | number;
   style?: StyleProp<ViewStyle>;
 }): React.JSX.Element {
   const { colors } = useTheme();
+  const reduced = useReducedMotion();
+  const pulse = useSharedValue(1);
+  useEffect(() => {
+    if (reduced) {
+      cancelAnimation(pulse);
+      pulse.value = 1;
+      return;
+    }
+    pulse.value = withRepeat(
+      withSequence(
+        withTiming(0.55, { duration: 700, easing: effectEasing }),
+        withTiming(1, { duration: 700, easing: effectEasing }),
+      ),
+      -1,
+    );
+    return () => cancelAnimation(pulse);
+  }, [reduced, pulse]);
+  const pulseStyle = useAnimatedStyle(() => ({ opacity: pulse.value }));
   return (
-    <View
+    <Animated.View
       style={[
         {
           width: width ?? "100%",
           height,
-          borderRadius: r,
+          borderRadius: typeof r === "number" ? r : radiusTokens[r],
           backgroundColor: colors.surfaceSecondary,
         },
+        pulseStyle,
         style,
       ]}
     />
@@ -525,13 +709,14 @@ export function Spinner({
 
 export interface SurfaceProps extends ViewProps {
   tone?: "primary" | "secondary" | "elevated";
-  radius?: number;
+  /** A radius token, or a number for a shape that follows its content. */
+  radius?: RadiusToken | number;
   bordered?: boolean;
 }
 
 export function Surface({
   tone = "primary",
-  radius: r = 16,
+  radius: r = "md",
   bordered = false,
   style,
   children,
@@ -549,7 +734,7 @@ export function Surface({
       style={[
         {
           backgroundColor: bg,
-          borderRadius: r,
+          borderRadius: typeof r === "number" ? r : radiusTokens[r],
           borderWidth: bordered ? 1 : 0,
           borderColor: colors.borderDefault,
         },
@@ -574,7 +759,7 @@ export function Card({
     <Surface
       tone="primary"
       bordered
-      radius={20}
+      radius="md"
       style={[
         {
           padding: 16,
@@ -599,18 +784,18 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     gap: 8,
-    borderRadius: 12,
+    borderRadius: radiusTokens.sm,
     borderWidth: 1,
   },
   field: {
     height: sizing.input,
-    borderRadius: 12,
+    borderRadius: radiusTokens.sm,
     borderWidth: 1,
     paddingHorizontal: 12,
   },
   searchWrap: {
     height: sizing.input,
-    borderRadius: 12,
+    borderRadius: radiusTokens.sm,
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
@@ -623,22 +808,38 @@ const styles = StyleSheet.create({
     alignSelf: "flex-start",
     paddingHorizontal: 8,
     paddingVertical: 2,
-    borderRadius: 999,
+    borderRadius: radiusTokens.full,
   },
   segmented: {
     flexDirection: "row",
     flexWrap: "wrap",
-    borderRadius: 12,
+    borderRadius: radiusTokens.sm,
     padding: 3,
     gap: 2,
+  },
+  segmentThumb: {
+    position: "absolute",
+    left: 0,
+    top: 0,
+    borderRadius: radiusTokens.xs,
   },
   segment: {
     flexGrow: 1,
     flexBasis: "30%",
     minHeight: 28,
-    borderRadius: 8,
+    borderRadius: radiusTokens.xs,
     alignItems: "center",
     justifyContent: "center",
     paddingVertical: 4,
+  },
+  segmentWithIcon: {
+    flexGrow: 1,
+    flexBasis: "30%",
+    minHeight: 28,
+    borderRadius: radiusTokens.xs,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 8,
+    gap: 4,
   },
 });

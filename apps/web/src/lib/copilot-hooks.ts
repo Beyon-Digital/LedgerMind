@@ -211,6 +211,7 @@ export function useResolveProposal(runId: string | null) {
     onSuccess: invalidate,
   });
   const reject = useMutation({
+    meta: { success: "Change rejected" },
     mutationFn: (proposalId: string) => copilotApi.rejectProposal(proposalId),
     onSuccess: invalidate,
   });

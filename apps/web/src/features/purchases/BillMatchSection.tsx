@@ -16,6 +16,7 @@ import {
   EmptyState,
   Field,
   InlineError,
+  SectionTitle,
   Skeleton,
   Textarea,
 } from "@finops/ui/primitives";
@@ -194,7 +195,7 @@ function Lines({ match }: { match: BillMatchRow }): React.JSX.Element {
       />
     );
   }
-  return <MatchLines lines={lines.data ?? []} />;
+  return <MatchLines lines={lines.data ?? []} currency={match.currency} />;
 }
 
 export function BillMatchSection({
@@ -238,6 +239,7 @@ export function BillMatchSection({
   } else if (canMatchBill(bill.lifecycle)) {
     body = (
       <EmptyState
+        icon="link"
         message="No purchase order match."
         action={
           <Button variant="secondary" onClick={() => setMatching(true)}>
@@ -253,9 +255,9 @@ export function BillMatchSection({
 
   return (
     <section aria-labelledby="bill-match" className="flex flex-col gap-3">
-      <h2 id="bill-match" className="m-0 text-xl font-semibold text-text">
+      <SectionTitle id="bill-match" icon="link">
         Purchase order match
-      </h2>
+      </SectionTitle>
       {notice ? <MovementNotice message={notice} onDismiss={() => setNotice(null)} /> : null}
       {body}
       {matching ? (

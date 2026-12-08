@@ -24,17 +24,24 @@ import {
   NText,
   RowSkeleton,
   useTheme,
+  IconChip,
+  SectionTitle,
 } from "@finops/ui-native";
 
 import { askRoute } from "../../lib/ask-context";
 import { COMING_UP_DAYS, useComingUp } from "../../lib/coming-up-hooks";
 import { openRoute } from "../../lib/surface-routes";
 import { queryError } from "../../lib/ui-hooks";
+import { comingUpIcon } from "../../lib/row-icons";
 
 export function ComingRow({ item }: { item: ComingUpItem }): React.JSX.Element {
   const { colors } = useTheme();
   const router = useRouter();
   const amount = item.amount ? formatAmount(item.amount, item.currency) : null;
+  // The server's sentence quotes the stored figure; show it as the row does.
+  const why = amount
+    ? item.why.replace(`${item.amount} ${item.currency}`, amount)
+    : item.why;
   const route = openRoute(item.open);
   const record = item.record;
   const kind = record && isRecordKind(record.kind) ? record.kind : null;
@@ -44,12 +51,16 @@ export function ComingRow({ item }: { item: ComingUpItem }): React.JSX.Element {
         <View
           style={{ flexDirection: "row", gap: 12, alignItems: "flex-start" }}
         >
+          <IconChip
+            icon={comingUpIcon(item.kind)}
+            tone={item.overdue ? "danger" : "accent"}
+          />
           <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
             <NText variant="strong" color={colors.textPrimary}>
               {item.title}
             </NText>
             <NText variant="label" color={colors.textSecondary}>
-              {item.why}
+              {why}
             </NText>
           </View>
           <View style={{ alignItems: "flex-end", gap: 4 }}>
@@ -116,13 +127,7 @@ export function ComingUp(): React.JSX.Element {
   const items = query.data?.items ?? [];
   return (
     <View style={{ gap: 10 }}>
-      <NText
-        variant="heading"
-        color={colors.textPrimary}
-        accessibilityRole="header"
-      >
-        Coming up
-      </NText>
+      <SectionTitle icon="calendar" title="Coming up" />
       {query.isError ? (
         <View style={{ gap: 8 }}>
           <Notice tone="danger">

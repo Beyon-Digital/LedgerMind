@@ -6,7 +6,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { CircleAlert, CircleCheck, Plus } from "lucide-react";
-import { Button, EmptyState, InlineError, Skeleton } from "@finops/ui/primitives";
+import { Button, EmptyState, InlineError, SectionTitle, Skeleton } from "@finops/ui/primitives";
 
 import { stale } from "../../lib/query";
 import { queryError } from "../../lib/ui-hooks";
@@ -71,9 +71,9 @@ export function ReorderRules({ item }: { item: RuleItem }): React.JSX.Element {
   return (
     <section aria-labelledby="reorder-rules-heading" className="flex flex-col gap-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <h2 id="reorder-rules-heading" className="m-0 text-xl font-semibold text-text">
+        <SectionTitle id="reorder-rules-heading" icon="automation">
           Reorder rules
-        </h2>
+        </SectionTitle>
         {!none ? add : null}
       </div>
       {rules.isPending ? (
@@ -90,7 +90,7 @@ export function ReorderRules({ item }: { item: RuleItem }): React.JSX.Element {
           }
         />
       ) : none ? (
-        <EmptyState message="No reorder rules yet." action={add} />
+        <EmptyState icon="automation" message="No reorder rules yet." action={add} />
       ) : (
         <ul aria-label="Reorder rules" className="m-0 flex list-none flex-col p-0">
           {lines.map((line) => (

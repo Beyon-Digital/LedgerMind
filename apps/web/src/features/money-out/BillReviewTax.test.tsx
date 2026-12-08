@@ -112,7 +112,7 @@ it("shows a registered bill's tax read-only with the way to change it", async ()
   mount();
   const heading = await screen.findByRole("heading", { name: "Tax by line" });
   const section = heading.closest("section")!;
-  expect(await within(section).findByText("Registered bill: tax is locked.")).toBeVisible();
+  expect(await within(section).findByText("This bill’s tax is locked.")).toBeVisible();
   expect(await within(section).findByText("Set from item and place of supply")).toBeVisible();
   expect(within(section).queryByRole("button")).toBeNull();
 });

@@ -99,6 +99,7 @@ export function JournalDetailPage({ id }: { id: string }): React.JSX.Element {
     >
       {j ? (
         <CardShell
+          icon="document"
           title="Posting"
           subtitle={j.reversal_of ? `Reverses ${shortId(j.reversal_of)}` : undefined}
         >
@@ -125,6 +126,7 @@ export function JournalDetailPage({ id }: { id: string }): React.JSX.Element {
           void lines.refetch();
         }}
         emptyTitle="No lines"
+        icon="book"
         columns={[
           { label: "#", width: "40px", align: "right", render: (l) => String(l.ordinal) },
           { label: "Account", width: "100px", render: (l) => l.account_number },
@@ -132,13 +134,25 @@ export function JournalDetailPage({ id }: { id: string }): React.JSX.Element {
             label: "Debit",
             width: "140px",
             align: "right",
-            render: (l) => <MoneyText amount={l.debit_amount ?? "0.0000"} variant="small" />,
+            render: (l) => (
+              <MoneyText
+                amount={l.debit_amount ?? "0.0000"}
+                currency={l.currency}
+                variant="small"
+              />
+            ),
           },
           {
             label: "Credit",
             width: "140px",
             align: "right",
-            render: (l) => <MoneyText amount={l.credit_amount ?? "0.0000"} variant="small" />,
+            render: (l) => (
+              <MoneyText
+                amount={l.credit_amount ?? "0.0000"}
+                currency={l.currency}
+                variant="small"
+              />
+            ),
           },
           { label: "Currency", width: "90px", render: (l) => l.currency },
         ]}
@@ -165,6 +179,7 @@ export function JournalDetailPage({ id }: { id: string }): React.JSX.Element {
           error={audit.error ? queryError(audit.error) : null}
           onRetry={() => void audit.refetch()}
           emptyTitle="No audit events"
+          icon="audit"
         />
       ) : null}
       {commandId ? (
@@ -187,6 +202,7 @@ export function JournalDetailPage({ id }: { id: string }): React.JSX.Element {
           error={effects.error ? queryError(effects.error) : null}
           onRetry={() => void effects.refetch()}
           emptyTitle="No effects"
+          icon="automation"
         />
       ) : null}
     </Workbench>

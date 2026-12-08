@@ -9,7 +9,9 @@ import {
   NText,
   TextField,
   useTheme,
+  NIcon,
 } from "@finops/ui-native";
+import type { IconName } from "@finops/icons";
 
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
@@ -29,6 +31,7 @@ import {
   titleCase,
 } from "../../lib/workbench";
 import { ScreenShell } from "../../components/shell";
+import { stateIcon } from "../../lib/row-icons";
 
 const isUuid = (v: string) =>
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(
@@ -36,13 +39,13 @@ const isUuid = (v: string) =>
   );
 
 type Tab = "approvals" | "work" | "decisions" | "jobs" | "controls" | "command";
-const TABS: { value: Tab; label: string }[] = [
-  { value: "approvals", label: "Approvals" },
-  { value: "work", label: "Work" },
-  { value: "decisions", label: "Decisions" },
-  { value: "jobs", label: "Jobs" },
-  { value: "controls", label: "Controls" },
-  { value: "command", label: "Command" },
+const TABS: { value: Tab; label: string; icon: IconName }[] = [
+  { value: "approvals", label: "Approvals", icon: "check" },
+  { value: "work", label: "Work", icon: "tasks" },
+  { value: "decisions", label: "Decisions", icon: "shield" },
+  { value: "jobs", label: "Jobs", icon: "refresh" },
+  { value: "controls", label: "Controls", icon: "audit" },
+  { value: "command", label: "Command", icon: "search" },
 ];
 
 /** `screen.audit` — the auditor workspace: a read-only provenance
@@ -107,7 +110,7 @@ export function AuditScreen(): React.JSX.Element {
   const r = receipt.data;
 
   return (
-    <ScreenShell title="Audit">
+    <ScreenShell route="/audit" title="Audit log">
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
         {TABS.map((t) => (
           <Pressable
@@ -116,6 +119,9 @@ export function AuditScreen(): React.JSX.Element {
             accessibilityState={{ selected: tab === t.value }}
             onPress={() => setTab(t.value)}
             style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 6,
               paddingHorizontal: 12,
               paddingVertical: 8,
               borderRadius: 999,
@@ -126,6 +132,13 @@ export function AuditScreen(): React.JSX.Element {
                 tab === t.value ? colors.accentSubtle : colors.surfaceSecondary,
             }}
           >
+            <NIcon
+              name={t.icon}
+              size={14}
+              color={
+                tab === t.value ? colors.accentStrong : colors.textTertiary
+              }
+            />
             <NText
               variant="label"
               color={
@@ -140,6 +153,7 @@ export function AuditScreen(): React.JSX.Element {
 
       {tab === "approvals" ? (
         <DataCard
+          icon="check"
           title="Approvals"
           subtitle="Every approval decision — the audit trail's first stop."
           loading={approvals.isLoading}
@@ -155,7 +169,7 @@ export function AuditScreen(): React.JSX.Element {
           {(approvals.data?.items ?? []).map((a) => (
             <ListRow
               key={a.approval_id}
-              icon="check"
+              icon={stateIcon(statusTone(a.state))}
               title={a.operation}
               subtitle={`${pick(a.source_kind)} ${shortId(a.source_id)} · ${fmtDateTime(a.created_at)}`}
               status={{ label: titleCase(a.state), tone: statusTone(a.state) }}
@@ -173,18 +187,19 @@ export function AuditScreen(): React.JSX.Element {
 
       {tab === "work" ? (
         <DataCard
-          title="Work items"
+          icon="tasks"
+          title="Follow-ups"
           loading={workItems.isLoading}
           error={
             workItems.error ? { message: queryError(workItems.error) } : null
           }
           onRetry={() => void workItems.refetch()}
-          empty={{ title: "No work items", body: "The work queues are clear." }}
+          empty={{ title: "No follow-ups", body: "Nothing is queued." }}
         >
           {(workItems.data?.items ?? []).map((w) => (
             <ListRow
               key={w.work_item_id}
-              icon="tasks"
+              icon={stateIcon(statusTone(w.status))}
               title={w.title_key}
               subtitle={`${titleCase(w.queue)} · due ${fmtDateTime(w.due_at)}`}
               status={{
@@ -198,6 +213,7 @@ export function AuditScreen(): React.JSX.Element {
 
       {tab === "decisions" ? (
         <DataCard
+          icon="shield"
           title="Policy decisions"
           loading={decisions.isLoading}
           error={
@@ -212,7 +228,7 @@ export function AuditScreen(): React.JSX.Element {
           {(decisions.data?.items ?? []).map((d) => (
             <ListRow
               key={d.decision_id}
-              icon="audit"
+              icon={stateIcon(statusTone(d.outcome))}
               title={d.command_type}
               subtitle={`${titleCase(d.outcome)} · ${fmtDateTime(d.created_at)}`}
               status={{
@@ -233,8 +249,9 @@ export function AuditScreen(): React.JSX.Element {
 
       {tab === "jobs" ? (
         <DataCard
-          title="Dead letters"
-          subtitle="Failed deliveries that need an operator."
+          icon="refresh"
+          title="Failed deliveries"
+          subtitle="Need an operator."
           loading={deadLetters.isLoading}
           error={
             deadLetters.error
@@ -243,14 +260,14 @@ export function AuditScreen(): React.JSX.Element {
           }
           onRetry={() => void deadLetters.refetch()}
           empty={{
-            title: "No dead letters",
+            title: "No failed deliveries",
             body: "Every job delivered or resolved.",
           }}
         >
           {(deadLetters.data?.items ?? []).map((j) => (
             <ListRow
               key={j.dead_letter_id}
-              icon="close"
+              icon={j.resolution ? "success" : "warning"}
               title={j.reason_code}
               subtitle={`${j.source_kind} ${shortId(j.source_id)} · ${fmtDateTime(j.recorded_at)}`}
               status={{
@@ -264,6 +281,7 @@ export function AuditScreen(): React.JSX.Element {
 
       {tab === "controls" ? (
         <DataCard
+          icon="audit"
           title="Control findings"
           loading={findings.isLoading}
           error={
@@ -278,7 +296,7 @@ export function AuditScreen(): React.JSX.Element {
           {(findings.data?.items ?? []).map((f) => (
             <ListRow
               key={f.finding_id ?? f.control_key ?? "finding"}
-              icon="audit"
+              icon={stateIcon(statusTone(f.state))}
               title={pick(f.control_key)}
               subtitle={`${titleCase(f.severity)} · ${fmtDateTime(f.opened_at)}`}
               status={{ label: titleCase(f.state), tone: statusTone(f.state) }}
@@ -290,6 +308,7 @@ export function AuditScreen(): React.JSX.Element {
       {tab === "command" ? (
         <>
           <CardShell
+            icon="search"
             title="Inspect a command"
             subtitle="Receipt, audit trail and effects for one command id."
           >
@@ -307,6 +326,7 @@ export function AuditScreen(): React.JSX.Element {
           </CardShell>
           {r ? (
             <CardShell
+              icon="document"
               title={r.operation}
               subtitle={`${titleCase(r.state)} · ${fmtDateTime(r.created_at)}`}
             >
@@ -328,6 +348,7 @@ export function AuditScreen(): React.JSX.Element {
             </CardShell>
           ) : commandId ? (
             <DataCard
+              icon="receipt"
               title="Receipt"
               loading={receipt.isLoading}
               error={
@@ -345,6 +366,7 @@ export function AuditScreen(): React.JSX.Element {
           {commandId ? (
             <>
               <DataCard
+                icon="audit"
                 title="Audit trail"
                 loading={audit.isLoading}
                 error={
@@ -370,6 +392,7 @@ export function AuditScreen(): React.JSX.Element {
                 ))}
               </DataCard>
               <DataCard
+                icon="arrow"
                 title="Effects"
                 loading={effects.isLoading}
                 error={

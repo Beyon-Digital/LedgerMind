@@ -41,6 +41,7 @@ function DateDialog({
   const dateError = ISO_DATE.test(date) ? null : "Pick the date the tax is worked out for.";
 
   const save = useMutation({
+    meta: { success: "Tax date saved" },
     mutationFn: async () => {
       await saveDraftTax(target, { tax_date: date });
       await onSaved();

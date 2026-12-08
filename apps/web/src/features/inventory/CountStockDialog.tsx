@@ -40,6 +40,8 @@ import {
 } from "./MovementParts";
 import { adjustStock, type StockAccount } from "./stockApi";
 import { WAREHOUSES_PATH } from "./warehouses";
+import { useBaseCurrency } from "../../lib/base-currency";
+import { formatAmount } from "@finops/api-client";
 
 export function CountStockDialog({
   item,
@@ -58,6 +60,7 @@ export function CountStockDialog({
   onDone: (message: string) => void;
 }): React.JSX.Element {
   const client = useQueryClient();
+  const base = useBaseCurrency();
   const warehouses = useActiveWarehouses();
   const setup = useMovementDefaults();
   const [warehouseId, setWarehouseId] = useState<string | null>(initialWarehouseId ?? null);
@@ -110,7 +113,9 @@ export function CountStockDialog({
         },
         {
           label: "Worth",
-          value: matches ? formatMoney(outcome.valueChange) : signedMoney(outcome.valueChange),
+          value: matches
+            ? formatAmount(formatMoney(outcome.valueChange), base)
+            : signedMoney(outcome.valueChange, base),
         },
       ]
     : null;
@@ -145,7 +150,7 @@ export function CountStockDialog({
     onSuccess: async (result) => {
       attempt.succeeded();
       await client.invalidateQueries({ queryKey: workspaceKeys.tenant() });
-      onDone(resultSentence(`Counted ${item.name}`, item.base_uom, result));
+      onDone(resultSentence(`Counted ${item.name}`, item.base_uom, result, base));
       onOpenChange(false);
     },
     onError: async (reason) => {

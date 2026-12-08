@@ -1,0 +1,290 @@
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it } from "vitest";
+import { resetClientEnvironment } from "@finops/api-client";
+
+import { clearWorkspace } from "../../lib/active-workspace";
+import { IncomingPage } from "../money-in/IncomingPage";
+import { BillsPage } from "../money-out/BillsPage";
+import { ItemsPage } from "../items/ItemsPage";
+import { AllContactsPage } from "./AllContactsPage";
+import { CreditNotesPage } from "./CreditNotesPage";
+import { PaymentsReceivedPage } from "./PaymentsReceivedPage";
+import { QuotesPage } from "./QuotesPage";
+import { data, json, mount, page, serve } from "./testTransport";
+
+const at = (address: string) => window.history.replaceState({}, "", address);
+
+afterEach(() => {
+  cleanup();
+  clearWorkspace();
+  resetClientEnvironment();
+  at("/");
+});
+
+function doc(over: Record<string, unknown> = {}) {
+  return {
+    header_id: "h1",
+    document_kind: "INVOICE",
+    status: "ISSUED",
+    document_number: "INV-7",
+    temporary_ref: "DRAFT-1",
+    party_id: "p1",
+    party_name: "Orbit Traders",
+    currency: "INR",
+    issue_date: "2026-11-01",
+    due_date: "2026-11-10",
+    gross_total: "99999999999999999999.1234",
+    lines_gross_total: "99999999999999999999.1234",
+    memo: "",
+    created_at: "2026-11-01T00:00:00Z",
+    row_version: 1,
+    display_status: "OVERDUE",
+    outstanding_amount: "99999999999999999999.0001",
+    bill_id: null,
+    ...over,
+  };
+}
+
+const TOTALS = [
+  { currency: "INR", bucket: "OVERDUE", count: 1, total: "99999999999999999999.0001" },
+  { currency: "USD", bucket: "OVERDUE", count: 2, total: "10.5000" },
+  { currency: "INR", bucket: "PAID", count: 3, total: "30.0000" },
+];
+
+describe("the invoice list", () => {
+  function world(rows: unknown[] = [doc()]) {
+    return serve((call) => {
+      if (call.name === "commercial/status_totals") return data({ items: TOTALS });
+      if (call.name === "commercial/list_with_status") {
+        return call.url.searchParams.get("cursor")
+          ? page([doc({ header_id: "h2", party_name: "Second Co" })])
+          : page(rows, rows.length ? "next" : null);
+      }
+      return undefined;
+    });
+  }
+
+  it("shows totals per currency as the server's text, never added together", async () => {
+    at("/app/money/incoming");
+    world();
+    mount(<IncomingPage />);
+    const tile = await screen.findByRole("button", { name: /Overdue · 3/ });
+    expect(tile).toHaveTextContent("₹9,99,99,99,99,99,99,99,99,999.0001");
+    expect(tile).toHaveTextContent("$10.50");
+    const row = await screen.findByRole("link", { name: /Orbit Traders/ });
+    expect(row).toHaveTextContent("₹9,99,99,99,99,99,99,99,99,999.0001");
+    expect(row).toHaveTextContent("of ₹9,99,99,99,99,99,99,99,99,999.1234");
+    expect(row).toHaveTextContent("Overdue");
+    expect(row).toHaveAttribute("href", "/app/money/invoices/h1");
+    expect(screen.getByRole("link", { name: "Receive payment for INV-7" })).toHaveAttribute(
+      "href",
+      "/app/money/receipts/new?invoice=h1",
+    );
+    // Only the statuses that have something are offered.
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
+      "All",
+      "Overdue",
+      "Paid",
+    ]);
+  });
+
+  it("filters from a total, searches on the server and pages by cursor", async () => {
+    at("/app/money/incoming");
+    const server = world();
+    mount(<IncomingPage />);
+    await userEvent.click(await screen.findByRole("button", { name: /Overdue · 3/ }));
+    expect(window.location.search).toBe("?status=OVERDUE");
+    await waitFor(() =>
+      expect(
+        server.reads("commercial/list_with_status").at(-1)!.url.searchParams.get("bucket"),
+      ).toBe("OVERDUE"),
+    );
+    await userEvent.type(screen.getByRole("searchbox", { name: "Search invoices" }), "orb");
+    await waitFor(() =>
+      expect(server.reads("commercial/list_with_status").at(-1)!.url.searchParams.get("q")).toBe(
+        "orb",
+      ),
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "Show more" }));
+    expect(await screen.findByRole("link", { name: /Second Co/ })).toBeVisible();
+  });
+
+  it("has one action when empty", async () => {
+    at("/app/money/incoming");
+    serve((call) =>
+      call.name === "commercial/status_totals"
+        ? data({ items: [] })
+        : call.name === "commercial/list_with_status"
+          ? page([])
+          : undefined,
+    );
+    mount(<IncomingPage />);
+    expect(await screen.findByText("No invoices yet.")).toBeVisible();
+    expect(screen.queryByRole("tab")).toBeNull();
+  });
+
+  it("says why it could not load, and retries", async () => {
+    at("/app/money/incoming");
+    let fail = true;
+    serve((call) => {
+      if (call.name === "commercial/status_totals") return data({ items: [] });
+      if (call.name === "commercial/list_with_status")
+        return fail ? json({ error: { message: "down" } }, 500) : page([doc()]);
+      return undefined;
+    });
+    mount(<IncomingPage />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t load invoices.");
+    fail = false;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("link", { name: /Orbit Traders/ })).toBeVisible();
+  });
+});
+
+describe("the bill list", () => {
+  it("flags a possible duplicate and opens the screen the bill's state calls for", async () => {
+    at("/app/money/bills");
+    serve((call) => {
+      if (call.name === "commercial/status_totals") return data({ items: [] });
+      if (call.name === "commercial/list_with_status")
+        return page([
+          doc({
+            header_id: "a",
+            bill_id: "b-dup",
+            status: "DRAFT",
+            display_status: "DRAFT",
+            outstanding_amount: null,
+            party_name: "Dup Vendor",
+          }),
+          doc({ header_id: "b", bill_id: "b-posted", party_name: "Posted Vendor" }),
+        ]);
+      if (call.name === "payables/list_bills")
+        return page([
+          {
+            bill_id: "b-dup",
+            vendor_reference: "VR-1",
+            vendor_invoice_date: "2026-11-02",
+            duplicate_state: "SUSPECT",
+            lifecycle: "RECEIVED",
+          },
+          {
+            bill_id: "b-posted",
+            vendor_reference: "VR-2",
+            vendor_invoice_date: "2026-11-02",
+            duplicate_state: "NONE",
+            lifecycle: "POSTED",
+          },
+        ]);
+      return undefined;
+    });
+    mount(<BillsPage />);
+    const dup = await screen.findByRole("link", { name: /Dup Vendor/ });
+    await waitFor(() => expect(dup).toHaveTextContent("Possible duplicate"));
+    expect(dup).toHaveTextContent("VR-1");
+    expect(dup).toHaveAttribute("href", "/app/money/bills/b-dup/duplicate");
+    expect(screen.getByRole("link", { name: /Posted Vendor/ })).toHaveAttribute(
+      "href",
+      "/app/money/bills/b-posted/approved",
+    );
+    expect(screen.getByRole("link", { name: "Add a bill document" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "New bill" }));
+    expect(window.location.pathname).toBe("/app/money/bills/new");
+  });
+});
+
+describe("payments and contacts", () => {
+  it("lists payments received with exact amounts and marks a reversed one", async () => {
+    const server = serve((call) =>
+      call.name === "settlements/list_payments"
+        ? page([
+            {
+              payment_id: "pay-1",
+              direction: "RECEIVED",
+              payment_date: "2026-11-05",
+              party_id: "p1",
+              party_name: "Orbit Traders",
+              amount: "450.1000",
+              currency: "INR",
+              method: "BANK_TRANSFER",
+              reference: null,
+              status: "REVERSED",
+            },
+          ])
+        : undefined,
+    );
+    mount(<PaymentsReceivedPage />);
+    const row = await screen.findByRole("link", { name: /Orbit Traders/ });
+    expect(row).toHaveTextContent("₹450.10");
+    expect(row).toHaveTextContent("Bank transfer");
+    expect(row).toHaveTextContent("Reversed");
+    expect(server.reads("settlements/list_payments")[0]!.url.searchParams.get("direction")).toBe(
+      "RECEIVED",
+    );
+  });
+
+  it("shows what each contact owes and is owed, per currency", async () => {
+    serve((call) =>
+      call.name === "commercial/search_parties"
+        ? page([
+            {
+              party_id: "v1",
+              display_name: "Acme Supplies",
+              roles: ["VENDOR"],
+              status: "ACTIVE",
+              email: null,
+              balances: [
+                { currency: "INR", receivable: "0.0000", payable: "120.5000" },
+                { currency: "USD", receivable: "0.0000", payable: "3.0000" },
+              ],
+            },
+          ])
+        : undefined,
+    );
+    mount(<AllContactsPage />);
+    const row = await screen.findByRole("link", { name: /Acme Supplies/ });
+    expect(row).toHaveTextContent("You owe ₹120.50, You owe $3.00");
+    expect(row).not.toHaveTextContent("Owes you");
+    expect(row).toHaveAttribute("href", "/app/tools/vendors/v1");
+  });
+});
+
+describe("+ New", () => {
+  const empty = (call: { name: string }) =>
+    call.name === "commercial/status_totals"
+      ? data({ items: [] })
+      : call.name === "commercial/list_with_status" || call.name === "commercial/list_catalog_items"
+        ? page([])
+        : undefined;
+
+  it("opens the quote form from ?new=1", async () => {
+    at("/app/sales/quotes?new=1");
+    serve(empty);
+    mount(<QuotesPage />);
+    await waitFor(() => expect(window.location.pathname).toBe("/app/sales/quotes/new"));
+  });
+
+  it("asks which invoice to credit from ?new=1, and drops the mark", async () => {
+    at("/app/sales/credit-notes?new=1");
+    serve((call) =>
+      call.name === "commercial/list_with_status" && call.url.searchParams.get("kind") === "INVOICE"
+        ? page([doc()])
+        : empty(call),
+    );
+    mount(<CreditNotesPage />);
+    const dialog = await screen.findByRole("dialog", { name: "New credit note" });
+    expect(window.location.search).toBe("");
+    await userEvent.click(within(dialog).getByRole("combobox", { name: "Invoice to credit" }));
+    await userEvent.click(await screen.findByRole("option", { name: /INV-7/ }));
+    expect(window.location.pathname + window.location.search).toBe(
+      "/app/money/invoices/h1?change=credit",
+    );
+  });
+
+  it("opens the new item form from ?new=1", async () => {
+    at("/app/tools/items?new=1");
+    serve(empty);
+    mount(<ItemsPage />);
+    expect(await screen.findByRole("dialog")).toBeVisible();
+    expect(window.location.search).toBe("");
+  });
+});

@@ -4,7 +4,6 @@ import type { PartyAddress } from "../suite/api";
 import {
   addressChange,
   creditLimitError,
-  formatCreditLimit,
   identityReasonText,
   taxTreatmentLabel,
   addressErrors,
@@ -17,6 +16,7 @@ import {
   termsCodeError,
   termsLabel,
 } from "./partyModel";
+import { formatMoney } from "@finops/api-client";
 
 const addr = (over: Partial<PartyAddress>): PartyAddress => ({
   address_id: "a1",
@@ -118,12 +118,12 @@ describe("credit limit", () => {
   });
 
   it("regroups digits without converting to a number", () => {
-    expect(formatCreditLimit("125000.5000", "INR")).toBe("INR 1,25,000.50");
-    expect(formatCreditLimit("1250000.0000", "USD")).toBe("USD 1,250,000.00");
-    expect(formatCreditLimit("999999999999999999999999.1234", null)).toBe(
+    expect(formatMoney("125000.5000", "INR")).toBe("₹1,25,000.50");
+    expect(formatMoney("1250000.0000", "USD")).toBe("$1,250,000.00");
+    expect(formatMoney("999999999999999999999999.1234", null)).toBe(
       "999,999,999,999,999,999,999,999.1234",
     );
-    expect(formatCreditLimit("0.0001", "INR")).toBe("INR 0.0001");
+    expect(formatMoney("0.0001", "INR")).toBe("₹0.0001");
   });
 });
 

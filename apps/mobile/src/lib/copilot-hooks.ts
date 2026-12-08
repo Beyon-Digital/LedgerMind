@@ -138,6 +138,7 @@ export function useStartRun(
 export function useCancelRun(runId: string | null) {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: { success: "Run stopped" },
     mutationFn: () => copilotApi.cancelRun(runId!),
     onSuccess: () => {
       const t = tenant();

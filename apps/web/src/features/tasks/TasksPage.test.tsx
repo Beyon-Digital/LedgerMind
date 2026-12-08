@@ -174,15 +174,16 @@ describe("Tasks: Needs you", () => {
         needs: [bill(), journalSuggestion({ created_at: hoursFromNow(-72), expires_at: null })],
       }),
     );
-    expect(await screen.findByRole("heading", { level: 1, name: "Needs you" })).toBeVisible();
+    expect(await screen.findByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
     expect(await screen.findByText("Approve a bill")).toBeVisible();
     expect(screen.getAllByText(/Asha · Asked 3 hours ago · Expires in 20 hours/)).toHaveLength(1);
-    expect(screen.getByText("GBP 250.0000")).toBeVisible();
-    expect(screen.getByText("EUR 1200.0000")).toBeVisible();
+    expect(screen.getByText("£250.00")).toBeVisible();
+    expect(screen.getByText("€1,200.00")).toBeVisible();
     expect(screen.getByText("Copilot · Asked 3 days ago")).toBeVisible();
     expect(screen.getAllByText("Waiting for your decision")).toHaveLength(1);
     expect(screen.getByText("Copilot suggested this and is waiting for you")).toBeVisible();
-    expect(document.body.textContent).not.toMatch(/[₹$€£]/);
+    // Each row carries its own record's currency and no other.
+    expect(document.body.textContent).not.toMatch(/[₹$]/);
   });
 
   it("shows a held AI approval as its readable change and the rule, with the payload closed and no Approve", async () => {
@@ -298,7 +299,7 @@ describe("Tasks: Needs you", () => {
       }),
     );
     expect(await screen.findByText("Approve a payment")).toBeVisible();
-    expect(screen.getByText("USD 90.0000")).toBeVisible();
+    expect(screen.getByText("$90.00")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Review" })).toHaveAttribute(
       "href",
@@ -389,7 +390,7 @@ describe("Tasks: Needs you", () => {
     expect(within(dialog).getByText("Office rent for November")).toBeVisible();
     await waitFor(() => expect(within(dialog).getByText("2026-11-01")).toBeVisible());
     expect(within(dialog).getByText(/Account number 6100/)).toBeVisible();
-    expect(within(dialog).getByText("EUR 1200.0000")).toBeVisible();
+    expect(within(dialog).getByText("€1,200.00")).toBeVisible();
     expect(within(dialog).queryByText(/agg-1/)).not.toBeInTheDocument();
     expect(world.calls.filter((c) => c.path.includes("/accept"))).toHaveLength(0);
 

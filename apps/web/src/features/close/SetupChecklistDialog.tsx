@@ -14,6 +14,7 @@ import {
   DialogContent,
   DialogTrigger,
   Field,
+  IconChip,
   Input,
   InlineError,
 } from "@finops/ui/primitives";
@@ -25,7 +26,7 @@ import {
   suiteKeys,
   type ChecklistCheck,
 } from "../suite/api";
-import { checklistFailure } from "./close-messages";
+import { checkIcon, checklistFailure } from "./close-messages";
 
 const CHECKLIST_NAME = "Month-end close";
 const MAX_SIGNOFFS = 3;
@@ -56,6 +57,7 @@ export function SetupChecklistDialog({
   const [signoffs, setSignoffs] = useState("0");
 
   const save = useMutation({
+    meta: { success: "Close checklist saved" },
     mutationFn: (input: { checks: ChecklistCheck[]; requiredSignoffs: number }) =>
       createAndActivateChecklist(bookId, { name: CHECKLIST_NAME, ...input }),
     onSuccess: async () => {
@@ -145,6 +147,7 @@ export function SetupChecklistDialog({
                       onChange={(e) => toggle(check.check_key, e.target.checked)}
                       disabled={save.isPending}
                     />
+                    <IconChip icon={checkIcon(check.kind)} size="sm" />
                     <span className="min-w-0 flex-1">{check.label}</span>
                     <Badge>{levelWords(check.level)}</Badge>
                   </label>

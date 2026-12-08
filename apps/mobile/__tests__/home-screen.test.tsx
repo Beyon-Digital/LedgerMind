@@ -4,23 +4,24 @@ import fc from "fast-check";
 import {
   financeV2Api,
   type ComingUpItem,
-  type DoneForYouItem,
-  type DoneForYouPage,
-  type ExecutionResult,
   type NeedItem,
+  formatMoney,
 } from "@finops/api-client";
 
-import { accountingApi } from "../src/lib/api";
+import {
+  bankAccountSummaries,
+  cashFlowMonthly,
+  incomeStatementMonthly,
+} from "../src/lib/standard";
+import { getMoneySnapshot } from "../src/screens/money/api";
 import { ComingRow } from "../src/screens/home/ComingUp";
 import { DoneRow } from "../src/screens/home/DoneForYou";
 import { HomeScreen } from "../src/screens/home/HomeScreen";
 import { NeedRow } from "../src/screens/tasks/NeedRow";
 import { mountScreen, stopQueries } from "../test-support/mount";
 import {
-  ASHA,
   comingItem,
   doneItem,
-  hoursFromNow,
   needItem,
 } from "../test-support/surface-fixtures";
 
@@ -31,40 +32,23 @@ jest.mock("expo-router", () => ({
 jest.mock("../src/components/shell", () => ({
   ScreenShell: ({ children }: { children: React.ReactNode }) => children,
 }));
-jest.mock("../src/components/date-field", () => {
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const { Pressable, Text } = require("react-native");
-  return {
-    DateField: ({
-      value,
-      onChange,
-    }: {
-      value: string;
-      onChange: (iso: string) => void;
-    }) => (
-      <>
-        <Text>{`Reversal date: ${value || "original"}`}</Text>
-        <Pressable
-          accessibilityLabel="Pick 30 November"
-          onPress={() => onChange("2026-11-30")}
-        />
-        <Pressable
-          accessibilityLabel="Pick 15 October"
-          onPress={() => onChange("2026-10-15")}
-        />
-      </>
-    ),
-  };
-});
 jest.mock("../src/lib/ui-hooks", () => ({
   useActiveTenant: () => "fixture-tenant",
   queryError: (e: Error) => e.message,
 }));
-jest.mock("../src/lib/api", () => ({
-  accountingApi: { overview: jest.fn(), pendingSuggestions: jest.fn() },
+jest.mock("../src/lib/preferences", () => ({ getPreferences: jest.fn() }));
+jest.mock("../src/lib/standard", () => ({
+  bankAccountSummaries: jest.fn(),
+  cashFlowMonthly: jest.fn(),
+  incomeStatementMonthly: jest.fn(),
 }));
+jest.mock("../src/screens/money/api", () => ({ getMoneySnapshot: jest.fn() }));
 jest.mock("../src/lib/finance", () => ({
-  usePrimaryBook: () => ({ data: "book-1" }),
+  usePrimaryBook: () => ({
+    data: "book-1",
+    isLoading: false,
+    isError: false,
+  }),
   activePrimaryBookId: async () => "book-1",
 }));
 
@@ -74,37 +58,26 @@ afterEach(() => {
   jest.clearAllMocks();
 });
 
-const receipt = (over: Record<string, unknown> = {}) =>
-  ({ receipt: { state: "SUCCEEDED", result: {}, ...over } }) as ExecutionResult;
-
 interface World {
   needs?: NeedItem[];
   needsCount?: number;
-  done?: DoneForYouItem[];
-  unreviewed?: number;
   coming?: ComingUpItem[];
 }
 
+const FIGURES = [
+  { key: "ar_outstanding", currency: "INR", amount: "1234.5000" },
+  { key: "ar_overdue", currency: "INR", amount: "200.0000" },
+  { key: "ap_outstanding", currency: "INR", amount: "900.2500" },
+  { key: "ap_overdue", currency: "INR", amount: "0.0000" },
+];
+
 function server(world: World = {}) {
-  jest.mocked(accountingApi.overview).mockResolvedValue({
-    total_assets: "100.0000",
-    receivables: "10.0000",
-    payables: "5.0000",
-  } as never);
   const needs = world.needs ?? [];
   jest.spyOn(financeV2Api.reads, "needsYou").mockImplementation(async () => ({
     items: needs,
     next_cursor: null,
     count: world.needsCount ?? needs.length,
   }));
-  const done = jest.spyOn(financeV2Api.reads, "doneForYou").mockImplementation(
-    async (): Promise<DoneForYouPage> => ({
-      items: world.done ?? [],
-      next_cursor: null,
-      unreviewed: world.unreviewed ?? 0,
-      window_days: 30,
-    }),
-  );
   jest.spyOn(financeV2Api.reads, "comingUp").mockImplementation(async () => ({
     today: "2026-11-20",
     days: 14,
@@ -112,23 +85,52 @@ function server(world: World = {}) {
     count: (world.coming ?? []).length,
     items: world.coming ?? [],
   }));
-  jest.spyOn(financeV2Api.reads, "fiscalPeriods").mockResolvedValue({
-    items: [
-      {
-        name: "Nov 2026",
-        start_date: "2026-11-01",
-        end_date: "2026-12-01",
-        state: "OPEN",
-      },
-    ],
-  } as never);
-  return { done };
+  jest.mocked(getMoneySnapshot).mockResolvedValue({
+    as_of: "2026-11-20",
+    figures: FIGURES,
+  });
+  jest.mocked(bankAccountSummaries).mockResolvedValue([
+    {
+      bank_account_id: "bank-1",
+      display_name: "HDFC Current",
+      currency: "INR",
+      status: "ACTIVE",
+      funding_account_id: "acc-bank",
+      book_balance: "12345678901234567890.1234",
+      to_review_count: 3,
+    },
+  ]);
+  jest.mocked(incomeStatementMonthly).mockResolvedValue([
+    {
+      month: "2026-11",
+      currency: "INR",
+      income: "5000.0000",
+      expense: "1800.0000",
+      net_profit: "3200.0000",
+    },
+  ]);
+  jest.mocked(cashFlowMonthly).mockResolvedValue([
+    {
+      month: "2026-10",
+      currency: "INR",
+      cash_in: "400.0000",
+      cash_out: "100.0000",
+      net: "300.0000",
+    },
+    {
+      month: "2026-11",
+      currency: "INR",
+      cash_in: "800.0000",
+      cash_out: "50.0000",
+      net: "750.0000",
+    },
+  ]);
 }
 
 const mount = () => mountScreen(<HomeScreen />);
 
 describe("Home: Needs you", () => {
-  it("shows the first rows and how many wait in all, and See all opens Tasks", async () => {
+  it("shows the first rows and how many wait in all, and See all opens the Inbox", async () => {
     server({
       needs: [
         needItem({
@@ -143,7 +145,7 @@ describe("Home: Needs you", () => {
     });
     mount();
     await screen.findByText("Approve a bill");
-    expect(screen.getByText("INR 450.0000")).toBeTruthy();
+    expect(screen.getByText("₹450.00")).toBeTruthy();
     expect(screen.getByText("7 waiting")).toBeTruthy();
     fireEvent.press(screen.getByText("See all 7"));
     expect(mockPush).toHaveBeenLastCalledWith("/tasks");
@@ -183,10 +185,12 @@ describe("Home: Needs you", () => {
     ).toBeTruthy();
   });
 
-  it("says nothing waits, with one way to add a document", async () => {
+  it("is not there at all when nothing waits", async () => {
     server();
     mount();
-    await screen.findByText("Nothing is waiting on you");
+    await screen.findByText("HDFC Current");
+    await waitFor(() => expect(screen.queryByText("Needs you")).toBeNull());
+    expect(screen.queryByLabelText("Loading what needs you")).toBeNull();
   });
 
   it("says the list could not load, and tries again", async () => {
@@ -197,286 +201,89 @@ describe("Home: Needs you", () => {
     mount();
     await screen.findByText(/Couldn’t load what needs you\. down/);
     fireEvent.press(screen.getByText("Try again"));
-    await screen.findByText("Nothing is waiting on you");
+    await waitFor(() => expect(screen.queryByText("Needs you")).toBeNull(), {
+      timeout: 5000,
+    });
+    expect(financeV2Api.reads.needsYou).toHaveBeenCalledTimes(2);
   });
 });
 
-describe("Home: Done for you", () => {
-  it("lists what Copilot did on its own, with the rule and where it stands, words only", async () => {
-    server({
-      done: [doneItem({ approval_id: "d1" })],
-      unreviewed: 1,
-    });
+describe("Home: the dashboard", () => {
+  it("shows the cards in the fixed order with the server's exact money", async () => {
+    server({ needs: [needItem({ title: "Approve a bill" })] });
     mount();
-    await screen.findByText("Post a journal of 1200.0000 INR dated 2026-11-18");
-    expect(screen.getByText("1 to check")).toBeTruthy();
-    expect(screen.getByText("INR 1200.0000")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "Done on its own: Post journals up to 5000.0000 INR in an open period",
-      ),
-    ).toBeTruthy();
-    expect(
-      screen.getByText(/^By a tool call over REST · Ran 5 hours ago/),
-    ).toBeTruthy();
-    expect(screen.getByText("Done")).toBeTruthy();
-    expect(screen.queryByText(/"version"/)).toBeNull();
-  });
-
-  it("puts unchecked rows first, then those somebody has looked at", async () => {
-    server({
-      done: [
-        doneItem({
-          approval_id: "r",
-          state: "reviewed",
-          state_words: "Reviewed",
-          readable: {
-            ...(doneItem().readable as object),
-            headline: "Reviewed one",
-          },
-        }),
-        doneItem({
-          approval_id: "u",
-          readable: {
-            ...(doneItem().readable as object),
-            headline: "Unchecked one",
-          },
-        }),
-      ],
-    });
-    mount();
-    await screen.findByText("Unchecked one");
-    const order = screen
-      .getAllByText(/(Unchecked|Reviewed) one/)
+    await screen.findByText("₹1,23,45,67,89,01,23,45,67,890.1234");
+    await screen.findByText("₹1,234.50");
+    await screen.findByText("₹3,200.00");
+    await screen.findByText("Nothing is due in the next 14 days");
+    const titles = screen
+      .getAllByText(
+        /^(Needs you|Bank accounts|Invoices owed to you|Bills to pay|Profit and loss|Cash in and out|Coming up)$/,
+      )
       .map((node) => node.props.children);
-    expect(order).toEqual(["Unchecked one", "Reviewed one"]);
+    expect(titles).toEqual([
+      "Needs you",
+      "Bank accounts",
+      "Invoices owed to you",
+      "Bills to pay",
+      "Profit and loss",
+      "Cash in and out",
+      "Coming up",
+    ]);
+    expect(screen.getByText("3 to review")).toBeTruthy();
+    expect(screen.getByText("Overdue ₹200.00")).toBeTruthy();
+    expect(screen.getByText("₹900.25")).toBeTruthy();
+    expect(screen.queryByText("Overdue ₹0.00")).toBeNull();
+    // Done for you is in the Inbox now.
+    expect(screen.queryByText("Done for you")).toBeNull();
   });
 
-  it("marks a row as looking right once, with a fresh key for the attempt", async () => {
-    const acknowledge = jest
-      .spyOn(financeV2Api, "commandWithRecovery")
-      .mockResolvedValue(receipt({ result: { already: false } }));
-    server({ done: [doneItem({ approval_id: "d1" })] });
-    mount();
-    fireEvent.press(
-      await screen.findByLabelText(
-        "Looks right: Post a journal of 1200.0000 INR dated 2026-11-18",
-      ),
-    );
-    await waitFor(() => expect(acknowledge).toHaveBeenCalledTimes(1));
-    expect(acknowledge.mock.calls[0]?.[0]).toBe("agent.activity.acknowledge");
-    expect(acknowledge.mock.calls[0]?.[1]).toEqual({ approval_id: "d1" });
-    expect(String(acknowledge.mock.calls[0]?.[2])).toMatch(
-      /^agent\.activity\.acknowledge-[0-9a-f-]{36}$/,
-    );
-  });
-
-  it("says a missing permission in words and offers no retry that cannot work", async () => {
-    jest
-      .spyOn(financeV2Api, "commandWithRecovery")
-      .mockResolvedValue(
-        receipt({ state: "DENIED", error_reason: "capability:ledger:write" }),
-      );
-    server({ done: [doneItem()] });
-    mount();
-    fireEvent.press(await screen.findByLabelText(/^Looks right:/));
-    await screen.findByText(/don’t have permission to mark this as reviewed/);
-    expect(screen.queryByText(/capability:/)).toBeNull();
-  });
-
-  it("hands the change to Copilot to correct, as a Copilot change", async () => {
-    server({ done: [doneItem({ approval_id: "d1" })] });
-    mount();
-    fireEvent.press(
-      await screen.findByLabelText(
-        "Correct: Post a journal of 1200.0000 INR dated 2026-11-18",
-      ),
-    );
-    const [route] = mockPush.mock.calls.at(-1) as [string];
-    expect(route.startsWith("/ask?context=ai_action%3Ad1&label=")).toBe(true);
-  });
-
-  it("says why Undo is not on offer, and offers no Undo or Looks right on what is already undone", async () => {
-    server({
-      done: [
-        doneItem({
-          approval_id: "d2",
-          state: "undone",
-          state_words: "Undone",
-          undone: {
-            by: { user_id: ASHA, name: "Asha Rao" },
-            at: hoursFromNow(-1),
-            record: { kind: "journal", id: "j9" },
-          },
-          undo: {
-            available: false,
-            reason: "compensated",
-            words: "Already undone",
-          },
-        }),
-        doneItem({
-          approval_id: "d3",
-          readable: { ...(doneItem().readable as object), headline: "Has tax" },
-          undo: {
-            available: false,
-            reason: "journal_carries_tax",
-            words: "This journal carries tax, so use Correct instead.",
-          },
-        }),
-      ],
-    });
-    mount();
-    await screen.findByText("Has tax");
-    expect(screen.getByText(/^Undone by Asha Rao, 1 hour ago/)).toBeTruthy();
-    expect(
-      screen.getByText("This journal carries tax, so use Correct instead."),
-    ).toBeTruthy();
-    expect(screen.queryAllByLabelText(/^Undo:/).length).toBe(0);
-    expect(screen.queryAllByLabelText(/^Looks right:/).length).toBe(1);
-    fireEvent.press(screen.getByLabelText(/^Open the reversal:/));
-    expect(mockPush).toHaveBeenLastCalledWith("/journal/j9");
-  });
-
-  it("opens the record the AI wrote", async () => {
-    server({ done: [doneItem({ record: { kind: "journal", id: "j1" } })] });
-    mount();
-    fireEvent.press(await screen.findByLabelText(/^Open:/));
-    expect(mockPush).toHaveBeenLastCalledWith("/journal/j1");
-  });
-
-  it("says nothing was done on its own yet, with one way to add a document", async () => {
+  it("opens the lines to review from the bank account", async () => {
     server();
     mount();
-    await screen.findByText("Nothing done on its own yet");
+    fireEvent.press(await screen.findByText("HDFC Current"));
+    expect(mockPush).toHaveBeenLastCalledWith(
+      "/banking/review?bank_account_id=bank-1",
+    );
   });
-});
 
-describe("Home: Undo", () => {
-  const title = "Post a journal of 1200.0000 INR dated 2026-11-18";
-
-  async function openUndo() {
-    server({ done: [doneItem({ approval_id: "d1" })] });
+  it("says each month of cash in and out in words, for the eye and the screen reader", async () => {
+    server();
     mount();
-    fireEvent.press(await screen.findByLabelText(`Undo: ${title}`));
-    await screen.findByText("Undo this change?");
-  }
-
-  it("says what it will do first, writes nothing until confirmed, and posts the undo with a fresh key", async () => {
-    const undo = jest
-      .spyOn(financeV2Api, "commandWithRecovery")
-      .mockResolvedValue(
-        receipt({
-          result: { approval_id: "d1", already: false, state: "undone" },
-        }),
-      );
-    await openUndo();
     expect(
-      screen.getByText(/This posts a reversing journal/),
+      await screen.findByLabelText(/2026: cash in ₹800\.00, cash out ₹50\.00$/),
     ).toBeTruthy();
-    expect(undo).not.toHaveBeenCalled();
-    fireEvent.press(screen.getByText("Undo this change"));
-    await waitFor(() => expect(undo).toHaveBeenCalledTimes(1));
-    expect(undo.mock.calls[0]?.[0]).toBe("agent.activity.undo");
-    expect(undo.mock.calls[0]?.[1]).toEqual({ approval_id: "d1" });
-    // The compensator runs against a book, and the server binds one only from
-    // the header: without it a journal Undo is refused as `book_unresolved`.
-    expect(undo.mock.calls[0]?.[3]).toEqual({
-      headers: { "x-book-id": "book-1" },
-    });
-    await waitFor(() =>
-      expect(screen.queryByText("Undo this change?")).toBeNull(),
-    );
+    expect(screen.getByText("Cash in")).toBeTruthy();
+    expect(screen.getByText("Cash out")).toBeTruthy();
+    expect(screen.getByText("In ₹400.00")).toBeTruthy();
+    expect(screen.getByText("Out ₹100.00")).toBeTruthy();
   });
 
-  it("refuses a date outside an open period before sending, and sends the date of an open one", async () => {
-    const undo = jest
-      .spyOn(financeV2Api, "commandWithRecovery")
-      .mockResolvedValue(
-        receipt({
-          result: { approval_id: "d1", already: false, state: "undone" },
-        }),
-      );
-    await openUndo();
-    await waitFor(() =>
-      expect(screen.getByText("Open periods: Nov 2026.")).toBeTruthy(),
-    );
-    fireEvent.press(screen.getByLabelText("Pick 15 October"));
-    await screen.findByText(/That date is not in an open period/);
-    fireEvent.press(screen.getByText("Undo this change"));
-    expect(undo).not.toHaveBeenCalled();
-
-    fireEvent.press(screen.getByLabelText("Pick 30 November"));
-    fireEvent.press(screen.getByText("Undo this change"));
-    await waitFor(() => expect(undo).toHaveBeenCalledTimes(1));
-    expect(undo.mock.calls[0]?.[1]).toEqual({
-      approval_id: "d1",
-      accounting_date: "2026-11-30",
-    });
+  it("says there was no cash movement when every month is zero", async () => {
+    server();
+    jest.mocked(cashFlowMonthly).mockResolvedValue([
+      {
+        month: "2026-11",
+        currency: "INR",
+        cash_in: "0.0000",
+        cash_out: "0.0000",
+        net: "0.0000",
+      },
+    ]);
+    mount();
+    await screen.findByText("No cash movement in the last 6 months");
   });
 
-  it("names the period the server refused, lets another date be tried with a new key, and keeps the sheet up", async () => {
-    const undo = jest
-      .spyOn(financeV2Api, "commandWithRecovery")
-      .mockResolvedValueOnce(
-        receipt({
-          state: "DENIED",
-          error_reason: "period:abc:state=CLOSED:name=Oct 2026",
-        }),
-      )
-      .mockResolvedValueOnce(
-        receipt({
-          result: { approval_id: "d1", already: false, state: "undone" },
-        }),
-      );
-    await openUndo();
-    fireEvent.press(screen.getByText("Undo this change"));
-    await screen.findByText(
-      "The period Oct 2026 is not open. Choose a date in an open period.",
-    );
-    fireEvent.press(screen.getByLabelText("Pick 30 November"));
-    fireEvent.press(screen.getByText("Undo this change"));
-    await waitFor(() => expect(undo).toHaveBeenCalledTimes(2));
-    expect(undo.mock.calls[0]?.[2]).not.toBe(undo.mock.calls[1]?.[2]);
-  });
-
-  it("says Already undone when someone got there first, and that nothing was written", async () => {
-    jest.spyOn(financeV2Api, "commandWithRecovery").mockResolvedValue(
-      receipt({
-        result: {
-          approval_id: "d1",
-          already: true,
-          state: "undone",
-          state_words: "Undone",
-          by: "someone",
-          at: hoursFromNow(-2),
-          compensating_record: { kind: "journal", id: "j7" },
-        },
-      }),
-    );
-    await openUndo();
-    fireEvent.press(screen.getByText("Undo this change"));
-    await screen.findByText("Already undone");
-    expect(
-      screen.getByText(/Someone got there first, so nothing was changed\./),
-    ).toBeTruthy();
-    fireEvent.press(screen.getByRole("button", { name: "Done" }));
-    await waitFor(() =>
-      expect(screen.queryByText("Already undone")).toBeNull(),
-    );
-  });
-
-  it("ends in fixed words for a final refusal, and offers only Done", async () => {
-    jest
-      .spyOn(financeV2Api, "commandWithRecovery")
-      .mockResolvedValue(
-        receipt({ state: "DENIED", error_reason: "journal_carries_tax" }),
-      );
-    await openUndo();
-    fireEvent.press(screen.getByText("Undo this change"));
-    await screen.findByText("This journal carries tax; undo it with Correct.");
-    expect(screen.queryByText("Undo this change")).toBeNull();
-    expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
-    expect(screen.queryByText("Cancel")).toBeNull();
+  it("keeps the screen when a card's read fails, and retries that card alone", async () => {
+    server();
+    jest.mocked(bankAccountSummaries).mockRejectedValueOnce(new Error("404"));
+    jest.mocked(cashFlowMonthly).mockRejectedValue(new Error("404"));
+    mount();
+    await screen.findByText("Couldn’t load bank accounts.");
+    await screen.findByText("Couldn’t load cash in and out.");
+    expect(await screen.findByText("₹1,234.50")).toBeTruthy();
+    fireEvent.press(screen.getByLabelText("Try again: Bank accounts"));
+    await screen.findByText("HDFC Current");
   });
 });
 
@@ -516,7 +323,7 @@ describe("Home: Coming up", () => {
     await screen.findByText("Invoice INV-4 to Zed Traders is overdue");
     expect(screen.getAllByText("Overdue").length).toBe(2);
     expect(screen.getByText("Sun, Nov 22")).toBeTruthy();
-    expect(screen.getByText("INR 99.5000")).toBeTruthy();
+    expect(screen.getByText("₹99.50")).toBeTruthy();
     expect(screen.getByText("Overdue by 5 days")).toBeTruthy();
 
     fireEvent.press(
@@ -560,10 +367,10 @@ describe("Home: Coming up", () => {
  * Validates: Requirements 2.7, 9.2 and the exact-money constraint.
  *
  * For generated decimal strings with up to 28 digits and 4 decimals, a Needs-you
- * row, a Done-for-you row and a Coming-up row display exactly the input digits
- * with the currency code. Digits beyond a binary float's precision would change
- * if the string were ever converted to a number, so equal text proves it was
- * not.
+ * row, a Done-for-you row and a Coming-up row write exactly the input value in
+ * its currency. Digits beyond a binary float's precision would change if the
+ * string were ever converted to a number, so an equal value on screen proves it
+ * was not.
  */
 describe("Property 29: money in Home's rows is rendered from strings only (native)", () => {
   const digits = (min: number, max: number) =>
@@ -574,8 +381,23 @@ describe("Property 29: money in Home's rows is rendered from strings only (nativ
     .tuple(fc.boolean(), digits(1, 24), digits(4, 4))
     .map(([negative, whole, frac]) => `${negative ? "-" : ""}${whole}.${frac}`);
   const currency = fc.constantFrom("INR", "USD", "EUR", "JPY", "KWD");
+  /** One spelling per exact value. */
+  const plain = (value: string) => {
+    const [, sign = "", whole = "", fraction = ""] =
+      /^(-?)(\d+)(?:\.(\d+))?$/.exec(value)!;
+    const digits = whole.replace(/^0+(?=\d)/, "");
+    const rest = fraction.replace(/0+$/, "");
+    return `${digits === "0" && !rest ? "" : sign}${digits}.${rest}`;
+  };
+  /** The amount as written, checked to hold exactly the input's value. A code
+   * with no symbol is joined by a non-breaking space, which queries collapse. */
+  const shown = (value: string, code: string) => {
+    const written = formatMoney(value, code);
+    expect(plain(written.replace(/[^0-9.-]/g, ""))).toBe(plain(value));
+    return written.replace(/\u00a0/g, " ");
+  };
 
-  it("displays exactly the input digits with the currency code", () => {
+  it("writes exactly the input value in its currency", () => {
     fc.assert(
       fc.property(money, money, money, currency, (a, b, c, code) => {
         const view = mountScreen(
@@ -589,9 +411,9 @@ describe("Property 29: money in Home's rows is rendered from strings only (nativ
           </>,
         );
         // The same digits may appear in more than one row; each must show up.
-        expect(screen.getAllByText(`${code} ${a}`).length).toBeGreaterThan(0);
-        expect(screen.getAllByText(`${code} ${b}`).length).toBeGreaterThan(0);
-        expect(screen.getAllByText(`${code} ${c}`).length).toBeGreaterThan(0);
+        expect(screen.getAllByText(shown(a, code)).length).toBeGreaterThan(0);
+        expect(screen.getAllByText(shown(b, code)).length).toBeGreaterThan(0);
+        expect(screen.getAllByText(shown(c, code)).length).toBeGreaterThan(0);
         view.unmount();
         stopQueries();
       }),

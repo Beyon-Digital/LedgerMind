@@ -1,6 +1,6 @@
 import { ChevronRight, SquarePen } from "lucide-react";
 import { PageHeader } from "@finops/ui";
-import { Badge, Button, EmptyState, InlineError, Skeleton } from "@finops/ui/primitives";
+import { Badge, Button, EmptyState, IconChip, InlineError, Skeleton } from "@finops/ui/primitives";
 
 import { HeaderAction } from "../../app/HeaderAction";
 import { useCopilotConversations } from "../../lib/copilot-hooks";
@@ -38,7 +38,7 @@ export function ChatHistoryPage(): React.JSX.Element {
         />
       ) : null}
       {!conversations.isLoading && !conversations.error && items.length === 0 ? (
-        <EmptyState message="No chats yet." />
+        <EmptyState icon="message" message="No chats yet." />
       ) : null}
       {items.length > 0 ? (
         <ul className="flex flex-col">
@@ -49,6 +49,11 @@ export function ChatHistoryPage(): React.JSX.Element {
                 data-slot="chat-row"
                 className="flex min-h-11 items-center gap-3 rounded-md px-3 py-2 hover:bg-surface-2"
               >
+                <IconChip
+                  icon={item.archived_at ? "documents" : "message"}
+                  size="sm"
+                  tone={item.archived_at ? "muted" : "accent"}
+                />
                 <span className="min-w-0 flex-1 truncate text-sm">
                   {item.title ?? "Conversation"}
                 </span>

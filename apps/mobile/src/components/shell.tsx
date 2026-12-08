@@ -7,10 +7,16 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
-import { Avatar, IconButton, NIcon, NText, useTheme } from "@finops/ui-native";
+import {
+  IconButton,
+  IconChip,
+  NIcon,
+  NText,
+  useTheme,
+} from "@finops/ui-native";
 import type { IconName } from "@finops/icons";
 
-import { readAccessToken } from "../lib/auth";
+import { DESTINATIONS, navEntryFor } from "../lib/nav";
 
 /** LM mark — accent tile + ledger bar glyph, mirroring the web LogoMark. */
 export function LogoMark({ size = 22 }: { size?: number }): React.JSX.Element {
@@ -32,33 +38,39 @@ export function LogoMark({ size = 22 }: { size?: number }): React.JSX.Element {
   );
 }
 
-/** One extra action in the context bar, for a screen that has a settings page
- * of its own (the Ask tab's AI settings). */
+/** A page action in the header: an icon button, named for assistive
+ * technology since it has no text. */
 export interface HeaderAction {
   icon: IconName;
-  /** What assistive technology says; the icon has no text. */
   label: string;
   onPress: () => void;
 }
 
-/** v2 mobile context bar — More-menu + LM mark + page name + avatar.
- * The four destinations live in the bottom tab bar; this bar carries the
- * secondary navigation entry (tools, workspace, settings). */
+/** The context bar: Back on every sub screen, the screen's picture and name, and
+ * the page's actions as icons. Settings and the workspace switch live in the
+ * Menu tab. A screen outside the nav catalog keeps the LM mark. */
 export function TopBar({
   title,
-  onAvatarPress,
+  route,
   headerAction,
+  headerActions,
 }: {
   title: string;
-  onAvatarPress?: () => void;
+  /** The screen's own route, which names its entry in the nav catalog. */
+  route?: string;
   headerAction?: HeaderAction;
+  headerActions?: HeaderAction[];
 }): React.JSX.Element {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const screenIcon = route ? navEntryFor(route)?.icon : undefined;
+  const tabRoot = DESTINATIONS.some((d) => d.route === route);
   const canBack = router.canGoBack();
-  const openMore = () => router.push("/more" as never);
-  const openSettings = () => router.push("/settings" as never);
+  const actions = [
+    ...(headerActions ?? []),
+    ...(headerAction ? [headerAction] : []),
+  ];
   return (
     <View
       style={[
@@ -70,23 +82,25 @@ export function TopBar({
         },
       ]}
     >
-      {canBack ? (
+      {canBack || !tabRoot ? (
         <IconButton
           icon="back"
           variant="ghost"
+          size={44}
           accessibilityLabel="Back"
-          onPress={() => router.back()}
+          // A screen opened by a link has no history: Back goes Home.
+          onPress={() =>
+            canBack ? router.back() : router.replace("/home" as never)
+          }
         />
+      ) : null}
+      {screenIcon ? (
+        <IconChip icon={screenIcon} size="sm" />
       ) : (
-        <IconButton
-          icon="menu"
-          variant="ghost"
-          accessibilityLabel="Open more"
-          onPress={openMore}
-        />
+        <LogoMark size={24} />
       )}
-      <LogoMark size={24} />
       <NText
+        accessibilityRole="header"
         variant="headingSm"
         color={colors.textPrimary}
         style={{ flex: 1 }}
@@ -94,21 +108,16 @@ export function TopBar({
       >
         {title}
       </NText>
-      {headerAction ? (
+      {actions.map((action) => (
         <IconButton
-          icon={headerAction.icon}
+          key={action.label}
+          icon={action.icon}
           variant="ghost"
-          accessibilityLabel={headerAction.label}
-          onPress={headerAction.onPress}
+          size={44}
+          accessibilityLabel={action.label}
+          onPress={action.onPress}
         />
-      ) : null}
-      <IconButton
-        icon="settings"
-        variant="ghost"
-        accessibilityLabel="Settings"
-        onPress={onAvatarPress ?? openSettings}
-      />
-      <Avatar initials={readAccessToken() ? "LM" : "?"} size={30} />
+      ))}
     </View>
   );
 }
@@ -116,18 +125,20 @@ export function TopBar({
 /** Shared screen scaffold: themed bg + safe topbar + padded scroll area. */
 export function ScreenShell({
   title,
+  route,
   children,
   scroll = true,
   scrollProps,
-  onAvatarPress,
   headerAction,
+  headerActions,
 }: {
   title: string;
+  route?: string;
   children: React.ReactNode;
   scroll?: boolean;
   scrollProps?: ScrollViewProps;
-  onAvatarPress?: () => void;
   headerAction?: HeaderAction;
+  headerActions?: HeaderAction[];
 }): React.JSX.Element {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
@@ -135,8 +146,9 @@ export function ScreenShell({
     <View style={[styles.shell, { backgroundColor: colors.bgBase }]}>
       <TopBar
         title={title}
-        onAvatarPress={onAvatarPress}
+        route={route}
         headerAction={headerAction}
+        headerActions={headerActions}
       />
       {scroll ? (
         <ScrollView
@@ -169,12 +181,12 @@ const styles = StyleSheet.create({
   topbar: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
-    paddingHorizontal: 10,
-    paddingBottom: 10,
+    gap: 8,
+    minHeight: 56,
+    paddingHorizontal: 8,
+    paddingBottom: 6,
     borderBottomWidth: 1,
   },
-  avatarHit: { position: "absolute", right: 0, top: 0, bottom: 0, width: 56 },
   content: { paddingHorizontal: 16, paddingTop: 16, gap: 14 },
   logoTile: { alignItems: "center", justifyContent: "center" },
 });

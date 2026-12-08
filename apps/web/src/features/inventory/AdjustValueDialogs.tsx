@@ -45,6 +45,8 @@ import {
 } from "./MovementParts";
 import { adjustStock, type StockAccount } from "./stockApi";
 import { WAREHOUSES_PATH } from "./warehouses";
+import { useBaseCurrency } from "../../lib/base-currency";
+import { formatAmount } from "@finops/api-client";
 
 interface Props {
   item: MovementItem;
@@ -73,6 +75,7 @@ function AdjustValueDialog({
   onDone,
 }: Props & { mode: "write-off" | "revalue" }): React.JSX.Element {
   const client = useQueryClient();
+  const base = useBaseCurrency();
   const warehouses = useActiveWarehouses();
   const setup = useMovementDefaults();
   const [warehouseId, setWarehouseId] = useState<string | null>(initialWarehouseId ?? null);
@@ -114,7 +117,7 @@ function AdjustValueDialog({
       if (sign(reading.quantity) <= 0) {
         problem = "There is no stock here to revalue.";
       } else if (sign(after.valueAfter) < 0) {
-        problem = `That would take the stock's value below zero. The most you can take off is ${formatMoney(reading.value)}.`;
+        problem = `That would take the stock's value below zero. The most you can take off is ${formatAmount(formatMoney(reading.value), base)}.`;
       } else {
         outcome = after;
       }
@@ -132,11 +135,14 @@ function AdjustValueDialog({
           {
             label: writeOff ? "Value written off" : "Value change",
             value: writeOff
-              ? formatMoney(negate(outcome.valueChange))
-              : signedMoney(outcome.valueChange),
+              ? formatAmount(formatMoney(negate(outcome.valueChange)), base)
+              : signedMoney(outcome.valueChange, base),
           },
           { label: "On hand after", value: `${formatQty(outcome.quantityAfter)} ${item.base_uom}` },
-          { label: "Stock value after", value: formatMoney(outcome.valueAfter) },
+          {
+            label: "Stock value after",
+            value: formatAmount(formatMoney(outcome.valueAfter), base),
+          },
         ]
       : null;
 
@@ -166,7 +172,7 @@ function AdjustValueDialog({
       const done = writeOff
         ? `Wrote off ${formatQty(quantity as NonNullable<typeof quantity>)} ${item.base_uom} of ${item.name}`
         : `Revalued ${item.name}`;
-      onDone(resultSentence(done, item.base_uom, result));
+      onDone(resultSentence(done, item.base_uom, result, base));
       onOpenChange(false);
     },
     onError: (refusal) => {
@@ -226,7 +232,10 @@ function AdjustValueDialog({
       >
         <p className="m-0 text-sm text-text-2">
           This cannot be undone:{" "}
-          <span className="tabular-nums">{formatMoney(negate(outcome.valueChange))}</span> posts to{" "}
+          <span className="whitespace-nowrap tabular-nums">
+            {formatAmount(formatMoney(negate(outcome.valueChange)), base)}
+          </span>{" "}
+          posts to{" "}
           {offset ? `${offset.account_number} ${offset.account_name}` : "the adjustment account"}.
         </p>
         <p className="m-0 text-sm text-text-2">

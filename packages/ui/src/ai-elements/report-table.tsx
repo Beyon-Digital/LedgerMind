@@ -93,7 +93,7 @@ export function ReportTable({
                       key={c}
                       className={cn(
                         "h-10 border-0 border-b border-solid border-border px-3 text-text",
-                        numeric[c] ? "text-right tabular-nums" : "text-left",
+                        numeric[c] ? "text-right whitespace-nowrap tabular-nums" : "text-left",
                       )}
                     >
                       {shown}

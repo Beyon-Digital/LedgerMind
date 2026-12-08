@@ -67,7 +67,7 @@ export function BillFromOrderDialog({
           }
         />
       ) : rows.length === 0 ? (
-        <EmptyState message="No orders with goods received." />
+        <EmptyState icon="inbox" message="No orders with goods received." />
       ) : (
         <Field
           label="Purchase order"

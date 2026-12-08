@@ -2,6 +2,8 @@
 
 import type { NeedItem, NeedOpen } from "@finops/api-client";
 
+import { settingsHref } from "./nav";
+
 /** The number shown beside the bell: the count as text, capped so it stays one
  * short word. */
 export function countLabel(count: number): string {
@@ -64,7 +66,7 @@ export function openHref(open: NeedOpen | null, ownerId?: string): string | null
     case "evidence":
       return "/app/money/evidence";
     case "work_item":
-      return "/app/tools/audit";
+      return settingsHref("audit");
     default:
       return null;
   }

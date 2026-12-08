@@ -1,5 +1,5 @@
 //! screen.bank-match (native) — decide a match (confirm → commit / reject),
-//! or dispose a pending line (park / ignore). Mirrors the web decision flow;
+//! or dispose a pending line (set aside / exclude). Mirrors the web decision flow;
 //! reasons render verbatim.
 
 import React, { useState } from "react";
@@ -15,11 +15,10 @@ import {
   Kv,
   ListRow,
   MoneyText,
-  NText,
   Notice,
   RowSkeleton,
   TextField,
-  useTheme,
+  SectionTitle,
 } from "@finops/ui-native";
 
 import { stale, workspaceKeys } from "../../lib/query";
@@ -42,12 +41,12 @@ import {
 } from "../../lib/payments";
 import { AskCopilotButton } from "../../components/ask-copilot-button";
 import { ScreenShell } from "../../components/shell";
+import { formatMoney } from "@finops/api-client";
 
 /** The kind of a reconciliation allocation that is an imported bank line. */
 const BANK_LINE_KIND = "bank.statement_line";
 
 function MatchDecision({ matchId }: { matchId: string }): React.JSX.Element {
-  const { colors } = useTheme();
   const router = useRouter();
   const qc = useQueryClient();
   const tenant = useActiveTenant();
@@ -129,22 +128,21 @@ function MatchDecision({ matchId }: { matchId: string }): React.JSX.Element {
         </Notice>
       ) : null}
       <CardShell>
-        <View
-          style={{
-            flexDirection: "row",
-            justifyContent: "space-between",
-            alignItems: "center",
-          }}
-        >
-          <NText variant="headingSm" color={colors.textPrimary}>
-            {m.rule.toLowerCase().replace(/_/g, " ")}
-          </NText>
-          <Badge tone={open ? "warning" : "neutral"}>{m.state}</Badge>
-        </View>
+        <SectionTitle
+          icon="link"
+          title={m.rule.toLowerCase().replace(/_/g, " ")}
+          aside={<Badge tone={open ? "warning" : "neutral"}>{m.state}</Badge>}
+        />
         <View style={{ marginTop: 10 }}>
           <Kv
             label="Difference"
-            value={<MoneyText amount={m.difference} variant="strong" />}
+            value={
+              <MoneyText
+                amount={m.difference}
+                currency={left[0]?.currency ?? null}
+                variant="strong"
+              />
+            }
           />
           <Kv label="Bank lines" value={String(left.length)} />
           <Kv label="Ledger records" value={String(right.length)} />
@@ -157,19 +155,25 @@ function MatchDecision({ matchId }: { matchId: string }): React.JSX.Element {
             ? {
                 kind: "bank_line",
                 id: only.id,
-                label: `Bank line of ${only.amount} ${only.currency}`.trim(),
+                label: `Bank line of ${formatMoney(only.amount, only.currency)}`,
               }
             : null
         }
       />
       {right.length ? (
-        <CardShell title="Ledger records">
+        <CardShell icon="accounting" title="Ledger records">
           {right.map((a) => (
             <ListRow
               key={`${a.kind}:${a.id}`}
               icon="document"
               title={`${a.kind} ${a.id.slice(0, 8)}…`}
-              trailingTop={<MoneyText amount={a.amount} variant="small" />}
+              trailingTop={
+                <MoneyText
+                  amount={a.amount}
+                  currency={a.currency}
+                  variant="small"
+                />
+              }
             />
           ))}
         </CardShell>
@@ -223,7 +227,6 @@ function LineDecision({
   sessionId: string;
   lineId: string;
 }): React.JSX.Element {
-  const { colors } = useTheme();
   const router = useRouter();
   const qc = useQueryClient();
   const tenant = useActiveTenant();
@@ -300,7 +303,13 @@ function LineDecision({
         <CardShell>
           <Kv
             label="Amount"
-            value={<MoneyText amount={l.amount} variant="strong" />}
+            value={
+              <MoneyText
+                amount={l.amount}
+                currency={l.currency}
+                variant="strong"
+              />
+            }
           />
           <Kv label="Booking date" value={l.booking_date} />
           <Kv
@@ -310,13 +319,13 @@ function LineDecision({
         </CardShell>
       ) : null}
       {covering.length ? (
-        <CardShell title="Suggested matches">
+        <CardShell icon="link" title="Suggested matches">
           {covering.map((m) => (
             <ListRow
               key={m.match_id}
-              icon="check"
+              icon="link"
               title={m.rule.toLowerCase().replace(/_/g, " ")}
-              subtitle={`diff ${m.difference}`}
+              subtitle={`diff ${formatMoney(m.difference, l?.currency)}`}
               onPress={() =>
                 router.push(`/banking/match?match=${m.match_id}` as never)
               }
@@ -342,7 +351,7 @@ function LineDecision({
               disposition === "park" ? park.mutate() : setDisposition("park")
             }
           >
-            {disposition === "park" ? "Confirm park" : "Park for review"}
+            {disposition === "park" ? "Confirm set aside" : "Set aside"}
           </Button>
         </View>
         <View style={{ flex: 1 }}>
@@ -361,14 +370,10 @@ function LineDecision({
                 : setDisposition("ignore")
             }
           >
-            {disposition === "ignore" ? "Confirm ignore" : "Ignore"}
+            {disposition === "ignore" ? "Confirm exclude" : "Exclude"}
           </Button>
         </View>
       </View>
-      <NText variant="caption" color={colors.textTertiary}>
-        Parked lines become review work items; ignored lines close the balance
-        without a ledger entry.
-      </NText>
     </View>
   );
 }
@@ -380,7 +385,7 @@ export function BankMatchScreen(): React.JSX.Element {
     line?: string;
   }>();
   return (
-    <ScreenShell title="Match transfer" scroll>
+    <ScreenShell route="/banking" title="Match transfer" scroll>
       {match ? (
         <MatchDecision matchId={match} />
       ) : session && line ? (
@@ -388,6 +393,7 @@ export function BankMatchScreen(): React.JSX.Element {
       ) : (
         <CardShell>
           <EmptyState
+            icon="link"
             title="Nothing to match"
             body="Pick a pending line or suggested match from a matching session."
           />

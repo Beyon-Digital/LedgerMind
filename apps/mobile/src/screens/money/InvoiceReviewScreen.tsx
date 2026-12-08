@@ -180,14 +180,14 @@ export function InvoiceReviewScreen(): React.JSX.Element {
 
   if (headerQuery.isLoading) {
     return (
-      <ScreenShell title="Review invoice">
+      <ScreenShell route="/money/incoming" title="Review invoice">
         <LaneLoading />
       </ScreenShell>
     );
   }
   if (headerQuery.isError) {
     return (
-      <ScreenShell title="Review invoice">
+      <ScreenShell route="/money/incoming" title="Review invoice">
         <ErrorState
           title="Draft unavailable"
           body={queryError(headerQuery.error)}
@@ -198,7 +198,7 @@ export function InvoiceReviewScreen(): React.JSX.Element {
   }
   if (!header) {
     return (
-      <ScreenShell title="Review invoice">
+      <ScreenShell route="/money/incoming" title="Review invoice">
         <ErrorState
           title="Not found"
           body="This draft doesn't exist (or was discarded)."
@@ -217,7 +217,7 @@ export function InvoiceReviewScreen(): React.JSX.Element {
   );
 
   return (
-    <ScreenShell title="Review invoice" scroll={false}>
+    <ScreenShell route="/money/incoming" title="Review invoice" scroll={false}>
       <View style={{ flex: 1 }}>
         <ScrollView contentContainerStyle={styles.body}>
           <NText variant="small" color={colors.textTertiary}>
@@ -226,6 +226,7 @@ export function InvoiceReviewScreen(): React.JSX.Element {
           </NText>
 
           <DataCard
+            icon="document"
             title={documentRef(header)}
             subtitle={partyName(contactsQuery.data, header.party_id)}
           >
@@ -242,6 +243,7 @@ export function InvoiceReviewScreen(): React.JSX.Element {
           </DataCard>
 
           <DataCard
+            icon="tasks"
             title="Lines"
             subtitle={
               linesQuery.isLoading
@@ -300,7 +302,7 @@ export function InvoiceReviewScreen(): React.JSX.Element {
           />
 
           {hasTotals ? (
-            <DataCard title="Totals">
+            <DataCard icon="accounting" title="Totals">
               <View style={styles.facts}>
                 <Fact label="Net">
                   <Money amount={header.net_total} currency={header.currency} />
@@ -358,7 +360,7 @@ export function InvoiceReviewScreen(): React.JSX.Element {
           ) : null}
         </ScrollView>
 
-        <DecisionBar note="Issuing assigns the invoice number, posts revenue, and opens the receivable.">
+        <DecisionBar note="Issuing assigns the invoice number, posts revenue, and records the amount owed to you.">
           <Button
             variant="ghost"
             onPress={() =>

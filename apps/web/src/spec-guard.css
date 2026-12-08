@@ -160,10 +160,17 @@ a[data-slot] {
  * using a layout utility (flex or grid); :where() keeps specificity at zero so
  * any utility class still wins, and legacy prose lists are untouched. */
 ul:where(.flex, .grid),
-ol:where(.flex, .grid) {
+ol:where(.flex, .grid):not([data-slot="toast-viewport"]) {
   list-style: none;
   margin: 0;
   padding: 0;
+}
+/* This reset is unlayered, so it beats layered utilities whatever the
+ * specificity. The toast viewport takes its inset from p-4 / pb-16, so it only
+ * loses the bullets and margin here. */
+ol[data-slot="toast-viewport"] {
+  list-style: none;
+  margin: 0;
 }
 
 fieldset:where(.flex, .grid) {

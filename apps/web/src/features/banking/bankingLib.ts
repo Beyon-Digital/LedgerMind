@@ -370,3 +370,10 @@ export function sessionCloseReady(
 ): boolean {
   return s.status === "OPEN" && s.lines_total > 0 && s.lines_resolved >= s.lines_total;
 }
+
+/** The picture for a bank line: which way the money went. */
+export function directionIcon(direction: string): "money-in" | "money-out" | "bank" {
+  if (direction === "CREDIT") return "money-in";
+  if (direction === "DEBIT") return "money-out";
+  return "bank";
+}

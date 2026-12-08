@@ -121,7 +121,7 @@ describe("changedLine", () => {
 describe("confirmWords", () => {
   it("says what Routine will start and what stays with a person", () => {
     const words = confirmWords("routine_on_its_own", "5000.5000", "INR", false);
-    expect(words.willStart).toContain("journals up to INR 5000.5000 on its own");
+    expect(words.willStart).toContain("journals up to ₹5,000.50 on its own");
     expect(words.willStart).toContain("No one approves them first");
     expect(words.willNot).toContain("Paying and filing always need a person");
     expect(words.note).toBeNull();
@@ -182,7 +182,7 @@ describe("actCopy", () => {
 
   it("says what runs on its own under Routine, with the exact cap", () => {
     const copy = actCopy(routineRead("5000.5000"));
-    expect(copy.act).toContain("Journals up to INR 5000.5000 in an open period post on their own");
+    expect(copy.act).toContain("Journals up to ₹5,000.50 in an open period post on their own");
     expect(copy.intro).not.toContain("never executed without your approval");
   });
 

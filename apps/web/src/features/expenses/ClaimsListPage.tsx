@@ -8,15 +8,17 @@ import {
   Button,
   EmptyState,
   Field,
+  IconChip,
   InlineError,
   Select,
   Skeleton,
 } from "@finops/ui/primitives";
 
 import { HeaderAction } from "../../app/HeaderAction";
-import { displayMoney } from "../../lib/finance";
+import { useNewParam } from "../../lib/new-param";
 import { navigate } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
+import { initialsOf } from "../money-in/shared";
 import { ClaimActions } from "./ClaimActions";
 import {
   expenseKeys,
@@ -28,6 +30,7 @@ import {
   type EmployeeOption,
 } from "./api";
 import { EmployeePicker } from "./EmployeePicker";
+import { formatAmount } from "@finops/api-client";
 
 const PAGE_SIZE = 25;
 
@@ -58,22 +61,25 @@ function ClaimItem({ claim }: { claim: ClaimRow }) {
       data-testid="claim-row"
       className="flex flex-col gap-3 border-b border-border py-3 sm:flex-row sm:items-center sm:justify-between"
     >
-      <div className="flex min-w-0 flex-col">
-        <span className="truncate text-sm font-medium text-text">
-          {claim.employee_name ?? "Unnamed employee"}
-        </span>
-        <span className="truncate text-xs text-text-3">
-          {claim.claim_reference} · {formatDate(claim.report_date)}
-        </span>
+      <div className="flex min-w-0 items-center gap-3">
+        <IconChip icon="expenses" initials={initialsOf(claim.employee_name)} />
+        <div className="flex min-w-0 flex-col">
+          <span className="truncate text-sm font-medium text-text">
+            {claim.employee_name ?? "Unnamed employee"}
+          </span>
+          <span className="truncate text-xs text-text-3">
+            {claim.claim_reference} · {formatDate(claim.report_date)}
+          </span>
+        </div>
       </div>
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2 sm:justify-end">
         <div className="flex flex-col sm:items-end">
-          <span className="text-sm font-medium text-text tabular-nums">
-            {claim.currency} {displayMoney(claim.personal_total)}
+          <span className="text-sm font-medium whitespace-nowrap text-text tabular-nums">
+            {formatAmount(claim.personal_total, claim.currency)}
           </span>
           {showCard ? (
-            <span className="text-xs text-text-3 tabular-nums">
-              card {claim.currency} {displayMoney(claim.card_total)}
+            <span className="text-xs whitespace-nowrap text-text-3 tabular-nums">
+              card {formatAmount(claim.card_total, claim.currency)}
             </span>
           ) : null}
         </div>
@@ -128,6 +134,7 @@ export function ClaimsListPage(): React.JSX.Element {
   const rows = claims.data?.pages.flatMap((page) => page.items) ?? [];
   const filtered = filter.lifecycle !== "" || filter.employeePartyId !== "";
   const newClaim = () => navigate("/app/tools/expense");
+  useNewParam(newClaim);
 
   return (
     <div className="lm-page">
@@ -172,6 +179,7 @@ export function ClaimsListPage(): React.JSX.Element {
         />
       ) : rows.length === 0 ? (
         <EmptyState
+          icon={filtered ? "search" : "expenses"}
           message={filtered ? "No matching claims" : "No expense claims yet."}
           action={
             <Button onClick={newClaim}>

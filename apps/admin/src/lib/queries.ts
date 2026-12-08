@@ -4,6 +4,7 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
+  keepPreviousData,
 } from "@tanstack/react-query";
 
 import {
@@ -195,6 +196,7 @@ export function useAiUsage(filters: AiUsageFilters | null) {
     queryKey: keys.aiUsage(filters ?? { from: "", to: "" }),
     queryFn: ({ signal }) => adminApi.aiUsage(filters as AiUsageFilters, { signal }),
     enabled: filters !== null,
+    placeholderData: keepPreviousData,
   });
 }
 

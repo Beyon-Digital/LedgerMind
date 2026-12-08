@@ -1,0 +1,271 @@
+//! A paid expense in one step (requirement 4.4): amount, date, what it was paid
+//! from, the category account, optionally the vendor and the receipt. The
+//! receipt goes through the same upload and document record as "Upload
+//! document"; money stays the text the person typed.
+
+import React, { useRef, useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useRouter } from "expo-router";
+import {
+  commandIdempotencyKey,
+  scaledMoney,
+  type MediaObject,
+} from "@finops/api-client";
+import { Button, FormField, Notice, TextField } from "@finops/ui-native";
+
+import { DateField } from "../../components/date-field";
+import { SearchPicker } from "../../components/search-picker";
+import { ScreenShell } from "../../components/shell";
+import { attemptKey } from "../../lib/attempt-key";
+import {
+  pickDocument,
+  uploadDocument,
+  type PickedDocument,
+} from "../../lib/documents";
+import { usePrimaryBook } from "../../lib/finance";
+import { registerEvidence } from "../../lib/money-out";
+import { accountOptions, useChart, usePartyOptions } from "../../lib/pickers";
+import { invalidateLedgerWrites, workspaceKeys } from "../../lib/query";
+import {
+  CommandRefused,
+  MEMO_MAX,
+  recordExpense,
+  type ExpenseInput,
+} from "../../lib/standard";
+import { useBankSummaries } from "../../lib/standard-hooks";
+import { useActiveTenant } from "../../lib/ui-hooks";
+import { RefusalNotice } from "../banking/RefusalNotice";
+
+const AMOUNT = /^\d{1,24}(\.\d{1,4})?$/;
+
+function today(): string {
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+interface Receipt {
+  file: PickedDocument;
+  /** Kept so a retry neither uploads nor records the file twice. */
+  media?: MediaObject;
+  evidenceId?: string;
+}
+
+async function fileReceipt(receipt: Receipt, bookId: string): Promise<string> {
+  if (receipt.evidenceId) return receipt.evidenceId;
+  const media = receipt.media ?? (await uploadDocument(receipt.file));
+  receipt.media = media;
+  const registered = await registerEvidence(
+    {
+      document_type: "RECEIPT",
+      source_media_object_id: media.id,
+      source_bucket: media.bucket,
+      source_object_key: media.object_key,
+      checksum_sha256: media.checksum_sha256,
+      size_bytes: media.size_bytes,
+      book_id: bookId,
+      detail: {
+        original_filename: media.original_filename ?? receipt.file.name,
+      },
+    },
+    commandIdempotencyKey("document.evidence.register", {
+      media: media.id,
+      checksum: media.checksum_sha256,
+    }),
+  );
+  const id = (registered.receipt.result as { evidence_id?: string } | null)
+    ?.evidence_id;
+  if (!id) throw new Error("The receipt could not be saved.");
+  receipt.evidenceId = id;
+  return id;
+}
+
+export function QuickExpenseScreen(): React.JSX.Element {
+  const router = useRouter();
+  const tenant = useActiveTenant();
+  const client = useQueryClient();
+  const book = usePrimaryBook();
+  const bookId = book.data ?? null;
+  const banks = useBankSummaries();
+  const chart = useChart();
+  const vendors = usePartyOptions("VENDOR");
+
+  const [amount, setAmount] = useState("");
+  const [date, setDate] = useState(today);
+  const [chosenBank, setBank] = useState("");
+  const [accountId, setAccountId] = useState("");
+  const [vendorId, setVendorId] = useState("");
+  const [memo, setMemo] = useState("");
+  const [receiptName, setReceiptName] = useState("");
+  const receipt = useRef<Receipt | null>(null);
+  const attempt = useRef<{ payload: string; key: string } | null>(null);
+
+  // No book balance means another currency or no ledger account: the server
+  // would refuse an expense from it, so it is not offered.
+  const active = (banks.data ?? []).filter(
+    (a) => a.status === "ACTIVE" && a.book_balance !== null,
+  );
+  // With one account there is nothing to choose.
+  const bankId =
+    chosenBank || (active.length === 1 ? active[0]!.bank_account_id : "");
+  const bank = active.find((a) => a.bank_account_id === bankId);
+  const accounts = accountOptions(
+    chart.data ?? [],
+    ["EXPENSE"],
+    bank?.funding_account_id,
+  );
+  const account = accounts.find((a) => a.value === accountId);
+  const value = amount.trim();
+  const valid =
+    !!bookId &&
+    AMOUNT.test(value) &&
+    scaledMoney(value) > 0n &&
+    !!date &&
+    !!bank &&
+    !!account;
+
+  const save = useMutation({
+    meta: { success: "Expense saved" },
+    mutationFn: async () => {
+      if (!bookId || !bank || !account) throw new Error("Fill in the form.");
+      const evidenceId = receipt.current
+        ? await fileReceipt(receipt.current, bookId)
+        : null;
+      const input: ExpenseInput = {
+        book_id: bookId,
+        bank_account_id: bank.bank_account_id,
+        expense_date: date,
+        currency: bank.currency,
+        amount: value,
+        account_id: account.value,
+        vendor_party_id: vendorId || null,
+        memo: (
+          memo.trim() ||
+          vendors.find((v) => v.value === vendorId)?.label ||
+          account.label
+        ).slice(0, MEMO_MAX),
+        evidence_id: evidenceId,
+      };
+      // Two equal expenses are two expenses: the key belongs to this attempt.
+      const payload = JSON.stringify(input);
+      if (attempt.current?.payload !== payload)
+        attempt.current = {
+          payload,
+          key: attemptKey("purchases.expense.record"),
+        };
+      return recordExpense(input, attempt.current.key);
+    },
+    onSuccess: async () => {
+      attempt.current = null;
+      await Promise.all([
+        client.invalidateQueries({ queryKey: workspaceKeys.banking(tenant) }),
+        invalidateLedgerWrites(client, tenant),
+      ]);
+      if (router.canGoBack()) router.back();
+      else router.replace("/home" as never);
+    },
+    onError: (error) => {
+      if (error instanceof CommandRefused) attempt.current = null;
+    },
+  });
+
+  const attach = async () => {
+    const file = await pickDocument();
+    if (!file) return;
+    receipt.current = { file };
+    setReceiptName(file.name);
+  };
+
+  return (
+    <ScreenShell route="/purchases/expenses/new" title="Expense">
+      <FormField label={bank ? `Amount (${bank.currency})` : "Amount"}>
+        <TextField
+          accessibilityLabel="Amount"
+          inputMode="decimal"
+          placeholder="0.0000"
+          value={amount}
+          onChangeText={setAmount}
+          invalid={value !== "" && !AMOUNT.test(value)}
+        />
+      </FormField>
+      <FormField label="Date">
+        <DateField value={date} onChange={setDate} />
+      </FormField>
+      <FormField label="Paid from">
+        <SearchPicker
+          label="Paid from"
+          placeholder={banks.isLoading ? "Loading…" : "Choose a bank account"}
+          value={bankId}
+          options={active.map((a) => ({
+            value: a.bank_account_id,
+            label: a.display_name,
+            subtitle: a.currency,
+          }))}
+          onChange={setBank}
+        />
+      </FormField>
+      {banks.isError ? (
+        <Notice
+          tone="warning"
+          action={
+            <Button
+              variant="ghost"
+              size="sm"
+              onPress={() => void banks.refetch()}
+            >
+              Try again
+            </Button>
+          }
+        >
+          Couldn’t load bank accounts.
+        </Notice>
+      ) : null}
+      <FormField label="Category">
+        <SearchPicker
+          label="Category"
+          placeholder={chart.isLoading ? "Loading…" : "Choose an account"}
+          value={accountId}
+          options={accounts}
+          onChange={setAccountId}
+        />
+      </FormField>
+      <FormField label="Vendor">
+        <SearchPicker
+          label="Vendor"
+          placeholder="Optional"
+          clearLabel="No vendor"
+          value={vendorId}
+          options={vendors}
+          onChange={setVendorId}
+        />
+      </FormField>
+      <FormField label="Memo">
+        <TextField
+          accessibilityLabel="Memo"
+          maxLength={MEMO_MAX}
+          placeholder="Optional"
+          value={memo}
+          onChangeText={setMemo}
+        />
+      </FormField>
+      <Button
+        variant="secondary"
+        icon="upload"
+        disabled={save.isPending}
+        onPress={() => void attach()}
+      >
+        {receiptName ? `Receipt: ${receiptName}` : "Attach receipt"}
+      </Button>
+      {save.error ? <RefusalNotice error={save.error} /> : null}
+      <Button
+        block
+        size="lg"
+        disabled={!valid || save.isPending}
+        loading={save.isPending}
+        onPress={() => save.mutate()}
+      >
+        Save expense
+      </Button>
+    </ScreenShell>
+  );
+}

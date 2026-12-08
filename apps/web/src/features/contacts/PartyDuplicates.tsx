@@ -4,7 +4,14 @@
 
 import { useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Button, Dialog, DialogClose, DialogContent, InlineError } from "@finops/ui/primitives";
+import {
+  Button,
+  Dialog,
+  DialogClose,
+  DialogContent,
+  IconChip,
+  InlineError,
+} from "@finops/ui/primitives";
 
 import {
   mergeParties,
@@ -16,7 +23,7 @@ import {
 import { workspaceKeys } from "../../lib/query";
 import { Link, navigate } from "../../lib/router";
 import { useActiveTenant } from "../../lib/ui-hooks";
-import { duplicateReasons, mergeReasonText } from "./partyModel";
+import { duplicateReasons, mergeReasonText, partyInitials } from "./partyModel";
 
 export function recordHref(kind: "CUSTOMER" | "VENDOR", partyId: string): string {
   return `/app/tools/${kind === "CUSTOMER" ? "customers" : "vendors"}/${encodeURIComponent(partyId)}`;
@@ -39,17 +46,20 @@ export function DuplicateList({
           key={d.party_id}
           className="flex min-h-11 flex-wrap items-center justify-between gap-3 border-b border-border py-3 last:border-b-0"
         >
-          <div className="flex min-w-0 flex-col gap-1">
-            <Link
-              href={recordHref(kind, d.party_id)}
-              className="text-sm font-medium text-accent hover:underline"
-            >
-              {d.display_name}
-            </Link>
-            <span className="text-xs text-text-3">
-              {duplicateReasons(d.reasons)}
-              {d.status === "INACTIVE" ? " · Inactive" : ""}
-            </span>
+          <div className="flex min-w-0 items-center gap-3">
+            <IconChip initials={partyInitials(d.display_name)} size="sm" />
+            <div className="flex min-w-0 flex-col gap-1">
+              <Link
+                href={recordHref(kind, d.party_id)}
+                className="text-sm font-medium text-accent hover:underline"
+              >
+                {d.display_name}
+              </Link>
+              <span className="text-xs text-text-3">
+                {duplicateReasons(d.reasons)}
+                {d.status === "INACTIVE" ? " · Inactive" : ""}
+              </span>
+            </div>
           </div>
           {action ? action(d) : null}
         </li>
@@ -80,6 +90,7 @@ export function MergeDialog({
   const goneName = keep === "this" ? other.display_name : party.display_name;
 
   const merge = useMutation({
+    meta: { success: "Contacts merged" },
     mutationFn: () => {
       const here = { party_id: party.party_id, row_version: party.row_version };
       const there = { party_id: other.party_id, row_version: other.row_version };
@@ -141,6 +152,7 @@ export function MergeDialog({
                   checked={keep === value}
                   onChange={() => setKeep(value)}
                 />
+                <IconChip initials={partyInitials(name)} size="sm" tone="muted" />
                 {name}
               </label>
             ))}

@@ -4,13 +4,13 @@
 
 import { keepPreviousData, useQuery, type UseQueryResult } from "@tanstack/react-query";
 
-import { Button, InlineError, Skeleton } from "@finops/ui/primitives";
+import { Button, InlineError, SectionTitle, Skeleton } from "@finops/ui/primitives";
 
-import { displayMoney } from "../../lib/finance";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError } from "../../lib/ui-hooks";
 import type { DocumentLine } from "./api";
 import { previewComponentRows, previewTotals, type TotalsPreview } from "./invoice-changes";
+import { formatAmount } from "@finops/api-client";
 
 function Row({
   label,
@@ -36,8 +36,10 @@ function Row({
       >
         {label}
       </dt>
-      <dd className={`text-right tabular-nums text-text ${sub ? "text-sm" : "text-base"}`}>
-        {currency} {displayMoney(amount)}
+      <dd
+        className={`text-right whitespace-nowrap tabular-nums text-text ${sub ? "text-sm" : "text-base"}`}
+      >
+        {formatAmount(amount, currency)}
       </dd>
     </div>
   );
@@ -77,9 +79,9 @@ export function InvoiceTotalsPreview({
       aria-busy={query.isPlaceholderData}
       className="flex flex-col gap-2"
     >
-      <h2 id="invoice-totals-heading" className="text-xl font-semibold text-text">
+      <SectionTitle icon="receipt" id="invoice-totals-heading">
         Totals when you issue
-      </h2>
+      </SectionTitle>
       {query.isPending ? (
         <div role="status" aria-label="Calculating totals" className="flex flex-col gap-2 py-2">
           <Skeleton className="h-6 w-full" />

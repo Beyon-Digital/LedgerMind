@@ -51,6 +51,7 @@ function PlaceDialog({
   const whyError = needsReason ? reasonError(reason, "the place of supply") : null;
 
   const save = useMutation({
+    meta: { success: "Place of supply saved" },
     mutationFn: async () => {
       await saveDraftTax(target, {
         place_of_supply: needsReason ? { value, reason: reason.trim() } : { value: AUTO },

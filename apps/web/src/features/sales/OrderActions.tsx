@@ -9,7 +9,6 @@ import { useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button, Dialog, DialogClose, DialogContent, InlineError } from "@finops/ui/primitives";
 
-import { displayMoney } from "../../lib/finance";
 import { isOutcomeUnknown } from "../inventory/errors";
 import { newAttemptKey } from "../suite/api";
 import { salesRefusal } from "./errors";
@@ -24,11 +23,12 @@ import {
   type SalesOrderRow,
 } from "./salesApi";
 import { cancelConsequence, closeConsequence, orderLabel, orderName } from "./salesModel";
+import { formatAmount } from "@finops/api-client";
 
 type OrderRef = Pick<
   SalesOrderRow,
   "sales_order_id" | "order_number" | "order_ref" | "customer_name" | "lifecycle" | "row_version"
->;
+> & { currency?: string };
 
 /** One order command with its attempt key and its refusal sentence. */
 function useSalesCommand<T>(
@@ -76,7 +76,7 @@ export function confirmedSentence(result: ConfirmResult, order: OrderRef): strin
   const warning = result.creditWarning;
   if (warning) {
     parts.push(
-      `Over credit limit: ${displayMoney(warning.exposure)} of ${displayMoney(warning.credit_limit)}.`,
+      `Over credit limit: ${formatAmount(warning.exposure, order.currency)} of ${formatAmount(warning.credit_limit, order.currency)}.`,
     );
   }
   return parts.join(" ");

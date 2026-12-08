@@ -6,8 +6,10 @@ import {
   statementCsv,
   type StatementTransaction,
   type StatementSource,
+  formatMoney,
 } from "@finops/api-client";
-import { Button, CardShell, FormField, Select, Text, TextField } from "@finops/ui";
+import { Button, FormField, Select, Text, TextField } from "@finops/ui";
+import { SectionCard } from "../money-in/shared";
 import { listCashAccounts } from "../payments/paymentsLib";
 import { workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
@@ -127,8 +129,10 @@ export function StatementReview({
       setBusy(false);
     }
   };
+  // The balances name no currency of their own: the lines do.
+  const statementCurrency = suggestions.currency ?? rows[0]?.currency;
   return (
-    <CardShell title="Statement transactions">
+    <SectionCard icon="bank" title="Statement transactions">
       <div className="lm-form">
         {suggestions.statement.account_reference ? (
           <Text variant="small">Account on source: {suggestions.statement.account_reference}</Text>
@@ -140,10 +144,14 @@ export function StatementReview({
           </Text>
         ) : null}
         {suggestions.statement.opening_balance ? (
-          <Text variant="small">Opening balance: {suggestions.statement.opening_balance}</Text>
+          <Text variant="small">
+            Opening balance: {formatMoney(suggestions.statement.opening_balance, statementCurrency)}
+          </Text>
         ) : null}
         {suggestions.statement.closing_balance ? (
-          <Text variant="small">Closing balance: {suggestions.statement.closing_balance}</Text>
+          <Text variant="small">
+            Closing balance: {formatMoney(suggestions.statement.closing_balance, statementCurrency)}
+          </Text>
         ) : null}
         {rows.length ? (
           <>
@@ -269,6 +277,6 @@ export function StatementReview({
           </Text>
         )}
       </div>
-    </CardShell>
+    </SectionCard>
   );
 }

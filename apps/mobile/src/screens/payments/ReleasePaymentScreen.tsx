@@ -84,9 +84,10 @@ export function ReleasePaymentScreen(): React.JSX.Element {
 
   if (!intentId) {
     return (
-      <ScreenShell title="Release payment">
+      <ScreenShell route="/payments" title="Release payment">
         <CardShell>
           <EmptyState
+            icon="payments"
             title="No payment selected"
             body="Open an approved payment to release it."
           />
@@ -96,7 +97,7 @@ export function ReleasePaymentScreen(): React.JSX.Element {
   }
 
   return (
-    <ScreenShell title="Release payment">
+    <ScreenShell route="/payments" title="Release payment">
       {intentQ.isLoading ? <RowSkeleton /> : null}
       {intentQ.error ? (
         <NText variant="small" color={colors.dangerDefault}>
@@ -113,9 +114,9 @@ export function ReleasePaymentScreen(): React.JSX.Element {
           {disabled ? (
             <Notice
               tone="warning"
-              title="Release parked — live sending is disabled"
+              title="Release on hold — live sending is disabled"
             >
-              {`The approved payment is recorded but no live transfer left. It is queued for manual handling${disabled.workItemId ? ` (work item ${disabled.workItemId.slice(0, 8)}…)` : ""}.`}
+              {`The approved payment is recorded but no live transfer left. It is queued for manual handling${disabled.workItemId ? ` (see the Audit log, ${disabled.workItemId.slice(0, 8)}…)` : ""}.`}
             </Notice>
           ) : null}
           {intent.connector === "LIVE" && !disabled ? (
@@ -123,7 +124,7 @@ export function ReleasePaymentScreen(): React.JSX.Element {
               Releasing sends real money through the configured provider.
             </Notice>
           ) : null}
-          <CardShell title="Release">
+          <CardShell icon="send" title="Release">
             <Kv label="Intent" value={intent.intent_id} />
             <Kv label="Value date" value={intent.value_date} />
             <Kv label="Connector" value={intent.connector} />
@@ -153,6 +154,7 @@ export function ReleasePaymentScreen(): React.JSX.Element {
           {stage !== "approved" && !disabled ? (
             <CardShell>
               <EmptyState
+                icon="payments"
                 title={
                   stage === "prepared"
                     ? "Waiting for approval"

@@ -231,12 +231,10 @@ describe("Ask Copilot on the record screens (requirement 9.4)", () => {
     jest.mocked(fetchMatch).mockResolvedValue(match(["line-9"]));
     const view = mountScreen(<BankMatchScreen />);
     fireEvent.press(
-      await screen.findByLabelText(
-        "Ask Copilot about Bank line of 75.0000 INR",
-      ),
+      await screen.findByLabelText("Ask Copilot about Bank line of ₹75.00"),
     );
     expect(mockPush).toHaveBeenLastCalledWith(
-      "/ask?context=bank_line%3Aline-9&label=Bank+line+of+75.0000+INR",
+      "/ask?context=bank_line%3Aline-9&label=Bank+line+of+%E2%82%B975.00",
     );
     view.unmount();
     stopQueries();
@@ -263,12 +261,7 @@ describe("Ask Copilot on the record screens (requirement 9.4)", () => {
       ],
     } as never);
     mountScreen(
-      <ContactsScreen
-        kind="CUSTOMER"
-        title="Customers"
-        plural="Customers"
-        description="People who pay you"
-      />,
+      <ContactsScreen kind="CUSTOMER" title="Customers" plural="Customers" />,
     );
     fireEvent.press(await screen.findByText("Zed Traders"));
     fireEvent.press(
@@ -293,12 +286,7 @@ describe("Ask Copilot on the record screens (requirement 9.4)", () => {
       ],
     } as never);
     mountScreen(
-      <ContactsScreen
-        kind="VENDOR"
-        title="Vendors"
-        plural="Vendors"
-        description="People you pay"
-      />,
+      <ContactsScreen kind="VENDOR" title="Vendors" plural="Vendors" />,
     );
     fireEvent.press(await screen.findByText("Old Co"));
     await screen.findByText("Edit vendor");

@@ -17,7 +17,15 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { DataCard } from "@finops/ui";
-import { Badge, Button, Field, Input, InlineError, Skeleton } from "@finops/ui/primitives";
+import {
+  Badge,
+  Button,
+  Field,
+  Input,
+  InlineError,
+  SectionTitle,
+  Skeleton,
+} from "@finops/ui/primitives";
 
 import { workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
@@ -63,6 +71,7 @@ import {
   stateAfter,
   type Entries,
 } from "./salesModel";
+import { useBaseCurrency } from "../../lib/base-currency";
 
 const STATE_ICONS: Record<FulfilmentState, LucideIcon> = {
   NOT_STARTED: CircleDashed,
@@ -141,6 +150,7 @@ function InvoiceDeliverDialog({
   onDone: (message: string) => void;
 }): React.JSX.Element {
   const client = useQueryClient();
+  const base = useBaseCurrency();
   const open = invoiceDeliverableLines(fulfilment.lines);
   const rows = invoiceRows(fulfilment.lines);
   const warehouses = useActiveWarehouses();
@@ -189,7 +199,7 @@ function InvoiceDeliverDialog({
     onSuccess: async (result) => {
       attempt.succeeded();
       await client.invalidateQueries({ queryKey: workspaceKeys.tenant() });
-      onDone(deliveredSentence(result, "delivery"));
+      onDone(deliveredSentence(result, "delivery", base));
       onOpenChange(false);
     },
     onError: (reason) => {
@@ -305,7 +315,7 @@ export function InvoiceDeliveryPanel({ headerId }: { headerId: string }): React.
   if (fulfilment.isPending) return null;
   if (fulfilment.error) {
     return (
-      <DataCard title="Delivery">
+      <DataCard icon="package" title="Delivery">
         <InlineError
           message={queryError(fulfilment.error)}
           action={
@@ -324,7 +334,7 @@ export function InvoiceDeliveryPanel({ headerId }: { headerId: string }): React.
     invoiceDeliverableLines(data.lines).length > 0;
 
   return (
-    <DataCard title="Delivery">
+    <DataCard icon="package" title="Delivery">
       <div className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <StateBadge state={data.state} />
@@ -338,7 +348,9 @@ export function InvoiceDeliveryPanel({ headerId }: { headerId: string }): React.
         {notice ? <MovementNotice message={notice} onDismiss={() => setNotice(null)} /> : null}
         <StockLines lines={data.lines} />
         <div className="flex flex-col gap-2">
-          <h3 className="m-0 text-lg font-medium text-text">Deliveries and returns</h3>
+          <SectionTitle as="h3" icon="package">
+            Deliveries and returns
+          </SectionTitle>
           {deliveries.isPending ? (
             <div role="status" aria-label="Loading the deliveries">
               <Skeleton className="h-11 w-full" />

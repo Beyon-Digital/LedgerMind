@@ -6,14 +6,23 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { FilePlus, PackagePlus, Undo2 } from "lucide-react";
+import { Ban, Check, FilePlus, PackagePlus, Send, Undo2, X } from "lucide-react";
 import { PageHeader } from "@finops/ui";
-import { Button, EmptyState, InlineError, Skeleton } from "@finops/ui/primitives";
+import type { IconName } from "@finops/icons";
+import {
+  Button,
+  EmptyState,
+  IconChip,
+  InlineError,
+  SectionTitle,
+  Skeleton,
+} from "@finops/ui/primitives";
 
-import { displayMoney } from "../../lib/finance";
 import { stale } from "../../lib/query";
 import { Link, navigate } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
+import { partyInitials } from "../contacts/partyModel";
+import { IconFact } from "../inventory/IconFact";
 import { MovementNotice } from "../inventory/MovementParts";
 import { fmtDate, fmtDateTime } from "../workbench/helpers";
 import {
@@ -24,9 +33,9 @@ import {
 } from "./OrderActions";
 import {
   billingProgress,
+  eventIcon,
   eventLabel,
   orderActions,
-  priceText,
   receiptProgress,
 } from "./orderModel";
 import { GrniTieOutPanel } from "./GrniTieOutPanel";
@@ -48,6 +57,13 @@ import {
 } from "./purchasesApi";
 import { isPutIntoStockCandidate, receivableLines, returnableLines } from "./receiveModel";
 import { ReturnGoodsDialog } from "./ReturnGoodsDialog";
+import { formatAmount } from "@finops/api-client";
+
+/** Goods in, goods sent back, or a service accepted. */
+function receiptIcon(receipt: ReceiptRow): IconName {
+  if (receipt.doc_kind === "RETURN") return "back";
+  return receipt.goods_line_count === 0 ? "tool" : "inbox";
+}
 
 function SectionError({
   message,
@@ -140,12 +156,14 @@ function Lines({
             <Quantity label="Cancelled" value={line.cancelled_qty} />
             <div className="flex items-baseline justify-between gap-3 @3xl:col-span-2 @3xl:justify-end">
               <span className="text-xs text-text-3 @3xl:sr-only">Unit price</span>
-              <span className="text-sm tabular-nums text-text">{priceText(line.unit_price)}</span>
+              <span className="text-sm whitespace-nowrap tabular-nums text-text">
+                {formatAmount(line.unit_price, currency)}
+              </span>
             </div>
             <div className="flex items-baseline justify-between gap-3 @3xl:col-span-2 @3xl:justify-end">
               <span className="text-xs text-text-3 @3xl:sr-only">Amount</span>
-              <span className="text-sm font-medium tabular-nums text-text">
-                {displayMoney(line.extended_amount)}
+              <span className="text-sm font-medium whitespace-nowrap tabular-nums text-text">
+                {formatAmount(line.extended_amount, currency)}
               </span>
             </div>
           </li>
@@ -154,7 +172,7 @@ function Lines({
       <p className="m-0 flex items-baseline justify-between gap-3 py-3 text-sm text-text-2 @3xl:justify-end">
         <span>Order total</span>
         <span className="text-base font-semibold tabular-nums text-text">
-          {displayMoney(total)} {currency}
+          {formatAmount(total, currency)}
         </span>
       </p>
     </div>
@@ -219,6 +237,7 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
         <PageHeader title="Purchase order" />
         <div className="mt-4 px-2">
           <EmptyState
+            icon="search"
             message="Order not found."
             action={
               <Button variant="primary" onClick={() => navigate(PURCHASES_PATH)}>
@@ -260,45 +279,34 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
       <div className="mt-4 flex max-w-app flex-col gap-8 px-2">
         <section aria-label="Order summary" className="flex flex-col gap-4">
           <dl className="m-0 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="flex flex-col gap-1">
-              <dt className="text-xs text-text-3">Vendor</dt>
-              <dd className="m-0 text-sm text-text">
-                {po.vendor_name ? (
-                  // The legacy link colour is violet and outranks utilities, so the
-                  // accent comes from the parent, which the link inherits from.
-                  <span className="text-accent">
-                    <Link
-                      href={`/app/tools/vendors/${encodeURIComponent(po.party_id)}`}
-                      data-slot="link"
-                      className="hover:underline"
-                    >
-                      {po.vendor_name}
-                    </Link>
-                  </span>
-                ) : (
-                  vendor
-                )}
-              </dd>
-            </div>
-            <div className="flex flex-col gap-1">
-              <dt className="text-xs text-text-3">Status</dt>
-              <dd className="m-0">
-                <StatusBadge lifecycle={po.lifecycle} />
-              </dd>
-            </div>
-            <div className="flex flex-col gap-1">
-              <dt className="text-xs text-text-3">Total</dt>
-              <dd className="m-0 text-sm text-text">
-                <span className="tabular-nums">{displayMoney(po.committed_total)}</span>{" "}
-                {po.currency}
-              </dd>
-            </div>
-            <div className="flex flex-col gap-1">
-              <dt className="text-xs text-text-3">Receipt and billing</dt>
-              <dd className="m-0 text-sm text-text">
-                {receiptProgress(po)} · {billingProgress(po.billing_state)}
-              </dd>
-            </div>
+            <IconFact initials={partyInitials(vendor)} label="Vendor">
+              {po.vendor_name ? (
+                // The legacy link colour is violet and outranks utilities, so the
+                // accent comes from the parent, which the link inherits from.
+                <span className="text-accent">
+                  <Link
+                    href={`/app/tools/vendors/${encodeURIComponent(po.party_id)}`}
+                    data-slot="link"
+                    className="hover:underline"
+                  >
+                    {po.vendor_name}
+                  </Link>
+                </span>
+              ) : (
+                vendor
+              )}
+            </IconFact>
+            <IconFact icon="info" label="Status">
+              <StatusBadge lifecycle={po.lifecycle} />
+            </IconFact>
+            <IconFact icon="money" label="Total">
+              <span className="whitespace-nowrap tabular-nums">
+                {formatAmount(po.committed_total, po.currency)}
+              </span>
+            </IconFact>
+            <IconFact icon="package" label="Receipt and billing">
+              {receiptProgress(po)} · {billingProgress(po.billing_state)}
+            </IconFact>
           </dl>
           {notice ? <MovementNotice message={notice} onDismiss={() => setNotice(null)} /> : null}
           {returnBlocked ? (
@@ -313,15 +321,18 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
             <div className="flex flex-wrap items-center gap-2">
               {actions.submit ? (
                 <Button variant="primary" disabled={busy} onClick={submit.start}>
+                  <Send aria-hidden="true" />
                   {submit.pending ? "Submitting…" : actions.submit}
                 </Button>
               ) : null}
               {actions.decide ? (
                 <>
                   <Button variant="primary" disabled={busy} onClick={approve.start}>
+                    <Check aria-hidden="true" />
                     {approve.pending ? "Approving…" : "Approve"}
                   </Button>
                   <Button variant="secondary" disabled={busy} onClick={() => setRejecting(true)}>
+                    <X aria-hidden="true" />
                     Reject
                   </Button>
                 </>
@@ -350,6 +361,7 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
               ) : null}
               {actions.cancel ? (
                 <Button variant="destructive" disabled={busy} onClick={() => setCancelling(true)}>
+                  <Ban aria-hidden="true" />
                   Cancel order
                 </Button>
               ) : null}
@@ -359,24 +371,24 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
         </section>
 
         <section aria-labelledby="po-lines" className="flex flex-col gap-3">
-          <h2 id="po-lines" className="m-0 text-xl font-semibold text-text">
+          <SectionTitle id="po-lines" icon="document">
             Lines
-          </h2>
+          </SectionTitle>
           {lines.isPending ? (
             <SectionSkeleton label="Loading the lines" />
           ) : lines.error ? (
             <SectionError message={queryError(lines.error)} onRetry={() => void lines.refetch()} />
           ) : rows.length === 0 ? (
-            <EmptyState message="This order has no lines." />
+            <EmptyState icon="document" message="This order has no lines." />
           ) : (
             <Lines lines={rows} total={po.committed_total} currency={po.currency} />
           )}
         </section>
 
         <section aria-labelledby="po-receipts" className="flex flex-col gap-3">
-          <h2 id="po-receipts" className="m-0 text-xl font-semibold text-text">
+          <SectionTitle id="po-receipts" icon="inbox">
             Receipts and returns
-          </h2>
+          </SectionTitle>
           {receipts.isPending ? (
             <SectionSkeleton label="Loading the receipts" />
           ) : receipts.error ? (
@@ -385,7 +397,7 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
               onRetry={() => void receipts.refetch()}
             />
           ) : (receipts.data ?? []).length === 0 ? (
-            <EmptyState message="No receipts yet." />
+            <EmptyState icon="inbox" message="No receipts yet." />
           ) : (
             <ul aria-label="Receipts" className="m-0 flex list-none flex-col p-0">
               {(receipts.data ?? []).map((receipt) => (
@@ -393,15 +405,19 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
                   key={receipt.receipt_id}
                   className="flex flex-wrap items-center justify-between gap-3 border-b border-border py-3"
                 >
-                  <div className="flex min-w-0 flex-col gap-1">
-                    <span className="text-sm font-medium text-text">
-                      {receiptKindLabel(receipt)} · {receipt.receipt_ref}
-                    </span>
-                    <span className="text-xs text-text-3">
-                      {fmtDate(receipt.doc_date)} ·{" "}
-                      <span className="tabular-nums">{displayMoney(receipt.total_value)}</span>{" "}
-                      {receipt.currency}
-                    </span>
+                  <div className="flex min-w-0 items-center gap-3">
+                    <IconChip icon={receiptIcon(receipt)} size="sm" />
+                    <div className="flex min-w-0 flex-col gap-1">
+                      <span className="text-sm font-medium text-text">
+                        {receiptKindLabel(receipt)} · {receipt.receipt_ref}
+                      </span>
+                      <span className="text-xs text-text-3">
+                        {fmtDate(receipt.doc_date)} ·{" "}
+                        <span className="whitespace-nowrap tabular-nums">
+                          {formatAmount(receipt.total_value, receipt.currency)}
+                        </span>
+                      </span>
+                    </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <ReceiptBadge receipt={receipt} />
@@ -423,9 +439,9 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
         </section>
 
         <section aria-labelledby="po-matches" className="flex flex-col gap-3">
-          <h2 id="po-matches" className="m-0 text-xl font-semibold text-text">
+          <SectionTitle id="po-matches" icon="receipt">
             Bills matched to this order
-          </h2>
+          </SectionTitle>
           {matches.isPending ? (
             <SectionSkeleton label="Loading the matches" />
           ) : matches.error ? (
@@ -434,7 +450,7 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
               onRetry={() => void matches.refetch()}
             />
           ) : (matches.data ?? []).length === 0 ? (
-            <EmptyState message="No matched bills yet." />
+            <EmptyState icon="receipt" message="No matched bills yet." />
           ) : (
             <ul aria-label="Matches" className="m-0 flex list-none flex-col p-0">
               {(matches.data ?? []).map((match) => (
@@ -456,9 +472,10 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
                     </span>
                     <span className="text-xs text-text-3">
                       {fmtDate(match.created_at)} ·{" "}
-                      <span className="tabular-nums">{displayMoney(match.declared_total)}</span>{" "}
-                      {match.currency} · {match.line_count}{" "}
-                      {match.line_count === 1 ? "line" : "lines"} checked
+                      <span className="whitespace-nowrap tabular-nums">
+                        {formatAmount(match.declared_total, match.currency)}
+                      </span>{" "}
+                      · {match.line_count} {match.line_count === 1 ? "line" : "lines"} checked
                       {match.breach_count > 0
                         ? `, ${match.breach_count} outside the tolerance`
                         : ""}
@@ -474,9 +491,9 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
         <GrniTieOutPanel bookId={po.book_id} />
 
         <section aria-labelledby="po-history" className="flex flex-col gap-3">
-          <h2 id="po-history" className="m-0 text-xl font-semibold text-text">
+          <SectionTitle id="po-history" icon="clock">
             History
-          </h2>
+          </SectionTitle>
           {events.isPending ? (
             <SectionSkeleton label="Loading the history" />
           ) : events.error ? (
@@ -489,9 +506,12 @@ export function PurchaseOrderPage({ id }: { id: string }): React.JSX.Element {
               {(events.data ?? []).map((event) => (
                 <li
                   key={event.event_id}
-                  className="flex flex-wrap items-baseline justify-between gap-3 border-b border-border py-2"
+                  className="flex flex-wrap items-center justify-between gap-3 border-b border-border py-2"
                 >
-                  <span className="text-sm text-text">{eventLabel(event.kind)}</span>
+                  <span className="flex items-center gap-3 text-sm text-text">
+                    <IconChip icon={eventIcon(event.kind)} size="sm" tone="muted" />
+                    {eventLabel(event.kind)}
+                  </span>
                   <span className="text-xs tabular-nums text-text-3">
                     {fmtDateTime(event.created_at)}
                   </span>

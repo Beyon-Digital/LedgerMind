@@ -87,10 +87,14 @@ interface Sent {
 let sent: Sent[];
 let party: PartyRecord;
 let reply: (op: string) => Response;
+let headers: unknown[];
+let headerQueries: string[];
 
 beforeEach(() => {
   sent = [];
   party = PARTY;
+  headers = [];
+  headerQueries = [];
   reply = () => json({ receipt: { state: "SUCCEEDED", result: { row_version: 5 } }, effects: [] });
   configureClientEnvironment({
     apiBaseUrl: "http://finance.test",
@@ -108,6 +112,10 @@ beforeEach(() => {
         return reply(op);
       }
       if (url.pathname.endsWith("/get_party")) return read(party);
+      if (url.pathname.endsWith("/list_headers")) {
+        headerQueries.push(url.searchParams.get("party_id") ?? "");
+        return read({ items: headers, next_cursor: null });
+      }
       if (url.pathname.endsWith("/list_payment_terms"))
         return read({
           items: [
@@ -144,11 +152,17 @@ function mount() {
   );
 }
 
+/** Contacts, addresses, tax numbers and bank details sit behind the Details tab. */
+async function openDetails(user: ReturnType<typeof userEvent.setup> = userEvent.setup()) {
+  await user.click(await screen.findByRole("tab", { name: "Details" }));
+}
+
 describe("PartyRecordPage", () => {
   it("shows the whole record: terms, contacts, addresses by kind and tax numbers", async () => {
     mount();
     expect(await screen.findByRole("heading", { name: "Acme Traders" })).toBeTruthy();
     expect(screen.getByText("Net 30 (30 days)")).toBeTruthy();
+    await openDetails();
     expect(screen.getByText("ap@acme.test")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Billing" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Shipping" })).toBeTruthy();
@@ -158,9 +172,52 @@ describe("PartyRecordPage", () => {
     expect(screen.queryByRole("heading", { name: "Bank details" })).toBeNull();
   });
 
+  it("opens on this contact's transactions, with exact amounts and a way into invoices", async () => {
+    const row = {
+      header_id: "head-1",
+      document_kind: "INVOICE",
+      status: "ISSUED",
+      document_number: "INV-7",
+      temporary_ref: "DRAFT-7",
+      party_id: "party-1",
+      party_name: "Acme Traders",
+      currency: "INR",
+      issue_date: "2026-10-02",
+      due_date: "2026-11-01",
+      gross_total: "9007199254740993.1234",
+      lines_gross_total: "0",
+      memo: "",
+      created_at: "2026-10-02T00:00:00+00:00",
+      row_version: 1,
+    };
+    headers = [
+      row,
+      {
+        ...row,
+        header_id: "head-2",
+        status: "DRAFT",
+        document_number: null,
+        gross_total: "0.0000",
+        lines_gross_total: "250.5000",
+      },
+    ];
+    mount();
+    const list = await screen.findByRole("list", { name: "Transactions" });
+    expect(headerQueries).toEqual(["party-1"]);
+    expect(within(list).getByText("₹9,00,71,99,25,47,40,993.1234")).toBeTruthy();
+    expect(within(list).getByText("₹250.50")).toBeTruthy();
+    expect(within(list).getByRole("link", { name: "Invoice INV-7" }).getAttribute("href")).toBe(
+      "/app/money/invoices/head-1",
+    );
+    expect(within(list).getByRole("link", { name: "Invoice DRAFT-7" }).getAttribute("href")).toBe(
+      "/app/money/invoices/head-2/edit",
+    );
+  });
+
   it("edits an address in place: the update names the address id and the party version", async () => {
     const user = userEvent.setup();
     mount();
+    await openDetails(user);
     await user.click(
       await screen.findByRole("button", { name: /Edit billing address 1 Market Road/ }),
     );
@@ -182,6 +239,7 @@ describe("PartyRecordPage", () => {
   it("adds a new address with a key and no id, and refuses an empty street", async () => {
     const user = userEvent.setup();
     mount();
+    await openDetails(user);
     await user.click(await screen.findByRole("button", { name: "Add address" }));
     const dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("button", { name: "Add address" }));
@@ -231,6 +289,7 @@ describe("PartyRecordPage", () => {
     reply = () =>
       json({ receipt: { state: "FAILED", error_reason: "version_conflict:parties" }, effects: [] });
     mount();
+    await openDetails(user);
     await user.click(await screen.findByRole("button", { name: "Add email" }));
     const dialog = await screen.findByRole("dialog");
     await user.type(within(dialog).getByLabelText(/Email address/), "new@acme.test");
@@ -242,6 +301,7 @@ describe("PartyRecordPage", () => {
   it("shows a bank section for a vendor", async () => {
     party = { ...PARTY, roles: ["VENDOR"] };
     mount();
+    await openDetails();
     expect(await screen.findByRole("heading", { name: "Bank details" })).toBeTruthy();
     expect(await screen.findByText(/No bank details yet/)).toBeTruthy();
   });
@@ -267,7 +327,8 @@ describe("PartyRecordPage", () => {
     };
     mount();
     expect(await screen.findByText("Registered")).toBeTruthy();
-    expect(screen.getByText("INR 1,25,000.50")).toBeTruthy();
+    expect(screen.getByText("₹1,25,000.50")).toBeTruthy();
+    await openDetails();
     expect(screen.getByText(/Registered in Maharashtra/)).toBeTruthy();
     const list = screen.getByRole("list", { name: "Things to check" });
     expect(
@@ -304,6 +365,7 @@ describe("PartyRecordPage", () => {
         effects: [],
       });
     mount();
+    await openDetails(user);
     await user.click(await screen.findByRole("button", { name: "Add tax number" }));
     const dialog = await screen.findByRole("dialog");
     await user.type(within(dialog).getByLabelText(/Number/), "27AAPFU0939F1ZA");
@@ -372,6 +434,7 @@ describe("PartyRecordPage", () => {
   it("removes an address by id after confirming", async () => {
     const user = userEvent.setup();
     mount();
+    await openDetails(user);
     await user.click(
       await screen.findByRole("button", { name: /Remove shipping address 9 Dock Lane/ }),
     );
@@ -432,6 +495,7 @@ describe("PartyRecordPage", () => {
         : json({ receipt: { state: "SUCCEEDED", result: { row_version: 5 } }, effects: [] });
     };
     mount();
+    await openDetails(user);
     await user.click(await screen.findByRole("button", { name: "Add tax number" }));
     const dialog = await screen.findByRole("dialog");
     await user.type(within(dialog).getByLabelText(/Number/), "AAPFU0939F");

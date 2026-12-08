@@ -1,9 +1,9 @@
 import { useCallback } from "react";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resetClientEnvironment, type Overview } from "@finops/api-client";
+import { resetClientEnvironment } from "@finops/api-client";
 
 import {
   CopilotContextProvider,
@@ -13,41 +13,10 @@ import {
 } from "../../app/copilot-context";
 import { clearWorkspace } from "../../lib/active-workspace";
 import { displayMoney } from "../../lib/finance";
-import { workspaceKeys } from "../../lib/query";
-import {
-  ASHA,
-  BOOK,
-  comingItem,
-  doneItem,
-  hoursFromNow,
-  install,
-  makeWorld,
-  needItem,
-  refused,
-  refusedOverHttp,
-  succeeded,
-  ME,
-  type World,
-} from "./surfaceWorld";
+import { comingItem, doneItem, install, makeWorld, needItem, type World } from "./surfaceWorld";
 import { HomePage } from "./HomePage";
 
 let client: QueryClient;
-
-function overview(over: Partial<Overview> = {}): Overview {
-  return {
-    total_assets: "0.0000",
-    receivables: "0.0000",
-    receivable_count: 0,
-    payables: "0.0000",
-    payable_count: 0,
-    net_income: "0.0000",
-    money_in: "0.0000",
-    money_out: "0.0000",
-    chart: [],
-    activity: [],
-    ...over,
-  };
-}
 
 /** Records what Copilot was asked to open, and what its chip then names. */
 function Probe({ onRequest }: { onRequest: (request: CopilotRequest) => void }): React.JSX.Element {
@@ -58,12 +27,10 @@ function Probe({ onRequest }: { onRequest: (request: CopilotRequest) => void }):
 
 function renderHome(
   world: World,
-  options: { overview?: Overview; onRequest?: (request: CopilotRequest) => void } = {},
+  options: { onRequest?: (request: CopilotRequest) => void } = {},
 ): void {
   install(world);
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  client.setQueryData(workspaceKeys.overview(), options.overview ?? overview());
-  client.setQueryData(workspaceKeys.entityProfile(), { functional_currency: "INR" });
   render(
     <QueryClientProvider client={client}>
       <CopilotContextProvider>
@@ -87,36 +54,106 @@ afterEach(() => {
 
 const section = (name: string) => screen.getByRole("region", { name });
 
-describe("exact recent activity rendering", () => {
-  function renderActivity(amount: string, netIncome = "0.0000"): void {
-    renderHome(makeWorld(), {
-      overview: overview({
-        net_income: netIncome,
-        activity: [
-          {
-            id: "synthetic-line",
-            journal_entry_id: "synthetic-journal",
-            posted_at: "2026-10-25T12:00:00+00:00",
-            description: "Synthetic posted activity",
-            account_name: "Synthetic account",
-            debit_amount: amount,
-            credit_amount: "0.0000",
-          },
-        ],
-      }),
-    });
-  }
+const cashMonth = (month: string, cash_in: string, cash_out: string, net: string) => ({
+  month,
+  currency: "INR",
+  cash_in,
+  cash_out,
+  net,
+});
 
-  it.each([
-    ["12500.0000", "12,500.0000"],
-    ["-12500.1250", "-12,500.1250"],
-    ["999999999999999999999999.9999", "999,999,999,999,999,999,999,999.9999"],
-    ["0.0001", "0.0001"],
-  ])("preserves %s through the real journal rollup and UI", async (wire, expected) => {
-    renderActivity(wire);
-    const amount = await screen.findByText(expected, { exact: true });
-    expect(amount).toBeVisible();
-    expect(amount.closest("a")).toHaveTextContent("Synthetic posted activity");
+const BOOKS = {
+  accounts: [
+    {
+      bank_account_id: "bank-1",
+      display_name: "Current account",
+      currency: "INR",
+      status: "ACTIVE",
+      funding_account_id: "ledger-1",
+      book_balance: "999999999999999999999999.9999",
+      to_review_count: 3,
+    },
+  ],
+  figures: [
+    { key: "ar_outstanding", currency: "INR", amount: "999999999999999.9999" },
+    { key: "ar_overdue", currency: "INR", amount: "0.0001" },
+    { key: "ar_outstanding", currency: "USD", amount: "10.5000" },
+    { key: "ar_overdue", currency: "USD", amount: "0.0000" },
+    { key: "ap_outstanding", currency: "INR", amount: "12500.1250" },
+    { key: "ap_overdue", currency: "INR", amount: "0.0000" },
+  ],
+  income: [
+    {
+      month: "2026-11",
+      currency: "INR",
+      income: "100.0000",
+      expense: "12600.1250",
+      net_profit: "-12500.1250",
+    },
+  ],
+  cash: [
+    cashMonth("2026-10", "5.0000", "1.0000", "4.0000"),
+    cashMonth("2026-11", "99999999999999999999.1234", "2.5000", "99999999999999999996.6234"),
+  ],
+};
+
+describe("Home cards", () => {
+  it("shows each card's amounts as the server's text, per currency", async () => {
+    renderHome(makeWorld(BOOKS));
+    const bank = section("Bank accounts");
+    expect(
+      await within(bank).findByText("₹9,99,99,99,99,99,99,99,99,99,99,999.9999"),
+    ).toBeVisible();
+    expect(within(bank).getByRole("link", { name: "3 to review" })).toHaveAttribute(
+      "href",
+      "/app/money/bank/review?account=bank-1",
+    );
+    const owed = section("Invoices owed to you");
+    expect(await within(owed).findByText("₹99,99,99,99,99,99,999.9999")).toBeVisible();
+    expect(within(owed).getByText("$10.50")).toBeVisible();
+    expect(within(owed).getByText("₹0.0001")).toBeVisible();
+    expect(within(owed).getByRole("link", { name: "New invoice" })).toHaveAttribute(
+      "href",
+      "/app/money/invoices/new",
+    );
+    const bills = section("Bills to pay");
+    expect(within(bills).getByText("₹12,500.125")).toBeVisible();
+    expect(within(bills).getByRole("link", { name: "New bill" })).toBeVisible();
+    const profit = section("Profit and loss this month");
+    expect(await within(profit).findByText("Net loss")).toBeVisible();
+    expect(within(profit).getByText("-₹12,500.125")).toBeVisible();
+  });
+
+  it("keeps a failed card to itself, with a retry", async () => {
+    const world = makeWorld({ ...BOOKS, fail: new Set(["banks"]) });
+    renderHome(world);
+    const bank = section("Bank accounts");
+    expect(await within(bank).findByRole("alert")).toHaveTextContent("Couldn’t load bank accounts");
+    expect(await within(section("Bills to pay")).findByText("₹12,500.125")).toBeVisible();
+    world.fail.clear();
+    await userEvent.click(within(bank).getByRole("button", { name: "Try again" }));
+    expect(await within(bank).findByText("Current account")).toBeVisible();
+  });
+
+  it("reads a month by keyboard or pointer, and offers the same figures as a table", async () => {
+    renderHome(makeWorld(BOOKS));
+    const cash = section("Cash in and out");
+    const readout = await within(cash).findByTestId("cash-readout-INR");
+    // The latest month is read first.
+    expect(readout).toHaveTextContent("Nov 2026");
+    expect(readout).toHaveTextContent("₹9,99,99,99,99,99,99,99,99,999.1234");
+    expect(within(cash).getByRole("list", { name: "Legend" })).toHaveTextContent(
+      "Money inMoney out",
+    );
+    within(cash)
+      .getByRole("button", { name: /^Nov 2026/ })
+      .focus();
+    await userEvent.keyboard("{ArrowLeft}");
+    expect(within(cash).getByRole("button", { name: /^Oct 2026/ })).toHaveFocus();
+    expect(readout).toHaveTextContent("₹4.00");
+    await userEvent.click(within(cash).getByRole("button", { name: "Show as table" }));
+    const table = within(cash).getByRole("table");
+    expect(within(table).getByText("₹9,99,99,99,99,99,99,99,99,996.6234")).toBeVisible();
   });
 
   it("keeps raw wire validation strict instead of guessing currency or locale separators", () => {
@@ -124,24 +161,10 @@ describe("exact recent activity rendering", () => {
       expect(displayMoney(invalidWire)).toBe("—");
     }
   });
-
-  it("shows the books' balances as the server's exact strings with the book currency code", () => {
-    renderActivity("0.0000", "999999999999999.9999");
-    const books = section("Your books");
-    expect(within(books).getByText("INR 999999999999999.9999")).toBeVisible();
-    expect(within(books).getByRole("link", { name: "Net income" })).toHaveAttribute(
-      "href",
-      "/app/tools/reports",
-    );
-    expect(within(books).getByRole("link", { name: "Customers owe you" })).toHaveAttribute(
-      "href",
-      "/app/money/incoming",
-    );
-  });
 });
 
 describe("Home", () => {
-  it("shows Needs you, Done for you, Coming up and then Your books, in that order", async () => {
+  it("shows Needs you, the cards, cash and then Coming up, with Done for you left to the Inbox", async () => {
     renderHome(
       makeWorld({
         needs: [needItem()],
@@ -152,14 +175,23 @@ describe("Home", () => {
     );
     await screen.findByText("Approve reopening a closed period");
     const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
-    expect(headings).toEqual(["Needs you", "Done for you", "Coming up", "Your books"]);
+    expect(headings).toEqual([
+      "Needs you",
+      "Bank accounts",
+      "Invoices owed to you",
+      "Bills to pay",
+      "Profit and loss this month",
+      "Cash in and out",
+      "Coming up",
+    ]);
     expect(screen.getByRole("heading", { level: 1, name: "Home" })).toBeVisible();
+    expect(screen.queryByText("Your books")).not.toBeInTheDocument();
   });
 
   it("has no filled primary action: Copilot's entry is the shell's control", async () => {
-    renderHome(makeWorld({ needs: [needItem()], done: [doneItem()], coming: [comingItem()] }));
+    renderHome(makeWorld({ needs: [needItem()], coming: [comingItem()] }));
     await screen.findByText("Approve reopening a closed period");
-    await screen.findByText("Post a journal of 1200.0000 INR dated 2026-11-18");
+    await screen.findByText(/Bill VB-9/);
     const filled = Array.from(document.querySelectorAll("button, a")).filter((el) =>
       el.className.split(/\s+/).includes("bg-accent"),
     );
@@ -218,644 +250,33 @@ describe("Home", () => {
     expect(within(needsYou).queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
   });
 
-  it("says once that nothing needs you, and leaves the empty sections out", async () => {
+  it("leaves Needs you out when nothing does, and keeps the same layout", async () => {
     renderHome(makeWorld());
-    expect(await screen.findByText("Nothing needs you.")).toBeVisible();
-    for (const name of ["Needs you", "Done for you", "Coming up"]) {
-      expect(screen.queryByRole("heading", { name })).not.toBeInTheDocument();
+    expect(await screen.findByText("Nothing due in 14 days.")).toBeVisible();
+    await waitFor(() =>
+      expect(screen.queryByRole("heading", { name: "Needs you" })).not.toBeInTheDocument(),
+    );
+    for (const name of ["Bank accounts", "Cash in and out", "Coming up"]) {
+      expect(screen.getByRole("heading", { name })).toBeVisible();
     }
-    expect(screen.getByRole("heading", { name: "Your books" })).toBeVisible();
-  });
-
-  it("shows only the sections that have something in them", async () => {
-    renderHome(makeWorld({ needs: [needItem()] }));
-    expect(await screen.findByRole("heading", { name: "Needs you" })).toBeVisible();
-    expect(screen.queryByText("Nothing needs you.")).not.toBeInTheDocument();
-    // The other two show while they load, then leave when they turn out empty.
-    await waitFor(() => {
-      expect(screen.queryByRole("heading", { name: "Done for you" })).not.toBeInTheDocument();
-      expect(screen.queryByRole("heading", { name: "Coming up" })).not.toBeInTheDocument();
-    });
   });
 
   it("shows a skeleton and then a specific error with a retry in each section on its own", async () => {
     const world = makeWorld({
       needs: [needItem()],
-      done: [doneItem()],
       coming: [comingItem()],
-      fail: new Set(["done", "coming"]),
+      fail: new Set(["coming"]),
     });
     renderHome(world);
     expect(screen.getByRole("status", { name: "Loading what needs you" })).toBeVisible();
-    expect(screen.getByRole("status", { name: "Loading what Copilot did" })).toBeVisible();
     expect(screen.getByRole("status", { name: "Loading what is coming up" })).toBeVisible();
     expect(await screen.findByText("Approve reopening a closed period")).toBeVisible();
-    expect(await within(section("Done for you")).findByRole("alert")).toHaveTextContent(
-      /Couldn’t load what Copilot did/,
-    );
     expect(await within(section("Coming up")).findByRole("alert")).toHaveTextContent(
       /Couldn’t load what is coming up/,
     );
     world.fail.clear();
-    await userEvent.click(
-      within(section("Done for you")).getByRole("button", { name: "Try again" }),
-    );
     await userEvent.click(within(section("Coming up")).getByRole("button", { name: "Try again" }));
-    expect(
-      await within(section("Done for you")).findByText(
-        "Post a journal of 1200.0000 INR dated 2026-11-18",
-      ),
-    ).toBeVisible();
     expect(await within(section("Coming up")).findByText(/Bill VB-9/)).toBeVisible();
-  });
-});
-
-describe("Done for you", () => {
-  it("lists what ran on its own with the rule, the channel, the amount and the state in words", async () => {
-    renderHome(makeWorld({ done: [doneItem()], unreviewed: 1 }));
-    const done = section("Done for you");
-    expect(
-      await within(done).findByText("Post a journal of 1200.0000 INR dated 2026-11-18"),
-    ).toBeVisible();
-    expect(within(done).getByText("INR 1200.0000")).toBeVisible();
-    expect(
-      within(done).getByText(
-        "Done on its own: Post journals up to 5000.0000 INR in an open period",
-      ),
-    ).toBeVisible();
-    expect(within(done).getByText(/By a tool call over REST · Ran 5 hours ago/)).toBeVisible();
-    expect(within(done).getByText("Done")).toBeVisible();
-    expect(within(done).getByText("1 to check")).toBeVisible();
-    // What changed is one click away, closed, and never raw JSON.
-    expect(within(done).getByText("What changed")).toBeVisible();
-    expect(document.querySelector("pre")).toBeNull();
-  });
-
-  it("puts the rows nobody has checked first, then the rest", async () => {
-    renderHome(
-      makeWorld({
-        done: [
-          doneItem({
-            approval_id: "r1",
-            state: "reviewed",
-            state_words: "Reviewed",
-            reviewed: { by: { user_id: ASHA, name: "Asha" }, at: hoursFromNow(-1) },
-            amount: "7.0000",
-          }),
-          doneItem({ approval_id: "n1", amount: "8.0000" }),
-        ],
-      }),
-    );
-    const done = section("Done for you");
-    await within(done).findByText("INR 8.0000");
-    const rows = within(done).getAllByRole("listitem");
-    expect(rows[0]).toHaveTextContent("INR 8.0000");
-    expect(rows[1]).toHaveTextContent("INR 7.0000");
-    expect(rows[1]).toHaveTextContent("Reviewed by Asha, 1 hour ago");
-  });
-
-  it("says in words how an item stands: undone by whom and when, reversed separately, discarded", async () => {
-    renderHome(
-      makeWorld({
-        done: [
-          doneItem({
-            approval_id: "u1",
-            amount: "1.0000",
-            state: "undone",
-            state_words: "Undone",
-            undone: {
-              by: { user_id: ME, name: "Me" },
-              at: hoursFromNow(-2),
-              record: { kind: "journal", id: "j9" },
-            },
-            compensated: null,
-            undo: { available: false, reason: "compensated", words: "Already undone" },
-            record: { kind: "journal", id: "ju" },
-          }),
-          doneItem({
-            approval_id: "s1",
-            amount: "2.0000",
-            state: "reversed_separately",
-            state_words: "Reversed separately",
-            compensated: {
-              by: { user_id: ASHA, name: "Asha" },
-              at: hoursFromNow(-30),
-              record: { kind: "journal", id: "j8" },
-            },
-            undo: { available: false, reason: "compensated", words: "Already undone" },
-            record: { kind: "journal", id: "js" },
-          }),
-          doneItem({
-            approval_id: "x1",
-            amount: "3.0000",
-            operation: "commercial.document.draft",
-            state: "discarded",
-            state_words: "Discarded",
-            compensated: {
-              by: { user_id: ASHA, name: "Asha" },
-              at: hoursFromNow(-3),
-              record: { kind: "document", id: "h1" },
-            },
-            record: { kind: "document", id: "h1" },
-            undo: { available: false, reason: "compensated", words: "Already undone" },
-          }),
-        ],
-      }),
-    );
-    const done = section("Done for you");
-    expect(await within(done).findByText("Undone by you, 2 hours ago")).toBeVisible();
-    expect(within(done).getByText("Reversed separately by Asha, yesterday")).toBeVisible();
-    expect(within(done).getByText("Discarded by Asha, 3 hours ago")).toBeVisible();
-    // Nothing is left to undo or to mark, and a discarded draft has no link.
-    expect(within(done).queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
-    expect(within(done).queryByRole("button", { name: "Looks right" })).not.toBeInTheDocument();
-    const links = within(done)
-      .getAllByRole("link", { name: "Open" })
-      .map((a) => a.getAttribute("href"));
-    expect(links).toEqual(["/app/tools/journal/ju", "/app/tools/journal/js"]);
-    // The record the undo or the separate reversal wrote has its own link.
-    const reversals = within(done)
-      .getAllByRole("link", { name: "Open the reversal" })
-      .map((a) => a.getAttribute("href"));
-    expect(reversals).toEqual(["/app/tools/journal/j9", "/app/tools/journal/j8"]);
-  });
-
-  it("says why Undo is not offered, and still offers Correct and Looks right", async () => {
-    renderHome(
-      makeWorld({
-        done: [
-          doneItem({
-            approval_id: "t1",
-            undo: {
-              available: false,
-              reason: "journal_carries_tax",
-              words: "This journal carries tax; undo it with Correct",
-            },
-          }),
-          doneItem({
-            approval_id: "n1",
-            amount: "9.0000",
-            undo: {
-              available: false,
-              reason: "no_compensator",
-              words: "Undo is not available for this kind of change; use Correct",
-            },
-          }),
-          doneItem({
-            approval_id: "p1",
-            amount: "6.0000",
-            undo: {
-              available: false,
-              reason: "missing_capability",
-              words: "Undo needs permission to adjust journals",
-            },
-          }),
-        ],
-      }),
-    );
-    const done = section("Done for you");
-    expect(
-      await within(done).findByText("This journal carries tax; undo it with Correct"),
-    ).toBeVisible();
-    expect(
-      within(done).getByText("Undo is not available for this kind of change; use Correct"),
-    ).toBeVisible();
-    expect(within(done).getByText("Undo needs permission to adjust journals")).toBeVisible();
-    expect(within(done).queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
-    expect(within(done).getAllByRole("button", { name: "Correct" })).toHaveLength(3);
-    expect(within(done).getAllByRole("button", { name: "Looks right" })).toHaveLength(3);
-  });
-
-  it("opens Copilot on the change for Correct, changing nothing by itself", async () => {
-    const requests: CopilotRequest[] = [];
-    const world = makeWorld({ done: [doneItem({ approval_id: "ap-9" })] });
-    renderHome(world, { onRequest: (r) => requests.push(r) });
-    await userEvent.click(
-      await within(section("Done for you")).findByRole("button", { name: "Correct" }),
-    );
-    expect(requests).toEqual([
-      {
-        record: {
-          kind: "ai_action",
-          id: "ap-9",
-          label: "Post a journal of 1200.0000 INR dated 2026-11-18",
-        },
-      },
-    ]);
-    expect(screen.getByTestId("chip")).toHaveTextContent("ai_action:ap-9");
-    expect(world.calls).toHaveLength(0);
-  });
-
-  it("marks an item reviewed once, and it stays listed as reviewed", async () => {
-    const world = makeWorld({
-      done: [doneItem()],
-      unreviewed: 1,
-      commands: {
-        "agent.activity.acknowledge": () => {
-          world.done = [
-            doneItem({
-              state: "reviewed",
-              state_words: "Reviewed",
-              reviewed: { by: { user_id: ME, name: "Me" }, at: new Date().toISOString() },
-            }),
-          ];
-          world.unreviewed = 0;
-          return succeeded({ approval_id: "d1", already: false, by: ME, at: "now" });
-        },
-      },
-    });
-    renderHome(world);
-    const done = section("Done for you");
-    await userEvent.click(await within(done).findByRole("button", { name: "Looks right" }));
-    expect(await within(done).findByText("Reviewed by you, just now")).toBeVisible();
-    expect(within(done).queryByRole("button", { name: "Looks right" })).not.toBeInTheDocument();
-    expect(within(done).queryByText("1 to check")).not.toBeInTheDocument();
-    // It is still listed, and still undoable: reviewing hides nothing.
-    expect(within(done).getByRole("button", { name: "Undo" })).toBeVisible();
-    expect(world.calls).toHaveLength(1);
-    expect(world.calls[0]?.path).toMatch(/\/commands\/agent\.activity\.acknowledge$/);
-    expect(world.calls[0]?.body).toMatchObject({ payload: { approval_id: "d1" } });
-  });
-
-  it("keeps a row where the person acted when it moves from unchecked to reviewed", async () => {
-    const rows = Array.from({ length: 8 }, (_, i) =>
-      doneItem({ approval_id: `i${i}`, amount: `${i + 1}.0000` }),
-    );
-    const world = makeWorld({
-      done: rows,
-      unreviewed: 8,
-      commands: {
-        "agent.activity.acknowledge": () => {
-          world.done = rows.map((row, i) =>
-            i === 1
-              ? {
-                  ...row,
-                  state: "reviewed" as const,
-                  state_words: "Reviewed",
-                  reviewed: { by: { user_id: ME, name: "Me" }, at: new Date().toISOString() },
-                }
-              : row,
-          );
-          return succeeded({ approval_id: "i1", already: false, by: ME, at: "now" });
-        },
-      },
-    });
-    renderHome(world);
-    const done = section("Done for you");
-    await within(done).findByText("INR 1.0000");
-    const second = within(done).getAllByRole("listitem")[1] as HTMLElement;
-    await userEvent.click(within(second).getByRole("button", { name: "Looks right" }));
-    expect(await within(second).findByText("Reviewed by you, just now")).toBeVisible();
-    await waitFor(() => expect(world.calls).toHaveLength(1));
-    const after = within(done).getAllByRole("listitem");
-    expect(after[1]).toHaveTextContent("INR 2.0000");
-    expect(after[1]).toHaveTextContent("Reviewed by you, just now");
-  });
-
-  it("uses a fresh key for each attempt, so a second person's click is theirs", async () => {
-    const keys: string[] = [];
-    const world = makeWorld({
-      done: [doneItem()],
-      commands: {
-        "agent.activity.acknowledge": (_payload, key) => {
-          keys.push(key);
-          return refusedOverHttp("scope:ledger:write");
-        },
-      },
-    });
-    renderHome(world);
-    const done = section("Done for you");
-    await userEvent.click(await within(done).findByRole("button", { name: "Looks right" }));
-    expect(await within(done).findByRole("alert")).toHaveTextContent(
-      /You don’t have permission to mark this as reviewed/,
-    );
-    await userEvent.click(within(done).getByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(keys).toHaveLength(2));
-    expect(keys[0]).not.toBe(keys[1]);
-  });
-
-  it("shows more rows a few at a time and fetches the next page when they run out", async () => {
-    const done = Array.from({ length: 7 }, (_, i) =>
-      doneItem({ approval_id: `i${i}`, amount: `${i + 1}.0000` }),
-    );
-    renderHome(makeWorld({ done, pageSize: 3 }));
-    const list = section("Done for you");
-    await within(list).findByText("INR 1.0000");
-    expect(within(list).getAllByRole("listitem")).toHaveLength(3);
-    await userEvent.click(within(list).getByRole("button", { name: "Show more" }));
-    await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(6));
-    await userEvent.click(within(list).getByRole("button", { name: "Show more" }));
-    await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(7));
-    expect(within(list).queryByRole("button", { name: "Show more" })).not.toBeInTheDocument();
-  });
-
-  it("says when a later page could not load and keeps the rows that did", async () => {
-    const done = Array.from({ length: 4 }, (_, i) =>
-      doneItem({ approval_id: `i${i}`, amount: `${i + 1}.0000` }),
-    );
-    const world = makeWorld({ done, pageSize: 2, fail: new Set(["done_next"]) });
-    renderHome(world);
-    const list = section("Done for you");
-    await within(list).findByText("INR 1.0000");
-    await userEvent.click(within(list).getByRole("button", { name: "Show more" }));
-    expect(await within(list).findByRole("alert")).toHaveTextContent(
-      "Some items couldn’t load. The ones that did are shown.",
-    );
-    expect(within(list).getByText("INR 1.0000")).toBeVisible();
-  });
-});
-
-describe("Undo", () => {
-  const OPEN_NOV = {
-    name: "2026-11",
-    start_date: "2026-11-01",
-    end_date: "2026-12-01",
-    state: "OPEN",
-  };
-  const undone = () =>
-    doneItem({
-      state: "undone",
-      state_words: "Undone",
-      undone: {
-        by: { user_id: ME, name: "Me" },
-        at: new Date().toISOString(),
-        record: { kind: "journal", id: "j2" },
-      },
-      undo: { available: false, reason: "compensated", words: "Already undone" },
-    });
-  const undoResult = (already = false) =>
-    succeeded({
-      approval_id: "d1",
-      already,
-      state: "undone",
-      state_words: "Undone",
-      by: already ? ASHA : ME,
-      at: hoursFromNow(-0.1),
-      compensating_record: { kind: "journal", id: "j2" },
-    });
-
-  async function openUndo(): Promise<HTMLElement> {
-    await userEvent.click(
-      await within(section("Done for you")).findByRole("button", { name: "Undo" }),
-    );
-    return screen.findByRole("dialog", { name: "Undo this change?" });
-  }
-
-  it("says what it will do before anything is written, and uses the default date unless one is chosen", async () => {
-    const world = makeWorld({
-      done: [doneItem()],
-      periods: [OPEN_NOV],
-      commands: {
-        "agent.activity.undo": () => {
-          world.done = [undone()];
-          return undoResult();
-        },
-      },
-    });
-    renderHome(world);
-    const dialog = await openUndo();
-    expect(within(dialog).getByText(/posts a reversing journal/)).toBeVisible();
-    expect(within(dialog).getByText("INR 1200.0000")).toBeVisible();
-    // The open periods are read and bound the date before anything is written.
-    await waitFor(() =>
-      expect(within(dialog).getByLabelText("Date of the reversal")).toHaveAttribute(
-        "min",
-        "2026-11-01",
-      ),
-    );
-    expect(world.calls).toHaveLength(0);
-
-    await userEvent.click(within(dialog).getByRole("button", { name: "Undo this change" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(world.calls).toHaveLength(1);
-    expect(world.calls[0]?.path).toMatch(/\/commands\/agent\.activity\.undo$/);
-    // No date sent: the server uses the original's date when its period is open.
-    expect(world.calls[0]?.body).toMatchObject({ payload: { approval_id: "d1" } });
-    expect(JSON.stringify(world.calls[0]?.body)).not.toContain("accounting_date");
-    // The compensator runs against a book, and the server binds one only from
-    // the header: without it a journal Undo is refused as `book_unresolved`.
-    expect(world.calls[0]?.headers["x-book-id"]).toBe(BOOK);
-    // The original stays listed, now reading as undone.
-    expect(await within(section("Done for you")).findByText(/^Undone by you/)).toBeVisible();
-    expect(
-      within(section("Done for you")).queryByRole("button", { name: "Undo" }),
-    ).not.toBeInTheDocument();
-  });
-
-  it("limits the date to an open period, in the half-open sense, before asking the server", async () => {
-    const world = makeWorld({ done: [doneItem()], periods: [OPEN_NOV] });
-    renderHome(world);
-    const dialog = await openUndo();
-    const input = await within(dialog).findByLabelText("Date of the reversal");
-    await waitFor(() => expect(input).toHaveAttribute("min", "2026-11-01"));
-    expect(input).toHaveAttribute("max", "2026-11-30");
-    const confirm = within(dialog).getByRole("button", { name: "Undo this change" });
-
-    fireEvent.change(input, { target: { value: "2026-03-15" } });
-    expect(await within(dialog).findByText(/not in an open period/)).toBeVisible();
-    expect(confirm).toBeDisabled();
-    // A period ends the day before the next begins: its end date is not in it.
-    fireEvent.change(input, { target: { value: "2026-12-01" } });
-    expect(confirm).toBeDisabled();
-    fireEvent.change(input, { target: { value: "2026-11-30" } });
-    expect(within(dialog).queryByText(/not in an open period/)).not.toBeInTheDocument();
-    expect(confirm).toBeEnabled();
-    expect(world.calls).toHaveLength(0);
-  });
-
-  it("names the period when the server refuses the date, writes nothing, and retries with a fresh key", async () => {
-    const keys: string[] = [];
-    const world = makeWorld({
-      done: [doneItem()],
-      periods: [OPEN_NOV],
-      commands: {
-        "agent.activity.undo": (payload, key) => {
-          keys.push(key);
-          if (payload["accounting_date"] === "2026-11-05") {
-            return refusedOverHttp("period:p-3:state=CLOSED:name=2026-11");
-          }
-          world.done = [undone()];
-          return undoResult();
-        },
-      },
-    });
-    renderHome(world);
-    const dialog = await openUndo();
-    const input = await within(dialog).findByLabelText("Date of the reversal");
-    fireEvent.change(input, { target: { value: "2026-11-05" } });
-    await userEvent.click(within(dialog).getByRole("button", { name: "Undo this change" }));
-
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-      "The period 2026-11 is not open. Choose a date in an open period.",
-    );
-    expect(dialog).toBeVisible();
-    expect(world.done[0]?.state).toBe("done");
-
-    fireEvent.change(input, { target: { value: "2026-11-20" } });
-    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
-    await userEvent.click(within(dialog).getByRole("button", { name: "Undo this change" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(keys).toHaveLength(2);
-    expect(keys[0]).not.toBe(keys[1]);
-    expect(world.calls[1]?.body).toMatchObject({
-      payload: { approval_id: "d1", accounting_date: "2026-11-20" },
-    });
-  });
-
-  it("answers Already undone, with who and when, when someone got there first", async () => {
-    const world = makeWorld({
-      done: [doneItem()],
-      commands: {
-        "agent.activity.undo": () => {
-          world.done = [
-            doneItem({
-              state: "undone",
-              state_words: "Undone",
-              undone: {
-                by: { user_id: ASHA, name: "Asha" },
-                at: hoursFromNow(-0.1),
-                record: { kind: "journal", id: "j2" },
-              },
-              undo: { available: false, reason: "compensated", words: "Already undone" },
-            }),
-          ];
-          return undoResult(true);
-        },
-      },
-    });
-    renderHome(world);
-    const dialog = await openUndo();
-    await userEvent.click(within(dialog).getByRole("button", { name: "Undo this change" }));
-
-    const already = await screen.findByRole("dialog", { name: "Already undone" });
-    expect(within(already).getByRole("status")).toHaveTextContent(
-      "Someone got there first, so nothing was changed. Undone by Asha, 6 minutes ago.",
-    );
-    // The list refreshes behind it, yet the answer stays until it is closed.
-    await waitFor(() => expect(world.done[0]?.state).toBe("undone"));
-    expect(screen.getByRole("dialog", { name: "Already undone" })).toBeVisible();
-    await userEvent.click(within(already).getByRole("button", { name: "Done" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(await within(section("Done for you")).findByText(/^Undone by Asha/)).toBeVisible();
-  });
-
-  it("keeps the Already undone answer up when the refreshed list moves the row out of view", async () => {
-    const rows = Array.from({ length: 8 }, (_, i) =>
-      doneItem({ approval_id: `i${i}`, amount: `${i + 1}.0000` }),
-    );
-    const world = makeWorld({
-      done: rows,
-      commands: {
-        "agent.activity.undo": () => {
-          world.done = rows.map((row, i) =>
-            i === 1
-              ? {
-                  ...row,
-                  state: "undone" as const,
-                  state_words: "Undone",
-                  undone: {
-                    by: { user_id: ASHA, name: "Asha" },
-                    at: hoursFromNow(-0.1),
-                    record: { kind: "journal" as const, id: "j2" },
-                  },
-                  undo: { available: false, reason: "compensated", words: "Already undone" },
-                }
-              : row,
-          );
-          return undoResult(true);
-        },
-      },
-    });
-    renderHome(world);
-    const done = section("Done for you");
-    await within(done).findByText("INR 1.0000");
-    const second = within(done).getAllByRole("listitem")[1] as HTMLElement;
-    await userEvent.click(within(second).getByRole("button", { name: "Undo" }));
-    const dialog = await screen.findByRole("dialog", { name: "Undo this change?" });
-    await userEvent.click(within(dialog).getByRole("button", { name: "Undo this change" }));
-
-    const already = await screen.findByRole("dialog", { name: "Already undone" });
-    await waitFor(() => expect(world.done[1]?.state).toBe("undone"));
-    await within(done).findByText(/^Undone by Asha/);
-    expect(already).toBeVisible();
-    await userEvent.click(within(already).getByRole("button", { name: "Done" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-  });
-
-  it("ends in words, with only Close, for every refusal the server makes over HTTP", async () => {
-    for (const [reason, words] of [
-      ["journal_carries_tax", "This journal carries tax; undo it with Correct."],
-      ["document_not_a_draft", "It was issued; use Correct."],
-      ["undo_not_available", "Undo is not available for this kind of change; use Correct."],
-      ["capability:journal.reverse", "You don’t have permission to undo this."],
-    ] as const) {
-      const world = makeWorld({
-        done: [doneItem()],
-        commands: { "agent.activity.undo": () => refusedOverHttp(reason) },
-      });
-      renderHome(world);
-      const dialog = await openUndo();
-      await userEvent.click(within(dialog).getByRole("button", { name: "Undo this change" }));
-      expect(await within(dialog).findByRole("alert")).toHaveTextContent(words);
-      expect(within(dialog).queryByRole("button", { name: "Undo this change" })).toBeNull();
-      expect(within(dialog).queryByLabelText("Date of the reversal")).toBeNull();
-      await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
-      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-      cleanup();
-      client.clear();
-    }
-  });
-
-  it("reads a refusal that arrives as a receipt the same way", async () => {
-    const world = makeWorld({
-      done: [doneItem()],
-      commands: { "agent.activity.undo": () => refused("journal_carries_tax") },
-    });
-    renderHome(world);
-    const dialog = await openUndo();
-    await userEvent.click(within(dialog).getByRole("button", { name: "Undo this change" }));
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-      "This journal carries tax; undo it with Correct.",
-    );
-  });
-
-  it("asks for no date when it discards a draft, and says so", async () => {
-    const world = makeWorld({
-      done: [
-        doneItem({
-          operation: "commercial.document.draft",
-          undo: {
-            available: true,
-            reason: null,
-            words: "Undo",
-            compensator: "commercial.document.discard",
-          },
-          record: { kind: "document", id: "h1" },
-        }),
-      ],
-    });
-    renderHome(world);
-    const dialog = await openUndo();
-    expect(within(dialog).getByText("This discards the draft Copilot prepared.")).toBeVisible();
-    expect(within(dialog).queryByLabelText("Date of the reversal")).not.toBeInTheDocument();
-  });
-
-  it("cannot be dismissed while the command is in flight, and then closes on its answer", async () => {
-    let release: () => void = () => undefined;
-    const world = makeWorld({
-      done: [doneItem()],
-      hold: { "agent.activity.undo": new Promise<void>((resolve) => (release = resolve)) },
-      commands: { "agent.activity.undo": () => undoResult() },
-    });
-    renderHome(world);
-    const dialog = await openUndo();
-    await userEvent.click(within(dialog).getByRole("button", { name: "Undo this change" }));
-    expect(await within(dialog).findByRole("button", { name: "Undoing" })).toBeDisabled();
-    expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeDisabled();
-    await userEvent.keyboard("{Escape}");
-    expect(screen.getByRole("dialog", { name: "Undo this change?" })).toBeVisible();
-    release();
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 });
 
@@ -902,8 +323,8 @@ describe("Coming up", () => {
       .map((h) => h.textContent);
     expect(headings).toEqual(["Overdue", "Sun, Nov 22", "Mon, Nov 30"]);
     expect(within(coming).getByText("Overdue by 3 days")).toBeVisible();
-    expect(within(coming).getByText("INR 99999999999999999999.1234")).toBeVisible();
-    expect(within(coming).getByText("INR 450.0000")).toBeVisible();
+    expect(within(coming).getByText("₹9,99,99,99,99,99,99,99,99,999.1234")).toBeVisible();
+    expect(within(coming).getByText("₹450.00")).toBeVisible();
     const links = within(coming).getAllByRole("link", { name: "Open" });
     expect(links.map((a) => a.getAttribute("href"))).toEqual([
       "/app/money/invoices/inv-7",

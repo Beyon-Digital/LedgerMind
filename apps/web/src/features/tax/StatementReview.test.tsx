@@ -47,7 +47,7 @@ it("stores the source, requires date choices, and proposes evidence-backed match
   fireEvent.change(screen.getByLabelText("Numeric dates"), { target: { value: "DMY" } });
   fireEvent.click(screen.getByRole("button", { name: "Find payment matches" }));
   const payment = await screen.findByRole("region", { name: "Payment 1" });
-  expect(within(payment).getByText("2026-10-02 · INR 118.0200 · Money out")).toBeInTheDocument();
+  expect(within(payment).getByText("2026-10-02 · ₹118.02 · Money out")).toBeInTheDocument();
   expect(within(payment).getByText("Possible invoice match")).toBeInTheDocument();
   fireEvent.change(within(payment).getByLabelText("Business purpose"), {
     target: { value: "BUSINESS" },

@@ -6,6 +6,7 @@ import {
   type GstAdvance,
   type GstDraft,
   type GstRecord,
+  formatMoney,
 } from "@finops/api-client";
 import {
   Button,
@@ -73,7 +74,10 @@ export function GstAdvanceAddNative({
   onChange: (rows: GstAdvance[]) => void;
 }): React.JSX.Element {
   return (
-    <CardShell title="Received money before issuing an invoice?">
+    <CardShell
+      icon="money-in"
+      title="Received money before issuing an invoice?"
+    >
       <NText>
         Keep client advances separate from sales invoices. Check the payment,
         supply and tax details.
@@ -142,12 +146,12 @@ export function GstAdvanceNative({
       if (!file || !live.current) return;
       if (currentAdvances.current !== advances)
         throw new Error(
-          "The draft changed. Attach evidence to the latest draft.",
+          "The draft changed. Attach the document to the latest draft.",
         );
       const media = await uploadDocument(file);
       if (live.current && currentAdvances.current !== advances)
         throw new Error(
-          "The draft changed while attaching evidence. The original is retained in Documents; attach it again to the latest draft.",
+          "The draft changed while attaching the document. The original is retained in Documents; attach it again to the latest draft.",
         );
       if (live.current) {
         onChange(
@@ -199,6 +203,7 @@ export function GstAdvanceNative({
       </NText>
       {advances.map((a, i) => (
         <CardShell
+          icon="money-in"
           key={i}
           title={`Advance ${i + 1} · ${a.counterparty || "Client details needed"}`}
         >
@@ -278,7 +283,7 @@ export function GstAdvanceNative({
                 disabled={disabled}
                 onPress={() => void attach(i)}
               >
-                Attach payment evidence
+                Attach payment document
               </Button>
               {a.source_ref.startsWith("media:") && (
                 <Button
@@ -286,7 +291,7 @@ export function GstAdvanceNative({
                   disabled={disabled}
                   onPress={() => void read(a.source_ref)}
                 >
-                  Read payment evidence
+                  Read payment document
                 </Button>
               )}
               {sourceText && textSource === a.source_ref && (
@@ -412,7 +417,7 @@ export function GstAdvanceNative({
               >
                 {a.reviewed
                   ? "Mark advance for review"
-                  : "I checked the payment evidence and supply details"}
+                  : "I checked the payment document and supply details"}
               </Button>
             </>
           )}
@@ -448,7 +453,7 @@ export function GstAdvanceSummaryNative({
           {row.totals &&
             Object.entries(row.totals).map(([field, value]) => (
               <NText key={field}>
-                {field}: ₹{value}
+                {field}: {formatMoney(value, "INR")}
               </NText>
             ))}
         </View>

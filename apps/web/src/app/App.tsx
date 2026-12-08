@@ -38,12 +38,12 @@ export function App(): React.JSX.Element {
     return <SignInGate />;
   }
   if (path === "/app/choose-workspace") {
-    return isLocalRuntime() ? <Redirect to="/app/ask" /> : <ChooseWorkspacePage />;
+    return isLocalRuntime() ? <Redirect to="/app/home" /> : <ChooseWorkspacePage />;
   }
   if (path === "/app/onboarding") {
     // Local mode is single-tenant: the workspace is provisioned at boot, so
     // onboarding would create books the session can never reach.
-    return isLocalRuntime() ? <Redirect to="/app/ask" /> : <Onboarding />;
+    return isLocalRuntime() ? <Redirect to="/app/home" /> : <Onboarding />;
   }
   if (path === "/app/welcome") return <WelcomePage />;
   return (

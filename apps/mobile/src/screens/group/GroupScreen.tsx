@@ -62,8 +62,9 @@ export function GroupScreen(): React.JSX.Element {
   const g = group.data;
 
   return (
-    <ScreenShell title="Group reporting">
+    <ScreenShell route="/group" title="Group reporting">
       <DataCard
+        icon="group"
         title="Consolidation groups"
         subtitle="Pick a group to inspect its members and runs."
         loading={groups.isLoading}
@@ -92,7 +93,11 @@ export function GroupScreen(): React.JSX.Element {
         ))}
       </DataCard>
       {group.error ? (
-        <CardShell title="Lookup failed" subtitle={queryError(group.error)}>
+        <CardShell
+          icon="warning"
+          title="Lookup failed"
+          subtitle={queryError(group.error)}
+        >
           <NText variant="small" color={colors.textTertiary}>
             Check the group id or retry.
           </NText>
@@ -101,6 +106,7 @@ export function GroupScreen(): React.JSX.Element {
       {g ? (
         <>
           <CardShell
+            icon="group"
             title={`${g.name} (${g.code})`}
             subtitle={`Reporting currency ${g.reporting_currency} · ${titleCase(g.status)}`}
           >
@@ -110,6 +116,7 @@ export function GroupScreen(): React.JSX.Element {
             <Kv label="Members" value={String(g.members?.length ?? 0)} />
           </CardShell>
           <DataCard
+            icon="users"
             title="Members"
             empty={{
               title: "No members",
@@ -130,6 +137,7 @@ export function GroupScreen(): React.JSX.Element {
             ))}
           </DataCard>
           <DataCard
+            icon="shield"
             title="Elimination rules"
             empty={{
               title: "No rules",
@@ -150,6 +158,7 @@ export function GroupScreen(): React.JSX.Element {
             ))}
           </DataCard>
           <DataCard
+            icon="reports"
             title="Runs"
             subtitle="Tap a run for member coverage."
             loading={runs.isLoading}
@@ -176,6 +185,7 @@ export function GroupScreen(): React.JSX.Element {
           </DataCard>
           {runId ? (
             <DataCard
+              icon="check"
               title={`Run ${shortId(runId)} — coverage`}
               loading={sources.isLoading}
               error={

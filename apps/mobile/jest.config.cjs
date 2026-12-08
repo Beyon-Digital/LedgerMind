@@ -7,6 +7,7 @@ const packageDirectory = (name) =>
 
 module.exports = {
   preset: "jest-expo",
+  setupFiles: ["react-native-gesture-handler/jestSetup"],
   transformIgnorePatterns: [
     "/node_modules/(?!(.pnpm|react-native|@react-native|@react-native-community|expo|@expo|@expo-google-fonts|react-navigation|@react-navigation|@sentry/react-native|native-base|standard-navigation|react-native-svg|react-native-drawer-layout|@tanstack/react-query))",
     "/node_modules/react-native-reanimated/plugin/",
@@ -22,6 +23,17 @@ module.exports = {
     "^react/(.*)$": `${packageDirectory("react")}/$1`,
     "^react-native$": packageDirectory("react-native"),
     "^react-native-svg$": packageDirectory("react-native-svg"),
+    // The shared package imports these from outside this app's node_modules.
+    "^react-native-gesture-handler$": packageDirectory(
+      "react-native-gesture-handler",
+    ),
+    "^react-native-safe-area-context$": packageDirectory(
+      "react-native-safe-area-context",
+    ),
+    // Reanimated needs the native worklets runtime and haptics need a device:
+    // tests get a settled-at-once stand-in and a recording no-op.
+    "^react-native-reanimated$": "<rootDir>/test-support/reanimated-mock.tsx",
+    "^expo-haptics$": "<rootDir>/test-support/haptics-mock.ts",
     "^react-test-renderer$": packageDirectory("react-test-renderer"),
   },
 };

@@ -104,16 +104,6 @@
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
-.lm-tax-next {
-  background: var(--lm-surface-secondary);
-  border-radius: 12px;
-  padding: 20px;
-}
-.lm-tax-next p {
-  margin: 5px 0 16px;
-  max-width: 66ch;
-  color: var(--lm-text-secondary);
-}
 .lm-tax-actions {
   display: flex;
   align-items: center;
@@ -320,9 +310,6 @@
   .lm-tax-facts {
     gap: 20px 14px;
   }
-  .lm-tax-next {
-    padding: 16px;
-  }
   .lm-tax-rule {
     padding: 14px;
   }
@@ -345,12 +332,6 @@
 .lm-gst-workspace {
   display: grid;
   gap: 20px;
-}
-.lm-gst-step {
-  margin: 0;
-  color: var(--lm-text-secondary);
-  font-size: 14px;
-  font-weight: 500;
 }
 .lm-gst-panel {
   display: grid;

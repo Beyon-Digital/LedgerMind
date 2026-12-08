@@ -103,7 +103,7 @@ describe("the notifications control", () => {
     expect(within(rows[1]!).getByText("New")).toBeInTheDocument();
     expect(within(rows[2]!).queryByText("New")).not.toBeInTheDocument();
     // The amount is the server's string with its currency code, never a parsed number.
-    expect(within(rows[0]!).getByText("USD 1250.0000")).toBeInTheDocument();
+    expect(within(rows[0]!).getByText("$1,250.00")).toBeInTheDocument();
     expect(within(rows[0]!).getByRole("link")).toHaveAttribute("href", "/app/money/bills/bill-9");
     expect(within(rows[1]!).getByRole("link")).toHaveAttribute("href", "/app/tasks");
     await waitFor(() => expect(markSeen()).toHaveBeenCalledOnce());
@@ -138,7 +138,7 @@ describe("the notifications control", () => {
     await user.click(await screen.findByRole("button", { name: "Notifications" }));
     const list = await screen.findByRole("dialog", { name: "Needs you" });
     expect(within(list).getByText("No notifications.")).toBeInTheDocument();
-    expect(within(list).getByRole("link", { name: "Open Tasks" })).toHaveAttribute(
+    expect(within(list).getByRole("link", { name: "Open Inbox" })).toHaveAttribute(
       "href",
       "/app/tasks",
     );

@@ -17,6 +17,7 @@ import {
   type JournalLineRow,
 } from "../../lib/workbench";
 import { ScreenShell } from "../../components/shell";
+import { formatMoney } from "@finops/api-client";
 
 /** Journal detail — the posted lines plus the command provenance trail
  * (audit events + effects) when the journal carries a `command_id`. */
@@ -54,9 +55,10 @@ export function JournalDetailScreen(): React.JSX.Element {
   const j = journal.data;
 
   return (
-    <ScreenShell title="Journal entry">
+    <ScreenShell route="/accounting/accounts" title="Journal entry">
       {j ? (
         <CardShell
+          icon="accounting"
           title={j.description || `Journal ${j.head_seq}`}
           subtitle={`Seq ${j.head_seq}`}
         >
@@ -69,6 +71,7 @@ export function JournalDetailScreen(): React.JSX.Element {
         </CardShell>
       ) : null}
       <DataCard
+        icon="tasks"
         title="Lines"
         loading={journal.isLoading || lines.isLoading}
         error={
@@ -90,8 +93,8 @@ export function JournalDetailScreen(): React.JSX.Element {
             subtitle={`#${l.ordinal} · ${l.currency}`}
             trailingTop={
               l.debit_amount && l.debit_amount !== "0.0000"
-                ? `Dr ${l.debit_amount}`
-                : `Cr ${l.credit_amount ?? "0.0000"}`
+                ? `Dr ${formatMoney(l.debit_amount, l.currency)}`
+                : `Cr ${formatMoney(l.credit_amount ?? "0.0000", l.currency)}`
             }
           />
         ))}
@@ -99,7 +102,8 @@ export function JournalDetailScreen(): React.JSX.Element {
       {commandId ? (
         <>
           <DataCard
-            title="Command trail"
+            icon="shield"
+            title="Audit log"
             subtitle={`Audit events for ${shortId(commandId)}`}
             loading={audit.isLoading}
             error={audit.error ? { message: queryError(audit.error) } : null}
@@ -123,6 +127,7 @@ export function JournalDetailScreen(): React.JSX.Element {
             ))}
           </DataCard>
           <DataCard
+            icon="arrow"
             title="Effects"
             loading={effects.isLoading}
             error={

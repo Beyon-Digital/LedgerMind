@@ -37,7 +37,11 @@ function BillFacts({ bill }: { bill: Bill }): React.JSX.Element {
       <ListRow
         title="Declared total"
         trailingTop={
-          <MoneyText amount={bill.declared_total} variant="smallMedium" />
+          <MoneyText
+            amount={bill.declared_total}
+            currency={bill.currency}
+            variant="smallMedium"
+          />
         }
       />
     </>
@@ -114,7 +118,7 @@ export function DuplicateScreen(): React.JSX.Element {
 
   if (detail.error) {
     return (
-      <ScreenShell title="Possible duplicate">
+      <ScreenShell route="/money/bills" title="Possible duplicate">
         <ErrorState
           title="Couldn't load the bill"
           body={queryError(detail.error)}
@@ -125,7 +129,7 @@ export function DuplicateScreen(): React.JSX.Element {
   }
   if (!bill) {
     return (
-      <ScreenShell title="Possible duplicate">
+      <ScreenShell route="/money/bills" title="Possible duplicate">
         <NText variant="body" color={colors.textSecondary}>
           {detail.isLoading ? "Loading…" : "Bill not found."}
         </NText>
@@ -134,7 +138,7 @@ export function DuplicateScreen(): React.JSX.Element {
   }
 
   return (
-    <ScreenShell title="Possible duplicate">
+    <ScreenShell route="/money/bills" title="Possible duplicate">
       <NText variant="body" color={colors.textSecondary}>
         This bill looks like one already on file — decide before anything posts.
       </NText>
@@ -146,6 +150,7 @@ export function DuplicateScreen(): React.JSX.Element {
         </Surface>
       ) : null}
       <CardShell
+        icon="receipt"
         title="New bill"
         subtitle={
           bill.duplicate_state === "SUSPECT"
@@ -161,6 +166,7 @@ export function DuplicateScreen(): React.JSX.Element {
         ) : null}
       </CardShell>
       <CardShell
+        icon="copy"
         title="Look-alikes on file"
         subtitle="Same vendor, same amount, nearby invoice date"
       >
@@ -176,6 +182,7 @@ export function DuplicateScreen(): React.JSX.Element {
           />
         ) : rows.length === 0 ? (
           <EmptyState
+            icon="receipt"
             title="No matching bills"
             body="Nothing else on file shares these details — safe to continue."
           />
@@ -200,7 +207,11 @@ export function DuplicateScreen(): React.JSX.Element {
         )}
       </CardShell>
       {bill?.duplicate_state === "SUSPECT" ? (
-        <CardShell title="Decision" subtitle="Confirmed duplicates never post">
+        <CardShell
+          icon="check"
+          title="Decision"
+          subtitle="Confirmed duplicates never post"
+        >
           <Button
             variant="danger"
             onPress={() => void resolve("CONFIRM")}

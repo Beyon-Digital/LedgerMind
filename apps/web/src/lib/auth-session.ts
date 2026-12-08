@@ -691,7 +691,7 @@ export function consumeLogoutCallback(): string | null {
     )
       return null;
     sessionStorage.removeItem(LOGOUT_KEY);
-    return fence() === saved.epoch && !readSessionAccessToken() ? "/app/sign-in" : "/app/ask";
+    return fence() === saved.epoch && !readSessionAccessToken() ? "/app/sign-in" : "/app/home";
   } catch {
     sessionStorage.removeItem(LOGOUT_KEY);
     return null;

@@ -1,10 +1,12 @@
 //! `screen.bill-new` — enter a vendor bill by hand.
 //!
-//! Save is two commands: `commercial.document.draft` (kind BILL), then
-//! `payables.bill.register` over that draft. The bill then goes to the usual
-//! review, submit, approve and post lifecycle on `BillReviewPage`. If the draft
-//! saves but registering fails, the draft is kept and "Try again" re-runs only
-//! the register step. Totals are never worked out here; the server does that.
+//! One "Save" runs two commands: `commercial.document.draft` (kind BILL), then
+//! `payables.bill.register` over that draft. If the draft saves but registering
+//! fails, the draft is kept and "Try again" re-runs only the register step.
+//! "Save and approve" (offered only to a person who may do every step) then
+//! submits, approves and posts, with the bill date as the accounting date, and
+//! says where it stopped if one of them cannot happen. Totals are never worked
+//! out here; the server does that.
 
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -18,13 +20,14 @@ import {
   Field,
   InlineError,
   Input,
+  SectionTitle,
   Select,
   Skeleton,
   type PickerItem,
 } from "@finops/ui/primitives";
 
 import { usePrimaryBook } from "../../lib/finance";
-import { getPreferences } from "../../lib/preferences";
+import { getCapabilityScope, getPreferences } from "../../lib/preferences";
 import { invalidateMoneyInWrites, stale, workspaceKeys } from "../../lib/query";
 import { navigate, useSearch } from "../../lib/router";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
@@ -40,6 +43,7 @@ import { BillFromOrderDialog } from "../purchases/BillFromOrderDialog";
 import { loadOrderForBill, type OrderForBill } from "../purchases/billFromOrder";
 import { matchKeys } from "../purchases/matchApi";
 import { AddVendorDialog } from "./AddVendorDialog";
+import { APPROVE_CAPABILITIES, approveBill } from "./billApprove";
 import {
   draftHeaderId,
   draftManualBill,
@@ -152,7 +156,8 @@ type Notice =
   | { kind: "draft-failed"; message: string }
   | { kind: "register-failed"; message: string }
   | { kind: "conflict"; message: string; billId: string | null }
-  | { kind: "already"; message: string; billId: string };
+  | { kind: "already"; message: string; billId: string }
+  | { kind: "approve-stopped"; message: string; billId: string };
 
 export function BillNewPage(): React.JSX.Element {
   const tenant = useActiveTenant();
@@ -199,6 +204,19 @@ export function BillNewPage(): React.JSX.Element {
   const [taxPanel, setTaxPanel] = useState(false);
   const draftEpoch = useRef(0);
   const registerEpoch = useRef(0);
+  const approveAttempts = useRef(0);
+  /** Whether the person asked for approval too, so a retry carries on. */
+  const approving = useRef(false);
+  /** The bill, once registered: the form is then only waiting on approval. */
+  const [savedBill, setSavedBill] = useState<string | null>(null);
+  const scope = useQuery({
+    queryKey: workspaceKeys.capabilities(tenant),
+    queryFn: ({ signal }) => getCapabilityScope({ signal }),
+    staleTime: stale.tenants,
+  });
+  const canApprove = APPROVE_CAPABILITIES.every((capability) =>
+    scope.data?.granted_capabilities.includes(capability),
+  );
   const referenceInput = useRef<HTMLInputElement>(null);
 
   const effectiveCurrency = currency ?? prefs.data?.base_currency ?? null;
@@ -221,6 +239,7 @@ export function BillNewPage(): React.JSX.Element {
   const show = submitted;
   /** The draft's own fields freeze once it is saved; the register details stay editable. */
   const locked = draftId != null;
+  const fixed = savedBill != null;
   const bookId = book.data ?? null;
   const noBook = !book.isLoading && !book.isError && bookId == null;
 
@@ -267,6 +286,22 @@ export function BillNewPage(): React.JSX.Element {
     navigate(path);
   };
 
+  const approve = async (billId: string) => {
+    const stopped = await approveBill(
+      { billId, accountingDate: invoiceDate, bookId: bookId ?? "" },
+      approveAttempts,
+    );
+    if (stopped == null) {
+      await invalidateMoneyInWrites(queryClient, tenant);
+      await finishWith(`${BILLS_PATH}/${billId}/approved`);
+      return;
+    }
+    await queryClient.invalidateQueries({
+      queryKey: [...workspaceKeys.tenant(tenant), "money-out"],
+    });
+    setNotice({ kind: "approve-stopped", billId, message: stopped });
+  };
+
   const register = async (headerId: string): Promise<void> => {
     let result;
     try {
@@ -304,6 +339,11 @@ export function BillNewPage(): React.JSX.Element {
     const outcome = readRegisterOutcome(result);
     switch (outcome.kind) {
       case "registered":
+        if (approving.current) {
+          setSavedBill(outcome.billId);
+          await approve(outcome.billId);
+          return;
+        }
         await finishWith(`${BILLS_PATH}/${outcome.billId}`);
         return;
       case "suspect":
@@ -333,9 +373,19 @@ export function BillNewPage(): React.JSX.Element {
     }
   };
 
-  const save = async () => {
+  const save = async (andApprove: boolean) => {
+    approving.current = andApprove;
     setSubmitted(true);
     setNotice(null);
+    if (savedBill) {
+      setBusy(true);
+      try {
+        await approve(savedBill);
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     if (hasErrors(errors)) {
       if (errors.dueDate || errors.currency) setDetailsOpen(true);
       setNotice({ kind: "invalid", message: "Fix the fields marked below, then save again." });
@@ -387,7 +437,7 @@ export function BillNewPage(): React.JSX.Element {
   };
 
   const disabled = busy;
-  const saveLabel = !draftId ? "Save bill" : notice ? "Try again" : "Register bill";
+  const saveLabel = draftId && notice ? "Try again" : "Save";
 
   return (
     <div className="lm-page">
@@ -400,7 +450,8 @@ export function BillNewPage(): React.JSX.Element {
           event.preventDefault();
           // Dialogs inside the form's React tree (add payee) bubble their own submits here.
           if (event.target !== event.currentTarget) return;
-          void save();
+          // Retrying carries on with what was first asked for.
+          void save(draftId != null && approving.current);
         }}
       >
         <section aria-label="Bill from purchase order" className="flex flex-col gap-3">
@@ -483,7 +534,7 @@ export function BillNewPage(): React.JSX.Element {
                   ref={referenceInput}
                   value={vendorReference}
                   autoComplete="off"
-                  disabled={disabled}
+                  disabled={disabled || fixed}
                   onChange={(event) => setVendorReference(event.target.value)}
                 />
               )}
@@ -494,7 +545,7 @@ export function BillNewPage(): React.JSX.Element {
                   {...control}
                   type="date"
                   value={invoiceDate}
-                  disabled={disabled}
+                  disabled={disabled || fixed}
                   onChange={(event) => setInvoiceDate(event.target.value)}
                 />
               )}
@@ -503,9 +554,9 @@ export function BillNewPage(): React.JSX.Element {
         </section>
 
         <section aria-labelledby="bill-new-lines" className="flex flex-col gap-4">
-          <h2 id="bill-new-lines" className="text-xl font-semibold text-text">
+          <SectionTitle icon="tasks" id="bill-new-lines">
             Lines
-          </h2>
+          </SectionTitle>
           <ul className="m-0 flex list-none flex-col p-0">
             {lines.map((line, index) => {
               const lineErrors = show ? errors.lines[index] : undefined;
@@ -651,7 +702,7 @@ export function BillNewPage(): React.JSX.Element {
               currency={effectiveCurrency ?? undefined}
               value={payee}
               onChange={setPayee}
-              disabled={disabled}
+              disabled={disabled || fixed}
             />
           ) : null}
           <Field label="Memo">
@@ -683,7 +734,7 @@ export function BillNewPage(): React.JSX.Element {
           ))}
         </Disclosure>
 
-        {taxPanel && draftId ? (
+        {taxPanel && draftId && !fixed ? (
           <DraftTaxPanel tenant={tenant} headerId={draftId} onChanged={() => setNotice(null)} />
         ) : null}
 
@@ -702,7 +753,11 @@ export function BillNewPage(): React.JSX.Element {
           <InlineError
             message={notice.message}
             action={
-              notice.kind === "conflict" || notice.kind === "already" ? (
+              notice.kind === "approve-stopped" ? (
+                <Button size="compact" onClick={() => navigate(`${BILLS_PATH}/${notice.billId}`)}>
+                  Open the bill
+                </Button>
+              ) : notice.kind === "conflict" || notice.kind === "already" ? (
                 <>
                   {notice.billId ? (
                     <Button
@@ -727,14 +782,23 @@ export function BillNewPage(): React.JSX.Element {
           <Button
             type="submit"
             variant="primary"
-            disabled={disabled || book.isLoading || bookId == null}
+            pending={busy}
+            disabled={book.isLoading || bookId == null}
           >
-            {busy ? "Saving" : saveLabel}
+            {saveLabel}
           </Button>
+          {canApprove && !draftId ? (
+            <Button
+              disabled={busy || book.isLoading || bookId == null}
+              onClick={() => void save(true)}
+            >
+              Save and approve
+            </Button>
+          ) : null}
           <Button variant="ghost" disabled={disabled} onClick={() => navigate(BILLS_PATH)}>
             Cancel
           </Button>
-          {locked ? (
+          {locked && !fixed ? (
             <Button variant="ghost" disabled={disabled} onClick={editDetails}>
               Edit details
             </Button>

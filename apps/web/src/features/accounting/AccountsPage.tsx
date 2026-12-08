@@ -1,24 +1,42 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { IconName } from "@finops/icons";
 import { BookOpen, ListPlus, Plus } from "lucide-react";
 
-import { Button, FormField, Modal, MoneyText, Select, Surface, Text, TextField } from "@finops/ui";
+import { Button, FormField, Modal, MoneyText, Surface, Text, TextField } from "@finops/ui";
 import {
   Badge,
   Button as QuietButton,
+  ChoiceTiles,
   EmptyState,
+  IconChip,
   InlineError,
   Input,
   Skeleton,
 } from "@finops/ui/primitives";
 import { HeaderAction } from "../../app/HeaderAction";
+import { useNewParam } from "../../lib/new-param";
 import { accountingApi } from "../../lib/accounting-api";
 import { activeTenantId } from "../../lib/active-workspace";
-import { displayMoney, journalTotals, listBookAccounts, postJournalEntry } from "../../lib/finance";
+import { journalTotals, listBookAccounts, postJournalEntry } from "../../lib/finance";
 import { invalidateLedgerWrites, stale, workspaceKeys } from "../../lib/query";
 import { Link } from "../../lib/router";
 import { useActiveTenant, queryError } from "../../lib/ui-hooks";
 import { BookScopeSelect, Workbench, titleCase, useBookScope } from "../workbench/Workbench";
+import { useBaseCurrency } from "../../lib/base-currency";
+import { formatAmount } from "@finops/api-client";
+
+const ACCOUNT_TYPES = [
+  { value: "ASSET", label: "Asset", icon: "wallet" },
+  { value: "LIABILITY", label: "Liability", icon: "payments" },
+  { value: "EQUITY", label: "Equity", icon: "users" },
+  { value: "REVENUE", label: "Revenue", icon: "money-in" },
+  { value: "EXPENSE", label: "Expense", icon: "money-out" },
+] as const satisfies ReadonlyArray<{ value: string; label: string; icon: IconName }>;
+
+function accountIcon(type: string): IconName {
+  return ACCOUNT_TYPES.find((entry) => entry.value === type)?.icon ?? "accounting";
+}
 
 function NewAccountModal({
   open,
@@ -76,26 +94,25 @@ function NewAccountModal({
       }
     >
       <form id="new-account-form" className="lm-form" onSubmit={submit}>
-        <div className="lm-form-grid">
-          <FormField label="Account number" required>
-            <TextField
-              required
-              value={number}
-              onChange={(e) => setNumber(e.currentTarget.value)}
-              placeholder="1000"
-              autoFocus
-            />
-          </FormField>
-          <FormField label="Type">
-            <Select value={type} onChange={(e) => setType(e.currentTarget.value)}>
-              <option value="ASSET">Asset</option>
-              <option value="LIABILITY">Liability</option>
-              <option value="EQUITY">Equity</option>
-              <option value="REVENUE">Revenue</option>
-              <option value="EXPENSE">Expense</option>
-            </Select>
-          </FormField>
+        <div className="flex flex-col gap-2">
+          <span className="text-sm font-medium text-text">Type</span>
+          <ChoiceTiles<string>
+            label="Type"
+            value={type}
+            options={ACCOUNT_TYPES}
+            onChange={setType}
+            className="md:grid-cols-3 lg:grid-cols-3"
+          />
         </div>
+        <FormField label="Account number" required>
+          <TextField
+            required
+            value={number}
+            onChange={(e) => setNumber(e.currentTarget.value)}
+            placeholder="1000"
+            autoFocus
+          />
+        </FormField>
         <FormField label="Account name" required>
           <TextField
             required
@@ -163,6 +180,9 @@ export function JournalEntryModal({
   // fails to parse — the server still validates, but an unbalanced entry
   // never leaves the client.
   const totals = journalTotals(lines);
+  const base = useBaseCurrency();
+  // The totals are exact text already grouped by thousands: regroup for display.
+  const shown = (total: string) => formatAmount(total.replaceAll(",", ""), base);
   const canSubmit = totals.balanced && totals.valid && !post.isPending;
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -279,8 +299,8 @@ export function JournalEntryModal({
           style={{ color: "var(--lm-text-secondary)" }}
           data-testid="journal-totals"
         >
-          Debits {totals.debitTotal} · Credits {totals.creditTotal}
-          {!totals.balanced ? ` · Difference ${totals.difference}` : ""}
+          Debits {shown(totals.debitTotal)} · Credits {shown(totals.creditTotal)}
+          {!totals.balanced ? ` · Difference ${shown(totals.difference)}` : ""}
         </Text>
         {error ? (
           <Surface tone="secondary" radius="md" style={{ padding: 10 }} role="alert">
@@ -301,6 +321,7 @@ export function JournalEntryModal({
  * `/app/tools/accounting/accounts/<number>`. */
 export function AccountsPage(): React.JSX.Element {
   const tenant = useActiveTenant();
+  const base = useBaseCurrency();
   const queryClient = useQueryClient();
   const scope = useBookScope();
   const bookId = scope.bookId;
@@ -315,6 +336,8 @@ export function AccountsPage(): React.JSX.Element {
   const entryTrigger = useRef<HTMLElement | null>(null);
   const [newAccountOpen, setNewAccountOpen] = useState(false);
   const [entryOpen, setEntryOpen] = useState(false);
+  // "+ New → Journal entry" and a plain "new" account both land here.
+  useNewParam((what) => (what === "journal" ? setEntryOpen(true) : setNewAccountOpen(true)));
   const [search, setSearch] = useState("");
   // The event is optional so a header action can pass these as its handler; the
   // pressed button is still what focus returns to.
@@ -337,10 +360,10 @@ export function AccountsPage(): React.JSX.Element {
   );
   return (
     <Workbench
-      title="Accounting"
+      title="Chart of accounts"
       actions={
         <>
-          <HeaderAction icon={BookOpen} label="Journal" href="/app/tools/journal" />
+          <HeaderAction icon={BookOpen} label="Journal entries" href="/app/tools/journal" />
           <HeaderAction icon={ListPlus} label="New account" onClick={openNewAccount} />
           <HeaderAction
             icon={Plus}
@@ -378,9 +401,10 @@ export function AccountsPage(): React.JSX.Element {
           </div>
         ) : accounts.length === 0 ? (
           search.trim() ? (
-            <EmptyState message="No accounts match." />
+            <EmptyState icon="search" message="No accounts match." />
           ) : (
             <EmptyState
+              icon="accounting"
               message="Your chart is empty."
               action={
                 <QuietButton variant="secondary" onClick={openNewAccount}>
@@ -399,9 +423,10 @@ export function AccountsPage(): React.JSX.Element {
               <li key={account.id} className="border-b border-border">
                 <Link
                   href={`/app/tools/accounting/accounts/${encodeURIComponent(account.account_number)}`}
-                  className="flex min-h-11 items-center justify-between gap-4 py-2 text-text"
+                  className="flex min-h-11 items-center gap-3 py-2 text-text"
                 >
-                  <span className="flex min-w-0 flex-col">
+                  <IconChip icon={accountIcon(account.account_type)} size="sm" />
+                  <span className="flex min-w-0 flex-1 flex-col">
                     <span className="flex min-w-0 items-center gap-2">
                       <span className="min-w-0 break-words text-base font-medium">
                         {account.account_number} {account.account_name}
@@ -410,7 +435,7 @@ export function AccountsPage(): React.JSX.Element {
                     </span>
                     <span className="text-xs text-text-3">{titleCase(account.account_type)}</span>
                   </span>
-                  <MoneyText amount={displayMoney(account.balance)} variant="label" />
+                  <MoneyText amount={formatAmount(account.balance, base)} variant="label" />
                 </Link>
               </li>
             ))}

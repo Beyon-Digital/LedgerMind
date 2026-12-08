@@ -83,7 +83,7 @@ it("lists items with SKU, name, quantities, unit and stock value, and never asks
   expect(within(row).getByText("12.0000")).toBeInTheDocument();
   expect(within(row).getByText("2.0000")).toBeInTheDocument();
   expect(within(row).getByText("EA")).toBeInTheDocument();
-  expect(within(row).getByText("480.0000")).toBeInTheDocument();
+  expect(within(row).getByText("480.00")).toBeInTheDocument();
   expect(screen.queryByPlaceholderText(/uuid/i)).toBeNull();
 });
 
@@ -149,7 +149,7 @@ it("picks an item by name for movements and shows names instead of shortened ids
     return page([]);
   };
   view();
-  await userEvent.click(screen.getByRole("tab", { name: "Movements" }));
+  await userEvent.click(screen.getByRole("radio", { name: "Movements" }));
   expect(screen.getByText("Choose an item.")).toBeInTheDocument();
   expect(requests.some((r) => r.pathname.endsWith("/inventory/list_movements"))).toBe(false);
 
@@ -185,7 +185,7 @@ it("labels balances with the item name and a plain warehouse label", async () =>
     return page([]);
   };
   view();
-  await userEvent.click(screen.getByRole("tab", { name: "Balances" }));
+  await userEvent.click(screen.getByRole("radio", { name: "Balances" }));
   expect(await screen.findByText("Blue widget")).toBeInTheDocument();
   expect(screen.getAllByText("Warehouse").length).toBeGreaterThan(1);
   expect(document.body.textContent).not.toMatch(/aaaaaaaa|cccccccc/);
@@ -237,9 +237,9 @@ it("shows each warehouse by its name in balances and transfers", async () => {
     return page([]);
   };
   view();
-  await userEvent.click(screen.getByRole("tab", { name: "Balances" }));
+  await userEvent.click(screen.getByRole("radio", { name: "Balances" }));
   expect(await screen.findByText("North depot")).toBeInTheDocument();
-  await userEvent.click(screen.getByRole("tab", { name: "Transfers" }));
+  await userEvent.click(screen.getByRole("radio", { name: "Transfers" }));
   expect(await screen.findByText("South depot")).toBeInTheDocument();
   expect(screen.getByText("North depot")).toBeInTheDocument();
   expect(document.body.textContent).not.toMatch(/cccccccc|dddddddd/);
@@ -282,7 +282,7 @@ it("receives or moves stock from the page, and lists what is in transit with its
   await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-  await userEvent.click(screen.getByRole("tab", { name: "Transfers" }));
+  await userEvent.click(screen.getByRole("radio", { name: "Transfers" }));
   const list = await screen.findByRole("list", { name: "Transfers in transit" });
   expect(within(list).getByText(/of Blue widget/)).toBeInTheDocument();
   expect(within(list).getByText(/North depot to South depot/)).toBeInTheDocument();

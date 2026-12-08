@@ -306,7 +306,7 @@ export function CloseScreen(): React.JSX.Element {
 
   if (scopeLoading) {
     return (
-      <ScreenShell title="Close the month">
+      <ScreenShell route="/close" title="Close books">
         <Skeleton height={88} radius={16} />
         <Skeleton height={220} radius={16} style={{ marginTop: 12 }} />
       </ScreenShell>
@@ -315,7 +315,7 @@ export function CloseScreen(): React.JSX.Element {
 
   if (!bookId) {
     return (
-      <ScreenShell title="Close the month">
+      <ScreenShell route="/close" title="Close books">
         <EmptyState
           icon="book"
           title="No accounting book yet"
@@ -327,7 +327,7 @@ export function CloseScreen(): React.JSX.Element {
 
   if (scopeError) {
     return (
-      <ScreenShell title="Close the month">
+      <ScreenShell route="/close" title="Close books">
         <Notice tone="danger" title="Couldn't load the close workspace">
           {queryError(scopeError)}
         </Notice>
@@ -337,7 +337,7 @@ export function CloseScreen(): React.JSX.Element {
 
   if (!definition) {
     return (
-      <ScreenShell title="Close the month">
+      <ScreenShell route="/close" title="Close books">
         <Notice tone="warning" title="No close checklist is configured">
           This book has no active close definition — the checklist a close run
           evaluates has to be authored before the month can close.
@@ -355,7 +355,7 @@ export function CloseScreen(): React.JSX.Element {
   if (view === "closed" || (!period && closedPeriod)) {
     const shown = view === "closed" ? period : closedPeriod;
     return (
-      <ScreenShell title="Close the month">
+      <ScreenShell route="/close" title="Close books">
         <CardShell>
           <View style={{ alignItems: "center", paddingVertical: 16 }}>
             <View
@@ -416,7 +416,7 @@ export function CloseScreen(): React.JSX.Element {
 
   if (!period) {
     return (
-      <ScreenShell title="Close the month">
+      <ScreenShell route="/close" title="Close books">
         <EmptyState
           icon="check"
           title="Nothing waiting to close"
@@ -430,12 +430,13 @@ export function CloseScreen(): React.JSX.Element {
   if (view === "confirm") {
     const confirmBlockers = evaluation ? blockingChecks(evaluation) : [];
     return (
-      <ScreenShell title="Close confirm">
+      <ScreenShell route="/close" title="Close confirm">
         <NText variant="small" color={colors.textSecondary}>
           {period.name} · {period.start_date} → {period.end_date}
         </NText>
         {busy === "commit" ? (
           <CardShell
+            icon="clock"
             title="Closing the period"
             subtitle="The gate re-checks every rule under the period lock."
             style={{ marginTop: 12 }}
@@ -483,6 +484,7 @@ export function CloseScreen(): React.JSX.Element {
               )}
             </View>
             <CardShell
+              icon="search"
               title="Close preview"
               subtitle="The exact check set the commit gate re-evaluates"
               style={{ marginTop: 12 }}
@@ -551,7 +553,10 @@ export function CloseScreen(): React.JSX.Element {
   };
 
   return (
-    <ScreenShell title={blocked ? "Close needs attention" : "Close the month"}>
+    <ScreenShell
+      route="/close"
+      title={blocked ? "Close needs attention" : "Close books"}
+    >
       <NText variant="small" color={colors.textSecondary}>
         {period.name} · {period.start_date} → {period.end_date} ·{" "}
         {definition.name} v{definition.version}
@@ -595,7 +600,7 @@ export function CloseScreen(): React.JSX.Element {
       {evaluation && !blocked ? (
         <Notice tone="positive" title="Close ready" style={{ marginTop: 12 }}>
           All checks pass for {period.name}. Review the preview and confirm to
-          close the month.
+          close the books.
         </Notice>
       ) : null}
 
@@ -610,6 +615,7 @@ export function CloseScreen(): React.JSX.Element {
       ) : null}
 
       <CardShell
+        icon="tasks"
         title={evaluation ? "Check results" : "Close checklist"}
         subtitle={
           evaluation
@@ -631,6 +637,7 @@ export function CloseScreen(): React.JSX.Element {
           : (checks.data ?? []).map((check) => (
               <ListRow
                 key={check.check_key}
+                icon={check.level === "HARD" ? "shield" : "tasks"}
                 title={checkTitle({
                   check_key: check.check_key,
                   kind: check.kind,

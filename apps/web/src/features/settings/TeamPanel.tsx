@@ -9,16 +9,19 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, UserPlus } from "lucide-react";
+import type { IconName } from "@finops/icons";
 import { ApiError } from "@finops/api-client";
 import {
   Badge,
   Button,
+  ChoiceTiles,
   Dialog,
   DialogClose,
   DialogContent,
   Disclosure,
   EmptyState,
   Field,
+  IconChip,
   InlineError,
   Input,
   Select,
@@ -37,7 +40,7 @@ import {
   type InviteLink,
   type Member,
 } from "../suite/api";
-import { ROLE_OPTIONS, roleLabel, teamErrorMessage } from "./team-roles";
+import { ROLE_OPTIONS, initialsOf, roleIcon, roleLabel, teamErrorMessage } from "./team-roles";
 
 const FORBIDDEN_COPY = "Only a workspace owner can manage the team.";
 
@@ -46,6 +49,13 @@ const EXPIRY_OPTIONS = [
   { value: "72", label: "3 days" },
   { value: "168", label: "7 days" },
 ] as const;
+
+const LINK_ICONS: Partial<Record<InviteLink["status"], IconName>> = {
+  PENDING: "link",
+  ACCEPTED: "check",
+  REVOKED: "close",
+  EXPIRED: "clock",
+};
 
 const STATUS_COPY: Record<InviteLink["status"], string> = {
   PENDING: "Pending",
@@ -171,18 +181,17 @@ function InviteForm({
 
   return (
     <form className="flex flex-col gap-4" onSubmit={(event) => void submit(event)}>
-      <Field label="Role">
-        {({ id, ...aria }) => (
-          <Select
-            {...aria}
-            id={id}
-            value={role}
-            onValueChange={setRole}
-            options={choices}
-            disabled={creating}
-          />
-        )}
-      </Field>
+      <div className="flex flex-col gap-2">
+        <span className="text-sm font-medium text-text">Role</span>
+        <ChoiceTiles<string>
+          label="Role"
+          value={role}
+          options={choices.map((choice) => ({ ...choice, icon: roleIcon(choice.value) }))}
+          onChange={setRole}
+          disabled={creating}
+          className="grid-cols-2 md:grid-cols-3 lg:grid-cols-3"
+        />
+      </div>
       <Field label="Who is this for?" help="Optional">
         {({ id, ...aria }) => (
           <Input
@@ -246,6 +255,7 @@ function MemberRow({
   const name = member.label?.trim() || "Member";
   return (
     <li className="lm-team-row">
+      <IconChip initials={initialsOf(name)} size="sm" />
       <div className="lm-team-main">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-base font-medium text-text">{name}</span>
@@ -363,7 +373,7 @@ export function TeamPanel(): React.JSX.Element {
             }
           />
         ) : members.data.length === 0 ? (
-          <EmptyState message="No members yet." />
+          <EmptyState icon="users" message="No members yet." />
         ) : (
           <ul className="lm-team-list" aria-label="People">
             {members.data.map((member) => (
@@ -410,6 +420,11 @@ export function TeamPanel(): React.JSX.Element {
             <ul className="lm-team-list" aria-label="Invite links">
               {links.data.items.map((link) => (
                 <li key={link.id} className="lm-team-row">
+                  <IconChip
+                    icon={LINK_ICONS[link.status] ?? "link"}
+                    size="sm"
+                    tone={link.status === "ACCEPTED" ? "success" : "muted"}
+                  />
                   <div className="lm-team-main">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-base font-medium text-text">

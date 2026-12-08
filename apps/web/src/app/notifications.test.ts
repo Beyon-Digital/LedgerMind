@@ -65,9 +65,7 @@ describe("where a notification opens", () => {
     expect(needItemHref(item({ href_kind: "expense_claims", id: null }))).toBe(
       "/app/tools/expenses",
     );
-    expect(needItemHref(item({ href_kind: "procurement", id: null }))).toBe(
-      "/app/tools/purchases",
-    );
+    expect(needItemHref(item({ href_kind: "procurement", id: null }))).toBe("/app/tools/purchases");
     expect(needItemHref(item({ href_kind: "purchase_order", id: "po-1" }))).toBe(
       "/app/tools/purchases/po-1",
     );
@@ -77,7 +75,9 @@ describe("where a notification opens", () => {
       "/app/money/payments/approve?intent=p1&approval=1",
     );
     expect(needItemHref(item({ href_kind: "payment_approval", id: null }))).toBe("/app/tasks");
-    expect(needItemHref(item({ href_kind: "work_item", id: "w1" }))).toBe("/app/tools/audit");
+    expect(needItemHref(item({ href_kind: "work_item", id: "w1" }))).toBe(
+      "/app/settings?tab=audit",
+    );
     expect(needItemHref(item({ href_kind: "unknown_kind", id: "x" }))).toBe("/app/tasks");
     expect(needItemHref(item(null))).toBe("/app/tasks");
     expect(openHref(null)).toBeNull();
