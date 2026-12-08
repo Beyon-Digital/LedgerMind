@@ -125,7 +125,15 @@ export function NText({
     color: color ?? colors.textPrimary,
     fontVariant: ["tabular-nums"],
   };
-  return <RNText style={[themed, style]} {...props} />;
+  // Text follows the system size up to double; headlines, already large, stop
+  // sooner so they cannot push the screen's actions out of sight.
+  return (
+    <RNText
+      maxFontSizeMultiplier={token.fontSize >= 20 ? 1.4 : 2}
+      style={[themed, style]}
+      {...props}
+    />
+  );
 }
 
 export function MoneyText({
@@ -253,7 +261,9 @@ export function Button({
       style={({ pressed }) => [
         styles.button,
         {
-          height: heights[size],
+          // A floor, not a fixed height: a larger system text size grows it.
+          minHeight: heights[size],
+          paddingVertical: 4,
           paddingHorizontal: size === "sm" ? 12 : 16,
           minWidth: loading || succeeded ? idleWidth : undefined,
           backgroundColor: isDisabled
@@ -290,7 +300,11 @@ export function Button({
           <NText
             variant="label"
             color={isDisabled ? colors.textTertiary : p.fg}
-            style={{ includeFontPadding: false }}
+            style={{
+              includeFontPadding: false,
+              flexShrink: 1,
+              textAlign: "center",
+            }}
           >
             {children}
           </NText>
