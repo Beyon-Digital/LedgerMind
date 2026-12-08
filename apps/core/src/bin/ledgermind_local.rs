@@ -30,6 +30,16 @@ async fn run() {
         .init();
 
     let mut options = core_lib::local::LocalOptions::default();
+    // A managed parent (the desktop shell) writes this launch's secret as the
+    // first line of stdin; the same pipe's EOF later stops the runtime.
+    if std::env::var(core_lib::local::launch::LAUNCH_STDIN_ENV).as_deref() == Ok("1") {
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).is_err() || line.trim().is_empty() {
+            eprintln!("no launch secret arrived on stdin");
+            std::process::exit(2);
+        }
+        options.launch_secret = Some(line.trim().to_string());
+    }
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -53,7 +63,8 @@ async fn run() {
                      --web-dir PATH    Prebuilt web bundle (default: beside the binary)\n  \
                      --port N          Loopback port (default 8480, 0 = pick a free one)\n\n\
                      ENV\n  LEDGERMIND_DATA_DIR, LEDGERMIND_LOCAL_PORT, LEDGERMIND_WEB_DIR,\n  \
-                     LEDGERMIND_CLOUD_* (hosted inference), LEDGERMIND_AUTH_* (cloud sign-in)"
+                     LEDGERMIND_CLOUD_* (hosted inference), LEDGERMIND_AUTH_* (cloud sign-in)\n\n\
+                     Session tokens need the launch secret, published to <data>/launch-secret."
                 );
                 return;
             }

@@ -363,7 +363,7 @@ pub fn app_router() -> axum::Router {
 
 /// Assemble the full axum router with a live data plane (production path).
 pub fn app_router_with(registry: Option<Arc<db::DbRegistry>>) -> axum::Router {
-    app_router_inner(registry, None)
+    app_router_inner(registry, None).0
 }
 
 /// Assemble the local-mode router: the full hosted surface plus the
@@ -373,13 +373,28 @@ pub fn app_router_local(
     registry: Option<Arc<db::DbRegistry>>,
     local: Arc<local::LocalContext>,
 ) -> axum::Router {
+    app_router_inner(registry, Some(local)).0
+}
+
+/// [`app_router_local`] plus the run engine behind it, so the local runtime's
+/// schedule dispatcher starts runs whose live events reach the same streams.
+pub fn app_router_local_with_runner(
+    registry: Option<Arc<db::DbRegistry>>,
+    local: Arc<local::LocalContext>,
+) -> (
+    axum::Router,
+    Option<Arc<copilot::conversations::runner::RunnerEngine>>,
+) {
     app_router_inner(registry, Some(local))
 }
 
 fn app_router_inner(
     registry: Option<Arc<db::DbRegistry>>,
     local: Option<Arc<local::LocalContext>>,
-) -> axum::Router {
+) -> (
+    axum::Router,
+    Option<Arc<copilot::conversations::runner::RunnerEngine>>,
+) {
     let schema = graphql::build_schema();
     let auth_verifier = auth::external_verifier_from_env()
         .unwrap_or_else(|error| panic!("auth configuration error: {error}"));
@@ -419,14 +434,15 @@ fn app_router_inner(
             .merge(local::http::router())
             .fallback(local::http::spa_fallback);
     }
-    router.layer(cors_layer()).with_state(AppState {
+    let router = router.layer(cors_layer()).with_state(AppState {
         schema: Arc::new(schema),
         registry,
         auth_verifier,
         media_backend: Some(media_backend),
-        runner,
+        runner: runner.clone(),
         local,
-    })
+    });
+    (router, runner)
 }
 
 /// Process-wide env-mutation lock shared by integration tests (JWT secret is

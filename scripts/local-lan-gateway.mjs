@@ -4,8 +4,9 @@
 // loopback-only. No financial command is retried or rewritten here.
 import { createServer, request as httpRequest } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdir, open, rename, rm } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isIPv4 } from 'node:net';
 
@@ -88,9 +89,19 @@ function safeTarget(raw) {
   } catch { return null; }
 }
 
-function localSession(upstream) {
+/** Where a headless runtime publishes the secret its session mint requires. */
+export function defaultLaunchSecretFile(env = process.env, platform = process.platform) {
+  if (env.LEDGERMIND_LAUNCH_SECRET_FILE) return env.LEDGERMIND_LAUNCH_SECRET_FILE;
+  const base = platform === 'darwin' ? join(homedir(), 'Library', 'Application Support')
+    : platform === 'win32' ? env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local')
+    : env.XDG_DATA_HOME || join(homedir(), '.local', 'share');
+  return join(env.LEDGERMIND_DATA_DIR || join(base, 'app.ledgermind.desktop'), 'launch-secret');
+}
+
+async function localSession(upstream, launchSecret) {
+  const secret = (await launchSecret()).trim();
   return new Promise((done, reject) => {
-    const request = httpRequest(new URL('/api/v1/local/session', upstream), { method: 'POST', headers: { 'content-length': '0' }, timeout: 10000 }, (response) => {
+    const request = httpRequest(new URL('/api/v1/local/session', upstream), { method: 'POST', headers: { 'content-length': '0', 'x-ledgermind-launch': secret }, timeout: 10000 }, (response) => {
       const chunks = [];
       let size = 0;
       response.on('data', (chunk) => {
@@ -115,7 +126,7 @@ function localSession(upstream) {
 
 /** The factory does not listen. The CLI validates its private bind address;
  * tests bind the factory to loopback with a synthetic canonical upstream. */
-export function createLanGateway({ upstream: upstreamValue, pairingCode = newPairingCode(), now = Date.now, maxUploadBytes = MAX_UPLOAD_BYTES, onEvent = () => {} }) {
+export function createLanGateway({ upstream: upstreamValue, pairingCode = newPairingCode(), now = Date.now, maxUploadBytes = MAX_UPLOAD_BYTES, onEvent = () => {}, launchSecret = () => readFile(defaultLaunchSecretFile(), 'utf8') }) {
   const upstream = validateUpstream(upstreamValue);
   let expectedHash;
   let expiresAt;
@@ -166,7 +177,7 @@ export function createLanGateway({ upstream: upstreamValue, pairingCode = newPai
         // Reserve synchronously before any await: concurrent redemption can
         // mint only one session. An ambiguous upstream outcome burns the code.
         consumed = true;
-        const session = await localSession(upstream);
+        const session = await localSession(upstream, launchSecret);
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
         res.end(JSON.stringify(session));
         counters.pairings_succeeded += 1;
@@ -226,11 +237,11 @@ export async function writePairingFile(path, data) {
   } finally { await rm(temporary, { force: true }); }
 }
 
-export async function startLanGateway({ host, port = 8483, upstream = 'http://127.0.0.1:8481', pairingFile = PRIVATE_FILE, onEvent = () => {} }) {
+export async function startLanGateway({ host, port = 8483, upstream = 'http://127.0.0.1:8481', pairingFile = PRIVATE_FILE, onEvent = () => {}, launchSecretFile = defaultLaunchSecretFile() }) {
   if (!isPrivateLanAddress(host)) throw new Error('Pass --host with the Mac\'s explicit private LAN IPv4 address.');
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Pass a port from 1 to 65535.');
   const code = newPairingCode();
-  const gateway = createLanGateway({ upstream, pairingCode: code, onEvent });
+  const gateway = createLanGateway({ upstream, pairingCode: code, onEvent, launchSecret: () => readFile(launchSecretFile, 'utf8') });
   await new Promise((done, reject) => { gateway.server.once('error', reject); gateway.server.listen(port, host, done); });
   const saveCode = async (pair) => writePairingFile(pairingFile, { server_url: `http://${host}:${port}`, ...pair });
   try { await saveCode({ code, expires_at: new Date(Date.now() + CODE_TTL_MS).toISOString() }); }
@@ -245,12 +256,12 @@ export async function startLanGateway({ host, port = 8483, upstream = 'http://12
 }
 
 async function main() {
-  const values = { host: process.env.LEDGERMIND_LAN_HOST, port: Number(process.env.LEDGERMIND_LAN_PORT || 8483), upstream: process.env.LEDGERMIND_LAN_UPSTREAM || 'http://127.0.0.1:8481', pairingFile: PRIVATE_FILE };
-  const names = new Map([['--host', 'host'], ['--port', 'port'], ['--upstream', 'upstream'], ['--pairing-file', 'pairingFile']]);
+  const values = { host: process.env.LEDGERMIND_LAN_HOST, port: Number(process.env.LEDGERMIND_LAN_PORT || 8483), upstream: process.env.LEDGERMIND_LAN_UPSTREAM || 'http://127.0.0.1:8481', pairingFile: PRIVATE_FILE, launchSecretFile: defaultLaunchSecretFile() };
+  const names = new Map([['--host', 'host'], ['--port', 'port'], ['--upstream', 'upstream'], ['--pairing-file', 'pairingFile'], ['--launch-secret-file', 'launchSecretFile']]);
   const args = process.argv.slice(2);
   for (let i = 0; i < args.length; i += 2) {
     const key = names.get(args[i]);
-    if (!key || !args[i + 1]) throw new Error('Usage: local-lan-gateway.mjs --host PRIVATE_IP [--port 8483] [--upstream http://127.0.0.1:8481] [--pairing-file PATH]');
+    if (!key || !args[i + 1]) throw new Error('Usage: local-lan-gateway.mjs --host PRIVATE_IP [--port 8483] [--upstream http://127.0.0.1:8481] [--pairing-file PATH] [--launch-secret-file PATH]');
     values[key] = key === 'port' ? Number(args[i + 1]) : args[i + 1];
   }
   const gateway = await startLanGateway({ ...values, onEvent: (event) => process.stdout.write(JSON.stringify({ ...event, at: new Date().toISOString() }) + '\n') });

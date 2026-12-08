@@ -11,8 +11,8 @@
 //!   (`~/.local/share/app.ledgermind.desktop`,
 //!   `%LOCALAPPDATA%\app.ledgermind.desktop`,
 //!   `~/Library/Application Support/app.ledgermind.desktop`).
-//! * The JWT signing secret lives at `<data>/local-signing-secret` (0600) —
-//!   generated once so session tokens survive restarts without leaking.
+//! * Session tokens need the per-launch secret ([`launch`]); the signing key
+//!   is made at each boot and kept in memory (ADR-0016 §6).
 //! * Cloud inference credentials live at `<data>/cloud-session.json`; they
 //!   rebind the copilot LM at boot and via `/api/v1/local/cloud/connect`.
 //!
@@ -22,6 +22,7 @@
 
 pub mod gmail;
 pub mod http;
+pub mod launch;
 
 #[cfg(feature = "local")]
 pub mod embedded;
@@ -35,7 +36,6 @@ pub use embedded::{boot, run_server, LocalError, LocalOptions, LocalRuntime};
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
-use uuid::Uuid;
 
 /// Fixed identity for the machine's owner. Single-user local mode: every
 /// request acts as this subject inside the seeded tenant.
@@ -124,6 +124,8 @@ pub struct LocalContext {
     pub issuer: String,
     /// Filesystem media root (`<data>/media`).
     pub media_root: PathBuf,
+    /// This boot's launch and MCP secrets.
+    pub auth: launch::LocalAuth,
 }
 
 impl LocalContext {
@@ -202,7 +204,8 @@ pub(crate) fn tighten_secret_perms(data_dir: &Path) {
     {
         use std::os::unix::fs::PermissionsExt;
         for rel in [
-            "local-signing-secret",
+            launch::LAUNCH_FILE,
+            launch::MCP_SECRET_FILE,
             "cloud-session.json",
             "gmail-session.json",
             "pg-credentials.json",
@@ -218,25 +221,6 @@ pub(crate) fn tighten_secret_perms(data_dir: &Path) {
     {
         let _ = data_dir;
     }
-}
-
-/// Read the persisted signing secret or generate it (0600 on unix).
-///
-/// A shared HS256 secret keeps locally minted session tokens valid across
-/// restarts; it never leaves the machine and is worthless off the loopback
-/// perimeter because the token only unlocks the owner's own data dir.
-pub fn ensure_signing_secret(data_dir: &Path) -> std::io::Result<String> {
-    let path = data_dir.join("local-signing-secret");
-    if let Ok(existing) = std::fs::read_to_string(&path) {
-        let trimmed = existing.trim();
-        if trimmed.len() >= 32 {
-            return Ok(trimmed.to_string());
-        }
-    }
-    // 128 bits of entropy, twice → a 64-char hex secret.
-    let secret = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    write_secret(&path, &secret)?;
-    Ok(secret)
 }
 
 /// Mint a 12h HS256 session token identical in shape to the compose-mode
@@ -263,6 +247,13 @@ pub fn mint_session_token(
         &claims,
         &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
     )
+}
+
+/// Mint a token that opens `/mcp` and nothing else: it carries the same claims
+/// as a session token but is signed with this boot's MCP key, which no other
+/// route verifies.
+pub fn mint_mcp_token(local: &LocalContext) -> Result<String, jsonwebtoken::errors::Error> {
+    mint_session_token(local, local.auth.mcp_key())
 }
 
 /// A verified local bearer → the fixed local context. Any token that
@@ -343,6 +334,7 @@ impl CloudSession {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    use uuid::Uuid;
 
     #[test]
     fn local_scopes_cover_every_gate() {
@@ -360,17 +352,6 @@ mod tests {
         ] {
             assert!(scopes.iter().any(|s| s == gate), "missing {gate}");
         }
-    }
-
-    #[test]
-    fn secret_persists_and_is_long() {
-        let dir = std::env::temp_dir().join(format!("lm-local-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let first = ensure_signing_secret(&dir).unwrap();
-        let second = ensure_signing_secret(&dir).unwrap();
-        assert_eq!(first, second);
-        assert!(first.len() >= 32);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -403,6 +384,7 @@ mod tests {
             scopes: local_scopes(),
             issuer: LOCAL_ISSUER.into(),
             media_root: PathBuf::from("/tmp"),
+            auth: launch::LocalAuth::new(None).unwrap(),
         }
     }
 

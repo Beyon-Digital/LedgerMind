@@ -52,7 +52,7 @@ impl From<std::io::Error> for LocalError {
 }
 
 /// Boot parameters — all optional; defaults resolve from env/platform.
-#[derive(Debug, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct LocalOptions {
     /// `LEDGERMIND_DATA_DIR` override (tests should always pass one).
     pub data_dir: Option<PathBuf>,
@@ -61,6 +61,19 @@ pub struct LocalOptions {
     pub web_dir: Option<PathBuf>,
     /// `LEDGERMIND_LOCAL_PORT` override; 0 picks a free port.
     pub port: Option<u16>,
+    /// The parent's launch secret; `None` makes one and publishes it.
+    pub launch_secret: Option<String>,
+}
+
+/// The launch secret never reaches a log line.
+impl std::fmt::Debug for LocalOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalOptions")
+            .field("data_dir", &self.data_dir)
+            .field("web_dir", &self.web_dir)
+            .field("port", &self.port)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A live local runtime: data plane + identity + media root. The embedded
@@ -612,14 +625,18 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
 
     // The perimeter resolves legacy HS256 through this env — populate it
     // BEFORE any pool opens so a token minted at boot verifies for the whole
-    // run. Honors a caller-provided secret (tests pin one).
+    // run. Honors a caller-provided secret (tests pin one). Made at each boot
+    // and never persisted: nothing on disk can mint a session (ADR-0016 §6).
     if std::env::var(crate::auth::JWT_SIGNING_SECRET_ENV).is_err() {
-        let secret = super::ensure_signing_secret(&data_dir)?;
-        std::env::set_var(crate::auth::JWT_SIGNING_SECRET_ENV, secret);
-    } else {
-        // Keep the file in sync so later runs recover the same secret.
-        let _ = super::ensure_signing_secret(&data_dir);
+        std::env::set_var(
+            crate::auth::JWT_SIGNING_SECRET_ENV,
+            super::launch::random_secret(),
+        );
     }
+    // The signing key earlier versions kept on disk.
+    let _ = std::fs::remove_file(data_dir.join("local-signing-secret"));
+    let auth = super::launch::LocalAuth::new(options.launch_secret.as_deref())
+        .map_err(LocalError::Config)?;
     std::env::set_var(super::LOCAL_MODE_ENV, "1");
     // Media never honors inherited MEDIA_STORAGE_* env in local mode — the
     // router and the stdio runtime both pin `MediaBackend::Local` at
@@ -745,6 +762,7 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
         scopes: super::local_scopes(),
         issuer: super::LOCAL_ISSUER.to_string(),
         media_root,
+        auth,
     });
     Ok(LocalRuntime {
         ctx,
@@ -950,11 +968,13 @@ pub async fn run_server(options: &LocalOptions) -> Result<(), LocalError> {
         ..(*runtime.ctx).clone()
     });
     runtime.ctx = Arc::clone(&ctx);
-    let app = crate::app_router_local(Some(Arc::clone(&runtime.registry)), Arc::clone(&ctx));
+    let (app, runner) =
+        crate::app_router_local_with_runner(Some(Arc::clone(&runtime.registry)), Arc::clone(&ctx));
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .map_err(|e| LocalError::Config(format!("bind 127.0.0.1:{port}: {e}")))?;
+    ctx.auth.publish(&ctx.data_dir)?;
     write_server_file(&ctx.data_dir, port, std::process::id())?;
     tracing::info!(origin = %format!("http://127.0.0.1:{port}"), "local ledgermind serving");
 
@@ -1013,10 +1033,37 @@ pub async fn run_server(options: &LocalOptions) -> Result<(), LocalError> {
         }
     });
 
+    // ADR-0016 §7 — device schedules: start what is due, and move on any run
+    // whose computer never answered.
+    let schedule_task = runner.map(|engine| {
+        let registry = Arc::clone(&runtime.registry);
+        let tenant = ctx.tenant_context();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(20));
+            loop {
+                tick.tick().await;
+                if let Err(e) = engine.sweep_client_calls(&tenant).await {
+                    tracing::warn!("client call sweep: {e}");
+                }
+                if let Err(e) = crate::copilot::devices::schedules::dispatch_due(
+                    &engine,
+                    &registry,
+                    &tenant,
+                    chrono::Utc::now(),
+                )
+                .await
+                {
+                    tracing::warn!("device schedule dispatch: {e}");
+                }
+            }
+        })
+    });
+
     let serve_result = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await;
     clear_server_file(&ctx.data_dir);
+    super::launch::clear_published(&ctx.data_dir);
     // Draining order: flip the token (stop claiming), let the in-flight
     // row finalize (join), THEN stop the engine — never the reverse.
     worker.shutdown();
@@ -1032,6 +1079,9 @@ pub async fn run_server(options: &LocalOptions) -> Result<(), LocalError> {
         Err(e) => tracing::warn!("local finance worker join: {e}"),
     }
     sync_task.abort();
+    if let Some(task) = schedule_task {
+        task.abort();
+    }
     if let Err(e) = serve_result {
         let _ = runtime.shutdown().await;
         return Err(LocalError::Config(format!("server error: {e}")));

@@ -11,11 +11,13 @@
 pub mod capabilities;
 pub mod command_gate;
 pub mod conversations;
+pub mod devices;
 pub mod engine;
 pub mod errors;
 pub mod eval;
 pub mod grounding;
 pub mod lm;
+pub mod machine;
 pub mod metering;
 pub mod models;
 pub mod modules;
