@@ -5,6 +5,7 @@ import {
   liveStreak,
   moneyShare,
   recordDay,
+  streakWeek,
   todayChecks,
   todayProgress,
 } from "./today";
@@ -50,6 +51,21 @@ describe("today", () => {
     expect(liveStreak(streak, "2026-12-02")).toBe(2);
     expect(liveStreak(streak, "2026-12-03")).toBe(0);
     expect(recordDay(streak, "2026-12-05", true).days).toBe(1);
+  });
+
+  it("marks only the days the current run proves", () => {
+    const week = streakWeek({ days: 2, lastClear: "2026-12-01" }, "2026-12-02");
+    expect(week.map((d) => d.day)[0]).toBe("2026-11-26");
+    expect(week.filter((d) => d.clear).map((d) => d.day)).toEqual([
+      "2026-11-30",
+      "2026-12-01",
+    ]);
+    // A run that has lapsed marks nothing.
+    expect(
+      streakWeek({ days: 5, lastClear: "2026-11-20" }, "2026-12-02").some(
+        (d) => d.clear,
+      ),
+    ).toBe(false);
   });
 
   it("sizes bars from exact money without overflowing", () => {

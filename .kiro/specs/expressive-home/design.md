@@ -12,6 +12,12 @@ Read `/Users/jai/.agents/skills/expressive-design/SKILL.md` first.
   as data, motion on arrival and on completion.
 - Guardrails: see ADR-0017.
 
+## Today is behind a button (owner, 9 December 2026)
+
+Home must read as a serious app, not a game: the ring and streak are not on the page.
+A flame button in Home's header shows the streak and opens a modal with the ring, the
+checks and the last seven days. This replaces item 1 below and the hero on the phone.
+
 ## Home, in order (phone and web)
 
 1. **Today ring** (hero). Segments or an arc showing `done / total`, the count in the

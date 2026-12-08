@@ -1,24 +1,14 @@
 //! What the Today ring is made of, from the reads Home already shows, and the
 //! streak kept on this phone per workspace. Mirrors the web hooks.
 
-import { useEffect, useState } from "react";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useQuery } from "@tanstack/react-query";
-import {
-  NO_STREAK,
-  dayKey,
-  liveStreak,
-  recordDay,
-  scaledMoney,
-  todayChecks,
-  todayProgress,
-  type Streak,
-} from "@finops/api-client";
+import { scaledMoney, todayChecks, todayProgress } from "@finops/api-client";
 
 import { afterBook } from "./after-book";
 import { usePrimaryBook } from "./finance";
 import { useNeedsYouPreview } from "./needs-you-hooks";
 import { stale, workspaceKeys } from "./query";
+import { useStreak } from "./streak";
 import { statusTotals, type DocumentKind, type StatusTotal } from "./standard";
 import { useBankSummaries } from "./standard-hooks";
 import { useActiveTenant } from "./ui-hooks";
@@ -43,52 +33,6 @@ const overdue = (rows: StatusTotal[] | undefined): number | null =>
         .reduce((sum, row) => sum + row.count, 0)
     : null;
 
-const streakKey = (tenant: string) => `ledgermind.streak.${tenant}`;
-
-function parseStreak(raw: string | null): Streak {
-  try {
-    const kept = JSON.parse(raw ?? "null") as Partial<Streak> | null;
-    return typeof kept?.days === "number" && typeof kept.lastClear === "string"
-      ? { days: kept.days, lastClear: kept.lastClear }
-      : NO_STREAK;
-  } catch {
-    return NO_STREAK;
-  }
-}
-
-function useStreak(earned: boolean): number {
-  const tenant = useActiveTenant() ?? "";
-  const [kept, setKept] = useState<{ tenant: string; streak: Streak }>();
-  const today = dayKey(new Date());
-
-  useEffect(() => {
-    let live = true;
-    void AsyncStorage.getItem(streakKey(tenant))
-      .catch(() => null)
-      .then((raw) => {
-        if (live) setKept({ tenant, streak: parseStreak(raw) });
-      });
-    return () => {
-      live = false;
-    };
-  }, [tenant]);
-
-  // Never carry one workspace's streak into another.
-  const streak = kept?.tenant === tenant ? kept.streak : null;
-
-  useEffect(() => {
-    if (!streak || !earned) return;
-    const next = recordDay(streak, today, true);
-    if (next === streak) return;
-    setKept({ tenant, streak: next });
-    void AsyncStorage.setItem(streakKey(tenant), JSON.stringify(next)).catch(
-      () => undefined,
-    );
-  }, [streak, earned, today, tenant]);
-
-  return streak ? liveStreak(streak, today) : 0;
-}
-
 export function useToday() {
   const needs = useNeedsYouPreview();
   const banks = useBankSummaries();
@@ -111,12 +55,13 @@ export function useToday() {
       bills.data?.length ||
       banks.data?.some((bank) => scaledMoney(bank.book_balance) !== 0n),
   );
-  const streak = useStreak(progress.allClear && active);
+  const { days: streak, kept } = useStreak(progress.allClear && active);
 
   return {
     checks,
     ...progress,
     streak,
+    kept,
     loading:
       needs.loading || banks.isLoading || invoices.isLoading || bills.isLoading,
     failed: needs.failed || banks.isError || invoices.isError || bills.isError,

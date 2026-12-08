@@ -17,6 +17,7 @@ import {
 import { ComingRow } from "../src/screens/home/ComingUp";
 import { DoneRow } from "../src/screens/home/DoneForYou";
 import { HomeScreen } from "../src/screens/home/HomeScreen";
+import { TodayScreen } from "../src/screens/home/TodayScreen";
 import { NeedRow } from "../src/screens/tasks/NeedRow";
 import { mountScreen, stopQueries } from "../test-support/mount";
 import {
@@ -27,11 +28,36 @@ import {
 
 const mockPush = jest.fn();
 jest.mock("expo-router", () => ({
-  useRouter: () => ({ push: mockPush, canGoBack: () => false }),
+  useRouter: () => ({
+    push: mockPush,
+    back: jest.fn(),
+    canGoBack: () => false,
+  }),
 }));
-jest.mock("../src/components/shell", () => ({
-  ScreenShell: ({ children }: { children: React.ReactNode }) => children,
-}));
+jest.mock("../src/components/shell", () => {
+  const { Pressable } = jest.requireActual("react-native");
+  return {
+    // The header's actions, as buttons above the page.
+    ScreenShell: ({
+      children,
+      headerAction,
+    }: {
+      children: React.ReactNode;
+      headerAction?: { label: string; onPress: () => void };
+    }) => (
+      <>
+        {headerAction ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={headerAction.label}
+            onPress={headerAction.onPress}
+          />
+        ) : null}
+        {children}
+      </>
+    ),
+  };
+});
 jest.mock("../src/lib/ui-hooks", () => ({
   useActiveTenant: () => "fixture-tenant",
   queryError: (e: Error) => e.message,
@@ -144,16 +170,28 @@ function server(world: World = {}) {
 
 const mount = () => mountScreen(<HomeScreen />);
 
-describe("Home: Today", () => {
-  it("shows only what is left, and each opens where it is done", async () => {
+describe("Today", () => {
+  const open = () => mountScreen(<TodayScreen />);
+
+  it("is a button in Home's header, not a card on the page", async () => {
     server({ needs: [needItem()], needsCount: 3 });
     mount();
+    fireEvent.press(
+      await screen.findByLabelText("Today: 1 of 4 done, 0 day streak"),
+    );
+    expect(mockPush).toHaveBeenLastCalledWith("/today");
+    expect(screen.queryByLabelText(/^Inbox:/)).toBeNull();
+  });
+
+  it("lists every check, and each opens where it is done", async () => {
+    server({ needs: [needItem()], needsCount: 3 });
+    open();
     fireEvent.press(await screen.findByLabelText("Inbox: 3 to decide"));
     expect(mockPush).toHaveBeenLastCalledWith("/tasks");
     expect(screen.getByLabelText("Bank: 3 to review")).toBeTruthy();
     fireEvent.press(screen.getByLabelText("To collect: 2 overdue"));
     expect(mockPush).toHaveBeenLastCalledWith("/money/incoming");
-    expect(screen.queryByLabelText(/^To pay:/)).toBeNull();
+    expect(screen.getByLabelText("To pay: All clear")).toBeTruthy();
     expect(screen.getByLabelText("Today: 1 of 4 done")).toBeTruthy();
   });
 
@@ -171,16 +209,16 @@ describe("Home: Today", () => {
       },
     ]);
     jest.mocked(statusTotals).mockResolvedValue([]);
-    mount();
+    open();
     expect(await screen.findByLabelText("Today: 4 of 4 done")).toBeTruthy();
     expect(await screen.findByLabelText("1 day streak")).toBeTruthy();
-    expect(screen.queryByLabelText("Inbox: All clear")).toBeNull();
+    expect(screen.getAllByLabelText(/: all clear$/)).toHaveLength(1);
   });
 
   it("never counts a read that failed as done, and offers it again", async () => {
     server();
     jest.mocked(statusTotals).mockRejectedValue(new Error("404"));
-    mount();
+    open();
     expect(await screen.findByLabelText("Try again: Today")).toBeTruthy();
     expect(screen.queryByLabelText("Today: 4 of 4 done")).toBeNull();
     expect(screen.queryByLabelText(/^To collect/)).toBeNull();

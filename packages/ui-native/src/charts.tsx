@@ -56,9 +56,9 @@ function Segment({
   const length = around / total - gap;
   const turn = -90 + (360 / total) * index + (gap / 2 / around) * 360;
   const arrived = useArrival(index);
-  const drawn = useAnimatedProps(() => ({
-    strokeDashoffset: length * (1 - arrived.value),
-  }));
+  // Faded in rather than drawn: a part is then always in its place, even if the
+  // animation is interrupted.
+  const drawn = useAnimatedProps(() => ({ strokeOpacity: arrived.value }));
   const circle = {
     cx: size / 2,
     cy: size / 2,

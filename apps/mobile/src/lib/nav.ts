@@ -243,6 +243,7 @@ export const NEW_GROUPS: NewGroup[] = [
 const OTHER_SCREENS: MobileNavItem[] = [
   item("workspace", "Switch workspace", "arrow", "/workspace"),
   item("history", "Chat history", "message", "/messages"),
+  item("today", "Today", "success", "/today"),
   item("expense-new", "Expense", "expenses", "/purchases/expenses/new"),
   item("bill-new", "Bill", "money-out", "/purchases/bills/new"),
   item("turnaround", "Turnaround", "clock", "/inventory/turnaround"),

@@ -9,7 +9,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Stack, useRouter } from "expo-router";
-import { NIcon, Symbol, useTheme } from "@finops/ui-native";
+import { NIcon, Symbol, useTheme, NText } from "@finops/ui-native";
 import type { IconName } from "@finops/icons";
 
 import { DESTINATIONS } from "../lib/nav";
@@ -37,9 +37,11 @@ export function LogoMark({ size = 22 }: { size?: number }): React.JSX.Element {
 /** A page action in the header: an icon button, named for assistive
  * technology since it has no text. */
 export interface HeaderAction {
-  icon: IconName;
+  icon: IconName | "flame";
   label: string;
   onPress: () => void;
+  /** A short count beside the icon, e.g. the streak. */
+  count?: string;
 }
 
 /** One header action: a platform symbol in a 44pt target, named for assistive
@@ -48,6 +50,7 @@ function HeaderButton({
   icon,
   label,
   onPress,
+  count,
 }: HeaderAction): React.JSX.Element {
   const { colors } = useTheme();
   return (
@@ -60,7 +63,12 @@ function HeaderButton({
         pressed && { opacity: 0.6 },
       ]}
     >
-      <Symbol name={icon} size={22} color={colors.accentDefault} />
+      <Symbol name={icon as IconName} size={22} color={colors.accentDefault} />
+      {count ? (
+        <NText variant="strong" color={colors.textPrimary}>
+          {count}
+        </NText>
+      ) : null}
     </Pressable>
   );
 }
@@ -105,40 +113,40 @@ export function ScreenShell({
   // A screen opened by a link has no history: Back goes Home.
   const stranded = !tabRoot && !router.canGoBack?.();
   const header = (
-      <Stack.Screen
-        options={{
-          headerShown: true,
-          title,
-          headerLargeTitle: largeTitle,
-          headerTransparent: clearHeader,
-          headerBackButtonDisplayMode: "minimal",
-          headerShadowVisible: false,
-          headerTintColor: colors.accentDefault,
-          headerStyle: clearHeader
-            ? undefined
-            : { backgroundColor: colors.bgBase },
-          headerTitleStyle: { color: colors.textPrimary },
-          headerLargeTitleStyle: { color: colors.textPrimary },
-          headerLeft: stranded
-            ? () => (
-                <HeaderButton
-                  icon="back"
-                  label="Back"
-                  onPress={() => router.replace("/home" as never)}
-                />
-              )
-            : undefined,
-          headerRight: actions.length
-            ? () => (
-                <View style={styles.headerActions}>
-                  {actions.map((action) => (
-                    <HeaderButton key={action.label} {...action} />
-                  ))}
-                </View>
-              )
-            : undefined,
-        }}
-      />
+    <Stack.Screen
+      options={{
+        headerShown: true,
+        title,
+        headerLargeTitle: largeTitle,
+        headerTransparent: clearHeader,
+        headerBackButtonDisplayMode: "minimal",
+        headerShadowVisible: false,
+        headerTintColor: colors.accentDefault,
+        headerStyle: clearHeader
+          ? undefined
+          : { backgroundColor: colors.bgBase },
+        headerTitleStyle: { color: colors.textPrimary },
+        headerLargeTitleStyle: { color: colors.textPrimary },
+        headerLeft: stranded
+          ? () => (
+              <HeaderButton
+                icon="back"
+                label="Back"
+                onPress={() => router.replace("/home" as never)}
+              />
+            )
+          : undefined,
+        headerRight: actions.length
+          ? () => (
+              <View style={styles.headerActions}>
+                {actions.map((action) => (
+                  <HeaderButton key={action.label} {...action} />
+                ))}
+              </View>
+            )
+          : undefined,
+      }}
+    />
   );
   // The scroll view is the screen's root, so iOS can collapse the large title.
   if (scroll)
@@ -179,6 +187,9 @@ const styles = StyleSheet.create({
   shell: { flex: 1 },
   headerActions: { flexDirection: "row", gap: 4 },
   headerButton: {
+    flexDirection: "row",
+    gap: 4,
+    paddingHorizontal: 4,
     minWidth: 44,
     minHeight: 44,
     alignItems: "center",

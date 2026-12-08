@@ -11,6 +11,14 @@ import { useTheme } from "@finops/ui-native";
 import { onAuthChange, readAccessToken } from "../../lib/auth";
 import { rememberInvite, takeInvite } from "../../lib/settings";
 
+/** The header is on from the start: an iOS modal that switches its header on
+ * after opening is rebuilt, which switches it off again, over and over. */
+export const TODAY_SHEET = {
+  presentation: "modal",
+  headerShown: true,
+  title: "Today",
+} as const;
+
 /** (app) group root — a plain Stack. The four v2 destinations live in
  * the nested (tabs) group; expert/secondary surfaces are stack screens
  * pushed on top (their back affordance is the platform back gesture and
@@ -44,5 +52,9 @@ export default function AppLayout(): React.JSX.Element {
   if (!token)
     return <View style={{ flex: 1, backgroundColor: colors.bgBase }} />;
 
-  return <Stack screenOptions={{ headerShown: false }} />;
+  return (
+    <Stack screenOptions={{ headerShown: false }}>
+      <Stack.Screen name="today" options={TODAY_SHEET} />
+    </Stack>
+  );
 }

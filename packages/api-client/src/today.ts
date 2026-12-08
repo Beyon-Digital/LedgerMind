@@ -122,6 +122,25 @@ export function liveStreak(streak: Streak, today: string): number {
     : 0;
 }
 
+/** The last seven days, oldest first, marking those inside the current run. Only
+ * what the stored streak proves: earlier runs are not remembered. */
+export function streakWeek(
+  streak: Streak,
+  today: string,
+): { day: string; clear: boolean }[] {
+  const days = [today];
+  while (days.length < 7) days.unshift(dayBefore(days[0]!));
+  const run = new Set<string>();
+  if (streak.lastClear && liveStreak(streak, today) > 0) {
+    let day = streak.lastClear;
+    for (let i = 0; i < Math.min(streak.days, 7); i += 1) {
+      run.add(day);
+      day = dayBefore(day);
+    }
+  }
+  return days.map((day) => ({ day, clear: run.has(day) }));
+}
+
 /** How long a bar is against the largest, 0 to 1. For drawing only: the exact
  * figure is always written beside it. */
 export function moneyShare(amount: string, largest: string): number {
