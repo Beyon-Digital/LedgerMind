@@ -29,6 +29,7 @@ import {
 } from "../lib/auth";
 import { devAuthAvailable, requestEmailCode } from "../lib/email-auth";
 import { clearWorkspace } from "../lib/workspace";
+import { SignInButton } from "../components/sign-in-button";
 import { WelcomeOrbit } from "../components/welcome-orbit";
 import { LocalPairingForm } from "../components/LocalPairingForm";
 
@@ -164,16 +165,12 @@ export default function SignInScreen(): React.JSX.Element {
           entering={FadeInDown.delay(motion.stagger * 16).springify()}
         >
           {authConfigured() ? (
-            <Button
-              variant="primary"
-              size="lg"
-              block
-              disabled={!request || submitting || sending || pairing}
+            <SignInButton
+              label="Continue with SSO"
+              disabled={!request || sending || pairing}
               loading={submitting}
-              onPress={startSignIn}
-            >
-              Continue with single sign-on
-            </Button>
+              onPress={() => void startSignIn()}
+            />
           ) : demoAvailable === false && !__DEV__ ? (
             <Notice tone="warning" title="Sign-in is unavailable">
               Ask your workspace administrator to enable single sign-on for this
