@@ -49,8 +49,9 @@ export default function TabsLayout(): React.JSX.Element {
             md="inbox"
           />
           <NativeTabs.Trigger.Label hidden>Inbox</NativeTabs.Trigger.Label>
+          {/* A badge with a value shows even when `hidden`, so give it none. */}
           <NativeTabs.Trigger.Badge hidden={unseen === 0}>
-            {countLabel(unseen)}
+            {unseen > 0 ? countLabel(unseen) : undefined}
           </NativeTabs.Trigger.Badge>
         </NativeTabs.Trigger>
         <NativeTabs.Trigger

@@ -17,6 +17,7 @@ import {
   useTheme,
 } from "@finops/ui-native";
 
+import { afterBook } from "../../lib/after-book";
 import { usePrimaryBook } from "../../lib/finance";
 import { stale, workspaceKeys } from "../../lib/query";
 import { cashFlowMonthly, incomeStatementMonthly } from "../../lib/standard";
@@ -65,6 +66,7 @@ export function BankCard(): React.JSX.Element {
       {rows.map((account) => (
         <ListRow
           key={account.bank_account_id}
+          style={{ paddingHorizontal: 0 }}
           title={account.display_name}
           subtitle={
             account.to_review_count > 0
@@ -191,12 +193,13 @@ export function ProfitCard(): React.JSX.Element {
   const tenant = useActiveTenant();
   const book = usePrimaryBook();
   const bookId = book.data ?? null;
-  const income = useQuery({
+  const read = useQuery({
     queryKey: [...workspaceKeys.reports(tenant), "income-monthly", bookId],
     staleTime: stale.overview,
     enabled: book.data !== undefined,
     queryFn: ({ signal }) => incomeStatementMonthly(1, bookId, { signal }),
   });
+  const income = afterBook(book, read);
   const rows = income.data ?? [];
   return (
     <DashboardCard
@@ -245,12 +248,13 @@ export function CashFlow(): React.JSX.Element {
   const tenant = useActiveTenant();
   const book = usePrimaryBook();
   const bookId = book.data ?? null;
-  const flow = useQuery({
+  const read = useQuery({
     queryKey: [...workspaceKeys.reports(tenant), "cash-monthly", bookId],
     staleTime: stale.overview,
     enabled: book.data !== undefined,
     queryFn: ({ signal }) => cashFlowMonthly(CASH_MONTHS, bookId, { signal }),
   });
+  const flow = afterBook(book, read);
   const rows = flow.data ?? [];
   // The server sends every month, zeros included: all zeros is "no movement".
   const moved = rows.some(

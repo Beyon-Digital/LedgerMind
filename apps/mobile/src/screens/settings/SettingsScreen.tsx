@@ -70,7 +70,6 @@ function CompanyProfileCard(): React.JSX.Element {
     <CardShell
       icon="workspace"
       title="Company profile"
-      subtitle="The legal entity and book behind this workspace."
     >
       {profile.isPending ? (
         <Skeleton height={110} radius={12} />
@@ -138,7 +137,6 @@ function PreferencesCard(): React.JSX.Element {
     <CardShell
       icon="settings"
       title="Preferences"
-      subtitle="Currency, country, and how the financial year starts."
       aside={
         current && !draft ? (
           <Button
@@ -310,7 +308,6 @@ function AccessCard(): React.JSX.Element {
     <CardShell
       icon="shield"
       title="Access"
-      subtitle="Your membership and what this workspace lets you do."
     >
       {scope.isPending ? (
         <Skeleton height={90} radius={12} />
@@ -358,7 +355,6 @@ export function SettingsScreen(): React.JSX.Element {
         <CardShell
           icon="image"
           title="Appearance"
-          subtitle="Light, dark, or match the system."
         >
           <Segmented<ThemeMode>
             value={mode}

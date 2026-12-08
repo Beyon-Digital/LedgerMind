@@ -52,7 +52,8 @@ export function DashboardCard({
           variant="ghost"
           size="sm"
           onPress={onOpen}
-          style={{ alignSelf: "flex-start", marginTop: 8 }}
+          // Pulled left by its own padding, so the words line up with the card's.
+          style={{ alignSelf: "flex-start", marginTop: 8, marginLeft: -12 }}
         >
           {openLabel}
         </Button>

@@ -23,6 +23,7 @@ import {
   type BadgeTone,
 } from "./atoms";
 import { PressableScale } from "./motion";
+import { Symbol } from "./native/symbol";
 import { SuccessMark } from "./success-mark";
 import { useTheme } from "./theme";
 
@@ -203,7 +204,7 @@ export function IconChip({
           {initials.slice(0, 2).toUpperCase()}
         </NText>
       ) : icon ? (
-        <NIcon name={icon} size={glyph} color={color} />
+        <Symbol name={icon} size={glyph} color={color} />
       ) : null}
     </View>
   );

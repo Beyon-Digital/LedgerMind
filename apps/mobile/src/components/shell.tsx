@@ -98,19 +98,25 @@ export function ScreenShell({
     ...(headerActions ?? []),
     ...(headerAction ? [headerAction] : []),
   ];
+  const largeTitle = tabRoot && Platform.OS === "ios";
+  // Under a large title the scroll view runs behind a clear header; an opaque
+  // one there leaves the title blank until the page is scrolled.
+  const clearHeader = largeTitle && scroll;
   // A screen opened by a link has no history: Back goes Home.
   const stranded = !tabRoot && !router.canGoBack?.();
-  return (
-    <View style={[styles.shell, { backgroundColor: colors.bgBase }]}>
+  const header = (
       <Stack.Screen
         options={{
           headerShown: true,
           title,
-          headerLargeTitle: tabRoot && Platform.OS === "ios",
+          headerLargeTitle: largeTitle,
+          headerTransparent: clearHeader,
           headerBackButtonDisplayMode: "minimal",
           headerShadowVisible: false,
           headerTintColor: colors.accentDefault,
-          headerStyle: { backgroundColor: colors.surfacePrimary },
+          headerStyle: clearHeader
+            ? undefined
+            : { backgroundColor: colors.bgBase },
           headerTitleStyle: { color: colors.textPrimary },
           headerLargeTitleStyle: { color: colors.textPrimary },
           headerLeft: stranded
@@ -133,9 +139,14 @@ export function ScreenShell({
             : undefined,
         }}
       />
-      {scroll ? (
+  );
+  // The scroll view is the screen's root, so iOS can collapse the large title.
+  if (scroll)
+    return (
+      <>
+        {header}
         <ScrollView
-          style={{ flex: 1 }}
+          style={[styles.shell, { backgroundColor: colors.bgBase }]}
           contentInsetAdjustmentBehavior="automatic"
           contentContainerStyle={[
             styles.content,
@@ -146,17 +157,20 @@ export function ScreenShell({
         >
           {children}
         </ScrollView>
-      ) : (
-        <View
-          style={
-            bleed
-              ? styles.bleed
-              : [styles.content, { flex: 1, paddingBottom: 12 + insets.bottom }]
-          }
-        >
-          {children}
-        </View>
-      )}
+      </>
+    );
+  return (
+    <View style={[styles.shell, { backgroundColor: colors.bgBase }]}>
+      {header}
+      <View
+        style={
+          bleed
+            ? styles.bleed
+            : [styles.content, { flex: 1, paddingBottom: 12 + insets.bottom }]
+        }
+      >
+        {children}
+      </View>
     </View>
   );
 }

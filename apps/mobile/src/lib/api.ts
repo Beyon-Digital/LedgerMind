@@ -8,7 +8,7 @@
 import { fetch as expoFetch } from "expo/fetch";
 import { configureClientEnvironment } from "@finops/api-client";
 
-import { readAccessToken } from "./auth";
+import { readAccessToken, signOut } from "./auth";
 import { runtimeConfig } from "./config";
 import {
   activeTenantId,
@@ -17,6 +17,26 @@ import {
 } from "./workspace";
 
 let configured = false;
+
+/** An expired or revoked session goes back to sign-in instead of leaving every
+ * read failing: there is no refresh token to renew it with. The rejected request
+ * is not repeated, and a 401 for an older token changes nothing. */
+export const sessionFetch: typeof fetch = async (input, init) => {
+  const token = readAccessToken();
+  // RN's built-in fetch can't stream response bodies — expo/fetch can, which is
+  // what the copilot SSE event feed needs.
+  let response: Response;
+  try {
+    response = await (expoFetch as unknown as typeof fetch)(input, init);
+  } catch (error) {
+    // The platform's own text names a Swift file; say what happened instead.
+    if (init?.signal?.aborted) throw error;
+    throw new TypeError("Can't reach the server.");
+  }
+  if (response.status === 401 && token && token === readAccessToken())
+    void signOut();
+  return response;
+};
 
 export function configureApiClient(): void {
   if (configured) return;
@@ -27,9 +47,7 @@ export function configureApiClient(): void {
     getTenantId: () => activeTenantId(),
     registerAbortController: registerRequestController,
     releaseAbortController: releaseRequestController,
-    // RN's built-in fetch can't stream response bodies — expo/fetch can,
-    // which is what the copilot SSE event feed needs.
-    fetchImpl: expoFetch as unknown as typeof fetch,
+    fetchImpl: sessionFetch,
   });
 }
 

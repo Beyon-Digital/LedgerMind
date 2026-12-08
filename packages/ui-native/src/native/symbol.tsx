@@ -80,6 +80,10 @@ export const SYMBOLS: Partial<Record<IconName, Pair>> = {
   automation: { ios: "bolt", android: "bolt" },
   audit: { ios: "list.bullet.clipboard", android: "fact_check" },
   accounting: { ios: "books.vertical", android: "library_books" },
+  treasury: { ios: "chart.line.uptrend.xyaxis", android: "trending_up" },
+  group: { ios: "square.stack.3d.up", android: "stacks" },
+  "close-period": { ios: "lock", android: "lock" },
+  arrow: { ios: "arrow.left.arrow.right", android: "swap_horiz" },
 };
 
 export function Symbol({
