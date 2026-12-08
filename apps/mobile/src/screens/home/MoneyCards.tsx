@@ -6,7 +6,12 @@ import React from "react";
 import { View } from "react-native";
 import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
-import { formatAmount, moneyShare, scaledMoney } from "@finops/api-client";
+import {
+  formatAmount,
+  moneyShare,
+  scaledMoney,
+  sumMoney,
+} from "@finops/api-client";
 import {
   CashFlowCard,
   ListRow,
@@ -125,26 +130,42 @@ function Owed({
           (sum, row) => sum + scaledMoney(row.total),
           0n,
         );
+        // What is actually owed: drafts and unapproved documents are not, yet.
+        const owed = mine.filter(
+          (row) =>
+            row.bucket === "OVERDUE" || row.bucket === "AWAITING_PAYMENT",
+        );
         return (
-          <SplitBar
-            key={currency}
-            segments={OWED.flatMap((part) => {
-              const row = mine.find((r) => r.bucket === part.bucket);
-              if (!row) return [];
-              return [
-                {
-                  key: part.bucket,
-                  name: `${part.name} · ${row.count}`,
-                  share:
-                    whole > 0n
-                      ? Number((scaledMoney(row.total) * 1000n) / whole) / 1000
-                      : 0,
-                  text: formatAmount(row.total, currency),
-                  tone: part.tone,
-                },
-              ];
-            })}
-          />
+          <View key={currency} style={{ gap: 10 }}>
+            {owed.length > 0 ? (
+              <MoneyText
+                variant="display"
+                amount={formatAmount(
+                  sumMoney(owed.map((row) => row.total)).replace(/,/g, ""),
+                  currency,
+                )}
+              />
+            ) : null}
+            <SplitBar
+              segments={OWED.flatMap((part) => {
+                const row = mine.find((r) => r.bucket === part.bucket);
+                if (!row) return [];
+                return [
+                  {
+                    key: part.bucket,
+                    name: `${part.name} · ${row.count}`,
+                    share:
+                      whole > 0n
+                        ? Number((scaledMoney(row.total) * 1000n) / whole) /
+                          1000
+                        : 0,
+                    text: formatAmount(row.total, currency),
+                    tone: part.tone,
+                  },
+                ];
+              })}
+            />
+          </View>
         );
       })}
     </View>
@@ -159,7 +180,7 @@ export function OwedCards(): React.JSX.Element {
     <>
       <DashboardCard
         icon="money-in"
-        title="Invoices owed to you"
+        title="Money owed to you"
         loading={invoices.isLoading}
         failed={invoices.isError}
         onRetry={() => void invoices.refetch()}
@@ -203,7 +224,7 @@ export function ProfitCard(): React.JSX.Element {
   return (
     <DashboardCard
       icon="reports"
-      title="Profit and loss"
+      title="Profit this month"
       subtitle={`Last ${PROFIT_MONTHS} months`}
       loading={income.isLoading}
       failed={income.isError}

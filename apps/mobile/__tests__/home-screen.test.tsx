@@ -194,25 +194,27 @@ describe("Home: the dashboard", () => {
     mount();
     await screen.findByText("₹1,23,45,67,89,01,23,45,67,890.1234");
     await screen.findByText("₹1,234.50");
+    // Owed in all: overdue plus not yet due.
+    await screen.findByText("₹1,434.50");
     await screen.findByText("₹3,200.00");
     await screen.findByText("Nothing is due in the next 14 days");
     const titles = screen
       .getAllByText(
-        /^(Bank accounts|Invoices owed to you|Bills to pay|Profit and loss|Cash in and out|Coming up)$/,
+        /^(Bank accounts|Money owed to you|Bills to pay|Profit this month|Cash in and out|Coming up)$/,
       )
       .map((node) => node.props.children);
     expect(titles).toEqual([
       "Bank accounts",
-      "Invoices owed to you",
+      "Money owed to you",
       "Bills to pay",
-      "Profit and loss",
+      "Profit this month",
       "Cash in and out",
       "Coming up",
     ]);
     // Once on the Today ring, once on the account itself.
     expect(screen.getAllByText("3 to review")).toHaveLength(2);
     expect(screen.getByLabelText("Overdue · 2 ₹200.00")).toBeTruthy();
-    expect(screen.getByText("₹900.25")).toBeTruthy();
+    expect(screen.getAllByText("₹900.25")).toHaveLength(2);
     expect(screen.getByLabelText(/Nov 2026: profit ₹3,200\.00/)).toBeTruthy();
     // Done for you is in the Inbox now.
     expect(screen.queryByText("Done for you")).toBeNull();
