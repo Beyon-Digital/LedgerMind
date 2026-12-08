@@ -1,0 +1,11 @@
+{
+  "extends": "@finops/config/tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023"],
+    "types": ["node"],
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "incremental": false
+  },
+  "include": ["src/**/*", "test/**/*"]
+}

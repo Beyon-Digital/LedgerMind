@@ -1,17 +1,23 @@
 //! LedgerMind desktop shell.
 //!
-//! The window is a thin webview over the local runtime: on startup we spawn
-//! the bundled `ledgermind-local` sidecar (embedded Postgres + media vault +
-//! API + SPA), wait for its `<data>/server.json` discovery file, then navigate
-//! the main window to the loopback origin. The session token is minted by the
-//! SPA itself via `POST /api/v1/local/session`, so the shell needs no IPC.
+//! The main window is a thin webview over the local runtime: on startup we
+//! spawn the bundled `ledgermind-local` sidecar (embedded Postgres + media
+//! vault + API + SPA), wait for its `<data>/server.json` discovery file, then
+//! open the main window on the loopback origin. The SPA mints its own session
+//! token; an initialization script adds this launch's secret to that one
+//! request (ADR-0016 §6). The main window is granted no IPC.
+//!
+//! The agent host sidecar and the "Copilot on this computer" window, which can
+//! act on the machine with the person's approval, live in [`agent`].
 //!
 //! Only Copilot inference leaves the machine, and only after the user connects
-//! a cloud account inside the app.
+//! a cloud account inside the app (the agent's browser and approved commands
+//! also reach wherever the person lets them).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::{
+    io::Write,
     path::PathBuf,
     process::{Child, Command},
     sync::Mutex,
@@ -19,9 +25,25 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tauri::{Manager, RunEvent};
+use tauri::{
+    menu::{Menu, MenuItem, Submenu},
+    Manager, RunEvent, WebviewUrl, WebviewWindowBuilder,
+};
 
+mod agent;
 mod sidecar_path;
+
+const OPEN_COPILOT: &str = "open-copilot";
+
+/// This launch's secret. It reaches the two sidecars over stdin and the main
+/// window through its initialization script, and nowhere else.
+struct LaunchSecret(String);
+
+fn new_secret() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| format!("no random source: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
 
 /// How long to wait for the sidecar to report a listening port before showing
 /// a failure page in the window.
@@ -80,7 +102,11 @@ fn sidecar_roots(app: &tauri::AppHandle) -> Vec<PathBuf> {
 
 /// Spawn the bundled sidecar; in a dev workspace fall back to a
 /// `ledgermind-local` found on PATH.
-fn spawn_local(app: &tauri::AppHandle, data_dir: &std::path::Path) -> Result<Sidecar, String> {
+fn spawn_local(
+    app: &tauri::AppHandle,
+    data_dir: &std::path::Path,
+    secret: &str,
+) -> Result<Sidecar, String> {
     let mut args = vec![
         "--data-dir".to_string(),
         data_dir.to_string_lossy().to_string(),
@@ -107,6 +133,7 @@ fn spawn_local(app: &tauri::AppHandle, data_dir: &std::path::Path) -> Result<Sid
     command
         .args(&args)
         .env("LEDGERMIND_PARENT_STDIN", "1")
+        .env("LEDGERMIND_LAUNCH_STDIN", "1")
         .stdin(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     #[cfg(windows)]
@@ -123,6 +150,16 @@ fn spawn_local(app: &tauri::AppHandle, data_dir: &std::path::Path) -> Result<Sid
     let mut child = command
         .spawn()
         .map_err(|e| format!("spawn {}: {e}", binary.display()))?;
+
+    // The launch secret is the first line of the pipe whose EOF stops the child.
+    let handed = child
+        .stdin
+        .as_mut()
+        .map(|stdin| writeln!(stdin, "{secret}").and_then(|()| stdin.flush()));
+    if !matches!(handed, Some(Ok(()))) {
+        let _ = child.kill();
+        return Err("could not hand the local runtime its launch secret".to_string());
+    }
 
     // Drain stderr on a thread so a chatty sidecar cannot stall on a full
     // pipe buffer.
@@ -145,16 +182,97 @@ fn spawn_local(app: &tauri::AppHandle, data_dir: &std::path::Path) -> Result<Sid
 }
 
 fn show_failure(app: &tauri::AppHandle, message: &str) {
-    if let Some(window) = app.get_webview_window("main") {
-        let page = format!(
-            "data:text/html,<h2 style=\"font-family:system-ui\">LedgerMind could not start</h2><pre>{}</pre>",
-            message.replace('<', "&lt;")
-        );
-        if let Ok(url) = page.parse() {
-            let _ = window.navigate(url);
-        }
-        let _ = window.show();
+    // Set as text, never as markup: the message can carry paths and errors.
+    let text = serde_json::to_string(&format!("LedgerMind could not start\n\n{message}"))
+        .unwrap_or_else(|_| "\"LedgerMind could not start\"".to_string());
+    let script = format!(
+        "window.addEventListener('DOMContentLoaded', () => {{ \
+           const pre = document.createElement('pre'); pre.textContent = {text}; \
+           pre.style.cssText = 'white-space:pre-wrap;padding:24px;font:14px system-ui'; \
+           document.body.replaceChildren(pre); }});"
+    );
+    let built = WebviewWindowBuilder::new(app, "failure", WebviewUrl::App("index.html".into()))
+        .title("LedgerMind")
+        .inner_size(720.0, 420.0)
+        .initialization_script(script)
+        .build();
+    if let Err(error) = built {
+        eprintln!("{message} (and no window could show it: {error})");
     }
+}
+
+/// Adds the launch secret to the session request on exactly the runtime's
+/// origin, and to nothing else.
+fn session_script(origin: &str, secret: &str) -> String {
+    let origin = serde_json::to_string(origin).unwrap_or_default();
+    let secret = serde_json::to_string(secret).unwrap_or_default();
+    format!(
+        r#"(() => {{
+  const origin = {origin};
+  if (window.location.origin !== origin) return;
+  const secret = {secret};
+  const send = window.fetch.bind(window);
+  window.fetch = (input, init) => {{
+    const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
+    if (url.origin !== origin || url.pathname !== "/api/v1/local/session") return send(input, init);
+    const headers = new Headers(init && init.headers);
+    headers.set("x-ledgermind-launch", secret);
+    return send(input, {{ ...init, headers }});
+  }};
+}})();"#
+    )
+}
+
+fn open_main(app: &tauri::AppHandle, origin: &str, secret: &str) -> Result<(), String> {
+    let url: tauri::Url = origin.parse().map_err(|e| format!("bad origin: {e}"))?;
+    WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+        .title("LedgerMind")
+        .inner_size(1320.0, 860.0)
+        .min_inner_size(960.0, 640.0)
+        .center()
+        .initialization_script(session_script(origin, secret))
+        .build()
+        .map(|_| ())
+        .map_err(|e| format!("open the main window: {e}"))
+}
+
+/// The agent host's parts: the bundled ones, or (debug builds only) the
+/// workspace's own build and tools.
+fn agent_parts(app: &tauri::AppHandle) -> Option<agent::Parts> {
+    let roots = sidecar_roots(app);
+    let find = |name: &str| {
+        sidecar_path::find_named(
+            &roots,
+            name,
+            &target_triple(),
+            std::env::consts::EXE_EXTENSION,
+        )
+    };
+    let node = find("ledgermind-agent-node");
+    let agent_browser = find("agent-browser");
+    let script = app
+        .path()
+        .resource_dir()
+        .ok()
+        .map(|dir| dir.join("agent-host/agent-host.mjs"))
+        .filter(|path| path.is_file());
+    #[cfg(debug_assertions)]
+    let (node, agent_browser, script) = {
+        let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        (
+            node.or_else(|| Some(PathBuf::from("node"))),
+            agent_browser.or_else(|| Some(PathBuf::from("agent-browser"))),
+            script.or_else(|| {
+                Some(workspace.join("packages/agent-host/dist/agent-host.mjs"))
+                    .filter(|path| path.is_file())
+            }),
+        )
+    };
+    Some(agent::Parts {
+        node: node?,
+        script: script?,
+        agent_browser: agent_browser?,
+    })
 }
 
 fn sidecar_pid(app: &tauri::AppHandle) -> Option<u32> {
@@ -163,7 +281,7 @@ fn sidecar_pid(app: &tauri::AppHandle) -> Option<u32> {
     guard.as_ref().map(Child::id)
 }
 
-fn navigate_when_ready(app: tauri::AppHandle, data_dir: PathBuf) {
+fn open_when_ready(app: tauri::AppHandle, data_dir: PathBuf) {
     let started = Instant::now();
     let server_file = data_dir.join("server.json");
     loop {
@@ -196,12 +314,22 @@ fn navigate_when_ready(app: tauri::AppHandle, data_dir: PathBuf) {
                     )
                     .is_ok()
                     {
-                        if let Some(window) = app.get_webview_window("main") {
-                            if let Ok(url) = origin.parse() {
-                                let _ = window.navigate(url);
-                                let _ = window.show();
-                                let _ = window.set_focus();
+                        let secret = app.state::<LaunchSecret>().0.clone();
+                        if let Err(error) = open_main(&app, &origin, &secret) {
+                            show_failure(&app, &error);
+                            return;
+                        }
+                        match agent_parts(&app) {
+                            Some(parts) => {
+                                if let Err(error) =
+                                    agent::start(&app, parts, &origin, &secret, &data_dir)
+                                {
+                                    eprintln!("{error}");
+                                }
                             }
+                            None => eprintln!(
+                                "Copilot on this computer is unavailable: its files are missing"
+                            ),
                         }
                         return;
                     }
@@ -263,17 +391,56 @@ fn stop_sidecar(child: &mut Child) {
     }
 }
 
+/// The platform data directory, or `LEDGERMIND_DATA_DIR` (portable runs and
+/// tests), the same override the runtime and the MCP binary honour.
+fn data_directory(app: &tauri::AppHandle) -> PathBuf {
+    std::env::var_os("LEDGERMIND_DATA_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            app.path()
+                .app_local_data_dir()
+                .unwrap_or_else(|_| PathBuf::from("ledgermind-data"))
+        })
+}
+
+fn build_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let menu = Menu::default(app)?;
+    let open = MenuItem::with_id(
+        app,
+        OPEN_COPILOT,
+        "Open Copilot on this computer",
+        true,
+        Some("CmdOrCtrl+Shift+K"),
+    )?;
+    menu.append(&Submenu::with_items(app, "Copilot", true, &[&open])?)?;
+    Ok(menu)
+}
+
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(agent::Agent::default())
+        .invoke_handler(tauri::generate_handler![
+            agent::agent_request,
+            agent::agent_state,
+            agent::agent_pick_folder,
+            agent::agent_pick_import,
+        ])
+        .menu(build_menu)
+        .on_menu_event(|app, event| {
+            if event.id().as_ref() == OPEN_COPILOT {
+                agent::show(app);
+            }
+        })
         .setup(|app| {
             let handle = app.handle();
-            let data_dir = handle
-                .path()
-                .app_local_data_dir()
-                .unwrap_or_else(|_| PathBuf::from("ledgermind-data"));
+            let data_dir = data_directory(handle);
             std::fs::create_dir_all(&data_dir).ok();
+            let secret = new_secret()?;
+            app.manage(LaunchSecret(secret.clone()));
 
-            match spawn_local(handle, &data_dir) {
+            match spawn_local(handle, &data_dir, &secret) {
                 Ok(sidecar) => {
                     app.manage(sidecar);
                 }
@@ -287,13 +454,15 @@ fn main() {
             }
 
             let h = handle.clone();
-            std::thread::spawn(move || navigate_when_ready(h, data_dir));
+            std::thread::spawn(move || open_when_ready(h, data_dir));
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
             if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+                // The agent first: it must not outlive the runtime it reports to.
+                app.state::<agent::Agent>().stop();
                 if let Some(sidecar) = app.try_state::<Sidecar>() {
                     let mut guard = sidecar.process.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(mut child) = guard.take() {

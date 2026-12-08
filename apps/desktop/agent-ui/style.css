@@ -1,0 +1,525 @@
+/* Copilot on this computer. Expression brief:
+ * - Context: someone supervising an agent that acts on their own computer.
+ * - Personality: assured, familiar, calm. Baseline: low.
+ * - The one peak is the approval card: it carries the accent, the largest type
+ *   and the only filled button. Timeline, settings and lists stay quiet.
+ * - Guardrails: every action has a text label, status is a word (not colour),
+ *   focus is visible, motion is the shared presets, reduced motion fades.
+ * Tokens: ADR-0012 and ADR-0013. */
+
+@import "../../../packages/design-tokens/spec.css";
+
+:root {
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1a1917;
+    --surface: #232220;
+    --surface-2: #2c2b28;
+    --border: #3a3835;
+    --border-strong: #4a4844;
+    --text: #f2f0eb;
+    --text-2: #b5b1a8;
+    --text-3: #9a968d;
+    --accent: #de7e56;
+    --accent-hover: #e8926c;
+    --accent-fg: #1a1917;
+    --danger: #f0877e;
+    --success: #6bc48f;
+    --shadow-overlay: 0 4px 16px rgb(0 0 0 / 0.4);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.5 var(--font-sans);
+}
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+#status {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  min-height: 36px;
+  padding: 6px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  cursor: pointer;
+  transition:
+    transform var(--motion-spring-lively-dur) var(--motion-spring-lively),
+    background-color var(--motion-dur-effect) var(--motion-ease-out);
+}
+
+button:hover {
+  background: var(--surface-2);
+}
+
+button:active:not(:disabled) {
+  transform: scale(var(--motion-press-scale));
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 600;
+}
+
+button.primary:hover {
+  background: var(--accent-hover);
+}
+
+button.quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-2);
+}
+
+button.stop {
+  border-color: var(--danger);
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.tab {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-2);
+}
+
+.tab[aria-pressed="true"] {
+  background: var(--surface-2);
+  color: var(--text);
+  font-weight: 600;
+}
+
+input,
+select,
+textarea {
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.banner {
+  margin: 0;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--danger);
+}
+
+.hint {
+  margin: 2px 0 8px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.row {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.row .quiet {
+  margin-right: auto;
+}
+
+/* ── Timeline: quiet ─────────────────────────────────────────────────────── */
+
+#timeline {
+  flex: 1;
+  min-height: 80px;
+  overflow-y: auto;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.you {
+  align-self: flex-end;
+  max-width: 85%;
+  padding: 8px 12px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  white-space: pre-wrap;
+}
+
+.copilot {
+  white-space: pre-wrap;
+}
+
+.notice {
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.notice.danger {
+  color: var(--danger);
+}
+
+.step {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 8px 12px;
+}
+
+.step-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.step-head strong {
+  font-weight: 600;
+}
+
+.state {
+  flex: none;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.state.failed,
+.state.denied {
+  color: var(--danger);
+}
+
+.detail {
+  color: var(--text-2);
+  font: 12px/1.45 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+details summary {
+  cursor: pointer;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+pre {
+  margin: 6px 0 0;
+  max-height: 160px;
+  overflow: auto;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font: 12px/1.45 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+img.shot {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.empty {
+  margin: auto;
+  max-width: 320px;
+  display: grid;
+  gap: 8px;
+  text-align: center;
+}
+
+.empty p {
+  margin: 0 0 8px;
+  color: var(--text-2);
+}
+
+#composer {
+  display: grid;
+  gap: 8px;
+  padding: 12px 16px 16px;
+  border-top: 1px solid var(--border);
+}
+
+textarea {
+  resize: none;
+  border-radius: var(--radius-lg);
+}
+
+/* ── The peak: the decision ──────────────────────────────────────────────── */
+
+#approval {
+  flex: none;
+  max-height: 68%;
+  display: flex;
+  flex-direction: column;
+  margin: 0 12px 4px;
+  border: 2px solid var(--accent);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-overlay);
+  animation: arrive var(--motion-spring-smooth-dur) var(--motion-spring-smooth);
+}
+
+/* Movement only: a card that is clickable is never invisible, even if the
+ * animation clock stalls. */
+@keyframes arrive {
+  from {
+    transform: translateY(12px);
+  }
+}
+
+.approval-body {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px 4px;
+  display: grid;
+  gap: 8px;
+}
+
+.approval-body h2 {
+  font-size: 19px;
+  line-height: 1.3;
+}
+
+.kicker {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 12px;
+  margin: 0;
+}
+
+dt {
+  color: var(--text-2);
+}
+
+dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+#approval pre {
+  max-height: 220px;
+}
+
+.unread {
+  margin: 0;
+  padding: 6px 16px 0;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.warning {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.diff .add {
+  color: var(--success);
+}
+
+.diff .remove {
+  color: var(--danger);
+}
+
+.target {
+  position: relative;
+}
+
+.marker {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  margin: -11px 0 0 -11px;
+  border: 3px solid var(--accent);
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--accent-fg);
+}
+
+.decide {
+  display: grid;
+  grid-template-columns: 1fr 2fr;
+  gap: 10px;
+  padding: 12px 16px 16px;
+}
+
+.decide button {
+  min-height: 46px;
+  font-size: 15px;
+}
+
+/* ── Access and import: quiet ────────────────────────────────────────────── */
+
+#view-access {
+  overflow-y: auto;
+  padding: 4px 16px 24px;
+}
+
+#view-access section {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+ul {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+}
+
+li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+li .actions {
+  display: flex;
+  gap: 4px;
+  flex: none;
+}
+
+.inline {
+  display: flex;
+  gap: 8px;
+}
+
+.inline button {
+  flex: none;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.grid button {
+  grid-column: 1 / -1;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.check input {
+  width: 18px;
+  min-height: 18px;
+}
+
+#import {
+  flex: none;
+  max-height: 55%;
+  overflow-y: auto;
+  margin: 0 12px 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.counts {
+  margin: 4px 0 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+#import li {
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #approval {
+    animation: none;
+  }
+}

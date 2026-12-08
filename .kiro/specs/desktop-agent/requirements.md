@@ -48,7 +48,7 @@ The desktop app's Copilot can use the person's computer (files, terminal, browse
 1. Each Client_Call SHALL be classed by the server as `free` or `ask` from the tool, its arguments and the Device's permissions.
 2. WHEN a Client_Call is classed `ask` THEN the server SHALL refuse a result until the person's approval is recorded for the same arguments.
 3. The request, the approval or refusal and the result SHALL each be written to `ai_action_audit`; a failed audit write SHALL block the step.
-4. The Agent_Window SHALL show the exact command, diff, target or address before offering Approve.
+4. The Agent_Window SHALL show the exact command, diff, target or address, with hidden characters made visible, and SHALL NOT enable Approve until all of it has been in view.
 5. Only the Agent_Window SHALL be able to send commands to the Agent_Host.
 
 ### Requirement 5: Files and terminal
@@ -64,7 +64,10 @@ The desktop app's Copilot can use the person's computer (files, terminal, browse
 1. The browser tools SHALL use Vercel Labs `agent-browser`; the screen tools SHALL use the Vercel AI SDK computer-use action vocabulary.
 2. The browser SHALL refuse `file:`, `data:`, `javascript:`, loopback and private-network addresses.
 3. Click, typing and key actions SHALL be refused on a view-only site.
-4. Screen input SHALL be refused while the LedgerMind app is in front.
+4. Screen input SHALL be refused on LedgerMind, web browsers, terminals, security settings and password managers, judged by the window the input would reach.
+5. Screen input SHALL be refused when that window is not the one the card named.
+6. Every request of the agent's browser SHALL be refused when any address of its host is loopback, private or link-local.
+7. A screenshot SHALL reach the model only from a screen capture call.
 
 ### Requirement 7: Import playbooks
 

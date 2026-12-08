@@ -71,6 +71,7 @@ All need the session bearer. `x-ledgermind-device: <device id>.<token>` is the d
 TypeScript, bundled to one file with esbuild, run by a bundled Node binary (`externalBin`). `agent-browser`'s native binary is a second `externalBin`. First stdin line is the start config (origin, launch secret, data directory); then JSON requests from the Shell, with events and replies on stdout.
 
 - `policy/paths`, `policy/urls`: pure scope rules.
+- `tools/proxy`: the guard every browser request passes (`--proxy` with `--proxy-bypass <-loopback>`). `agent-browser` reads any argument starting `--` as its own option, so model-supplied values are always passed after `--`.
 - `tools/files`, `tools/terminal`, `tools/browser` (agent-browser CLI), `tools/computer` (the AI SDK `computer_20251124` tool schema validates actions; a small per-OS driver executes them).
 - `imports/`: one mapper per source into the party import rows.
 - `session`: sign in, pair, start runs, follow events, preview, wait for the person, execute, report.

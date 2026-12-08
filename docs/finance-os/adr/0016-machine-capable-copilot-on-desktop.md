@@ -46,9 +46,10 @@ A policy set cannot relax any of this. These are floor rules in code.
 ### 3. Approval happens where web content cannot reach it
 
 - The approval card is drawn by a window bundled with the desktop app, not by the web app and not by any page the agent visits. Only that window can send the shell's agent commands.
-- The card shows exactly what will happen: the full command and folder, the file diff, the page element or the point on a screenshot, the address to be opened.
+- The card shows exactly what will happen: the full command and folder, the file diff, the page element or the window and point on a screenshot, the address to be opened. Hidden and text-reordering characters are shown as their code points, the model's own explanation is short and labelled as its own, and Approve stays off until every scrolling part has been read to the end.
+- The action is checked again at the moment it runs: the same file content, the same page and element, the same window.
 - The server accepts a result for an approval-needed call only after the approval was recorded, bound to a digest of the call's arguments.
-- The agent cannot press its own Approve button: input is refused while the LedgerMind app is in front, and the agent's browser cannot open loopback addresses.
+- The agent cannot press its own Approve button: screen input is refused on the LedgerMind app, and the agent's browser cannot reach loopback addresses.
 
 ### 4. Audit first
 
@@ -63,7 +64,9 @@ A policy set cannot relax any of this. These are floor rules in code.
 - Clicking or typing on a view-only site. The default list covers tax-filing portals and common payment sites, and the person can add their bank. This list cannot be complete: the per-action approval is the real control.
 - Reading or writing protected paths, even inside a picked folder: the app's own data directory, SSH and GPG keys, cloud and package-manager credentials, keychains, browser profiles and `.env` files.
 - Picking the filesystem root or the whole home folder.
-- Opening `file:`, `data:`, `javascript:`, loopback or private-network addresses in the agent's browser.
+- Opening `file:`, `data:`, `javascript:`, loopback or private-network addresses in the agent's browser. Every request the browser makes goes through a local guard that resolves the name and refuses private addresses, so redirects, subresources and public names pointing at this computer are covered too.
+- Screen input (mouse and keyboard) into web browsers, terminals, system security settings or password managers. Web pages go through the browser tools, where look-only sites are enforced; commands go through the command tool, which shows them in full.
+- Sending the model a picture of the screen except from a capture the person allowed. Screen input returns no picture.
 
 ### 6. Local sign-in needs a per-launch secret
 

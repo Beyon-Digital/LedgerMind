@@ -27,15 +27,20 @@ pub fn runtime_search_path(
 }
 
 pub fn find(roots: &[PathBuf], triple: &str, extension: &str) -> Option<PathBuf> {
+    find_named(roots, "ledgermind-local", triple, extension)
+}
+
+/// [`find`] for any bundled sidecar.
+pub fn find_named(roots: &[PathBuf], name: &str, triple: &str, extension: &str) -> Option<PathBuf> {
     let extension = if extension.is_empty() {
         String::new()
     } else {
         format!(".{extension}")
     };
     let names = [
-        format!("ledgermind-local{extension}"),
+        format!("{name}{extension}"),
         // Also support the unbundled staging layout during development.
-        format!("ledgermind-local-{triple}{extension}"),
+        format!("{name}-{triple}{extension}"),
     ];
     roots
         .iter()

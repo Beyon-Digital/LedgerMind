@@ -63,6 +63,13 @@ test('a missing, empty, or wrong-target sidecar cannot pass the build shim', (t)
   writeFileSync(path, '');
   assert.throws(() => verifyInputs(dir, targets['linux-x86_64']), /Missing desktop build input/);
   writeFileSync(path, 'runtime');
+  assert.throws(() => verifyInputs(dir, targets['linux-x86_64']), /ledgermind-agent-node/);
+  mkdirSync(join(dir, 'agent-host'));
+  for (const input of [
+    join(dir, 'binaries', `ledgermind-agent-node-${targets['linux-x86_64']}`),
+    join(dir, 'binaries', `agent-browser-${targets['linux-x86_64']}`),
+    join(dir, 'agent-host', 'agent-host.mjs'),
+  ]) writeFileSync(input, 'agent');
   assert.equal(verifyInputs(dir, targets['linux-x86_64']).sidecar, path);
   assert.throws(() => verifyInputs(dir, targets['windows-x86_64']), /Missing desktop build input/);
 });

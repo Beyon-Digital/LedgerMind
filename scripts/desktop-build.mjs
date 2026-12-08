@@ -34,7 +34,12 @@ export function verifyInputs(tauriDir, target) {
   const extension = target.includes('windows') ? '.exe' : '';
   const sidecar = join(tauriDir, 'binaries', `ledgermind-local-${target}${extension}`);
   const index = join(tauriDir, 'web', 'index.html');
-  for (const path of [sidecar, index]) {
+  const agent = [
+    join(tauriDir, 'binaries', `ledgermind-agent-node-${target}${extension}`),
+    join(tauriDir, 'binaries', `agent-browser-${target}${extension}`),
+    join(tauriDir, 'agent-host', 'agent-host.mjs'),
+  ];
+  for (const path of [sidecar, index, ...agent]) {
     let stats;
     try { stats = statSync(path); } catch { /* descriptive error below */ }
     if (!stats?.isFile() || stats.size === 0) {

@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Copilot on this computer</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <div class="title">
+        <h1>Copilot on this computer</h1>
+        <p id="status" role="status">Starting</p>
+      </div>
+      <nav aria-label="Views">
+        <button type="button" class="tab" id="tab-task" aria-pressed="true">Task</button>
+        <button type="button" class="tab" id="tab-access" aria-pressed="false">Access</button>
+      </nav>
+    </header>
+
+    <p id="error" class="banner" role="alert" hidden></p>
+
+    <main id="view-task">
+      <section id="timeline" aria-live="polite" aria-label="What Copilot is doing"></section>
+      <section id="import" hidden></section>
+      <section id="approval" aria-live="assertive" hidden></section>
+      <form id="composer">
+        <label for="prompt" class="visually-hidden">Task for Copilot</label>
+        <textarea id="prompt" rows="2" placeholder="Ask Copilot to do something on this computer"></textarea>
+        <div class="row">
+          <button type="button" id="new-task" class="quiet">New task</button>
+          <button type="button" id="stop" class="stop" hidden>Stop</button>
+          <button type="submit" id="send" class="primary">Send</button>
+        </div>
+      </form>
+    </main>
+
+    <main id="view-access" hidden>
+      <section aria-labelledby="h-folders">
+        <h2 id="h-folders">Folders</h2>
+        <p class="hint">Copilot reads inside these without asking. Every change still asks.</p>
+        <ul id="folders"></ul>
+        <button type="button" id="pick-folder">Pick a folder</button>
+      </section>
+
+      <section aria-labelledby="h-sites">
+        <h2 id="h-sites">Sites it may open</h2>
+        <p class="hint">Other sites ask first.</p>
+        <ul id="sites"></ul>
+        <form id="add-site" class="inline">
+          <label for="site" class="visually-hidden">Site to allow</label>
+          <input id="site" placeholder="example.com" autocomplete="off" />
+          <button type="submit">Allow site</button>
+        </form>
+      </section>
+
+      <section aria-labelledby="h-viewonly">
+        <h2 id="h-viewonly">Look only</h2>
+        <p class="hint" id="viewonly-hint"></p>
+        <ul id="viewonly"></ul>
+        <form id="add-viewonly" class="inline">
+          <label for="viewonly-site" class="visually-hidden">Site to make look-only</label>
+          <input id="viewonly-site" placeholder="mybank.com" autocomplete="off" />
+          <button type="submit">Add</button>
+        </form>
+      </section>
+
+      <section aria-labelledby="h-import">
+        <h2 id="h-import">Bring contacts over</h2>
+        <p class="hint">Pick an export file. You see what will change before anything is imported.</p>
+        <form id="import-form" class="grid">
+          <label>From
+            <select id="import-source">
+              <option value="tally">Tally</option>
+              <option value="quickbooks">QuickBooks</option>
+              <option value="xero">Xero</option>
+              <option value="zoho">Zoho Books</option>
+            </select>
+          </label>
+          <label>These are
+            <select id="import-role">
+              <option value="CUSTOMER">Customers</option>
+              <option value="VENDOR">Vendors</option>
+            </select>
+          </label>
+          <button type="submit">Choose file</button>
+        </form>
+      </section>
+
+      <section aria-labelledby="h-schedules">
+        <h2 id="h-schedules">Schedules</h2>
+        <p class="hint">Ask Copilot to do something regularly; it only starts after you approve it.</p>
+        <ul id="schedules"></ul>
+      </section>
+
+      <section aria-labelledby="h-mcp">
+        <h2 id="h-mcp">Other AI tools (MCP)</h2>
+        <label class="check">
+          <input type="checkbox" id="mcp" />
+          Let tools on this computer use LedgerMind
+        </label>
+        <p class="hint">Changes to your books still need your approval.</p>
+      </section>
+    </main>
+
+    <script src="main.js"></script>
+  </body>
+</html>

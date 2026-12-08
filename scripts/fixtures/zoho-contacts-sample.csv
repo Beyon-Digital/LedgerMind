@@ -1,0 +1,5 @@
+Display Name,EmailID,Phone,GST Identification Number (GSTIN),Billing Address,Billing City,Billing State,Billing Code,Billing Country,Currency Code,Opening Balance
+Acme Traders Pvt Ltd,accounts@acme.example,+91 20 5550100,27AAPFU0939F1ZV,1 Market Road,Pune,Maharashtra,411001,India,INR,125000.00
+"Erode Textiles, Unit 2",ap@erode.example,+91 424 5550101,,4 Mill Road,Erode,Tamil Nadu,638001,India,INR,0.00
+Fern Design Studio,hello@fern.example,,,,,,,,INR,
+Bad Email Co,not-an-email,,,,,,,,INR,

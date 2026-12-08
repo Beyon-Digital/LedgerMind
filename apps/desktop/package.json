@@ -2,9 +2,12 @@
   "name": "@finops/desktop",
   "version": "0.1.0",
   "private": true,
-  "description": "LedgerMind Desktop — Tauri shell embedding the local core runtime",
+  "description": "LedgerMind Desktop \u2014 Tauri shell embedding the local core runtime",
   "scripts": {
     "prepare-runtime": "bash ../../scripts/prepare-desktop.sh",
+    "prepare-dev": "bash ../../scripts/prepare-desktop-dev.sh",
+    "build:agent-ui": "node scripts/build-agent-ui.mjs",
+    "typecheck": "tsc --noEmit -p agent-ui/tsconfig.json",
     "tauri": "tauri",
     "dev": "tauri dev",
     "build": "node ../../scripts/desktop-build.mjs",
@@ -12,7 +15,12 @@
     "lint": "cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "2.12.3"
+    "@finops/agent-host": "*",
+    "@finops/design-tokens": "*",
+    "@tauri-apps/api": "2.12.5",
+    "@tauri-apps/cli": "2.12.3",
+    "esbuild": "0.28.2",
+    "typescript": "5.6.3"
   },
   "license": "Apache-2.0"
 }
