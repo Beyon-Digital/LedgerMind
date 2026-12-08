@@ -20,6 +20,7 @@
 //! (`postgresql_embedded`); the context and HTTP surface compile everywhere
 //! so `AppState` can carry the context unconditionally.
 
+pub mod books;
 pub mod gmail;
 pub mod http;
 pub mod launch;

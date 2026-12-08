@@ -17,7 +17,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sea_orm::{ConnectionTrait, TransactionTrait};
+use sea_orm::ConnectionTrait;
 use serde_json::json;
 
 use crate::config::{DbTarget, Settings};
@@ -785,50 +785,9 @@ async fn local_worker_principal(
     registry: &DbRegistry,
     tenant_id: uuid::Uuid,
 ) -> Result<uuid::Uuid, LocalError> {
-    // The bootstrap seed schema carries no `workspace_preferences` row, so
-    // `map_existing_tenant` cannot finish the legacy profile seed without one
-    // — provision the single-tenant defaults the boot is documented to have
-    // ("the workspace provisioned at boot is already active"), else the
-    // entity maps PROVISIONING and the worker principal never registers.
-    {
-        let schema = registry
-            .catalog
-            .query_one(sea_orm::Statement::from_sql_and_values(
-                sea_orm::DbBackend::Postgres,
-                "SELECT target_schema_name FROM global_catalog.tenants WHERE id=$1::uuid",
-                vec![tenant_id.to_string().into()],
-            ))
-            .await
-            .map_err(|e| LocalError::Db(format!("seed tenant schema lookup: {e}")))?
-            .and_then(|row| row.try_get::<String>("", "target_schema_name").ok())
-            .ok_or_else(|| LocalError::Db("seed tenant has no schema".into()))?;
-        let safe = crate::identifiers::assert_safe_schema_name(&schema)
-            .map_err(|e| LocalError::Db(format!("seed schema unsafe: {e}")))?;
-        let tenant_conn = registry
-            .dedicated_tenant_pool_connection()
-            .await
-            .map_err(|e| LocalError::Db(format!("tenant pool connection: {e}")))?;
-        let tx = tenant_conn
-            .begin()
-            .await
-            .map_err(|e| LocalError::Db(format!("seed prefs tx: {e}")))?;
-        tx.execute_unprepared(&format!("SET LOCAL search_path TO \"{safe}\", public"))
-            .await
-            .map_err(|e| LocalError::Db(format!("seed prefs search_path: {e}")))?;
-        tx.execute_unprepared(
-            "INSERT INTO workspace_preferences \
-             (base_currency,country,fiscal_year_start_month,business_type) \
-             VALUES ('INR','IN',1,'service') ON CONFLICT (singleton) DO NOTHING",
-        )
+    let entity_id = super::books::open(registry, tenant_id)
         .await
-        .map_err(|e| LocalError::Db(format!("seed prefs insert: {e}")))?;
-        tx.commit()
-            .await
-            .map_err(|e| LocalError::Db(format!("seed prefs commit: {e}")))?;
-    }
-    let mapped = crate::finance::identity::map_existing_tenant(registry, tenant_id)
-        .await
-        .map_err(|e| LocalError::Db(format!("worker entity map: {e}")))?;
+        .map_err(|e| LocalError::Db(format!("local books: {e}")))?;
     let actor = uuid::Uuid::parse_str(super::LOCAL_USER_ID)
         .map_err(|e| LocalError::Config(format!("local user id: {e}")))?;
     registry
@@ -851,11 +810,7 @@ async fn local_worker_principal(
              SELECT $1,$2,'COMPANY_OWNER'::global_catalog.user_role,$3 \
              WHERE NOT EXISTS (SELECT 1 FROM global_catalog.entity_memberships \
                                WHERE entity_id=$1 AND user_id=$2)",
-            vec![
-                mapped.entity_id.into(),
-                actor.into(),
-                super::local_scopes().into(),
-            ],
+            vec![entity_id.into(), actor.into(), super::local_scopes().into()],
         ))
         .await
         .map_err(|e| LocalError::Db(format!("worker admin membership: {e}")))?;
@@ -866,7 +821,7 @@ async fn local_worker_principal(
             "SELECT id::text AS id FROM global_catalog.service_principals \
              WHERE entity_id=$1 AND display_name='local-worker' AND status='ACTIVE' \
              ORDER BY created_at LIMIT 1",
-            vec![mapped.entity_id.into()],
+            vec![entity_id.into()],
         ))
         .await
         .map_err(|e| LocalError::Db(format!("worker sp lookup: {e}")))?
@@ -879,7 +834,7 @@ async fn local_worker_principal(
         crate::finance::identity::register_service_principal(
             registry,
             actor,
-            mapped.entity_id,
+            entity_id,
             "local-worker",
             &super::local_scopes(),
             "local://embedded-worker",
