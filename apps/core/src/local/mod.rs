@@ -279,6 +279,15 @@ fn env_token() -> Option<String> {
         })
 }
 
+/// The model settings a durable Copilot run uses in local mode: an operator's
+/// (admin console or environment) when there is one, else the connected cloud
+/// account.
+pub fn run_lm_settings(data_dir: &Path) -> Option<crate::copilot::lm::LMSettings> {
+    crate::copilot::lm::effective_lm_settings()
+        .ok()
+        .or_else(|| CloudSession::load(data_dir).map(|session| session.lm_settings()))
+}
+
 /// Persisted cloud session (written by `/api/v1/local/cloud/connect`).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CloudSession {
@@ -288,6 +297,10 @@ pub struct CloudSession {
     pub base_url: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    /// The model reads images. Without it the screen tool is not offered
+    /// (ADR-0016); `LEDGERMIND_CLOUD_VISION=1` says the same.
+    #[serde(default)]
+    pub vision: Option<bool>,
 }
 
 impl CloudSession {
@@ -306,6 +319,24 @@ impl CloudSession {
 
     pub fn clear(data_dir: &Path) {
         let _ = std::fs::remove_file(data_dir.join("cloud-session.json"));
+    }
+
+    /// The session as provider settings.
+    pub fn lm_settings(&self) -> crate::copilot::lm::LMSettings {
+        let vision = self.vision.or_else(|| {
+            std::env::var("LEDGERMIND_CLOUD_VISION")
+                .ok()
+                .map(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
+        });
+        crate::copilot::lm::hosted_settings(self.base_url(), self.model(), self.token.clone())
+            .with_limits(
+                None,
+                None,
+                crate::copilot::lm::ProviderCapabilities {
+                    vision,
+                    ..Default::default()
+                },
+            )
     }
 
     /// Effective base URL — explicit value, env, or the LedgerMind cloud
@@ -362,11 +393,14 @@ mod tests {
             token: "tok".into(),
             base_url: Some("https://llm.example/v1".into()),
             model: None,
+            vision: None,
         };
         session.save(&dir).unwrap();
         let loaded = CloudSession::load(&dir).unwrap();
         assert_eq!(loaded.token, "tok");
         assert_eq!(loaded.base_url(), "https://llm.example/v1");
+        // Durable runs can use the connected account.
+        assert!(run_lm_settings(&dir).is_some());
         CloudSession::clear(&dir);
         assert!(CloudSession::load(&dir).is_none());
         std::fs::remove_dir_all(&dir).ok();

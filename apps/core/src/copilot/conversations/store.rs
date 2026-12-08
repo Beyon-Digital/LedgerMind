@@ -4468,10 +4468,6 @@ pub enum ResumeOutcome {
     CancelRequested(Run),
 }
 
-/// Time a device run has for each model segment, counted from the device's
-/// answer: how long the person took to approve is not the run's fault.
-const CLIENT_SEGMENT_SECS: i64 = 300;
-
 /// Resume a parked run atomically: CAS
 /// `awaiting_approval | executing → running`, persist the provider-visible
 /// tool_result message, and commit the `run.resumed` event — one tx
@@ -4500,12 +4496,9 @@ pub async fn resume_run_with_tool_result(
                     DbBackend::Postgres,
                     format!(
                         "UPDATE ai_runs SET status = 'running', updated_at = NOW(), \
-                             last_sequence = last_sequence + 1, \
-                             deadline = CASE WHEN status = 'client_tool_pending' \
-                                 THEN NOW() + INTERVAL '{CLIENT_SEGMENT_SECS} seconds' \
-                                 ELSE deadline END \
+                             last_sequence = last_sequence + 1 \
                          WHERE id = $1::uuid \
-                         AND status IN ('awaiting_approval', 'client_tool_pending', 'executing') \
+                         AND status IN ('awaiting_approval', 'executing') \
                          AND cancellation_requested_at IS NULL \
                          AND conversation_id IN (SELECT id FROM ai_conversations \
                              WHERE owner_user_id = $2::uuid) \
@@ -4546,6 +4539,64 @@ pub async fn resume_run_with_tool_result(
                     .await?;
             let how = continue_run_tx(tx, &tenant, &run, event).await?;
             Ok(ResumeOutcome::Resumed(run, resumed, how))
+        })
+    })
+    .await
+}
+
+/// Time a device run has for each model segment, counted from the device's
+/// answer: how long the person took to approve is not the run's fault.
+const CLIENT_SEGMENT_SECS: i64 = 300;
+
+/// Resume a run parked on `call_id`, and only on that call: the CAS requires
+/// `client_tool_pending` with that call as the run's newest, so a late or
+/// repeated resume can never answer a later wait with an earlier result. A
+/// device run is a chat run, so the caller spawns the next turn.
+pub async fn resume_run_with_client_result(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    run_id: Uuid,
+    call_id: Uuid,
+    conversation_id: Uuid,
+    tool_result_message: NewMessage,
+) -> Result<ResumeOutcome> {
+    let owner = owner_uuid(ctx)?;
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    format!(
+                        "UPDATE ai_runs SET status = 'running', updated_at = NOW(), \
+                             last_sequence = last_sequence + 1, \
+                             deadline = NOW() + INTERVAL '{CLIENT_SEGMENT_SECS} seconds' \
+                         WHERE id = $1::uuid AND status = 'client_tool_pending' \
+                         AND cancellation_requested_at IS NULL \
+                         AND $3::uuid = (SELECT c.id FROM ai_client_calls c \
+                             WHERE c.run_id = $1::uuid ORDER BY c.created_at DESC, c.id DESC \
+                             LIMIT 1) \
+                         AND conversation_id IN (SELECT id FROM ai_conversations \
+                             WHERE owner_user_id = $2::uuid) \
+                         RETURNING {RUN_COLS}"
+                    ),
+                    [
+                        run_id.to_string().into(),
+                        owner.to_string().into(),
+                        call_id.to_string().into(),
+                    ],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            let Some(run) = row.map(|r| run_from(&r)).transpose()? else {
+                return Ok(ResumeOutcome::Terminal);
+            };
+            insert_message_tx(tx, conversation_id, &tool_result_message).await?;
+            let resumed =
+                insert_event_tx(tx, run_id, run.last_sequence, event::RUN_RESUMED, json!({}))
+                    .await?;
+            Ok(ResumeOutcome::Resumed(run, resumed, Dispatch::Spawn))
         })
     })
     .await

@@ -1561,6 +1561,15 @@ impl RunnerEngine {
         let call = devices::calls::get(&self.registry, ctx, device.id, call_id)
             .await?
             .ok_or(DeviceError::NotFound)?;
+        // The model sees a picture only from a screen capture, which the person
+        // allowed; a result of any other call carries none.
+        let image = image.filter(|_| {
+            call.tool == machine::COMPUTER
+                && matches!(
+                    call.arguments.get("action").and_then(Value::as_str),
+                    Some("screenshot" | "zoom")
+                )
+        });
         audit_client(
             &self.registry,
             ctx,
@@ -3087,10 +3096,11 @@ impl Spawned {
         )
         .await
         .map_err(store_error)?;
-        let outcome = store::resume_run_with_tool_result(
+        let outcome = store::resume_run_with_client_result(
             &self.registry,
             &self.ctx,
             call.run_id,
+            call.id,
             call.conversation_id,
             store::NewMessage {
                 run_id: Some(call.run_id),
@@ -3106,7 +3116,6 @@ impl Spawned {
                 attachment_ids: json!([]),
                 model_id: None,
             },
-            dispatch::Event::Approve,
         )
         .await
         .map_err(store_error)?;

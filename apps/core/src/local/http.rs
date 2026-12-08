@@ -355,6 +355,9 @@ struct CloudConnectBody {
     base_url: Option<String>,
     /// Optional override for the hosted model slug.
     model: Option<String>,
+    /// The model reads images.
+    #[serde(default)]
+    vision: Option<bool>,
 }
 
 /// `POST /api/v1/local/cloud/connect` — persist + live-rebind the LM.
@@ -399,6 +402,7 @@ async fn cloud_connect(
             .model
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty()),
+        vision: body.vision,
     };
     if let Err(e) = session.save(&local.data_dir) {
         return err(

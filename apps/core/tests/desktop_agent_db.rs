@@ -683,6 +683,79 @@ async fn a_screenshot_is_approved_once_per_run_and_shown_to_the_model() {
 }
 
 #[tokio::test]
+async fn a_late_resume_never_answers_a_later_wait() {
+    let Some(world) = World::create().await else {
+        return;
+    };
+    let person = world.person();
+    let (device, _) = paired(&world, &person).await;
+    let (engine, _model) = engine(
+        &world,
+        vec![
+            call("machine_list_files", json!({"path": "/Users/a/Books"})),
+            call("machine_list_files", json!({"path": "/Users/a/Books/sub"})),
+        ],
+    )
+    .await;
+    let run = start(&world, &engine, &person, Some(&device)).await;
+    let first = open_call(&world, &person, &device).await;
+    engine
+        .complete_client_call(&person, &device, first.id, true, json!({}), None)
+        .await
+        .expect("first answer");
+    assert_eq!(
+        settle(&world, &person, run.id).await.status,
+        RunStatus::ClientToolPending
+    );
+    let stale = store::resume_run_with_client_result(
+        &world.registry,
+        &person,
+        run.id,
+        first.id,
+        first.conversation_id,
+        store::NewMessage {
+            run_id: Some(run.id),
+            role: "tool",
+            content: json!({"type": "tool_result", "result": {}}),
+            context_refs: json!([]),
+            attachment_ids: json!([]),
+            model_id: None,
+        },
+    )
+    .await
+    .expect("stale resume");
+    assert!(matches!(stale, store::ResumeOutcome::Terminal));
+    assert_eq!(
+        store::get_run(&world.registry, &person, run.id)
+            .await
+            .expect("run")
+            .status,
+        RunStatus::ClientToolPending
+    );
+    // A picture from a call that is not a screen capture is dropped.
+    let second = open_call(&world, &person, &device).await;
+    engine
+        .complete_client_call(
+            &person,
+            &device,
+            second.id,
+            true,
+            json!({}),
+            Some(calls::Image {
+                bytes: vec![1, 2, 3],
+                media_type: "image/png".into(),
+            }),
+        )
+        .await
+        .expect("second answer");
+    assert!(calls::latest_image(&world.registry, &person, run.id)
+        .await
+        .expect("image")
+        .is_none());
+    world.finish().await;
+}
+
+#[tokio::test]
 async fn only_an_approval_creates_a_schedule_and_it_starts_once() {
     let Some(world) = World::create().await else {
         return;

@@ -623,16 +623,6 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
     let owner = claim_data_dir(&data_dir)?;
     reap_orphaned_postmaster(&data_dir).await?;
 
-    // The perimeter resolves legacy HS256 through this env — populate it
-    // BEFORE any pool opens so a token minted at boot verifies for the whole
-    // run. Honors a caller-provided secret (tests pin one). Made at each boot
-    // and never persisted: nothing on disk can mint a session (ADR-0016 §6).
-    if std::env::var(crate::auth::JWT_SIGNING_SECRET_ENV).is_err() {
-        std::env::set_var(
-            crate::auth::JWT_SIGNING_SECRET_ENV,
-            super::launch::random_secret(),
-        );
-    }
     // The signing key earlier versions kept on disk.
     let _ = std::fs::remove_file(data_dir.join("local-signing-secret"));
     let auth = super::launch::LocalAuth::new(options.launch_secret.as_deref())
@@ -693,6 +683,19 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
         .unwrap_or_default();
         LocalError::Postgres(format!("start failed: {e}\n{detail}"))
     })?;
+
+    // The perimeter resolves legacy HS256 through this env — populate it
+    // BEFORE any data-plane pool opens so a token minted at boot verifies for
+    // the whole run, and AFTER the database server has started so the long-lived
+    // PostgreSQL processes never inherit it. Honors a caller-provided secret
+    // (tests pin one). Made at each boot and never persisted: nothing on disk can
+    // mint a session (ADR-0016 §6).
+    if std::env::var(crate::auth::JWT_SIGNING_SECRET_ENV).is_err() {
+        std::env::set_var(
+            crate::auth::JWT_SIGNING_SECRET_ENV,
+            super::launch::random_secret(),
+        );
+    }
 
     // `postgresql_embedded` initdb's only ever creates the bootstrap
     // superuser; the pool credentials therefore use `postgres` + our

@@ -415,11 +415,17 @@ fn app_router_inner(
         media::max_bytes().unwrap_or_else(|error| panic!("media configuration error: {error}"));
     let media_backend = Arc::new(media_backend);
     let runner = registry.clone().map(|registry| {
-        Arc::new(copilot::conversations::runner::RunnerEngine::new(
+        let mut engine = copilot::conversations::runner::RunnerEngine::new(
             registry,
             Some(media_backend.clone()),
             copilot::conversations::fanout::Fanout::default(),
-        ))
+        );
+        // Local mode: a connected cloud account serves durable runs too.
+        if let Some(local) = &local {
+            let data_dir = local.data_dir.clone();
+            engine = engine.with_lm_settings(Arc::new(move || local::run_lm_settings(&data_dir)));
+        }
+        Arc::new(engine)
     });
     let mut router = realtime::ws::route(axum::Router::new())
         .route("/health", get(health))
