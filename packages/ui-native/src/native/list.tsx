@@ -1,29 +1,10 @@
-//! Native lists. `NativeList` holds record rows (pull to refresh);
-//! `NativeForm` holds grouped sections, as settings and detail screens do.
+//! Sections and rows inside `NativeList` and `NativeForm`.
 
 import React from "react";
-import { Column, FieldGroup, List, ListItem, Text } from "@expo/ui";
+import { Column, FieldGroup, ListItem, Text } from "@expo/ui";
 
 import { useTheme } from "../theme";
 import { NativeAmount } from "./amount";
-
-export function NativeList({
-  children,
-  onRefresh,
-}: {
-  children: React.ReactNode;
-  onRefresh?: () => Promise<void>;
-}): React.JSX.Element {
-  return <List onRefresh={onRefresh}>{children}</List>;
-}
-
-export function NativeForm({
-  children,
-}: {
-  children: React.ReactNode;
-}): React.JSX.Element {
-  return <FieldGroup>{children}</FieldGroup>;
-}
 
 export function NativeSection({
   title,

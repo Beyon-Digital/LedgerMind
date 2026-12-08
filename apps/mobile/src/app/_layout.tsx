@@ -1,5 +1,10 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Stack } from "expo-router";
+import {
+  DarkTheme,
+  DefaultTheme,
+  Stack,
+  ThemeProvider as NavigationTheme,
+} from "expo-router";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -44,6 +49,29 @@ function ThemedStatusBar(): React.JSX.Element {
   return <StatusBar style={resolved === "dark" ? "light" : "dark"} />;
 }
 
+/** Native headers and bars follow the app's own light or dark and its
+ * colours, not the navigation library's defaults. */
+function ThemedNavigation({
+  children,
+}: {
+  children: React.ReactNode;
+}): React.JSX.Element {
+  const { colors, resolved } = useTheme();
+  const base = resolved === "dark" ? DarkTheme : DefaultTheme;
+  const theme = {
+    ...base,
+    colors: {
+      ...base.colors,
+      primary: colors.accentDefault,
+      background: colors.bgBase,
+      card: colors.surfacePrimary,
+      text: colors.textPrimary,
+      border: colors.borderDefault,
+    },
+  };
+  return <NavigationTheme value={theme}>{children}</NavigationTheme>;
+}
+
 export default function RootLayout(): React.JSX.Element {
   const [ready, setReady] = useState(false);
   const client = useMemo(() => {
@@ -70,7 +98,11 @@ export default function RootLayout(): React.JSX.Element {
         <ThemeProvider persister={themePersister}>
           <ThemedStatusBar />
           <QueryClientProvider client={client}>
-            <Stack screenOptions={{ headerShown: false, animation: "fade" }} />
+            <ThemedNavigation>
+              <Stack
+                screenOptions={{ headerShown: false, animation: "fade" }}
+              />
+            </ThemedNavigation>
             <ToastHost />
           </QueryClientProvider>
         </ThemeProvider>

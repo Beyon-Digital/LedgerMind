@@ -73,6 +73,7 @@ export function ScreenShell({
   route,
   children,
   scroll = true,
+  bleed = false,
   scrollProps,
   headerAction,
   headerActions,
@@ -82,6 +83,9 @@ export function ScreenShell({
   route?: string;
   children: React.ReactNode;
   scroll?: boolean;
+  /** A native list screen: it runs edge to edge and scrolls itself, so pass
+   * `scroll={false}` and pad anything above the list yourself. */
+  bleed?: boolean;
   scrollProps?: ScrollViewProps;
   headerAction?: HeaderAction;
   headerActions?: HeaderAction[];
@@ -144,10 +148,11 @@ export function ScreenShell({
         </ScrollView>
       ) : (
         <View
-          style={[
-            styles.content,
-            { flex: 1, paddingBottom: 12 + insets.bottom },
-          ]}
+          style={
+            bleed
+              ? styles.bleed
+              : [styles.content, { flex: 1, paddingBottom: 12 + insets.bottom }]
+          }
         >
           {children}
         </View>
@@ -166,5 +171,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   content: { paddingHorizontal: 16, paddingTop: 16, gap: 14 },
+  bleed: { flex: 1, paddingTop: 12, gap: 4 },
   logoTile: { alignItems: "center", justifyContent: "center" },
 });

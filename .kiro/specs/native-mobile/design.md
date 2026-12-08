@@ -17,11 +17,9 @@
 |---|---|
 | `NativeList`, `NativeSection`, `NativeRow` | settings, record lists, detail groups |
 | `NativeButton` | primary and secondary actions |
-| `NativeToggle`, `NativePicker`, `Segmented` | settings and status tabs |
-| `NativeMenu` | row and header actions |
+| `NativeSwitch`, `NativePicker`, `StatusTabs` | settings and status tabs |
+| `NativeForm` | grouped settings and detail screens |
 | `NativeSheet` | "+ New", confirmations, short forms |
-| `NativeDateField`, `NativeTextField` | forms |
-| `NativeProgress` | loading |
 | `Symbol` | SF Symbol / Material Symbol by the shared icon name |
 
 `Money`, charts, `ReadableChange` and `CompletionHero` stay custom React Native.
