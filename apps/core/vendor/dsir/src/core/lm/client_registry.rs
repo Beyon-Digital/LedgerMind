@@ -360,9 +360,12 @@ impl AnthropicMessagesModel {
         Self { inner }
     }
 
-    /// Replace each tool name in the request (definitions, history tool calls)
-    /// with its wire-safe form, and return the wire name to original name map.
+    /// Make a request the Messages API accepts. No `temperature` is sent: newer
+    /// Claude models answer 400 to it, and older ones take the API default.
+    /// Each tool name (definitions, history tool calls) takes its wire-safe
+    /// form; returns the wire name to original name map.
     fn sanitize(request: &mut CompletionRequest) -> std::collections::HashMap<String, String> {
+        request.temperature = None;
         let mut back = std::collections::HashMap::new();
         for tool in request.tools.iter_mut() {
             let safe = anthropic_safe_tool_name(&tool.name);

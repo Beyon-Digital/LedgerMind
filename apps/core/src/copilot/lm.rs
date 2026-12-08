@@ -1048,11 +1048,14 @@ mod tests {
         use axum::{http::HeaderMap, routing::post, Json, Router};
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
         let recorder = seen.clone();
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let bodies = sent.clone();
         let app = Router::new().route(
             "/claude/v1/messages",
             post(
-                move |headers: HeaderMap, Json(_): Json<serde_json::Value>| {
+                move |headers: HeaderMap, Json(body): Json<serde_json::Value>| {
                     let recorder = recorder.clone();
+                    bodies.lock().unwrap().push(body);
                     async move {
                         let header = |name: &str| {
                             headers
@@ -1088,6 +1091,9 @@ mod tests {
             seen.lock().unwrap().as_slice(),
             [("test-key".to_string(), "2023-06-01".to_string())]
         );
+        // Newer Claude models answer 400 to a `temperature`, so none is sent.
+        let sent = sent.lock().unwrap();
+        assert!(sent[0].get("temperature").is_none(), "{}", sent[0]);
     }
 
     /// A dotted tool name reaches the Messages server in its wire-safe form,
