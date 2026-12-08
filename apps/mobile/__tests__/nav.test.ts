@@ -45,62 +45,85 @@ describe("mobile nav (standard layout)", () => {
     ]);
   });
 
-  it("every screen stays reachable through the Menu", () => {
-    const routes = MENU.map((t) => t.route);
-    for (const route of [
-      "/home",
-      "/money/incoming",
-      "/projects",
-      "/money/bills",
-      "/tools/expense",
-      "/procurement",
-      "/payments",
-      "/money/evidence",
-      "/banking",
-      "/banking/review",
-      "/banking/session",
-      "/inventory",
-      "/reports",
-      "/treasury",
-      "/group",
-      "/accounting/accounts",
-      "/journal",
-      "/close",
-      "/assets",
-      "/tax",
-      "/sales/customers",
-      "/purchases/vendors",
-    ]) {
-      expect(routes).toContain(route);
-    }
-    // Settings is last, and holds AI, automations, the audit log and the
-    // workspace switch (requirement 9.5 for the AI pages).
-    const settings = MENU_SECTIONS.at(-1)!;
-    expect(settings.id).toBe("settings");
-    expect(settings.items.map((i) => i.route)).toEqual([
-      "/settings",
-      "/ask/settings",
-      "/ask/activity",
-      "/automations",
-      "/audit",
-      "/workspace",
+  it("lists the web's pages in each section, in the web's order", () => {
+    expect(
+      MENU_SECTIONS.map((s) => [s.label, s.items.map((i) => i.route)]),
+    ).toEqual([
+      ["Home", ["/home"]],
+      [
+        "Sales",
+        [
+          "/money/incoming",
+          "/sales/quotes",
+          "/sales/orders",
+          "/sales/payments",
+          "/sales/credit-notes",
+          "/projects",
+        ],
+      ],
+      [
+        "Purchases",
+        [
+          "/money/bills",
+          "/tools/expense",
+          "/procurement",
+          "/purchases/payments",
+          "/payments",
+          "/purchases/vendor-credits",
+          "/money/evidence",
+        ],
+      ],
+      ["Banking", ["/banking", "/banking/review", "/banking/session"]],
+      ["Items", ["/items", "/inventory", "/inventory/warehouses"]],
+      ["Reports", ["/reports", "/treasury", "/group"]],
+      ["Accounting", ["/accounting/accounts", "/journal", "/close", "/assets"]],
+      ["Tax", ["/tax"]],
+      ["Contacts", ["/contacts", "/sales/customers", "/purchases/vendors"]],
+      // Settings is last, with the web's tabs and the workspace switch.
+      [
+        "Settings",
+        [
+          "/settings",
+          "/settings/team",
+          "/ask/settings",
+          "/ask/activity",
+          "/automations",
+          "/settings/email-in",
+          "/audit",
+          "/workspace",
+        ],
+      ],
     ]);
   });
 
-  it("groups + New by Customer, Vendor and Other, in the standard words", () => {
+  // "Sales order" is the one web row with no native form yet.
+  it("gives + New the web's groups, rows and operations", () => {
     expect(
       NEW_GROUPS.map((g) => [g.label, g.items.map((i) => i.label)]),
     ).toEqual([
-      ["Customer", ["Invoice", "Receive payment", "Customer"]],
+      [
+        "Customer",
+        ["Invoice", "Quote", "Receive payment", "Credit note", "Customer"],
+      ],
       ["Vendor", ["Bill", "Expense", "Purchase order", "Pay bills", "Vendor"]],
-      ["Other", ["Journal entry", "Upload document"]],
+      ["Other", ["Journal entry", "Item", "Upload document"]],
     ]);
+    // The same server operation as the web row, so the same roles are offered
+    // it.
+    const web = readFileSync(
+      join(__dirname, "../../web/src/lib/adaptive/actions.ts"),
+      "utf8",
+    );
+    for (const entry of NEW) expect(web).toContain(`"${entry.operation}"`);
   });
 
   it("points every tab, menu page and + New action at a screen that exists", () => {
+    const patterns = APP_ROUTES.map(
+      (route) => new RegExp(`^${route.replace(/\[[^\]]+\]/g, "[^/]+")}$`),
+    );
     const missing = [...DESTINATIONS, ...MENU, ...NEW]
       .map((i) => i.route.split("?")[0]!)
-      .filter((route) => !APP_ROUTES.includes(route));
+      .filter((route) => !patterns.some((pattern) => pattern.test(route)));
     expect(missing).toEqual([]);
   });
 

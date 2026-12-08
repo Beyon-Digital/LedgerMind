@@ -166,7 +166,7 @@ Constraints that bind every requirement:
 
 9.4 The mobile record screens for the resolvable kinds SHALL offer "Ask Copilot" that opens the Ask tab with the record as context: invoice detail (`app/(app)/money/invoices/[headerId]/index.tsx`, `screens/money/InvoiceDetailScreen.tsx`), bill detail (`app/(app)/money/bills/[id]/index.tsx`, `screens/money-out/BillReviewScreen.tsx`, id is the `ap_bills.bill_id` as on web), stock item (`app/(app)/inventory/items/[id].tsx`), bank match (`app/(app)/banking/match.tsx`), and a customer or vendor opened in `screens/contacts/ContactsScreen.tsx`. Proposals SHALL render the readable change, never raw JSON.
 
-9.5 Mobile SHALL gain an AI settings screen and an AI activity screen, reachable from the Ask tab header and from More: the autonomy section read-only and the AI activity log list. Changing the preset is web-only in this phase.
+9.5 Mobile SHALL gain an AI settings screen and an AI activity screen, reachable from the Ask tab header and from the Menu. AI settings SHALL offer what the web screen offers: the autonomy section (a person who may manage policy chooses a preset and cap, confirms, and sends the revision they were looking at; anyone else, and any Custom set, per 5.4 and 5.5), the models, the person's private notes with Forget, and the tool count. (Amended 8 December 2026 by [native-mobile](../native-mobile/requirements.md) 2.5; this replaces "autonomy read-only, changing the preset is web-only in this phase".)
 
 ## 10. Cross-cutting quality
 

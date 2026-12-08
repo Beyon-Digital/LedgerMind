@@ -1,5 +1,6 @@
 import React from "react";
-import { fireEvent, screen } from "@testing-library/react-native";
+import { fireEvent, screen, waitFor } from "@testing-library/react-native";
+import { financeV2 } from "@finops/api-client";
 
 import { MENU_SECTIONS } from "../src/lib/nav";
 import { getPreferences } from "../src/lib/preferences";
@@ -17,8 +18,15 @@ jest.mock("../src/lib/ui-hooks", () => ({
   useActiveTenant: () => "fixture-tenant",
 }));
 
+const emailIn = (enabled: boolean) =>
+  jest
+    .spyOn(financeV2.reads, "readEvidenceInboundEmail")
+    .mockResolvedValue({ enabled, route: null, senders: [] });
+
+beforeEach(() => emailIn(true));
 afterEach(() => {
   stopQueries();
+  jest.restoreAllMocks();
   jest.clearAllMocks();
 });
 
@@ -58,6 +66,16 @@ describe("MenuScreen", () => {
       "CONTACTS",
       "SETTINGS",
     ]);
+  });
+
+  it("leaves Email-in out where the mailbox is not set up", async () => {
+    workspaceIn("US");
+    emailIn(false);
+    mountScreen(<MenuScreen />);
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Email-in" })).toBeNull(),
+    );
+    expect(screen.getByRole("button", { name: "Team" })).toBeTruthy();
   });
 
   it("calls the tax section GST for an India workspace", async () => {

@@ -1,9 +1,15 @@
 import React, { useSyncExternalStore } from "react";
 import { View } from "react-native";
-import { Stack, useRouter } from "expo-router";
+import {
+  Stack,
+  useGlobalSearchParams,
+  usePathname,
+  useRouter,
+} from "expo-router";
 import { useTheme } from "@finops/ui-native";
 
 import { onAuthChange, readAccessToken } from "../../lib/auth";
+import { rememberInvite, takeInvite } from "../../lib/settings";
 
 /** (app) group root — a plain Stack. The four v2 destinations live in
  * the nested (tabs) group; expert/secondary surfaces are stack screens
@@ -17,9 +23,23 @@ export default function AppLayout(): React.JSX.Element {
     readAccessToken,
   );
   const router = useRouter();
+  const pathname = usePathname();
+  const { token: invite } = useGlobalSearchParams<{ token?: string }>();
+  // Read when the session changes, not on every navigation.
+  const opened = React.useRef({ pathname, invite });
+  opened.current = { pathname, invite };
 
   React.useEffect(() => {
-    if (!token) router.replace("/sign-in");
+    if (!token) {
+      // An invite link survives sign-in, as the web's return path does.
+      const { pathname, invite } = opened.current;
+      if (pathname === "/join" && invite) rememberInvite(invite);
+      router.replace("/sign-in");
+      return;
+    }
+    const waiting = takeInvite();
+    if (waiting)
+      router.push({ pathname: "/join", params: { token: waiting } } as never);
   }, [token, router]);
   if (!token)
     return <View style={{ flex: 1, backgroundColor: colors.bgBase }} />;

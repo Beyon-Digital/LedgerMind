@@ -3,7 +3,7 @@
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
-import { NEW_GROUPS, type MobileNavItem } from "./nav";
+import { NEW_GROUPS, type NewItem } from "./nav";
 
 export type NewUsage = Record<string, number>;
 
@@ -31,8 +31,11 @@ export async function countNewUse(tenant: string, id: string): Promise<void> {
 }
 
 /** Most used first; ties keep the menu's order. Unused entries never show. */
-export function frequentNew(usage: NewUsage): MobileNavItem[] {
-  return NEW_GROUPS.flatMap((group) => group.items)
+export function frequentNew(
+  usage: NewUsage,
+  items: readonly NewItem[] = NEW_GROUPS.flatMap((group) => group.items),
+): NewItem[] {
+  return items
     .filter((entry) => (usage[entry.id] ?? 0) > 0)
     .sort((a, b) => (usage[b.id] ?? 0) - (usage[a.id] ?? 0))
     .slice(0, FREQUENT);

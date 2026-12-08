@@ -124,6 +124,14 @@ export function WorkspaceScreen(): React.JSX.Element {
           Create another workspace
         </Button>
       ) : null}
+      <Button
+        variant="ghost"
+        icon="link"
+        style={{ alignSelf: "flex-start" }}
+        onPress={() => router.push("/join" as never)}
+      >
+        Join with an invite
+      </Button>
     </ScreenShell>
   );
 }

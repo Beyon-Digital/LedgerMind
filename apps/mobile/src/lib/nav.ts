@@ -1,6 +1,6 @@
 //! The standard layout on a phone (ADR-0014): the bottom bar, the Menu in the
-//! sections, order and words of `.kiro/specs/standard-layout/design.md`, and
-//! "+ New". Only pages and actions with a native screen are listed.
+//! sections, order and words of `.kiro/specs/standard-layout/design.md` (the
+//! web's table is `apps/web/src/app/nav.ts`), and "+ New".
 
 import type { IconName } from "@finops/icons";
 
@@ -46,6 +46,15 @@ export const MENU_SECTIONS: MenuSection[] = [
     label: "Sales",
     items: [
       item("invoices", "Invoices", "money-in", "/money/incoming"),
+      item("quotes", "Quotes", "document", "/sales/quotes"),
+      item("sales-orders", "Sales orders", "tasks", "/sales/orders"),
+      item(
+        "payments-received",
+        "Payments received",
+        "wallet",
+        "/sales/payments",
+      ),
+      item("credit-notes", "Credit notes", "receipt", "/sales/credit-notes"),
       item("projects", "Projects", "projects", "/projects"),
     ],
   },
@@ -56,7 +65,14 @@ export const MENU_SECTIONS: MenuSection[] = [
       item("bills", "Bills", "money-out", "/money/bills"),
       item("expenses", "Expenses", "expenses", "/tools/expense"),
       item("purchase-orders", "Purchase orders", "procurement", "/procurement"),
+      item("payments-made", "Payments made", "send", "/purchases/payments"),
       item("pay-bills", "Pay bills", "payments", "/payments"),
+      item(
+        "vendor-credits",
+        "Vendor credits",
+        "refresh",
+        "/purchases/vendor-credits",
+      ),
       item("documents", "Documents", "documents", "/money/evidence"),
     ],
   },
@@ -72,7 +88,11 @@ export const MENU_SECTIONS: MenuSection[] = [
   {
     id: "items",
     label: "Items",
-    items: [item("stock", "Stock", "inventory", "/inventory")],
+    items: [
+      item("items", "Items", "package", "/items"),
+      item("stock", "Stock", "inventory", "/inventory"),
+      item("warehouses", "Warehouses", "workspace", "/inventory/warehouses"),
+    ],
   },
   {
     id: "reports",
@@ -88,7 +108,7 @@ export const MENU_SECTIONS: MenuSection[] = [
     label: "Accounting",
     items: [
       item("chart", "Chart of accounts", "accounting", "/accounting/accounts"),
-      item("journal", "Journal entries", "book", "/journal"),
+      item("journal", "Journal entries", "file", "/journal"),
       item("close", "Close books", "close-period", "/close"),
       item("assets", "Fixed assets", "assets", "/assets"),
     ],
@@ -102,6 +122,7 @@ export const MENU_SECTIONS: MenuSection[] = [
     id: "contacts",
     label: "Contacts",
     items: [
+      item("contacts", "All", "book", "/contacts"),
       item("customers", "Customers", "customers", "/sales/customers"),
       item("vendors", "Vendors", "vendors", "/purchases/vendors"),
     ],
@@ -111,11 +132,13 @@ export const MENU_SECTIONS: MenuSection[] = [
     label: "Settings",
     items: [
       item("settings", "Settings", "settings", "/settings"),
+      item("team", "Team", "users", "/settings/team"),
       item("ai-settings", "AI settings", "shield", "/ask/settings"),
       item("ai-activity", "AI activity", "sparkles", "/ask/activity"),
       item("automations", "Automations", "automation", "/automations"),
+      item("email-in", "Email-in", "mail", "/settings/email-in"),
       item("audit", "Audit log", "audit", "/audit"),
-      item("workspace", "Switch workspace", "workspace", "/workspace"),
+      item("workspace", "Switch workspace", "arrow", "/workspace"),
     ],
   },
 ];
@@ -124,50 +147,94 @@ export function sectionLabel(section: MenuSection, taxName: string): string {
   return section.id === "tax" ? taxName : section.label;
 }
 
+/** One row of "+ New". */
+export interface NewItem {
+  id: string;
+  label: string;
+  route: string;
+  /** The server operation it leads to; hidden when the person may not. */
+  operation: string;
+}
+
 export interface NewGroup {
   id: string;
   label: string;
-  items: MobileNavItem[];
+  items: NewItem[];
 }
 
-/** "+ New". `?new=` asks the screen to open its create form. */
+const create = (
+  id: string,
+  label: string,
+  route: string,
+  operation: string,
+): NewItem => ({ id, label, route, operation });
+
+const DRAFT = "commercial.document.draft";
+const PARTY = "commercial.party.create";
+
+/** "+ New": the web's rows, groups and order. `?new=` asks the screen to open
+ * its create form. The web's "Sales order" row is left out until the phone has a
+ * sales order form: only actions with a native screen are listed. */
 export const NEW_GROUPS: NewGroup[] = [
   {
     id: "customer",
     label: "Customer",
     items: [
-      item("new-invoice", "Invoice", "document", "/money/invoices/new"),
-      item("new-payment", "Receive payment", "money-in", "/money/receipts/new"),
-      item("new-customer", "Customer", "customers", "/sales/customers?new=1"),
+      create("new-invoice", "Invoice", "/money/invoices/new", DRAFT),
+      create("new-quote", "Quote", "/sales/quotes/new", DRAFT),
+      create(
+        "new-payment",
+        "Receive payment",
+        "/money/receipts/new",
+        "payments.receipt.record",
+      ),
+      create(
+        "new-credit-note",
+        "Credit note",
+        "/sales/credit-notes/new",
+        DRAFT,
+      ),
+      create("new-customer", "Customer", "/sales/customers?new=1", PARTY),
     ],
   },
   {
     id: "vendor",
     label: "Vendor",
     items: [
-      item("new-bill", "Bill", "receipt", "/money/documents/new"),
-      item("new-expense", "Expense", "expenses", "/purchases/expenses/new"),
-      item(
+      create("new-bill", "Bill", "/purchases/bills/new", DRAFT),
+      create(
+        "new-expense",
+        "Expense",
+        "/purchases/expenses/new",
+        "purchases.expense.record",
+      ),
+      create(
         "new-purchase-order",
         "Purchase order",
-        "procurement",
         "/procurement?new=1",
+        "procurement.po.create",
       ),
-      item("new-pay-bills", "Pay bills", "payments", "/payments/prepare"),
-      item("new-vendor", "Vendor", "vendors", "/purchases/vendors?new=1"),
+      create("new-pay-bills", "Pay bills", "/payments", "payments.prepare"),
+      create("new-vendor", "Vendor", "/purchases/vendors?new=1", PARTY),
     ],
   },
   {
     id: "other",
     label: "Other",
     items: [
-      item(
+      create(
         "new-journal",
         "Journal entry",
-        "book",
         "/accounting/accounts?new=journal",
+        "journal.post",
       ),
-      item("new-document", "Upload document", "upload", "/money/documents/new"),
+      create("new-item", "Item", "/items/new", "commercial.catalog.upsert"),
+      create(
+        "new-document",
+        "Upload document",
+        "/money/documents/new",
+        "evidence.register",
+      ),
     ],
   },
 ];
@@ -176,6 +243,16 @@ export const NEW_GROUPS: NewGroup[] = [
 const OTHER_SCREENS: MobileNavItem[] = [
   item("history", "Chat history", "message", "/messages"),
   item("expense-new", "Expense", "expenses", "/purchases/expenses/new"),
+  item("bill-new", "Bill", "money-out", "/purchases/bills/new"),
+  item("turnaround", "Turnaround", "clock", "/inventory/turnaround"),
+  item("join", "Join a workspace", "link", "/join"),
+  item("outcome", "Checking the outcome", "clock", "/recovery/unknown"),
+  item(
+    "period-blocked",
+    "This month is locked",
+    "close-period",
+    "/recovery/period-blocked",
+  ),
 ];
 
 const CATALOG: MobileNavItem[] = [

@@ -1,6 +1,6 @@
 import { useLocalSearchParams } from "expo-router";
 import React, { useState } from "react";
-import { StyleSheet, View } from "react-native";
+import { ScrollView, StyleSheet, View } from "react-native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
@@ -10,6 +10,7 @@ import {
   Kv,
   ListRow,
   NText,
+  StatusTabs,
   TextField,
   useTheme,
 } from "@finops/ui-native";
@@ -32,6 +33,7 @@ import {
 import { DateField } from "../../components/date-field";
 import { ScreenShell } from "../../components/shell";
 import { Sheet } from "../../components/sheet";
+import { OrdersList } from "../purchases/OrdersList";
 
 const isUuid = (v: string) =>
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(
@@ -196,9 +198,9 @@ function RequestSheet({
   );
 }
 
-/** `screen.procurement` — "Request a purchase": the small-business
- * front-end on `procurement.*` — a create sheet plus the requisition
- * list (`procurement/list_requisitions`) feeding the inspector. */
+/** Purchase orders and the purchase requests that come before them: the orders
+ * list (`procurement/list_pos`), and a create sheet plus the requisition list
+ * (`procurement/list_requisitions`) feeding the inspector. */
 export function ProcurementScreen(): React.JSX.Element {
   const { colors } = useTheme();
   const tenant = useActiveTenant();
@@ -206,6 +208,9 @@ export function ProcurementScreen(): React.JSX.Element {
   const bookId = book.data ?? null;
   const params = useLocalSearchParams<{ new?: string }>();
   const [formOpen, setFormOpen] = useState(params?.new === "1");
+  const [tab, setTab] = useState<"orders" | "requests">(
+    params?.new === "1" ? "requests" : "orders",
+  );
   const [inspecting, setInspecting] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState<string | null>(null);
 
@@ -226,130 +231,164 @@ export function ProcurementScreen(): React.JSX.Element {
     <ScreenShell
       route="/procurement"
       title="Purchase orders"
+      scroll={false}
+      bleed
       headerAction={{
         icon: "plus",
         label: "Request a purchase",
-        onPress: () => setFormOpen(true),
+        onPress: () => {
+          setTab("requests");
+          setFormOpen(true);
+        },
       }}
     >
-      {submitted ? (
-        <NText variant="small" color={colors.positiveDefault}>
-          {submitted}
-        </NText>
-      ) : null}
-      <DataCard
-        icon="procurement"
-        title="Purchase requests"
-        loading={requisitions.isLoading}
-        error={
-          requisitions.error
-            ? { message: queryError(requisitions.error) }
-            : null
-        }
-        onRetry={() => void requisitions.refetch()}
-        empty={{
-          title: "No purchase requests yet",
-        }}
-      >
-        {(requisitions.data?.items ?? []).map((r) => (
-          <ListRow
-            key={r.requisition_id}
-            icon="procurement"
-            title={`Requisition ${shortId(r.requisition_id)}`}
-            subtitle={`${formatAmount(r.estimated_total, r.currency)} · needed ${fmtDate(r.needed_by)}`}
-            status={{
-              label: titleCase(r.lifecycle),
-              tone: statusTone(r.lifecycle),
-            }}
-            onPress={() => setInspecting(r.requisition_id)}
-          />
-        ))}
-      </DataCard>
-      {d ? (
-        <>
-          <CardShell
-            icon="procurement"
-            title={`Requisition ${shortId(d.requisition.requisition_id)}`}
-            subtitle={`${d.requisition.currency} · ${titleCase(d.requisition.lifecycle)}`}
-          >
-            <Kv label="Lifecycle" value={titleCase(d.requisition.lifecycle)} />
-            <Kv
-              label="Estimated total"
-              value={formatAmount(
-                d.requisition.estimated_total,
-                d.requisition.currency,
-              )}
-            />
-            <Kv
-              label="Reserved"
-              value={formatAmount(
-                d.requisition.reserved_amount,
-                d.requisition.currency,
-              )}
-            />
-            <Kv label="Needed by" value={fmtDate(d.requisition.needed_by)} />
-            <Kv
-              label="Requester"
-              value={`${d.requisition.requester_kind} ${shortId(d.requisition.requester_id)}`}
-            />
-            <Kv label="Approval" value={shortId(d.requisition.approval_id)} />
-            <Kv
-              label="Converted PO"
-              value={shortId(d.requisition.converted_po_id)}
-            />
-            <Kv label="Created" value={fmtDateTime(d.requisition.created_at)} />
-          </CardShell>
+      <View style={styles.tabs}>
+        <StatusTabs
+          value={tab}
+          onChange={setTab}
+          options={[
+            { value: "orders", label: "Orders" },
+            { value: "requests", label: "Requests" },
+          ]}
+        />
+      </View>
+      {tab === "orders" ? <OrdersList /> : null}
+      {tab === "requests" ? (
+        <ScrollView contentContainerStyle={styles.requests}>
+          {submitted ? (
+            <NText variant="small" color={colors.positiveDefault}>
+              {submitted}
+            </NText>
+          ) : null}
           <DataCard
-            icon="tasks"
-            title="Lines"
-            loading={detail.isLoading}
+            icon="procurement"
+            title="Purchase requests"
+            loading={requisitions.isLoading}
+            error={
+              requisitions.error
+                ? { message: queryError(requisitions.error) }
+                : null
+            }
+            onRetry={() => void requisitions.refetch()}
             empty={{
-              title: "No lines",
-              body: "This requisition has no lines.",
+              title: "No purchase requests yet",
             }}
           >
-            {d.lines.map((l) => (
+            {(requisitions.data?.items ?? []).map((r) => (
               <ListRow
-                key={l.requisition_line_id}
+                key={r.requisition_id}
                 icon="procurement"
-                title={l.description || titleCase(l.line_kind)}
-                subtitle={`${l.quantity} × ${l.estimated_unit_price ? formatMoney(l.estimated_unit_price, d.requisition.currency) : "—"} · ${pick(l.uom_code)}`}
+                title={`Requisition ${shortId(r.requisition_id)}`}
+                subtitle={`${formatAmount(r.estimated_total, r.currency)} · needed ${fmtDate(r.needed_by)}`}
+                status={{
+                  label: titleCase(r.lifecycle),
+                  tone: statusTone(r.lifecycle),
+                }}
+                onPress={() => setInspecting(r.requisition_id)}
               />
             ))}
           </DataCard>
-          <DataCard
-            icon="clock"
-            title="Events"
-            loading={detail.isLoading}
-            empty={{
-              title: "No events",
-              body: "Lifecycle events appear here.",
-            }}
-          >
-            {d.events.map((e) => (
-              <ListRow
-                key={e.event_id}
+          {d ? (
+            <>
+              <CardShell
+                icon="procurement"
+                title={`Requisition ${shortId(d.requisition.requisition_id)}`}
+                subtitle={`${d.requisition.currency} · ${titleCase(d.requisition.lifecycle)}`}
+              >
+                <Kv
+                  label="Lifecycle"
+                  value={titleCase(d.requisition.lifecycle)}
+                />
+                <Kv
+                  label="Estimated total"
+                  value={formatAmount(
+                    d.requisition.estimated_total,
+                    d.requisition.currency,
+                  )}
+                />
+                <Kv
+                  label="Reserved"
+                  value={formatAmount(
+                    d.requisition.reserved_amount,
+                    d.requisition.currency,
+                  )}
+                />
+                <Kv
+                  label="Needed by"
+                  value={fmtDate(d.requisition.needed_by)}
+                />
+                <Kv
+                  label="Requester"
+                  value={`${d.requisition.requester_kind} ${shortId(d.requisition.requester_id)}`}
+                />
+                <Kv
+                  label="Approval"
+                  value={shortId(d.requisition.approval_id)}
+                />
+                <Kv
+                  label="Converted PO"
+                  value={shortId(d.requisition.converted_po_id)}
+                />
+                <Kv
+                  label="Created"
+                  value={fmtDateTime(d.requisition.created_at)}
+                />
+              </CardShell>
+              <DataCard
+                icon="tasks"
+                title="Lines"
+                loading={detail.isLoading}
+                empty={{
+                  title: "No lines",
+                  body: "This requisition has no lines.",
+                }}
+              >
+                {d.lines.map((l) => (
+                  <ListRow
+                    key={l.requisition_line_id}
+                    icon="procurement"
+                    title={l.description || titleCase(l.line_kind)}
+                    subtitle={`${l.quantity} × ${l.estimated_unit_price ? formatMoney(l.estimated_unit_price, d.requisition.currency) : "—"} · ${pick(l.uom_code)}`}
+                  />
+                ))}
+              </DataCard>
+              <DataCard
                 icon="clock"
-                title={titleCase(e.kind)}
-                subtitle={`seq ${e.seq} · ${fmtDateTime(e.created_at)}`}
-              />
-            ))}
-          </DataCard>
-        </>
-      ) : inspecting ? (
-        <DataCard
-          icon="search"
-          title="Requisition"
-          loading={detail.isLoading}
-          error={detail.error ? { message: queryError(detail.error) } : null}
-          onRetry={() => void detail.refetch()}
-          empty={{
-            title: detail.isLoading ? "Loading" : "Not found",
-            body: "Check the requisition id.",
-          }}
-        >
-          {null}
-        </DataCard>
+                title="Events"
+                loading={detail.isLoading}
+                empty={{
+                  title: "No events",
+                  body: "Lifecycle events appear here.",
+                }}
+              >
+                {d.events.map((e) => (
+                  <ListRow
+                    key={e.event_id}
+                    icon="clock"
+                    title={titleCase(e.kind)}
+                    subtitle={`seq ${e.seq} · ${fmtDateTime(e.created_at)}`}
+                  />
+                ))}
+              </DataCard>
+            </>
+          ) : inspecting ? (
+            <DataCard
+              icon="search"
+              title="Requisition"
+              loading={detail.isLoading}
+              error={
+                detail.error ? { message: queryError(detail.error) } : null
+              }
+              onRetry={() => void detail.refetch()}
+              empty={{
+                title: detail.isLoading ? "Loading" : "Not found",
+                body: "Check the requisition id.",
+              }}
+            >
+              {null}
+            </DataCard>
+          ) : null}
+        </ScrollView>
       ) : null}
       <RequestSheet
         open={formOpen && bookId != null}
@@ -371,4 +410,6 @@ export function ProcurementScreen(): React.JSX.Element {
 
 const styles = StyleSheet.create({
   row: { flexDirection: "row", gap: 8 },
+  tabs: { paddingHorizontal: 16, paddingBottom: 8 },
+  requests: { padding: 16, gap: 14 },
 });

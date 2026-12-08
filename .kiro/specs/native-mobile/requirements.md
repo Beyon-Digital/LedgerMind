@@ -23,7 +23,7 @@ WHEN a person can see or do something on a web screen THEN the mobile app SHALL 
 
 ## 3. Lists
 
-3.1 A list of documents or payments SHALL show summary totals as status filters, status tabs, search, and rows led by a chip.
+3.1 A list of documents or payments SHALL show summary totals, status tabs, search, and rows that state their status in words.
 3.2 Every screen SHALL have loading, error (with retry), empty and refresh states, and SHALL scope its query keys by workspace.
 
 ## 4. Safety

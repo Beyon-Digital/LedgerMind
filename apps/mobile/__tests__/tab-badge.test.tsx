@@ -137,18 +137,18 @@ describe('the "+" tab', () => {
   it("is held by the native bar and opens + New, which opens the screen and remembers the choice", async () => {
     jest.spyOn(financeV2Api.reads, "inboxState").mockResolvedValue(inbox({}));
     const view = mountScreen(<TabsLayout />);
-    expect(screen.queryByText("CUSTOMER")).toBeNull();
+    expect(screen.queryByRole("header", { name: "Customer" })).toBeNull();
     fireEvent.press(screen.getByText("press new (held)"));
-    for (const group of ["CUSTOMER", "VENDOR", "OTHER"]) {
-      expect(await screen.findByText(group)).toBeTruthy();
+    for (const group of ["Customer", "Vendor", "Other"]) {
+      expect(screen.getByRole("header", { name: group })).toBeTruthy();
     }
-    expect(screen.queryByText("FREQUENT")).toBeNull();
+    expect(screen.queryByText("Frequent")).toBeNull();
     fireEvent.press(screen.getByRole("button", { name: "Expense" }));
     expect(mockPush).toHaveBeenLastCalledWith("/purchases/expenses/new");
     await waitFor(() => expect(AsyncStorage.setItem).toHaveBeenCalled());
 
     fireEvent.press(screen.getByText("press new (held)"));
-    expect(await screen.findByText("FREQUENT")).toBeTruthy();
+    expect(await screen.findByText("Frequent")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "Expense" }).length).toBe(2);
     await waitFor(() => expect(view.client.isFetching()).toBe(0));
   });

@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { Alert } from "react-native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useLocalSearchParams } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import {
   Button,
   DataCard,
@@ -16,7 +16,6 @@ import { accountingApi, type Contact } from "../../lib/api";
 import { activeTenantId } from "../../lib/workspace";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
-import { AskCopilotButton } from "../../components/ask-copilot-button";
 import { ScreenShell } from "../../components/shell";
 import { Sheet } from "../../components/sheet";
 
@@ -93,14 +92,6 @@ function ContactEditor({
         </>
       }
     >
-      <AskCopilotButton
-        record={
-          editing?.party_id
-            ? { kind: "party", id: editing.party_id, label: editing.name }
-            : null
-        }
-        beforeOpen={onClose}
-      />
       <FormField label="Name">
         <TextField
           value={name}
@@ -153,6 +144,7 @@ export function ContactsScreen({
 }): React.JSX.Element {
   const { colors } = useTheme();
   const tenant = useActiveTenant();
+  const router = useRouter();
   // "+ New" lands here with `?new=1` to open the form straight away.
   const params = useLocalSearchParams<{ new?: string }>();
   const [editor, setEditor] = useState<EditorState>({
@@ -234,7 +226,13 @@ export function ContactsScreen({
               label: contact.is_active ? "Active" : "Inactive",
               tone: contact.is_active ? "success" : "neutral",
             }}
-            onPress={() => setEditor({ contact, open: true })}
+            // A contact's record opens; one never made a party can only be
+            // edited in place.
+            onPress={() =>
+              contact.party_id != null
+                ? router.push(`/contacts/${contact.party_id}` as never)
+                : setEditor({ contact, open: true })
+            }
             trailingBottom={
               contact.is_active && contact.party_id != null ? (
                 <NText
