@@ -1201,6 +1201,55 @@ async fn editing_an_item_is_held_then_runs_once() {
     w.finish().await;
 }
 
+/// A person may take longer to answer than a model turn is allowed. The wait is
+/// not counted against the run, whether they say yes, no, or nothing at all.
+#[tokio::test]
+async fn answering_after_the_run_limit_still_finishes_the_run() {
+    let Some(w) = world().await else {
+        return;
+    };
+    let item = w.item().await;
+    let rename = |name: &str| json!({"item_id": item.to_string(), "name": name});
+    let overdue = |run: Uuid| {
+        format!("UPDATE ai_runs SET deadline = NOW() - INTERVAL '1 minute' WHERE id = '{run}'")
+    };
+
+    for (approve, name) in [(false, "Advisory"), (true, "Counsel")] {
+        let (engine, run, proposal) = w.park("catalog.update_item", &rename(name)).await;
+        w.exec(&overdue(run.id)).await;
+        engine
+            .resolve_proposal(&w.chat, proposal.id, approve)
+            .await
+            .expect("resolve");
+        let run = w.settle(run.id).await;
+        assert_eq!(
+            run.status,
+            RunStatus::Completed,
+            "approve={approve}: {:?}",
+            run.error
+        );
+    }
+
+    let (engine, run, proposal) = w.park("catalog.update_item", &rename("Retainer")).await;
+    w.exec(&overdue(run.id)).await;
+    w.exec(&format!(
+        "UPDATE ai_write_proposals SET expires_at = NOW() - INTERVAL '1 minute' WHERE id = '{}'",
+        proposal.id
+    ))
+    .await;
+    engine.sweep_expired_once(&w.chat);
+    let mut run = w.settle(run.id).await;
+    for _ in 0..200 {
+        if run.status != RunStatus::AwaitingApproval {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        run = w.settle(run.id).await;
+    }
+    assert_eq!(run.status, RunStatus::Completed, "expiry: {:?}", run.error);
+    w.finish().await;
+}
+
 /// A workspace that allows everything still holds each of these for a person,
 /// and an amount rule that refuses still sees the amount.
 #[tokio::test]

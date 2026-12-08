@@ -62,8 +62,6 @@ pub const DEVICE_TOOL_CALL_BUDGET: i32 = 32;
 /// Largest result a device may post, as JSON text, and largest screenshot.
 pub const MAX_CLIENT_RESULT_BYTES: usize = 256 * 1024;
 pub const MAX_CLIENT_IMAGE_BYTES: usize = 3 * 1024 * 1024;
-/// Default wall-clock budget for one run (seconds).
-const DEFAULT_DEADLINE_SECS: i64 = 300;
 /// Server-side token budget for a run when the client sends none, and the most
 /// a client may ask for. Every run is budgeted: real clients never send one.
 pub const DEFAULT_TOKEN_BUDGET: i64 = 200_000;
@@ -545,7 +543,7 @@ impl RunnerEngine {
                 .unwrap_or(default_tool_calls)
                 .clamp(1, 32),
             token_budget: Some(effective_token_budget(request.token_budget)),
-            deadline: Some(Utc::now() + chrono::Duration::seconds(DEFAULT_DEADLINE_SECS)),
+            deadline: Some(Utc::now() + chrono::Duration::seconds(store::CHAT_SEGMENT_SECS)),
             idempotency_key: request.idempotency_key,
         };
         let (run, created) = match retry {

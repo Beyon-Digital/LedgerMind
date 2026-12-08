@@ -4454,6 +4454,19 @@ async fn fail_run_fenced(
     .await
 }
 
+/// Time a chat run has for each model segment. Waiting for a person, or for
+/// their device, is not counted: a parked run gets this again when it resumes.
+pub(super) const CHAT_SEGMENT_SECS: i64 = 300;
+
+/// `SET` clause for leaving an approval wait. A trigger run is left alone: the
+/// worker lane restarts its clock when it claims the continuation job.
+fn restart_chat_clock() -> String {
+    format!(
+        "deadline = CASE WHEN origin = 'chat' \
+         THEN NOW() + INTERVAL '{CHAT_SEGMENT_SECS} seconds' ELSE deadline END"
+    )
+}
+
 /// What `resume_run_with_tool_result` decided.
 pub enum ResumeOutcome {
     /// Run is `running` again; carries the committed `run.resumed` event and
@@ -4475,9 +4488,10 @@ pub enum ResumeOutcome {
 /// can never observe a resume without its tool result being replayable. For a
 /// trigger run the continuation `agent.run` job commits in the same
 /// transaction (`event` decides how, through `dispatch::route`), so a resumed
-/// trigger run can never exist without the job that will run it. The run's
-/// deadline is NOT touched here: the worker lane resets it when it claims the
-/// job, because a reset made now would still expire while the job queues.
+/// trigger run can never exist without the job that will run it. A chat run
+/// gets a new deadline here. A trigger run's is NOT touched: the worker lane
+/// resets it when it claims the job, because a reset made now would still
+/// expire while the job queues.
 pub async fn resume_run_with_tool_result(
     registry: &DbRegistry,
     ctx: &TenantContext,
@@ -4496,13 +4510,14 @@ pub async fn resume_run_with_tool_result(
                     DbBackend::Postgres,
                     format!(
                         "UPDATE ai_runs SET status = 'running', updated_at = NOW(), \
-                             last_sequence = last_sequence + 1 \
+                             last_sequence = last_sequence + 1, {clock} \
                          WHERE id = $1::uuid \
                          AND status IN ('awaiting_approval', 'executing') \
                          AND cancellation_requested_at IS NULL \
                          AND conversation_id IN (SELECT id FROM ai_conversations \
                              WHERE owner_user_id = $2::uuid) \
-                         RETURNING {RUN_COLS}"
+                         RETURNING {RUN_COLS}",
+                        clock = restart_chat_clock()
                     ),
                     [run_id.to_string().into(), owner.to_string().into()],
                 ),
@@ -4544,10 +4559,6 @@ pub async fn resume_run_with_tool_result(
     .await
 }
 
-/// Time a device run has for each model segment, counted from the device's
-/// answer: how long the person took to approve is not the run's fault.
-const CLIENT_SEGMENT_SECS: i64 = 300;
-
 /// Resume a run parked on `call_id`, and only on that call: the CAS requires
 /// `client_tool_pending` with that call as the run's newest, so a late or
 /// repeated resume can never answer a later wait with an earlier result. A
@@ -4570,7 +4581,7 @@ pub async fn resume_run_with_client_result(
                     format!(
                         "UPDATE ai_runs SET status = 'running', updated_at = NOW(), \
                              last_sequence = last_sequence + 1, \
-                             deadline = NOW() + INTERVAL '{CLIENT_SEGMENT_SECS} seconds' \
+                             deadline = NOW() + INTERVAL '{CHAT_SEGMENT_SECS} seconds' \
                          WHERE id = $1::uuid AND status = 'client_tool_pending' \
                          AND cancellation_requested_at IS NULL \
                          AND $3::uuid = (SELECT c.id FROM ai_client_calls c \
@@ -4839,9 +4850,10 @@ pub async fn sweep_expired_proposals_in(
                         DbBackend::Postgres,
                         format!(
                             "UPDATE ai_runs SET status = 'running', updated_at = NOW(), \
-                                 last_sequence = last_sequence + 2 \
+                                 last_sequence = last_sequence + 2, {clock} \
                              WHERE id = $1::uuid AND status = 'awaiting_approval' \
-                             RETURNING {RUN_COLS}"
+                             RETURNING {RUN_COLS}",
+                            clock = restart_chat_clock()
                         ),
                         [proposal.run_id.to_string().into()],
                     ),
