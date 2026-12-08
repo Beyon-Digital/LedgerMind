@@ -20,6 +20,7 @@ import {
   TextField,
   useTheme,
 } from "@finops/ui-native";
+import { radius } from "@finops/design-tokens";
 
 import { activeTenantId } from "../../lib/workspace";
 import { usePrimaryBook } from "../../lib/finance";
@@ -599,5 +600,5 @@ export function InvoiceNewScreen({
 
 const styles = StyleSheet.create({
   body: { paddingBottom: 20, gap: 14 },
-  lineCard: { borderRadius: 12, padding: 12, marginBottom: 10 },
+  lineCard: { borderRadius: radius.card, padding: 12, marginBottom: 10 },
 });

@@ -13,6 +13,7 @@ import {
   Surface,
   useTheme,
 } from "@finops/ui-native";
+import { radius } from "@finops/design-tokens";
 
 import { Sheet } from "../../components/sheet";
 import type { CommercialContact } from "./api";
@@ -251,7 +252,7 @@ const styles = StyleSheet.create({
     alignItems: "flex-start",
     gap: 8,
     padding: 12,
-    borderRadius: 10,
+    borderRadius: radius.card,
   },
   fact: { marginBottom: 12, minWidth: "45%" },
   decisionBar: {

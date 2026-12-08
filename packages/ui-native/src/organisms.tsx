@@ -1246,12 +1246,12 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   toolCard: {
-    borderRadius: radius.md,
+    borderRadius: radius.card,
     padding: 10,
     marginVertical: 4,
   },
   approval: {
-    borderRadius: radius.md,
+    borderRadius: radius.card,
     borderWidth: 1,
     padding: 14,
     marginVertical: 6,

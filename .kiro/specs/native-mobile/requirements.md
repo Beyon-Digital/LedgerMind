@@ -21,8 +21,8 @@ WHEN a person can see or do something on a web screen THEN the mobile app SHALL 
 2.4 Contacts: all, customers, vendors, with balances; a contact record with summary, transactions and details.
 2.5 Settings: team (members, invites, roles); email-in; editable AI settings; business, tax, appearance, audit log; joining from an invite; the recovery screens.
 2.6 "+ New": the same groups as web, including the Frequent group. It opens as a system
-modal with the "New" title and a Close button, and every action has an icon in its
-area's colour.
+modal with the "New" title and a Close button. The actions are one list, each row an
+icon in its area's colour beside the name.
 
 ## 3. Lists
 

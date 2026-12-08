@@ -778,7 +778,7 @@ export interface SurfaceProps extends ViewProps {
 
 export function Surface({
   tone = "primary",
-  radius: r = "md",
+  radius: r = "card",
   bordered = false,
   style,
   children,
@@ -821,7 +821,6 @@ export function Card({
     <Surface
       tone="primary"
       bordered
-      radius="md"
       style={[
         {
           padding: 16,

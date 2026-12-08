@@ -27,6 +27,10 @@ The owner found the first pass lame. On the phone:
   accent and no-gradient rules for these surfaces; forms, tables and text stay as
   they were.
 
+- **One corner for cards.** Every card, panel and card-like row on native uses
+  `radius.card` (24). This replaces ADR-0013's 8 and 12 for cards; controls keep
+  theirs.
+
 ## Limits that stay
 
 - Money figures never count up or tween. Chart marks may grow into place.

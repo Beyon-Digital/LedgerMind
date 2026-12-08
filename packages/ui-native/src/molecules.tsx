@@ -1195,7 +1195,7 @@ const styles = StyleSheet.create({
     minHeight: 48,
     justifyContent: "center",
     gap: 2,
-    borderRadius: radius.md,
+    borderRadius: radius.card,
     paddingHorizontal: 12,
     paddingVertical: 8,
   },
@@ -1234,7 +1234,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
-    borderRadius: radius.md,
+    borderRadius: radius.card,
     borderWidth: 1,
     padding: 10,
     marginBottom: 6,
@@ -1242,7 +1242,7 @@ const styles = StyleSheet.create({
   metricCard: {
     flex: 1,
     minWidth: "46%",
-    borderRadius: radius.md,
+    borderRadius: radius.card,
     borderWidth: 1,
     padding: 14,
   },
@@ -1295,7 +1295,7 @@ const styles = StyleSheet.create({
     minHeight: 80,
     paddingVertical: 12,
     paddingHorizontal: 16,
-    borderRadius: radius.md,
+    borderRadius: radius.card,
     borderWidth: 1,
   },
   taskTile: {
@@ -1318,7 +1318,7 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingVertical: 12,
     paddingHorizontal: 14,
-    borderRadius: radius.sm,
+    borderRadius: radius.card,
   },
   choice: {
     flexDirection: "row",
@@ -1327,7 +1327,7 @@ const styles = StyleSheet.create({
     minHeight: 64,
     paddingVertical: 12,
     paddingHorizontal: 16,
-    borderRadius: radius.md,
+    borderRadius: radius.card,
     borderWidth: 1,
   },
 });

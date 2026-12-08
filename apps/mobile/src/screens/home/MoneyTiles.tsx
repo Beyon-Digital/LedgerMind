@@ -22,6 +22,7 @@ import {
   PressableScale,
   haptic,
 } from "@finops/ui-native";
+import { radius } from "@finops/design-tokens";
 
 import { afterBook } from "../../lib/after-book";
 import { usePrimaryBook } from "../../lib/finance";
@@ -280,7 +281,7 @@ const styles = StyleSheet.create({
   cell: { width: "50%", padding: 6 },
   tile: {
     minHeight: 170,
-    borderRadius: 28,
+    borderRadius: radius.card,
     overflow: "hidden",
     padding: 16,
     gap: 10,

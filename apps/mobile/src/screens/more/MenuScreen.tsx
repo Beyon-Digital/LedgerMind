@@ -7,7 +7,7 @@ import { useRouter } from "expo-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { financeV2Api } from "@finops/api-client";
-import { motion, type AreaName } from "@finops/design-tokens";
+import { motion, type AreaName, radius } from "@finops/design-tokens";
 import {
   AreaFill,
   AreaTile,
@@ -184,7 +184,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 14,
     padding: 18,
-    borderRadius: 28,
+    borderRadius: radius.card,
     overflow: "hidden",
   },
   initial: {

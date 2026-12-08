@@ -1,5 +1,6 @@
-//! "+ New": the web's groups, with the person's three most used first, each a
-//! large icon in its area's colour. A row the role may not use is not offered.
+//! "+ New": the web's groups, with the person's three most used first, as rows
+//! with an icon in the area's colour beside the name. A row the role may not
+//! use is not offered.
 
 import React, { useEffect, useState } from "react";
 import { StyleSheet, View } from "react-native";
@@ -35,7 +36,7 @@ export function NewMenu({
   const denied = useDeniedOperations();
   const [usage, setUsage] = useState<NewUsage>({});
 
-  // Read when the menu opens, so no tile moves under the finger.
+  // Read when the menu opens, so no row moves under the finger.
   useEffect(() => {
     let live = true;
     void readNewUsage(tenant).then((read) => {
@@ -76,29 +77,25 @@ export function NewMenu({
             >
               {group.label}
             </NText>
-            <View style={styles.grid}>
-              {group.items.map((entry) => (
-                <View key={entry.id} style={styles.cell}>
-                  <PressableScale
-                    testID={`${group.id}-${entry.id}`}
-                    accessibilityRole="button"
-                    accessibilityLabel={entry.label}
-                    onPress={() => open(entry)}
-                    style={styles.tile}
-                  >
-                    <AreaTile name={entry.icon} area={entry.area} />
-                    <NText
-                      variant="caption"
-                      color={colors.textPrimary}
-                      numberOfLines={2}
-                      style={styles.label}
-                    >
-                      {entry.label}
-                    </NText>
-                  </PressableScale>
-                </View>
-              ))}
-            </View>
+            {group.items.map((entry) => (
+              <PressableScale
+                key={entry.id}
+                testID={`${group.id}-${entry.id}`}
+                accessibilityRole="button"
+                accessibilityLabel={entry.label}
+                onPress={() => open(entry)}
+                style={styles.row}
+              >
+                <AreaTile name={entry.icon} area={entry.area} size={44} />
+                <NText
+                  variant="body"
+                  color={colors.textPrimary}
+                  style={styles.label}
+                >
+                  {entry.label}
+                </NText>
+              </PressableScale>
+            ))}
           </Card>
         ))}
     </View>
@@ -107,9 +104,13 @@ export function NewMenu({
 
 const styles = StyleSheet.create({
   groups: { gap: 14 },
-  heading: { marginBottom: 12 },
-  grid: { flexDirection: "row", flexWrap: "wrap", rowGap: 16 },
-  cell: { width: "25%", alignItems: "center" },
-  tile: { alignItems: "center", gap: 8, paddingHorizontal: 2 },
-  label: { textAlign: "center", fontWeight: "600" },
+  heading: { marginBottom: 6 },
+  row: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 14,
+    minHeight: 56,
+    paddingVertical: 6,
+  },
+  label: { flex: 1, fontWeight: "600" },
 });
