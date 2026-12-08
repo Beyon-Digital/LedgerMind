@@ -32,4 +32,7 @@ export const motion = {
   pressScale: { control: 0.96, row: 0.99 },
   /** Delay between siblings arriving one after another, in ms. */
   stagger: 30,
+  /** Motion that runs on its own, for the signed-out welcome only: one turn of
+   * the orbit, the time each thing holds the spotlight, and its ring. In ms. */
+  ambient: { orbit: 48_000, step: 1_700, ripple: 1_300 },
 } as const;

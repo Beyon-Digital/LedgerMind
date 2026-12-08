@@ -24,6 +24,8 @@ Copy: sentence case, specific, no exclamation marks ("Item saved", not "Success!
 | `lively` | press release, switch thumb, inline check | errors, destructive confirms |
 | `celebrate` | success mark on a completion page | anything else |
 
+The signed-out welcome is the one exception: a first impression, so it may arrive with `lively` springs and keep a slow ambient motion (`motion.ambient`). Nothing else moves on its own, and with reduced motion it is a still picture.
+
 Effects (colour, opacity) use `--motion-ease-out` at 120 to 200ms.
 
 ## Peaks and quiet zones
