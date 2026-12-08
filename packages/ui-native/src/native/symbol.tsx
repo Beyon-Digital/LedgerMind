@@ -71,7 +71,7 @@ export const SYMBOLS: Partial<Record<IconName, Pair>> = {
   customers: { ios: "person.2", android: "group" },
   vendors: { ios: "storefront", android: "storefront" },
   users: { ios: "person.2", android: "group" },
-  inventory: { ios: "shippingbox", android: "inventory_2" },
+  inventory: { ios: "archivebox", android: "inventory_2" },
   package: { ios: "shippingbox", android: "package_2" },
   procurement: { ios: "cart", android: "shopping_cart" },
   projects: { ios: "folder", android: "work" },

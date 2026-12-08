@@ -176,6 +176,9 @@ export interface NButtonProps
   /** The action just finished: a drawn check replaces the label for a moment.
    * The caller clears it. */
   succeeded?: boolean;
+  /** For a label that is someone's own words (a chat's title): one line, cut
+   * short. Fixed labels wrap instead, so none loses words. */
+  oneLine?: boolean;
   style?: StyleProp<ViewStyle>;
   children: React.ReactNode;
 }
@@ -187,6 +190,7 @@ export function Button({
   block = false,
   loading = false,
   succeeded = false,
+  oneLine = false,
   disabled,
   style,
   children,
@@ -300,6 +304,7 @@ export function Button({
           <NText
             variant="label"
             color={isDisabled ? colors.textTertiary : p.fg}
+            numberOfLines={oneLine ? 1 : undefined}
             style={{
               includeFontPadding: false,
               flexShrink: 1,

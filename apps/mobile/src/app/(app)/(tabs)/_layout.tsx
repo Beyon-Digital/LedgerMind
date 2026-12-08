@@ -31,7 +31,8 @@ export default function TabsLayout(): React.JSX.Element {
         shadowColor={colors.borderDefault}
         disableIndicator
         labelVisibilityMode="unlabeled"
-        minimizeBehavior="onScrollDown"
+        // The bar stays put: shrunk to one button it hid "+" and covered rows.
+        minimizeBehavior="never"
       >
         <NativeTabs.Trigger name="home" accessibilityLabel="Home">
           <NativeTabs.Trigger.Icon

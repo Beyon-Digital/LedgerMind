@@ -58,7 +58,15 @@ export function NativeRow({
   return (
     <ListItem
       onPress={onPress}
-      supportingText={subtitle}
+      // Styled here: the library's own secondary colour comes out as the
+      // headline's on iOS, leaving the two lines looking the same.
+      supportingText={
+        subtitle ? (
+          <Text textStyle={{ color: colors.textSecondary, fontSize: 15 }}>
+            {subtitle}
+          </Text>
+        ) : undefined
+      }
       trailing={trailing}
       testID={testID}
     >
