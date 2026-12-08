@@ -1,4 +1,5 @@
-// The approval window, bundled with the app (never served by the runtime).
+// The shell's own pages (the approval window and the splash screen), bundled
+// with the app and never served by the runtime.
 import { build } from 'esbuild';
 import { cp, mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +14,13 @@ await build({
   outdir: out,
   bundle: true,
   format: 'iife',
+  target: ['safari17', 'chrome120'],
+  logLevel: 'warning',
+});
+await build({
+  entryPoints: [`${root}/splash-ui/style.css`],
+  outfile: `${root}/src-tauri/ui/splash.css`,
+  bundle: true,
   target: ['safari17', 'chrome120'],
   logLevel: 'warning',
 });

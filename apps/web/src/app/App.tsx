@@ -30,7 +30,9 @@ export function App(): React.JSX.Element {
   const token = useSyncExternalStore(subscribeSession, readAccessToken, () => null);
   const appRoute = path.startsWith("/app");
   if (path === "/auth/callback") return <AuthCallback />;
-  if (!appRoute) return <Marketing />;
+  // The desktop app opens on the site root. It has no public site: go to the
+  // workspace, which shows sign-in when there is no session.
+  if (!appRoute) return isLocalRuntime() ? <Redirect to="/app/home" /> : <Marketing />;
   // Shell-less auth surfaces — reachable only while signed out.
   if (!token) {
     if (path === "/app/sign-in") return <SignInPage />;

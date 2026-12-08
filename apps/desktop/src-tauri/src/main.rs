@@ -1,9 +1,10 @@
 //! LedgerMind desktop shell.
 //!
 //! The main window is a thin webview over the local runtime: on startup we
-//! spawn the bundled `ledgermind-local` sidecar (embedded Postgres + media
-//! vault + API + SPA), wait for its `<data>/server.json` discovery file, then
-//! open the main window on the loopback origin. The SPA mints its own session
+//! show the [`splash`] screen, spawn the bundled `ledgermind-local` sidecar
+//! (embedded Postgres + media vault + API + SPA), wait for its
+//! `<data>/server.json` discovery file, then open the main window on the
+//! loopback origin. The SPA mints its own session
 //! token; an initialization script adds this launch's secret to that one
 //! request (ADR-0016 §6). The main window is granted no IPC.
 //!
@@ -27,11 +28,12 @@ use std::{
 
 use tauri::{
     menu::{Menu, MenuItem, Submenu},
-    Manager, RunEvent, WebviewUrl, WebviewWindowBuilder,
+    Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 
 mod agent;
 mod sidecar_path;
+mod splash;
 
 const OPEN_COPILOT: &str = "open-copilot";
 
@@ -196,8 +198,10 @@ fn show_failure(app: &tauri::AppHandle, message: &str) {
         .inner_size(720.0, 420.0)
         .initialization_script(script)
         .build();
-    if let Err(error) = built {
-        eprintln!("{message} (and no window could show it: {error})");
+    match built {
+        // Only once there is another window: closing the last one quits.
+        Ok(_) => splash::close(app),
+        Err(error) => eprintln!("{message} (and no window could show it: {error})"),
     }
 }
 
@@ -225,12 +229,13 @@ fn session_script(origin: &str, secret: &str) -> String {
 
 fn open_main(app: &tauri::AppHandle, origin: &str, secret: &str) -> Result<(), String> {
     let url: tauri::Url = origin.parse().map_err(|e| format!("bad origin: {e}"))?;
-    WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
         .title("LedgerMind")
         .inner_size(1320.0, 860.0)
         .min_inner_size(960.0, 640.0)
         .center()
-        .initialization_script(session_script(origin, secret))
+        .initialization_script(session_script(origin, secret));
+    splash::hold(window, origin)
         .build()
         .map(|_| ())
         .map_err(|e| format!("open the main window: {e}"))
@@ -427,6 +432,14 @@ fn main() {
             agent::agent_pick_folder,
             agent::agent_pick_import,
         ])
+        .on_window_event(|window, event| {
+            // Closing the splash screen means "never mind": quit.
+            if window.label() == splash::LABEL
+                && matches!(event, WindowEvent::CloseRequested { .. })
+            {
+                window.app_handle().exit(0);
+            }
+        })
         .menu(build_menu)
         .on_menu_event(|app, event| {
             if event.id().as_ref() == OPEN_COPILOT {
@@ -435,6 +448,9 @@ fn main() {
         })
         .setup(|app| {
             let handle = app.handle();
+            if let Err(error) = splash::open(handle) {
+                eprintln!("could not open the splash screen: {error}");
+            }
             let data_dir = data_directory(handle);
             std::fs::create_dir_all(&data_dir).ok();
             let secret = new_secret()?;

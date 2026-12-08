@@ -79,3 +79,33 @@ describe("reactive session boundary", () => {
     expect(screen.getByText("Session sign-in gate")).toBeVisible();
   });
 });
+
+describe("the desktop app has no public site", () => {
+  beforeEach(() => window.history.replaceState({}, "", "/"));
+  afterEach(() => {
+    delete window.__LEDGERMIND_CONFIG__;
+  });
+
+  it("opens straight into the workspace when there is a session", () => {
+    window.__LEDGERMIND_CONFIG__ = { local: true, desktop: true };
+    render(<App />);
+    expect(screen.getByTestId("private-shell")).toBeVisible();
+    expect(screen.queryByText("Public site")).not.toBeInTheDocument();
+    expect(window.location.pathname).toBe("/app/home");
+  });
+
+  it("opens on the sign-in screen when there is none", () => {
+    window.__LEDGERMIND_CONFIG__ = { local: true, desktop: true };
+    session.token = null;
+    render(<App />);
+    expect(screen.getByText("Session sign-in gate")).toBeVisible();
+    expect(screen.queryByText("Public site")).not.toBeInTheDocument();
+    expect(window.location.pathname).toBe("/app/home");
+  });
+
+  it("keeps the public site on the hosted web app", () => {
+    render(<App />);
+    expect(screen.getByText("Public site")).toBeVisible();
+    expect(window.location.pathname).toBe("/");
+  });
+});

@@ -15,9 +15,11 @@ apps/desktop/
     tauri.conf.json       bundle config (sidecar + web resources)
     tauri.linux.conf.json PostgreSQL runtime dependencies and AppImage libraries
     src/main.rs           spawn sidecar → wait for server.json → navigate window
-    ui/index.html         static loading surface (frontendDist placeholder)
+    src/splash.rs         splash screen until the web app has drawn its first screen
+    ui/index.html         the splash screen's page (also under the failure message)
   src-tauri/src/agent.rs  agent host process + the "Copilot on this computer" window
   agent-ui/               that window (bundled; the only webview with IPC)
+  splash-ui/              splash styles (built into src-tauri/ui/ beside index.html)
 packages/agent-host/      Node sidecar: files, terminal, agent-browser, screen, imports
 apps/core/
   src/local/              loopback runtime (embedded PG, session, SPA, /mcp)
