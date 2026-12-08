@@ -1,4 +1,6 @@
 export { iconGlyphs } from "./glyphs";
+export { ledgerGlyphs } from "./ledger-glyphs";
+export type { LedgerGlyph, LedgerGlyphName } from "./ledger-glyphs";
 export type { Glyph, GlyphVector } from "./glyphs";
 
 export const iconNames = [

@@ -101,6 +101,7 @@ export type {
 
 export { Illustration, type IllustrationProps } from "./illustration";
 export type { IllustrationName } from "@finops/icons";
+export { AreaFill, AreaTile, LedgerIcon } from "./ledger-icon";
 export { MonthBars, ProgressRing, SplitBar } from "./charts";
 export type { MonthBar, SplitSegment, SplitTone } from "./charts";
 export * from "./native";

@@ -16,6 +16,17 @@ visual, enjoyable and worth coming back to through the day.
 - **A streak** counts days in a row the ring was closed. It is kept on the device.
 - Peaks on Home may be larger and bouncier than elsewhere (`lively`, `celebrate`).
 
+## Bolder, 9 December 2026
+
+The owner found the first pass lame. On the phone:
+
+- **Our own icons.** A two-tone set drawn for LedgerMind replaces the platform's
+  symbols and the shared glyphs, tab bar included.
+- **A colour per area** (`areas` in design tokens), used as gradients on icon tiles,
+  the Today hero and Home's four figure tiles. This replaces ADR-0012's single
+  accent and no-gradient rules for these surfaces; forms, tables and text stay as
+  they were.
+
 ## Limits that stay
 
 - Money figures never count up or tween. Chart marks may grow into place.
@@ -24,4 +35,4 @@ visual, enjoyable and worth coming back to through the day.
 - No points, badges, countdown pressure, shaming copy or nagging for a broken streak.
 - Forms, the journal, tables, settings and anything destructive stay plain.
 - Reduced motion shows the finished picture. Colour is never the only signal.
-- The one terracotta accent plus success and danger; no gradients or glow.
+- No glow, and status is never colour alone.

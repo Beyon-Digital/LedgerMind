@@ -50,21 +50,32 @@ describe("MenuScreen", () => {
     workspaceIn("US");
     mountScreen(<MenuScreen />);
     const headings = screen
-      .getAllByText(
-        /^(HOME|SALES|PURCHASES|BANKING|ITEMS|REPORTS|ACCOUNTING|TAX|CONTACTS|SETTINGS)$/,
-      )
+      .getAllByRole("header")
       .map((node) => node.props.children);
     expect(headings).toEqual([
-      "SALES",
-      "PURCHASES",
-      "BANKING",
-      "ITEMS",
-      "REPORTS",
-      "ACCOUNTING",
-      "TAX",
-      "CONTACTS",
-      "SETTINGS",
+      "Sales",
+      "Purchases",
+      "Banking",
+      "Items",
+      "Reports",
+      "Accounting",
+      "Tax",
+      "Contacts",
+      "Settings",
     ]);
+  });
+
+  it("finds a page by name, and switches workspace from the card", () => {
+    workspaceIn("US");
+    mountScreen(<MenuScreen />);
+    fireEvent.changeText(screen.getByLabelText("Find a page"), "bill");
+    expect(screen.getByRole("button", { name: "Bills" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Pay bills" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Invoices" })).toBeNull();
+    fireEvent.changeText(screen.getByLabelText("Find a page"), "zzz");
+    expect(screen.getByText("No page by that name")).toBeTruthy();
+    fireEvent.press(screen.getByRole("button", { name: "Switch workspace" }));
+    expect(mockPush).toHaveBeenCalledWith("/workspace");
   });
 
   it("leaves Email-in out where the mailbox is not set up", async () => {
@@ -81,6 +92,6 @@ describe("MenuScreen", () => {
     workspaceIn("IN");
     mountScreen(<MenuScreen />);
     expect(await screen.findByText("GST")).toBeTruthy();
-    expect(screen.queryByText("TAX")).toBeNull();
+    expect(screen.queryByText("Tax")).toBeNull();
   });
 });

@@ -6,6 +6,30 @@ import { NewSheet } from "../../../components/new-menu";
 import { useInboxState } from "../../../lib/inbox-hooks";
 import { countLabel, inboxTabName } from "../../../screens/tasks/unseen";
 
+/* Our own glyphs, rendered by `scripts/generate-tab-icons.mjs`. */
+const TAB_ICONS = {
+  home: {
+    default: require("../../../../assets/tab-icons/home.png"),
+    selected: require("../../../../assets/tab-icons/home-selected.png"),
+  },
+  inbox: {
+    default: require("../../../../assets/tab-icons/inbox.png"),
+    selected: require("../../../../assets/tab-icons/inbox-selected.png"),
+  },
+  new: {
+    default: require("../../../../assets/tab-icons/new.png"),
+    selected: require("../../../../assets/tab-icons/new-selected.png"),
+  },
+  ask: {
+    default: require("../../../../assets/tab-icons/ask.png"),
+    selected: require("../../../../assets/tab-icons/ask-selected.png"),
+  },
+  menu: {
+    default: require("../../../../assets/tab-icons/menu.png"),
+    selected: require("../../../../assets/tab-icons/menu-selected.png"),
+  },
+};
+
 /** The bottom bar — Home · Inbox · + · Copilot · Menu, the platform-native tab
  * bar (UITabBarController on iOS, Material bottom navigation on Android) so
  * system insets, touch feedback, badges and accessibility come free. Tabs are
@@ -35,20 +59,14 @@ export default function TabsLayout(): React.JSX.Element {
         minimizeBehavior="never"
       >
         <NativeTabs.Trigger name="home" accessibilityLabel="Home">
-          <NativeTabs.Trigger.Icon
-            sf={{ default: "house", selected: "house.fill" }}
-            md="home"
-          />
+          <NativeTabs.Trigger.Icon src={TAB_ICONS.home} />
           <NativeTabs.Trigger.Label hidden>Home</NativeTabs.Trigger.Label>
         </NativeTabs.Trigger>
         <NativeTabs.Trigger
           name="tasks"
           accessibilityLabel={inboxTabName(unseen)}
         >
-          <NativeTabs.Trigger.Icon
-            sf={{ default: "tray", selected: "tray.fill" }}
-            md="inbox"
-          />
+          <NativeTabs.Trigger.Icon src={TAB_ICONS.inbox} />
           <NativeTabs.Trigger.Label hidden>Inbox</NativeTabs.Trigger.Label>
           {/* A badge with a value shows even when `hidden`, so give it none. */}
           <NativeTabs.Trigger.Badge hidden={unseen === 0}>
@@ -61,24 +79,15 @@ export default function TabsLayout(): React.JSX.Element {
           disabled
           listeners={{ tabPress: () => setCreating(true) }}
         >
-          <NativeTabs.Trigger.Icon sf="plus.circle.fill" md="add_circle" />
+          <NativeTabs.Trigger.Icon src={TAB_ICONS.new} />
           <NativeTabs.Trigger.Label hidden>New</NativeTabs.Trigger.Label>
         </NativeTabs.Trigger>
         <NativeTabs.Trigger name="ask" accessibilityLabel="Copilot">
-          <NativeTabs.Trigger.Icon
-            sf={{ default: "bubble.left", selected: "bubble.left.fill" }}
-            md="chat_bubble"
-          />
+          <NativeTabs.Trigger.Icon src={TAB_ICONS.ask} />
           <NativeTabs.Trigger.Label hidden>Copilot</NativeTabs.Trigger.Label>
         </NativeTabs.Trigger>
         <NativeTabs.Trigger name="menu" accessibilityLabel="Menu">
-          <NativeTabs.Trigger.Icon
-            sf={{
-              default: "line.3.horizontal.circle",
-              selected: "line.3.horizontal.circle.fill",
-            }}
-            md="menu"
-          />
+          <NativeTabs.Trigger.Icon src={TAB_ICONS.menu} />
           <NativeTabs.Trigger.Label hidden>Menu</NativeTabs.Trigger.Label>
         </NativeTabs.Trigger>
       </NativeTabs>

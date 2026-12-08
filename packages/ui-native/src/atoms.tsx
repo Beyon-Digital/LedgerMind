@@ -16,6 +16,7 @@ import {
 } from "react-native";
 import Svg, { Path } from "react-native-svg";
 import { glyphFor, type IconName } from "@finops/icons";
+import { ledgerGlyphs, type LedgerGlyph } from "@finops/icons";
 import {
   radius as radiusTokens,
   sizing,
@@ -76,8 +77,35 @@ export function NIcon({
   style?: StyleProp<ViewStyle>;
 }): React.JSX.Element {
   const { colors } = useTheme();
-  const glyph = glyphFor(name);
   const resolved = color ?? colors.textSecondary;
+  // Our own two-tone drawing wins; a name not drawn keeps the shared glyph.
+  const own = (ledgerGlyphs as Partial<Record<string, LedgerGlyph>>)[name];
+  if (own)
+    return (
+      <Svg
+        width={size}
+        height={size}
+        viewBox="0 0 32 32"
+        style={style}
+        fill="none"
+      >
+        {own.soft ? (
+          <Path d={own.soft} fill={resolved} fillOpacity={filled ? 1 : 0.28} />
+        ) : null}
+        {own.line ? (
+          <Path
+            d={own.line}
+            stroke={resolved}
+            // Small icons need a heavier line to hold their shape.
+            strokeWidth={size < 20 ? 2.8 : 2.4}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        ) : null}
+        {own.solid ? <Path d={own.solid} fill={resolved} /> : null}
+      </Svg>
+    );
+  const glyph = glyphFor(name);
   return (
     <Svg
       width={size}

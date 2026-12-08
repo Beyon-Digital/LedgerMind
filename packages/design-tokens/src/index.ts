@@ -14,3 +14,5 @@ export { lightElevation, darkElevation } from "./elevation";
 export type { Shadow, ElevationToken } from "./elevation";
 export { motion } from "./motion";
 export { breakpoints } from "./breakpoints";
+export { areas } from "./areas";
+export type { AreaName } from "./areas";

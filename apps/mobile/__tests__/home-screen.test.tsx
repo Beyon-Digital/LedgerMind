@@ -145,7 +145,7 @@ function server(world: World = {}) {
 const mount = () => mountScreen(<HomeScreen />);
 
 describe("Home: Today", () => {
-  it("shows what is left, and each row opens where it is done", async () => {
+  it("shows only what is left, and each opens where it is done", async () => {
     server({ needs: [needItem()], needsCount: 3 });
     mount();
     fireEvent.press(await screen.findByLabelText("Inbox: 3 to decide"));
@@ -153,9 +153,8 @@ describe("Home: Today", () => {
     expect(screen.getByLabelText("Bank: 3 to review")).toBeTruthy();
     fireEvent.press(screen.getByLabelText("To collect: 2 overdue"));
     expect(mockPush).toHaveBeenLastCalledWith("/money/incoming");
-    expect(screen.getByLabelText("To pay: All clear")).toBeTruthy();
+    expect(screen.queryByLabelText(/^To pay:/)).toBeNull();
     expect(screen.getByLabelText("Today: 1 of 4 done")).toBeTruthy();
-    expect(screen.queryByText("All clear", { exact: true })).toBeTruthy();
   });
 
   it("closes the ring and starts a streak once everything is done", async () => {
@@ -189,44 +188,39 @@ describe("Home: Today", () => {
 });
 
 describe("Home: the dashboard", () => {
-  it("shows the cards in the fixed order with the server's exact money", async () => {
+  it("shows four tiles with the server's exact money, then cash and coming up", async () => {
     server();
     mount();
-    await screen.findByText("₹1,23,45,67,89,01,23,45,67,890.1234");
-    await screen.findByText("₹1,234.50");
+    await screen.findByLabelText(
+      "In the bank, ₹1,23,45,67,89,01,23,45,67,890.1234, 3 to review",
+    );
+    await screen.findByLabelText("Profit, ₹3,200.00, This month");
     // Owed in all: overdue plus not yet due.
-    await screen.findByText("₹1,434.50");
-    await screen.findByText("₹3,200.00");
+    await screen.findByLabelText("Owed to you, ₹1,434.50, ₹200.00 overdue");
+    await screen.findByLabelText("To pay, ₹900.25, None overdue");
     await screen.findByText("Nothing is due in the next 14 days");
     const titles = screen
       .getAllByText(
-        /^(Bank accounts|Money owed to you|Bills to pay|Profit this month|Cash in and out|Coming up)$/,
+        /^(In the bank|Profit|Owed to you|To pay|Cash in and out|Coming up)$/,
       )
       .map((node) => node.props.children);
     expect(titles).toEqual([
-      "Bank accounts",
-      "Money owed to you",
-      "Bills to pay",
-      "Profit this month",
+      "In the bank",
+      "Profit",
+      "Owed to you",
+      "To pay",
       "Cash in and out",
       "Coming up",
     ]);
-    // Once on the Today ring, once on the account itself.
-    expect(screen.getAllByText("3 to review")).toHaveLength(2);
-    expect(screen.getByLabelText("Overdue · 2 ₹200.00")).toBeTruthy();
-    expect(screen.getAllByText("₹900.25")).toHaveLength(2);
-    expect(screen.getByLabelText(/Nov 2026: profit ₹3,200\.00/)).toBeTruthy();
     // Done for you is in the Inbox now.
     expect(screen.queryByText("Done for you")).toBeNull();
   });
 
-  it("opens the lines to review from the bank account", async () => {
+  it("opens the lines to review from the bank tile", async () => {
     server();
     mount();
-    fireEvent.press(await screen.findByText("HDFC Current"));
-    expect(mockPush).toHaveBeenLastCalledWith(
-      "/banking/review?bank_account_id=bank-1",
-    );
+    fireEvent.press(await screen.findByLabelText(/^In the bank, ₹/));
+    expect(mockPush).toHaveBeenLastCalledWith("/banking/review");
   });
 
   it("says each month of cash in and out in words, for the eye and the screen reader", async () => {
@@ -256,16 +250,17 @@ describe("Home: the dashboard", () => {
     await screen.findByText("No cash movement in the last 6 months");
   });
 
-  it("keeps the screen when a card's read fails, and retries that card alone", async () => {
+  it("keeps the screen when a read fails, and retries that tile alone", async () => {
     server();
     jest.mocked(bankAccountSummaries).mockRejectedValueOnce(new Error("404"));
     jest.mocked(cashFlowMonthly).mockRejectedValue(new Error("404"));
     mount();
-    await screen.findByText("Couldn’t load bank accounts.");
     await screen.findByText("Couldn’t load cash in and out.");
-    expect(await screen.findByText("₹1,234.50")).toBeTruthy();
-    fireEvent.press(screen.getByLabelText("Try again: Bank accounts"));
-    await screen.findByText("HDFC Current");
+    expect(
+      await screen.findByLabelText("Profit, ₹3,200.00, This month"),
+    ).toBeTruthy();
+    fireEvent.press(screen.getByLabelText(/^In the bank, —, Couldn’t load/));
+    await screen.findByLabelText(/^In the bank, ₹/);
   });
 });
 

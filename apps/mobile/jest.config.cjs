@@ -14,6 +14,7 @@ module.exports = {
     "/node_modules/@react-native/babel-preset/",
   ],
   moduleNameMapper: {
+    "/assets/tab-icons/.*\\.png$": "<rootDir>/test-support/image.js",
     "^@finops/ui-native$": "<rootDir>/../../packages/ui-native/src/index.ts",
     "^@finops/api-client$": "<rootDir>/../../packages/api-client/src/index.ts",
     "^@finops/design-tokens$":

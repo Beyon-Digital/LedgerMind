@@ -94,8 +94,13 @@ export function ProgressRing({
   size = 168,
   stroke = 18,
   label,
+  color,
+  track,
   children,
 }: {
+  /** Override the part colours, for a ring on a coloured ground. */
+  color?: string;
+  track?: string;
   done: number;
   total: number;
   size?: number;
@@ -123,8 +128,10 @@ export function ProgressRing({
             size={size}
             stroke={stroke}
             filled={index < done}
-            color={closed ? colors.positiveDefault : colors.accentDefault}
-            track={colors.borderDefault}
+            color={
+              color ?? (closed ? colors.positiveDefault : colors.accentDefault)
+            }
+            track={track ?? colors.borderDefault}
           />
         ))}
       </Svg>

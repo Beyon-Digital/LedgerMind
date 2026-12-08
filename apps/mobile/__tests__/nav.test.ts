@@ -78,7 +78,7 @@ describe("mobile nav (standard layout)", () => {
       ["Accounting", ["/accounting/accounts", "/journal", "/close", "/assets"]],
       ["Tax", ["/tax"]],
       ["Contacts", ["/contacts", "/sales/customers", "/purchases/vendors"]],
-      // Settings is last, with the web's tabs and the workspace switch.
+      // Settings is last, with the web's tabs. The workspace switch is the card on top.
       [
         "Settings",
         [
@@ -89,7 +89,6 @@ describe("mobile nav (standard layout)", () => {
           "/automations",
           "/settings/email-in",
           "/audit",
-          "/workspace",
         ],
       ],
     ]);

@@ -134,7 +134,6 @@ export const MENU_SECTIONS: MenuSection[] = [
       item("automations", "Automations", "automation", "/automations"),
       item("email-in", "Email-in", "mail", "/settings/email-in"),
       item("audit", "Audit log", "audit", "/audit"),
-      item("workspace", "Switch workspace", "arrow", "/workspace"),
     ],
   },
 ];
@@ -242,6 +241,7 @@ export const NEW_GROUPS: NewGroup[] = [
 
 /** Screens that name themselves but are in neither the bar nor the Menu. */
 const OTHER_SCREENS: MobileNavItem[] = [
+  item("workspace", "Switch workspace", "arrow", "/workspace"),
   item("history", "Chat history", "message", "/messages"),
   item("expense-new", "Expense", "expenses", "/purchases/expenses/new"),
   item("bill-new", "Bill", "money-out", "/purchases/bills/new"),

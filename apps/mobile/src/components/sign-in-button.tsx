@@ -13,9 +13,9 @@ import Animated, {
   withSpring,
   withTiming,
 } from "react-native-reanimated";
-import { SymbolView } from "expo-symbols";
 import { motion } from "@finops/design-tokens";
 import {
+  LedgerIcon,
   NText,
   PressableScale,
   haptic,
@@ -96,12 +96,7 @@ export function SignInButton({
           <ActivityIndicator color={ground} />
         ) : (
           <Animated.View style={arrow}>
-            <SymbolView
-              name={{ ios: "arrow.right", android: "arrow_forward" }}
-              size={26}
-              weight="bold"
-              tintColor={ground}
-            />
+            <LedgerIcon name="forward" size={28} color={ground} />
           </Animated.View>
         )}
       </View>
