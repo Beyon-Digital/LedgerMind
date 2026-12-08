@@ -3,7 +3,7 @@
 //! there is room for them.
 
 import { useRef } from "react";
-import { MoreHorizontal, type LucideIcon } from "lucide-react";
+import { MoreHorizontal, type LucideIcon } from "@finops/ui/icons";
 import {
   Button,
   DropdownMenu,

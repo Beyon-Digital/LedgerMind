@@ -2,7 +2,7 @@
 //! icons. Each keeps its name for screen readers. The open screen's icon fills
 //! and takes the accent; nothing is drawn behind it.
 
-import { Menu, Plus } from "lucide-react";
+import { Menu, Plus } from "@finops/ui/icons";
 import { Icon } from "@finops/ui";
 
 import { Link } from "../lib/router";

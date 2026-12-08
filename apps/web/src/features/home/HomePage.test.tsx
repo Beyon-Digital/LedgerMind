@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -93,6 +93,7 @@ const BOOKS = {
   invoices: [
     total("INR", "OVERDUE", 2, "0.0001"),
     total("INR", "AWAITING_PAYMENT", 1, "999999999999999.9999"),
+    total("USD", "AWAITING_PAYMENT", 1, "12.0000"),
     total("USD", "DRAFT", 1, "10.5000"),
     total("USD", "PAID", 4, "77.0000"),
   ],
@@ -104,83 +105,105 @@ const BOOKS = {
   ],
 };
 
-describe("Home cards", () => {
-  it("shows each card's amounts as the server's text, per currency", async () => {
+/** The one link a tile is. */
+const tile = (name: string) => within(section(name)).getByRole("link");
+
+describe("Home tiles", () => {
+  it("shows each tile's amounts as the server's text, per currency, never added across", async () => {
     renderHome(makeWorld(BOOKS));
-    const bank = section("Bank accounts");
+    const bank = section("In the bank");
     expect(
       await within(bank).findByText("₹9,99,99,99,99,99,99,99,99,99,99,999.9999"),
     ).toBeVisible();
-    expect(within(bank).getByRole("link", { name: "3 to review" })).toHaveAttribute(
-      "href",
-      "/app/money/bank/review?account=bank-1",
-    );
-    const owed = section("Money owed to you");
-    expect(await within(owed).findByText("₹99,99,99,99,99,99,999.9999")).toBeVisible();
-    expect(within(owed).getByText("$10.50")).toBeVisible();
-    expect(within(owed).getByText("₹0.0001")).toBeVisible();
-    // Owed in all, per currency, added exactly past fifteen digits.
-    expect(within(owed).getByText("₹1,00,00,00,00,00,00,000.00")).toBeVisible();
-    // Paid documents are not owed.
-    expect(within(owed).queryByText("$77.00")).not.toBeInTheDocument();
-    expect(within(owed).getByRole("link", { name: /^Overdue/ })).toHaveAttribute(
-      "href",
-      "/app/money/incoming?status=OVERDUE",
-    );
-    expect(within(owed).getByRole("link", { name: /^Not due yet/ })).toBeVisible();
-    expect(within(owed).getByRole("link", { name: "Money owed to you" })).toHaveAttribute(
-      "href",
-      "/app/money/incoming",
-    );
-    expect(within(owed).getByRole("link", { name: "New invoice" })).toHaveAttribute(
-      "href",
-      "/app/money/invoices/new",
-    );
-    const bills = section("Bills to pay");
-    // The one bill part, and the same figure again as the total owed.
-    expect((await within(bills).findAllByText("₹12,500.125")).length).toBeGreaterThan(0);
-    expect(within(bills).getByRole("link", { name: "New bill" })).toBeVisible();
+    expect(tile("In the bank")).toHaveAttribute("href", "/app/money/bank/review?account=bank-1");
+    expect(tile("In the bank")).toHaveTextContent("3 to review");
+    const owed = section("Owed to you");
+    // Overdue and not yet due in all, added exactly past fifteen digits.
+    expect(await within(owed).findByText("₹1,00,00,00,00,00,00,000.00")).toBeVisible();
+    expect(within(owed).getByText("₹0.0001 overdue")).toBeVisible();
+    // Another currency stands on its own line.
+    expect(within(owed).getByText("$12.00")).toBeVisible();
+    // Drafts and paid documents are not owed.
+    expect(owed).not.toHaveTextContent("$10.50");
+    expect(owed).not.toHaveTextContent("$77.00");
+    expect(tile("Owed to you")).toHaveAttribute("href", "/app/money/incoming");
+    const bills = section("To pay");
+    expect(await within(bills).findByText("₹12,500.125")).toBeVisible();
+    expect(bills).toHaveTextContent("None overdue");
+    expect(tile("To pay")).toHaveAttribute("href", "/app/money/bills");
     expect(screen.queryByRole("link", { name: /^View |^See all|^Reports$/ })).toBeNull();
   });
 
-  it("hangs a loss below the zero line, says loss, and marks only this month's label", async () => {
+  it("adds a currency's accounts exactly, and gives no total when a balance is unknown", async () => {
+    const account = BOOKS.accounts[0]!;
+    renderHome(
+      makeWorld({
+        accounts: [
+          { ...account, book_balance: "0.1000", to_review_count: 0 },
+          { ...account, bank_account_id: "bank-2", book_balance: "0.2000", to_review_count: 0 },
+          { ...account, bank_account_id: "bank-3", currency: "USD", book_balance: null },
+          { ...account, bank_account_id: "bank-4", currency: "USD", book_balance: "5.0000" },
+        ],
+      }),
+    );
+    const bank = section("In the bank");
+    expect(await within(bank).findByText("₹0.30")).toBeVisible();
+    expect(within(bank).getByText("USD —")).toBeVisible();
+    expect(bank).not.toHaveTextContent("$5.00");
+    expect(bank).toHaveTextContent("4 accounts · 6 to review");
+  });
+
+  it("never writes a zero or nothing for a read that has not answered", async () => {
     renderHome(makeWorld(BOOKS));
-    const profit = section("Profit this month");
-    expect(await within(profit).findByText("Net loss")).toBeVisible();
+    for (const name of ["In the bank", "Profit", "Owed to you", "To pay"]) {
+      expect(within(section(name)).getByRole("status")).toBeVisible();
+      expect(section(name)).not.toHaveTextContent(/₹|Nothing|No accounts|0/);
+    }
+    expect(await within(section("To pay")).findByText("₹12,500.125")).toBeVisible();
+  });
+
+  it("hangs a loss below the zero line, says loss, and draws only this month solid", async () => {
+    renderHome(makeWorld(BOOKS));
+    expect(await screen.findByRole("region", { name: "Loss" })).toBeVisible();
+    const profit = section("Loss");
     expect(within(profit).getByText("-₹12,500.125")).toBeVisible();
+    expect(tile("Loss")).toHaveAttribute("href", "/app/tools/reports");
     const chart = within(profit).getByRole("list", { name: "Net profit by month, INR" });
     const [october, november] = within(chart).getAllByRole("listitem");
     expect(october).toHaveTextContent("Oct 2026: net profit ₹250.00");
     expect(november).toHaveTextContent("Nov 2026: net loss -₹12,500.125");
-    expect(within(november!).getByText("loss")).toBeVisible();
-    expect(within(october!).queryByText("loss")).toBeNull();
-    const zero = (item: HTMLElement) => item.querySelector<HTMLElement>(".lm-profit-zero")!;
-    const bar = (item: HTMLElement) => item.querySelector<HTMLElement>("[data-sign]")!;
+    const month = (key: string) => profit.querySelector<HTMLElement>(`[data-month="${key}"]`)!;
+    const zero = (key: string) => month(key).querySelector<HTMLElement>(".lm-spark-zero")!;
+    const bar = (key: string) => month(key).querySelector<HTMLElement>("[data-sign]")!;
     // The loss starts at the zero line and goes down; the profit ends on it.
-    expect(bar(november!)).toHaveAttribute("data-sign", "loss");
-    expect(bar(november!).style.top).toBe(zero(november!).style.top);
-    expect(bar(october!)).toHaveAttribute("data-sign", "profit");
-    expect(bar(october!).style.top).toBe("");
-    expect(parseFloat(bar(october!).style.bottom)).toBeCloseTo(
-      100 - parseFloat(zero(october!).style.top),
+    expect(bar("2026-11")).toHaveAttribute("data-sign", "loss");
+    expect(bar("2026-11").style.top).toBe(zero("2026-11").style.top);
+    expect(bar("2026-10")).toHaveAttribute("data-sign", "profit");
+    expect(bar("2026-10").style.top).toBe("");
+    expect(parseFloat(bar("2026-10").style.bottom)).toBeCloseTo(
+      100 - parseFloat(zero("2026-10").style.top),
     );
     // 250 against 12,500.125: the picture keeps that proportion.
-    expect(parseFloat(bar(october!).style.height)).toBeLessThan(
-      parseFloat(bar(november!).style.height) / 40,
+    expect(parseFloat(bar("2026-10").style.height)).toBeLessThan(
+      parseFloat(bar("2026-11").style.height) / 40,
     );
-    expect(within(november!).getByText("Nov")).toHaveClass("font-semibold");
-    expect(within(october!).getByText("Oct")).not.toHaveClass("font-semibold");
+    expect(bar("2026-11")).toHaveClass("bg-on-area");
+    expect(bar("2026-10")).toHaveClass("bg-on-area-faint");
   });
 
-  it("keeps a failed card to itself, with a retry", async () => {
+  it("keeps a failed tile to itself, with a retry", async () => {
     const world = makeWorld({ ...BOOKS, fail: new Set(["banks"]) });
     renderHome(world);
-    const bank = section("Bank accounts");
+    const bank = section("In the bank");
     expect(await within(bank).findByRole("alert")).toHaveTextContent("Couldn’t load bank accounts");
-    expect((await within(section("Bills to pay")).findAllByText("₹12,500.125")).length).toBe(2);
+    expect(within(bank).queryByRole("link")).toBeNull();
+    expect(bank).not.toHaveTextContent(/₹|No accounts/);
+    expect(await within(section("To pay")).findByText("₹12,500.125")).toBeVisible();
     world.fail.clear();
     await userEvent.click(within(bank).getByRole("button", { name: "Try again" }));
-    expect(await within(bank).findByText("Current account")).toBeVisible();
+    expect(
+      await within(bank).findByText("₹9,99,99,99,99,99,99,99,99,99,99,999.9999"),
+    ).toBeVisible();
   });
 
   it("reads a month by keyboard or pointer, and offers the same figures as a table", async () => {
@@ -212,7 +235,7 @@ describe("Home cards", () => {
 });
 
 describe("Home", () => {
-  it("shows Today, the cards, cash and then Coming up, and repeats no Needs-you rows", async () => {
+  it("shows the four figures, cash and then Coming up, and repeats no Needs-you rows", async () => {
     renderHome(
       makeWorld({
         needs: [needItem()],
@@ -224,11 +247,10 @@ describe("Home", () => {
     await screen.findByText(/Bill VB-9/);
     const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
     expect(headings).toEqual([
-      "Today",
-      "Bank accounts",
-      "Money owed to you",
-      "Bills to pay",
-      "Profit this month",
+      "In the bank",
+      "Profit",
+      "Owed to you",
+      "To pay",
       "Cash in and out",
       "Coming up",
     ]);
@@ -239,7 +261,7 @@ describe("Home", () => {
 
   it("has no filled primary action: Copilot's entry is the shell's control", async () => {
     renderHome(makeWorld({ needs: [needItem()], coming: [comingItem()] }));
-    await screen.findByText("1 to decide");
+    await screen.findByRole("button", { name: /^Today: 3 of 4 done/ });
     await screen.findByText(/Bill VB-9/);
     const filled = Array.from(document.querySelectorAll("button, a")).filter((el) =>
       el.className.split(/\s+/).includes("bg-accent"),
@@ -256,7 +278,7 @@ describe("Home", () => {
     renderHome(world);
     expect(screen.getByRole("status", { name: "Loading bank accounts" })).toBeVisible();
     expect(screen.getByRole("status", { name: "Loading what is coming up" })).toBeVisible();
-    expect(await screen.findByText("1 to decide")).toBeVisible();
+    expect(await screen.findByRole("button", { name: /^Today: 3 of 4 done/ })).toBeVisible();
     expect(await within(section("Coming up")).findByRole("alert")).toHaveTextContent(
       /Couldn’t load what is coming up/,
     );
@@ -266,8 +288,17 @@ describe("Home", () => {
   });
 });
 
-const ring = () => within(section("Today")).getByRole("img");
-const checkRow = (name: RegExp) => within(section("Today")).getByRole("link", { name });
+const todayButton = () => screen.getByRole("button", { name: /^Today: / });
+const dialog = () => screen.getByRole("dialog", { name: "Today" });
+/** Opens Today without waiting, so reads still in flight can be seen. */
+const openToday = () => fireEvent.click(todayButton());
+const ring = () => within(dialog()).getByRole("img");
+const checkRow = (name: RegExp) => within(dialog()).getByRole("link", { name });
+const headline = () => within(dialog()).getByRole("status");
+const filledDays = () =>
+  within(within(dialog()).getByRole("list", { name: "Last seven days" }))
+    .getAllByRole("listitem")
+    .map((day) => day.getAttribute("data-clear") === "true");
 
 /** A workspace in use with nothing left to do. */
 const CLEAR = {
@@ -281,12 +312,18 @@ const yesterday = () => {
   return dayKey(date);
 };
 
-describe("Today ring", () => {
+describe("Today", () => {
   beforeEach(() => window.localStorage.clear());
 
-  it("names each check's state and opens the page that clears it", async () => {
+  it("is a header button until asked for, then names each check and its page", async () => {
     renderHome(makeWorld({ ...BOOKS, needs: [needItem()] }));
-    await waitFor(() => expect(ring()).toHaveAccessibleName("1 of 4 done"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() =>
+      expect(todayButton()).toHaveAccessibleName("Today: 1 of 4 done, 0 day streak"),
+    );
+    openToday();
+    expect(ring()).toHaveAccessibleName("1 of 4 done");
+    expect(headline()).toHaveTextContent("1 of 4 done");
     expect(checkRow(/^Inbox/)).toHaveTextContent("1 to decide");
     expect(checkRow(/^Inbox/)).toHaveAttribute("href", "/app/tasks");
     expect(checkRow(/^Bank/)).toHaveTextContent("3 to review");
@@ -294,7 +331,24 @@ describe("Today ring", () => {
     expect(checkRow(/^To collect/)).toHaveTextContent("2 overdue");
     expect(checkRow(/^To collect/)).toHaveAttribute("href", "/app/money/incoming?status=OVERDUE");
     expect(checkRow(/^To pay/)).toHaveTextContent("All clear");
-    expect(screen.queryByText(/streak/)).toBeNull();
+    expect(within(dialog()).getByText("0 days")).toBeVisible();
+    expect(filledDays()).toEqual([false, false, false, false, false, false, false]);
+  });
+
+  it("closes and goes to the page when a check is chosen, and returns focus on Escape", async () => {
+    renderHome(makeWorld(BOOKS));
+    await userEvent.click(todayButton());
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(todayButton()).toHaveFocus();
+    await userEvent.click(todayButton());
+    await userEvent.click(
+      await within(dialog()).findByRole("link", { name: /^To collect.*overdue/ }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(`${window.location.pathname}${window.location.search}`).toBe(
+      "/app/money/incoming?status=OVERDUE",
+    );
   });
 
   it("is not closed while a read is unanswered or failed", async () => {
@@ -304,36 +358,41 @@ describe("Today ring", () => {
       JSON.stringify({ days: 2, lastClear: yesterday() }),
     );
     renderHome(world);
+    openToday();
     // Before anything answers, nothing counts as done.
     expect(ring()).toHaveAccessibleName("0 of 4 done, 4 still checking");
     expect(checkRow(/^Inbox/)).toHaveTextContent("Checking");
     await waitFor(() => expect(ring()).toHaveAccessibleName("3 of 4 done, 1 couldn’t be checked"));
     expect(ring()).toHaveAttribute("data-closed", "false");
-    expect(within(section("Today")).getByText("Couldn’t load")).toBeVisible();
-    expect(screen.queryByText("All clear for today")).toBeNull();
+    expect(within(dialog()).getByText("Couldn’t load")).toBeVisible();
+    expect(headline()).not.toHaveTextContent("All clear");
     // Yesterday's streak still stands, and today is not added to it.
-    expect(within(section("Today")).getByText("2-day streak")).toBeVisible();
+    expect(within(dialog()).getByText("2 days")).toBeVisible();
+    expect(filledDays()).toEqual([false, false, false, false, true, true, false]);
     world.fail.clear();
-    await userEvent.click(
-      within(section("Today")).getByRole("button", { name: "Try again: To pay" }),
-    );
-    expect(await screen.findByText("All clear for today")).toBeVisible();
-    expect(await within(section("Today")).findByText("3-day streak")).toBeVisible();
+    await userEvent.click(within(dialog()).getByRole("button", { name: "Try again: To pay" }));
+    await waitFor(() => expect(headline()).toHaveTextContent("All clear"));
+    expect(await within(dialog()).findByText("3 days")).toBeVisible();
+    expect(filledDays()).toEqual([false, false, false, false, true, true, true]);
   });
 
-  it("closes when all four are clear, in place of the rows, and keeps the streak", async () => {
+  it("keeps the streak while Home is open, without Today being opened", async () => {
     renderHome(makeWorld(CLEAR));
-    expect(await screen.findByText("All clear for today")).toBeVisible();
-    expect(ring()).toHaveAccessibleName("4 of 4 done");
-    expect(ring()).toHaveAttribute("data-closed", "true");
-    expect(within(section("Today")).queryByRole("list")).toBeNull();
-    expect(await within(section("Today")).findByText("1-day streak")).toBeVisible();
+    await waitFor(() =>
+      expect(todayButton()).toHaveAccessibleName("Today: 4 of 4 done, 1 day streak"),
+    );
+    expect(todayButton()).toHaveTextContent("1");
     await waitFor(() =>
       expect(JSON.parse(window.localStorage.getItem(streakKey("default"))!)).toEqual({
         days: 1,
         lastClear: dayKey(new Date()),
       }),
     );
+    openToday();
+    expect(headline()).toHaveTextContent("All clear");
+    expect(ring()).toHaveAccessibleName("4 of 4 done");
+    expect(ring()).toHaveAttribute("data-closed", "true");
+    expect(within(dialog()).getByText("1 day")).toBeVisible();
   });
 
   it("earns no streak in a workspace with nothing in it", async () => {
@@ -342,13 +401,14 @@ describe("Today ring", () => {
         accounts: [{ ...BOOKS.accounts[0]!, book_balance: "0.0000", to_review_count: 0 }],
       }),
     );
-    expect(await screen.findByText("All clear for today")).toBeVisible();
+    await waitFor(() =>
+      expect(todayButton()).toHaveAccessibleName("Today: 4 of 4 done, 0 day streak"),
+    );
     await waitFor(() => expect(client.isFetching()).toBe(0));
-    expect(screen.queryByText(/streak/)).toBeNull();
     expect(window.localStorage.getItem(streakKey("default"))).toBeNull();
   });
 
-  it("still shows the ring when the device will not keep anything", async () => {
+  it("still shows Today when the device will not keep anything", async () => {
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
       throw new Error("blocked");
     });
@@ -356,7 +416,8 @@ describe("Today ring", () => {
       throw new Error("blocked");
     });
     renderHome(makeWorld(CLEAR));
-    expect(await screen.findByText("All clear for today")).toBeVisible();
+    openToday();
+    await waitFor(() => expect(headline()).toHaveTextContent("All clear"));
   });
 });
 

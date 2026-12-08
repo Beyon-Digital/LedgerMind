@@ -2,7 +2,7 @@
 //! rest behind it. Closed content stays mounted, so a half-filled form survives.
 
 import { useId } from "react";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight } from "@finops/ui/icons";
 import type { IconName } from "@finops/icons";
 import { IconChip } from "@finops/ui/primitives";
 

@@ -5,7 +5,7 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChartColumn, Table2 } from "lucide-react";
+import { ChartColumn, Table2 } from "@finops/ui/icons";
 import { formatAmount, isMoneyString, scaledMoney } from "@finops/api-client";
 import { Button, EmptyState, InlineError, SectionTitle, Skeleton } from "@finops/ui/primitives";
 

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ListChecks, Plus, Upload, X } from "lucide-react";
+import { ListChecks, Plus, Upload, X } from "@finops/ui/icons";
 
 import {
   Button,

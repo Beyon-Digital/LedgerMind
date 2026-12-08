@@ -1,6 +1,6 @@
 import { PageHeader } from "@finops/ui";
 import { Button, Tabs, TabsContent, TabsList, TabsTrigger } from "@finops/ui/primitives";
-import { ClipboardCheck, Paperclip } from "lucide-react";
+import { ClipboardCheck, Paperclip } from "@finops/ui/icons";
 
 import { useHandToCopilot } from "../../app/copilot-context";
 import { HeaderAction } from "../../app/HeaderAction";

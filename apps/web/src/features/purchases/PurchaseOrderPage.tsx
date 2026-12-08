@@ -6,7 +6,7 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Ban, Check, FilePlus, PackagePlus, Send, Undo2, X } from "lucide-react";
+import { Ban, Check, FilePlus, PackagePlus, Send, Undo2, X } from "@finops/ui/icons";
 import { PageHeader } from "@finops/ui";
 import type { IconName } from "@finops/icons";
 import {

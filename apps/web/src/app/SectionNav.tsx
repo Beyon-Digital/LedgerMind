@@ -3,15 +3,15 @@
 //! phone's Menu a section with pages opens in place, so any page is two taps.
 
 import { useState } from "react";
-import { ChevronDown } from "lucide-react";
-import { Icon } from "@finops/ui";
-import type { IconName } from "@finops/icons";
+import { ChevronDown } from "@finops/ui/icons";
+import type { AreaName } from "@finops/design-tokens";
+import { AreaTile } from "@finops/ui/primitives";
 
 import { Link } from "../lib/router";
-import type { Place, Section } from "./nav";
+import type { Place, Section, SectionId } from "./nav";
 
-/** A row: labels are full strength and icons quieter; the open screen is marked
- * by its fill and weight as well as the accent on its icon. */
+/** A row: its section's colour, then its name. The open screen is marked by the
+ * row's fill and weight. */
 export function rowClass(current: boolean, touch: boolean): string {
   return [
     "flex w-full shrink-0 items-center gap-3 rounded-md border-0 px-3 text-left text-sm text-text",
@@ -20,8 +20,24 @@ export function rowClass(current: boolean, touch: boolean): string {
   ].join(" ");
 }
 
-function RowIcon({ name, current }: { name: IconName; current: boolean }): React.JSX.Element {
-  return <Icon name={name} size={18} className={current ? "text-accent" : "text-text-2"} />;
+/** The colour of each place (ADR-0017). */
+const AREAS: Record<SectionId, AreaName> = {
+  home: "today",
+  sales: "sales",
+  purchases: "purchases",
+  banking: "banking",
+  items: "items",
+  reports: "reports",
+  accounting: "accounting",
+  tax: "tax",
+  contacts: "contacts",
+  copilot: "today",
+  inbox: "tax",
+  settings: "settings",
+};
+
+function RowIcon({ section, touch }: { section: Section; touch: boolean }): React.JSX.Element {
+  return <AreaTile icon={section.icon} area={AREAS[section.id]} size={touch ? "md" : "sm"} />;
 }
 
 export function NavLink({
@@ -50,8 +66,11 @@ export function NavLink({
       aria-current={current ? (marked ? "page" : "true") : undefined}
       className={rowClass(marked, touch)}
     >
-      <RowIcon name={section.icon} current={current} />
-      <span className="min-w-0 flex-1 truncate">{section.label}</span>
+      <RowIcon section={section} touch={touch} />
+      {/* Weight marks the open section even when one of its pages has the fill. */}
+      <span className={`min-w-0 flex-1 truncate${current ? " font-semibold" : ""}`}>
+        {section.label}
+      </span>
       {count > 0 ? (
         <>
           <span
@@ -83,7 +102,8 @@ function Pages({
       {section.pages.map((page) => {
         const current = place?.page?.href === page.href;
         return (
-          <li key={page.href} className="pl-8">
+          // Under the section's name, past its tile.
+          <li key={page.href} className={touch ? "pl-11" : "pl-9"}>
             <Link
               href={page.href}
               onClick={onNavigate}
@@ -146,8 +166,10 @@ export function SectionNav({
               className={rowClass(false, true)}
               onClick={() => setOpen(expanded ? null : section.id)}
             >
-              <RowIcon name={section.icon} current={current} />
-              <span className="min-w-0 flex-1 truncate">{section.label}</span>
+              <RowIcon section={section} touch />
+              <span className={`min-w-0 flex-1 truncate${current ? " font-semibold" : ""}`}>
+                {section.label}
+              </span>
               <ChevronDown
                 aria-hidden="true"
                 className={`size-4 stroke-icon text-text-2${expanded ? " rotate-180" : ""}`}

@@ -9,6 +9,7 @@
       "@finops/ui": ["../../packages/ui/src/index.ts"],
       "@finops/ui/ai-elements": ["../../packages/ui/src/ai-elements/index.ts"],
       "@finops/ui/primitives": ["../../packages/ui/src/primitives/index.ts"],
+      "@finops/ui/icons": ["../../packages/ui/src/icons.tsx"],
       "@finops/icons": ["../../packages/icons/src/index.ts"],
       "@finops/design-tokens": ["../../packages/design-tokens/src/index.ts"],
       "@finops/api-client": ["../../packages/api-client/src/index.ts"]

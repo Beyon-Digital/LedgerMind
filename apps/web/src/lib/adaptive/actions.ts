@@ -26,7 +26,7 @@ import {
   UserPlus,
   Wallet,
   type LucideIcon,
-} from "lucide-react";
+} from "@finops/ui/icons";
 
 import type { Facts, Visit } from "./store";
 

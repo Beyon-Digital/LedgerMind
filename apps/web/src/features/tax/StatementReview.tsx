@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Download, Search } from "lucide-react";
+import { Download, Search } from "@finops/ui/icons";
 import {
   parseStatement,
   reconcileStatement,

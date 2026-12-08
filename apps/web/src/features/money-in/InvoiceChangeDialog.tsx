@@ -5,7 +5,7 @@
 //! inline in words and keep the dialog open.
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { FilePenLine } from "lucide-react";
+import { FilePenLine } from "@finops/ui/icons";
 import * as React from "react";
 import type { IconName } from "@finops/icons";
 

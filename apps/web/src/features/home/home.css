@@ -14,11 +14,11 @@
   position: relative;
   display: grid;
   flex-shrink: 0;
-  width: 176px;
-  height: 176px;
+  width: 96px;
+  height: 96px;
 }
 
-.lm-ring svg {
+.lm-ring > svg {
   width: 100%;
   height: 100%;
 }
@@ -48,80 +48,36 @@
   justify-content: center;
 }
 
-/* --- What is owed: one split bar ------------------------------------------- */
+/* --- The tiles' small pictures --------------------------------------------- */
 
-.lm-split {
-  display: flex;
-  gap: 2px;
-  height: 20px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--surface-2);
-  animation: lm-grow-x var(--motion-spring-lively-dur) var(--motion-spring-lively) backwards;
-  transform-origin: left;
-}
-
-.lm-split-part {
-  flex-basis: 0;
-  min-width: 8px;
-}
-
-.lm-seg-overdue {
-  background: var(--danger);
-}
-
-.lm-seg-waiting {
-  background: var(--text);
-}
-
-.lm-seg-approval {
-  background: var(--border-strong);
-}
-
-.lm-seg-draft {
-  background: var(--surface);
-  box-shadow: inset 0 0 0 2px var(--border-strong);
-}
-
-/* --- Profit by month, around zero ------------------------------------------ */
-
-.lm-profit-plot {
-  position: relative;
-  display: block;
-  width: 100%;
-  height: 144px;
-  margin-bottom: 4px;
-}
-
-.lm-profit-zero {
+.lm-spark-zero {
   position: absolute;
   right: 0;
   left: 0;
   height: 1px;
-  background: var(--border-strong);
 }
 
-.lm-profit-bar {
+.lm-spark-bar {
   position: absolute;
   right: 0;
   left: 0;
-  width: 56%;
-  max-width: 40px;
   min-height: 2px;
-  margin: 0 auto;
   animation: lm-grow-y var(--motion-spring-lively-dur) var(--motion-spring-lively) backwards;
 }
 
-.lm-profit-profit {
-  border-radius: 8px 8px 0 0;
-  background: var(--accent);
+.lm-spark-profit {
+  border-radius: 3px 3px 0 0;
   transform-origin: bottom;
 }
 
-.lm-profit-loss {
-  border-radius: 0 0 8px 8px;
-  background: var(--danger);
+.lm-spark-loss {
+  border-radius: 0 0 3px 3px;
   transform-origin: top;
+}
+
+.lm-meter {
+  animation: lm-grow-x var(--motion-spring-lively-dur) var(--motion-spring-lively) backwards;
+  transform-origin: left;
 }
 
 /* --- Cash in and out: solid for money in, outlined for money out ----------- */
@@ -216,8 +172,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .lm-ring-arc[data-filled="true"],
-  .lm-split,
-  .lm-profit-bar,
+  .lm-meter,
+  .lm-spark-bar,
   .lm-cash-bar {
     animation: none;
   }

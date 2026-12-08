@@ -8,7 +8,7 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { LockOpen } from "lucide-react";
+import { LockOpen } from "@finops/ui/icons";
 import type { FiscalPeriodRead } from "@finops/api-client";
 
 import {

@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Upload } from "lucide-react";
+import { Upload } from "@finops/ui/icons";
 
 import { Button, Checkbox, PageHeader, Surface, Text } from "@finops/ui";
 import { ChoiceTiles, FilePicker } from "@finops/ui/primitives";

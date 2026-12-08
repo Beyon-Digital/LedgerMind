@@ -15,7 +15,7 @@ import {
   PackageOpen,
   Truck,
   type LucideIcon,
-} from "lucide-react";
+} from "@finops/ui/icons";
 import { DataCard } from "@finops/ui";
 import {
   Badge,

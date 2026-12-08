@@ -5,7 +5,7 @@
 //! `reads/commercial/get_party`, so the page shows exactly what is stored.
 
 import { useState } from "react";
-import { Pencil, Plus, RotateCcw } from "lucide-react";
+import { Pencil, Plus, RotateCcw } from "@finops/ui/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { PageHeader } from "@finops/ui";
 import type { IconName } from "@finops/icons";

@@ -16,7 +16,6 @@ const dot = (cx: number, cy: number, r: number) =>
 const paper = "M8 4h11l7 7v14a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Z";
 const fold = "M19 4v5a2 2 0 0 0 2 2h5";
 const slip = "M7 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v22l-3-2-3 2-3-2-3 2-3-2-3 2Z";
-const bag = "M7 11h18l-1.5 14a3 3 0 0 1-3 3h-9a3 3 0 0 1-3-3Z";
 
 export const ledgerGlyphs = {
   home: {
@@ -329,6 +328,56 @@ export const ledgerGlyphs = {
     line: "M16 3c1 6 9 8 9 17a9 9 0 0 1-18 0c0-4 2-7 4-9 0 3 1 4 3 5-1-5 0-9 2-13Z",
     solid: "M16 19c2 2 4 3 4 6a4 4 0 0 1-8 0c0-3 2-4 4-6Z",
   },
+  download: {
+    soft: rect(5, 18, 22, 10, 4),
+    line: "M5 19v5a4 4 0 0 0 4 4h14a4 4 0 0 0 4-4v-5M16 4v17M10 15l6 6 6-6",
+  },
+  edit: {
+    soft: "M21 5a3.5 3.5 0 0 1 6 5L12 25l-7 2 2-7Z",
+    line: "M21 5a3.5 3.5 0 0 1 6 5L12 25l-7 2 2-7ZM18 8l6 6",
+  },
+  trash: {
+    soft: "M8 10h16l-1.2 15a3 3 0 0 1-3 3h-7.6a3 3 0 0 1-3-3Z",
+    line: "M5 9h22M12 9V6a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v3M8 10l1.2 15a3 3 0 0 0 3 3h7.6a3 3 0 0 0 3-3L24 10M13 15v7M19 15v7",
+  },
+  undo: { line: "M11 6l-6 6 6 6M5 12h14a8 8 0 0 1 0 16h-6" },
+  ban: { soft: dot(16, 16, 12), line: dot(16, 16, 12) + "M7.5 7.5l17 17" },
+  cancel: {
+    soft: dot(16, 16, 12),
+    line: dot(16, 16, 12) + "M11.5 11.5l9 9M20.5 11.5l-9 9",
+  },
+  "file-plus": { soft: paper, line: paper + fold + "M15.5 15v9M11 19.5h9" },
+  "user-plus": {
+    soft: dot(12, 10, 5) + "M3 27a9 9 0 0 1 18 0Z",
+    line: dot(12, 10, 5) + "M3 27a9 9 0 0 1 18 0M25 9v10M20 14h10",
+  },
+  printer: {
+    soft: rect(4, 11, 24, 12, 4),
+    line:
+      "M9 11V4h14v7M9 23H7a3 3 0 0 1-3-3v-5a4 4 0 0 1 4-4h16a4 4 0 0 1 4 4v5a3 3 0 0 1-3 3h-2" +
+      rect(9, 19, 14, 9, 2),
+    solid: dot(23, 15.5, 1.6),
+  },
+  history: {
+    soft: dot(17, 16, 11),
+    line: "M6 12a11.5 11.5 0 1 1 0 8M5 5v7h7M17 10v6l4 3",
+  },
+  logout: {
+    soft: rect(4, 4, 13, 24, 4),
+    line: "M17 8V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v18a3 3 0 0 0 3 3h7a3 3 0 0 0 3-3v-1M12 16h16M22 10l6 6-6 6",
+  },
+  truck: {
+    soft: rect(3, 7, 17, 15, 3),
+    line: rect(3, 7, 17, 15, 3) + "M20 12h5l4 5v5h-3",
+    solid: dot(9, 24, 3) + dot(22, 24, 3),
+  },
+  archive: {
+    soft: "M6 11h20v13a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4Z",
+    line:
+      rect(4, 4, 24, 7, 2.5) +
+      "M6 11v13a4 4 0 0 0 4 4h12a4 4 0 0 0 4-4V11M16 15v8M12.5 19.5 16 23l3.5-3.5",
+  },
+  minus: { line: "M7 16h18" },
 } satisfies Record<string, LedgerGlyph>;
 
 export type LedgerGlyphName = keyof typeof ledgerGlyphs;

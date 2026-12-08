@@ -1,12 +1,11 @@
-//! The container every Home section shares: a heading that is itself the way to
-//! the full page, and the loading and failed-with-retry states.
+//! A section of Home: a heading that is itself the way to the full page, when
+//! there is one.
 
-import { ChevronRight } from "lucide-react";
+import { ChevronRight } from "@finops/ui/icons";
 import type { IconName } from "@finops/icons";
-import { Button, InlineError, SectionTitle, Skeleton } from "@finops/ui/primitives";
+import { SectionTitle } from "@finops/ui/primitives";
 
 import { Link } from "../../lib/router";
-import { queryError } from "../../lib/ui-hooks";
 
 export function Card({
   id,
@@ -42,44 +41,4 @@ export function Card({
       {children}
     </section>
   );
-}
-
-export interface ReadState {
-  isError: boolean;
-  isPending: boolean;
-  error: unknown;
-  refetch: () => unknown;
-}
-
-/** A read that has not answered shows a placeholder, never a zero. */
-export function CardBody({
-  query,
-  what,
-  children,
-}: {
-  query: ReadState;
-  what: string;
-  children: React.ReactNode;
-}): React.JSX.Element {
-  if (query.isError) {
-    return (
-      <InlineError
-        message={`Couldn’t load ${what}. ${queryError(query.error)}`}
-        action={
-          <Button size="compact" onClick={() => void query.refetch()}>
-            Try again
-          </Button>
-        }
-      />
-    );
-  }
-  if (query.isPending) {
-    return (
-      <div role="status" aria-label={`Loading ${what}`} className="flex flex-col gap-3">
-        <Skeleton className="h-6 w-full" />
-        <Skeleton className="h-12 w-full" />
-      </div>
-    );
-  }
-  return <>{children}</>;
 }

@@ -2,7 +2,7 @@
 //! ledger rows. An empty balance that is enforced shows an alert icon and says
 //! so in words, never colour alone.
 
-import { CircleAlert, Coins } from "lucide-react";
+import { CircleAlert, Coins } from "@finops/ui/icons";
 import { formatAmount } from "@finops/ui/ai-elements";
 import {
   Button,

@@ -3,7 +3,7 @@
 //! and "Save as PDF" is the browser's own destination. LedgerMind does not
 //! generate or store a PDF.
 
-import { Printer } from "lucide-react";
+import { Printer } from "@finops/ui/icons";
 import { Button } from "@finops/ui/primitives";
 
 import { HeaderAction } from "../../app/HeaderAction";

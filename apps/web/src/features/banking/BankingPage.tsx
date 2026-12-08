@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Upload } from "lucide-react";
+import { Upload } from "@finops/ui/icons";
 
 import { PageHeader } from "@finops/ui";
 import { HeaderAction } from "../../app/HeaderAction";

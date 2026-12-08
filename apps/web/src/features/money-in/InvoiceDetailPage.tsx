@@ -5,7 +5,7 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { FileCheck, Receipt } from "lucide-react";
+import { FileCheck, Receipt } from "@finops/ui/icons";
 
 import { ErrorState, PageHeader, RowSkeleton, Text } from "@finops/ui";
 

@@ -3,7 +3,7 @@
 //! the notice shown once a movement is done. Nothing here shows an id: a
 //! warehouse, a location and an account are picked and shown by name.
 
-import { X } from "lucide-react";
+import { X } from "@finops/ui/icons";
 import {
   Button,
   Dialog,

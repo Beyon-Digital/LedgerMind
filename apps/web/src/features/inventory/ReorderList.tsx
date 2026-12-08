@@ -6,7 +6,7 @@
 //! what to do. Rows stack below the page's own width, as columns above it.
 
 import { useState } from "react";
-import { CircleAlert, FilePlus, Plus } from "lucide-react";
+import { CircleAlert, FilePlus, Plus } from "@finops/ui/icons";
 import { Button, EmptyState, IconChip, InlineError, Skeleton } from "@finops/ui/primitives";
 
 import { navigate } from "../../lib/router";

@@ -8,7 +8,7 @@
 
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, X } from "lucide-react";
+import { Plus, X } from "@finops/ui/icons";
 import {
   Button,
   Dialog,

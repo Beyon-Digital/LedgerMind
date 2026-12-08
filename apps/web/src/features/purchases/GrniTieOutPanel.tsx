@@ -3,7 +3,7 @@
 //! plain statement of whether they agree. Money is exact text from the server;
 //! the difference is worked out in exact decimals.
 
-import { CircleAlert, CircleCheck } from "lucide-react";
+import { CircleAlert, CircleCheck } from "@finops/ui/icons";
 import type { IconName } from "@finops/icons";
 import { Button, EmptyState, InlineError, SectionTitle, Skeleton } from "@finops/ui/primitives";
 

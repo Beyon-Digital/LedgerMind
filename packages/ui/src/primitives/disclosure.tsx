@@ -1,4 +1,4 @@
-import { ChevronRight } from "lucide-react";
+import { ChevronRight } from "../icons";
 import { Collapsible } from "radix-ui";
 import * as React from "react";
 

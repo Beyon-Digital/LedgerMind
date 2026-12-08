@@ -4,7 +4,7 @@
 
 import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, ChevronRight, LogOut, Plus } from "lucide-react";
+import { ArrowLeft, ChevronRight, LogOut, Plus } from "@finops/ui/icons";
 import { Button, IconChip, InlineError, Skeleton } from "@finops/ui/primitives";
 
 import { accountingApi } from "../../lib/accounting-api";

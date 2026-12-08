@@ -5,7 +5,7 @@
 
 import { useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, MoreHorizontal } from "lucide-react";
+import { Check, MoreHorizontal } from "@finops/ui/icons";
 import { ApiError, commandIdempotencyKey, formatAmount, type JsonRecord } from "@finops/api-client";
 import { PageHeader } from "@finops/ui";
 import {

@@ -6,7 +6,7 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Archive, Ban, CircleCheck, FilePlus, Pencil, Truck } from "lucide-react";
+import { Archive, Ban, CircleCheck, FilePlus, Pencil, Truck } from "@finops/ui/icons";
 import { PageHeader } from "@finops/ui";
 import { Button, EmptyState, InlineError, SectionTitle, Skeleton } from "@finops/ui/primitives";
 

@@ -2,7 +2,7 @@
 //! reply as plain prose, tool calls as closed one-line steps.
 
 import type { KeyboardEvent } from "react";
-import { CircleAlert, CircleStop, FileText, Pencil, RotateCcw, Sparkle } from "lucide-react";
+import { CircleAlert, CircleStop, FileText, Pencil, RotateCcw, Sparkle } from "@finops/ui/icons";
 import {
   Attachment,
   AttachmentDescription,

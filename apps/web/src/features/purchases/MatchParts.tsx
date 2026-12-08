@@ -2,7 +2,7 @@
 //! and words, never colour alone) and the lines of a match with their variances.
 //! Quantities and money are exact text from the server; nothing here shows an id.
 
-import { CircleCheck, CircleX, Clock, type LucideIcon } from "lucide-react";
+import { CircleCheck, CircleX, Clock, type LucideIcon } from "@finops/ui/icons";
 import { Badge } from "@finops/ui/primitives";
 
 import { serverPercent } from "./matchModel";

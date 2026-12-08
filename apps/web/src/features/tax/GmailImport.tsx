@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Link2, Plus, RefreshCw, Search, X } from "lucide-react";
+import { Check, Link2, Plus, RefreshCw, Search, X } from "@finops/ui/icons";
 import {
   blankGstRecord,
   gmailApi,

@@ -1,4 +1,4 @@
-import { ChevronRight, SquarePen } from "lucide-react";
+import { ChevronRight, SquarePen } from "@finops/ui/icons";
 import { PageHeader } from "@finops/ui";
 import { Badge, Button, EmptyState, IconChip, InlineError, Skeleton } from "@finops/ui/primitives";
 

@@ -5,7 +5,7 @@
 //! from here. An accepted suggestion first shows what will happen.
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, MessageSquare } from "lucide-react";
+import { ArrowUpRight, MessageSquare } from "@finops/ui/icons";
 import { useEffect, useId, useRef, useState } from "react";
 import {
   decisionErrorText,

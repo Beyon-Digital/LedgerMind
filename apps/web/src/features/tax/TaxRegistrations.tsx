@@ -4,7 +4,7 @@
 
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, PowerOff, RefreshCw } from "lucide-react";
+import { Plus, PowerOff, RefreshCw } from "@finops/ui/icons";
 import {
   commandIdempotencyKey,
   taxV2Api,

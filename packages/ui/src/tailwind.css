@@ -19,6 +19,10 @@
     flex-shrink: 0;
     vertical-align: middle;
   }
+  /* A pressed toggle fills its drawing as well as taking the colour. */
+  svg.lm-glyph.fill-current .lm-glyph-soft {
+    fill-opacity: 1;
+  }
   :where(span:has(> svg.lucide:only-child)) {
     display: inline-flex;
     flex-shrink: 0;
@@ -51,10 +55,18 @@
   /* Modal scrim from the specification (rgb(0 0 0 / 0.4)). */
   --color-scrim: rgb(0 0 0 / 0.4);
 
-  /* Radius: 8 (controls, cards), 12 (modals, composer), full (avatars, badges). */
+  /* What sits on an area's colour (ADR-0017): white, and two see-through whites
+   * for a badge and for the faint part of a small picture. */
+  --color-on-area: #ffffff;
+  --color-on-area-soft: rgb(255 255 255 / 0.2);
+  --color-on-area-faint: rgb(255 255 255 / 0.4);
+
+  /* Radius: 8 (controls, cards), 12 (modals, composer), full (avatars, badges),
+   * 20 for the tiles on an area's colour. */
   --radius-*: initial;
   --radius-md: 8px;
   --radius-lg: 12px;
+  --radius-tile: 20px;
 
   /* Type scale. Weights are 400, 500 and 600 only. */
   --text-*: initial;
@@ -130,6 +142,63 @@
 /* A scrolling list inside a popover. */
 @utility max-h-list {
   max-height: min(320px, 50dvh);
+}
+
+/* One gradient per area of the business (ADR-0017), the same in light and dark.
+ * The values are `areas` in @finops/design-tokens; a test holds them equal.
+ * `area-shaded` darkens one enough for small white text. */
+@utility bg-area-sales {
+  background-image:
+    linear-gradient(var(--area-shade, transparent), var(--area-shade, transparent)),
+    linear-gradient(135deg, #f2763a, #d4491c);
+}
+@utility bg-area-purchases {
+  background-image:
+    linear-gradient(var(--area-shade, transparent), var(--area-shade, transparent)),
+    linear-gradient(135deg, #8f6cf0, #6543cc);
+}
+@utility bg-area-banking {
+  background-image:
+    linear-gradient(var(--area-shade, transparent), var(--area-shade, transparent)),
+    linear-gradient(135deg, #14a394, #087067);
+}
+@utility bg-area-items {
+  background-image:
+    linear-gradient(var(--area-shade, transparent), var(--area-shade, transparent)),
+    linear-gradient(135deg, #d48a06, #a86500);
+}
+@utility bg-area-reports {
+  background-image:
+    linear-gradient(var(--area-shade, transparent), var(--area-shade, transparent)),
+    linear-gradient(135deg, #3f7cf0, #2455c7);
+}
+@utility bg-area-accounting {
+  background-image:
+    linear-gradient(var(--area-shade, transparent), var(--area-shade, transparent)),
+    linear-gradient(135deg, #27a35c, #17713d);
+}
+@utility bg-area-tax {
+  background-image:
+    linear-gradient(var(--area-shade, transparent), var(--area-shade, transparent)),
+    linear-gradient(135deg, #e44a82, #b9235c);
+}
+@utility bg-area-contacts {
+  background-image:
+    linear-gradient(var(--area-shade, transparent), var(--area-shade, transparent)),
+    linear-gradient(135deg, #129bd6, #08709f);
+}
+@utility bg-area-settings {
+  background-image:
+    linear-gradient(var(--area-shade, transparent), var(--area-shade, transparent)),
+    linear-gradient(135deg, #6b7482, #474f5c);
+}
+@utility bg-area-today {
+  background-image:
+    linear-gradient(var(--area-shade, transparent), var(--area-shade, transparent)),
+    linear-gradient(135deg, #c95a2f, #5b2a63);
+}
+@utility area-shaded {
+  --area-shade: rgb(0 0 0 / 0.24);
 }
 
 /* Prose and reading widths from the specification. */

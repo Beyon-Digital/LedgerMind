@@ -30,12 +30,13 @@ function saveStreak(tenant: string, streak: Streak): void {
   }
 }
 
-/** The days in a row still standing, counting today once the ring is closed. */
-export function useStreak(tenant: string, closed: boolean): number {
+/** The streak still standing, counting today once the ring is closed: its days,
+ * and the record the week's dots are drawn from. */
+export function useStreak(tenant: string, closed: boolean): { days: number; record: Streak } {
   const today = dayKey(new Date());
-  const streak = recordDay(readStreak(tenant), today, closed);
+  const record = recordDay(readStreak(tenant), today, closed);
   useEffect(() => {
     if (closed) saveStreak(tenant, recordDay(readStreak(tenant), today, true));
   }, [tenant, today, closed]);
-  return liveStreak(streak, today);
+  return { days: liveStreak(record, today), record };
 }

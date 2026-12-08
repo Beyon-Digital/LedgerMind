@@ -5,7 +5,7 @@
 
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Paperclip } from "lucide-react";
+import { Paperclip } from "@finops/ui/icons";
 import {
   ApiError,
   commandIdempotencyKey,

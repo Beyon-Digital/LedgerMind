@@ -11,7 +11,7 @@ import {
   Paperclip,
   Plus,
   Square,
-} from "lucide-react";
+} from "@finops/ui/icons";
 import {
   Attachment,
   AttachmentDescription,

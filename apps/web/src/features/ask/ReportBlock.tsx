@@ -1,6 +1,6 @@
 //! A report the Copilot built: its chart above its table, in one quiet card.
 
-import { Download } from "lucide-react";
+import { Download } from "@finops/ui/icons";
 import { ReportChart, ReportTable, tableToCsv } from "@finops/ui/ai-elements";
 import { Button, Disclosure } from "@finops/ui/primitives";
 

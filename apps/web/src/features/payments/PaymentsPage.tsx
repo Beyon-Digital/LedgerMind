@@ -6,7 +6,7 @@
 //! `screen.payment-prepare/approve/release/sent/settled` hang off this page.
 
 import { useQuery } from "@tanstack/react-query";
-import { Plus } from "lucide-react";
+import { Plus } from "@finops/ui/icons";
 import { PageHeader, RowSkeleton, TaskRow } from "@finops/ui";
 import { SectionTitle } from "@finops/ui/primitives";
 

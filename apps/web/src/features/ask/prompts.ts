@@ -11,7 +11,7 @@ import {
   ListChecks,
   Sparkles,
   type LucideIcon,
-} from "lucide-react";
+} from "@finops/ui/icons";
 
 import { habitScore, SHOW_AT } from "../../lib/adaptive/rank";
 import type { Facts, Visit } from "../../lib/adaptive/store";

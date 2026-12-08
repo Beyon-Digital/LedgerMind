@@ -6,7 +6,7 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { PackagePlus, Truck } from "lucide-react";
+import { PackagePlus, Truck } from "@finops/ui/icons";
 import {
   Button,
   EmptyState,

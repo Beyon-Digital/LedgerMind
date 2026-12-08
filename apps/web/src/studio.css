@@ -79,16 +79,6 @@ textarea {
   margin-top: 10px;
   border-top: 1px solid var(--lm-border-default);
 }
-.lm-sidebar-foot .lm-workspace-button {
-  padding: 10px 8px;
-  background: var(--lm-surface-secondary);
-  border: 1px solid var(--lm-border-default);
-  border-radius: 8px;
-  margin-bottom: 7px;
-}
-.lm-sidebar-foot .lm-workspace-button strong {
-  font-size: 12px;
-}
 .lm-sidebar-foot .lm-navlink {
   font-size: 12px;
   padding-left: 9px;

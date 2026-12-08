@@ -1,7 +1,7 @@
 //! Pieces the delivery, return and invoice-delivery dialogs share: one quantity
 //! box for each line, a wrong entry named under its box once the form is sent.
 
-import { Undo2 } from "lucide-react";
+import { Undo2 } from "@finops/ui/icons";
 import { Button, Field, IconChip, Input } from "@finops/ui/primitives";
 
 import { parseDec } from "../inventory/decimal";
