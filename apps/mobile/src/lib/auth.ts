@@ -20,6 +20,16 @@ import { clearWorkspace } from "./workspace";
 WebBrowser.maybeCompleteAuthSession();
 
 const TOKEN_KEY = "ledgermind.access_token";
+const RENEWAL_KEY = "ledgermind.renewal";
+/** Renew this long before the access token runs out. */
+const RENEW_EARLY_MS = 60_000;
+
+/** What keeps a session going. Native only: the web export is a preview. */
+export interface Renewal {
+  refreshToken: string;
+  /** When the access token runs out (epoch ms); null when not stated. */
+  expiresAt: number | null;
+}
 
 // expo-secure-store has no web implementation; the web static export exists
 // for QA/preview only, so it falls back to localStorage there. Native targets
@@ -49,17 +59,70 @@ const store = {
 const RETURN_URL_SCHEME = "ledgermind";
 
 let cachedToken: string | null = null;
+let cachedRenewal: Renewal | null = null;
+let renewing: Promise<string | null> | null = null;
 let sessionVersion = 0;
 let restoreAllowed = true;
 let writes: Promise<void> = Promise.resolve();
 const listeners = new Set<() => void>();
 
-function writeSession(value: string | null): Promise<void> {
-  const write = writes
-    .catch(() => undefined)
-    .then(() => (value === null ? store.remove() : store.set(value)));
+/** Secure storage writes run one at a time, in the order asked. */
+function queue(work: () => Promise<void>): Promise<void> {
+  const write = writes.catch(() => undefined).then(work);
   writes = write;
   return write;
+}
+
+async function saveRenewal(renewal: Renewal | null): Promise<void> {
+  if (Platform.OS === "web") return;
+  if (renewal)
+    await SecureStore.setItemAsync(RENEWAL_KEY, JSON.stringify(renewal));
+  // A failed removal must not stop the sign-out or sign-in around it.
+  else
+    await Promise.resolve(SecureStore.deleteItemAsync(RENEWAL_KEY)).catch(
+      () => undefined,
+    );
+}
+
+async function loadRenewal(): Promise<Renewal | null> {
+  if (Platform.OS === "web") return null;
+  try {
+    const kept = JSON.parse(
+      (await SecureStore.getItemAsync(RENEWAL_KEY)) ?? "null",
+    ) as Partial<Renewal> | null;
+    return typeof kept?.refreshToken === "string"
+      ? {
+          refreshToken: kept.refreshToken,
+          expiresAt: typeof kept.expiresAt === "number" ? kept.expiresAt : null,
+        }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function renewalFrom(response: {
+  refreshToken?: string;
+  expiresIn?: number;
+}): Renewal | null {
+  if (!response.refreshToken) return null;
+  return {
+    refreshToken: response.refreshToken,
+    expiresAt:
+      typeof response.expiresIn === "number"
+        ? Date.now() + response.expiresIn * 1000
+        : null,
+  };
+}
+
+function writeSession(
+  value: string | null,
+  renewal: Renewal | null = null,
+): Promise<void> {
+  return queue(async () => {
+    await saveRenewal(renewal);
+    await (value === null ? store.remove() : store.set(value));
+  });
 }
 
 export function authSessionVersion(): number {
@@ -104,11 +167,15 @@ export async function restoreSession(): Promise<string | null> {
     // The secure envelope binds an existing bearer to its original endpoint.
     // Never obtain this endpoint from the editable AsyncStorage preference.
     setLocalServerUrl(server);
+    const renewal = token && !server ? await loadRenewal() : null;
+    if (version !== sessionVersion) return cachedToken;
     cachedToken = token;
+    cachedRenewal = renewal;
   } catch {
     if (version !== sessionVersion) return cachedToken;
     setLocalServerUrl(null);
     cachedToken = null;
+    cachedRenewal = null;
   }
   emit();
   return cachedToken;
@@ -120,16 +187,87 @@ export function readAccessToken(): string | null {
 
 /** Persist a token issued outside the OIDC exchange (the dev-auth
  * `/dev/token` email-code seam) — same slot + notify as `exchangeCode`. */
-export async function acceptToken(token: string): Promise<void> {
+export async function acceptToken(
+  token: string,
+  renewal: Renewal | null = null,
+): Promise<void> {
   const version = ++sessionVersion;
-  await writeSession(token);
+  await writeSession(token, renewal);
   if (version !== sessionVersion)
     throw new Error("Sign-in changed. Try again.");
   clearWorkspace();
   setLocalServerUrl(null);
   restoreAllowed = true;
   cachedToken = token;
+  cachedRenewal = renewal;
   emit();
+}
+
+/** The access token to send, renewed first when it is about to run out. */
+export async function freshAccessToken(): Promise<string | null> {
+  if (renewing) await renewing;
+  const expiresAt = cachedRenewal?.expiresAt;
+  if (expiresAt != null && Date.now() >= expiresAt - RENEW_EARLY_MS)
+    await renewSession();
+  return cachedToken;
+}
+
+/** Trade the refresh token for a new session; everyone asking at once shares
+ * one trade. Null when it cannot be done. */
+export function renewSession(): Promise<string | null> {
+  renewing ??= renew().finally(() => {
+    renewing = null;
+  });
+  return renewing;
+}
+
+/** A refresh token works once, so it is dropped before it is sent and never sent
+ * again after an unclear answer (as on web). */
+async function renew(): Promise<string | null> {
+  const renewal = cachedRenewal;
+  if (!renewal) return null;
+  const version = sessionVersion;
+  cachedRenewal = null;
+  try {
+    await queue(() => saveRenewal(null));
+    const config = runtimeConfig();
+    const next = await AuthSession.refreshAsync(
+      {
+        clientId: config.authClientId!,
+        refreshToken: renewal.refreshToken,
+        extraParams: config.authAudience
+          ? { resource: config.authAudience }
+          : {},
+      },
+      discovery(),
+    );
+    const replacement = renewalFrom(next);
+    if (!next.accessToken || !replacement) return null;
+    if (version !== sessionVersion) {
+      revoke(replacement.refreshToken);
+      return null;
+    }
+    await writeSession(next.accessToken, replacement);
+    if (version !== sessionVersion) return null;
+    cachedToken = next.accessToken;
+    cachedRenewal = replacement;
+    emit();
+    return cachedToken;
+  } catch {
+    return null;
+  }
+}
+
+/** Best effort: an unreachable server must not keep someone signed in. */
+function revoke(refreshToken: string): void {
+  void Promise.resolve()
+    .then(() =>
+      AuthSession.revokeAsync(
+        { token: refreshToken, clientId: runtimeConfig().authClientId! },
+        discovery(),
+      ),
+    )
+    .catch(() => undefined);
 }
 
 /** Keep endpoint and token together in SecureStore so restart cannot send
@@ -155,6 +293,7 @@ export async function acceptLocalPairingSession(
   clearWorkspace();
   setLocalServerUrl(endpoint);
   restoreAllowed = true;
+  cachedRenewal = null;
   cachedToken = session.token;
   emit();
 }
@@ -162,7 +301,9 @@ export async function acceptLocalPairingSession(
 export async function signOut(): Promise<void> {
   sessionVersion += 1;
   restoreAllowed = false;
+  const renewal = cachedRenewal;
   cachedToken = null;
+  cachedRenewal = null;
   setLocalServerUrl(null);
   clearWorkspace();
   emit();
@@ -171,6 +312,7 @@ export async function signOut(): Promise<void> {
   } catch {
     /* ignore */
   }
+  if (renewal) revoke(renewal.refreshToken);
 }
 
 const discovery = (): AuthSession.DiscoveryDocument => {
@@ -180,6 +322,7 @@ const discovery = (): AuthSession.DiscoveryDocument => {
   return {
     authorizationEndpoint: `${issuer}/oauth/authorize`,
     tokenEndpoint: `${issuer}/oauth/token`,
+    revocationEndpoint: `${issuer}/oauth/revoke`,
   };
 };
 
@@ -279,5 +422,5 @@ async function exchangeAndPersistCode(
     throw new Error(
       "The identity provider returned no session. Try signing in again.",
     );
-  await acceptToken(tokenResponse.accessToken);
+  await acceptToken(tokenResponse.accessToken, renewalFrom(tokenResponse));
 }

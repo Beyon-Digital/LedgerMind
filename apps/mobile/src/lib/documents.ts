@@ -4,7 +4,7 @@ import * as Sharing from "expo-sharing";
 import { documentContentType, documentFileExtension } from "@finops/api-client";
 
 import type { MediaObject } from "./api";
-import { readAccessToken } from "./auth";
+import { freshAccessToken } from "./auth";
 import { runtimeConfig } from "./config";
 import { activeTenantId } from "./workspace";
 
@@ -26,8 +26,8 @@ export async function pickDocument(): Promise<PickedDocument | null> {
   return { uri: asset.uri, name: asset.name, mimeType: asset.mimeType };
 }
 
-function authHeaders(): Record<string, string> {
-  const token = readAccessToken();
+async function authHeaders(): Promise<Record<string, string>> {
+  const token = await freshAccessToken();
   const tenant = activeTenantId();
   return {
     ...(token ? { authorization: `Bearer ${token}` } : {}),
@@ -47,7 +47,7 @@ export async function uploadDocument(
       httpMethod: "POST",
       uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
       headers: {
-        ...authHeaders(),
+        ...(await authHeaders()),
         "content-type": documentContentType(doc.name, doc.mimeType),
         "x-filename": doc.name,
       },
@@ -70,7 +70,7 @@ export async function shareDocument(object: MediaObject): Promise<void> {
   const download = await FileSystem.downloadAsync(
     `${runtimeConfig().apiBaseUrl}/api/v1/media/${encodeURIComponent(object.id)}/download`,
     `${FileSystem.cacheDirectory}${name}`,
-    { headers: authHeaders() },
+    { headers: await authHeaders() },
   );
   if (download.status >= 400) {
     throw new Error(`Download failed (${download.status})`);
@@ -94,7 +94,7 @@ export async function shareStoredDocument(mediaId: string): Promise<void> {
   const download = await FileSystem.downloadAsync(
     `${runtimeConfig().apiBaseUrl}/api/v1/media/${encodeURIComponent(mediaId)}/download`,
     cacheBase,
-    { headers: authHeaders() },
+    { headers: await authHeaders() },
   );
   if (download.status >= 400)
     throw new Error(`Original document could not load (${download.status}).`);

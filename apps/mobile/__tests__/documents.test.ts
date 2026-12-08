@@ -14,7 +14,9 @@ jest.mock("expo-sharing", () => ({
   isAvailableAsync: async () => true,
   shareAsync: (...args: unknown[]) => mockShare(...args),
 }));
-jest.mock("../src/lib/auth", () => ({ readAccessToken: () => "session" }));
+jest.mock("../src/lib/auth", () => ({
+  freshAccessToken: async () => "session",
+}));
 jest.mock("../src/lib/config", () => ({
   runtimeConfig: () => ({ apiBaseUrl: "https://finance.test" }),
 }));
