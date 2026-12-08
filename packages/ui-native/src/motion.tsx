@@ -178,7 +178,8 @@ export function PressableScale({
       : { transform: [{ scale: progress.value }] },
   );
 
-  const state: PressableStateCallbackType = { pressed };
+  // Cast: `@expo/ui` widens this type with a web-only `hovered`.
+  const state = { pressed } as PressableStateCallbackType;
   const resolvedStyle = typeof style === "function" ? style(state) : style;
   return (
     <AnimatedPressable

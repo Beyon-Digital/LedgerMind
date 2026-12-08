@@ -34,6 +34,10 @@ module.exports = {
     // tests get a settled-at-once stand-in and a recording no-op.
     "^react-native-reanimated$": "<rootDir>/test-support/reanimated-mock.tsx",
     "^expo-haptics$": "<rootDir>/test-support/haptics-mock.ts",
+    // Native controls and symbols need a device; tests get plain stand-ins.
+    "^@expo/ui(/(swift-ui|swift-ui/modifiers|community/segmented-control))?$":
+      "<rootDir>/test-support/expo-ui.tsx",
+    "^expo-symbols$": "<rootDir>/test-support/expo-symbols.tsx",
     "^react-test-renderer$": packageDirectory("react-test-renderer"),
   },
 };

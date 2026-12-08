@@ -1,22 +1,18 @@
 import React from "react";
 import {
+  Platform,
+  Pressable,
   ScrollView,
   StyleSheet,
   View,
   type ScrollViewProps,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useRouter } from "expo-router";
-import {
-  IconButton,
-  IconChip,
-  NIcon,
-  NText,
-  useTheme,
-} from "@finops/ui-native";
+import { Stack, useRouter } from "expo-router";
+import { NIcon, Symbol, useTheme } from "@finops/ui-native";
 import type { IconName } from "@finops/icons";
 
-import { DESTINATIONS, navEntryFor } from "../lib/nav";
+import { DESTINATIONS } from "../lib/nav";
 
 /** LM mark — accent tile + ledger bar glyph, mirroring the web LogoMark. */
 export function LogoMark({ size = 22 }: { size?: number }): React.JSX.Element {
@@ -46,83 +42,32 @@ export interface HeaderAction {
   onPress: () => void;
 }
 
-/** The context bar: Back on every sub screen, the screen's picture and name, and
- * the page's actions as icons. Settings and the workspace switch live in the
- * Menu tab. A screen outside the nav catalog keeps the LM mark. */
-export function TopBar({
-  title,
-  route,
-  headerAction,
-  headerActions,
-}: {
-  title: string;
-  /** The screen's own route, which names its entry in the nav catalog. */
-  route?: string;
-  headerAction?: HeaderAction;
-  headerActions?: HeaderAction[];
-}): React.JSX.Element {
+/** One header action: a platform symbol in a 44pt target, named for assistive
+ * technology since it has no text. */
+function HeaderButton({
+  icon,
+  label,
+  onPress,
+}: HeaderAction): React.JSX.Element {
   const { colors } = useTheme();
-  const insets = useSafeAreaInsets();
-  const router = useRouter();
-  const screenIcon = route ? navEntryFor(route)?.icon : undefined;
-  const tabRoot = DESTINATIONS.some((d) => d.route === route);
-  const canBack = router.canGoBack();
-  const actions = [
-    ...(headerActions ?? []),
-    ...(headerAction ? [headerAction] : []),
-  ];
   return (
-    <View
-      style={[
-        styles.topbar,
-        {
-          paddingTop: insets.top,
-          backgroundColor: colors.surfacePrimary,
-          borderBottomColor: colors.borderDefault,
-        },
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.headerButton,
+        pressed && { opacity: 0.6 },
       ]}
     >
-      {canBack || !tabRoot ? (
-        <IconButton
-          icon="back"
-          variant="ghost"
-          size={44}
-          accessibilityLabel="Back"
-          // A screen opened by a link has no history: Back goes Home.
-          onPress={() =>
-            canBack ? router.back() : router.replace("/home" as never)
-          }
-        />
-      ) : null}
-      {screenIcon ? (
-        <IconChip icon={screenIcon} size="sm" />
-      ) : (
-        <LogoMark size={24} />
-      )}
-      <NText
-        accessibilityRole="header"
-        variant="headingSm"
-        color={colors.textPrimary}
-        style={{ flex: 1 }}
-        numberOfLines={1}
-      >
-        {title}
-      </NText>
-      {actions.map((action) => (
-        <IconButton
-          key={action.label}
-          icon={action.icon}
-          variant="ghost"
-          size={44}
-          accessibilityLabel={action.label}
-          onPress={action.onPress}
-        />
-      ))}
-    </View>
+      <Symbol name={icon} size={22} color={colors.accentDefault} />
+    </Pressable>
   );
 }
 
-/** Shared screen scaffold: themed bg + safe topbar + padded scroll area. */
+/** Shared screen scaffold. The header is the platform's own (ADR-0015): a large
+ * title on iOS tab roots, the system back button and gesture, and the page's
+ * actions as symbols. */
 export function ScreenShell({
   title,
   route,
@@ -133,6 +78,7 @@ export function ScreenShell({
   headerActions,
 }: {
   title: string;
+  /** The screen's own route, which says whether it is a tab root. */
   route?: string;
   children: React.ReactNode;
   scroll?: boolean;
@@ -142,17 +88,51 @@ export function ScreenShell({
 }): React.JSX.Element {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
+  const router = useRouter();
+  const tabRoot = DESTINATIONS.some((d) => d.route === route);
+  const actions = [
+    ...(headerActions ?? []),
+    ...(headerAction ? [headerAction] : []),
+  ];
+  // A screen opened by a link has no history: Back goes Home.
+  const stranded = !tabRoot && !router.canGoBack?.();
   return (
     <View style={[styles.shell, { backgroundColor: colors.bgBase }]}>
-      <TopBar
-        title={title}
-        route={route}
-        headerAction={headerAction}
-        headerActions={headerActions}
+      <Stack.Screen
+        options={{
+          headerShown: true,
+          title,
+          headerLargeTitle: tabRoot && Platform.OS === "ios",
+          headerBackButtonDisplayMode: "minimal",
+          headerShadowVisible: false,
+          headerTintColor: colors.accentDefault,
+          headerStyle: { backgroundColor: colors.surfacePrimary },
+          headerTitleStyle: { color: colors.textPrimary },
+          headerLargeTitleStyle: { color: colors.textPrimary },
+          headerLeft: stranded
+            ? () => (
+                <HeaderButton
+                  icon="back"
+                  label="Back"
+                  onPress={() => router.replace("/home" as never)}
+                />
+              )
+            : undefined,
+          headerRight: actions.length
+            ? () => (
+                <View style={styles.headerActions}>
+                  {actions.map((action) => (
+                    <HeaderButton key={action.label} {...action} />
+                  ))}
+                </View>
+              )
+            : undefined,
+        }}
       />
       {scroll ? (
         <ScrollView
           style={{ flex: 1 }}
+          contentInsetAdjustmentBehavior="automatic"
           contentContainerStyle={[
             styles.content,
             { paddingBottom: 28 + insets.bottom },
@@ -178,14 +158,12 @@ export function ScreenShell({
 
 const styles = StyleSheet.create({
   shell: { flex: 1 },
-  topbar: {
-    flexDirection: "row",
+  headerActions: { flexDirection: "row", gap: 4 },
+  headerButton: {
+    minWidth: 44,
+    minHeight: 44,
     alignItems: "center",
-    gap: 8,
-    minHeight: 56,
-    paddingHorizontal: 8,
-    paddingBottom: 6,
-    borderBottomWidth: 1,
+    justifyContent: "center",
   },
   content: { paddingHorizontal: 16, paddingTop: 16, gap: 14 },
   logoTile: { alignItems: "center", justifyContent: "center" },

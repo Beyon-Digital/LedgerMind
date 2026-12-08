@@ -35,10 +35,8 @@ export default function TabsLayout(): React.JSX.Element {
       >
         <NativeTabs.Trigger name="home" accessibilityLabel="Home">
           <NativeTabs.Trigger.Icon
-            src={{
-              default: require("../../../../assets/tab-icons/home.png"),
-              selected: require("../../../../assets/tab-icons/home-selected.png"),
-            }}
+            sf={{ default: "house", selected: "house.fill" }}
+            md="home"
           />
           <NativeTabs.Trigger.Label hidden>Home</NativeTabs.Trigger.Label>
         </NativeTabs.Trigger>
@@ -47,10 +45,8 @@ export default function TabsLayout(): React.JSX.Element {
           accessibilityLabel={inboxTabName(unseen)}
         >
           <NativeTabs.Trigger.Icon
-            src={{
-              default: require("../../../../assets/tab-icons/inbox.png"),
-              selected: require("../../../../assets/tab-icons/inbox-selected.png"),
-            }}
+            sf={{ default: "tray", selected: "tray.fill" }}
+            md="inbox"
           />
           <NativeTabs.Trigger.Label hidden>Inbox</NativeTabs.Trigger.Label>
           <NativeTabs.Trigger.Badge hidden={unseen === 0}>
@@ -63,26 +59,23 @@ export default function TabsLayout(): React.JSX.Element {
           disabled
           listeners={{ tabPress: () => setCreating(true) }}
         >
-          <NativeTabs.Trigger.Icon
-            src={require("../../../../assets/tab-icons/new.png")}
-          />
+          <NativeTabs.Trigger.Icon sf="plus.circle.fill" md="add_circle" />
           <NativeTabs.Trigger.Label hidden>New</NativeTabs.Trigger.Label>
         </NativeTabs.Trigger>
         <NativeTabs.Trigger name="ask" accessibilityLabel="Copilot">
           <NativeTabs.Trigger.Icon
-            src={{
-              default: require("../../../../assets/tab-icons/ask.png"),
-              selected: require("../../../../assets/tab-icons/ask-selected.png"),
-            }}
+            sf={{ default: "bubble.left", selected: "bubble.left.fill" }}
+            md="chat_bubble"
           />
           <NativeTabs.Trigger.Label hidden>Copilot</NativeTabs.Trigger.Label>
         </NativeTabs.Trigger>
         <NativeTabs.Trigger name="menu" accessibilityLabel="Menu">
           <NativeTabs.Trigger.Icon
-            src={{
-              default: require("../../../../assets/tab-icons/menu.png"),
-              selected: require("../../../../assets/tab-icons/menu-selected.png"),
+            sf={{
+              default: "line.3.horizontal.circle",
+              selected: "line.3.horizontal.circle.fill",
             }}
+            md="menu"
           />
           <NativeTabs.Trigger.Label hidden>Menu</NativeTabs.Trigger.Label>
         </NativeTabs.Trigger>

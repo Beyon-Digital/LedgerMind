@@ -10,6 +10,7 @@ const mockPush = jest.fn();
 jest.mock("expo-router", () => ({
   useRouter: () => ({ push: mockPush, canGoBack: () => false }),
   usePathname: () => "/menu",
+  Stack: { Screen: () => null },
 }));
 jest.mock("../src/lib/preferences", () => ({ getPreferences: jest.fn() }));
 jest.mock("../src/lib/ui-hooks", () => ({

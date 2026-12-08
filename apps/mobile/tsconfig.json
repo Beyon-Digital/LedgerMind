@@ -6,6 +6,7 @@
     "paths": {
       "@/*": ["./src/*"],
       "expo-haptics": ["./node_modules/expo-haptics"],
+      "expo-symbols": ["./node_modules/expo-symbols"],
       "react-native-gesture-handler": [
         "./node_modules/react-native-gesture-handler"
       ],

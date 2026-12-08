@@ -12,14 +12,22 @@
     "test": "echo \"@finops/ui-native: tests live in apps/mobile\" && exit 0"
   },
   "peerDependencies": {
+    "@expo/ui": "57.0.26",
     "expo-haptics": "57.0.3",
+    "expo-symbols": "57.0.3",
     "react-native-gesture-handler": "~2.32.0",
     "react-native-reanimated": "4.5.1",
     "react-native-safe-area-context": "~5.7.0",
     "react-native-worklets": "0.10.1"
   },
   "peerDependenciesMeta": {
+    "@expo/ui": {
+      "optional": true
+    },
     "expo-haptics": {
+      "optional": true
+    },
+    "expo-symbols": {
       "optional": true
     },
     "react-native-gesture-handler": {
