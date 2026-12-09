@@ -601,9 +601,9 @@ pub async fn append_message(
                     format!(
                         "INSERT INTO ai_messages \
                          (id, conversation_id, run_id, role, content, context_refs, \
-                          attachment_ids, model_id) \
+                          attachment_ids, model_id, created_at) \
                          SELECT $1::uuid, c.id, $2::uuid, $3, $4::jsonb, $5::jsonb, \
-                                $6::jsonb, $7 \
+                                $6::jsonb, $7, clock_timestamp() \
                          FROM ai_conversations c \
                          WHERE c.id = $8::uuid AND c.owner_user_id = $9::uuid \
                          RETURNING {MESSAGE_COLS}"
@@ -700,9 +700,9 @@ pub async fn append_assistant_and_complete(
                     format!(
                         "INSERT INTO ai_messages \
                          (id, conversation_id, run_id, role, content, context_refs, \
-                          attachment_ids, model_id) \
+                          attachment_ids, model_id, created_at) \
                          SELECT $1::uuid, c.id, $2::uuid, $3, $4::jsonb, $5::jsonb, \
-                                $6::jsonb, $7 \
+                                $6::jsonb, $7, clock_timestamp() \
                          FROM ai_conversations c \
                          WHERE c.id = $8::uuid AND c.owner_user_id = $9::uuid \
                          RETURNING {MESSAGE_COLS}"
@@ -1163,9 +1163,9 @@ pub async fn create_run_and_message(
                         DbBackend::Postgres,
                         "INSERT INTO ai_messages \
                          (id, conversation_id, run_id, role, content, context_refs, \
-                          attachment_ids, model_id) \
+                          attachment_ids, model_id, created_at) \
                          VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::jsonb, $6::jsonb, \
-                                 $7::jsonb, $8)",
+                                 $7::jsonb, $8, clock_timestamp())",
                         [
                             message_id.to_string().into(),
                             conversation_id.to_string().into(),
@@ -1353,6 +1353,11 @@ pub async fn park_run_with_client_call(
                 )
                 .await?,
             );
+            // The model's calls come first and their results after, so the
+            // provider sees one turn of calls answered together.
+            for skipped_call in &stage.skipped {
+                insert_message_tx(tx, conversation_id, &skipped_call.assistant_message).await?;
+            }
             for skipped_call in stage.skipped {
                 seq += 1;
                 events.push(skip_call_tx(tx, run_id, conversation_id, seq, skipped_call).await?);
@@ -1403,7 +1408,6 @@ async fn skip_call_tx(
     )
     .await
     .map_err(db_err)?;
-    insert_message_tx(tx, conversation_id, &skipped_call.assistant_message).await?;
     insert_message_tx(tx, conversation_id, &skipped_call.denied_result_message).await?;
     insert_event_tx(
         tx,
@@ -1797,9 +1801,9 @@ pub async fn create_trigger_run(
                         DbBackend::Postgres,
                         "INSERT INTO ai_messages \
                          (id, conversation_id, run_id, role, content, context_refs, \
-                          attachment_ids) \
+                          attachment_ids, created_at) \
                          VALUES ($1::uuid, $2::uuid, $3::uuid, 'user', $4::jsonb, \
-                                 $5::jsonb, '[]'::jsonb)",
+                                 $5::jsonb, '[]'::jsonb, clock_timestamp())",
                         [
                             message_id.to_string().into(),
                             conversation_id.to_string().into(),
@@ -4212,6 +4216,9 @@ pub async fn park_run_with_proposal(
                 )
                 .await?,
             );
+            for skipped_call in &skipped {
+                insert_message_tx(tx, conversation_id, &skipped_call.assistant_message).await?;
+            }
             for skipped_call in skipped {
                 seq += 1;
                 crate::db::observe::execute(
@@ -4238,7 +4245,6 @@ pub async fn park_run_with_proposal(
                 )
                 .await
                 .map_err(db_err)?;
-                insert_message_tx(tx, conversation_id, &skipped_call.assistant_message).await?;
                 insert_message_tx(tx, conversation_id, &skipped_call.denied_result_message)
                     .await?;
                 events.push(
@@ -4649,9 +4655,9 @@ async fn insert_message_tx(
             format!(
                 "INSERT INTO ai_messages \
                  (id, conversation_id, run_id, role, content, context_refs, \
-                  attachment_ids, model_id) \
+                  attachment_ids, model_id, created_at) \
                  VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::jsonb, \
-                         $6::jsonb, $7::jsonb, $8) \
+                         $6::jsonb, $7::jsonb, $8, clock_timestamp()) \
                  RETURNING {MESSAGE_COLS}"
             ),
             [

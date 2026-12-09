@@ -36,6 +36,7 @@ use crate::copilot::conversations::fanout::Fanout;
 use crate::copilot::conversations::record_context;
 use crate::copilot::conversations::store;
 use crate::copilot::conversations::stream;
+use crate::copilot::conversations::transcript;
 use crate::copilot::conversations::types::{error_code, event, *};
 use crate::copilot::devices::{self, calls::ClientCall, DeviceError};
 use crate::copilot::errors::CopilotStoreError;
@@ -57,8 +58,11 @@ const SUMMARY_THRESHOLD: i64 = 40;
 pub const DEFAULT_STEP_BUDGET: i32 = 24;
 pub const DEFAULT_TOOL_CALL_BUDGET: i32 = 20;
 /// Budgets of a run bound to a computer, where one task takes many small steps.
-pub const DEVICE_STEP_BUDGET: i32 = 48;
-pub const DEVICE_TOOL_CALL_BUDGET: i32 = 32;
+pub const DEVICE_STEP_BUDGET: i32 = 64;
+pub const DEVICE_TOOL_CALL_BUDGET: i32 = 64;
+/// Tokens such a run may spend: every step sends the transcript again, so a
+/// task of dozens of steps costs several times what a chat answer does.
+pub const DEVICE_TOKEN_BUDGET: i64 = 600_000;
 /// Largest result a device may post, as JSON text, and largest screenshot.
 pub const MAX_CLIENT_RESULT_BYTES: usize = 256 * 1024;
 pub const MAX_CLIENT_IMAGE_BYTES: usize = 3 * 1024 * 1024;
@@ -541,8 +545,12 @@ impl RunnerEngine {
             tool_call_budget: request
                 .tool_call_budget
                 .unwrap_or(default_tool_calls)
-                .clamp(1, 32),
-            token_budget: Some(effective_token_budget(request.token_budget)),
+                .clamp(1, if device.is_some() { 64 } else { 32 }),
+            token_budget: Some(effective_token_budget(
+                request
+                    .token_budget
+                    .or(device.as_ref().map(|_| DEVICE_TOKEN_BUDGET)),
+            )),
             deadline: Some(Utc::now() + chrono::Duration::seconds(store::CHAT_SEGMENT_SECS)),
             idempotency_key: request.idempotency_key,
         };
@@ -856,6 +864,14 @@ impl RunnerEngine {
                 stream::FLUSH_BYTES,
                 delta_sink(registry, ctx, fanout, run_id, steps),
             ));
+            // A long task's transcript only grows: the model is sent it within
+            // a budget, and what it was sent is what it keeps.
+            let (kept, compaction) =
+                transcript::compact(chat.messages.clone(), transcript::HISTORY_BUDGET_CHARS);
+            if compaction.changed() {
+                tracing::info!(%run_id, ?compaction, "replayed history compacted");
+                chat = dsir::Chat::new(kept);
+            }
             let call = lm.stream_with_tool_loop_mode(
                 chat.clone(),
                 adapters.clone(),
@@ -1214,10 +1230,9 @@ impl RunnerEngine {
                                 id: call.id.clone(),
                                 call_id: call.call_id.clone(),
                                 content: rig::OneOrMany::one(
-                                    rig::completion::message::ToolResultContent::text(truncate(
-                                        &result.to_string(),
-                                        tool_result_cap(&name),
-                                    )),
+                                    rig::completion::message::ToolResultContent::text(
+                                        shown_result(&name, &result),
+                                    ),
                                 ),
                             },
                         ));
@@ -2212,7 +2227,10 @@ async fn audit_client(
 fn tool_result_cap(tool: &str) -> usize {
     if tool == "extract_document_text" || tool == "web_fetch" {
         tools::EXTRACT_RESULT_CAP
-    } else if tool == "app_read" || tool == "build_report" || tool.starts_with("machine_") {
+    } else if tool.starts_with("machine_") {
+        // A read page is 24,000 bytes of text, which escaped is a little more.
+        40_000
+    } else if tool == "app_read" || tool == "build_report" {
         24_000
     } else {
         8000
@@ -2231,6 +2249,59 @@ fn truncate(s: &str, max: usize) -> String {
         }
         format!("{}…", &s[..end])
     }
+}
+
+/// The big text fields of a machine tool result, which are what gets cut.
+const SHRINKABLE: [&str; 5] = [
+    "untrusted_file_content",
+    "content",
+    "stdout",
+    "stderr",
+    "text",
+];
+
+/// A tool result as the model is shown it. Past the tool's cap a machine
+/// result keeps its shape: the long text inside it is cut and the rest (the
+/// path, the exit code, where the next page starts) stays whole, so the model
+/// can still act on it. Anything else is cut as plain text.
+fn shown_result(tool: &str, result: &Value) -> String {
+    let cap = tool_result_cap(tool);
+    let whole = result.to_string();
+    if whole.len() <= cap {
+        return whole;
+    }
+    if tool.starts_with("machine_") {
+        if let Value::Object(fields) = result {
+            let mut fields = fields.clone();
+            fields.insert("shown_cut".to_string(), Value::Bool(true));
+            for _ in 0..8 {
+                let now = Value::Object(fields.clone()).to_string();
+                if now.len() <= cap {
+                    return now;
+                }
+                let excess = now.len() - cap + 64;
+                let Some(key) = SHRINKABLE
+                    .iter()
+                    .filter_map(|k| match fields.get(*k) {
+                        Some(Value::String(s)) => Some((*k, s.len())),
+                        _ => None,
+                    })
+                    .max_by_key(|(_, len)| *len)
+                    .map(|(k, _)| k)
+                else {
+                    break;
+                };
+                if let Some(Value::String(text)) = fields.get_mut(key) {
+                    // At most half at a time, so output and errors share the cut.
+                    let keep = text.len().saturating_sub(excess).max(text.len() / 2);
+                    let mut text_cut = truncate(text, keep);
+                    text_cut.push_str(" [cut to fit]");
+                    *text = text_cut;
+                }
+            }
+        }
+    }
+    truncate(&whole, cap)
 }
 
 /// How one streamed provider call ended.
@@ -2642,7 +2713,7 @@ async fn build_chat(
             }
         }
     }
-    Ok(dsir::Chat::new(messages))
+    Ok(dsir::Chat::new(transcript::group_tool_rounds(messages)))
 }
 
 /// The messages replayed, newest first: the newest `size`, reaching back to the
@@ -2758,7 +2829,7 @@ fn message_to_chat(msg: &Message) -> Vec<dsir::Message> {
                         .get("result")
                         .map(|r| {
                             let name = msg.content.get("name").and_then(Value::as_str);
-                            truncate(&r.to_string(), tool_result_cap(name.unwrap_or_default()))
+                            shown_result(name.unwrap_or_default(), r)
                         })
                         .unwrap_or_default(),
                 )),
@@ -3889,5 +3960,53 @@ mod retry_window_tests {
             ids(&retry_window(recent, run, Some(Uuid::new_v4()))),
             before
         );
+    }
+}
+
+#[cfg(test)]
+mod shown_result_tests {
+    use super::{shown_result, tool_result_cap};
+    use serde_json::{json, Value};
+
+    #[test]
+    fn a_result_under_its_cap_is_shown_whole() {
+        let r = json!({"path": "/a", "untrusted_file_content": "hello", "next_offset": 5});
+        assert_eq!(shown_result("machine_read_file", &r), r.to_string());
+    }
+
+    #[test]
+    fn a_long_read_is_cut_inside_its_text_and_keeps_where_to_go_next() {
+        let r = json!({
+            "path": "/a/b.txt", "offset": 0, "bytes_read": 60_000, "size": 90_000,
+            "truncated": true, "next_offset": 60_000,
+            "untrusted_file_content": "word ".repeat(12_000),
+        });
+        let shown = shown_result("machine_read_file", &r);
+        assert!(shown.len() <= tool_result_cap("machine_read_file"));
+        let back: Value = serde_json::from_str(&shown).expect("still valid JSON");
+        assert_eq!(back["next_offset"], 60_000);
+        assert_eq!(back["path"], "/a/b.txt");
+        assert_eq!(back["shown_cut"], true);
+        assert!(back["untrusted_file_content"]
+            .as_str()
+            .unwrap()
+            .ends_with("[cut to fit]"));
+    }
+
+    #[test]
+    fn a_noisy_command_keeps_its_exit_code() {
+        let r = json!({"exit_code": 2, "stdout": "o".repeat(30_000), "stderr": "e".repeat(30_000),
+                       "timed_out": false});
+        let back: Value =
+            serde_json::from_str(&shown_result("machine_run_command", &r)).expect("valid JSON");
+        assert_eq!(back["exit_code"], 2);
+        assert!(back["stdout"].as_str().unwrap().len() < 30_000);
+        assert!(back["stderr"].as_str().unwrap().len() < 30_000);
+    }
+
+    #[test]
+    fn a_server_tool_result_is_still_cut_as_plain_text() {
+        let r = json!({"rows": "x".repeat(20_000)});
+        assert!(shown_result("list_accounts", &r).len() <= tool_result_cap("list_accounts") + 4);
     }
 }

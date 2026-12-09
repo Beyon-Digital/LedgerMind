@@ -52,6 +52,14 @@ A result resumes the run (`client_tool_pending → running`), stores the tool re
 
 The classifier is a pure function and is property-tested. The Agent_Host may refuse more, never less.
 
+### Using the tools over a long task
+
+- `machine_read_file` returns up to 24,000 bytes at a time (at most 32,768) with the file's size and, while more remains, `next_offset`; the model continues from there. A file that is not text is refused with its size and the advice to inspect it with an approved command.
+- A tool result is shown to the model whole up to 40,000 characters for machine tools. Past that the long text inside it is cut and the rest of the result (path, exit code, `next_offset`) stays, with `shown_cut: true`.
+- A transcript is regrouped on replay (`conversations/transcript.rs`) so one assistant turn's calls are answered together by the next turn, whatever order the rows came back in. A call the model made beside one that waited for the computer is set aside and answered "skipped"; messages are timestamped with `clock_timestamp()` so rows written in one transaction keep their order.
+- Within one task the transcript is kept under about 240,000 characters: old tool output becomes a note, old file contents in calls are cut, then the oldest whole steps are dropped. The question, the person's words and the newest steps are never touched. This is a trim, not a model-written summary; the model is told when something was left out and re-reads it if needed.
+- A run on a computer gets 64 steps, 64 tool calls and 600,000 tokens (a chat run keeps 24, 20 and 200,000), since each step sends the transcript again.
+
 ## Routes
 
 All need the session bearer. `x-ledgermind-device: <device id>.<token>` is the device proof.

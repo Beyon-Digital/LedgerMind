@@ -27,5 +27,6 @@ pub mod runner;
 pub mod store;
 pub mod stream;
 pub mod sweep;
+pub mod transcript;
 pub mod trigger_context;
 pub mod types;
