@@ -20,6 +20,7 @@ import {
 import { SOURCES, type ImportSource, type Role } from "./imports/playbooks.ts";
 import { checkFolder, protectedReason, resolveReal, type PathRules } from "./policy/paths.ts";
 import { DEFAULT_VIEW_ONLY, normaliseSite } from "./policy/urls.ts";
+import { runErrorText } from "../../api-client/src/run-error.ts";
 import type { Browser } from "./tools/browser.ts";
 import type { ScreenDriver } from "./tools/computer.ts";
 
@@ -392,7 +393,7 @@ export class Host {
         break;
       }
       case "run.failed":
-        this.notice(String(data.message ?? "The task failed."), "danger");
+        this.notice(runErrorText(data), "danger");
         break;
       case "run.cancelled":
         this.notice("Stopped. Nothing else will run.");

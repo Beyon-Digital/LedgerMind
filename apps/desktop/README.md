@@ -124,7 +124,7 @@ Data lives under the OS app-data dir (`~/.local/share/app.ledgermind.desktop`,
 Open it from the **Copilot** menu (`Cmd/Ctrl+Shift+K`). The design and what is
 never allowed are in
 [ADR-0016](../../docs/finance-os/adr/0016-machine-capable-copilot-on-desktop.md)
-and `.kiro/specs/desktop-agent/`. In short: pick folders under **Access**;
+and `.kiro/specs/desktop-agent/`. In short: pick folders under **Settings** (the cog);
 reading inside them is free; every command, file write, click, typing and
 browser submit waits for your approval. Screen control is implemented for
 macOS only and needs Screen Recording and Accessibility permission.

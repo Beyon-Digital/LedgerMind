@@ -20,7 +20,7 @@ import {
   ArrowUp,
   Files,
   Plus,
-  ShieldCheck,
+  Settings,
   Square,
   SquarePen,
   Users,
@@ -60,7 +60,7 @@ function stayHere(event: MouseEvent): void {
 }
 
 export function App({ state, actions }: { state: Snapshot; actions: Actions }): React.JSX.Element {
-  const [screen, setScreen] = useState<"task" | "access">("task");
+  const [screen, setScreen] = useState<"task" | "settings">("task");
   const [draft, setDraft] = useState("");
   const [failure, setFailure] = useState<string | null>(null);
 
@@ -80,7 +80,7 @@ export function App({ state, actions }: { state: Snapshot; actions: Actions }): 
     attempt(() => (args ? actions.native(command, args) : actions.native(command)));
   const pickFolder = () => void native("agent_pick_folder");
 
-  const access = screen === "access";
+  const settings = screen === "settings";
   const empty = state.items.length === 0 && !state.working;
   const canSend = state.ready && !state.working && draft.trim().length > 0;
   const send = () => {
@@ -149,7 +149,7 @@ export function App({ state, actions }: { state: Snapshot; actions: Actions }): 
                 <DropdownMenuItem icon={<Files />} onSelect={pickFolder}>
                   Pick a folder
                 </DropdownMenuItem>
-                <DropdownMenuItem icon={<Users />} onSelect={() => setScreen("access")}>
+                <DropdownMenuItem icon={<Users />} onSelect={() => setScreen("settings")}>
                   Bring contacts over
                 </DropdownMenuItem>
               </DropdownMenuContent>
@@ -185,7 +185,7 @@ export function App({ state, actions }: { state: Snapshot; actions: Actions }): 
   return (
     <div className="flex h-full flex-col" onClickCapture={stayHere} onAuxClickCapture={stayHere}>
       <header className="flex items-center gap-1 border-b border-border py-2 pr-2 pl-4">
-        {access ? (
+        {settings ? (
           <Button
             variant="ghost"
             size="icon"
@@ -198,7 +198,7 @@ export function App({ state, actions }: { state: Snapshot; actions: Actions }): 
           </Button>
         ) : null}
         <div className="min-w-0 flex-1">
-          <h1 className="text-base font-semibold">{access ? "Access" : "Copilot"}</h1>
+          <h1 className="text-base font-semibold">{settings ? "Settings" : "Copilot"}</h1>
           <p role="status" className="text-xs text-text-2">
             {!state.ready
               ? "Starting"
@@ -211,7 +211,7 @@ export function App({ state, actions }: { state: Snapshot; actions: Actions }): 
                     : "Ready"}
           </p>
         </div>
-        {!access && !state.working && state.items.length > 0 ? (
+        {!settings && !state.working && state.items.length > 0 ? (
           <Button
             variant="ghost"
             size="icon"
@@ -222,15 +222,15 @@ export function App({ state, actions }: { state: Snapshot; actions: Actions }): 
             <SquarePen aria-hidden="true" />
           </Button>
         ) : null}
-        {access ? null : (
+        {settings ? null : (
           <Button
             variant="ghost"
             size="icon"
-            aria-label="Access"
-            title="Access"
-            onClick={() => setScreen("access")}
+            aria-label="Settings"
+            title="Settings"
+            onClick={() => setScreen("settings")}
           >
-            <ShieldCheck aria-hidden="true" />
+            <Settings aria-hidden="true" />
           </Button>
         )}
       </header>
@@ -241,7 +241,7 @@ export function App({ state, actions }: { state: Snapshot; actions: Actions }): 
         </p>
       ) : null}
 
-      {access ? (
+      {settings ? (
         <Access
           state={state}
           request={request}
@@ -284,7 +284,7 @@ export function App({ state, actions }: { state: Snapshot; actions: Actions }): 
           ) : null}
           {state.model?.connected === false ? (
             <div className="flex justify-center px-3 pb-2">
-              <Button variant="primary" onClick={() => setScreen("access")}>
+              <Button variant="primary" onClick={() => setScreen("settings")}>
                 Connect an AI model
               </Button>
             </div>

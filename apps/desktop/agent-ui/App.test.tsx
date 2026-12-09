@@ -276,16 +276,16 @@ describe("model", () => {
 
   it("disconnects the model", () => {
     const { actions } = setup();
-    fireEvent.click(button("Access"));
+    fireEvent.click(button("Settings"));
     fireEvent.click(button("Disconnect"));
     expect(actions.request).toHaveBeenCalledWith("disconnectModel");
   });
 });
 
 describe("access and import", () => {
-  it("opens Access, removes a folder and goes back", () => {
+  it("opens Settings, removes a folder and goes back", () => {
     const { actions } = setup();
-    fireEvent.click(button("Access"));
+    fireEvent.click(button("Settings"));
     fireEvent.click(button("Remove /Users/sam/Books"));
     expect(actions.request).toHaveBeenCalledWith("removeFolder", { path: "/Users/sam/Books" });
     fireEvent.click(button("Back"));

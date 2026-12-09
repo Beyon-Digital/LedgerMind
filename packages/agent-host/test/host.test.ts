@@ -13,6 +13,8 @@ import { dispatch } from "../src/protocol.ts";
 class FakeRuntime {
   log: unknown[][] = [];
   model: string | null = null;
+  /** Events the next poll returns. */
+  pending: RunEvent[] = [];
   queue: Omit<ClientCall, "id" | "run_id" | "args_digest" | "state">[];
   status = "queued";
   folders: string[];
@@ -63,7 +65,7 @@ class FakeRuntime {
         conversation_id: "conv",
         status: this.status,
       }),
-      events: async (): Promise<RunEvent[]> => [],
+      events: async (): Promise<RunEvent[]> => this.pending.splice(0),
       openCalls: async () => (this.current ? [this.current] : []),
       decide: async (call: ClientCall, approve: boolean, _preview: unknown, refusal?: string) => {
         this.log.push(["decide", call.tool, approve, refusal ?? null]);
@@ -240,6 +242,25 @@ test("a model is connected from the app, and its key is never shown back", async
 
   await w.host.disconnectModel();
   assert.equal(w.host.snapshot().model?.connected, false);
+});
+
+test("a failed task says what happened in plain words", async (t) => {
+  const w = await world(() => []);
+  t.after(w.done);
+  w.runtime.pending = [
+    {
+      sequence: 1,
+      event_type: "run.failed",
+      data: { code: "provider_unavailable", message: "error sending request for url (http://x)" },
+    },
+  ];
+  await w.host.send("anything");
+  await w.until(() => !w.host.snapshot().working);
+  const last = w.host.snapshot().items.at(-1);
+  assert.equal(
+    last?.kind === "notice" && last.text,
+    "The AI service couldn't be reached. Try again.",
+  );
 });
 
 test("Stop cancels the run and drops the pending card", async (t) => {
