@@ -166,7 +166,7 @@ export function ComingUp(): React.JSX.Element {
           {groupByDay(items).map((group) => (
             <div key={group.heading} className="flex flex-col gap-1">
               <h3 className="m-0 text-sm font-semibold text-text-2">{group.heading}</h3>
-              <ul className="lm-timeline flex flex-col pl-4">
+              <ul className="lm-timeline flex flex-col">
                 {group.items.map((item) => (
                   <ComingRow
                     key={item.key}

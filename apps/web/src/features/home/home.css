@@ -146,8 +146,11 @@
   stroke-linecap: round;
 }
 
+/* The inset is here, not a utility: spec-guard's unlayered list reset removes
+ * the padding of any flex list. */
 .lm-timeline {
   border-left: 2px solid var(--border);
+  padding-left: 16px;
 }
 
 /* --- Motion ---------------------------------------------------------------- */
