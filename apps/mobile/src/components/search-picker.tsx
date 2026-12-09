@@ -113,8 +113,8 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    borderRadius: radius.md,
-    paddingHorizontal: 12,
+    borderRadius: radius.control,
+    paddingHorizontal: 16,
     height: 44,
   },
 });

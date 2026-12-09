@@ -1257,7 +1257,7 @@ const styles = StyleSheet.create({
     marginVertical: 6,
   },
   composer: {
-    borderRadius: radius.md,
+    borderRadius: radius.control,
     borderWidth: 1,
     padding: 10,
   },

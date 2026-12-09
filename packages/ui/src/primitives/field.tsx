@@ -4,7 +4,7 @@ import * as React from "react";
 import { cn } from "../lib/utils";
 
 const controlBase =
-  "w-full rounded-md border bg-surface text-base text-text placeholder:text-text-3 " +
+  "w-full rounded-control border bg-surface text-base text-text placeholder:text-text-3 " +
   "disabled:cursor-not-allowed disabled:opacity-50";
 
 /** Label above the control, sm/500. A placeholder is never the label. */
@@ -26,7 +26,7 @@ export interface InputProps extends React.ComponentPropsWithoutRef<"input"> {
   invalid?: boolean;
 }
 
-/** 40px, surface fill, strong border, radius 8, base text (16px avoids iOS zoom). */
+/** 40px, surface fill, strong border, pill corner, base text (16px avoids iOS zoom). */
 export const Input = React.forwardRef<HTMLInputElement, InputProps>(function Input(
   { className, invalid, type = "text", ...props },
   ref,
@@ -39,7 +39,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(function Inp
       aria-invalid={invalid || undefined}
       className={cn(
         controlBase,
-        "h-10 px-3",
+        "h-10 px-4",
         invalid ? "border-danger" : "border-border-strong",
         className,
       )}
@@ -64,7 +64,7 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(fun
       aria-invalid={invalid || undefined}
       className={cn(
         controlBase,
-        "px-3 py-2",
+        "rounded-multiline px-4 py-2",
         invalid ? "border-danger" : "border-border-strong",
         className,
       )}

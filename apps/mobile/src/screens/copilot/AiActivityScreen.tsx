@@ -42,6 +42,7 @@ import {
   useTheme,
   IconChip,
 } from "@finops/ui-native";
+import { radius } from "@finops/design-tokens";
 
 import { DateField } from "../../components/date-field";
 import { Disclosure } from "../../components/disclosure";
@@ -91,7 +92,7 @@ function FilterPicker({
           alignItems: "center",
           gap: 8,
           minHeight: 44,
-          borderRadius: 10,
+          borderRadius: radius.control,
           paddingHorizontal: 12,
           backgroundColor: colors.surfaceSecondary,
         }}

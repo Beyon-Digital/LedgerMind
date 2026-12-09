@@ -379,7 +379,7 @@ export function IconButton({
         {
           width: size,
           height: size,
-          borderRadius: radiusTokens.sm,
+          borderRadius: radiusTokens.control,
           alignItems: "center",
           justifyContent: "center",
           backgroundColor:
@@ -415,12 +415,16 @@ export function TextField({
       placeholderTextColor={colors.textTertiary}
       style={[
         styles.field,
+        props.multiline && styles.multiline,
         {
           backgroundColor: colors.surfacePrimary,
           borderColor: invalid ? colors.dangerDefault : colors.borderStrong,
           color: colors.textPrimary,
           fontSize: typography.body.fontSize,
-          lineHeight: typography.body.lineHeight,
+          // A line height pushes a single-line iOS input's text below centre.
+          lineHeight: props.multiline
+            ? typography.body.lineHeight
+            : undefined,
         },
         style,
       ]}
@@ -845,22 +849,24 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     gap: 8,
-    borderRadius: radiusTokens.sm,
+    borderRadius: radiusTokens.control,
     borderWidth: 1,
   },
   field: {
     height: sizing.input,
-    borderRadius: radiusTokens.sm,
+    borderRadius: radiusTokens.control,
     borderWidth: 1,
-    paddingHorizontal: 12,
+    paddingHorizontal: 16,
   },
+  // Less than a pill, so wrapped text clears the curve.
+  multiline: { borderRadius: radiusTokens.lg, paddingVertical: 10 },
   searchWrap: {
     height: sizing.input,
-    borderRadius: radiusTokens.sm,
+    borderRadius: radiusTokens.control,
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    paddingHorizontal: 12,
+    paddingHorizontal: 16,
     borderWidth: 1,
     borderColor: "transparent",
   },

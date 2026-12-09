@@ -70,6 +70,9 @@
   --lm-radius-3xl: 12px;
   /* Every card, panel and dialog (ADR-0017). */
   --lm-radius-card: 24px;
+  /* Buttons and inputs (ADR-0017). */
+  --lm-radius-control: 24px;
+  --lm-radius-multiline: 16px;
   --lm-radius-full: 999px;
   --lm-control-sm: 32px;
   --lm-control-md: 40px;

@@ -10,7 +10,7 @@ export function Attachment({ className, ...props }: React.ComponentProps<"li">) 
     <li
       data-slot="attachment"
       className={cn(
-        "flex min-h-10 min-w-0 max-w-full items-center gap-2 rounded-md border border-border bg-surface pl-3",
+        "flex min-h-10 min-w-0 max-w-full items-center gap-2 rounded-control border border-border bg-surface pl-3",
         className,
       )}
       {...props}
