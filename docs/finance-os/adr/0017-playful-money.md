@@ -30,7 +30,7 @@ The owner found the first pass lame. On the phone:
 - **One corner for cards.** Every card, panel and card-like row uses
   `radius.card` (24), on the phone and on the web, where dialogs use it too
   (`rounded-card`, `--lm-radius-card`). This replaces ADR-0013's 8 and 12 for
-  cards; controls, menus and inputs keep theirs.
+  cards; segmented tab bars follow the cards, while buttons, menus and inputs keep theirs.
 
 ## Limits that stay
 

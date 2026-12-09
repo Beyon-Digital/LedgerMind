@@ -39,7 +39,7 @@ export function SegmentedControl({ className, style, children, ...props }: Segme
         gap: 2,
         height: 40,
         padding: 2,
-        borderRadius: 12,
+        borderRadius: "var(--lm-radius-card)",
         background: "var(--lm-surface-secondary)",
         ...style,
       }}
