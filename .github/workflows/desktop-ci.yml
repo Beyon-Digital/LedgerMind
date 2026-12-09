@@ -130,6 +130,7 @@ jobs:
           npm -w @finops/agent-host test
           npm -w @finops/agent-host run build
           npm -w @finops/desktop run typecheck
+          npm -w @finops/desktop run test:window
           npm -w @finops/desktop run build:agent-ui
       - name: Check web types
         working-directory: apps/web

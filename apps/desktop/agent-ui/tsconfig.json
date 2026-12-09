@@ -2,9 +2,13 @@
   "extends": "@finops/config/tsconfig.base.json",
   "compilerOptions": {
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "types": ["node"],
+    "jsx": "react-jsx",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "types": ["node", "vite/client"],
     "allowImportingTsExtensions": true,
+    "noEmit": true,
     "incremental": false
   },
-  "include": ["main.ts", "icons.ts"]
+  "include": ["*.ts", "*.tsx"]
 }

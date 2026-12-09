@@ -175,6 +175,9 @@ pub fn show(app: &AppHandle) {
                 .title("Copilot on this computer")
                 .inner_size(480.0, 780.0)
                 .min_inner_size(380.0, 560.0)
+                // This window can drive the agent: it never leaves its own page,
+                // whatever a reply or a file it shows might link to.
+                .on_navigation(bundled)
                 .build();
         if let Err(error) = built {
             eprintln!("could not open the Copilot window: {error}");
@@ -206,12 +209,14 @@ impl Agent {
     }
 }
 
+/// Content that ships inside the app.
+fn bundled(url: &tauri::Url) -> bool {
+    url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost")
+}
+
 /// Only the bundled window, and only while it is showing bundled content.
 fn require_window(window: &WebviewWindow) -> Result<(), String> {
-    let bundled = window
-        .url()
-        .map(|url| url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost"))
-        .unwrap_or(false);
+    let bundled = window.url().map(|url| bundled(&url)).unwrap_or(false);
     if window.label() == WINDOW && bundled {
         Ok(())
     } else {

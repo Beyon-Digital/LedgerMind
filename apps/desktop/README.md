@@ -18,7 +18,8 @@ apps/desktop/
     src/splash.rs         splash screen until the web app has drawn its first screen
     ui/index.html         the splash screen's page (also under the failure message)
   src-tauri/src/agent.rs  agent host process + the "Copilot on this computer" window
-  agent-ui/               that window (bundled; the only webview with IPC)
+  agent-ui/               that window: React on @finops/ui AI Elements, built by Vite
+                          (bundled; the only webview with IPC)
   splash-ui/              splash styles (built into src-tauri/ui/ beside index.html)
 packages/agent-host/      Node sidecar: files, terminal, agent-browser, screen, imports
 apps/core/
