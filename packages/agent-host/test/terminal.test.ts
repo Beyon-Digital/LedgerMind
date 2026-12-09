@@ -114,12 +114,8 @@ test("each stream is capped on its own and says which was cut", posix, async (t)
 test("characters split between output chunks stay whole", posix, async (t) => {
   const { dir, done } = await folder();
   t.after(done);
-  const script = join(dir, "emit.mjs");
-  await writeFile(
-    script,
-    'for (const half of [Buffer.from("₹", "utf8").subarray(0, 1), Buffer.from("₹", "utf8").subarray(1)]) { process.stdout.write(half); await new Promise((r) => setTimeout(r, 60)); }\n',
-  );
-  const result = await runCommand(`${JSON.stringify(process.execPath)} emit.mjs`, dir);
+  // The three bytes of ₹ (E2 82 B9) arrive in two writes, a moment apart.
+  const result = await runCommand("printf '\\342\\202'; sleep 0.1; printf '\\271'", dir);
   assert.equal(result.stdout, "₹");
 });
 
