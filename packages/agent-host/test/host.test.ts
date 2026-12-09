@@ -12,6 +12,7 @@ import { dispatch } from "../src/protocol.ts";
 /** The runtime, reduced to one run that asks for the calls it is given. */
 class FakeRuntime {
   log: unknown[][] = [];
+  model: string | null = null;
   queue: Omit<ClientCall, "id" | "run_id" | "args_digest" | "state">[];
   status = "queued";
   folders: string[];
@@ -41,7 +42,17 @@ class FakeRuntime {
       }),
       device: async () => ({ id: "dev", allowed_folders: this.folders, allowed_sites: [] }),
       schedules: async () => [],
-      status: async () => ({ mcp_access: false }),
+      status: async () => ({
+        mcp_access: false,
+        cloud: { connected: this.model !== null, model: this.model },
+      }),
+      connectModel: async (settings: Record<string, string>) => {
+        this.log.push(["connect", settings]);
+        this.model = settings.model!;
+      },
+      disconnectModel: async () => {
+        this.model = null;
+      },
       createConversation: async () => "conv",
       startRun: async (): Promise<Run> => {
         this.next();
@@ -201,6 +212,34 @@ test("Deny does nothing and an out-of-scope path is refused without asking", asy
   assert.equal(refused.status, "failed");
   assert.match(refused.output!, /outside the folders/);
   assert.deepEqual([unread.title, unread.detail], ["Read a file", "/etc/passwd"]);
+});
+
+test("a model is connected from the app, and its key is never shown back", async (t) => {
+  const w = await world(() => []);
+  t.after(w.done);
+  assert.deepEqual(w.host.snapshot().model, { connected: false, name: null });
+  const line = JSON.stringify({
+    id: 1,
+    method: "connectModel",
+    params: { baseUrl: "https://api.example.com/v1", model: "test-model", key: "sk-test-key" },
+  });
+  assert.deepEqual(await dispatch(w.host, line), { id: 1, ok: true, result: null });
+  assert.deepEqual(w.runtime.log, [
+    [
+      "connect",
+      { base_url: "https://api.example.com/v1", model: "test-model", token: "sk-test-key" },
+    ],
+  ]);
+  assert.deepEqual(w.host.snapshot().model, { connected: true, name: "test-model" });
+  assert.doesNotMatch(JSON.stringify(w.host.snapshot()), /sk-test-key/);
+
+  // A model on this computer needs no key.
+  await w.host.connectModel("http://127.0.0.1:11434/v1", "local-model", "");
+  assert.equal((w.runtime.log.at(-1)![1] as { token: string }).token, "local");
+  await assert.rejects(w.host.connectModel("https://api.example.com/v1", "m", ""), /key/);
+
+  await w.host.disconnectModel();
+  assert.equal(w.host.snapshot().model?.connected, false);
 });
 
 test("Stop cancels the run and drops the pending card", async (t) => {

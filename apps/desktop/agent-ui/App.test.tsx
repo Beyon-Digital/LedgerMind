@@ -13,6 +13,7 @@ const base: Snapshot = {
   viewOnly: [],
   defaultViewOnlyCount: 25,
   mcpAccess: false,
+  model: { connected: true, name: "test-model" },
   schedules: [],
   working: false,
   items: [],
@@ -242,6 +243,42 @@ describe("composer", () => {
     expect(box.value).toBe("next");
     fireEvent.click(button("Stop"));
     expect(actions.request).toHaveBeenCalledWith("stop");
+  });
+});
+
+describe("model", () => {
+  const none = { connected: false, name: null };
+
+  it("says which model it is talking to", () => {
+    setup();
+    expect(screen.getByRole("status").textContent).toBe("Ready · test-model");
+    expect(screen.queryByRole("button", { name: "Connect an AI model" })).toBeNull();
+  });
+
+  it("asks for a model when there is none, and connects one", async () => {
+    const { actions } = setup({ model: none });
+    fireEvent.click(button("Connect an AI model"));
+    const box = (name: string) => screen.getByLabelText<HTMLInputElement>(name);
+    fireEvent.change(box("Address"), { target: { value: "https://api.example.com/v1" } });
+    fireEvent.change(box("Model"), { target: { value: "some-model" } });
+    fireEvent.change(box("API key"), { target: { value: "sk-test-key" } });
+    expect(box("API key").type).toBe("password");
+    await act(async () => {
+      fireEvent.click(button("Connect"));
+    });
+    expect(actions.request).toHaveBeenCalledWith("connectModel", {
+      baseUrl: "https://api.example.com/v1",
+      model: "some-model",
+      key: "sk-test-key",
+    });
+    expect(box("API key").value).toBe("");
+  });
+
+  it("disconnects the model", () => {
+    const { actions } = setup();
+    fireEvent.click(button("Access"));
+    fireEvent.click(button("Disconnect"));
+    expect(actions.request).toHaveBeenCalledWith("disconnectModel");
   });
 });
 

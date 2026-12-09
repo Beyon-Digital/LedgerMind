@@ -284,8 +284,20 @@ export class CoreClient {
     });
   }
 
-  async status(): Promise<{ mcp_access?: boolean }> {
+  async status(): Promise<{
+    mcp_access?: boolean;
+    cloud?: { connected?: boolean; model?: string | null };
+  }> {
     return this.request("GET", "/api/v1/local/status");
+  }
+
+  /** The person's own model: an OpenAI-compatible endpoint, kept by the runtime. */
+  async connectModel(settings: { base_url: string; model: string; token: string }): Promise<void> {
+    await this.request("POST", "/api/v1/local/cloud/connect", { body: settings });
+  }
+
+  async disconnectModel(): Promise<void> {
+    await this.request("POST", "/api/v1/local/cloud/disconnect", { body: {} });
   }
 
   async setMcpAccess(enabled: boolean): Promise<void> {

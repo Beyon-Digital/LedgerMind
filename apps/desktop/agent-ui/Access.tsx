@@ -111,6 +111,94 @@ function AddSite({
   );
 }
 
+/** Where common models answer. The person can type any other address. */
+const PROVIDERS = [
+  {
+    value: "anthropic",
+    label: "Anthropic",
+    url: "https://api.anthropic.com/v1",
+    model: "claude-sonnet-5-5",
+  },
+  { value: "openai", label: "OpenAI", url: "https://api.openai.com/v1", model: "" },
+  { value: "openrouter", label: "OpenRouter", url: "https://openrouter.ai/api/v1", model: "" },
+  {
+    value: "ollama",
+    label: "Ollama on this computer",
+    url: "http://127.0.0.1:11434/v1",
+    model: "",
+  },
+];
+
+function Model({ state, request }: Pick<AccessProps, "state" | "request">): React.JSX.Element {
+  const [provider, setProvider] = useState<string | null>(null);
+  const [address, setAddress] = useState("");
+  const [model, setModel] = useState("");
+  const [key, setKey] = useState("");
+  const connected = state.model?.connected;
+  const choose = (value: string) => {
+    const preset = PROVIDERS.find((entry) => entry.value === value)!;
+    setProvider(value);
+    setAddress(preset.url);
+    setModel(preset.model);
+  };
+  const connect = (event: FormEvent) => {
+    event.preventDefault();
+    void request("connectModel", { baseUrl: address, model, key }).then((accepted) => {
+      // The key is the runtime's to keep; the window forgets it.
+      if (accepted) setKey("");
+    });
+  };
+  return (
+    <Card
+      icon="sparkles"
+      area="today"
+      title="AI model"
+      caption={connected ? (state.model?.name ?? "Connected") : "None connected"}
+    >
+      {connected ? (
+        <Button variant="ghost" onClick={() => void request("disconnectModel")}>
+          Disconnect
+        </Button>
+      ) : (
+        <form className="flex w-full flex-col gap-2" onSubmit={connect}>
+          <Select
+            aria-label="Provider"
+            placeholder="Provider"
+            value={provider}
+            options={PROVIDERS.map(({ value, label }) => ({ value, label }))}
+            onValueChange={choose}
+          />
+          <Input
+            aria-label="Address"
+            placeholder="Address"
+            autoComplete="off"
+            value={address}
+            onChange={(event) => setAddress(event.target.value)}
+          />
+          <Input
+            aria-label="Model"
+            placeholder="Model name"
+            autoComplete="off"
+            value={model}
+            onChange={(event) => setModel(event.target.value)}
+          />
+          <Input
+            aria-label="API key"
+            placeholder="API key"
+            type="password"
+            autoComplete="off"
+            value={key}
+            onChange={(event) => setKey(event.target.value)}
+          />
+          <Button type="submit" variant="primary" disabled={!address.trim() || !model.trim()}>
+            Connect
+          </Button>
+        </form>
+      )}
+    </Card>
+  );
+}
+
 const SOURCES = [
   { value: "tally", label: "Tally" },
   { value: "quickbooks", label: "QuickBooks" },
@@ -132,6 +220,8 @@ export function Access({
   const [role, setRole] = useState("CUSTOMER");
   return (
     <main className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 pb-6">
+      <Model state={state} request={request} />
+
       <Card icon="documents" area="reports" title="Folders" caption="Read freely, changes ask">
         <Rows
           values={state.folders}

@@ -20,6 +20,7 @@ const STARTING: Snapshot = {
   viewOnly: [],
   defaultViewOnlyCount: 0,
   mcpAccess: false,
+  model: null,
   schedules: [],
   working: false,
   items: [],

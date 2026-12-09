@@ -24,7 +24,9 @@ export function script(folder, site, command = 'wc -l *.csv > line-count.txt && 
 /** The first folder the runtime says the person picked, if any. */
 export function pickedFolder(messages) {
   const system = messages.find((m) => m.role === 'system');
-  const text = typeof system?.content === 'string' ? system.content : JSON.stringify(system?.content ?? '');
+  // The runtime sends the prompt as a string or as a list of text parts.
+  const content = system?.content ?? '';
+  const text = typeof content === 'string' ? content : content.map((part) => part.text ?? '').join('');
   const quoted = /Folders they picked: ("(?:[^"\\]|\\.)*")/.exec(text)?.[1];
   return quoted ? JSON.parse(quoted) : null;
 }

@@ -46,6 +46,9 @@ export const METHODS: Record<string, (host: Host, params: Params) => unknown> = 
   addViewOnly: (host, p) => host.addViewOnly(str(p, "site")),
   removeViewOnly: (host, p) => host.removeViewOnly(str(p, "site")),
   setMcpAccess: (host, p) => host.setMcpAccess(bool(p, "enabled")),
+  connectModel: (host, p) =>
+    host.connectModel(str(p, "baseUrl"), str(p, "model"), typeof p.key === "string" ? p.key : ""),
+  disconnectModel: (host) => host.disconnectModel(),
   setSchedule: (host, p) => host.setSchedule(str(p, "id"), bool(p, "active")),
   deleteSchedule: (host, p) => host.deleteSchedule(str(p, "id")),
   previewImport: (host, p) => host.previewImport(str(p, "path"), str(p, "source"), str(p, "role")),

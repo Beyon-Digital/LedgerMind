@@ -49,6 +49,8 @@ export interface Snapshot {
   viewOnly: string[];
   defaultViewOnlyCount: number;
   mcpAccess: boolean;
+  /** The AI model this computer talks to; `null` while that is not known. */
+  model: { connected: boolean; name: string | null } | null;
   schedules: (Schedule & { when: string })[];
   working: boolean;
   items: Item[];
@@ -105,6 +107,7 @@ export class Host {
   private sites: string[] = [];
   private viewOnly: string[] = [];
   private mcpAccess = false;
+  private model: Snapshot["model"] = null;
   private schedules: Schedule[] = [];
   private items: Item[] = [];
   private approval: PendingApproval | null = null;
@@ -186,8 +189,33 @@ export class Host {
     this.folders = device.allowed_folders;
     this.sites = device.allowed_sites;
     this.schedules = await this.options.api.schedules();
-    this.mcpAccess =
-      (await this.options.api.status().catch(() => ({ mcp_access: false }))).mcp_access ?? false;
+    await this.refreshStatus();
+  }
+
+  private async refreshStatus(): Promise<void> {
+    const status = await this.options.api.status().catch(() => null);
+    this.mcpAccess = status?.mcp_access ?? false;
+    const cloud = status?.cloud;
+    this.model = cloud
+      ? { connected: !!cloud.connected, name: cloud.connected ? (cloud.model ?? null) : null }
+      : null;
+  }
+
+  async connectModel(baseUrl: string, model: string, key: string): Promise<void> {
+    const url = baseUrl.trim();
+    // A model running on this computer asks for no key.
+    const onThisComputer = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/.test(url);
+    const token = key.trim() || (onThisComputer ? "local" : "");
+    if (!token) throw new Error("Enter the API key.");
+    await this.options.api.connectModel({ base_url: url, model: model.trim(), token });
+    await this.refreshStatus();
+    this.emit();
+  }
+
+  async disconnectModel(): Promise<void> {
+    await this.options.api.disconnectModel();
+    await this.refreshStatus();
+    this.emit();
   }
 
   snapshot(): Snapshot {
@@ -199,6 +227,7 @@ export class Host {
       viewOnly: this.viewOnly,
       defaultViewOnlyCount: DEFAULT_VIEW_ONLY.length,
       mcpAccess: this.mcpAccess,
+      model: this.model,
       schedules: this.schedules.map((s) => ({
         ...s,
         when: localSchedule(s.hour_utc, s.minute_utc, s.weekdays),

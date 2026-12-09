@@ -207,7 +207,9 @@ export function App({ state, actions }: { state: Snapshot; actions: Actions }): 
                 ? "Waiting for you"
                 : state.working
                   ? "Working"
-                  : "Ready"}
+                  : state.model?.name
+                    ? `Ready · ${state.model.name}`
+                    : "Ready"}
           </p>
         </div>
         {!access && !state.working && state.items.length > 0 ? (
@@ -279,6 +281,13 @@ export function App({ state, actions }: { state: Snapshot; actions: Actions }): 
                   onDecide={(method) => request(method, { callId: state.approval!.callId })}
                 />
               ) : null}
+            </div>
+          ) : null}
+          {state.model?.connected === false ? (
+            <div className="flex justify-center px-3 pb-2">
+              <Button variant="primary" onClick={() => setScreen("access")}>
+                Connect an AI model
+              </Button>
             </div>
           ) : null}
           {composer}
