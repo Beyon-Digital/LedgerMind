@@ -122,6 +122,15 @@ fn pick_port(requested: u16) -> Result<u16, LocalError> {
     }
 }
 
+/// What the desktop app calls this workspace, when the person named it.
+const WORKSPACE_NAME_ENV: &str = "LEDGERMIND_WORKSPACE_NAME";
+
+fn workspace_label(name: Option<String>) -> String {
+    name.map(|name| name.trim().chars().take(80).collect::<String>())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Local Workspace".to_string())
+}
+
 fn resolve_web_dir(data_dir: &Path, explicit: Option<PathBuf>) -> Option<PathBuf> {
     let candidates: Vec<PathBuf> = [
         explicit,
@@ -755,7 +764,7 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
             .unwrap_or(DEFAULT_PORT),
         tenant_id: boot.tenant_id.to_string(),
         schema_name: boot.schema_name.clone(),
-        tenant_label: "Local Workspace".to_string(),
+        tenant_label: workspace_label(std::env::var(WORKSPACE_NAME_ENV).ok()),
         user_id: super::LOCAL_USER_ID.to_string(),
         scopes: super::local_scopes(),
         issuer: super::LOCAL_ISSUER.to_string(),
@@ -1240,5 +1249,21 @@ mod process_identity_tests {
             assert_eq!(comm_is_postmaster(comm), None, "{comm:?}");
             assert_eq!(comm_is_ledgermind(comm), None, "{comm:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::workspace_label;
+
+    #[test]
+    fn the_workspace_takes_the_name_the_person_gave_it() {
+        assert_eq!(workspace_label(None), "Local Workspace");
+        assert_eq!(workspace_label(Some("  ".into())), "Local Workspace");
+        assert_eq!(
+            workspace_label(Some(" Side business ".into())),
+            "Side business"
+        );
+        assert_eq!(workspace_label(Some("a".repeat(200))).len(), 80);
     }
 }

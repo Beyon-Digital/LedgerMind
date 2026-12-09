@@ -11,8 +11,9 @@
 //! The agent host sidecar and the "Copilot on this computer" window, which can
 //! act on the machine with the person's approval, live in [`agent`].
 //!
-//! The person may instead point the app at a LedgerMind server ([`connection`]):
-//! then no local runtime or agent starts, and the main window shows the server.
+//! The app opens one workspace at a time ([`places`]): one kept on this computer,
+//! or a LedgerMind server, in which case no local runtime starts, the main window
+//! shows the server and the agent signs in to it.
 //!
 //! Running on this computer, only Copilot inference leaves the machine, and only
 //! after the person connects a model inside the app (the agent's browser and
@@ -30,17 +31,19 @@ use std::{
 };
 
 use tauri::{
-    menu::{Menu, MenuItem, Submenu},
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 
 mod agent;
-mod connection;
+mod places;
 mod sidecar_path;
 mod splash;
 
 const OPEN_COPILOT: &str = "open-copilot";
-const OPEN_CONNECTION: &str = "open-connection";
+const MANAGE_WORKSPACES: &str = "manage-workspaces";
+/// A menu item that switches to the workspace named after the colon.
+const SWITCH_TO: &str = "switch-to:";
 
 /// This launch's secret. It reaches the two sidecars over stdin and the main
 /// window through its initialization script, and nowhere else.
@@ -113,6 +116,7 @@ fn spawn_local(
     app: &tauri::AppHandle,
     data_dir: &std::path::Path,
     secret: &str,
+    name: Option<&str>,
 ) -> Result<Sidecar, String> {
     let mut args = vec![
         "--data-dir".to_string(),
@@ -143,6 +147,9 @@ fn spawn_local(
         .env("LEDGERMIND_LAUNCH_STDIN", "1")
         .stdin(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    if let Some(name) = name {
+        command.env("LEDGERMIND_WORKSPACE_NAME", name);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -240,7 +247,11 @@ fn open_main(app: &tauri::AppHandle, origin: &str, secret: &str) -> Result<(), S
         .min_inner_size(960.0, 640.0)
         .center()
         .initialization_script(session_script(origin, secret))
-        .on_navigation(connection::intercept(app.clone()));
+        .initialization_script(places::web_script(
+            origin,
+            Some(&places::Places::load(&app.state::<places::Started>().root)),
+        ))
+        .on_navigation(places::intercept(app.clone(), true));
     splash::hold(window, origin)
         .build()
         .map(|_| ())
@@ -332,9 +343,11 @@ fn open_when_ready(app: tauri::AppHandle, data_dir: PathBuf) {
                         }
                         match agent_parts(&app) {
                             Some(parts) => {
-                                if let Err(error) =
-                                    agent::start(&app, parts, &origin, &secret, &data_dir)
-                                {
+                                let target = agent::Target::Local {
+                                    origin: &origin,
+                                    secret: &secret,
+                                };
+                                if let Err(error) = agent::start(&app, parts, target, &data_dir) {
                                     eprintln!("{error}");
                                 }
                             }
@@ -417,24 +430,35 @@ fn data_directory(app: &tauri::AppHandle) -> PathBuf {
 
 fn build_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::default(app)?;
-    // Copilot on this computer works with the local runtime only.
-    let local = connection::load(&data_directory(app)).server.is_none();
     let open = MenuItem::with_id(
         app,
         OPEN_COPILOT,
         "Open Copilot on this computer",
-        local,
+        true,
         Some("CmdOrCtrl+Shift+K"),
     )?;
-    let runs = MenuItem::with_id(
+    menu.append(&Submenu::with_items(app, "Copilot", true, &[&open])?)?;
+    let list = places::Places::load(&data_directory(app));
+    let workspaces = Submenu::new(app, "Workspaces", true)?;
+    for place in &list.places {
+        workspaces.append(&CheckMenuItem::with_id(
+            app,
+            format!("{SWITCH_TO}{}", place.id),
+            &place.name,
+            true,
+            place.id == list.current,
+            None::<&str>,
+        )?)?;
+    }
+    workspaces.append(&PredefinedMenuItem::separator(app)?)?;
+    workspaces.append(&MenuItem::with_id(
         app,
-        OPEN_CONNECTION,
-        "Where LedgerMind runs…",
+        MANAGE_WORKSPACES,
+        "Manage workspaces…",
         true,
         None::<&str>,
-    )?;
-    menu.append(&Submenu::with_items(app, "Copilot", true, &[&open])?)?;
-    menu.append(&Submenu::with_items(app, "Connection", true, &[&runs])?)?;
+    )?)?;
+    menu.append(&workspaces)?;
     Ok(menu)
 }
 
@@ -449,7 +473,8 @@ fn open_server(app: &tauri::AppHandle, origin: &str) -> Result<(), String> {
         .inner_size(1320.0, 860.0)
         .min_inner_size(960.0, 640.0)
         .center()
-        .on_navigation(connection::intercept(app.clone()));
+        .initialization_script(places::web_script(origin, None))
+        .on_navigation(places::intercept(app.clone(), false));
     splash::hold(window, origin)
         .build()
         .map(|_| ())
@@ -465,8 +490,11 @@ fn main() {
             agent::agent_state,
             agent::agent_pick_folder,
             agent::agent_pick_import,
-            connection::connection_get,
-            connection::connection_set,
+            places::places_get,
+            places::places_switch,
+            places::places_add_local,
+            places::places_add_server,
+            places::places_remove,
         ])
         .on_window_event(|window, event| {
             // Closing the splash screen means "never mind": quit.
@@ -479,52 +507,71 @@ fn main() {
         .menu(build_menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             OPEN_COPILOT => agent::show(app),
-            OPEN_CONNECTION => connection::show(app),
-            _ => {}
+            MANAGE_WORKSPACES => places::show(app),
+            id => {
+                if let Some(place) = id.strip_prefix(SWITCH_TO) {
+                    if let Err(error) = places::switch_to(app, place) {
+                        eprintln!("{error}");
+                    }
+                }
+            }
         })
         .setup(|app| {
             let handle = app.handle();
             if let Err(error) = splash::open(handle) {
                 eprintln!("could not open the splash screen: {error}");
             }
-            let data_dir = data_directory(handle);
+            let root = data_directory(handle);
+            let list = places::Places::load(&root);
+            let place = list.current().clone();
+            let data_dir = places::directory(&root, &place.id);
             std::fs::create_dir_all(&data_dir).ok();
-            let chosen = connection::load(&data_dir);
-            let unreachable = chosen
+            let unreachable = place
                 .server
                 .as_deref()
-                .is_some_and(|origin| !connection::reachable(origin));
-            app.manage(connection::Started {
-                data_dir: data_dir.clone(),
-                connection: chosen.clone(),
+                .is_some_and(|origin| !places::reachable(origin));
+            app.manage(places::Started {
+                root,
+                places: list,
                 unreachable,
             });
-            if let Some(origin) = chosen.server {
-                // The connection window is the way back from a server that does
-                // not answer.
-                if unreachable {
-                    // Off the main thread, so the new window is up before the
-                    // splash goes: closing the last window would quit.
-                    let h = handle.clone();
-                    tauri::async_runtime::spawn(async move {
-                        connection::show(&h);
+            if let Some(origin) = place.server {
+                let h = handle.clone();
+                // Off the main thread, so a window is up before the splash goes:
+                // closing the last window would quit.
+                tauri::async_runtime::spawn(async move {
+                    if unreachable {
+                        // This window is the way back from a server that does
+                        // not answer.
+                        places::show(&h);
                         let closing = h.clone();
                         let _ = h.run_on_main_thread(move || splash::close(&closing));
-                    });
-                } else {
-                    let h = handle.clone();
-                    tauri::async_runtime::spawn(async move {
-                        if let Err(error) = open_server(&h, &origin) {
-                            show_failure(&h, &error);
+                        return;
+                    }
+                    if let Err(error) = open_server(&h, &origin) {
+                        show_failure(&h, &error);
+                        return;
+                    }
+                    match agent_parts(&h) {
+                        Some(parts) => {
+                            let target = agent::Target::Server(&origin);
+                            if let Err(error) = agent::start(&h, parts, target, &data_dir) {
+                                eprintln!("{error}");
+                            }
                         }
-                    });
-                }
+                        None => eprintln!(
+                            "Copilot on this computer is unavailable: its files are missing"
+                        ),
+                    }
+                });
                 return Ok(());
             }
             let secret = new_secret()?;
             app.manage(LaunchSecret(secret.clone()));
 
-            match spawn_local(handle, &data_dir, &secret) {
+            // The first workspace keeps the runtime's own name for it.
+            let name = (place.id != "this-computer").then_some(place.name.as_str());
+            match spawn_local(handle, &data_dir, &secret, name) {
                 Ok(sidecar) => {
                     app.manage(sidecar);
                 }

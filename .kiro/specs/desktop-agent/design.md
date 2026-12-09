@@ -90,6 +90,6 @@ React, built with Vite from the web app's own AI Elements (shadcn), primitives a
 
 Windows and Linux builds and screen drivers, signed installers, and behaviour with a hosted deployment.
 
-## Where LedgerMind runs
+## Workspaces
 
-Local (default) or a LedgerMind server, chosen in a bundled window that alone may change it, applied on restart. In server mode the shell starts neither the local runtime nor the Agent Host, and the main window shows the server with no IPC and no launch secret; an unreachable server opens the choice window. Machine tools in server mode are not built: the Agent Host needs a way to sign in to a server first. Inference for locally kept data comes from the person's own provider key; there is no server inference endpoint for local mode.
+The Shell keeps a list of workspaces: local ones, each with its own data directory and so its own books, AI key and permissions, and LedgerMind servers. One is open at a time; changing it restarts the app. A bundled window alone edits the list. The local web app is told the list and may switch by a link the Shell intercepts; a server's page is told nothing and can only open the window. In server mode no local runtime starts, the main window has no IPC and no launch secret, and an unreachable server opens the window. Inference for locally kept data comes from the person's own provider key; there is no server inference endpoint for local workspaces.

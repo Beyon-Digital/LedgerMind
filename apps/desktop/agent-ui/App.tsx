@@ -22,7 +22,6 @@ import {
   Plus,
   Settings,
   Square,
-  SquarePen,
   Users,
 } from "@finops/ui/icons";
 import {
@@ -219,7 +218,7 @@ export function App({ state, actions }: { state: Snapshot; actions: Actions }): 
             title="New task"
             onClick={() => void request("newTask")}
           >
-            <SquarePen aria-hidden="true" />
+            <Plus aria-hidden="true" />
           </Button>
         ) : null}
         {settings ? null : (

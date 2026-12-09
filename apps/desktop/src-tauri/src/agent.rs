@@ -69,12 +69,19 @@ pub struct Parts {
     pub agent_browser: PathBuf,
 }
 
+/// Where the host does its work.
+pub enum Target<'a> {
+    /// The runtime on this computer, with this launch's secret.
+    Local { origin: &'a str, secret: &'a str },
+    /// A LedgerMind server, which the person signs in to.
+    Server(&'a str),
+}
+
 /// Start the host. The launch secret goes over stdin only.
 pub fn start(
     app: &AppHandle,
     parts: Parts,
-    origin: &str,
-    secret: &str,
+    target: Target<'_>,
     data_dir: &std::path::Path,
 ) -> Result<(), String> {
     let mut command = Command::new(&parts.node);
@@ -92,13 +99,18 @@ pub fn start(
         .spawn()
         .map_err(|e| format!("start the agent host: {e}"))?;
     let mut input = child.stdin.take().ok_or("the agent host has no stdin")?;
-    let start = json!({
+    let mut start = json!({
         "type": "start",
-        "origin": origin,
-        "launchSecret": secret,
         "dataDir": data_dir,
         "agentBrowser": parts.agent_browser,
     });
+    match target {
+        Target::Local { origin, secret } => {
+            start["origin"] = origin.into();
+            start["launchSecret"] = secret.into();
+        }
+        Target::Server(server) => start["server"] = server.into(),
+    }
     writeln!(input, "{start}").map_err(|e| format!("start the agent host: {e}"))?;
     let output = child.stdout.take().ok_or("the agent host has no stdout")?;
 

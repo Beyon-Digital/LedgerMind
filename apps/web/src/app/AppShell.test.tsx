@@ -1,3 +1,4 @@
+import { desktop } from "../lib/desktop";
 import { useState } from "react";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -746,5 +747,35 @@ describe("shell dialogs", () => {
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(opener).toHaveFocus();
+    expect(within(dialog).queryByRole("button", { name: "New workspace or server" })).toBeNull();
+  });
+
+  it("in the desktop app, offers its other workspaces and a way to add one", async () => {
+    window.__LEDGERMIND_DESKTOP__ = {
+      places: [
+        { id: "this-computer", name: "This computer", server: false, current: true },
+        { id: "local-1", name: "Side business", server: false, current: false },
+        { id: "server-1", name: "app.example.com", server: true, current: false },
+      ],
+    };
+    const assign = vi.fn();
+    vi.spyOn(desktop, "follow").mockImplementation(assign);
+    const user = userEvent.setup();
+    shell(1280);
+    await user.click(screen.getByRole("button", { name: "Switch workspace" }));
+    const dialog = await screen.findByRole("dialog", { name: "Switch workspace" });
+    expect(within(dialog).queryByRole("button", { name: /This computer$/ })).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: /Side business/ }));
+    expect(assign).toHaveBeenLastCalledWith("ledgermind://workspaces/switch/local-1");
+    await user.click(screen.getByRole("button", { name: "Switch workspace" }));
+    await user.click(await screen.findByRole("button", { name: "New workspace or server" }));
+    expect(assign).toHaveBeenLastCalledWith("ledgermind://workspaces");
+    delete window.__LEDGERMIND_DESKTOP__;
+  });
+
+  it("keeps New in the sidebar as a plus button", () => {
+    shell(1280);
+    const create = screen.getByRole("button", { name: "New" });
+    expect(create.textContent).toBe("");
   });
 });

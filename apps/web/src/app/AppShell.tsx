@@ -43,6 +43,7 @@ import { useCopilotConversations } from "../lib/copilot-hooks";
 import { useInboxCount } from "../lib/inbox-hooks";
 import { stale, workspaceKeys } from "../lib/query";
 import { goBack, navigate, usePathname, useSearch, Link } from "../lib/router";
+import { desktop } from "../lib/desktop";
 import { isLocalRuntime } from "../lib/runtime-config";
 import { queryError } from "../lib/ui-hooks";
 import {
@@ -92,6 +93,44 @@ function useOpener(): { remember: () => void; restore: (event: Event) => void } 
 
 /** The shell, with the record a person has open held above the page and the docked
  * panel, so the composer's chip outlives the panel opening and closing. */
+/** The desktop app's other workspaces, on this computer and on servers. */
+function DesktopWorkspaces({ onChoose }: { onChoose: () => void }): React.JSX.Element | null {
+  const info = desktop.info();
+  if (!info) return null;
+  return (
+    <>
+      {info.places
+        .filter((place) => !place.current)
+        .map((place) => (
+          <button
+            key={place.id}
+            type="button"
+            className="lm-workspace-button"
+            onClick={() => {
+              onChoose();
+              desktop.open(place.id);
+            }}
+          >
+            <Avatar initials={place.name.slice(0, 2).toUpperCase()} size="sm" />
+            <strong>{place.name}</strong>
+            <Badge tone="neutral" className="lm-workspace-current">
+              {place.server ? "Server" : "On this computer"}
+            </Badge>
+          </button>
+        ))}
+      <Button
+        variant="secondary"
+        onClick={() => {
+          onChoose();
+          desktop.manage();
+        }}
+      >
+        New workspace or server
+      </Button>
+    </>
+  );
+}
+
 export function AppShell({ children }: { children: React.ReactNode }): React.JSX.Element {
   return (
     <CopilotContextProvider>
@@ -331,17 +370,28 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
           </div>
           <div className="lm-sidebar-content">
             <div className="lm-sidebar-top">
-              <NewMenu>
-                <Button variant="primary" className="w-full">
-                  <Plus aria-hidden="true" />
-                  New
-                </Button>
-              </NewMenu>
-              <button type="button" className="lm-navlink lm-sidebar-search" onClick={openSearch}>
-                <Icon name="search" size={18} />
-                <span>Search</span>
-                <kbd>⌘ K</kbd>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className="lm-navlink lm-sidebar-search min-w-0 flex-1"
+                  onClick={openSearch}
+                >
+                  <Icon name="search" size={18} />
+                  <span>Search</span>
+                  <kbd>⌘ K</kbd>
+                </button>
+                <NewMenu>
+                  <Button
+                    variant="primary"
+                    size="icon"
+                    className="shrink-0"
+                    aria-label="New"
+                    title="New"
+                  >
+                    <Plus aria-hidden="true" />
+                  </Button>
+                </NewMenu>
+              </div>
             </div>
             <nav aria-label="Primary" className="flex flex-none flex-col">
               <div className="lm-sidebar-top">
@@ -548,6 +598,7 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
               Add workspace
             </Button>
           )}
+          <DesktopWorkspaces onChoose={() => setWorkspaceOpen(false)} />
         </DialogContent>
       </Dialog>
       <Dialog open={searchOpen} onOpenChange={setSearchOpen}>

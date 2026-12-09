@@ -14,6 +14,7 @@ import {
   disconnectCloud,
   localStatus,
 } from "../../lib/auth";
+import { desktop } from "../../lib/desktop";
 import { stale } from "../../lib/query";
 import { isLocalRuntime, runtimeConfig } from "../../lib/runtime-config";
 import { queryError } from "../../lib/ui-hooks";
@@ -35,9 +36,6 @@ const PROVIDERS = [
     model: "",
   },
 ];
-
-/** The desktop shell takes this navigation and opens its own connection window. */
-export const CONNECTION_LINK = "ledgermind://connection";
 
 export function AiModelCard(): React.JSX.Element | null {
   const local = isLocalRuntime();
@@ -202,7 +200,7 @@ export function AiModelCard(): React.JSX.Element | null {
       ) : null}
       {runtimeConfig().desktop ? (
         <div>
-          <Button size="compact" onClick={() => window.location.assign(CONNECTION_LINK)}>
+          <Button size="compact" onClick={desktop.manage}>
             Use a LedgerMind server
           </Button>
         </div>
