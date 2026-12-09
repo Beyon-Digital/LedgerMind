@@ -306,7 +306,30 @@ jobs:
           APPLE_PASSWORD: ${{ runner.os == 'macOS' && inputs.release_tag != '' && secrets.APPLE_PASSWORD || '' }}
           APPLE_TEAM_ID: ${{ runner.os == 'macOS' && inputs.release_tag != '' && secrets.APPLE_TEAM_ID || '' }}
           APPIMAGE_EXTRACT_AND_RUN: '1'
-        run: npm -w @finops/desktop run build
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" != "macOS" ]]; then
+            exec npm -w @finops/desktop run build
+          fi
+          # On a macOS runner the disk image step can fail with hdiutil
+          # "Resource busy" while Spotlight is still indexing the build volume,
+          # or a previous attempt's image is still mounted. Stop indexing, and
+          # when that is the only thing that went wrong, detach and try again.
+          sudo mdutil -a -i off || true
+          for attempt in 1 2 3; do
+            if npm -w @finops/desktop run build 2>&1 | tee "$RUNNER_TEMP/desktop-build.log"; then
+              exit 0
+            fi
+            if ! grep -q "Resource busy" "$RUNNER_TEMP/desktop-build.log"; then
+              exit 1
+            fi
+            echo "::warning::hdiutil reported 'Resource busy' (attempt $attempt of 3); detaching and retrying"
+            for volume in /Volumes/dmg.* /Volumes/LedgerMind*; do
+              [[ -e "$volume" ]] && hdiutil detach -force "$volume" || true
+            done
+            sleep 20
+          done
+          exit 1
 
       - name: Validate and stage every expected installer
         env:
