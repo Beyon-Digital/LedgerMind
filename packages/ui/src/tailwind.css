@@ -61,12 +61,12 @@
   --color-on-area-soft: rgb(255 255 255 / 0.2);
   --color-on-area-faint: rgb(255 255 255 / 0.4);
 
-  /* Radius: 8 (controls, cards), 12 (modals, composer), full (avatars, badges),
-   * 20 for the tiles on an area's colour. */
+  /* Radius: 8 (controls), 12 (menus, composer), full (avatars, badges) and one
+   * corner for every card, panel and dialog (ADR-0017). */
   --radius-*: initial;
   --radius-md: 8px;
   --radius-lg: 12px;
-  --radius-tile: 20px;
+  --radius-card: 24px;
 
   /* Type scale. Weights are 400, 500 and 600 only. */
   --text-*: initial;

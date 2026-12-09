@@ -45,7 +45,7 @@ export const DialogContent = React.forwardRef<
         aria-describedby={description ? undefined : undefined}
         className={cn(
           "motion-pop-in fixed left-1/2 top-1/2 z-50 flex max-h-dialog w-dialog -translate-x-1/2 -translate-y-1/2 flex-col gap-4",
-          "overflow-y-auto rounded-lg border border-border bg-surface p-6 shadow-overlay",
+          "overflow-y-auto rounded-card border border-border bg-surface p-6 shadow-overlay",
           widths[size],
           className,
         )}

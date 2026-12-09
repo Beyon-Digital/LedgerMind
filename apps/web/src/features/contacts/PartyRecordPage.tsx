@@ -232,7 +232,7 @@ export function PartyRecordPage({
         {p.merged_into ? (
           <p
             role="status"
-            className="m-0 border border-border-strong p-4 text-sm text-text rounded-md"
+            className="m-0 border border-border-strong p-4 text-sm text-text rounded-card"
           >
             Merged into{" "}
             <Link
@@ -272,7 +272,7 @@ export function PartyRecordPage({
         {p.warnings.length > 0 ? (
           <ul
             aria-label="Things to check"
-            className="m-0 flex list-none flex-col gap-2 border border-border-strong p-4 rounded-md"
+            className="m-0 flex list-none flex-col gap-2 border border-border-strong p-4 rounded-card"
           >
             {p.warnings.map((w) => (
               <li

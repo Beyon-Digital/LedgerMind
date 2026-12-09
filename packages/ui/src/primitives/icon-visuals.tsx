@@ -71,7 +71,7 @@ export function TileGrid({ className, ...props }: React.ComponentPropsWithoutRef
 }
 
 const TILE =
-  "flex w-full cursor-pointer flex-col items-center gap-2 rounded-lg border border-border bg-surface px-2 py-4 text-center text-sm font-medium text-text hover:border-border-strong";
+  "flex w-full cursor-pointer flex-col items-center gap-2 rounded-card border border-border bg-surface px-2 py-4 text-center text-sm font-medium text-text hover:border-border-strong";
 
 export interface IconTileProps extends React.ComponentPropsWithoutRef<"button"> {
   icon: IconName;

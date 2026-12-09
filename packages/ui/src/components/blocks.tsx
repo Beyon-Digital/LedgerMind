@@ -45,7 +45,7 @@ export function Notice({
         alignItems: "flex-start",
         gap: 10,
         padding: "12px 14px",
-        borderRadius: 12,
+        borderRadius: "var(--lm-radius-card)",
         background: v.bg,
         ...style,
       }}
@@ -195,7 +195,7 @@ export const Choice = React.forwardRef<HTMLButtonElement, ChoiceProps>(
           width: "100%",
           minHeight: 64,
           padding: "12px 16px",
-          borderRadius: 12,
+          borderRadius: "var(--lm-radius-card)",
           border: selected
             ? "1px solid var(--lm-accent-strong)"
             : "1px solid var(--lm-border-default)",

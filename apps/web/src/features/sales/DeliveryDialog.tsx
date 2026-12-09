@@ -264,7 +264,7 @@ export function DeliveryDialog({
           <legend className="mb-1 text-sm font-medium text-text">
             Stock reserved at {reservedAt}
           </legend>
-          <label className="flex cursor-pointer items-start gap-3 rounded-md border border-border p-3 has-[:checked]:border-accent">
+          <label className="flex cursor-pointer items-start gap-3 rounded-card border border-border p-3 has-[:checked]:border-accent">
             <input
               type="radio"
               name="reservation"
@@ -280,7 +280,7 @@ export function DeliveryDialog({
             />
             <span className="text-sm font-medium text-text">Deliver from {reservedAt}</span>
           </label>
-          <label className="flex cursor-pointer items-start gap-3 rounded-md border border-border p-3 has-[:checked]:border-accent">
+          <label className="flex cursor-pointer items-start gap-3 rounded-card border border-border p-3 has-[:checked]:border-accent">
             <input
               type="radio"
               name="reservation"

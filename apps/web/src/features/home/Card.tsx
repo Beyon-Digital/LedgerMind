@@ -26,7 +26,7 @@ export function Card({
   return (
     <section
       aria-labelledby={id}
-      className="flex min-w-0 flex-col gap-4 rounded-lg border border-border bg-surface p-4"
+      className="flex min-w-0 flex-col gap-4 rounded-card border border-border bg-surface p-4"
     >
       <SectionTitle icon={icon} id={id} aside={aside}>
         {href ? (

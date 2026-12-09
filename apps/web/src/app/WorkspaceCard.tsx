@@ -18,7 +18,7 @@ export function WorkspaceCard({
       data-slot="workspace-card"
       aria-label="Switch workspace"
       onClick={onClick}
-      className="bg-area-today area-shaded flex w-full shrink-0 items-center gap-2 rounded-tile border-0 p-2 text-left text-on-area"
+      className="bg-area-today area-shaded flex w-full shrink-0 items-center gap-2 rounded-card border-0 p-2 text-left text-on-area"
     >
       <span
         aria-hidden="true"

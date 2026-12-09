@@ -160,7 +160,7 @@ export function CashFlowChart(): React.JSX.Element {
   return (
     <section
       aria-labelledby="cash-flow-title"
-      className="flex min-w-0 flex-col gap-3 rounded-lg border border-border bg-surface p-4"
+      className="flex min-w-0 flex-col gap-3 rounded-card border border-border bg-surface p-4"
     >
       <SectionTitle
         icon="trend"

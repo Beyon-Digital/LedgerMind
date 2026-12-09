@@ -87,13 +87,13 @@ function Tile({
       </h2>
     </span>
   );
-  const body = "flex min-w-0 flex-1 flex-col gap-3 rounded-tile p-4";
+  const body = "flex min-w-0 flex-1 flex-col gap-3 rounded-card p-4";
   return (
     <li className="flex min-w-0">
       <section
         aria-labelledby={id}
         data-area={area}
-        className={`${areaClass[area]} area-shaded flex min-w-0 flex-1 flex-col rounded-tile text-on-area`}
+        className={`${areaClass[area]} area-shaded flex min-w-0 flex-1 flex-col rounded-card text-on-area`}
       >
         {query.isError ? (
           <div className={`${body} items-start`}>

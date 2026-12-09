@@ -14,14 +14,14 @@ const toneVar: Record<SurfaceTone, string> = {
   selected: "var(--lm-surface-selected)",
   subtle: "var(--lm-bg-subtle)",
 };
-/** The shared specification has two corners: 8 for cards and controls, 12 for
- * large containers (full is for avatars and badges). The older names fold on. */
+/** A surface is a card, and every card has one corner (ADR-0017); `full` is for
+ * avatars and badges. The older size names fold on. */
 const radiusValue: Record<SurfaceRadius, number> = {
-  md: radius.sm,
-  lg: radius.sm,
-  xl: radius.md,
-  "2xl": radius.md,
-  "3xl": radius.md,
+  md: radius.card,
+  lg: radius.card,
+  xl: radius.card,
+  "2xl": radius.card,
+  "3xl": radius.card,
   full: radius.full,
 };
 

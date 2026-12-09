@@ -43,7 +43,7 @@ export const SheetContent = React.forwardRef<
         aria-describedby={undefined}
         className={cn(
           "motion-sheet-up max-h-sheet fixed inset-x-0 bottom-0 z-50 flex flex-col",
-          "rounded-t-lg border-0 border-t border-border bg-surface text-text shadow-overlay",
+          "rounded-t-card border-0 border-t border-border bg-surface text-text shadow-overlay",
           className,
         )}
         onTouchStart={(event) => {
