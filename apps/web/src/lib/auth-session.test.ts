@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { openedForTest, sealedForTest } from "./session-vault.fake";
+import { unprotectedForTest, protectedForTest } from "./session-vault.fake";
 
 // Encryption has its own tests; here the vault resolves in a fixed number of
 // microtasks so the tests that count them to see lock admission stay exact.
@@ -84,7 +84,7 @@ async function signIn(tokens: Partial<Tokens> = {}): Promise<string> {
 }
 
 function saved(): SavedRecord {
-  return JSON.parse(openedForTest(localStorage.getItem(RECORD)!, RECORD)) as SavedRecord;
+  return JSON.parse(unprotectedForTest(localStorage.getItem(RECORD)!, RECORD)) as SavedRecord;
 }
 
 /** Lets what a storage event started (opening the new record) finish. */
@@ -142,7 +142,7 @@ async function otherTab(next: SavedSession | null, id?: string): Promise<void> {
     localStorage.setItem(FENCE, crypto.randomUUID());
   }
   localStorage.removeItem(ACCESS);
-  localStorage.setItem(RECORD, sealedForTest(JSON.stringify(record), RECORD));
+  localStorage.setItem(RECORD, protectedForTest(JSON.stringify(record), RECORD));
   window.dispatchEvent(new StorageEvent("storage", { key: RECORD, storageArea: localStorage }));
   await settle();
 }
@@ -305,7 +305,7 @@ describe("single-use browser refresh rotation", () => {
     const id = await signIn();
     const record = saved();
     record.rotating = id;
-    localStorage.setItem(RECORD, sealedForTest(JSON.stringify(record), RECORD));
+    localStorage.setItem(RECORD, protectedForTest(JSON.stringify(record), RECORD));
     vi.resetModules();
     await load();
     await expect(auth.getValidAccessToken()).rejects.toThrow(/interrupted/i);

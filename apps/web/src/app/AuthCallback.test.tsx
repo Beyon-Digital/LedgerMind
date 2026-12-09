@@ -3,7 +3,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { readSessionAccessToken } from "../lib/auth-session";
-import { sealedForTest } from "../lib/session-vault.fake";
+import { protectedForTest } from "../lib/session-vault.fake";
 import { AuthCallback } from "./AuthScreens";
 
 // Encryption has its own tests; the callback tests only need a verifier that opens.
@@ -32,7 +32,7 @@ beforeEach(() => {
   };
   sessionStorage.setItem(
     "ledgermind.pkce_verifier",
-    sealedForTest("synthetic-verifier", "ledgermind.pkce_verifier"),
+    protectedForTest("synthetic-verifier", "ledgermind.pkce_verifier"),
   );
   sessionStorage.setItem("ledgermind.oauth_state", "synthetic-state");
   sessionStorage.setItem("ledgermind.oauth_started", String(Date.now()));

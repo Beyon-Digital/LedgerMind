@@ -27,13 +27,13 @@ export function isSealed(value: string): boolean {
   return value.startsWith(PREFIX);
 }
 
-export function seal(plain: string, context: string): Promise<string> {
-  return Promise.resolve(sealedForTest(plain, context));
+export function protect(plain: string, context: string): Promise<string> {
+  return Promise.resolve(protectedForTest(plain, context));
 }
 
-export function open(sealed: string, context: string): Promise<string> {
+export function unprotect(sealed: string, context: string): Promise<string> {
   try {
-    return Promise.resolve(openedForTest(sealed, context));
+    return Promise.resolve(unprotectedForTest(sealed, context));
   } catch (error) {
     return Promise.reject(error);
   }
@@ -41,15 +41,15 @@ export function open(sealed: string, context: string): Promise<string> {
 
 export function forgetLoadedKey(): void {}
 
-/** What `seal` returns, without waiting. */
-export function sealedForTest(plain: string, context: string): string {
+/** What `protect` returns, without waiting. */
+export function protectedForTest(plain: string, context: string): string {
   const handle = `${PREFIX}${held.size + 1}.${Math.random().toString(36).slice(2)}`;
   held.set(handle, { plain, context });
   return handle;
 }
 
-/** What `open` returns, without waiting. */
-export function openedForTest(sealed: string, context?: string): string {
+/** What `unprotect` returns, without waiting. */
+export function unprotectedForTest(sealed: string, context?: string): string {
   const entry = held.get(sealed);
   if (!entry || (context !== undefined && entry.context !== context))
     throw new VaultError("The saved sign-in could not be opened.");

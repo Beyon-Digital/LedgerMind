@@ -9,7 +9,7 @@ vi.mock("../lib/router", async (original) => ({
   navigate: mocks.navigate,
 }));
 
-import { sealedForTest } from "../lib/session-vault.fake";
+import { protectedForTest } from "../lib/session-vault.fake";
 import { AuthCallback, Marketing, Onboarding, SignInGate, SignInPage } from "./AuthScreens";
 
 // Encryption has its own tests; the callback tests only need a verifier that opens.
@@ -48,7 +48,7 @@ describe("authentication screens", () => {
     window.history.replaceState({}, "", "/auth/callback?code=strict-mode&state=expected");
     sessionStorage.setItem(
       "ledgermind.pkce_verifier",
-      sealedForTest("verifier", "ledgermind.pkce_verifier"),
+      protectedForTest("verifier", "ledgermind.pkce_verifier"),
     );
     sessionStorage.setItem("ledgermind.oauth_state", "expected");
     sessionStorage.setItem("ledgermind.after_sign_in", "/app/documents?filter=ready");
@@ -85,7 +85,7 @@ describe("authentication screens", () => {
     window.history.replaceState({}, "", "/auth/callback?code=outage&state=expected");
     sessionStorage.setItem(
       "ledgermind.pkce_verifier",
-      sealedForTest("verifier", "ledgermind.pkce_verifier"),
+      protectedForTest("verifier", "ledgermind.pkce_verifier"),
     );
     sessionStorage.setItem("ledgermind.oauth_state", "expected");
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({}, { status: 503 })));

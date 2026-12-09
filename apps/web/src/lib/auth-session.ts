@@ -8,7 +8,7 @@
  * lock and whenever another tab changes it. */
 import { clearWorkspace } from "./active-workspace";
 import { isLocalRuntime, runtimeConfig } from "./runtime-config";
-import { isSealed, open as openSealed, seal, VaultError } from "./session-vault";
+import { isSealed, protect, unprotect, VaultError } from "./session-vault";
 
 const RECORD_KEY = "ledgermind.oauth_session.v1";
 const FENCE_KEY = "ledgermind.oauth_session_epoch";
@@ -122,7 +122,7 @@ async function syncMirror(): Promise<void> {
   const stamp = mirrorStamp;
   try {
     const parsed = JSON.parse(
-      isSealed(raw) ? await openSealed(raw, RECORD_KEY) : raw,
+      isSealed(raw) ? await unprotect(raw, RECORD_KEY) : raw,
     ) as RecordState;
     if (parsed.version !== 1 || !Array.isArray(parsed.pending)) throw new SyntaxError("record");
     // Something saved a newer record while this one was being opened.
@@ -159,7 +159,7 @@ function fence(): string {
 }
 async function writeRecord(record: RecordState): Promise<void> {
   try {
-    const sealed = await seal(JSON.stringify(record), RECORD_KEY);
+    const sealed = await protect(JSON.stringify(record), RECORD_KEY);
     localStorage.setItem(RECORD_KEY, sealed);
     mirror = JSON.parse(JSON.stringify(record)) as RecordState;
     mirrorRaw = sealed;

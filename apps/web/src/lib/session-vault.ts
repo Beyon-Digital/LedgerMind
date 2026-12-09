@@ -97,14 +97,14 @@ function textToBytes(text: string): Uint8Array {
   return Uint8Array.from(raw, (character) => character.charCodeAt(0));
 }
 
-/** True for text that `seal` produced. */
+/** True for text that `protect` produced. */
 export function isSealed(value: string): boolean {
   return value.startsWith(PREFIX);
 }
 
 /** Encrypts `plain`. `context` names where the result is kept; a value sealed
  * for one place cannot be opened as if it came from another. */
-export async function seal(plain: string, context: string): Promise<string> {
+export async function protect(plain: string, context: string): Promise<string> {
   try {
     const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
     const encrypted = await crypto.subtle.encrypt(
@@ -121,9 +121,9 @@ export async function seal(plain: string, context: string): Promise<string> {
   }
 }
 
-/** The text `seal` was given, or a VaultError when it cannot be opened (the key
+/** The text `protect` was given, or a VaultError when it cannot be opened (the key
  * is gone, the value was altered, or it belongs to another place). */
-export async function open(sealed: string, context: string): Promise<string> {
+export async function unprotect(sealed: string, context: string): Promise<string> {
   let usable: CryptoKey;
   try {
     usable = await key();

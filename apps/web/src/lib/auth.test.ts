@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { sealedForTest } from "./session-vault.fake";
+import { protectedForTest } from "./session-vault.fake";
 
 // Encryption has its own tests; the callback tests only need a verifier that opens.
 vi.mock("./session-vault", () => import("./session-vault.fake"));
@@ -21,7 +21,7 @@ function callback(query = "code=one-use-code&state=expected"): void {
   window.history.replaceState({}, "", `/auth/callback?${query}`);
   sessionStorage.setItem(
     "ledgermind.pkce_verifier",
-    sealedForTest("pkce-secret", "ledgermind.pkce_verifier"),
+    protectedForTest("pkce-secret", "ledgermind.pkce_verifier"),
   );
   sessionStorage.setItem("ledgermind.oauth_state", "expected");
   sessionStorage.setItem("ledgermind.oauth_started", String(Date.now()));

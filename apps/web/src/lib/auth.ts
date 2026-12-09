@@ -1,7 +1,7 @@
 import { runtimeConfig } from "./runtime-config";
 import { navigate } from "./router";
 import { validateOAuthCallback } from "./oauth-token-contract";
-import { open, seal } from "./session-vault";
+import { protect, unprotect } from "./session-vault";
 import {
   acceptWebSession,
   consumeLogoutCallback,
@@ -94,7 +94,7 @@ async function startAuthorization(intent: "sign-in" | "cloud"): Promise<void> {
   );
   const state = crypto.randomUUID();
   // Sealed: the verifier proves this page started the sign-in, so it is never kept readable.
-  sessionStorage.setItem(verifierKey, await seal(verifier, verifierKey));
+  sessionStorage.setItem(verifierKey, await protect(verifier, verifierKey));
   sessionStorage.setItem(stateKey, state);
   sessionStorage.setItem(startedKey, String(Date.now()));
   sessionStorage.setItem(epochKey, sessionEpoch());
@@ -184,7 +184,7 @@ async function savedVerifier(): Promise<string | null> {
   const sealed = sessionStorage.getItem(verifierKey);
   if (!sealed) return null;
   try {
-    return await open(sealed, verifierKey);
+    return await unprotect(sealed, verifierKey);
   } catch {
     return null;
   }

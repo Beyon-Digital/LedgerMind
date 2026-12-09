@@ -130,7 +130,7 @@ describe("the saved web sign-in", () => {
     const first = await reload();
     await signIn(first);
     const vault = await import("./session-vault");
-    localStorage.setItem(RECORD, await vault.seal('{"version":1,"pending":[]}', VERIFIER));
+    localStorage.setItem(RECORD, await vault.protect('{"version":1,"pending":[]}', VERIFIER));
     const next = await reload();
     await next.hydrateSession();
     expect(localStorage.getItem(RECORD)).toBeNull();
@@ -155,7 +155,7 @@ describe("the sign-in verifier", () => {
     expect(stored.startsWith("lm1.")).toBe(true);
 
     const vault = await import("./session-vault");
-    const verifier = await vault.open(stored, VERIFIER);
+    const verifier = await vault.unprotect(stored, VERIFIER);
     expect(verifier.length).toBeGreaterThanOrEqual(43);
     expect(stored).not.toContain(verifier);
     const digest = new Uint8Array(
