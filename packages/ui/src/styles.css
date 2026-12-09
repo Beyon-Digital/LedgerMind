@@ -362,7 +362,7 @@
 .fu-tab {
   border: none;
   background: transparent;
-  border-radius: 8px;
+  border-radius: var(--lm-radius-card, 24px);
   color: var(--lm-text-secondary);
   font-family: inherit;
   font-size: 14px;

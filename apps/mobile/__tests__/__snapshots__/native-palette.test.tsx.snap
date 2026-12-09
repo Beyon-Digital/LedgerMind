@@ -575,7 +575,7 @@ exports[`dark theme renders the shared components in the specification's palette
     style={
       [
         {
-          "borderRadius": 8,
+          "borderRadius": 24,
           "flexDirection": "row",
           "flexWrap": "wrap",
           "gap": 2,
@@ -624,7 +624,7 @@ exports[`dark theme renders the shared components in the specification's palette
         [
           {
             "alignItems": "center",
-            "borderRadius": 4,
+            "borderRadius": 21,
             "flexBasis": "30%",
             "flexGrow": 1,
             "justifyContent": "center",
@@ -702,7 +702,7 @@ exports[`dark theme renders the shared components in the specification's palette
         [
           {
             "alignItems": "center",
-            "borderRadius": 4,
+            "borderRadius": 21,
             "flexBasis": "30%",
             "flexGrow": 1,
             "justifyContent": "center",
@@ -1314,7 +1314,7 @@ exports[`light theme renders the shared components in the specification's palett
     style={
       [
         {
-          "borderRadius": 8,
+          "borderRadius": 24,
           "flexDirection": "row",
           "flexWrap": "wrap",
           "gap": 2,
@@ -1363,7 +1363,7 @@ exports[`light theme renders the shared components in the specification's palett
         [
           {
             "alignItems": "center",
-            "borderRadius": 4,
+            "borderRadius": 21,
             "flexBasis": "30%",
             "flexGrow": 1,
             "justifyContent": "center",
@@ -1441,7 +1441,7 @@ exports[`light theme renders the shared components in the specification's palett
         [
           {
             "alignItems": "center",
-            "borderRadius": 4,
+            "borderRadius": 21,
             "flexBasis": "30%",
             "flexGrow": 1,
             "justifyContent": "center",
