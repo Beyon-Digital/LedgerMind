@@ -3,7 +3,14 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { ApiError, type ClientCall, type CoreClient, type Run, type RunEvent } from "../src/api.ts";
+import {
+  ApiError,
+  type ClientCall,
+  type CoreClient,
+  type Run,
+  type RunEvent,
+  type Schedule,
+} from "../src/api.ts";
 import { Host, type Snapshot } from "../src/host.ts";
 import { Browser } from "../src/tools/browser.ts";
 import { driverFor } from "../src/tools/computer.ts";
@@ -22,6 +29,8 @@ class FakeRuntime {
   folders: string[];
   private n = 0;
   current: ClientCall | null = null;
+  /** The schedules the server holds for this computer. */
+  schedules: Schedule[] = [];
 
   constructor(folders: string[], queue: FakeRuntime["queue"]) {
     this.folders = folders;
@@ -48,7 +57,17 @@ class FakeRuntime {
         };
       },
       device: async () => ({ id: "dev", allowed_folders: this.folders, allowed_sites: [] }),
-      schedules: async () => [],
+      schedules: async () => this.schedules.map((s) => ({ ...s })),
+      setSchedule: async (id: string, active: boolean) => {
+        this.log.push(["setSchedule", id, active]);
+        const found = this.schedules.find((s) => s.id === id);
+        if (!found) throw new ApiError(404, "gone");
+        found.state = active ? "ACTIVE" : "PAUSED";
+      },
+      deleteSchedule: async (id: string) => {
+        this.log.push(["deleteSchedule", id]);
+        this.schedules = this.schedules.filter((s) => s.id !== id);
+      },
       setPermissions: async (folders: string[], sites: string[]) => {
         this.folders = folders;
         return { id: "dev", allowed_folders: folders, allowed_sites: sites };
@@ -78,7 +97,20 @@ class FakeRuntime {
       openCalls: async () => (this.current ? [this.current] : []),
       decide: async (call: ClientCall, approve: boolean, _preview: unknown, refusal?: string) => {
         this.log.push(["decide", call.tool, approve, refusal ?? null]);
-        if (approve) this.current = { ...call, state: "approved" };
+        // The server makes the schedule itself when a draft is approved: a draft is paused.
+        if (approve && call.tool === "machine_draft_schedule") {
+          this.schedules.push({
+            id: "s1",
+            name: String(call.arguments.name),
+            instruction: String(call.arguments.instruction),
+            hour_utc: Number(call.arguments.hour_utc),
+            minute_utc: Number(call.arguments.minute_utc),
+            weekdays: call.arguments.weekdays as number[],
+            state: "PAUSED",
+            next_due_at: "2026-12-10T03:30:00Z",
+          });
+          this.next();
+        } else if (approve) this.current = { ...call, state: "approved" };
         else this.next();
       },
       result: async (id: string, ok: boolean, result: unknown) => {
@@ -466,4 +498,220 @@ test("hidden and reordering characters are shown on the card", async (t) => {
   assert.equal(card.code, "ls ⟨U+202E⟩# safe");
   assert.match(card.warning!, /hidden characters/);
   assert.ok(card.facts.every(([, value]) => value.length < 260));
+});
+
+// ── Local automations: schedules, and runs this window did not start ─────────
+
+const draft = {
+  name: "Month-end bank check",
+  instruction: "List the Bank folder and tell me which statements are new.",
+  hour_utc: 3,
+  minute_utc: 30,
+  weekdays: [5, 1, 1],
+};
+
+test("a drafted schedule shows when it runs, is only a draft until the person turns it on", async (t) => {
+  const w = await world(() => [
+    { tool: "machine_draft_schedule", arguments: draft, approval: "ask" },
+  ]);
+  t.after(w.done);
+  await w.host.send("check the bank folder every Monday and Friday");
+  await w.until(() => w.host.snapshot().approval !== null);
+  const card = w.host.snapshot().approval!;
+  assert.equal(card.tool, "machine_draft_schedule");
+  assert.equal(card.code, draft.instruction);
+  assert.match(card.warning!, /Every action in it still asks you/);
+  assert.deepEqual(card.facts[0], ["Name", draft.name]);
+  assert.match(card.facts[1]![1], /Mon, Fri at/, "days are sorted, repeats removed");
+  assert.deepEqual(w.host.snapshot().schedules, [], "nothing is scheduled before approval");
+
+  w.host.approve(card.callId);
+  await w.until(() => w.host.snapshot().schedules.length === 1);
+  const [saved] = w.host.snapshot().schedules;
+  assert.equal(saved!.state, "PAUSED", "approving a draft does not switch it on");
+  assert.match(saved!.when, /Mon, Fri at/);
+  // The host ran nothing on this computer for it, and sent no result of its own.
+  assert.equal(
+    w.runtime.log.some((l) => l[0] === "result"),
+    false,
+  );
+  const step = w.host
+    .snapshot()
+    .items.find((i) => i.kind === "step" && i.tool === "machine_draft_schedule");
+  assert.equal(step?.kind === "step" && step.status, "done");
+});
+
+test("a draft the person denies leaves no schedule", async (t) => {
+  const w = await world(() => [
+    { tool: "machine_draft_schedule", arguments: draft, approval: "ask" },
+  ]);
+  t.after(w.done);
+  await w.host.send("schedule it");
+  await w.until(() => w.host.snapshot().approval !== null);
+  w.host.deny(w.host.snapshot().approval!.callId);
+  await w.until(() => !w.host.snapshot().working);
+  assert.deepEqual(w.runtime.schedules, []);
+  assert.deepEqual(w.runtime.log[0], ["decide", "machine_draft_schedule", false, null]);
+});
+
+test("an invalid draft is refused before it is shown, with the reason", async (t) => {
+  const w = await world(() => [
+    { tool: "machine_draft_schedule", arguments: { ...draft, hour_utc: 25 }, approval: "ask" },
+    { tool: "machine_draft_schedule", arguments: { ...draft, weekdays: [] }, approval: "ask" },
+    { tool: "machine_draft_schedule", arguments: { ...draft, name: "  " }, approval: "ask" },
+  ]);
+  t.after(w.done);
+  await w.host.send("schedule badly");
+  await w.until(() => !w.host.snapshot().working);
+  assert.deepEqual(
+    w.runtime.log.map((l) => [l[0], l[2], /hour_utc|weekday|name/.test(String(l[3]))]),
+    [
+      ["decide", false, true],
+      ["decide", false, true],
+      ["decide", false, true],
+    ],
+  );
+  assert.deepEqual(w.runtime.schedules, []);
+});
+
+test("turning a schedule on or off and deleting it go through, and the list follows", async (t) => {
+  const w = await world(() => []);
+  t.after(w.done);
+  w.runtime.schedules = [
+    {
+      id: "s9",
+      name: "Daily",
+      instruction: "Look",
+      hour_utc: 4,
+      minute_utc: 0,
+      weekdays: [1, 2, 3, 4, 5, 6, 7],
+      state: "PAUSED",
+      next_due_at: "2026-12-10T04:00:00Z",
+    },
+  ];
+  assert.equal(
+    (
+      (await dispatch(
+        w.host,
+        '{"id":1,"method":"setSchedule","params":{"id":"s9","active":true}}',
+      )) as { ok: boolean }
+    ).ok,
+    true,
+  );
+  assert.equal(w.host.snapshot().schedules[0]!.state, "ACTIVE");
+  assert.match(w.host.snapshot().schedules[0]!.when, /^Every day at/);
+  await dispatch(w.host, '{"id":2,"method":"setSchedule","params":{"id":"s9","active":false}}');
+  assert.equal(w.host.snapshot().schedules[0]!.state, "PAUSED");
+  const bad = (await dispatch(
+    w.host,
+    '{"id":3,"method":"setSchedule","params":{"id":"s9","active":"yes"}}',
+  )) as { ok: boolean };
+  assert.equal(bad.ok, false, "on or off must be true or false");
+  await dispatch(w.host, '{"id":4,"method":"deleteSchedule","params":{"id":"s9"}}');
+  assert.deepEqual(w.host.snapshot().schedules, []);
+  assert.deepEqual(
+    w.runtime.log.map((l) => l.slice(0, 3)),
+    [
+      ["setSchedule", "s9", true],
+      ["setSchedule", "s9", false],
+      ["deleteSchedule", "s9"],
+    ],
+  );
+});
+
+test(
+  "a scheduled run's call is picked up, waits for the person, and runs only after approval",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const w = await world(() => []);
+    t.after(w.done);
+    // The server started this run from a schedule; this window did not.
+    w.runtime.current = {
+      id: "sched-1",
+      run_id: "r1",
+      args_digest: "d",
+      state: "pending",
+      approval: "ask",
+      tool: "machine_run_command",
+      arguments: { command: "echo scheduled > scheduled.txt", cwd: w.books },
+    };
+    w.runtime.status = "client_tool_pending";
+    await w.until(() => w.host.snapshot().approval !== null);
+    assert.equal(w.host.snapshot().approval!.code, "echo scheduled > scheduled.txt");
+    assert.ok(w.signals.includes("attention"), "the person is told it is waiting");
+    // Left alone, it never runs.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.deepEqual(await readdir(w.books), ["ledger.csv"]);
+    assert.equal(w.runtime.log.length, 0);
+
+    w.host.approve("sched-1");
+    await w.until(() => w.runtime.log.some((l) => l[0] === "result"));
+    assert.equal(await readFile(join(w.books, "scheduled.txt"), "utf8"), "scheduled\n");
+    assert.deepEqual(
+      w.runtime.log.map((l) => l.slice(0, 3)),
+      [
+        ["decide", "machine_run_command", true],
+        ["result", "machine_run_command", true],
+      ],
+    );
+  },
+);
+
+test(
+  "a scheduled run cannot run a command, write a file or open a page unasked, but may read a picked folder",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const w = await world((books) => [
+      {
+        tool: "machine_read_file",
+        arguments: { path: join(books, "ledger.csv") },
+        approval: "free",
+      },
+      {
+        tool: "machine_run_command",
+        arguments: { command: "echo x > x.txt", cwd: books },
+        approval: "free",
+      },
+      {
+        tool: "machine_write_file",
+        arguments: { path: join(books, "w.txt"), content: "w" },
+        approval: "free",
+      },
+      { tool: "machine_browser_open", arguments: { url: "https://example.com" }, approval: "free" },
+      { tool: "machine_read_file", arguments: { path: "/etc/hosts" }, approval: "free" },
+    ]);
+    t.after(w.done);
+    await w.host.send("go");
+    await w.until(() => !w.host.snapshot().working);
+    assert.deepEqual(await readdir(w.books), ["ledger.csv"]);
+    assert.deepEqual(
+      w.runtime.log.map((l) => [l[1], l[2]]),
+      [
+        ["machine_read_file", true],
+        ["machine_run_command", false],
+        ["machine_write_file", false],
+        ["machine_browser_open", false],
+        ["machine_read_file", false],
+      ],
+    );
+  },
+);
+
+test("a read hands back one page and where the next begins", async (t) => {
+  const w = await world((books) => [
+    {
+      tool: "machine_read_file",
+      arguments: { path: join(books, "ledger.csv"), length: 70_000 },
+      approval: "free",
+    },
+  ]);
+  t.after(w.done);
+  // 60 KB of text: more than the default page, so the page limit decides.
+  await writeFile(join(w.books, "ledger.csv"), `${"row,1234567890\n".repeat(4_000)}`);
+  await w.host.send("read it");
+  await w.until(() => !w.host.snapshot().working);
+  const result = w.runtime.log[0]![3] as Record<string, unknown>;
+  assert.equal(result.bytes_read, 60_000);
+  assert.equal(result.truncated, false);
+  assert.equal(String(result.untrusted_file_content).length, 60_000);
 });

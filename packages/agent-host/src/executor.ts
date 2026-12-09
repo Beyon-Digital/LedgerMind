@@ -95,6 +95,14 @@ const text = (args: Record<string, unknown>, key: string): string => {
   if (typeof value !== "string") throw new Error(`${key} is missing.`);
   return value;
 };
+/** An optional whole number, so a typo is refused instead of read as zero. */
+const whole = (args: Record<string, unknown>, key: string, least: number): number | undefined => {
+  const value = args[key];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < least)
+    throw new Error(`${key} must be a whole number, ${least} or more.`);
+  return value;
+};
 
 async function scoped(env: Environment, requested: string): Promise<string> {
   const check = await checkPath(requested, env.folders(), env.rules);
@@ -127,6 +135,39 @@ export async function previewExport(
   };
 }
 
+const MAX_SCHEDULE_NAME = 80;
+const MAX_SCHEDULE_INSTRUCTION = 4_000;
+
+/** A drafted schedule as the server will keep it. The server checks again; this
+ * makes the card show what will be stored, and never an invalid time. */
+export function scheduleArgs(args: Record<string, unknown>) {
+  const words = (key: string, max: number) => {
+    const value = typeof args[key] === "string" ? (args[key] as string).trim() : "";
+    if (!value || value.length > max || value.includes("\0"))
+      throw new Error(`${key} is missing, empty or too long.`);
+    return value;
+  };
+  const whole = (key: string, max: number) => {
+    const value = args[key];
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > max)
+      throw new Error(`${key} must be a whole number from 0 to ${max}.`);
+    return value;
+  };
+  const days = args.weekdays;
+  if (!Array.isArray(days)) throw new Error("weekdays must be a list.");
+  if (days.some((d) => typeof d !== "number" || !Number.isInteger(d) || d < 1 || d > 7))
+    throw new Error("weekdays are 1 (Monday) to 7.");
+  const weekdays = [...new Set(days as number[])].sort((a, b) => a - b);
+  if (weekdays.length === 0) throw new Error("Pick at least one weekday.");
+  return {
+    name: words("name", MAX_SCHEDULE_NAME),
+    instruction: words("instruction", MAX_SCHEDULE_INSTRUCTION),
+    hourUtc: whole("hour_utc", 23),
+    minuteUtc: whole("minute_utc", 59),
+    weekdays,
+  };
+}
+
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 /** The schedule's time in the person's own time zone. */
@@ -139,7 +180,10 @@ export function localSchedule(
   const monday = new Date(Date.UTC(2026, 0, 5, hourUtc, minuteUtc));
   const time = monday.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const shift = (monday.getDay() + 6) % 7;
-  const days = weekdays.map((day) => WEEKDAYS[(day - 1 + shift) % 7]!);
+  // Sorted and without repeats, as the server keeps them.
+  const days = [...new Set(weekdays)]
+    .sort((a, b) => a - b)
+    .map((day) => WEEKDAYS[(day - 1 + shift) % 7]!);
   return `${days.length === 7 ? "Every day" : days.join(", ")} at ${time}`;
 }
 
@@ -241,15 +285,13 @@ async function build(
     }
     case "machine_read_file": {
       const path = await scoped(env, text(args, "path"));
+      const offset = whole(args, "offset", 0);
+      const length = whole(args, "length", 1);
       return plain("Read a file", path, async () => {
-        const file = await readTextFile(path);
-        return {
-          result: {
-            path: file.path,
-            untrusted_file_content: file.content,
-            truncated: file.truncated,
-          },
-        };
+        const { content, ...where } = await readTextFile(path, { offset, length });
+        // Where the page is comes first: whatever is cut from the end later
+        // is the text, never the offset to continue from.
+        return { result: { ...where, untrusted_file_content: content } };
       });
     }
     case "machine_preview_import": {
@@ -399,13 +441,8 @@ async function build(
     case "machine_computer":
       return prepareComputer(env, args as unknown as ComputerInput);
     case "machine_draft_schedule": {
-      const name = text(args, "name");
-      const instruction = text(args, "instruction");
-      const when = localSchedule(
-        Number(args.hour_utc),
-        Number(args.minute_utc),
-        (args.weekdays as number[]) ?? [],
-      );
+      const { name, instruction, hourUtc, minuteUtc, weekdays } = scheduleArgs(args);
+      const when = localSchedule(hourUtc, minuteUtc, weekdays);
       return {
         title: "Schedule a task",
         detail: `${name}: ${when}`,

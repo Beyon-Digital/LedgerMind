@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
+import { capResult } from "./result.ts";
 import { ApiError, type ClientCall, type CoreClient, type RunEvent, type Schedule } from "./api.ts";
 import {
   asked,
@@ -641,7 +642,7 @@ export class Host {
       output: outcome.output,
       ...(picture ? { image: `data:image/png;base64,${picture.toString("base64")}` } : {}),
     });
-    await api.result(call.id, true, outcome.result, outcome.image).catch(this.late);
+    await api.result(call.id, true, capResult(outcome.result), outcome.image).catch(this.late);
   }
 
   private mayRunUnasked(tool: string, args: Record<string, unknown>): boolean {

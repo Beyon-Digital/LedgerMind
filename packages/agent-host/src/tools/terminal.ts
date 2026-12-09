@@ -2,6 +2,7 @@
 // secrets, a time limit, an output limit, and a process group that Stop kills.
 
 import { spawn } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 
 export const COMMAND_TIMEOUT_MS = 120_000;
 export const OUTPUT_LIMIT = 32 * 1024;
@@ -44,11 +45,23 @@ export function commandEnv(
   return env;
 }
 
+/** The program and arguments that run one command line. */
+export function shellFor(platform: NodeJS.Platform, command: string): [string, string[]] {
+  return platform === "win32"
+    ? ["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command]]
+    : ["/bin/sh", ["-c", command]];
+}
+
 export interface CommandResult {
   exit_code: number | null;
+  /** The signal that ended it, when it did not exit by itself. */
+  signal: string | null;
   stdout: string;
   stderr: string;
+  /** Either stream was cut at the output limit. */
   truncated: boolean;
+  stdout_truncated: boolean;
+  stderr_truncated: boolean;
   timed_out: boolean;
   stopped: boolean;
 }
@@ -64,10 +77,7 @@ export function runCommand(
   } = {},
 ): Promise<CommandResult> {
   const platform = options.platform ?? process.platform;
-  const [shell, args] =
-    platform === "win32"
-      ? ["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command]]
-      : ["/bin/sh", ["-c", command]];
+  const [shell, args] = shellFor(platform, command);
   return new Promise((done, reject) => {
     const child = spawn(shell, args, {
       cwd,
@@ -78,17 +88,27 @@ export function runCommand(
     });
     const result: CommandResult = {
       exit_code: null,
+      signal: null,
       stdout: "",
       stderr: "",
       truncated: false,
+      stdout_truncated: false,
+      stderr_truncated: false,
       timed_out: false,
       stopped: false,
     };
-    const collect = (key: "stdout" | "stderr") => (chunk: Buffer) => {
-      const room = OUTPUT_LIMIT - result[key].length;
-      const text = chunk.toString("utf8");
-      if (text.length > room) result.truncated = true;
-      if (room > 0) result[key] += text.slice(0, room);
+    // A character split between two chunks is held until its other half comes.
+    const collect = (key: "stdout" | "stderr") => {
+      const decoder = new StringDecoder("utf8");
+      return (chunk: Buffer) => {
+        const room = OUTPUT_LIMIT - result[key].length;
+        const text = decoder.write(chunk);
+        if (text.length > room) {
+          result.truncated = true;
+          result[`${key}_truncated`] = true;
+        }
+        if (room > 0) result[key] += text.slice(0, room);
+      };
     };
     child.stdout.on("data", collect("stdout"));
     child.stderr.on("data", collect("stderr"));
@@ -123,9 +143,10 @@ export function runCommand(
       finish();
       reject(error);
     });
-    child.once("close", (code) => {
+    child.once("close", (code, signal) => {
       finish();
       result.exit_code = code;
+      result.signal = signal;
       done(result);
     });
   });
