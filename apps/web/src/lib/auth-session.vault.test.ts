@@ -166,5 +166,12 @@ describe("the sign-in verifier", () => {
       .replaceAll("/", "_")
       .replace(/=+$/, "");
     expect(url.searchParams.get("code_challenge")).toBe(expected);
+
+    // The sign-out generation it was started under is kept sealed too.
+    const epoch = sessionStorage.getItem("ledgermind.oauth_started_epoch")!;
+    expect(epoch.startsWith("lm1.")).toBe(true);
+    expect(await vault.unprotect(epoch, "ledgermind.oauth_started_epoch")).toBe(
+      localStorage.getItem(FENCE) ?? "",
+    );
   });
 });

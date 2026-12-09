@@ -97,7 +97,7 @@ async function startAuthorization(intent: "sign-in" | "cloud"): Promise<void> {
   sessionStorage.setItem(verifierKey, await protect(verifier, verifierKey));
   sessionStorage.setItem(stateKey, state);
   sessionStorage.setItem(startedKey, String(Date.now()));
-  sessionStorage.setItem(epochKey, sessionEpoch());
+  sessionStorage.setItem(epochKey, await protect(sessionEpoch(), epochKey));
   if (intent === "cloud") sessionStorage.setItem(intentKey, intent);
   else sessionStorage.removeItem(intentKey);
   const params = new URLSearchParams({
@@ -185,6 +185,19 @@ async function savedVerifier(): Promise<string | null> {
   if (!sealed) return null;
   try {
     return await unprotect(sealed, verifierKey);
+  } catch {
+    return null;
+  }
+}
+
+/** The sign-out generation this page saw when it started the sign-in, or null
+ * when none was saved. It is kept sealed like the verifier, so what gates the
+ * exchange cannot be read or swapped as plain text. */
+async function savedEpoch(): Promise<string | null> {
+  const sealed = sessionStorage.getItem(epochKey);
+  if (!sealed) return null;
+  try {
+    return await unprotect(sealed, epochKey);
   } catch {
     return null;
   }
@@ -352,7 +365,7 @@ export async function disconnectCloud(): Promise<void> {
 }
 
 export async function exchangeCallback(code: string, verifier: string): Promise<void> {
-  const expectedEpoch = sessionStorage.getItem(epochKey) ?? sessionEpoch();
+  const expectedEpoch = (await savedEpoch()) ?? sessionEpoch();
   const config = runtimeConfig();
   const expectedBinding = {
     issuer: config.authIssuerUrl.replace(/\/$/, ""),
