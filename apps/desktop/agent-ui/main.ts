@@ -4,7 +4,10 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Item, Snapshot } from "../../../packages/agent-host/src/host.ts";
+import type { Item, Snapshot, StepStatus } from "../../../packages/agent-host/src/host.ts";
+import { radius } from "../../../packages/design-tokens/src/radius.ts";
+import type { LedgerGlyphName } from "../../../packages/icons/src/ledger-glyphs.ts";
+import { decorate, icon, tile, toolTile, type TileKind } from "./icons.ts";
 
 /** Approve is disarmed this long, so a click meant for something else, landing
  * as the card appears, cannot approve it. */
@@ -63,13 +66,14 @@ function showError(): void {
 
 // ── Task view ───────────────────────────────────────────────────────────────
 
-const STATUS_WORDS = {
-  running: "Working",
-  waiting: "Waiting for you",
-  done: "Done",
-  failed: "Failed",
-  denied: "Not done",
-} as const;
+/** Status is a shape and a word, never a colour alone. */
+const STATUS: Record<StepStatus, [word: string, glyph: LedgerGlyphName]> = {
+  running: ["Working", "refresh"],
+  waiting: ["Waiting for you", "clock"],
+  done: ["Done", "success"],
+  failed: ["Failed", "error"],
+  denied: ["Not done", "ban"],
+};
 
 function renderItem(item: Item): HTMLElement {
   if (item.kind === "you") return h("div", { class: "you" }, item.text);
@@ -77,17 +81,25 @@ function renderItem(item: Item): HTMLElement {
   if (item.kind === "notice") {
     return h("div", { class: item.tone === "danger" ? "notice danger" : "notice" }, item.text);
   }
+  const [word, glyph] = STATUS[item.status];
   return h(
     "div",
     { class: "step" },
+    tile(toolTile(item.tool)),
     h(
       "div",
-      { class: "step-head" },
+      { class: "step-text" },
       h("strong", {}, item.title),
-      h("span", { class: `state ${item.status}` }, STATUS_WORDS[item.status]),
+      item.detail && h("div", { class: "detail" }, item.detail),
     ),
-    item.detail && h("div", { class: "detail" }, item.detail),
-    item.output && h("details", {}, h("summary", {}, "Show result"), h("pre", {}, item.output)),
+    h(
+      "span",
+      { class: `state ${item.status}`, title: word },
+      icon(glyph, 16),
+      // A finished step needs no word on screen; it is still read out.
+      h("span", { class: item.status === "done" ? "visually-hidden" : "word" }, word),
+    ),
+    item.output && h("details", {}, h("summary", {}, "Result"), h("pre", {}, item.output)),
     item.image &&
       h(
         "details",
@@ -98,45 +110,44 @@ function renderItem(item: Item): HTMLElement {
   );
 }
 
-const EXAMPLES = [
-  "List the files in my picked folder",
-  "Preview importing the contacts export in my folder",
-  "Every weekday morning, check my export folder for new files",
+const EXAMPLES: [TileKind, string][] = [
+  [["documents", "reports"], "List the files in my picked folder"],
+  [["users", "contacts"], "Preview importing the contacts export in my folder"],
+  [["calendar", "today"], "Every weekday morning, check my export folder for new files"],
 ];
 
 function emptyState(state: Snapshot): HTMLElement {
   const prompt = $<HTMLTextAreaElement>("prompt");
+  if (state.folders.length === 0) {
+    return h(
+      "div",
+      { class: "empty first" },
+      tile(["documents", "reports"], "lg"),
+      h(
+        "button",
+        { type: "button", class: "primary", click: () => void native("agent_pick_folder") },
+        "Pick a folder",
+      ),
+    );
+  }
   return h(
     "div",
     { class: "empty" },
-    h(
-      "p",
-      {},
-      state.folders.length === 0
-        ? "Pick a folder first, so Copilot has somewhere to work."
-        : "Tell Copilot what to do. It asks before it changes anything.",
+    ...EXAMPLES.map(([kind, text]) =>
+      h(
+        "button",
+        {
+          type: "button",
+          class: "example",
+          click: () => {
+            prompt.value = text;
+            prompt.focus();
+          },
+        },
+        tile(kind),
+        h("span", {}, text),
+      ),
     ),
-    ...(state.folders.length === 0
-      ? [
-          h(
-            "button",
-            { type: "button", class: "primary", click: () => void native("agent_pick_folder") },
-            "Pick a folder",
-          ),
-        ]
-      : EXAMPLES.map((text) =>
-          h(
-            "button",
-            {
-              type: "button",
-              click: () => {
-                prompt.value = text;
-                prompt.focus();
-              },
-            },
-            text,
-          ),
-        )),
   );
 }
 
@@ -147,7 +158,6 @@ function renderTimeline(state: Snapshot): void {
     timeline.replaceChildren(emptyState(state));
     return;
   }
-  const atEnd = timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 40;
   const next = new Map<string, { json: string; node: HTMLElement }>();
   const nodes = state.items.map((item) => {
     const json = JSON.stringify(item);
@@ -158,7 +168,6 @@ function renderTimeline(state: Snapshot): void {
   });
   rendered = next;
   timeline.replaceChildren(...nodes);
-  if (atEnd) timeline.scrollTop = timeline.scrollHeight;
 }
 
 function renderApproval(state: Snapshot): void {
@@ -205,8 +214,7 @@ function renderApproval(state: Snapshot): void {
   const body = h(
     "div",
     { class: "approval-body", tabindex: "0" },
-    h("p", { class: "kicker" }, "Needs your OK"),
-    h("h2", {}, card.title),
+    h("div", { class: "card-head" }, tile(toolTile(card.tool), "lg"), h("h2", {}, card.title)),
     lines > 1 && h("p", { class: "kicker" }, `${lines} lines`),
     card.code !== undefined && h("pre", { tabindex: "0" }, card.code),
     card.diff &&
@@ -281,13 +289,13 @@ function renderImport(state: Snapshot): void {
   }
   const name = offer.file.split(/[/\\]/).pop() ?? offer.file;
   const parts: Child[] = [
-    h("h2", {}, `Contacts in ${name}`),
+    h("div", { class: "card-head" }, tile(["users", "contacts"]), h("h2", {}, name)),
     h(
-      "p",
-      { class: "counts" },
-      Object.entries(ACTION_WORDS)
-        .map(([action, word]) => `${word}: ${offer.counts[action] ?? 0}`)
-        .join(" · "),
+      "dl",
+      { class: "figures" },
+      ...Object.entries(ACTION_WORDS).map(([action, word]) =>
+        h("div", {}, h("dt", {}, word), h("dd", {}, String(offer.counts[action] ?? 0))),
+      ),
     ),
     h(
       "ul",
@@ -360,11 +368,12 @@ function list(id: string, values: string[], remove: (value: string) => void, emp
               "button",
               {
                 type: "button",
-                class: "quiet",
+                class: "icon-button",
                 "aria-label": `Remove ${value}`,
+                title: "Remove",
                 click: () => remove(value),
               },
-              "Remove",
+              icon("close", 16),
             ),
           ),
         )),
@@ -372,29 +381,19 @@ function list(id: string, values: string[], remove: (value: string) => void, emp
 }
 
 function renderAccess(state: Snapshot): void {
-  list(
-    "folders",
-    state.folders,
-    (path) => void request("removeFolder", { path }),
-    "No folder picked yet.",
-  );
-  list(
-    "sites",
-    state.sites,
-    (site) => void request("removeSite", { site }),
-    "None. Every site asks first.",
-  );
+  list("folders", state.folders, (path) => void request("removeFolder", { path }), "None yet");
+  list("sites", state.sites, (site) => void request("removeSite", { site }), "None yet");
   list(
     "viewonly",
     state.viewOnly,
     (site) => void request("removeViewOnly", { site }),
-    "No additions.",
+    "None added",
   );
   $("viewonly-hint").textContent =
-    `Copilot never clicks or types here. ${state.defaultViewOnlyCount} tax, bank and payment sites are already included; add yours.`;
+    `Never clicks or types. ${state.defaultViewOnlyCount} tax and bank sites included`;
   $("schedules").replaceChildren(
     ...(state.schedules.length === 0
-      ? [h("li", { class: "hint" }, "No schedules.")]
+      ? [h("li", { class: "hint" }, "None yet")]
       : state.schedules.map((schedule) => {
           const active = schedule.state === "ACTIVE";
           return h(
@@ -446,20 +445,38 @@ function render(state: Snapshot): void {
         ? "Working"
         : "Ready";
   $("stop").hidden = !state.working;
+  $("send").hidden = state.working;
   $<HTMLButtonElement>("send").disabled = !state.ready || state.working;
-  $<HTMLButtonElement>("new-task").disabled = state.working || state.items.length === 0;
+  canStartOver = !state.working && state.items.length > 0;
+  showHeader();
+  const timeline = $("timeline");
+  const atEnd = timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 40;
   renderTimeline(state);
   renderImport(state);
   renderApproval(state);
+  // A card arriving below shortens the list: keep the latest step in view.
+  if (atEnd) timeline.scrollTop = timeline.scrollHeight;
   renderAccess(state);
   showError();
 }
 
+let current: "task" | "access" = "task";
+let canStartOver = false;
+
+/** Access is a screen under the task: it has Back, and no task actions. */
+function showHeader(): void {
+  const access = current === "access";
+  $("heading").textContent = access ? "Access" : "Copilot";
+  $("back").hidden = !access;
+  $("open-access").hidden = access;
+  $("new-task").hidden = access || !canStartOver;
+}
+
 function view(name: "task" | "access"): void {
+  current = name;
   $("view-task").hidden = name !== "task";
   $("view-access").hidden = name !== "access";
-  $("tab-task").setAttribute("aria-pressed", String(name === "task"));
-  $("tab-access").setAttribute("aria-pressed", String(name === "access"));
+  showHeader();
 }
 
 function onSubmit(id: string, handler: () => void): void {
@@ -469,8 +486,11 @@ function onSubmit(id: string, handler: () => void): void {
   });
 }
 
-$("tab-task").addEventListener("click", () => view("task"));
-$("tab-access").addEventListener("click", () => view("access"));
+decorate(document);
+document.documentElement.style.setProperty("--radius-card", `${radius.card}px`);
+
+$("back").addEventListener("click", () => view("task"));
+$("open-access").addEventListener("click", () => view("access"));
 $("pick-folder").addEventListener("click", () => void native("agent_pick_folder"));
 $("new-task").addEventListener("click", () => void request("newTask"));
 $("stop").addEventListener("click", () => void request("stop"));

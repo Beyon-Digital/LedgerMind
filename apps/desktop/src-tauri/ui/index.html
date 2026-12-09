@@ -10,35 +10,17 @@
     <main role="status" aria-label="LedgerMind is starting">
       <div class="paper" aria-hidden="true"></div>
       <div class="stage" aria-hidden="true">
-        <div class="glow"></div>
         <div class="ring"></div>
         <div class="ring"></div>
 
-        <!-- Paperwork flying in to be filed: an invoice, a bank line, a
-             receipt and an approval. This is the loading indicator. -->
+        <!-- Money in, the bank, money out and tax flying in to be filed, each
+             on its area's colour. This is the loading indicator. The drawings
+             come from the icon set when the app is built. -->
         <div class="papers">
-          <svg class="slip" viewBox="0 0 44 54">
-            <rect class="sheet-bg" x="1" y="1" width="42" height="52" rx="8" />
-            <path class="strong" d="M10 14H24" />
-            <path class="soft" d="M10 25H34M10 33H34" />
-            <path class="strong" d="M24 43H34" />
-          </svg>
-          <svg class="slip" viewBox="0 0 44 54">
-            <rect class="sheet-bg" x="1" y="1" width="42" height="52" rx="8" />
-            <circle class="chip" cx="15" cy="17" r="6" />
-            <path class="soft" d="M10 31H34M10 40H26" />
-          </svg>
-          <svg class="slip" viewBox="0 0 44 54">
-            <rect class="sheet-bg" x="1" y="1" width="42" height="52" rx="8" />
-            <path class="soft" d="M10 13H34M10 21H28M10 29H34" />
-            <path class="strong" d="M10 41H18M26 41H34" />
-          </svg>
-          <svg class="slip" viewBox="0 0 44 54">
-            <rect class="sheet-bg" x="1" y="1" width="42" height="52" rx="8" />
-            <circle class="done" cx="22" cy="22" r="10" />
-            <path class="tick" d="M17 22L21 26L28 18" />
-            <path class="soft" d="M12 41H32" />
-          </svg>
+          <i class="slip sales"></i>
+          <i class="slip banking"></i>
+          <i class="slip purchases"></i>
+          <i class="slip tax"></i>
         </div>
 
         <div class="book">

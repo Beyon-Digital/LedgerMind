@@ -2,9 +2,10 @@
  * - Context: the first thing someone sees on every launch of their own books.
  * - Personality: lively, warm, assured. This is the one place the app is loud:
  *   there is nothing to read and nothing to get wrong.
- * - The peak is the ledger: it assembles itself, then paperwork flies in to be
- *   filed, which is also the "still working" signal. No figures: money never
- *   animates. Ruled paper drifts behind it; the name arrives letter by letter.
+ * - The peak is the ledger: it assembles itself, then the areas of the business
+ *   (ADR-0017 tiles) fly in to be filed, which is also the "still working"
+ *   signal. No figures: money never animates. No glow. Ruled paper drifts
+ *   behind it; the name arrives letter by letter.
  * - Guardrails: no script, transform and opacity only, shared motion presets
  *   (ADR-0013), reduced motion holds everything still and breathes the mark. */
 
@@ -74,17 +75,6 @@ main {
   translate: -50% -50%;
 }
 
-.glow {
-  width: 360px;
-  height: 360px;
-  background: radial-gradient(
-    closest-side,
-    color-mix(in srgb, var(--accent) 30%, transparent),
-    transparent
-  );
-  animation: breathe-wide 3.2s ease-in-out infinite;
-}
-
 .ring {
   width: 112px;
   height: 112px;
@@ -106,14 +96,14 @@ main {
 
 .slip {
   position: absolute;
-  top: -31px;
+  top: -26px;
   left: -26px;
   width: 52px;
-  height: 62px;
-  overflow: visible;
-  fill: none;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+  height: 52px;
+  border-radius: 16px;
+  background-size: 60%, cover;
+  background-position: center;
+  background-repeat: no-repeat;
   animation: file 2s cubic-bezier(0.5, 0, 0.75, 0.4) infinite;
 }
 
@@ -146,35 +136,6 @@ main {
   animation-delay: -0.5s;
 }
 
-.sheet-bg {
-  fill: var(--surface);
-  stroke: var(--border-strong);
-  stroke-width: 1.5;
-}
-
-.soft {
-  stroke: var(--border-strong);
-  stroke-width: 3;
-}
-
-.strong {
-  stroke: var(--accent);
-  stroke-width: 3.5;
-}
-
-.chip {
-  fill: var(--accent);
-}
-
-.done {
-  fill: var(--success);
-}
-
-.tick {
-  stroke: var(--surface);
-  stroke-width: 3;
-}
-
 /* The ledger gives a little every time something lands in it. */
 .book {
   animation: gulp 500ms ease-out 1s infinite;
@@ -185,9 +146,6 @@ main {
   width: 112px;
   height: 112px;
   overflow: visible;
-  filter: drop-shadow(
-    0 12px 22px color-mix(in srgb, var(--accent) 38%, transparent)
-  );
 }
 
 .tile {
@@ -380,13 +338,6 @@ h1 span:nth-child(10) {
   }
 }
 
-@keyframes breathe-wide {
-  50% {
-    opacity: 0.6;
-    transform: scale(1.14);
-  }
-}
-
 @keyframes scroll {
   to {
     transform: translateY(-32px);
@@ -407,7 +358,6 @@ h1 span:nth-child(10) {
 
 @media (prefers-reduced-motion: reduce) {
   .paper::before,
-  .glow,
   .tile,
   .sheet,
   .entry,

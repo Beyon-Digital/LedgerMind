@@ -143,6 +143,12 @@ test(
     assert.deepEqual(await readdir(w.books), ["ledger.csv"], "nothing happens before approval");
     const card = w.host.snapshot().approval!;
     assert.equal(card.code, "echo hi > made.txt");
+    // The window draws each step and card with the icon of its tool.
+    assert.equal(card.tool, "machine_run_command");
+    assert.deepEqual(
+      w.host.snapshot().items.flatMap((item) => (item.kind === "step" ? [item.tool] : [])),
+      ["machine_list_files", "machine_run_command"],
+    );
     assert.ok(w.signals.includes("attention"));
 
     w.host.approve("someone-else");

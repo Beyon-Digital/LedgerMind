@@ -8,66 +8,75 @@
   </head>
   <body>
     <header>
+      <button type="button" id="back" class="icon-button" data-icon="back" aria-label="Back" title="Back" hidden></button>
       <div class="title">
-        <h1>Copilot on this computer</h1>
+        <h1 id="heading">Copilot</h1>
         <p id="status" role="status">Starting</p>
       </div>
-      <nav aria-label="Views">
-        <button type="button" class="tab" id="tab-task" aria-pressed="true">Task</button>
-        <button type="button" class="tab" id="tab-access" aria-pressed="false">Access</button>
-      </nav>
+      <button type="button" id="new-task" class="icon-button" data-icon="new" aria-label="New task" title="New task" hidden></button>
+      <button type="button" id="open-access" class="icon-button" data-icon="shield" aria-label="Access" title="Access"></button>
     </header>
 
     <p id="error" class="banner" role="alert" hidden></p>
 
     <main id="view-task">
       <section id="timeline" aria-live="polite" aria-label="What Copilot is doing"></section>
-      <section id="import" hidden></section>
+      <section id="import" class="card" hidden></section>
       <section id="approval" aria-live="assertive" hidden></section>
       <form id="composer">
         <label for="prompt" class="visually-hidden">Task for Copilot</label>
-        <textarea id="prompt" rows="2" placeholder="Ask Copilot to do something on this computer"></textarea>
-        <div class="row">
-          <button type="button" id="new-task" class="quiet">New task</button>
-          <button type="button" id="stop" class="stop" hidden>Stop</button>
-          <button type="submit" id="send" class="primary">Send</button>
-        </div>
+        <textarea id="prompt" rows="2" placeholder="Ask Copilot"></textarea>
+        <button type="submit" id="send" class="primary icon-button" data-icon="send" aria-label="Send" title="Send"></button>
+        <button type="button" id="stop" class="stop" data-icon="cancel" hidden>Stop</button>
       </form>
     </main>
 
     <main id="view-access" hidden>
-      <section aria-labelledby="h-folders">
-        <h2 id="h-folders">Folders</h2>
-        <p class="hint">Copilot reads inside these without asking. Every change still asks.</p>
+      <section class="card" aria-labelledby="h-folders">
+        <div class="card-head" data-tile="documents:reports">
+          <div>
+            <h2 id="h-folders">Folders</h2>
+            <p class="hint">Read freely, changes ask</p>
+          </div>
+        </div>
         <ul id="folders"></ul>
-        <button type="button" id="pick-folder">Pick a folder</button>
+        <button type="button" id="pick-folder" class="add" data-icon="plus">Pick a folder</button>
       </section>
 
-      <section aria-labelledby="h-sites">
-        <h2 id="h-sites">Sites it may open</h2>
-        <p class="hint">Other sites ask first.</p>
+      <section class="card" aria-labelledby="h-sites">
+        <div class="card-head" data-tile="link:banking">
+          <div>
+            <h2 id="h-sites">Sites it may open</h2>
+            <p class="hint">Others ask first</p>
+          </div>
+        </div>
         <ul id="sites"></ul>
         <form id="add-site" class="inline">
           <label for="site" class="visually-hidden">Site to allow</label>
           <input id="site" placeholder="example.com" autocomplete="off" />
-          <button type="submit">Allow site</button>
+          <button type="submit" class="icon-button" data-icon="plus" aria-label="Allow site" title="Allow site"></button>
         </form>
       </section>
 
-      <section aria-labelledby="h-viewonly">
-        <h2 id="h-viewonly">Look only</h2>
-        <p class="hint" id="viewonly-hint"></p>
+      <section class="card" aria-labelledby="h-viewonly">
+        <div class="card-head" data-tile="shield:settings">
+          <div>
+            <h2 id="h-viewonly">Look only</h2>
+            <p class="hint" id="viewonly-hint"></p>
+          </div>
+        </div>
         <ul id="viewonly"></ul>
         <form id="add-viewonly" class="inline">
           <label for="viewonly-site" class="visually-hidden">Site to make look-only</label>
           <input id="viewonly-site" placeholder="mybank.com" autocomplete="off" />
-          <button type="submit">Add</button>
+          <button type="submit" class="icon-button" data-icon="plus" aria-label="Add look-only site" title="Add look-only site"></button>
         </form>
       </section>
 
-      <section aria-labelledby="h-import">
-        <h2 id="h-import">Bring contacts over</h2>
-        <p class="hint">Pick an export file. You see what will change before anything is imported.</p>
+      <section class="card" aria-labelledby="h-import">
+        <div class="card-head" data-tile="users:contacts">
+          <h2 id="h-import">Bring contacts over</h2>
+        </div>
         <form id="import-form" class="grid">
           <label>From
             <select id="import-source">
@@ -83,23 +92,25 @@
               <option value="VENDOR">Vendors</option>
             </select>
           </label>
-          <button type="submit">Choose file</button>
+          <button type="submit" class="add" data-icon="upload">Choose file</button>
         </form>
       </section>
 
-      <section aria-labelledby="h-schedules">
-        <h2 id="h-schedules">Schedules</h2>
-        <p class="hint">Ask Copilot to do something regularly; it only starts after you approve it.</p>
+      <section class="card" aria-labelledby="h-schedules">
+        <div class="card-head" data-tile="calendar:today">
+          <h2 id="h-schedules">Schedules</h2>
+        </div>
         <ul id="schedules"></ul>
       </section>
 
-      <section aria-labelledby="h-mcp">
-        <h2 id="h-mcp">Other AI tools (MCP)</h2>
+      <section class="card" aria-labelledby="h-mcp">
+        <div class="card-head" data-tile="automation:accounting">
+          <h2 id="h-mcp">Other AI tools (MCP)</h2>
+        </div>
         <label class="check">
           <input type="checkbox" id="mcp" />
           Let tools on this computer use LedgerMind
         </label>
-        <p class="hint">Changes to your books still need your approval.</p>
       </section>
     </main>
 

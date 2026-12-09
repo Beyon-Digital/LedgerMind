@@ -30,6 +30,7 @@ export type Item =
   | {
       kind: "step";
       id: string;
+      tool: string;
       title: string;
       detail: string;
       status: StepStatus;
@@ -49,7 +50,7 @@ export interface Snapshot {
   schedules: (Schedule & { when: string })[];
   working: boolean;
   items: Item[];
-  approval: (Card & { callId: string }) | null;
+  approval: PendingApproval | null;
   importOffer: ImportOfferView | null;
 }
 
@@ -64,6 +65,8 @@ export interface ImportOfferView {
   state: "ready" | "importing" | "done" | "failed";
   message?: string;
 }
+
+export type PendingApproval = Card & { callId: string; tool: string };
 
 export type ShellEvent = "attention" | "yield" | "restore";
 
@@ -102,7 +105,7 @@ export class Host {
   private mcpAccess = false;
   private schedules: Schedule[] = [];
   private items: Item[] = [];
-  private approval: (Card & { callId: string }) | null = null;
+  private approval: PendingApproval | null = null;
   private decide: ((decision: Decision) => void) | null = null;
   private offer:
     | (ImportOffer & { id: string; state: ImportOfferView["state"]; message?: string })
@@ -372,7 +375,7 @@ export class Host {
     this.handled.add(call.id);
     const api = this.options.api;
     const step = (title: string, detail: string, status: StepStatus) =>
-      this.push({ kind: "step", id: call.id, title, detail, status });
+      this.push({ kind: "step", id: call.id, tool: call.tool, title, detail, status });
     // Approved before this process knew of it: it may already have happened.
     if (call.state === "approved") {
       step("Interrupted action", call.tool, "failed");
@@ -393,7 +396,7 @@ export class Host {
     }
     if (call.approval === "ask") {
       step(prepared.title, prepared.detail, "waiting");
-      const decision = await this.ask(call.id, prepared.card);
+      const decision = await this.ask(call, prepared.card);
       if (decision === "cancel" || active.abort.signal.aborted) {
         this.patch(call.id, { status: "denied" });
         return;
@@ -451,7 +454,7 @@ export class Host {
     if (!(error instanceof ApiError && error.status === 409)) this.notice(message(error), "danger");
   };
 
-  private ask(callId: string, card: Card): Promise<Decision> {
+  private ask(call: ClientCall, card: Card): Promise<Decision> {
     return new Promise((done) => {
       this.decide = (decision) => {
         this.decide = null;
@@ -459,7 +462,7 @@ export class Host {
         this.emit();
         done(decision);
       };
-      this.approval = { ...card, callId };
+      this.approval = { ...card, callId: call.id, tool: call.tool };
       this.emit();
       this.options.signal("attention");
     });
