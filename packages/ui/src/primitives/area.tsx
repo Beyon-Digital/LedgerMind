@@ -23,6 +23,7 @@ export const areaClass: Record<AreaName, string> = {
 const TILE_SIZES = {
   sm: { box: "size-6 rounded-md", icon: 16 },
   md: { box: "size-8 rounded-md", icon: 20 },
+  lg: { box: "size-11 rounded-lg", icon: 24 },
 } as const;
 
 /** A white icon on its area's colour. Decorative: the words beside it name it. */

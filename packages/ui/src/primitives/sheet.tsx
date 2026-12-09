@@ -2,6 +2,8 @@ import { Dialog as DialogPrimitive } from "radix-ui";
 import * as React from "react";
 
 import { cn } from "../lib/utils";
+import { X } from "../icons";
+import { Button } from "./button";
 
 export const Sheet = DialogPrimitive.Root;
 export const SheetTrigger = DialogPrimitive.Trigger;
@@ -13,6 +15,8 @@ export interface SheetContentProps
   extends Omit<React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>, "title"> {
   /** The sheet's heading and accessible name. */
   title: string;
+  /** Shows a Close button beside the title. */
+  closable?: boolean;
   /** Called by a downward swipe from the top of the sheet. */
   onSwipeClose?: () => void;
 }
@@ -26,7 +30,7 @@ export const SheetContent = React.forwardRef<
   React.ComponentRef<typeof DialogPrimitive.Content>,
   SheetContentProps
 >(function SheetContent(
-  { title, onSwipeClose, className, children, onTouchStart, onTouchEnd, ...props },
+  { title, closable, onSwipeClose, className, children, onTouchStart, onTouchEnd, ...props },
   ref,
 ) {
   const start = React.useRef<{ x: number; y: number } | null>(null);
@@ -68,9 +72,18 @@ export const SheetContent = React.forwardRef<
           aria-hidden="true"
           className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-border-strong"
         />
-        <DialogPrimitive.Title className="m-0 shrink-0 px-4 pb-1 pt-3 text-lg font-semibold">
-          {title}
-        </DialogPrimitive.Title>
+        <div className="flex shrink-0 items-center justify-between gap-3 px-4 pb-1 pt-3">
+          <DialogPrimitive.Title className="m-0 text-lg font-semibold">
+            {title}
+          </DialogPrimitive.Title>
+          {closable ? (
+            <DialogPrimitive.Close asChild>
+              <Button variant="ghost" size="icon" aria-label="Close" className="-mr-2 shrink-0">
+                <X />
+              </Button>
+            </DialogPrimitive.Close>
+          ) : null}
+        </div>
         <div ref={body} className="pb-safe min-h-0 overflow-y-auto px-4">
           {children}
         </div>

@@ -4,6 +4,7 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
+  AreaTile,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuGroup,
@@ -31,8 +32,8 @@ import { currentPath, navigate } from "../lib/router";
 import { useActiveTenant } from "../lib/ui-hooks";
 import { useViewport } from "./viewport";
 
-const TILE =
-  "flex w-full cursor-pointer flex-col items-center gap-2 rounded-lg border-0 bg-transparent px-1 py-2 text-center text-sm font-medium text-text";
+const ROW =
+  "flex w-full cursor-pointer items-center gap-3 rounded-lg border-0 bg-transparent px-1 py-2 text-left text-text hover:bg-surface-2";
 
 export function NewMenu({
   children,
@@ -73,28 +74,36 @@ export function NewMenu({
     navigate(entry.href);
   };
 
-  // A phone gets the choices as large pictures in a sheet from the bottom.
+  // A phone gets the choices as one list in a sheet from the bottom.
   if (compact) {
     return (
       <Sheet open={open} onOpenChange={setOpen}>
         <SheetTrigger asChild>{children}</SheetTrigger>
-        <SheetContent title="New" className="font-spec" onSwipeClose={() => setOpen(false)}>
+        <SheetContent
+          title="New"
+          closable
+          className="font-spec"
+          onSwipeClose={() => setOpen(false)}
+        >
           {groups.map((group) => (
-            <section key={group.id} role="group" aria-label={group.label} className="pt-3">
-              <h3 className="m-0 pb-1 text-xs font-semibold text-text-3">{group.label}</h3>
-              <ul className="m-0 grid list-none grid-cols-3 gap-1 p-0">
+            <section
+              key={group.id}
+              role="group"
+              aria-label={group.label}
+              className="mt-3 rounded-card border border-border bg-surface p-3"
+            >
+              <h3 className="m-0 px-1 pb-1 text-base font-semibold text-text">{group.label}</h3>
+              <ul className="m-0 flex list-none flex-col p-0">
                 {group.items.map((entry) => (
                   <li key={entry.id}>
                     <button
                       type="button"
                       data-slot="tool-tile"
-                      className={TILE}
+                      className={ROW}
                       onClick={() => choose(entry)}
                     >
-                      <span className="inline-flex size-12 items-center justify-center rounded-lg bg-surface-2 text-accent">
-                        <entry.icon aria-hidden="true" className="size-6 stroke-icon" />
-                      </span>
-                      {entry.label}
+                      <AreaTile icon={entry.icon} area={entry.area} size="lg" />
+                      <span className="text-base font-semibold">{entry.label}</span>
                     </button>
                   </li>
                 ))}
@@ -120,7 +129,9 @@ export function NewMenu({
             {group.items.map((entry) => (
               <DropdownMenuItem
                 key={entry.id}
-                icon={<entry.icon aria-hidden="true" />}
+                icon={<AreaTile icon={entry.icon} area={entry.area} size="sm" />}
+                // The row's own icon colour must not repaint the white glyph.
+                className="h-10 [&_svg]:text-on-area"
                 onSelect={() => choose(entry)}
               >
                 {entry.label}
