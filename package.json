@@ -14,7 +14,8 @@
     "test": "turbo run test"
   },
   "devDependencies": {
-    "turbo": "^2.0.0"
+    "turbo": "^2.0.0",
+    "zod": "4.6.7"
   },
   "packageManager": "npm@10.0.0",
   "engines": {
