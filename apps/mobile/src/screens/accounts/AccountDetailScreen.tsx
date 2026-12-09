@@ -9,10 +9,16 @@ import {
   ListRow,
 } from "@finops/ui-native";
 
-import { findAccountByNumber, listAccountLines, usePrimaryBook } from "../../lib/finance";
+import {
+  findAccountByNumber,
+  listAccountLines,
+  usePrimaryBook,
+} from "../../lib/finance";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
+import { useBaseCurrency } from "../../lib/base-currency";
+import { formatMoney } from "@finops/api-client";
 
 /** Account detail + ledger history.
  * v2: the account resolves through the book's ordered account list and the
@@ -24,6 +30,7 @@ export function AccountDetailScreen(): React.JSX.Element {
   const number = decodeURIComponent(raw ?? "");
   const router = useRouter();
   const tenant = useActiveTenant();
+  const base = useBaseCurrency();
   const book = usePrimaryBook();
   const bookId = book.data ?? null;
   const detail = useQuery({
@@ -32,7 +39,8 @@ export function AccountDetailScreen(): React.JSX.Element {
     enabled: bookId != null,
     // The ordered list doubles as the by-number index — the found row carries
     // the same committed-balance projection as `reads/core/account`.
-    queryFn: ({ signal }) => findAccountByNumber(bookId as string, number, { signal }),
+    queryFn: ({ signal }) =>
+      findAccountByNumber(bookId as string, number, { signal }),
   });
   const account = detail.data ?? null;
   const ledger = useInfiniteQuery({
@@ -40,9 +48,15 @@ export function AccountDetailScreen(): React.JSX.Element {
     staleTime: stale.accounts,
     enabled: bookId != null && account != null,
     queryFn: ({ pageParam, signal }) =>
-      listAccountLines(bookId as string, (account as { id: string }).id, pageParam, 100, {
-        signal,
-      }),
+      listAccountLines(
+        bookId as string,
+        (account as { id: string }).id,
+        pageParam,
+        100,
+        {
+          signal,
+        },
+      ),
     initialPageParam: null as string | null,
     getNextPageParam: (last) =>
       last.page.has_more ? (last.page.next_cursor ?? undefined) : undefined,
@@ -58,7 +72,7 @@ export function AccountDetailScreen(): React.JSX.Element {
 
   if (error) {
     return (
-      <ScreenShell title="Account">
+      <ScreenShell route="/accounting/accounts" title="Account">
         <ErrorState
           title="Account details are unavailable"
           body={error}
@@ -75,17 +89,25 @@ export function AccountDetailScreen(): React.JSX.Element {
   }
 
   return (
-    <ScreenShell title={account ? account.account_name : "Account"}>
+    <ScreenShell
+      route="/accounting/accounts"
+      title={account ? account.account_name : "Account"}
+    >
       {account ? (
         <Badge tone={account.is_active ? "success" : "neutral"}>
-          {account.is_active ? "Active" : "Inactive"} · Balance {account.balance}
+          {account.is_active ? "Active" : "Inactive"} · Balance{" "}
+          {formatMoney(account.balance, base)}
         </Badge>
       ) : null}
       <DataCard
+        icon="book"
         title="General ledger"
         subtitle="Posting history"
         loading={book.isLoading || detail.isLoading || ledger.isLoading}
-        empty={{ title: "No postings yet", body: "No postings have reached this account." }}
+        empty={{
+          title: "No postings yet",
+          body: "No postings have reached this account.",
+        }}
         footer={
           ledger.hasNextPage ? (
             <Button
@@ -104,8 +126,13 @@ export function AccountDetailScreen(): React.JSX.Element {
             key={line.line_id}
             title={line.journal_description || "Journal entry"}
             subtitle={shortDate(line.posted_at)}
-            amount={line.debit !== "0.0000" ? line.debit : line.credit}
-            trailingBottom={line.reversal_of ? `${line.currency} · reversal` : line.currency}
+            amount={formatMoney(
+              line.debit !== "0.0000" ? line.debit : line.credit,
+              line.currency,
+            )}
+            trailingBottom={
+              line.reversal_of ? `${line.currency} · reversal` : line.currency
+            }
           />
         ))}
       </DataCard>

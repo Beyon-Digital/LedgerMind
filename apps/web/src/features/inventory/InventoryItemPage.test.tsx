@@ -206,7 +206,7 @@ it("receives stock from the item page and says what the server recorded", async 
   await waitFor(() => expect(sent).toHaveLength(1));
   expect(sent[0]?.op).toBe("inventory.receipt");
   expect(
-    await screen.findByText("Received 5 EA of Blue widget. On hand is now 15 EA, worth 150.0000."),
+    await screen.findByText("Received 5 EA of Blue widget. On hand is now 15 EA, worth 150.00."),
   ).toBeInTheDocument();
   expect(screen.queryByRole("dialog")).toBeNull();
 });

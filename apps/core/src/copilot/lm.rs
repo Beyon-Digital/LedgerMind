@@ -594,17 +594,16 @@ pub fn classify_resolution(
     }
 }
 
-/// What a person reads when the local app has no provider. The only control
-/// that connects one is the Cloud AI card's "Connect cloud AI" button under
-/// Workspace settings, Connections (`apps/web/src/features/settings/SettingsPage.tsx`);
+/// What a person reads when the local app has no provider. The control that
+/// connects one is the AI model card's "Connect AI model" button under
+/// Settings, Connections (`apps/web/src/features/settings/AiModelCard.tsx`);
 /// AI settings only lists models. The words name the computer running
 /// LedgerMind because a paired phone shows them too and has no such control.
-pub const NO_PROVIDER_DETAIL_LOCAL: &str = "No AI provider is configured. On the computer running LedgerMind, open Workspace settings, then Connections, and choose Connect cloud AI.";
+pub const NO_PROVIDER_DETAIL_LOCAL: &str = "No AI provider is configured. On the computer running LedgerMind, open Settings, then Connections, and choose Connect AI model.";
 /// The labels [`NO_PROVIDER_DETAIL_LOCAL`] walks through, in order, as the web
 /// settings page renders them. `SettingsPage.test.tsx` checks the page against
 /// the same labels.
-pub const NO_PROVIDER_LOCAL_PATH: [&str; 3] =
-    ["Workspace settings", "Connections", "Connect cloud AI"];
+pub const NO_PROVIDER_LOCAL_PATH: [&str; 3] = ["Settings", "Connections", "Connect AI model"];
 /// What a person reads when a server has no provider: only a platform
 /// administrator can choose one, in the admin console.
 pub const NO_PROVIDER_DETAIL_SERVER: &str = "No AI provider is configured. A platform administrator sets one in the admin console under AI providers.";
@@ -1049,11 +1048,14 @@ mod tests {
         use axum::{http::HeaderMap, routing::post, Json, Router};
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
         let recorder = seen.clone();
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let bodies = sent.clone();
         let app = Router::new().route(
             "/claude/v1/messages",
             post(
-                move |headers: HeaderMap, Json(_): Json<serde_json::Value>| {
+                move |headers: HeaderMap, Json(body): Json<serde_json::Value>| {
                     let recorder = recorder.clone();
+                    bodies.lock().unwrap().push(body);
                     async move {
                         let header = |name: &str| {
                             headers
@@ -1089,6 +1091,9 @@ mod tests {
             seen.lock().unwrap().as_slice(),
             [("test-key".to_string(), "2023-06-01".to_string())]
         );
+        // Newer Claude models answer 400 to a `temperature`, so none is sent.
+        let sent = sent.lock().unwrap();
+        assert!(sent[0].get("temperature").is_none(), "{}", sent[0]);
     }
 
     /// A dotted tool name reaches the Messages server in its wire-safe form,
@@ -1180,6 +1185,125 @@ mod tests {
         assert_eq!(seen.lock().unwrap().as_slice(), ["sme_cash_movement"]);
         assert_eq!(response.tool_calls.len(), 1);
         assert_eq!(response.tool_calls[0].function.name, "sme.cash_movement");
+    }
+
+    /// A Claude model that thinks by default opens a streamed tool step with a
+    /// signed thinking block. The next step must still be accepted: no thinking
+    /// block is replayed without its signature (rig loses it), so none is sent.
+    #[tokio::test]
+    async fn anthropic_messages_wire_continues_a_tool_step_that_started_with_thinking() {
+        use axum::{response::IntoResponse, routing::post, Json, Router};
+
+        // Haiku 5.5 sends empty thinking text by default; summaries are not.
+        for thinking in ["", "weighing the invoices"] {
+            let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+            let recorder = sent.clone();
+            let app = Router::new().route(
+                "/claude/v1/messages",
+                post(move |Json(body): Json<serde_json::Value>| {
+                    let recorder = recorder.clone();
+                    async move {
+                        let unsigned = body["messages"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|m| m["content"].as_array())
+                            .flatten()
+                            .any(|b| b["type"] == "thinking" && !b["signature"].is_string());
+                        recorder.lock().unwrap().push(body);
+                        if unsigned {
+                            return (
+                                axum::http::StatusCode::BAD_REQUEST,
+                                "thinking.signature: Field required",
+                            )
+                                .into_response();
+                        }
+                        let events = [
+                            serde_json::json!({"type": "message_start", "message": {
+                                "id": "msg_1", "type": "message", "role": "assistant",
+                                "model": "m", "content": [], "stop_reason": null,
+                                "stop_sequence": null,
+                                "usage": {"input_tokens": 3, "output_tokens": 1}}}),
+                            serde_json::json!({"type": "content_block_start", "index": 0,
+                                "content_block": {"type": "thinking", "thinking": "",
+                                    "signature": ""}}),
+                            serde_json::json!({"type": "content_block_delta", "index": 0,
+                                "delta": {"type": "thinking_delta", "thinking": thinking}}),
+                            serde_json::json!({"type": "content_block_delta", "index": 0,
+                                "delta": {"type": "signature_delta", "signature": "sig"}}),
+                            serde_json::json!({"type": "content_block_stop", "index": 0}),
+                            serde_json::json!({"type": "content_block_start", "index": 1,
+                                "content_block": {"type": "tool_use", "id": "toolu_1",
+                                    "name": "app_reads", "input": {}}}),
+                            serde_json::json!({"type": "content_block_delta", "index": 1,
+                                "delta": {"type": "input_json_delta", "partial_json": "{}"}}),
+                            serde_json::json!({"type": "content_block_stop", "index": 1}),
+                            serde_json::json!({"type": "message_delta",
+                                "delta": {"stop_reason": "tool_use", "stop_sequence": null},
+                                "usage": {"output_tokens": 5}}),
+                            serde_json::json!({"type": "message_stop"}),
+                        ];
+                        let stream: String = events
+                            .iter()
+                            .map(|e| {
+                                format!(
+                                    "event: {}\ndata: {e}\n\n",
+                                    e["type"].as_str().unwrap_or_default()
+                                )
+                            })
+                            .collect();
+                        (
+                            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                            stream,
+                        )
+                            .into_response()
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            let settings = hosted_settings(format!("http://{addr}/claude/v1"), "m", "test-key")
+                .with_wire_api(WireApi::AnthropicMessages);
+            let lm = build_lm(&settings).await.expect("lm builds");
+
+            let step = |chat: dsir::Chat| {
+                let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(8);
+                let lm = &lm;
+                async move {
+                    let drain = async { while rx.recv().await.is_some() {} };
+                    let call = lm.stream_with_tool_loop_mode(
+                        chat,
+                        vec![],
+                        dsir::ToolLoopMode::CallerManaged,
+                        tx,
+                    );
+                    tokio::join!(call, drain).0
+                }
+            };
+            let first = step(one_user_chat()).await.expect("first step");
+            let call = first.tool_calls[0].clone();
+            let mut chat = first.chat;
+            chat.push_message(dsir::Message::tool_result(
+                rig::completion::message::ToolResult {
+                    id: call.id.clone(),
+                    call_id: call.call_id.clone(),
+                    content: rig::OneOrMany::one(
+                        rig::completion::message::ToolResultContent::text("[]"),
+                    ),
+                },
+            ));
+            step(chat)
+                .await
+                .unwrap_or_else(|e| panic!("second step with thinking {thinking:?}: {e}"));
+
+            let sent = sent.lock().unwrap();
+            let replayed = &sent[1]["messages"][1]["content"];
+            assert_eq!(replayed.as_array().map(Vec::len), Some(1), "{replayed}");
+            assert_eq!(replayed[0]["type"], "tool_use", "{replayed}");
+        }
     }
 
     #[tokio::test]

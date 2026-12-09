@@ -25,6 +25,8 @@ import {
   TextField,
 } from "@finops/ui";
 
+import { SectionTitle } from "@finops/ui/primitives";
+
 import { useCopilotRecord } from "../../app/copilot-context";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
@@ -32,6 +34,7 @@ import { Card, ErrorState } from "../common/States";
 import { DecisionKv, DecisionScaffold } from "../common/DecisionScaffold";
 import { commandErrorText, runV2Command } from "../payments/paymentsLib";
 import {
+  directionIcon,
   fetchBankLine,
   fetchMatch,
   fetchSession,
@@ -47,6 +50,7 @@ import {
   sessionMatches,
   type ReconMatch,
 } from "./bankingLib";
+import { formatAmount } from "@finops/api-client";
 
 function params(): URLSearchParams {
   return new URLSearchParams(window.location.search);
@@ -55,8 +59,7 @@ function params(): URLSearchParams {
 function matchTitle(m: ReconMatch): string {
   const left = matchAllocations(m).filter((a) => a.side === "left").length;
   const right = rightAllocations(m).length;
-  const rule = m.rule.toLowerCase().replace(/_/g, " ");
-  return `${rule} — ${left} bank line${left === 1 ? "" : "s"} ↔ ${right} record${right === 1 ? "" : "s"}`;
+  return `Match ${left} bank line${left === 1 ? "" : "s"} to ${right} record${right === 1 ? "" : "s"}`;
 }
 
 /** `?match=` — the decision on one proposed/confirmed match. */
@@ -173,22 +176,24 @@ function MatchDecision({ matchId }: { matchId: string }): React.JSX.Element {
         <DecisionKv
           label="Difference"
           value={
-            <MoneyText amount={m.difference} currency={left[0]?.currency ?? ""} variant="strong" />
+            <MoneyText
+              amount={m.difference}
+              currency={left[0]?.currency ?? null}
+              variant="strong"
+            />
           }
         />
-        <DecisionKv label="Rule" value={m.rule} />
-        <DecisionKv label="Policy" value={`${m.policy_id} / ${m.policy_version}`} />
       </div>
 
       <Divider style={{ margin: "14px 0" }} />
-      <Text variant="small" color="tertiary" style={{ display: "block", marginBottom: 6 }}>
+      <SectionTitle icon="bank" as="h3" className="mb-2">
         Bank lines
-      </Text>
+      </SectionTitle>
       {lines.length
         ? lines.map((l) => (
             <RecordRow
               key={l.bank_line_id}
-              icon="bank"
+              icon={directionIcon(l.direction)}
               title={l.description ?? l.payee ?? l.reference ?? "Bank line"}
               subtitle={`${l.booking_date} · ${l.direction.toLowerCase()}`}
               trailingTop={
@@ -202,16 +207,16 @@ function MatchDecision({ matchId }: { matchId: string }): React.JSX.Element {
               label="Bank line"
               value={
                 <Text variant="small" color="primary" className="fu-mono">
-                  {a.id.slice(0, 12)}… · {a.amount} {a.currency}
+                  {a.id.slice(0, 12)}… · {formatAmount(a.amount, a.currency)}
                 </Text>
               }
             />
           ))}
 
       <Divider style={{ margin: "14px 0" }} />
-      <Text variant="small" color="tertiary" style={{ display: "block", marginBottom: 6 }}>
+      <SectionTitle icon="book" as="h3" className="mb-2">
         Ledger records
-      </Text>
+      </SectionTitle>
       {right.map((a) => (
         <Kv
           key={`${a.kind}:${a.id}`}
@@ -329,14 +334,14 @@ function LineDecision({
       notice={error ? { tone: "danger", title: "Not recorded", body: error } : null}
       actions={[
         {
-          label: disposition === "park" ? "Confirm park" : "Park for review",
+          label: disposition === "park" ? "Confirm set aside" : "Set aside",
           onPress: () => (disposition === "park" ? park.mutate() : setDisposition("park")),
           variant: "secondary",
           disabled: park.isPending || ignore.isPending,
           loading: park.isPending,
         },
         {
-          label: disposition === "ignore" ? "Confirm ignore" : "Ignore line",
+          label: disposition === "ignore" ? "Confirm exclude" : "Exclude line",
           onPress: () => (disposition === "ignore" ? ignore.mutate() : setDisposition("ignore")),
           variant: "danger",
           disabled:
@@ -362,15 +367,15 @@ function LineDecision({
       {covering.length ? (
         <>
           <Divider style={{ margin: "14px 0" }} />
-          <Text variant="small" color="tertiary" style={{ display: "block", marginBottom: 6 }}>
+          <SectionTitle icon="link" as="h3" className="mb-2">
             Suggested matches
-          </Text>
+          </SectionTitle>
           {covering.map((m) => (
             <RecordRow
               key={m.match_id}
-              icon="check"
+              icon={m.state === "CONFIRMED" ? "success" : "link"}
               title={matchTitle(m)}
-              subtitle={`diff ${m.difference}`}
+              subtitle={`Difference ${formatAmount(m.difference, l?.currency)}`}
               status={{
                 label: m.state === "CONFIRMED" ? "Confirmed" : "Suggested",
                 tone: "accent",
@@ -384,7 +389,7 @@ function LineDecision({
       {disposition ? (
         <FormField
           label={disposition === "ignore" ? "Reason (required)" : "Reason"}
-          hint={disposition === "ignore" ? "Ignoring posts no ledger entry." : undefined}
+          hint={disposition === "ignore" ? "Excluding posts no ledger entry." : undefined}
           style={{ marginTop: 12 }}
         >
           <TextField
@@ -418,7 +423,7 @@ export function BankMatchPage(): React.JSX.Element {
             title="Nothing to match"
             action={
               <Button size="sm" onClick={() => navigate("/app/money/bank")}>
-                Open bank activity
+                Open Banking
               </Button>
             }
           />

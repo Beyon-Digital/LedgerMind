@@ -40,7 +40,7 @@ import {
   type FailureNotice,
   type LineTaxRow,
 } from "./lineTaxView";
-import { documentRef, todayIsoDate } from "./model";
+import { documentRef, documentWords, todayIsoDate } from "./model";
 import {
   DecisionBar,
   Fact,
@@ -85,6 +85,8 @@ export function InvoiceReviewScreen(): React.JSX.Element {
   });
 
   const header = headerQuery.data;
+  const words = documentWords(header?.kind);
+  const isInvoice = words.noun === "invoice";
   const lines = linesQuery.data ?? [];
   const preview = taxQuery.data ?? null;
   const tax = useMemo(
@@ -142,7 +144,10 @@ export function InvoiceReviewScreen(): React.JSX.Element {
         setError(failureNotice(receiptError(result), preview));
         return;
       }
-      router.push(`/money/invoices/${headerId}/issued` as never);
+      // The "issued" moment is the invoice's; other kinds open their record.
+      router.push(
+        `/money/invoices/${headerId}${isInvoice ? "/issued" : ""}` as never,
+      );
     } catch (reason) {
       setError(failureNotice(queryError(reason), preview));
     }
@@ -172,7 +177,7 @@ export function InvoiceReviewScreen(): React.JSX.Element {
         setError({ sentence: receiptError(result), hint: null, tax: false });
         return;
       }
-      router.push("/money/incoming" as never);
+      router.push(words.list as never);
     } catch (reason) {
       setError({ sentence: queryError(reason), hint: null, tax: false });
     }
@@ -180,14 +185,14 @@ export function InvoiceReviewScreen(): React.JSX.Element {
 
   if (headerQuery.isLoading) {
     return (
-      <ScreenShell title="Review invoice">
+      <ScreenShell route="/money/incoming" title="Review invoice">
         <LaneLoading />
       </ScreenShell>
     );
   }
   if (headerQuery.isError) {
     return (
-      <ScreenShell title="Review invoice">
+      <ScreenShell route="/money/incoming" title="Review invoice">
         <ErrorState
           title="Draft unavailable"
           body={queryError(headerQuery.error)}
@@ -198,7 +203,7 @@ export function InvoiceReviewScreen(): React.JSX.Element {
   }
   if (!header) {
     return (
-      <ScreenShell title="Review invoice">
+      <ScreenShell route="/money/incoming" title="Review invoice">
         <ErrorState
           title="Not found"
           body="This draft doesn't exist (or was discarded)."
@@ -217,7 +222,11 @@ export function InvoiceReviewScreen(): React.JSX.Element {
   );
 
   return (
-    <ScreenShell title="Review invoice" scroll={false}>
+    <ScreenShell
+      route="/money/incoming"
+      title={`Review ${words.noun}`}
+      scroll={false}
+    >
       <View style={{ flex: 1 }}>
         <ScrollView contentContainerStyle={styles.body}>
           <NText variant="small" color={colors.textTertiary}>
@@ -226,6 +235,7 @@ export function InvoiceReviewScreen(): React.JSX.Element {
           </NText>
 
           <DataCard
+            icon="document"
             title={documentRef(header)}
             subtitle={partyName(contactsQuery.data, header.party_id)}
           >
@@ -242,6 +252,7 @@ export function InvoiceReviewScreen(): React.JSX.Element {
           </DataCard>
 
           <DataCard
+            icon="tasks"
             title="Lines"
             subtitle={
               linesQuery.isLoading
@@ -300,7 +311,7 @@ export function InvoiceReviewScreen(): React.JSX.Element {
           />
 
           {hasTotals ? (
-            <DataCard title="Totals">
+            <DataCard icon="accounting" title="Totals">
               <View style={styles.facts}>
                 <Fact label="Net">
                   <Money amount={header.net_total} currency={header.currency} />
@@ -358,7 +369,13 @@ export function InvoiceReviewScreen(): React.JSX.Element {
           ) : null}
         </ScrollView>
 
-        <DecisionBar note="Issuing assigns the invoice number, posts revenue, and opens the receivable.">
+        <DecisionBar
+          note={
+            isInvoice
+              ? "Issuing assigns the invoice number, posts revenue, and records the amount owed to you."
+              : undefined
+          }
+        >
           <Button
             variant="ghost"
             onPress={() =>
@@ -381,7 +398,7 @@ export function InvoiceReviewScreen(): React.JSX.Element {
             loading={issue.isPending}
             disabled={refreshing || savingLineId !== null}
           >
-            Issue invoice
+            Issue {words.noun}
           </Button>
         </DecisionBar>
       </View>

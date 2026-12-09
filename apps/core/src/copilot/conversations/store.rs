@@ -240,6 +240,8 @@ fn run_from(row: &sea_orm::QueryResult) -> Result<Run> {
         profile: row
             .try_get::<Option<String>>("", "profile")
             .map_err(db_err)?,
+        device_id: opt_uuid_col(row, "device_id")?,
+        device_schedule_id: opt_uuid_col(row, "device_schedule_id")?,
         effective_provider_id: row
             .try_get::<Option<String>>("", "effective_provider_id")
             .map_err(db_err)?,
@@ -390,7 +392,8 @@ const RUN_COLS: &str = "id::text AS id, conversation_id::text AS conversation_id
      effective_provider_id, effective_model_id, \
      prompt_tokens::bigint AS prompt_tokens, completion_tokens::bigint AS completion_tokens, \
      cancellation_requested_at, user_message_id::text AS user_message_id, \
-     retry_of_run_id::text AS retry_of_run_id, started_at, finished_at, updated_at";
+     retry_of_run_id::text AS retry_of_run_id, device_id::text AS device_id, \
+     device_schedule_id::text AS device_schedule_id, started_at, finished_at, updated_at";
 const EVENT_COLS: &str =
     "run_id::text AS run_id, sequence::bigint AS sequence, event_type, data, created_at";
 const TOOL_CALL_COLS: &str =
@@ -420,7 +423,8 @@ const RUN_COLS_R: &str = "r.id::text AS id, r.conversation_id::text AS conversat
      r.prompt_tokens::bigint AS prompt_tokens, \
      r.completion_tokens::bigint AS completion_tokens, \
      r.cancellation_requested_at, r.user_message_id::text AS user_message_id, \
-     r.retry_of_run_id::text AS retry_of_run_id, r.started_at, r.finished_at, r.updated_at";
+     r.retry_of_run_id::text AS retry_of_run_id, r.device_id::text AS device_id, \
+     r.device_schedule_id::text AS device_schedule_id, r.started_at, r.finished_at, r.updated_at";
 const EVENT_COLS_E: &str =
     "e.run_id::text AS run_id, e.sequence::bigint AS sequence, e.event_type, e.data, e.created_at";
 const PROPOSAL_COLS_P: &str =
@@ -597,9 +601,9 @@ pub async fn append_message(
                     format!(
                         "INSERT INTO ai_messages \
                          (id, conversation_id, run_id, role, content, context_refs, \
-                          attachment_ids, model_id) \
+                          attachment_ids, model_id, created_at) \
                          SELECT $1::uuid, c.id, $2::uuid, $3, $4::jsonb, $5::jsonb, \
-                                $6::jsonb, $7 \
+                                $6::jsonb, $7, clock_timestamp() \
                          FROM ai_conversations c \
                          WHERE c.id = $8::uuid AND c.owner_user_id = $9::uuid \
                          RETURNING {MESSAGE_COLS}"
@@ -696,9 +700,9 @@ pub async fn append_assistant_and_complete(
                     format!(
                         "INSERT INTO ai_messages \
                          (id, conversation_id, run_id, role, content, context_refs, \
-                          attachment_ids, model_id) \
+                          attachment_ids, model_id, created_at) \
                          SELECT $1::uuid, c.id, $2::uuid, $3, $4::jsonb, $5::jsonb, \
-                                $6::jsonb, $7 \
+                                $6::jsonb, $7, clock_timestamp() \
                          FROM ai_conversations c \
                          WHERE c.id = $8::uuid AND c.owner_user_id = $9::uuid \
                          RETURNING {MESSAGE_COLS}"
@@ -1159,9 +1163,9 @@ pub async fn create_run_and_message(
                         DbBackend::Postgres,
                         "INSERT INTO ai_messages \
                          (id, conversation_id, run_id, role, content, context_refs, \
-                          attachment_ids, model_id) \
+                          attachment_ids, model_id, created_at) \
                          VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::jsonb, $6::jsonb, \
-                                 $7::jsonb, $8)",
+                                 $7::jsonb, $8, clock_timestamp())",
                         [
                             message_id.to_string().into(),
                             conversation_id.to_string().into(),
@@ -1202,6 +1206,217 @@ pub async fn create_run_and_message(
             Ok(run)
         })
     })
+    .await
+}
+
+/// Bind a just-created run to the device whose proof started it (and the
+/// schedule that did, if one did). Called before the run is first executed;
+/// a run is never rebound.
+pub async fn bind_run_device(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    run_id: Uuid,
+    device_id: Uuid,
+    schedule_id: Option<Uuid>,
+) -> Result<()> {
+    let owner = owner_uuid(ctx)?;
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            crate::db::observe::execute(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE ai_runs SET device_id = $3::uuid, device_schedule_id = $4::uuid \
+                     WHERE id = $1::uuid AND proposed_by_user_id = $2::uuid \
+                     AND device_id IS NULL AND status = 'queued' AND origin = 'chat' \
+                     AND EXISTS (SELECT 1 FROM ai_devices d WHERE d.id = $3::uuid \
+                         AND d.owner_user_id = $2::uuid AND d.revoked_at IS NULL)",
+                    [
+                        run_id.to_string().into(),
+                        owner.to_string().into(),
+                        device_id.to_string().into(),
+                        schedule_id.map(|s| s.to_string()).into(),
+                    ],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            Ok(())
+        })
+    })
+    .await
+}
+
+/// One machine tool call to park a run on.
+pub struct StageClientCall {
+    pub call_id: Uuid,
+    /// Already-created ai_tool_calls row (status 'started').
+    pub tool_call_id: Uuid,
+    pub device_id: Uuid,
+    pub tool: String,
+    pub arguments: Value,
+    pub args_digest: String,
+    /// `free` or `ask`.
+    pub approval: &'static str,
+    pub assistant_message: NewMessage,
+    pub expires_at: DateTime<Utc>,
+    pub skipped: Vec<SkippedCall>,
+}
+
+/// Park a run on a machine tool call, atomically: the CAS
+/// `running → client_tool_pending`, the tool-call row, the assistant turn, the
+/// Client_Call, the denied rows for the rest of the turn and both events.
+/// `Ok(None)` means a cancel won during inference and nothing was staged.
+pub async fn park_run_with_client_call(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    run_id: Uuid,
+    conversation_id: Uuid,
+    stage: StageClientCall,
+) -> Result<Option<Vec<RunEvent>>> {
+    let owner = owner_uuid(ctx)?;
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let skipped_n = stage.skipped.len() as i64;
+            let run_row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    format!(
+                        "UPDATE ai_runs SET status = 'client_tool_pending', updated_at = NOW(), \
+                             last_sequence = last_sequence + 2 + $3::bigint \
+                         WHERE id = $1::uuid AND status = 'running' AND device_id = $4::uuid \
+                         AND conversation_id IN (SELECT id FROM ai_conversations \
+                             WHERE owner_user_id = $2::uuid) \
+                         RETURNING {RUN_COLS}"
+                    ),
+                    [
+                        run_id.to_string().into(),
+                        owner.to_string().into(),
+                        skipped_n.into(),
+                        stage.device_id.to_string().into(),
+                    ],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            let Some(run) = run_row.map(|r| run_from(&r)).transpose()? else {
+                return Ok(None);
+            };
+            crate::db::observe::execute(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE ai_tool_calls SET status = 'client_pending' \
+                     WHERE id = $1::uuid AND status = 'started'",
+                    [stage.tool_call_id.to_string().into()],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            insert_message_tx(tx, conversation_id, &stage.assistant_message).await?;
+            crate::db::observe::execute(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "INSERT INTO ai_client_calls \
+                     (id, run_id, tool_call_id, device_id, owner_user_id, tool, arguments, \
+                      args_digest, approval, expires_at) \
+                     VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6, $7::jsonb, \
+                             $8, $9, $10::timestamptz)",
+                    [
+                        stage.call_id.to_string().into(),
+                        run_id.to_string().into(),
+                        stage.tool_call_id.to_string().into(),
+                        stage.device_id.to_string().into(),
+                        owner.to_string().into(),
+                        stage.tool.clone().into(),
+                        sjson(stage.arguments),
+                        stage.args_digest.into(),
+                        stage.approval.into(),
+                        sval(stage.expires_at),
+                    ],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            let mut events = Vec::with_capacity(stage.skipped.len() + 2);
+            let mut seq = run.last_sequence - skipped_n - 1;
+            events.push(
+                insert_event_tx(
+                    tx,
+                    run_id,
+                    seq,
+                    event::CLIENT_TOOL_REQUESTED,
+                    json!({"call_id": stage.call_id, "tool": stage.tool,
+                           "tool_call_id": stage.tool_call_id, "approval": stage.approval}),
+                )
+                .await?,
+            );
+            // The model's calls come first and their results after, so the
+            // provider sees one turn of calls answered together.
+            for skipped_call in &stage.skipped {
+                insert_message_tx(tx, conversation_id, &skipped_call.assistant_message).await?;
+            }
+            for skipped_call in stage.skipped {
+                seq += 1;
+                events.push(skip_call_tx(tx, run_id, conversation_id, seq, skipped_call).await?);
+            }
+            events.push(
+                insert_event_tx(
+                    tx,
+                    run_id,
+                    run.last_sequence,
+                    event::RUN_CLIENT_PENDING,
+                    json!({"call_id": stage.call_id, "device_id": stage.device_id}),
+                )
+                .await?,
+            );
+            Ok(Some(events))
+        })
+    })
+    .await
+}
+
+/// Record one call the model made after the one that parked the run: it is
+/// never dispatched, and its result says why, so the history stays balanced.
+async fn skip_call_tx(
+    tx: &sea_orm::DatabaseTransaction,
+    run_id: Uuid,
+    conversation_id: Uuid,
+    sequence: i64,
+    skipped_call: SkippedCall,
+) -> Result<RunEvent> {
+    crate::db::observe::execute(
+        tx,
+        Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "INSERT INTO ai_tool_calls \
+             (id, run_id, name, provider_call_id, arguments, status, result, error_code, \
+              finished_at) \
+             VALUES ($1::uuid, $2::uuid, $3, $4, $5::jsonb, 'denied', $6::jsonb, \
+                     'tool_denied', NOW())",
+            [
+                skipped_call.tool_call_id.to_string().into(),
+                run_id.to_string().into(),
+                skipped_call.name.clone().into(),
+                skipped_call.provider_call_id.clone().into(),
+                sjson(skipped_call.arguments),
+                sjson(json!({"error": "skipped_pending_approval"})),
+            ],
+        ),
+    )
+    .await
+    .map_err(db_err)?;
+    insert_message_tx(tx, conversation_id, &skipped_call.denied_result_message).await?;
+    insert_event_tx(
+        tx,
+        run_id,
+        sequence,
+        event::TOOL_DENIED,
+        json!({"tool_call_id": skipped_call.tool_call_id, "name": skipped_call.name,
+               "reason": "skipped_pending_approval"}),
+    )
     .await
 }
 
@@ -1586,9 +1801,9 @@ pub async fn create_trigger_run(
                         DbBackend::Postgres,
                         "INSERT INTO ai_messages \
                          (id, conversation_id, run_id, role, content, context_refs, \
-                          attachment_ids) \
+                          attachment_ids, created_at) \
                          VALUES ($1::uuid, $2::uuid, $3::uuid, 'user', $4::jsonb, \
-                                 $5::jsonb, '[]'::jsonb)",
+                                 $5::jsonb, '[]'::jsonb, clock_timestamp())",
                         [
                             message_id.to_string().into(),
                             conversation_id.to_string().into(),
@@ -3802,6 +4017,18 @@ pub async fn cancel_run_with_reason(
             )
             .await
             .map_err(db_err)?;
+            // A cancelled run accepts no answer from its device.
+            crate::db::observe::execute(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE ai_client_calls SET state = 'cancelled', updated_at = NOW() \
+                     WHERE run_id = $1::uuid AND state IN ('pending', 'approved')",
+                    [run_id.to_string().into()],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
             let ev_row = crate::db::observe::query_one(
                 tx,
                 Statement::from_sql_and_values(
@@ -3989,6 +4216,9 @@ pub async fn park_run_with_proposal(
                 )
                 .await?,
             );
+            for skipped_call in &skipped {
+                insert_message_tx(tx, conversation_id, &skipped_call.assistant_message).await?;
+            }
             for skipped_call in skipped {
                 seq += 1;
                 crate::db::observe::execute(
@@ -4015,7 +4245,6 @@ pub async fn park_run_with_proposal(
                 )
                 .await
                 .map_err(db_err)?;
-                insert_message_tx(tx, conversation_id, &skipped_call.assistant_message).await?;
                 insert_message_tx(tx, conversation_id, &skipped_call.denied_result_message)
                     .await?;
                 events.push(
@@ -4231,6 +4460,19 @@ async fn fail_run_fenced(
     .await
 }
 
+/// Time a chat run has for each model segment. Waiting for a person, or for
+/// their device, is not counted: a parked run gets this again when it resumes.
+pub(super) const CHAT_SEGMENT_SECS: i64 = 300;
+
+/// `SET` clause for leaving an approval wait. A trigger run is left alone: the
+/// worker lane restarts its clock when it claims the continuation job.
+fn restart_chat_clock() -> String {
+    format!(
+        "deadline = CASE WHEN origin = 'chat' \
+         THEN NOW() + INTERVAL '{CHAT_SEGMENT_SECS} seconds' ELSE deadline END"
+    )
+}
+
 /// What `resume_run_with_tool_result` decided.
 pub enum ResumeOutcome {
     /// Run is `running` again; carries the committed `run.resumed` event and
@@ -4252,9 +4494,10 @@ pub enum ResumeOutcome {
 /// can never observe a resume without its tool result being replayable. For a
 /// trigger run the continuation `agent.run` job commits in the same
 /// transaction (`event` decides how, through `dispatch::route`), so a resumed
-/// trigger run can never exist without the job that will run it. The run's
-/// deadline is NOT touched here: the worker lane resets it when it claims the
-/// job, because a reset made now would still expire while the job queues.
+/// trigger run can never exist without the job that will run it. A chat run
+/// gets a new deadline here. A trigger run's is NOT touched: the worker lane
+/// resets it when it claims the job, because a reset made now would still
+/// expire while the job queues.
 pub async fn resume_run_with_tool_result(
     registry: &DbRegistry,
     ctx: &TenantContext,
@@ -4273,13 +4516,14 @@ pub async fn resume_run_with_tool_result(
                     DbBackend::Postgres,
                     format!(
                         "UPDATE ai_runs SET status = 'running', updated_at = NOW(), \
-                             last_sequence = last_sequence + 1 \
+                             last_sequence = last_sequence + 1, {clock} \
                          WHERE id = $1::uuid \
                          AND status IN ('awaiting_approval', 'executing') \
                          AND cancellation_requested_at IS NULL \
                          AND conversation_id IN (SELECT id FROM ai_conversations \
                              WHERE owner_user_id = $2::uuid) \
-                         RETURNING {RUN_COLS}"
+                         RETURNING {RUN_COLS}",
+                        clock = restart_chat_clock()
                     ),
                     [run_id.to_string().into(), owner.to_string().into()],
                 ),
@@ -4321,6 +4565,60 @@ pub async fn resume_run_with_tool_result(
     .await
 }
 
+/// Resume a run parked on `call_id`, and only on that call: the CAS requires
+/// `client_tool_pending` with that call as the run's newest, so a late or
+/// repeated resume can never answer a later wait with an earlier result. A
+/// device run is a chat run, so the caller spawns the next turn.
+pub async fn resume_run_with_client_result(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    run_id: Uuid,
+    call_id: Uuid,
+    conversation_id: Uuid,
+    tool_result_message: NewMessage,
+) -> Result<ResumeOutcome> {
+    let owner = owner_uuid(ctx)?;
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    format!(
+                        "UPDATE ai_runs SET status = 'running', updated_at = NOW(), \
+                             last_sequence = last_sequence + 1, \
+                             deadline = NOW() + INTERVAL '{CHAT_SEGMENT_SECS} seconds' \
+                         WHERE id = $1::uuid AND status = 'client_tool_pending' \
+                         AND cancellation_requested_at IS NULL \
+                         AND $3::uuid = (SELECT c.id FROM ai_client_calls c \
+                             WHERE c.run_id = $1::uuid ORDER BY c.created_at DESC, c.id DESC \
+                             LIMIT 1) \
+                         AND conversation_id IN (SELECT id FROM ai_conversations \
+                             WHERE owner_user_id = $2::uuid) \
+                         RETURNING {RUN_COLS}"
+                    ),
+                    [
+                        run_id.to_string().into(),
+                        owner.to_string().into(),
+                        call_id.to_string().into(),
+                    ],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            let Some(run) = row.map(|r| run_from(&r)).transpose()? else {
+                return Ok(ResumeOutcome::Terminal);
+            };
+            insert_message_tx(tx, conversation_id, &tool_result_message).await?;
+            let resumed =
+                insert_event_tx(tx, run_id, run.last_sequence, event::RUN_RESUMED, json!({}))
+                    .await?;
+            Ok(ResumeOutcome::Resumed(run, resumed, Dispatch::Spawn))
+        })
+    })
+    .await
+}
+
 /// Decide how a just-resumed run continues, inside the resume's transaction. A
 /// chat run is spawned by the caller after commit. A trigger run's continuation
 /// job is enqueued here, so it commits or rolls back with the state change.
@@ -4357,9 +4655,9 @@ async fn insert_message_tx(
             format!(
                 "INSERT INTO ai_messages \
                  (id, conversation_id, run_id, role, content, context_refs, \
-                  attachment_ids, model_id) \
+                  attachment_ids, model_id, created_at) \
                  VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::jsonb, \
-                         $6::jsonb, $7::jsonb, $8) \
+                         $6::jsonb, $7::jsonb, $8, clock_timestamp()) \
                  RETURNING {MESSAGE_COLS}"
             ),
             [
@@ -4558,9 +4856,10 @@ pub async fn sweep_expired_proposals_in(
                         DbBackend::Postgres,
                         format!(
                             "UPDATE ai_runs SET status = 'running', updated_at = NOW(), \
-                                 last_sequence = last_sequence + 2 \
+                                 last_sequence = last_sequence + 2, {clock} \
                              WHERE id = $1::uuid AND status = 'awaiting_approval' \
-                             RETURNING {RUN_COLS}"
+                             RETURNING {RUN_COLS}",
+                            clock = restart_chat_clock()
                         ),
                         [proposal.run_id.to_string().into()],
                     ),

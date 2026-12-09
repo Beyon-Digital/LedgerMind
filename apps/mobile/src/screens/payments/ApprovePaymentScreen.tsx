@@ -20,6 +20,7 @@ import {
   RowSkeleton,
   TextField,
   useTheme,
+  SectionTitle,
 } from "@finops/ui-native";
 
 import { stale, workspaceKeys } from "../../lib/query";
@@ -60,6 +61,10 @@ export function ApprovePaymentScreen(): React.JSX.Element {
         approvePayload(intentId!, decision, reason.trim() || null),
         {
           bookId: intent?.book_id ?? null,
+          recovery: {
+            back: `/payments/approve?intent=${intentId}`,
+            open: (route) => router.push(route as never),
+          },
         },
       ),
     onSuccess: async (_out, decision) => {
@@ -79,9 +84,10 @@ export function ApprovePaymentScreen(): React.JSX.Element {
 
   if (!intentId) {
     return (
-      <ScreenShell title="Approve payment">
+      <ScreenShell route="/payments" title="Approve payment">
         <CardShell>
           <EmptyState
+            icon="payments"
             title="No payment selected"
             body="Open a prepared payment from the payments queue."
             action={
@@ -99,7 +105,7 @@ export function ApprovePaymentScreen(): React.JSX.Element {
   }
 
   return (
-    <ScreenShell title="Approve payment">
+    <ScreenShell route="/payments" title="Approve payment">
       {intentQ.isLoading ? <RowSkeleton /> : null}
       {intentQ.error ? (
         <NText variant="small" color={colors.dangerDefault}>
@@ -114,28 +120,23 @@ export function ApprovePaymentScreen(): React.JSX.Element {
             </Notice>
           ) : null}
           <CardShell>
-            <View
-              style={{
-                flexDirection: "row",
-                justifyContent: "space-between",
-                alignItems: "center",
-              }}
-            >
-              <NText variant="headingSm" color={colors.textPrimary}>
-                Payment intent
-              </NText>
-              <Badge
-                tone={
-                  stage === "prepared"
-                    ? "warning"
-                    : stage === "approved"
-                      ? "info"
-                      : "neutral"
-                }
-              >
-                {intent.lifecycle}
-              </Badge>
-            </View>
+            <SectionTitle
+              icon="payments"
+              title="Payment intent"
+              aside={
+                <Badge
+                  tone={
+                    stage === "prepared"
+                      ? "warning"
+                      : stage === "approved"
+                        ? "info"
+                        : "neutral"
+                  }
+                >
+                  {intent.lifecycle}
+                </Badge>
+              }
+            />
             <View style={{ marginTop: 10, gap: 2 }}>
               <Kv label="Intent" value={intent.intent_id} />
               <Kv label="Value date" value={intent.value_date} />
@@ -144,7 +145,11 @@ export function ApprovePaymentScreen(): React.JSX.Element {
                 <Kv
                   label="Total"
                   value={
-                    <MoneyText amount={intent.total_amount} variant="strong" />
+                    <MoneyText
+                      amount={intent.total_amount}
+                      currency={intent.currency ?? null}
+                      variant="strong"
+                    />
                   }
                 />
               ) : null}
@@ -153,7 +158,13 @@ export function ApprovePaymentScreen(): React.JSX.Element {
               <Kv
                 key={t.open_item_id}
                 label={`Bill ${t.open_item_id.slice(0, 8)}…`}
-                value={<MoneyText amount={t.amount} variant="small" />}
+                value={
+                  <MoneyText
+                    amount={t.amount}
+                    currency={intent.currency ?? null}
+                    variant="small"
+                  />
+                }
               />
             ))}
           </CardShell>
@@ -197,6 +208,7 @@ export function ApprovePaymentScreen(): React.JSX.Element {
           ) : (
             <CardShell>
               <EmptyState
+                icon="payments"
                 title={
                   stage === "approved"
                     ? "Already approved"

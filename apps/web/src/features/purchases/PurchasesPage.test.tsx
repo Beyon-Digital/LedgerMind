@@ -220,8 +220,7 @@ describe("the purchase order list", () => {
     expect(acme.getByText("Part received")).toBeInTheDocument();
     expect(acme.getByText("2 of 5 lines received")).toBeInTheDocument();
     expect(acme.getByText("Part billed")).toBeInTheDocument();
-    expect(acme.getByText("239.4568")).toBeInTheDocument();
-    expect(acme.getByText("EUR")).toBeInTheDocument();
+    expect(acme.getByText("€239.4568")).toBeInTheDocument();
     const globex = within(rows[0]!);
     expect(globex.getByText("Draft")).toBeInTheDocument();
     expect(globex.getByText("Nothing received yet")).toBeInTheDocument();
@@ -329,11 +328,11 @@ describe("the Requests tab", () => {
     const user = userEvent.setup();
     mount();
     await screen.findByRole("list", { name: "Purchase orders" });
-    await user.click(screen.getByRole("tab", { name: "Requests" }));
+    await user.click(screen.getByRole("radio", { name: "Requests" }));
     expect(await screen.findByText("No requisitions")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "New request" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "New purchase order" })).toBeNull();
-    await user.click(screen.getByRole("tab", { name: "Orders" }));
+    await user.click(screen.getByRole("radio", { name: "Orders" }));
     expect(await screen.findByRole("list", { name: "Purchase orders" })).toBeInTheDocument();
   });
 });
@@ -382,15 +381,15 @@ describe("creating a purchase order", () => {
     await user.type(line.getByLabelText(/^Quantity/), "1.5");
     await user.type(line.getByLabelText(/^Unit price/), "0.0001");
     // The line's own total and the order total.
-    expect(within(dialog).getAllByText("0.0002")).toHaveLength(2);
+    expect(within(dialog).getAllByText("€0.0002")).toHaveLength(2);
     await user.click(within(dialog).getByRole("button", { name: "Add line" }));
     const second = within(within(dialog).getByRole("group", { name: "Line 2" }));
     await user.clear(second.getByLabelText(/^Quantity/));
     await user.type(second.getByLabelText(/^Quantity/), "10");
     await user.type(second.getByLabelText(/^Unit price/), "2.50");
-    expect(within(dialog).getByText("25.0002")).toBeInTheDocument();
+    expect(within(dialog).getByText("€25.0002")).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Remove line 1" }));
-    expect(within(dialog).getAllByText("25.0000")).toHaveLength(2);
+    expect(within(dialog).getAllByText("€25.00")).toHaveLength(2);
   });
 
   it("creates the order with the typed values and opens its page", async () => {

@@ -1,0 +1,381 @@
+/* The screen shown while the local runtime starts. Expression brief:
+ * - Context: the first thing someone sees on every launch of their own books.
+ * - Personality: lively, warm, assured. This is the one place the app is loud:
+ *   there is nothing to read and nothing to get wrong.
+ * - The peak is the ledger: it assembles itself, then the areas of the business
+ *   (ADR-0017 tiles) fly in to be filed, which is also the "still working"
+ *   signal. No figures: money never animates. No glow. Ruled paper drifts
+ *   behind it; the name arrives letter by letter.
+ * - Guardrails: no script, transform and opacity only, shared motion presets
+ *   (ADR-0013), reduced motion holds everything still and breathes the mark. */
+
+@import "../../../packages/design-tokens/spec.css";
+@import "../system-dark.css";
+
+:root {
+  color-scheme: light dark;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  user-select: none;
+  cursor: default;
+}
+
+main {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+}
+
+/* Ledger paper, scrolling by one ruled line at a time so it never jumps. */
+.paper {
+  position: absolute;
+  inset: 0;
+  opacity: 0.6;
+  mask-image: radial-gradient(closest-side, #000 30%, transparent);
+}
+
+.paper::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 -32px;
+  background: repeating-linear-gradient(
+    to bottom,
+    transparent 0 31px,
+    var(--border-strong) 31px 32px
+  );
+  animation: scroll 2.4s linear infinite;
+}
+
+.stage {
+  position: relative;
+  width: 124px;
+  height: 124px;
+}
+
+/* Everything on the stage shares one centre, however large it is. `translate`
+ * is its own property, so the animations keep `transform` to themselves. */
+.stage > * {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+}
+
+.ring {
+  width: 112px;
+  height: 112px;
+  border: 2px solid var(--accent);
+  border-radius: 34px;
+  opacity: 0;
+  animation: ring 2s var(--motion-ease-out) 900ms infinite;
+}
+
+.ring + .ring {
+  animation-delay: 1900ms;
+}
+
+.papers {
+  width: 0;
+  height: 0;
+  animation: fade 300ms var(--motion-ease-out) 450ms backwards;
+}
+
+.slip {
+  position: absolute;
+  top: -26px;
+  left: -26px;
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
+  background-size: 60%, cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  animation: file 2s cubic-bezier(0.5, 0, 0.75, 0.4) infinite;
+}
+
+/* Negative delays: all four are already on their way when the window opens, and
+ * one lands every half second. */
+.slip:nth-child(1) {
+  --x: -196px;
+  --y: -84px;
+  --turn: -18deg;
+}
+
+.slip:nth-child(2) {
+  --x: 200px;
+  --y: -62px;
+  --turn: 15deg;
+  animation-delay: -1.5s;
+}
+
+.slip:nth-child(3) {
+  --x: -178px;
+  --y: 74px;
+  --turn: 12deg;
+  animation-delay: -1s;
+}
+
+.slip:nth-child(4) {
+  --x: 186px;
+  --y: 90px;
+  --turn: -14deg;
+  animation-delay: -0.5s;
+}
+
+/* The ledger gives a little every time something lands in it. */
+.book {
+  animation: gulp 500ms ease-out 1s infinite;
+}
+
+.mark {
+  display: block;
+  width: 112px;
+  height: 112px;
+  overflow: visible;
+}
+
+.tile {
+  fill: var(--accent);
+  animation: drop var(--motion-spring-celebrate-dur)
+    var(--motion-spring-celebrate) backwards;
+}
+
+.page {
+  fill: var(--surface);
+}
+
+.fold {
+  fill: color-mix(in srgb, var(--accent) 22%, var(--surface));
+}
+
+.spine {
+  stroke: var(--surface);
+  stroke-width: 2;
+  stroke-linecap: round;
+  opacity: 0.7;
+}
+
+.entry {
+  stroke: var(--accent);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+  animation: write 520ms var(--motion-ease-out) 360ms backwards;
+}
+
+.dot {
+  fill: var(--accent);
+  animation: pop var(--motion-spring-celebrate-dur)
+    var(--motion-spring-celebrate) 800ms backwards;
+}
+
+.tile,
+.sheet,
+.dot {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.sheet {
+  animation: unfold var(--motion-spring-lively-dur) var(--motion-spring-lively)
+    160ms backwards;
+}
+
+h1 {
+  position: relative;
+  display: flex;
+  margin: 30px 0 0;
+  font-size: 32px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+h1 span {
+  animation: letter var(--motion-spring-celebrate-dur)
+    var(--motion-spring-celebrate) backwards;
+}
+
+h1 span:nth-child(1) {
+  animation-delay: 420ms;
+}
+h1 span:nth-child(2) {
+  animation-delay: 460ms;
+}
+h1 span:nth-child(3) {
+  animation-delay: 500ms;
+}
+h1 span:nth-child(4) {
+  animation-delay: 540ms;
+}
+h1 span:nth-child(5) {
+  animation-delay: 580ms;
+}
+h1 span:nth-child(6) {
+  animation-delay: 620ms;
+}
+
+/* "Mind" picks up the accent. */
+h1 span:nth-child(n + 7) {
+  color: var(--accent);
+}
+
+h1 span:nth-child(7) {
+  animation-delay: 700ms;
+}
+h1 span:nth-child(8) {
+  animation-delay: 740ms;
+}
+h1 span:nth-child(9) {
+  animation-delay: 780ms;
+}
+h1 span:nth-child(10) {
+  animation-delay: 820ms;
+}
+
+/* Only a slow start (a first run, a long update) gets words. */
+.slow {
+  position: absolute;
+  bottom: 22px;
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+  animation: fade var(--motion-dur-effect) var(--motion-ease-out) 8s backwards;
+}
+
+@keyframes drop {
+  from {
+    opacity: 0;
+    transform: translateY(-26px) rotate(-14deg) scale(0.6);
+  }
+}
+
+@keyframes unfold {
+  from {
+    opacity: 0;
+    transform: translateX(-8px) scaleX(0.4);
+  }
+}
+
+@keyframes write {
+  from {
+    stroke-dashoffset: 1;
+    opacity: 0;
+  }
+  1% {
+    opacity: 1;
+  }
+}
+
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: scale(0);
+  }
+}
+
+@keyframes letter {
+  from {
+    opacity: 0;
+    transform: translateY(16px) rotate(8deg);
+  }
+}
+
+@keyframes file {
+  0% {
+    opacity: 0;
+    transform: translate(var(--x), var(--y)) rotate(var(--turn)) scale(0.85);
+  }
+  18% {
+    opacity: 1;
+  }
+  82% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(0, 0) rotate(0deg) scale(0.3);
+  }
+}
+
+@keyframes gulp {
+  0% {
+    transform: scale(1);
+  }
+  25% {
+    transform: scale(1.06, 0.95);
+  }
+  60% {
+    transform: scale(0.985, 1.015);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes ring {
+  0% {
+    opacity: 0.45;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.9);
+  }
+}
+
+@keyframes scroll {
+  to {
+    transform: translateY(-32px);
+  }
+}
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes breathe {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .paper::before,
+  .tile,
+  .sheet,
+  .entry,
+  .dot {
+    animation: none;
+  }
+
+  .papers,
+  .ring {
+    display: none;
+  }
+
+  /* Still busy, without anything moving across the screen. */
+  .book {
+    animation: breathe 1.8s ease-in-out infinite;
+  }
+
+  h1 span {
+    animation-name: fade;
+  }
+}

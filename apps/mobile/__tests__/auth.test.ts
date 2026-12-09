@@ -1,5 +1,7 @@
 const mockExchange = jest.fn();
 const mockPersist = jest.fn().mockResolvedValue(undefined);
+const mockRefresh = jest.fn();
+const mockRevoke = jest.fn().mockResolvedValue(true);
 
 jest.mock("expo-secure-store", () => ({
   getItemAsync: jest.fn().mockResolvedValue(null),
@@ -9,6 +11,8 @@ jest.mock("expo-secure-store", () => ({
 jest.mock("expo-auth-session", () => ({
   makeRedirectUri: () => "ledgermind://",
   exchangeCodeAsync: (...args: unknown[]) => mockExchange(...args),
+  refreshAsync: (...args: unknown[]) => mockRefresh(...args),
+  revokeAsync: (...args: unknown[]) => mockRevoke(...args),
 }));
 jest.mock("expo-web-browser", () => ({ maybeCompleteAuthSession: jest.fn() }));
 jest.mock("../src/lib/config", () => ({
@@ -24,8 +28,10 @@ jest.mock("../src/lib/config", () => ({
 import {
   acceptToken,
   exchangeCode,
+  freshAccessToken,
   onAuthChange,
   readAccessToken,
+  renewSession,
   signOut,
 } from "../src/lib/auth";
 
@@ -74,5 +80,60 @@ describe("native authentication", () => {
     expect(readAccessToken()).toBe("previous-session");
     expect(listener).not.toHaveBeenCalled();
     unsubscribe();
+  });
+
+  const signIn = async (expiresIn: number) => {
+    mockExchange.mockResolvedValue({
+      accessToken: "session",
+      refreshToken: "renew-1",
+      expiresIn,
+    });
+    await exchangeCode({ codeVerifier: "verifier" }, `code-${expiresIn}`);
+  };
+
+  it("renews a session that is about to run out, once for everyone", async () => {
+    await signIn(30);
+    mockRefresh.mockResolvedValue({
+      accessToken: "session-2",
+      refreshToken: "renew-2",
+      expiresIn: 900,
+    });
+    await expect(
+      Promise.all([freshAccessToken(), freshAccessToken()]),
+    ).resolves.toEqual(["session-2", "session-2"]);
+    expect(mockRefresh).toHaveBeenCalledTimes(1);
+    expect(mockRefresh).toHaveBeenCalledWith(
+      expect.objectContaining({ refreshToken: "renew-1" }),
+      expect.anything(),
+    );
+    expect(mockPersist).toHaveBeenCalledWith(
+      "ledgermind.renewal",
+      expect.stringContaining("renew-2"),
+    );
+  });
+
+  it("leaves a session with time left alone", async () => {
+    await signIn(900);
+    await expect(freshAccessToken()).resolves.toBe("session");
+    expect(mockRefresh).not.toHaveBeenCalled();
+  });
+
+  it("never sends a used refresh token again", async () => {
+    await signIn(900);
+    mockRefresh.mockRejectedValue(new Error("offline"));
+    await expect(renewSession()).resolves.toBeNull();
+    await expect(renewSession()).resolves.toBeNull();
+    expect(mockRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("revokes the refresh token on sign-out", async () => {
+    await signIn(900);
+    await signOut();
+    await Promise.resolve();
+    expect(mockRevoke).toHaveBeenCalledWith(
+      expect.objectContaining({ token: "renew-1" }),
+      expect.anything(),
+    );
+    expect(readAccessToken()).toBeNull();
   });
 });

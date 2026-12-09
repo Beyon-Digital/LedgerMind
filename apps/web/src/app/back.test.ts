@@ -9,8 +9,8 @@ afterEach(() => {
 });
 
 describe("Back", () => {
-  it("shows on every screen of a phone except the four tabs", () => {
-    for (const tab of ["/app/home", "/app/ask", "/app/tasks", "/app/money"]) {
+  it("shows on every screen of a phone except those in the bottom bar", () => {
+    for (const tab of ["/app/home", "/app/ask", "/app/tasks"]) {
       expect(showsBack(tab, "", true)).toBe(false);
     }
     for (const path of [
@@ -25,22 +25,29 @@ describe("Back", () => {
   });
 
   it("is not needed on a wide screen for what the sidebar links to", () => {
+    for (const page of ["/app/money/bills", "/app/tools/close", "/app/settings"]) {
+      expect(showsBack(page, "", false)).toBe(false);
+    }
     expect(showsBack("/app/tools/accounting", "", false)).toBe(false);
     expect(showsBack("/app/tools/accounting/accounts/1000", "", false)).toBe(true);
   });
 
   it.each([
-    ["/app/ask/settings", "/app/ask"],
+    ["/app/ask/history", "/app/ask"],
     ["/app/money/invoices/h1", "/app/money/incoming"],
     ["/app/money/invoices/h1/review", "/app/money/invoices/h1"],
     ["/app/money/bills/b1/duplicate", "/app/money/bills/b1"],
     ["/app/money/documents/e1", "/app/money/evidence"],
     ["/app/money/payments/approve", "/app/money/payments"],
-    ["/app/money/bills", "/app/money"],
+    ["/app/money/bills", "/app/home"],
+    ["/app/money/evidence", "/app/money/bills"],
+    ["/app/money/bank/review", "/app/money/bank"],
+    ["/app/money/invoices/new", "/app/money/incoming"],
+    ["/app/purchases/expenses/new", "/app/tools/expenses"],
     ["/app/tools/customers/p1", "/app/tools/customers"],
     ["/app/tools/inventory/items/i1", "/app/tools/inventory"],
     ["/app/tools/expense/c1/submitted", "/app/tools/expenses"],
-    ["/app/tools/reports", "/app/tools"],
+    ["/app/tools/reports", "/app/home"],
     ["/app/settings", "/app/home"],
     ["/app/tools/journal", "/app/tools/accounting"],
     ["/app/tools/journal/j1", "/app/tools/journal"],
@@ -64,11 +71,11 @@ describe("Back", () => {
   });
 
   it("returns through the app's own screens, and to the parent from a shared link", () => {
-    window.history.replaceState(null, "", "/app/tools/reports");
+    window.history.replaceState(null, "", "/app/tools/treasury");
     const back = vi.spyOn(window.history, "back").mockImplementation(() => undefined);
-    goBack("/app/tools");
+    goBack("/app/tools/reports");
     expect(back).not.toHaveBeenCalled();
-    expect(window.location.pathname).toBe("/app/tools");
+    expect(window.location.pathname).toBe("/app/tools/reports");
     navigate("/app/settings");
     replace("/app/workspace");
     expect(historyDepth()).toBe(1);

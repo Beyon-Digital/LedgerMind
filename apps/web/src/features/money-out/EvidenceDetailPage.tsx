@@ -1,18 +1,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
-import {
-  Badge,
-  Button,
-  CardShell,
-  EmptyState,
-  ErrorState,
-  PageHeader,
-  RecordRow,
-  Text,
-} from "@finops/ui";
+import { Badge, Button, EmptyState, ErrorState, PageHeader, RecordRow, Text } from "@finops/ui";
+import { Skeleton } from "@finops/ui/primitives";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
+import { SectionCard } from "../money-in/shared";
 import { moneyOutReads, setEvidenceHold, submissionKey } from "./api";
+import { documentTypeIcon } from "./rowIcons";
 
 const RUN_STATUS_TONES: Record<string, "neutral" | "accent" | "success" | "warning" | "danger"> = {
   COMPLETED: "success",
@@ -20,7 +14,7 @@ const RUN_STATUS_TONES: Record<string, "neutral" | "accent" | "success" | "warni
   FAILED: "danger",
 };
 
-/** screen.evidence — "Follow the evidence" (workspace layout). The vault
+/** screen.evidence — "Document" (workspace layout). The vault
  * object itself: versions, extraction runs, and the finance records it
  * supports. Verification and legal hold are explicit commands — the record
  * stays immutable. */
@@ -54,9 +48,9 @@ export function EvidenceDetailPage({ evidenceId }: { evidenceId: string }): Reac
   if (object.error) {
     return (
       <div className="lm-page">
-        <PageHeader title="Follow the evidence" />
+        <PageHeader title="Document" />
         <ErrorState
-          title="Couldn't load the object"
+          title="Couldn't load the document"
           body={queryError(object.error)}
           onRetry={() => void object.refetch()}
         />
@@ -66,10 +60,18 @@ export function EvidenceDetailPage({ evidenceId }: { evidenceId: string }): Reac
   if (!object.data) {
     return (
       <div className="lm-page">
-        <PageHeader
-          title="Follow the evidence"
-          subtitle={object.isLoading ? "Loading…" : undefined}
-        />
+        <PageHeader title="Document" />
+        {object.isLoading ? (
+          <div role="status" aria-label="Loading the object" className="lm-grid-2">
+            <div className="flex flex-col gap-4">
+              <Skeleton className="h-48 w-full" />
+            </div>
+            <div className="flex flex-col gap-4">
+              <Skeleton className="h-32 w-full" />
+              <Skeleton className="h-32 w-full" />
+            </div>
+          </div>
+        ) : null}
       </div>
     );
   }
@@ -81,7 +83,7 @@ export function EvidenceDetailPage({ evidenceId }: { evidenceId: string }): Reac
   return (
     <div className="lm-page">
       <PageHeader
-        title="Follow the evidence"
+        title="Document"
         actions={
           doc.legal_hold ? (
             <Badge tone="warning">Legal hold</Badge>
@@ -94,7 +96,11 @@ export function EvidenceDetailPage({ evidenceId }: { evidenceId: string }): Reac
       />
       <div className="lm-grid-2">
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <CardShell title="The object" subtitle={doc.document_type.replace(/_/g, " ")}>
+          <SectionCard
+            icon={documentTypeIcon(doc.document_type)}
+            title="The object"
+            subtitle={doc.document_type.replace(/_/g, " ")}
+          >
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               {[
                 ["Origin", doc.origin_channel],
@@ -120,8 +126,8 @@ export function EvidenceDetailPage({ evidenceId }: { evidenceId: string }): Reac
             <Text variant="caption" color="tertiary">
               Object {doc.evidence_id.slice(0, 8)}… · scan {doc.scan_status}
             </Text>
-          </CardShell>
-          <CardShell title="Versions">
+          </SectionCard>
+          <SectionCard icon="file" title="Versions">
             {versionRows.length === 0 ? (
               <EmptyState icon="file" title="No versions" />
             ) : (
@@ -135,15 +141,25 @@ export function EvidenceDetailPage({ evidenceId }: { evidenceId: string }): Reac
                 />
               ))
             )}
-          </CardShell>
-          <CardShell title="Extraction runs">
+          </SectionCard>
+          <SectionCard icon="sparkles" title="Extraction runs">
             {runRows.length === 0 ? (
               <EmptyState icon="sparkles" title="No extractions yet" />
             ) : (
               runRows.map((run) => (
                 <RecordRow
                   key={run.run_id}
-                  icon="sparkles"
+                  icon={
+                    run.review_decision === "REJECTED" || run.status === "FAILED"
+                      ? "error"
+                      : run.review_decision
+                        ? "check"
+                        : run.status === "COMPLETED"
+                          ? "sparkles"
+                          : run.status === "PARTIAL"
+                            ? "warning"
+                            : "clock"
+                  }
                   title={`${run.parser_name} ${run.parser_version}`}
                   subtitle={`${run.model_name ?? "no model"} · ${shortDate(run.created_at ?? undefined)}`}
                   status={{
@@ -158,14 +174,14 @@ export function EvidenceDetailPage({ evidenceId }: { evidenceId: string }): Reac
                 />
               ))
             )}
-          </CardShell>
+          </SectionCard>
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           {/* Contract gap: no REST read exposes evidence_links —
               `evidence/list_for_object` returns extraction runs, and the
               `links::for_evidence` query has no route. Link traversal and
               the verify action land when the read ships. */}
-          <CardShell title="Custody">
+          <SectionCard icon="shield" title="Custody">
             <div className="lm-form">
               <Button
                 variant="secondary"
@@ -191,7 +207,7 @@ export function EvidenceDetailPage({ evidenceId }: { evidenceId: string }): Reac
                 </Text>
               ) : null}
             </div>
-          </CardShell>
+          </SectionCard>
         </div>
       </div>
     </div>

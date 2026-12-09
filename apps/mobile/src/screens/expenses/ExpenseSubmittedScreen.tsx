@@ -6,6 +6,7 @@ import {
   Badge,
   Button,
   CardShell,
+  CompletionHero,
   ErrorState,
   ListRow,
   NText,
@@ -16,6 +17,8 @@ import { moneyOutReads } from "../../lib/money-out";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
+import { expenseCategoryIcon } from "../../lib/row-icons";
+import { formatMoney } from "@finops/api-client";
 
 const LIFECYCLE_TONES: Record<
   string,
@@ -28,6 +31,9 @@ const LIFECYCLE_TONES: Record<
   DUPLICATE: "danger",
   DRAFT: "neutral",
 };
+
+/** A rejected or duplicate claim is not a finished submission: no success mark. */
+const ACCEPTED_LIFECYCLES = new Set(["SUBMITTED", "APPROVED", "POSTED"]);
 
 /** screen.expense-submitted — "Expense submitted". Totals and the policy
  * outcome arrive on the claim — submitting is not reimbursement. */
@@ -67,7 +73,7 @@ export function ExpenseSubmittedScreen(): React.JSX.Element {
 
   if (claim.error) {
     return (
-      <ScreenShell title="Expense submitted">
+      <ScreenShell route="/tools/expense" title="Expense submitted">
         <ErrorState
           title="Couldn't load the claim"
           body={queryError(claim.error)}
@@ -78,7 +84,7 @@ export function ExpenseSubmittedScreen(): React.JSX.Element {
   }
   if (!claim.data) {
     return (
-      <ScreenShell title="Expense submitted">
+      <ScreenShell route="/tools/expense" title="Expense submitted">
         <NText variant="body" color={colors.textSecondary}>
           {claim.isLoading ? "Loading…" : "Claim not found."}
         </NText>
@@ -91,14 +97,36 @@ export function ExpenseSubmittedScreen(): React.JSX.Element {
   const receiptRows = receipts.data?.items ?? [];
 
   return (
-    <ScreenShell title="Expense submitted">
-      <NText variant="body" color={colors.textSecondary}>
-        The claim is in the policy queue — submitting is not reimbursement.
-      </NText>
-      <Badge tone={LIFECYCLE_TONES[record.lifecycle] ?? "neutral"}>
-        {record.lifecycle}
-      </Badge>
-      <CardShell title="The claim" subtitle={record.claim_reference}>
+    <ScreenShell route="/tools/expense" title="Expense submitted">
+      {ACCEPTED_LIFECYCLES.has(record.lifecycle) ? (
+        <CompletionHero
+          title="Expense submitted"
+          detail="The claim is in the policy queue. Submitting is not reimbursement."
+          primaryAction={
+            <Button onPress={() => router.push("/tasks" as never)} block>
+              Go to tasks
+            </Button>
+          }
+        >
+          <Badge tone={LIFECYCLE_TONES[record.lifecycle] ?? "neutral"}>
+            {record.lifecycle}
+          </Badge>
+        </CompletionHero>
+      ) : (
+        <>
+          <NText variant="body" color={colors.textSecondary}>
+            The claim is in the policy queue — submitting is not reimbursement.
+          </NText>
+          <Badge tone={LIFECYCLE_TONES[record.lifecycle] ?? "neutral"}>
+            {record.lifecycle}
+          </Badge>
+        </>
+      )}
+      <CardShell
+        icon="expenses"
+        title="The claim"
+        subtitle={record.claim_reference}
+      >
         <ListRow title="Reference" subtitle={record.claim_reference} />
         <ListRow title="Report date" subtitle={shortDate(record.report_date)} />
         <ListRow
@@ -113,12 +141,22 @@ export function ExpenseSubmittedScreen(): React.JSX.Element {
               : "pending"
           }
         />
-        <ListRow title="Personal total" amount={record.personal_total} />
+        <ListRow
+          title="Personal total"
+          amount={formatMoney(record.personal_total, record.currency)}
+        />
         {record.card_total !== "0.0000" ? (
-          <ListRow title="Company card total" amount={record.card_total} />
+          <ListRow
+            title="Company card total"
+            amount={formatMoney(record.card_total, record.currency)}
+          />
         ) : null}
       </CardShell>
-      <CardShell title="Lines" subtitle={`${record.line_count} on the claim`}>
+      <CardShell
+        icon="tasks"
+        title="Lines"
+        subtitle={`${record.line_count} on the claim`}
+      >
         {lineRows.length === 0 ? (
           <NText variant="small" color={colors.textTertiary}>
             Lines are still projecting — refresh in a moment.
@@ -127,17 +165,25 @@ export function ExpenseSubmittedScreen(): React.JSX.Element {
           lineRows.map((line) => (
             <ListRow
               key={line.line_id}
-              icon="receipt"
+              icon={expenseCategoryIcon(line.category)}
               title={line.description}
               subtitle={`${shortDate(line.expense_date)} · ${line.category} · ${
                 line.paid_by === "COMPANY_CARD" ? "company card" : "personal"
               }`}
-              amount={line.amount ?? undefined}
+              amount={
+                line.amount
+                  ? formatMoney(line.amount, record.currency)
+                  : undefined
+              }
             />
           ))
         )}
       </CardShell>
-      <CardShell title="Receipts" subtitle="Uploaded with the claim">
+      <CardShell
+        icon="attachment"
+        title="Receipts"
+        subtitle="Uploaded with the claim"
+      >
         {receiptRows.length === 0 ? (
           <NText variant="small" color={colors.textTertiary}>
             No receipts attached.
@@ -153,22 +199,24 @@ export function ExpenseSubmittedScreen(): React.JSX.Element {
                   ? shortDate(receipt.issued_date)
                   : "Uploaded with the claim"
               }
-              amount={receipt.amount ?? undefined}
+              amount={
+                receipt.amount
+                  ? formatMoney(receipt.amount, record.currency)
+                  : undefined
+              }
             />
           ))
         )}
       </CardShell>
       <CardShell
+        icon="arrow"
         title="What's next"
         subtitle="Approval happens in the task queue"
       >
         <NText variant="small" color={colors.textSecondary}>
           An approver picks this up in their task queue — you'll see the outcome
-          here and in Tasks.
+          here and in Inbox.
         </NText>
-        <Button onPress={() => router.push("/tasks" as never)} block>
-          Go to tasks
-        </Button>
       </CardShell>
     </ScreenShell>
   );

@@ -1,0 +1,405 @@
+//! The reads and commands of the standard layout (ADR-0014,
+//! `.kiro/specs/standard-layout/design.md`, "API contract" B1 to B6). Money is
+//! the server's exact text throughout; nothing here converts it to a number.
+
+import {
+  financeV2Api,
+  requestJson,
+  unwrapV2Read,
+  type CallOptions,
+  type ExecutionResult,
+  type JsonRecord,
+  type JsonValue,
+} from "@finops/api-client";
+
+// ---------------------------------------------------------------------------
+// Wire rows
+// ---------------------------------------------------------------------------
+
+/** B1 `banking/account_summaries`. */
+export interface BankAccountSummary {
+  bank_account_id: string;
+  display_name: string;
+  currency: string;
+  status: string;
+  funding_account_id: string | null;
+  /** Null when the books cannot say: another currency, or no ledger account. */
+  book_balance: string | null;
+  to_review_count: number;
+}
+
+export interface MatchSuggestion {
+  match_id: string;
+  session_id: string;
+  label: string;
+}
+
+/** An entry already in the books that moves the bank account by the line's
+ * amount and that no line explains yet. */
+export interface RecordedEntry {
+  journal_id: string;
+  journal_number: number;
+  accounting_date: string;
+  label: string;
+}
+
+/** B2 `banking/review_queue`; `amount` is positive, `direction` says which way. */
+export interface ReviewLine {
+  bank_line_id: string;
+  bank_account_id: string;
+  bank_account_name: string;
+  booking_date: string;
+  value_date: string | null;
+  amount: string;
+  direction: "IN" | "OUT";
+  currency: string;
+  description: string | null;
+  reference: string | null;
+  payee: string | null;
+  row_version: number;
+  open_session_id: string | null;
+  suggestion: MatchSuggestion | null;
+  recorded_entry?: RecordedEntry | null;
+}
+
+export type DocumentKind = "INVOICE" | "BILL";
+
+export type DisplayStatus =
+  | "DRAFT"
+  | "AWAITING_APPROVAL"
+  | "AWAITING_PAYMENT"
+  | "OVERDUE"
+  | "PAID"
+  | "VOID"
+  | "ISSUED";
+
+/** B5 `commercial/list_with_status`: the header fields a list shows. */
+export interface StatusDocument {
+  header_id: string;
+  party_id: string | null;
+  party_name?: string | null;
+  document_number: string | null;
+  temporary_ref: string | null;
+  issue_date: string | null;
+  due_date: string | null;
+  currency: string;
+  gross_total: string;
+  /** The header's own status. A draft's header totals are zero, so its amount
+   * is its lines' gross. */
+  status?: string;
+  lines_gross_total?: string | null;
+  display_status: DisplayStatus;
+  outstanding_amount: string | null;
+  bill_id?: string | null;
+}
+
+/** B5 `commercial/status_totals`. */
+export interface StatusTotal {
+  currency: string;
+  bucket: DisplayStatus;
+  count: number;
+  total: string;
+}
+
+/** B6 `reporting/cash_flow_monthly`, oldest first. */
+export interface CashFlowMonth {
+  month: string;
+  currency: string;
+  cash_in: string;
+  cash_out: string;
+  net: string;
+}
+
+/** B6 `reporting/income_statement_monthly`. */
+export interface IncomeMonth {
+  month: string;
+  currency: string;
+  income: string;
+  expense: string;
+  net_profit: string;
+}
+
+export interface Page<T> {
+  items: T[];
+  next_cursor: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Reads
+// ---------------------------------------------------------------------------
+
+type Params = Record<string, string | number | null | undefined>;
+
+async function readPage<T>(
+  name: string,
+  params: Params,
+  bookId: string | null,
+  options: CallOptions = {},
+): Promise<Page<T>> {
+  const qs = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== null && value !== undefined && value !== "")
+      qs.set(key, String(value));
+  }
+  const suffix = qs.size ? `?${qs.toString()}` : "";
+  const body = unwrapV2Read<{ items?: T[]; next_cursor?: string | null }>(
+    await requestJson<JsonValue>(
+      `/api/v2/finance/reads/${name}${suffix}`,
+      {},
+      bookId
+        ? { ...options, headers: { "x-book-id": bookId, ...options.headers } }
+        : options,
+    ),
+  );
+  // An answer without items is not an empty list: say it could not be read.
+  if (!body || !Array.isArray(body.items))
+    throw new Error("The server did not send a list.");
+  return { items: body.items, next_cursor: body.next_cursor ?? null };
+}
+
+const PAGE = 50;
+
+export const bankAccountSummaries = async (
+  bookId: string | null,
+  options: CallOptions = {},
+): Promise<BankAccountSummary[]> =>
+  (
+    await readPage<BankAccountSummary>(
+      "banking/account_summaries",
+      {},
+      bookId,
+      options,
+    )
+  ).items;
+
+export const reviewQueue = (
+  filter: { bankAccountId?: string | null; cursor?: string | null },
+  bookId: string | null,
+  options: CallOptions = {},
+) =>
+  readPage<ReviewLine>(
+    "banking/review_queue",
+    {
+      bank_account_id: filter.bankAccountId,
+      cursor: filter.cursor,
+      limit: PAGE,
+    },
+    bookId,
+    options,
+  );
+
+export const listWithStatus = (
+  filter: {
+    kind: DocumentKind;
+    bucket?: DisplayStatus | null;
+    q?: string;
+    cursor?: string | null;
+  },
+  bookId: string | null,
+  options: CallOptions = {},
+) =>
+  readPage<StatusDocument>(
+    "commercial/list_with_status",
+    {
+      kind: filter.kind,
+      bucket: filter.bucket,
+      q: filter.q?.trim(),
+      cursor: filter.cursor,
+      limit: PAGE,
+    },
+    bookId,
+    options,
+  );
+
+export const statusTotals = async (
+  kind: DocumentKind,
+  bookId: string | null,
+  options: CallOptions = {},
+): Promise<StatusTotal[]> =>
+  (
+    await readPage<StatusTotal>(
+      "commercial/status_totals",
+      { kind },
+      bookId,
+      options,
+    )
+  ).items;
+
+export const cashFlowMonthly = async (
+  months: number,
+  bookId: string | null,
+  options: CallOptions = {},
+): Promise<CashFlowMonth[]> =>
+  (
+    await readPage<CashFlowMonth>(
+      "reporting/cash_flow_monthly",
+      { months },
+      bookId,
+      options,
+    )
+  ).items;
+
+export const incomeStatementMonthly = async (
+  months: number,
+  bookId: string | null,
+  options: CallOptions = {},
+): Promise<IncomeMonth[]> =>
+  (
+    await readPage<IncomeMonth>(
+      "reporting/income_statement_monthly",
+      { months },
+      bookId,
+      options,
+    )
+  ).items;
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+/** Runs a command and returns its receipt's result. Anything but SUCCEEDED
+ * throws with the server's reason, so no screen reports a refusal as done. */
+export async function runCommand(
+  operation: string,
+  payload: JsonRecord,
+  key: string,
+  bookId: string,
+): Promise<JsonRecord> {
+  const answer: ExecutionResult = await financeV2Api.commandWithRecovery(
+    operation,
+    payload,
+    key,
+    { headers: { "x-book-id": bookId } },
+  );
+  const receipt = answer.receipt;
+  if (receipt?.state !== "SUCCEEDED") {
+    throw new CommandRefused(
+      receipt?.error_reason ??
+        receipt?.error_code ??
+        "It did not go through. Nothing was recorded.",
+    );
+  }
+  return (receipt.result ?? {}) as JsonRecord;
+}
+
+/** A recorded refusal: the next try is a new attempt with a new key. */
+export class CommandRefused extends Error {}
+
+/** The longest memo either one-step entry takes. */
+export const MEMO_MAX = 255;
+
+/** B3 `banking.line.categorize`. */
+export interface CategorizeInput {
+  bank_line_id: string;
+  book_id: string;
+  account_id: string;
+  party_id?: string | null;
+  memo: string;
+  /** Only when the person says it is a separate payment from the entry already
+   * in the books: a second entry is posted. */
+  confirm_separate_entry?: boolean;
+}
+
+export const categorizeLine = (input: CategorizeInput, key: string) =>
+  runCommand(
+    "banking.line.categorize",
+    {
+      bank_line_id: input.bank_line_id,
+      book_id: input.book_id,
+      account_id: input.account_id,
+      ...(input.party_id ? { party_id: input.party_id } : {}),
+      memo: input.memo,
+      ...(input.confirm_separate_entry ? { confirm_separate_entry: true } : {}),
+    },
+    key,
+    input.book_id,
+  );
+
+/** B3 with `match_journal_id`: the line is matched to the entry already in the
+ * books and nothing new is posted. */
+export const matchRecordedEntry = (
+  input: { bank_line_id: string; book_id: string; match_journal_id: string },
+  key: string,
+) => runCommand("banking.line.categorize", { ...input }, key, input.book_id);
+
+/** The refusals of the one-step entries that need saying in plain words. The
+ * reason arrives in the message, from a receipt or from an HTTP refusal. */
+export type OneStepRefusal = "recorded" | "second_person" | "unmatchable";
+
+export function oneStepRefusal(error: unknown): OneStepRefusal | null {
+  const text = error instanceof Error ? error.message : "";
+  if (text.includes("already_recorded:")) return "recorded";
+  if (text.includes("bill_needs_second_person")) return "second_person";
+  if (text.includes("entry_cannot_be_matched")) return "unmatchable";
+  return null;
+}
+
+export const REFUSAL_WORDS: Record<OneStepRefusal, string> = {
+  recorded: "This payment is already in the books.",
+  second_person:
+    "Someone else has to approve this bill. Enter it as a bill instead.",
+  unmatchable: "That entry can no longer be matched.",
+};
+
+/** B4 `purchases.expense.record`. */
+export interface ExpenseInput {
+  book_id: string;
+  bank_account_id: string;
+  expense_date: string;
+  currency: string;
+  amount: string;
+  account_id: string;
+  vendor_party_id?: string | null;
+  memo: string;
+  evidence_id?: string | null;
+}
+
+export const recordExpense = (input: ExpenseInput, key: string) =>
+  runCommand(
+    "purchases.expense.record",
+    {
+      book_id: input.book_id,
+      bank_account_id: input.bank_account_id,
+      expense_date: input.expense_date,
+      currency: input.currency,
+      amount: input.amount,
+      account_id: input.account_id,
+      ...(input.vendor_party_id
+        ? { vendor_party_id: input.vendor_party_id }
+        : {}),
+      memo: input.memo,
+      ...(input.evidence_id ? { evidence_id: input.evidence_id } : {}),
+    },
+    key,
+    input.book_id,
+  );
+
+/** Confirm a suggested match with the reconciliation commands the match screen
+ * uses: read it, confirm it if it is still proposed, then commit it. */
+export async function confirmSuggestedMatch(
+  match: { match_id: string; state: string; row_version: number },
+  bookId: string,
+  key: string,
+): Promise<void> {
+  let version: number | null = match.row_version;
+  if (match.state !== "CONFIRMED") {
+    const confirmed = await runCommand(
+      "recon.match.confirm",
+      { match_id: match.match_id, expected_version: match.row_version },
+      `${key}-confirm`,
+      bookId,
+    );
+    version =
+      typeof confirmed.row_version === "number" ? confirmed.row_version : null;
+  }
+  await runCommand(
+    "recon.match.commit",
+    {
+      match_id: match.match_id,
+      expected_version: version,
+      accounting_date: null,
+    },
+    `${key}-commit`,
+    bookId,
+  );
+}

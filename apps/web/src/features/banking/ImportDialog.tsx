@@ -4,20 +4,23 @@
 
 import { useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Upload } from "lucide-react";
+import { Upload } from "@finops/ui/icons";
+import type { IconName } from "@finops/icons";
 import {
   Button,
+  ChoiceTiles,
   Dialog,
   DialogClose,
   DialogContent,
   Field,
+  IconChip,
   InlineError,
   Select,
   Skeleton,
   type SelectOption,
 } from "@finops/ui/primitives";
 
-import { displayMoney, usePrimaryBook } from "../../lib/finance";
+import { usePrimaryBook } from "../../lib/finance";
 import { workspaceKeys } from "../../lib/query";
 import { useActiveTenant } from "../../lib/ui-hooks";
 import { suiteKeys, type BankAccount } from "../suite/api";
@@ -50,9 +53,16 @@ import {
   type StagedImport,
   type StagedRow,
 } from "./bankingImport";
+import { formatAmount } from "@finops/api-client";
 
 const NONE = "__none";
 const SHOWN_ROWS = 25;
+
+const FORMAT_ICONS: Record<ImportFormat, IconName> = {
+  CSV: "document",
+  OFX: "bank",
+  QFX: "wallet",
+};
 
 const AMOUNT_STYLE_OPTIONS: readonly SelectOption[] = [
   { value: "SIGNED", label: "One amount column (negative = out)" },
@@ -335,16 +345,18 @@ export function ImportDialog({
               <InlineError message="That file is over 4 MB. Split it by date range and import each part." />
             ) : null}
             {readError ? <InlineError message={readError} /> : null}
-            <Field label="Import format">
-              {(c) => (
-                <Select
-                  {...c}
-                  value={format}
-                  onValueChange={(v) => setFormat(v as ImportFormat)}
-                  options={FORMAT_OPTIONS}
-                />
-              )}
-            </Field>
+            <div className="flex flex-col gap-2">
+              <span aria-hidden="true" className="text-sm font-medium text-text">
+                Import format
+              </span>
+              <ChoiceTiles<ImportFormat>
+                label="Import format"
+                value={format}
+                onChange={setFormat}
+                className="md:grid-cols-3 lg:grid-cols-3"
+                options={FORMAT_OPTIONS.map((o) => ({ ...o, icon: FORMAT_ICONS[o.value] }))}
+              />
+            </div>
             {format !== "CSV" ? (
               <Field label="OFX version">
                 {(c) => (
@@ -583,15 +595,24 @@ function ReviewStep({
       {limitReached ? <p className="text-sm text-text-2">Column change limit reached</p> : null}
       <dl className="grid grid-cols-3 gap-3">
         <div>
-          <dt className="text-xs text-text-3">Ready to commit</dt>
+          <dt className="flex items-center gap-2 text-xs text-text-3">
+            <IconChip icon="check" size="sm" />
+            Ready to commit
+          </dt>
           <dd className="text-lg font-medium tabular-nums text-text">{counts?.parsed ?? 0}</dd>
         </div>
         <div>
-          <dt className="text-xs text-text-3">Unreadable, skipped</dt>
+          <dt className="flex items-center gap-2 text-xs text-text-3">
+            <IconChip icon="warning" size="sm" />
+            Unreadable, skipped
+          </dt>
           <dd className="text-lg font-medium tabular-nums text-text">{counts?.malformed ?? 0}</dd>
         </div>
         <div>
-          <dt className="text-xs text-text-3">Already imported, skipped</dt>
+          <dt className="flex items-center gap-2 text-xs text-text-3">
+            <IconChip icon="copy" size="sm" />
+            Already imported, skipped
+          </dt>
           <dd className="text-lg font-medium tabular-nums text-text">{counts?.duplicate ?? 0}</dd>
         </div>
       </dl>
@@ -632,9 +653,8 @@ function ReviewStep({
                     <td className="break-words py-2 pr-3 text-text">
                       {row.description || row.payee || row.reference || "—"}
                     </td>
-                    <td className="py-2 pr-3 text-right tabular-nums text-text">
-                      {row.amount ? displayMoney(row.amount) : "—"}
-                      {row.currency ? ` ${row.currency}` : ""}
+                    <td className="py-2 pr-3 text-right whitespace-nowrap tabular-nums text-text">
+                      {row.amount ? formatAmount(row.amount, row.currency) : "—"}
                       {directionText(row.direction) ? (
                         <span className="block text-xs text-text-3">
                           {directionText(row.direction)}

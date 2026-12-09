@@ -442,7 +442,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "app_read",
-            description: "Run one of the app's reads (named in app_reads) as the signed-in person, in their workspace. Returns the same data the screen shows, with exact money strings. Pass the read's parameters in `params`; use `limit` and `cursor` to page.",
+            description: "Run one of the app's reads (named in app_reads) as the signed-in person, in their workspace. Returns the same data the screen shows, with exact money strings. Pass the read's parameters in `params`, as app_reads describes them (an object parameter takes the listed fields); use `limit` and `cursor` to page.",
             required_scope: "ledger:read",
             effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
             parameters: params(

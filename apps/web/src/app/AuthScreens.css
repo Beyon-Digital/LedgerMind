@@ -8,7 +8,7 @@
   grid-template-columns: minmax(300px, 1fr) minmax(360px, 1fr);
   width: min(100%, 1010px);
   border: 1px solid var(--lm-border-default);
-  border-radius: 12px;
+  border-radius: var(--lm-radius-card);
   overflow: hidden;
   background: var(--lm-surface-primary);
 }
@@ -429,7 +429,7 @@
   .lm-auth-layout {
     display: block;
     max-width: 480px;
-    border-radius: 12px;
+    border-radius: var(--lm-radius-card);
   }
   .lm-auth-story {
     display: none;

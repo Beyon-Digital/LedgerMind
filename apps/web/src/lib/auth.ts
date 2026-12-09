@@ -1,6 +1,7 @@
 import { runtimeConfig } from "./runtime-config";
 import { navigate } from "./router";
 import { validateOAuthCallback } from "./oauth-token-contract";
+import { protect, unprotect } from "./session-vault";
 import {
   acceptWebSession,
   consumeLogoutCallback,
@@ -92,10 +93,11 @@ async function startAuthorization(intent: "sign-in" | "cloud"): Promise<void> {
     await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)),
   );
   const state = crypto.randomUUID();
-  sessionStorage.setItem(verifierKey, verifier);
+  // Sealed: the verifier proves this page started the sign-in, so it is never kept readable.
+  sessionStorage.setItem(verifierKey, await protect(verifier, verifierKey));
   sessionStorage.setItem(stateKey, state);
   sessionStorage.setItem(startedKey, String(Date.now()));
-  sessionStorage.setItem(epochKey, sessionEpoch());
+  sessionStorage.setItem(epochKey, await protect(sessionEpoch(), epochKey));
   if (intent === "cloud") sessionStorage.setItem(intentKey, intent);
   else sessionStorage.removeItem(intentKey);
   const params = new URLSearchParams({
@@ -140,11 +142,15 @@ export async function retrySignOut(): Promise<void> {
   finishSignOut(await revokePending());
 }
 
-export function consumeCallback(): { code: string; state: string; verifier: string } | null {
+export async function consumeCallback(): Promise<{
+  code: string;
+  state: string;
+  verifier: string;
+} | null> {
   const query = new URLSearchParams(window.location.search);
   const code = query.get("code");
   const state = query.get("state");
-  const verifier = sessionStorage.getItem(verifierKey);
+  const verifier = await savedVerifier();
   if (!state || !verifier || state !== sessionStorage.getItem(stateKey)) {
     clearAuthorization();
     return null;
@@ -170,6 +176,31 @@ export function consumeCallback(): { code: string; state: string; verifier: stri
     return null;
   }
   return { code, state, verifier };
+}
+
+/** The verifier this page saved when it started the sign-in, or null when it is
+ * missing or cannot be opened (for example, saved by an older version). */
+async function savedVerifier(): Promise<string | null> {
+  const sealed = sessionStorage.getItem(verifierKey);
+  if (!sealed) return null;
+  try {
+    return await unprotect(sealed, verifierKey);
+  } catch {
+    return null;
+  }
+}
+
+/** The sign-out generation this page saw when it started the sign-in, or null
+ * when none was saved. It is kept sealed like the verifier, so what gates the
+ * exchange cannot be read or swapped as plain text. */
+async function savedEpoch(): Promise<string | null> {
+  const sealed = sessionStorage.getItem(epochKey);
+  if (!sealed) return null;
+  try {
+    return await unprotect(sealed, epochKey);
+  } catch {
+    return null;
+  }
 }
 
 /** Mark the in-flight sign-in as a Cloud AI connect so the callback knows
@@ -296,6 +327,36 @@ export async function localStatus(): Promise<LocalStatus | null> {
   }
 }
 
+/** Connect the person's own model: an address that speaks the OpenAI API, or
+ * Anthropic's. The local runtime keeps the key; a model on this computer needs
+ * none. */
+export async function connectModel({
+  baseUrl,
+  model,
+  key,
+}: {
+  baseUrl: string;
+  model: string;
+  key: string;
+}): Promise<void> {
+  const url = baseUrl.trim();
+  const onThisComputer = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/.test(url);
+  const token = key.trim() || (onThisComputer ? "local" : "");
+  if (!token) throw new Error("Enter the API key.");
+  const response = await fetch("/api/v1/local/cloud/connect", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${readAccessToken() ?? ""}`,
+    },
+    body: JSON.stringify({ token, base_url: url, model: model.trim() }),
+  });
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as { error?: { message?: string } };
+    throw new Error(body.error?.message ?? `The model could not be connected (${response.status})`);
+  }
+}
+
 export async function disconnectCloud(): Promise<void> {
   await fetch("/api/v1/local/cloud/disconnect", {
     method: "POST",
@@ -304,7 +365,7 @@ export async function disconnectCloud(): Promise<void> {
 }
 
 export async function exchangeCallback(code: string, verifier: string): Promise<void> {
-  const expectedEpoch = sessionStorage.getItem(epochKey) ?? sessionEpoch();
+  const expectedEpoch = (await savedEpoch()) ?? sessionEpoch();
   const config = runtimeConfig();
   const expectedBinding = {
     issuer: config.authIssuerUrl.replace(/\/$/, ""),
@@ -328,7 +389,7 @@ export function finishAuthCallback(): Promise<string> {
     try {
       const logoutReturn = consumeLogoutCallback();
       if (logoutReturn) return logoutReturn;
-      const callback = consumeCallback();
+      const callback = await consumeCallback();
       if (!callback) throw new Error("This sign-in link is incomplete or expired. Start again.");
       const intent = consumeAuthIntent();
       if (intent === "cloud") {

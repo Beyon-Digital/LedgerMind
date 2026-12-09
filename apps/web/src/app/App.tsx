@@ -30,7 +30,9 @@ export function App(): React.JSX.Element {
   const token = useSyncExternalStore(subscribeSession, readAccessToken, () => null);
   const appRoute = path.startsWith("/app");
   if (path === "/auth/callback") return <AuthCallback />;
-  if (!appRoute) return <Marketing />;
+  // The desktop app opens on the site root. It has no public site: go to the
+  // workspace, which shows sign-in when there is no session.
+  if (!appRoute) return isLocalRuntime() ? <Redirect to="/app/home" /> : <Marketing />;
   // Shell-less auth surfaces — reachable only while signed out.
   if (!token) {
     if (path === "/app/sign-in") return <SignInPage />;
@@ -38,12 +40,12 @@ export function App(): React.JSX.Element {
     return <SignInGate />;
   }
   if (path === "/app/choose-workspace") {
-    return isLocalRuntime() ? <Redirect to="/app/ask" /> : <ChooseWorkspacePage />;
+    return isLocalRuntime() ? <Redirect to="/app/home" /> : <ChooseWorkspacePage />;
   }
   if (path === "/app/onboarding") {
     // Local mode is single-tenant: the workspace is provisioned at boot, so
     // onboarding would create books the session can never reach.
-    return isLocalRuntime() ? <Redirect to="/app/ask" /> : <Onboarding />;
+    return isLocalRuntime() ? <Redirect to="/app/home" /> : <Onboarding />;
   }
   if (path === "/app/welcome") return <WelcomePage />;
   return (

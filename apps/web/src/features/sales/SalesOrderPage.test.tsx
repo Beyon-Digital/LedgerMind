@@ -345,7 +345,7 @@ describe("a sales order page", () => {
     expect(customer).toHaveAttribute("href", `/app/tools/customers/${NORTHWIND}`);
     expect(screen.getByText("Part delivered")).toBeInTheDocument();
     const summary = within(screen.getByRole("region", { name: "Order summary" }));
-    expect(summary.getByText("33.5000")).toBeInTheDocument();
+    expect(summary.getByText("€33.50")).toBeInTheDocument();
     expect(summary.getByText("PO-7731")).toBeInTheDocument();
     expect(summary.getByText(/Main warehouse · stock reserved/)).toBeInTheDocument();
     expect(summary.getByText("Leave at the dock.")).toBeInTheDocument();
@@ -380,12 +380,12 @@ describe("a sales order page", () => {
     ] as const) {
       expect(first.getByText(label).nextElementSibling).toHaveTextContent(value);
     }
-    expect(first.getByText("2.50 less 10%")).toBeInTheDocument();
-    expect(first.getByText("22.5000")).toBeInTheDocument();
+    expect(first.getByText("€2.50 less 10%")).toBeInTheDocument();
+    expect(first.getByText("€22.50")).toBeInTheDocument();
     const second = within(install!);
     expect(second.getByText("Ordered").nextElementSibling).toHaveTextContent("5.5");
-    expect(second.getByText("2.00")).toBeInTheDocument();
-    expect(screen.getByText("Order total").nextElementSibling).toHaveTextContent("33.5000 EUR");
+    expect(second.getByText("€2.00")).toBeInTheDocument();
+    expect(screen.getByText("Order total").nextElementSibling).toHaveTextContent("€33.50");
   });
 
   it("stacks each line into one block until the order's own width fits the columns", async () => {
@@ -543,7 +543,7 @@ describe("confirming and invoicing", () => {
     expect(sent.key).toMatch(/^so-confirm-/);
     expect(
       await screen.findByText(
-        "Order SO-000009 is confirmed. Stock reserved for 2 lines. Over credit limit: 140.0000 of 100.0000.",
+        "Order SO-000009 is confirmed. Stock reserved for 2 lines. Over credit limit: €140.00 of €100.00.",
       ),
     ).toBeInTheDocument();
   });
@@ -751,7 +751,7 @@ describe("delivering goods", () => {
     expect(sent.key).toMatch(/^so-deliver-/);
     expect(
       await screen.findByText(
-        "Delivery SO-000001-D2 recorded: 2 lines. Cost of goods sold of 30.0000 was posted.",
+        "Delivery SO-000001-D2 recorded: 2 lines. Cost of goods sold of 30.00 was posted.",
       ),
     ).toBeInTheDocument();
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -1001,7 +1001,7 @@ describe("returning goods from a delivery", () => {
     expect(sent.key).toMatch(/^so-return-/);
     expect(
       await screen.findByText(
-        "Return SO-000001-R1 recorded: 1 line. Cost of goods sold of 7.5000 was reversed.",
+        "Return SO-000001-R1 recorded: 1 line. Cost of goods sold of 7.50 was reversed.",
       ),
     ).toBeInTheDocument();
   });

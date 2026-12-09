@@ -1,4 +1,5 @@
 import * as React from "react";
+import type { IconName } from "@finops/icons";
 
 import { FilterBar } from "../components/form-field";
 import { SearchField, Select } from "../components/input";
@@ -23,11 +24,9 @@ export interface DataCardFilter {
   extra?: React.ReactNode;
 }
 
-export interface DataCardProps extends Omit<
-  React.HTMLAttributes<HTMLDivElement>,
-  "title"
-> {
+export interface DataCardProps extends Omit<React.HTMLAttributes<HTMLDivElement>, "title"> {
   title: string;
+  icon?: IconName;
   subtitle?: string;
   filter?: DataCardFilter;
   loading?: boolean;
@@ -102,11 +101,7 @@ export function DataCard({
       {...props}
     >
       {error ? (
-        <ErrorState
-          title="Couldn’t load this list"
-          body={error.message}
-          onRetry={onRetry}
-        />
+        <ErrorState title="Couldn’t load this list" body={error.message} onRetry={onRetry} />
       ) : loading ? (
         <div>
           {Array.from({ length: 5 }, (_, i) => (
@@ -115,7 +110,7 @@ export function DataCard({
         </div>
       ) : rows.length === 0 ? (
         <EmptyState
-          icon="inbox"
+          icon={props.icon ?? "inbox"}
           title={empty?.title ?? "Nothing here yet"}
           body={empty?.body}
           action={empty?.action}

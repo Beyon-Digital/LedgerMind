@@ -195,6 +195,9 @@ const account = (id: string, name: string) => ({
 });
 
 describe("starting a matching session", () => {
+  beforeEach(() => window.history.replaceState({}, "", "/app/money/bank?view=reconcile"));
+  afterEach(() => window.history.replaceState({}, "", "/"));
+
   it("asks for the statement straight away when there is only one account", async () => {
     const user = userEvent.setup();
     accountList = [account("bank-1", "Operating account")];
@@ -237,9 +240,9 @@ describe("BankingPage accounts", () => {
     expect(screen.queryByRole("button", { name: "Import statement" })).not.toBeInTheDocument();
     expect(screen.queryByText(/chart of accounts/i)).not.toBeInTheDocument();
     // Nothing to match against yet: no matching form, no empty heading, no zero counters.
-    expect(screen.queryByText("Transaction inbox")).not.toBeInTheDocument();
+    expect(screen.queryByText("To review")).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Bank accounts" })).not.toBeInTheDocument();
-    expect(screen.queryByText("Documents in vault")).not.toBeInTheDocument();
+    expect(screen.queryByText("Documents")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Open account" }));
     expect(await screen.findByRole("dialog", { name: "Open a bank account" })).toBeInTheDocument();

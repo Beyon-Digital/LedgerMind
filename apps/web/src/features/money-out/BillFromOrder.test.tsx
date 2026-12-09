@@ -241,7 +241,7 @@ describe("bill from a purchase order, opened from the order", () => {
     await waitFor(() => expect(lineBlock(1).getByLabelText(/Description/)).toHaveValue("Widgets"));
     await user.type(screen.getByLabelText(/Vendor invoice number/), "INV-77");
     await user.type(screen.getByLabelText(/Invoice date/), "2026-06-20");
-    await user.click(screen.getByRole("button", { name: "Save bill" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(commands("commercial.document.draft")).toHaveLength(1));
     const payload = commands("commercial.document.draft")[0]?.body?.payload as {
       party_id: string;

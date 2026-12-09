@@ -20,6 +20,7 @@ import {
   type JsonValue,
 } from "@finops/api-client";
 
+import { recoveryRoute } from "./settings";
 import { activeTenantId } from "./workspace";
 
 // ---------------------------------------------------------------------------
@@ -334,17 +335,32 @@ export interface CommandOutcome {
 export async function runV2Command(
   operation: string,
   payload: JsonRecord,
-  opts: { bookId?: string | null } & CallOptions = {},
+  opts: {
+    bookId?: string | null;
+    /** Opens the recovery screen a closed period or an unknown outcome has. */
+    recovery?: { back: string; open: (route: string) => void };
+  } & CallOptions = {},
 ): Promise<CommandOutcome> {
-  const { bookId, ...call } = opts;
+  const { bookId, recovery, ...call } = opts;
   const key = commandIdempotencyKey(
     `${operation}:${activeTenantId() ?? "default"}`,
     payload,
   );
-  const res = await financeV2Api.commandWithRecovery(operation, payload, key, {
-    ...call,
-    headers: bookId ? { "x-book-id": bookId, ...call.headers } : call.headers,
-  });
+  let res: Awaited<ReturnType<typeof financeV2Api.commandWithRecovery>>;
+  try {
+    res = await financeV2Api.commandWithRecovery(operation, payload, key, {
+      ...call,
+      headers: bookId ? { "x-book-id": bookId, ...call.headers } : call.headers,
+    });
+  } catch (error) {
+    const route = recoveryRoute(error, {
+      operation,
+      idempotencyKey: key,
+      back: recovery?.back,
+    });
+    if (route) recovery?.open(route);
+    throw error;
+  }
   const result =
     (res as { result?: JsonRecord }).result ?? (res as unknown as JsonRecord);
   return { receipt: res as unknown as CommandReceipt, result };

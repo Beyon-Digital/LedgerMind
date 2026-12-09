@@ -6716,9 +6716,9 @@ pub async fn an_upgrade_turns_determination_on_and_leaves_history(reg: &DbRegist
         "the pinned pack posts input tax on payable accounts: {posted:?}"
     );
     let digest = posted_digest(reg, t, bill).await;
-    let no_input_accounts = "SELECT count(*)::text AS v FROM chart_of_accounts \
+    let no_input_chart_rows = "SELECT count(*)::text AS v FROM chart_of_accounts \
                              WHERE account_number IN ('1410', '1420', '1430')";
-    assert_eq!(count(reg, &t.schema, no_input_accounts).await, 0);
+    assert_eq!(count(reg, &t.schema, no_input_chart_rows).await, 0);
 
     // The upgrade creates the three input accounts and the three accounts
     // for tax owed on reverse charge, and names them.
@@ -6760,7 +6760,7 @@ pub async fn an_upgrade_turns_determination_on_and_leaves_history(reg: &DbRegist
         ["1410", "1420", "1430", "2115", "2125", "2135"],
         "the input accounts and the reverse-charge payables"
     );
-    assert_eq!(count(reg, &t.schema, no_input_accounts).await, 3);
+    assert_eq!(count(reg, &t.schema, no_input_chart_rows).await, 3);
 
     // History is untouched, and a draft saved before the upgrade issues as
     // it was saved.
@@ -6822,7 +6822,7 @@ pub async fn re_enabling_a_registration_keeps_its_pinned_version(reg: &DbRegistr
         .await
         .expect("list registrations");
 
-    let no_input_accounts = "SELECT count(*)::text AS v FROM chart_of_accounts \
+    let no_input_chart_rows = "SELECT count(*)::text AS v FROM chart_of_accounts \
                              WHERE account_number IN ('1410', '1420', '1430')";
     let turn_off = |label: &'static str| {
         let registration = registration.clone();
@@ -6866,7 +6866,7 @@ pub async fn re_enabling_a_registration_keeps_its_pinned_version(reg: &DbRegistr
         enabled["registration"]["registration"]["update_available"],
         true
     );
-    assert_eq!(count(reg, &t.schema, no_input_accounts).await, 0);
+    assert_eq!(count(reg, &t.schema, no_input_chart_rows).await, 0);
 
     // The tax profile's ensure path.
     turn_off("reenable-off-2").await;
@@ -6891,7 +6891,7 @@ pub async fn re_enabling_a_registration_keeps_its_pinned_version(reg: &DbRegistr
     assert_eq!(ensured.action, "reactivated");
     assert_eq!(ensured.registration.pack_version, "2026.1.0");
     assert!(ensured.accounts_created.is_empty());
-    assert_eq!(count(reg, &t.schema, no_input_accounts).await, 0);
+    assert_eq!(count(reg, &t.schema, no_input_chart_rows).await, 0);
 
     // Still not determining: a draft with no tax code settles as before.
     let (draft_id, _) = draft(
@@ -7529,19 +7529,17 @@ async fn p17_reference(
 /// its readable lines show the settled codes and the item chosen, and running
 /// it leaves a DRAFT whose lines settled as the command's own did. No tool
 /// path issues the draft: both tools run `commercial.document.draft`, issuing
-/// stays `ALWAYS`, and the number of issued documents never moves.
+/// always needs a person, and the number of issued documents never moves.
 pub async fn p17_ai_tax_choices_are_visible_and_gated(reg: &DbRegistry, t: &Tenant) {
-    use core_lib::finance::copilot::reach::{
-        decision_for, stage::stage_in, Decision as ReachDecision,
-    };
+    use core_lib::finance::copilot::reach::{registry, stage::stage_in, Review};
     use std::sync::atomic::{AtomicUsize, Ordering};
     enable_determining_india(reg, t).await;
     let party = party_of_shape(reg, t, "P17 vendor and customer", Shape::Home).await;
     let goods_5 = make_item(reg, t, "P17-GOODS-5", CatalogItemKind::Good, Some("gst-5")).await;
     let items = [t.item_a, t.item_b, goods_5];
     assert_eq!(
-        decision_for("commercial.document.issue").map(|row| row.decision),
-        Some(ReachDecision::Always),
+        registry::review_for_op("commercial.document.issue"),
+        Review::Always,
         "issuing stays a person's act"
     );
     let serial = AtomicUsize::new(0);

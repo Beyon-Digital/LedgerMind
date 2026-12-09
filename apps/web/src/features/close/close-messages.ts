@@ -6,6 +6,7 @@
 //! those: every known token becomes a sentence with a recovery step, and an
 //! unknown one becomes a generic "nothing changed" line.
 
+import type { IconName } from "@finops/icons";
 import { ApiError } from "@finops/api-client";
 
 /** The kind of a reopen failure, so the dialog can pick the right recovery. */
@@ -194,4 +195,20 @@ export function nextFiscalYearStart(periods: ReadonlyArray<{ end_date: string }>
 /** `FY2027` for a year that starts 2027-01-01. */
 export function fiscalYearLabel(startDate: string): string {
   return `FY${startDate.slice(0, 4)}`;
+}
+
+const CHECK_ICONS: Record<string, IconName> = {
+  BANK_RECONCILIATION: "bank",
+  AR_AP_CONTROL_TIE_OUT: "link",
+  INVENTORY_GL_TIE_OUT: "inventory",
+  SUSPENSE_REVIEW: "search",
+  SCHEDULED_POSTINGS: "calendar",
+  INTERCOMPANY_BALANCE: "group",
+  CONTROL_FINDINGS: "shield",
+  OPEN_WORK_ITEMS: "tasks",
+};
+
+/** The picture for a close check, by what it checks. */
+export function checkIcon(kind: string): IconName {
+  return CHECK_ICONS[kind] ?? "check";
 }

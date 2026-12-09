@@ -1,5 +1,5 @@
 import * as React from "react";
-import type { IconName } from "@finops/icons";
+import { ledgerGlyphs, type IconName, type LedgerGlyph } from "@finops/icons";
 import {
   ArrowLeft,
   ArrowUp,
@@ -56,11 +56,14 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Share2,
   Shield,
   ShoppingCart,
   Sparkles,
   Star,
   Store,
+  ThumbsDown,
+  ThumbsUp,
   TrendingUp,
   TriangleAlert,
   Upload,
@@ -73,9 +76,11 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
-/** Every icon name the app uses, drawn by Lucide (shared design specification:
- * Lucide only, stroke 1.5, currentColor). The `Record` makes a name added to
- * `@finops/icons` without artwork here a type error. */
+import { LedgerSvg } from "./ledger-svg";
+
+/** The Lucide drawing for every name, used where LedgerMind has not drawn its
+ * own (ADR-0017). The `Record` makes a name added to `@finops/icons` without
+ * artwork here a type error. */
 const artwork: Record<IconName, LucideIcon> = {
   /* Copilot and status */
   info: Info,
@@ -90,6 +95,9 @@ const artwork: Record<IconName, LucideIcon> = {
   send: ArrowUp,
   copy: Copy,
   star: Star,
+  share: Share2,
+  "thumb-up": ThumbsUp,
+  "thumb-down": ThumbsDown,
   /* Finance destinations */
   tax: BadgePercent,
   tools: LayoutGrid,
@@ -162,8 +170,16 @@ export interface IconProps extends Omit<React.SVGAttributes<SVGSVGElement>, "nam
   size?: number;
 }
 
-/** An app icon, themed by the surrounding text color. */
+/** App names that mean a drawing filed under another name. */
+const SAME: Partial<Record<IconName, string>> = { money: "wallet", down: "chevron-down" };
+
+/** An app icon, themed by the surrounding text color: LedgerMind's own drawing
+ * when there is one for the name. */
 export function Icon({ name, size = 18, ...props }: IconProps): React.JSX.Element {
+  const own = (ledgerGlyphs as Partial<Record<string, LedgerGlyph>>)[SAME[name] ?? name];
+  if (own) {
+    return <LedgerSvg glyph={own} size={size} aria-hidden="true" focusable="false" {...props} />;
+  }
   const Glyph = artwork[name];
   return <Glyph size={size} strokeWidth={1.5} aria-hidden="true" focusable="false" {...props} />;
 }

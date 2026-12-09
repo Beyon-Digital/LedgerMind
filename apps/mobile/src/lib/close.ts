@@ -451,13 +451,13 @@ export function resolutionForCheck(kind: string): CheckResolution | null {
     case "SUSPENSE_REVIEW":
       return { href: "/accounting/accounts", label: "Open accounting" };
     case "SCHEDULED_POSTINGS":
-      return { href: "/tasks", label: "Open tasks" };
+      return { href: "/tasks", label: "Open Inbox" };
     case "INTERCOMPANY_BALANCE":
       return { href: "/reports", label: "Open group reporting" };
     case "CONTROL_FINDINGS":
       return { href: "/automations", label: "Open audit" };
     case "OPEN_WORK_ITEMS":
-      return { href: "/tasks", label: "Open tasks" };
+      return { href: "/tasks", label: "Open Inbox" };
     default:
       return null;
   }

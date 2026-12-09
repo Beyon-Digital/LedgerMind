@@ -4,7 +4,6 @@ import { useQuery } from "@tanstack/react-query";
 import {
   Badge,
   Button,
-  CardShell,
   EmptyState,
   ErrorState,
   FormField,
@@ -14,6 +13,7 @@ import {
   Text,
   TextField,
 } from "@finops/ui";
+import { Disclosure, Skeleton } from "@finops/ui/primitives";
 import {
   billLinesMatchTotal,
   commandIdempotencyKey,
@@ -25,6 +25,8 @@ import { PayeePicker } from "../suite/PayeePicker";
 import { useDocumentExtraction } from "./useDocumentExtraction";
 import { DocumentSource } from "./DocumentSource";
 import { StatementReview } from "./StatementReview";
+import { SectionCard } from "../money-in/shared";
+import { documentTypeIcon } from "./rowIcons";
 import { accountingApi } from "../../lib/accounting-api";
 import { usePrimaryBook } from "../../lib/finance";
 import { navigate } from "../../lib/router";
@@ -113,15 +115,6 @@ function ExtractedFields({ run }: { run: ExtractionRun }): React.JSX.Element {
           No readable fields found
         </Text>
       ) : null}
-      {Array.isArray(run.warnings)
-        ? run.warnings
-            .filter((warning): warning is string => typeof warning === "string")
-            .map((warning, index) => (
-              <Text key={index} variant="small" role="status">
-                {warning}
-              </Text>
-            ))
-        : null}
       {Array.isArray(run.source_refs)
         ? run.source_refs
             .filter((source) => source && typeof source === "object" && "field" in source)
@@ -138,8 +131,43 @@ function ExtractedFields({ run }: { run: ExtractionRun }): React.JSX.Element {
   );
 }
 
+function DocumentFacts({ facts }: { facts: Array<[string, string]> }): React.JSX.Element {
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      {facts.map(([label, value]) => (
+        <div key={label} style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
+          <Text variant="small" color="tertiary">
+            {label}
+          </Text>
+          <Text variant="smallMedium" color="primary">
+            {value}
+          </Text>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** What the reader flagged. Always visible, never folded away. */
+function ExtractionWarnings({ run }: { run: ExtractionRun }): React.JSX.Element {
+  return (
+    <>
+      {Array.isArray(run.warnings)
+        ? run.warnings
+            .filter((warning): warning is string => typeof warning === "string")
+            .map((warning, index) => (
+              <Text key={index} variant="small" role="status">
+                {warning}
+              </Text>
+            ))
+        : null}
+    </>
+  );
+}
+
 /** screen.document-review — "Check extracted details" (decision layout).
- * Desktop: evidence beside review. Phone: single column, sticky primary.
+ * Three areas: the document, the extracted fields, and what happens next.
+ * Desktop: document beside review. Phone: single column, sticky primary.
  * Confirmed details land as a commercial bill DRAFT + a payables bill
  * registration — never a posting. */
 export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): React.JSX.Element {
@@ -487,63 +515,71 @@ function DocumentReviewBody({
         </Surface>
       ) : null}
       {alreadyRegistered ? (
-        <CardShell title="Already registered">
+        <SectionCard icon="check" title="Already registered">
           <Button
             icon="arrow-up-right"
             onClick={() => navigate(`/app/money/bills/${alreadyRegistered}`)}
           >
             Open the bill
           </Button>
-        </CardShell>
+        </SectionCard>
       ) : (
         <div className="lm-grid-2">
-          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-            <CardShell title="Document" subtitle={object.isLoading ? "Loading…" : undefined}>
-              {object.data ? (
-                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  {[
+          <SectionCard icon={documentTypeIcon(object.data?.document_type ?? "")} title="Document">
+            {object.isLoading ? (
+              <div role="status" aria-label="Loading the document" className="flex flex-col gap-2">
+                <Skeleton className="h-5 w-full" />
+                <Skeleton className="h-5 w-full" />
+                <Skeleton className="h-5 w-full" />
+                <Skeleton className="h-5 w-full" />
+              </div>
+            ) : null}
+            {object.data ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <DocumentFacts
+                  facts={[
                     ["Type", object.data.document_type.replace(/_/g, " ")],
                     ["Received", object.data.received_at?.slice(0, 10) ?? "—"],
-                    ["Channel", object.data.origin_channel],
-                    ["Checksum", `${object.data.checksum_sha256.slice(0, 12)}…`],
-                  ].map(([label, value]) => (
-                    <div key={label} style={{ display: "flex", justifyContent: "space-between" }}>
-                      <Text variant="small" color="tertiary">
-                        {label}
-                      </Text>
-                      <Text variant="smallMedium" color="primary">
-                        {value}
-                      </Text>
-                    </div>
-                  ))}
-                  {(object.data.source_media_object_id ||
-                    Array.isArray(sourceRun?.source_refs) ||
-                    (!latestRun && extraction.job?.evidence_version_id)) &&
-                  (!isStatement || !latestRun || statementRunId) &&
-                  (!sourceRunId || sourceRun) ? (
-                    <DocumentSource
-                      binding={{
-                        evidenceId,
-                        evidenceVersionId:
-                          sourceRun?.evidence_version_id ??
-                          (!latestRun ? extraction.job?.evidence_version_id : undefined),
-                        sourceRefs: sourceRun?.source_refs,
-                        originalMediaId: object.data.source_media_object_id,
-                        originalChecksum: object.data.checksum_sha256,
-                      }}
-                      tenant={tenant}
-                    />
-                  ) : null}
-                  {pinnedRun.error ? (
-                    <Text role="alert">
-                      The reviewed extraction source could not load.{" "}
-                      <button onClick={() => void pinnedRun.refetch()}>Retry source</button>
-                    </Text>
-                  ) : null}
-                </div>
-              ) : null}
-            </CardShell>
-            <CardShell
+                  ]}
+                />
+                {(object.data.source_media_object_id ||
+                  Array.isArray(sourceRun?.source_refs) ||
+                  (!latestRun && extraction.job?.evidence_version_id)) &&
+                (!isStatement || !latestRun || statementRunId) &&
+                (!sourceRunId || sourceRun) ? (
+                  <DocumentSource
+                    binding={{
+                      evidenceId,
+                      evidenceVersionId:
+                        sourceRun?.evidence_version_id ??
+                        (!latestRun ? extraction.job?.evidence_version_id : undefined),
+                      sourceRefs: sourceRun?.source_refs,
+                      originalMediaId: object.data.source_media_object_id,
+                      originalChecksum: object.data.checksum_sha256,
+                    }}
+                    tenant={tenant}
+                  />
+                ) : null}
+                {pinnedRun.error ? (
+                  <Text role="alert">
+                    The reviewed extraction source could not load.{" "}
+                    <button onClick={() => void pinnedRun.refetch()}>Retry source</button>
+                  </Text>
+                ) : null}
+                <Disclosure summary="File details">
+                  <DocumentFacts
+                    facts={[
+                      ["Channel", object.data.origin_channel],
+                      ["Checksum", `${object.data.checksum_sha256.slice(0, 12)}…`],
+                    ]}
+                  />
+                </Disclosure>
+              </div>
+            ) : null}
+          </SectionCard>
+          <div style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
+            <SectionCard
+              icon="sparkles"
               title="Extracted fields"
               subtitle={
                 sourceRun
@@ -551,232 +587,249 @@ function DocumentReviewBody({
                   : undefined
               }
             >
-              {sourceRun ? (
-                <ExtractedFields run={sourceRun} />
-              ) : (
-                <EmptyState
-                  title={
-                    sourceRunId
-                      ? pinnedRun.error
-                        ? "Reviewed extraction unavailable"
-                        : "Loading reviewed extraction"
-                      : extraction.working
-                        ? "Reading your document"
-                        : "Ready to extract"
-                  }
-                />
-              )}
-              {extraction.working ? (
-                <Text variant="small" role="status">
-                  {extraction.job?.state === "LEASED" ? "Extracting…" : "Queued"}
-                </Text>
-              ) : null}
-              {runs.error ? (
-                <Text variant="small" role="alert">
-                  Extraction history could not load.{" "}
-                  <button onClick={() => void runs.refetch()}>Retry history</button>
-                </Text>
-              ) : null}
-              <label style={{ display: "flex", gap: 8, margin: "12px 0" }}>
-                <input
-                  type="checkbox"
-                  checked={assistWithAi}
-                  onChange={(e) => setAssistWithAi(e.target.checked)}
-                  disabled={extraction.working}
-                />
-                Send extracted text to your AI provider
-              </label>
-              <Text variant="caption" color="secondary">
-                If document automation is on, AI reads bills and receipts anyway.
-              </Text>
-              <Button
-                variant="secondary"
-                icon="ask"
-                onClick={() => void extraction.start(assistWithAi, true)}
-                loading={extraction.working}
-                disabled={!object.data?.source_media_object_id}
-              >
-                {latestRun ? "Extract again" : "Extract details"}
-              </Button>
-            </CardShell>
-          </div>
-          {isStatement ? (
-            <StatementReview
-              tenant={tenant}
-              key={`${tenant}:${evidenceId}`}
-              evidenceId={evidenceId}
-              runId={latestRun?.run_id}
-              fields={fields}
-              bookId={book.data ?? null}
-              onSourceRunChange={setStatementRunId}
-              source={sourceRun ? { runId: sourceRun.run_id, fields: sourceFields } : undefined}
-            />
-          ) : isBill ? (
-            <CardShell title="Bill details">
-              <div className="lm-form">
-                {sourceSuggestions.vendor_name ? (
-                  <Text variant="small" color="secondary">
-                    Vendor on source: {sourceSuggestions.vendor_name}
+              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                {sourceRun ? (
+                  <ExtractionWarnings run={sourceRun} />
+                ) : (
+                  <EmptyState
+                    icon={pinnedRun.error ? "warning" : extraction.working ? "clock" : "sparkles"}
+                    title={
+                      sourceRunId
+                        ? pinnedRun.error
+                          ? "Reviewed extraction unavailable"
+                          : "Loading reviewed extraction"
+                        : extraction.working
+                          ? "Reading your document"
+                          : "Ready to extract"
+                    }
+                  />
+                )}
+                {extraction.working ? (
+                  <Text variant="small" role="status">
+                    {extraction.job?.state === "LEASED" ? "Extracting…" : "Queued"}
                   </Text>
                 ) : null}
-                <FormField label="Vendor" required>
-                  <Select
-                    disabled={busy || !!draft.header_id}
-                    aria-label="Vendor"
-                    value={draft.vendor_party_id}
-                    onChange={(event) =>
-                      set({
-                        vendor_party_id: event.target.value,
-                        beneficiary_id: undefined,
-                        beneficiary_label: undefined,
-                      })
-                    }
-                  >
-                    <option value="">Choose a vendor…</option>
-                    {(vendors.data?.contacts ?? [])
-                      .filter((contact) => contact.party_id)
-                      .map((contact) => (
-                        <option key={contact.party_id} value={contact.party_id ?? ""}>
-                          {contact.name}
-                        </option>
-                      ))}
-                  </Select>
-                </FormField>
-                <PayeePicker
-                  partyId={draft.vendor_party_id || null}
-                  currency={currency || undefined}
-                  disabled={busy || !!draft.header_id}
-                  value={
-                    draft.beneficiary_id
-                      ? {
-                          id: draft.beneficiary_id,
-                          label: draft.beneficiary_label ?? "Payee bank account",
-                          currency,
-                        }
-                      : null
-                  }
-                  onChange={(payee) =>
-                    set({ beneficiary_id: payee?.id, beneficiary_label: payee?.label })
-                  }
-                />
-                <div className="lm-form-grid">
-                  <FormField label="Vendor reference" required>
-                    <TextField
-                      disabled={busy || !!draft.header_id}
-                      aria-label="Vendor reference"
-                      value={draft.vendor_reference}
-                      placeholder="e.g. PPS-208"
-                      onChange={(event) => set({ vendor_reference: event.target.value })}
-                    />
-                  </FormField>
-                  <FormField label="Invoice date" required>
-                    <TextField
-                      disabled={busy || !!draft.header_id}
-                      type="date"
-                      aria-label="Invoice date"
-                      value={draft.vendor_invoice_date}
-                      onChange={(event) => set({ vendor_invoice_date: event.target.value })}
-                    />
-                  </FormField>
-                  <FormField label="Currency">
-                    <TextField
-                      disabled={busy || !!draft.header_id}
-                      aria-label="Currency"
-                      placeholder="Document currency"
-                      value={currency}
-                      maxLength={3}
-                      onChange={(event) => set({ currency: event.target.value.toUpperCase() })}
-                    />
-                  </FormField>
-                  <FormField label="Declared total" required>
-                    <TextField
-                      disabled={busy || !!draft.header_id}
-                      aria-label="Declared total"
-                      value={draft.declared_total}
-                      placeholder="0.0000"
-                      inputMode="decimal"
-                      onChange={(event) => set({ declared_total: event.target.value })}
-                    />
-                  </FormField>
-                  <FormField label="Due date">
-                    <TextField
-                      disabled={busy || !!draft.header_id}
-                      type="date"
-                      aria-label="Due date"
-                      value={draft.due_date}
-                      onChange={(event) => set({ due_date: event.target.value })}
-                    />
-                  </FormField>
-                </div>
-                <FormField label="Memo">
-                  <TextField
-                    disabled={busy || !!draft.header_id}
-                    aria-label="Memo"
-                    value={draft.memo}
-                    onChange={(event) => set({ memo: event.target.value })}
-                  />
-                </FormField>
-                {draft.line_items?.length ? (
-                  <fieldset
-                    style={{
-                      border: "1px solid var(--lm-border-default)",
-                      borderRadius: 12,
-                      padding: 12,
-                    }}
-                  >
-                    <legend>Suggested line items</legend>
-                    {draft.line_items.map((line, index) => (
-                      <div className="lm-form" key={index}>
-                        <Text variant="caption">Line {index + 1}</Text>
-                        {(["description", "quantity", "unit_price"] as const).map((field) => (
-                          <FormField key={field} label={field.replace(/_/g, " ")}>
-                            <TextField
-                              disabled={busy || !!draft.header_id}
-                              aria-label={`Line ${index + 1} ${field}`}
-                              value={line[field]}
-                              onChange={(event) =>
-                                set({
-                                  line_items: draft.line_items.map((item, i) =>
-                                    i === index ? { ...item, [field]: event.target.value } : item,
-                                  ),
-                                })
-                              }
-                            />
-                          </FormField>
-                        ))}
-                      </div>
-                    ))}
-                    <Button variant="ghost" onClick={() => set({ line_items: [] })}>
-                      Use a single line for the declared total
-                    </Button>
-                  </fieldset>
+                {runs.error ? (
+                  <Text variant="small" role="alert">
+                    Extraction history could not load.{" "}
+                    <button onClick={() => void runs.refetch()}>Retry history</button>
+                  </Text>
                 ) : null}
+                {isBill ? (
+                  <div className="lm-form">
+                    {sourceSuggestions.vendor_name ? (
+                      <Text variant="small" color="secondary">
+                        Vendor on source: {sourceSuggestions.vendor_name}
+                      </Text>
+                    ) : null}
+                    <FormField label="Vendor" required>
+                      <Select
+                        disabled={busy || !!draft.header_id}
+                        aria-label="Vendor"
+                        value={draft.vendor_party_id}
+                        onChange={(event) =>
+                          set({
+                            vendor_party_id: event.target.value,
+                            beneficiary_id: undefined,
+                            beneficiary_label: undefined,
+                          })
+                        }
+                      >
+                        <option value="">Choose a vendor…</option>
+                        {(vendors.data?.contacts ?? [])
+                          .filter((contact) => contact.party_id)
+                          .map((contact) => (
+                            <option key={contact.party_id} value={contact.party_id ?? ""}>
+                              {contact.name}
+                            </option>
+                          ))}
+                      </Select>
+                    </FormField>
+                    <PayeePicker
+                      partyId={draft.vendor_party_id || null}
+                      currency={currency || undefined}
+                      disabled={busy || !!draft.header_id}
+                      value={
+                        draft.beneficiary_id
+                          ? {
+                              id: draft.beneficiary_id,
+                              label: draft.beneficiary_label ?? "Payee bank account",
+                              currency,
+                            }
+                          : null
+                      }
+                      onChange={(payee) =>
+                        set({ beneficiary_id: payee?.id, beneficiary_label: payee?.label })
+                      }
+                    />
+                    <div className="lm-form-grid">
+                      <FormField label="Vendor reference" required>
+                        <TextField
+                          disabled={busy || !!draft.header_id}
+                          aria-label="Vendor reference"
+                          value={draft.vendor_reference}
+                          placeholder="e.g. PPS-208"
+                          onChange={(event) => set({ vendor_reference: event.target.value })}
+                        />
+                      </FormField>
+                      <FormField label="Invoice date" required>
+                        <TextField
+                          disabled={busy || !!draft.header_id}
+                          type="date"
+                          aria-label="Invoice date"
+                          value={draft.vendor_invoice_date}
+                          onChange={(event) => set({ vendor_invoice_date: event.target.value })}
+                        />
+                      </FormField>
+                      <FormField label="Currency">
+                        <TextField
+                          disabled={busy || !!draft.header_id}
+                          aria-label="Currency"
+                          placeholder="Document currency"
+                          value={currency}
+                          maxLength={3}
+                          onChange={(event) => set({ currency: event.target.value.toUpperCase() })}
+                        />
+                      </FormField>
+                      <FormField label="Declared total" required>
+                        <TextField
+                          disabled={busy || !!draft.header_id}
+                          aria-label="Declared total"
+                          value={draft.declared_total}
+                          placeholder="0.0000"
+                          inputMode="decimal"
+                          onChange={(event) => set({ declared_total: event.target.value })}
+                        />
+                      </FormField>
+                      <FormField label="Due date">
+                        <TextField
+                          disabled={busy || !!draft.header_id}
+                          type="date"
+                          aria-label="Due date"
+                          value={draft.due_date}
+                          onChange={(event) => set({ due_date: event.target.value })}
+                        />
+                      </FormField>
+                    </div>
+                    <FormField label="Memo">
+                      <TextField
+                        disabled={busy || !!draft.header_id}
+                        aria-label="Memo"
+                        value={draft.memo}
+                        onChange={(event) => set({ memo: event.target.value })}
+                      />
+                    </FormField>
+                    {draft.line_items?.length ? (
+                      <fieldset
+                        style={{
+                          border: "1px solid var(--lm-border-default)",
+                          borderRadius: "var(--lm-radius-card)",
+                          padding: 12,
+                        }}
+                      >
+                        <legend>Suggested line items</legend>
+                        {draft.line_items.map((line, index) => (
+                          <div className="lm-form" key={index}>
+                            <Text variant="caption">Line {index + 1}</Text>
+                            {(["description", "quantity", "unit_price"] as const).map((field) => (
+                              <FormField key={field} label={field.replace(/_/g, " ")}>
+                                <TextField
+                                  disabled={busy || !!draft.header_id}
+                                  aria-label={`Line ${index + 1} ${field}`}
+                                  value={line[field]}
+                                  onChange={(event) =>
+                                    set({
+                                      line_items: draft.line_items.map((item, i) =>
+                                        i === index
+                                          ? { ...item, [field]: event.target.value }
+                                          : item,
+                                      ),
+                                    })
+                                  }
+                                />
+                              </FormField>
+                            ))}
+                          </div>
+                        ))}
+                        <Button variant="ghost" onClick={() => set({ line_items: [] })}>
+                          Use a single line for the declared total
+                        </Button>
+                      </fieldset>
+                    ) : null}
+                  </div>
+                ) : null}
+                {sourceRun ? (
+                  // A bill's form carries the values; anything else shows what was read.
+                  <Disclosure
+                    key={isBill ? "bill" : "other"}
+                    summary="Text read from the document"
+                    defaultOpen={!isBill}
+                  >
+                    <ExtractedFields run={sourceRun} />
+                  </Disclosure>
+                ) : null}
+                <label style={{ display: "flex", gap: 8 }}>
+                  <input
+                    type="checkbox"
+                    checked={assistWithAi}
+                    onChange={(e) => setAssistWithAi(e.target.checked)}
+                    disabled={extraction.working}
+                  />
+                  Send extracted text to your AI provider
+                </label>
+                <Text variant="caption" color="secondary">
+                  If document automation is on, AI reads bills and receipts anyway.
+                </Text>
+                <div>
+                  <Button
+                    variant="secondary"
+                    icon="ask"
+                    onClick={() => void extraction.start(assistWithAi, true)}
+                    loading={extraction.working}
+                    disabled={!object.data?.source_media_object_id}
+                  >
+                    {latestRun ? "Extract again" : "Extract details"}
+                  </Button>
+                </div>
+              </div>
+            </SectionCard>
+            {isStatement ? (
+              <StatementReview
+                tenant={tenant}
+                key={`${tenant}:${evidenceId}`}
+                evidenceId={evidenceId}
+                runId={latestRun?.run_id}
+                fields={fields}
+                bookId={book.data ?? null}
+                onSourceRunChange={setStatementRunId}
+                source={sourceRun ? { runId: sourceRun.run_id, fields: sourceFields } : undefined}
+              />
+            ) : isBill ? (
+              <section aria-label="Register bill" className="lm-sticky-cta flex flex-col gap-2">
                 {missingBook ? <ErrorState title="No active book" /> : null}
                 {draft.header_id ? (
                   <Text variant="small" role="status">
                     Draft bill saved
                   </Text>
                 ) : null}
-                <div className="lm-sticky-cta">
-                  {draft.line_items?.length &&
-                  !billLinesMatchTotal(draft.line_items, draft.declared_total) ? (
-                    <Text variant="small" role="alert">
-                      Line totals must equal the declared total.
-                    </Text>
-                  ) : null}
-                  <Button onClick={() => void confirm()} loading={busy} disabled={!canSubmit}>
-                    {draft.header_id ? "Finish bill registration" : "Confirm details"}
-                  </Button>
-                </div>
-              </div>
-            </CardShell>
-          ) : (
-            <CardShell title="Document saved">
-              <Button variant="secondary" onClick={() => navigate("/app/money/evidence")}>
-                Open Documents
-              </Button>
-            </CardShell>
-          )}
+                {draft.line_items?.length &&
+                !billLinesMatchTotal(draft.line_items, draft.declared_total) ? (
+                  <Text variant="small" role="alert">
+                    Line totals must equal the declared total.
+                  </Text>
+                ) : null}
+                <Button onClick={() => void confirm()} loading={busy} disabled={!canSubmit}>
+                  {draft.header_id ? "Finish bill registration" : "Confirm details"}
+                </Button>
+              </section>
+            ) : (
+              <SectionCard icon="success" title="Document saved">
+                <Button variant="secondary" onClick={() => navigate("/app/money/evidence")}>
+                  Open Documents
+                </Button>
+              </SectionCard>
+            )}
+          </div>
         </div>
       )}
     </div>

@@ -2,7 +2,12 @@ import { StrictMode } from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { readSessionAccessToken } from "../lib/auth-session";
+import { protectedForTest } from "../lib/session-vault.fake";
 import { AuthCallback } from "./AuthScreens";
+
+// Encryption has its own tests; the callback tests only need a verifier that opens.
+vi.mock("../lib/session-vault", () => import("../lib/session-vault.fake"));
 
 function syntheticAccessToken(): string {
   const encode = (value: object) =>
@@ -25,7 +30,10 @@ beforeEach(() => {
     authClientId: "studio-web",
     authAudience: "studio-api",
   };
-  sessionStorage.setItem("ledgermind.pkce_verifier", "synthetic-verifier");
+  sessionStorage.setItem(
+    "ledgermind.pkce_verifier",
+    protectedForTest("synthetic-verifier", "ledgermind.pkce_verifier"),
+  );
   sessionStorage.setItem("ledgermind.oauth_state", "synthetic-state");
   sessionStorage.setItem("ledgermind.oauth_started", String(Date.now()));
 });
@@ -60,7 +68,9 @@ describe("rebased auth callback presentation", () => {
       "https://identity.example/oauth/token",
       expect.objectContaining({ method: "POST" }),
     );
-    expect(localStorage.getItem("ledgermind.access_token")).toBe(token);
+    // The session is kept sealed; the token is not copied out in the clear.
+    expect(localStorage.getItem("ledgermind.access_token")).toBeNull();
+    expect(readSessionAccessToken()).toBe(token);
     expect(sessionStorage.getItem("ledgermind.after_sign_in")).toBeNull();
   });
 

@@ -1,18 +1,18 @@
 import { describe, expect, it } from "vitest";
 
-import { TOOL_ENTRIES, activeNavEntry } from "./nav";
+import { placeOf, searchablePages } from "./nav";
 
-describe("the Sales entry", () => {
-  it("is in the tools hub, beside Purchases, at its own address", () => {
-    const entries = TOOL_ENTRIES.filter((entry) => entry.href === "/app/tools/sales");
-    expect(entries.map((entry) => entry.label)).toEqual(["Sales"]);
-    const labels = TOOL_ENTRIES.map((entry) => entry.label);
-    expect(labels.indexOf("Sales")).toBe(labels.indexOf("Purchases") - 1);
-    expect(entries[0]?.group).toBe("records");
+describe("the Sales orders entry", () => {
+  it("is in the Sales section at its own address", () => {
+    const entries = searchablePages().filter((entry) => entry.href === "/app/tools/sales");
+    expect(entries.map((entry) => entry.label)).toEqual(["Sales orders"]);
+    expect(entries[0]?.keywords).toBe("Sales");
   });
 
-  it("highlights Sales on the list and on an order's page", () => {
-    expect(activeNavEntry("/app/tools/sales")?.label).toBe("Sales");
-    expect(activeNavEntry("/app/tools/sales/some-order")?.label).toBe("Sales");
+  it("highlights Sales orders on the list and on an order's page", () => {
+    for (const path of ["/app/tools/sales", "/app/tools/sales/some-order"]) {
+      expect(placeOf(path)?.page?.label).toBe("Sales orders");
+      expect(placeOf(path)?.section.label).toBe("Sales");
+    }
   });
 });

@@ -15,6 +15,7 @@ import {
   TextField,
   useTheme,
 } from "@finops/ui-native";
+import type { IconName } from "@finops/icons";
 
 import { accountingApi } from "../../lib/api";
 import { usePrimaryBook } from "../../lib/finance";
@@ -46,6 +47,17 @@ const EVENT_LABELS: Record<string, string> = {
   CANCELLED: "Cancelled",
   DUPLICATE_CONFIRMED: "Confirmed a duplicate",
   DUPLICATE_CLEARED: "Cleared — not a duplicate",
+};
+
+const EVENT_ICONS: Record<string, IconName> = {
+  REGISTERED: "inbox",
+  SUBMITTED: "send",
+  APPROVED: "check",
+  REJECTED: "error",
+  POSTED: "accounting",
+  CANCELLED: "close",
+  DUPLICATE_CONFIRMED: "copy",
+  DUPLICATE_CLEARED: "success",
 };
 
 const LIFECYCLE_TONES: Record<
@@ -112,7 +124,7 @@ export function BillReviewScreen(): React.JSX.Element {
 
   if (detail.error) {
     return (
-      <ScreenShell title="Review a bill">
+      <ScreenShell route="/money/bills" title="Review a bill">
         <ErrorState
           title="Couldn't load the bill"
           body={queryError(detail.error)}
@@ -123,7 +135,7 @@ export function BillReviewScreen(): React.JSX.Element {
   }
   if (!bill) {
     return (
-      <ScreenShell title="Review a bill">
+      <ScreenShell route="/money/bills" title="Review a bill">
         <NText variant="body" color={colors.textSecondary}>
           {detail.isLoading ? "Loading…" : "Bill not found."}
         </NText>
@@ -136,7 +148,7 @@ export function BillReviewScreen(): React.JSX.Element {
   );
 
   return (
-    <ScreenShell title="Review a bill">
+    <ScreenShell route="/money/bills" title="Review a bill">
       <NText variant="body" color={colors.textSecondary}>
         {vendorName} · approval is not settlement.
       </NText>
@@ -174,6 +186,7 @@ export function BillReviewScreen(): React.JSX.Element {
         </Surface>
       ) : null}
       <CardShell
+        icon="receipt"
         title="Bill"
         subtitle={bill.document_number ?? "Not posted yet"}
       >
@@ -188,7 +201,11 @@ export function BillReviewScreen(): React.JSX.Element {
         <ListRow
           title="Declared total"
           trailingTop={
-            <MoneyText amount={bill.declared_total} variant="smallMedium" />
+            <MoneyText
+              amount={bill.declared_total}
+              currency={bill.currency}
+              variant="smallMedium"
+            />
           }
         />
         {bill.evidence_id ? (
@@ -200,11 +217,12 @@ export function BillReviewScreen(): React.JSX.Element {
               router.push(`/money/evidence/${bill.evidence_id}` as never)
             }
           >
-            Follow the evidence
+            Documents
           </Button>
         ) : null}
       </CardShell>
       <CardShell
+        icon="arrow"
         title="Next step"
         subtitle="Each action posts one command — nothing is optimistic"
       >
@@ -374,6 +392,7 @@ export function BillReviewScreen(): React.JSX.Element {
         ) : null}
       </CardShell>
       <CardShell
+        icon="clock"
         title="History"
         subtitle="The bill's ordered lifecycle journal"
       >
@@ -385,6 +404,7 @@ export function BillReviewScreen(): React.JSX.Element {
           (detail.data?.events ?? []).map((event: BillEvent) => (
             <ListRow
               key={event.event_id}
+              icon={EVENT_ICONS[event.kind] ?? "clock"}
               title={EVENT_LABELS[event.kind] ?? event.kind.replace(/_/g, " ")}
               subtitle={`${event.created_at ? shortDate(event.created_at) : ""} · seq ${event.seq}`}
             />

@@ -5,6 +5,7 @@ import {
   GST_ITC_CONDITIONS,
   type GstRecord,
   type GstDraft,
+  formatMoney,
 } from "@finops/api-client";
 export function GstTreatmentNative({
   record: r,
@@ -73,7 +74,7 @@ export function GstTreatmentNative({
                 </Button>
               ))}
               <NText>
-                Confirm each condition only when supported by evidence.
+                Confirm each condition only when a document supports it.
               </NText>
               {Object.entries(GST_ITC_CONDITIONS).map(([k, label]) => (
                 <Button
@@ -213,7 +214,7 @@ export function GstTreatmentNative({
           )}
           {r.reverse_charge && (
             <>
-              <FormField label="Reverse-charge tax payment evidence">
+              <FormField label="Reverse-charge tax payment document">
                 <TextField
                   editable={!disabled}
                   value={r.rcm_payment_ref ?? ""}
@@ -258,7 +259,7 @@ export function GstSectionsNative({
               </NText>
               {Object.entries(s.totals).map(([field, v]) => (
                 <NText key={field}>
-                  {field}: ₹{v}
+                  {field}: {formatMoney(v, "INR")}
                 </NText>
               ))}
             </View>

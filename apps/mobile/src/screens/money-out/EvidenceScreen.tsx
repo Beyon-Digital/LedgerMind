@@ -8,6 +8,7 @@ import { moneyOutReads } from "../../lib/money-out";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
+import { documentTypeIcon } from "../../lib/row-icons";
 
 /** Evidence vault list — every recorded object, newest first. */
 export function EvidenceScreen(): React.JSX.Element {
@@ -27,7 +28,7 @@ export function EvidenceScreen(): React.JSX.Element {
   const items = objects.data?.pages.flatMap((page) => page.objects) ?? [];
 
   return (
-    <ScreenShell title="Evidence">
+    <ScreenShell route="/money/evidence" title="Documents">
       <Button
         icon="upload"
         onPress={() => router.push("/money/documents/new" as never)}
@@ -36,13 +37,14 @@ export function EvidenceScreen(): React.JSX.Element {
         Add a document
       </Button>
       <DataCard
+        icon="documents"
         title="Recorded objects"
         subtitle={`${items.length} shown`}
         loading={objects.isLoading}
         error={objects.error ? { message: queryError(objects.error) } : null}
         onRetry={() => void objects.refetch()}
         empty={{
-          title: "No evidence yet",
+          title: "No documents yet",
           body: "Documents land here once you upload them — recordings stay immutable.",
         }}
         footer={
@@ -61,7 +63,7 @@ export function EvidenceScreen(): React.JSX.Element {
         {items.map((object) => (
           <ListRow
             key={object.evidence_id}
-            icon="file"
+            icon={documentTypeIcon(object.document_type)}
             title={object.document_type.replace(/_/g, " ")}
             subtitle={`${object.origin_channel} · ${shortDate(object.received_at ?? object.created_at ?? "")}`}
             status={

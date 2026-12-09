@@ -50,7 +50,7 @@
   padding: 28px;
   border: 1px solid var(--lm-border-default);
   background: var(--lm-surface-primary);
-  border-radius: 12px;
+  border-radius: var(--lm-radius-card);
   min-width: 0;
 }
 .lm-tax-card h2 {
@@ -104,16 +104,6 @@
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
-.lm-tax-next {
-  background: var(--lm-surface-secondary);
-  border-radius: 12px;
-  padding: 20px;
-}
-.lm-tax-next p {
-  margin: 5px 0 16px;
-  max-width: 66ch;
-  color: var(--lm-text-secondary);
-}
 .lm-tax-actions {
   display: flex;
   align-items: center;
@@ -125,7 +115,7 @@
   padding: 14px 16px;
   background: var(--lm-surface-secondary);
   border: 1px solid var(--lm-border-default);
-  border-radius: 8px;
+  border-radius: var(--lm-radius-card);
   color: var(--lm-text-secondary);
   font-size: 13px;
   line-height: 1.6;
@@ -173,7 +163,7 @@
   padding: 18px;
   margin-bottom: 10px;
   border: 1px solid var(--lm-border-default);
-  border-radius: 12px;
+  border-radius: var(--lm-radius-card);
   cursor: pointer;
 }
 .lm-tax-engine:has(input:checked) {
@@ -223,7 +213,7 @@
   min-height: 90px;
   padding: 12px;
   border: 1px solid var(--lm-border-default);
-  border-radius: 8px;
+  border-radius: var(--lm-radius-multiline);
   color: var(--lm-text-primary);
   background: var(--lm-surface-primary);
   font: inherit;
@@ -233,7 +223,7 @@
 .lm-tax-rule {
   border: 1px solid var(--lm-border-default);
   padding: 18px;
-  border-radius: 12px;
+  border-radius: var(--lm-radius-card);
   margin: 16px 0;
 }
 .lm-tax-rule > .lm-tax-row {
@@ -310,7 +300,7 @@
 @media (max-width: 680px) {
   .lm-tax-card {
     padding: 18px;
-    border-radius: 12px;
+    border-radius: var(--lm-radius-card);
   }
   .lm-tax-fields,
   .lm-tax-fields--three {
@@ -319,9 +309,6 @@
   }
   .lm-tax-facts {
     gap: 20px 14px;
-  }
-  .lm-tax-next {
-    padding: 16px;
   }
   .lm-tax-rule {
     padding: 14px;
@@ -345,12 +332,6 @@
 .lm-gst-workspace {
   display: grid;
   gap: 20px;
-}
-.lm-gst-step {
-  margin: 0;
-  color: var(--lm-text-secondary);
-  font-size: 14px;
-  font-weight: 500;
 }
 .lm-gst-panel {
   display: grid;
@@ -392,11 +373,26 @@
 .lm-tax-field input {
   border: 1px solid var(--lm-border-default);
   padding: 10px;
-  border-radius: 8px;
+  border-radius: var(--lm-radius-control);
   font: inherit;
   background: var(--lm-surface-primary);
   color: var(--lm-text-primary);
   min-width: 0;
+}
+.lm-gst-fields textarea {
+  border-radius: var(--lm-radius-multiline);
+}
+/* The browser's own chevron sits on the curve, so the select draws its own. */
+.lm-gst-fields select {
+  appearance: none;
+  padding: 10px 40px 10px 16px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--lm-text-secondary) 50%),
+    linear-gradient(135deg, var(--lm-text-secondary) 50%, transparent 50%);
+  background-position:
+    right 21px center,
+    right 16px center;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
 }
 .lm-gst-imports,
 .lm-gst-footer {
@@ -420,7 +416,7 @@
 }
 .lm-gst-record {
   border: 1px solid var(--lm-border-default);
-  border-radius: 8px;
+  border-radius: var(--lm-radius-card);
   padding: 16px;
   margin: 16px 0;
 }

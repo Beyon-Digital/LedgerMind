@@ -55,6 +55,18 @@ export {
   displayMoney,
   rollupJournalLines,
 } from "./money";
+export { formatMoney } from "./money-format";
+export {
+  NO_STREAK,
+  dayKey,
+  liveStreak,
+  moneyShare,
+  recordDay,
+  streakWeek,
+  todayChecks,
+  todayProgress,
+} from "./today";
+export type { Streak, TodayCheck, TodayCheckId, TodayInput } from "./today";
 export * from "./types";
 export * from "./copilot-types";
 export { sha256Hex, commandIdempotencyKey } from "./idempotency";
@@ -289,3 +301,4 @@ export * from "./gmail";
 
 export * from "./gst-import";
 export * from "./statement-import";
+export { runErrorText } from "./run-error";

@@ -3,22 +3,28 @@ import type { IllustrationName } from "@finops/icons";
 import React from "react";
 import {
   Pressable,
+  ScrollView,
   StyleSheet,
   View,
   type StyleProp,
   type ViewStyle,
 } from "react-native";
 import type { IconName } from "@finops/icons";
+import { radius } from "@finops/design-tokens";
 
 import {
   Avatar,
   Badge,
+  Button,
   MoneyText,
   NIcon,
   NText,
   Skeleton,
   type BadgeTone,
 } from "./atoms";
+import { PressableScale } from "./motion";
+import { Symbol } from "./native/symbol";
+import { SuccessMark } from "./success-mark";
 import { useTheme } from "./theme";
 
 export interface NavItemSpec {
@@ -151,6 +157,228 @@ export function NavSection({
   );
 }
 
+// Pictures first: they are how a place is found, so they are drawn large.
+const CHIP_SIZES = {
+  sm: [40, 22],
+  md: [48, 26],
+  lg: [56, 30],
+  xl: [80, 42],
+} as const;
+
+export type ChipTone = "accent" | "solid" | "muted" | "success" | "danger";
+
+/** A rounded square that leads a row, heading or tile. Decorative: the text
+ * beside it carries the meaning. */
+export function IconChip({
+  icon,
+  initials,
+  size = "md",
+  tone = "accent",
+}: {
+  icon?: IconName;
+  initials?: string;
+  size?: keyof typeof CHIP_SIZES;
+  /** `solid` is the one emphasised chip a screen may have. */
+  tone?: ChipTone;
+}): React.JSX.Element {
+  const { colors } = useTheme();
+  const [box, glyph] = CHIP_SIZES[size];
+  const color = {
+    accent: colors.accentStrong,
+    solid: colors.textInverse,
+    muted: colors.textSecondary,
+    success: colors.positiveDefault,
+    danger: colors.dangerDefault,
+  }[tone];
+  return (
+    <View
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      style={[
+        styles.iconChip,
+        {
+          width: box,
+          height: box,
+          borderRadius: size === "sm" ? radius.sm : radius.md,
+          backgroundColor:
+            tone === "solid" ? colors.accentDefault : colors.surfaceSecondary,
+        },
+      ]}
+    >
+      {initials ? (
+        <NText variant="caption" color={color} style={{ fontWeight: "600" }}>
+          {initials.slice(0, 2).toUpperCase()}
+        </NText>
+      ) : icon ? (
+        <Symbol name={icon} size={glyph} color={color} />
+      ) : null}
+    </View>
+  );
+}
+
+/** A section heading with its picture. */
+export function SectionTitle({
+  icon,
+  title,
+  aside,
+}: {
+  icon: IconName;
+  title: string;
+  aside?: React.ReactNode;
+}): React.JSX.Element {
+  const { colors } = useTheme();
+  return (
+    <View style={styles.sectionTitle}>
+      <IconChip icon={icon} size="sm" />
+      <NText
+        accessibilityRole="header"
+        variant="strong"
+        color={colors.textPrimary}
+        style={{ flex: 1 }}
+      >
+        {title}
+      </NText>
+      {aside}
+    </View>
+  );
+}
+
+const TileColumns = React.createContext<2 | 3>(3);
+
+/** A grid of `NavTile`s, three across unless there are only two or four. */
+export function TileGrid({
+  children,
+  columns = 3,
+}: {
+  children: React.ReactNode;
+  columns?: 2 | 3;
+}): React.JSX.Element {
+  return (
+    <TileColumns.Provider value={columns}>
+      <View style={styles.tileGrid}>{children}</View>
+    </TileColumns.Provider>
+  );
+}
+
+/** A destination or action as a large icon over its label, found by sight. */
+export function NavTile({
+  icon,
+  label,
+  onPress,
+  featured = false,
+  disabled = false,
+}: {
+  icon: IconName;
+  label: string;
+  onPress: () => void;
+  /** The screen's usual way in: its chip is filled with the accent. */
+  featured?: boolean;
+  /** Not on offer yet: dimmed and announced as disabled. */
+  disabled?: boolean;
+}): React.JSX.Element {
+  const { colors } = useTheme();
+  const columns = React.useContext(TileColumns);
+  return (
+    <View style={[styles.tileCell, columns === 2 ? styles.tileHalf : null]}>
+      <PressableScale
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        accessibilityState={{ disabled }}
+        disabled={disabled}
+        onPress={onPress}
+        style={[styles.tile, { opacity: disabled ? 0.5 : 1 }]}
+      >
+        <IconChip icon={icon} size="xl" tone={featured ? "solid" : "accent"} />
+        <NText
+          variant="small"
+          color={colors.textPrimary}
+          numberOfLines={2}
+          style={styles.tileLabel}
+        >
+          {label}
+        </NText>
+      </PressableScale>
+    </View>
+  );
+}
+
+export interface FilterChip<T extends string> {
+  value: T;
+  label: string;
+  icon: IconName;
+  /** Exact totals or a count under the label, one per line. */
+  details?: string[];
+}
+
+/** A scrolling row of filters, each with its picture, its words and what it
+ * adds up to. The chosen one is marked by its border and by its state, not by
+ * colour alone. */
+export function FilterChips<T extends string>({
+  options,
+  value,
+  onChange,
+}: {
+  options: FilterChip<T>[];
+  value: T;
+  onChange: (value: T) => void;
+}): React.JSX.Element {
+  const { colors } = useTheme();
+  return (
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      contentContainerStyle={styles.filterChips}
+    >
+      {options.map((option) => {
+        const selected = option.value === value;
+        return (
+          <PressableScale
+            key={option.value}
+            accessibilityRole="button"
+            accessibilityState={{ selected }}
+            accessibilityLabel={[option.label, ...(option.details ?? [])].join(
+              ", ",
+            )}
+            onPress={() => onChange(option.value)}
+            style={[
+              styles.filterChip,
+              {
+                backgroundColor: selected
+                  ? colors.accentSubtle
+                  : colors.surfacePrimary,
+                borderColor: selected
+                  ? colors.accentDefault
+                  : colors.borderDefault,
+                borderWidth: selected ? 2 : 1,
+              },
+            ]}
+          >
+            <View style={styles.filterChipHead}>
+              <NIcon
+                name={selected ? "check" : option.icon}
+                size={14}
+                color={selected ? colors.accentStrong : colors.textTertiary}
+              />
+              <NText variant="label" color={colors.textPrimary}>
+                {option.label}
+              </NText>
+            </View>
+            {option.details?.map((detail) => (
+              <NText
+                key={detail}
+                variant="caption"
+                color={colors.textSecondary}
+              >
+                {detail}
+              </NText>
+            ))}
+          </PressableScale>
+        );
+      })}
+    </ScrollView>
+  );
+}
+
 export function WorkspaceSwitcher({
   name,
   meta,
@@ -198,11 +426,13 @@ export function MetricCard({
   footer,
   tone,
   loading = false,
+  icon,
   style,
 }: {
   label: string;
   value: string;
   footer?: string;
+  icon?: IconName;
   tone?: "accent";
   loading?: boolean;
   style?: StyleProp<ViewStyle>;
@@ -220,9 +450,17 @@ export function MetricCard({
         style,
       ]}
     >
-      <NText variant="small" color={colors.textSecondary} numberOfLines={1}>
-        {label}
-      </NText>
+      <View style={styles.metricLabel}>
+        {icon ? <IconChip icon={icon} size="sm" /> : null}
+        <NText
+          variant="small"
+          color={colors.textSecondary}
+          numberOfLines={icon ? 2 : 1}
+          style={{ flex: 1 }}
+        >
+          {label}
+        </NText>
+      </View>
       {loading ? (
         <Skeleton height={26} width="60%" style={{ marginTop: 8 }} />
       ) : (
@@ -257,6 +495,9 @@ export function MetricCard({
 export interface ListRowProps {
   icon?: IconName;
   initials?: string;
+  /** Colour of the leading chip; the icon or the status words carry the
+   * meaning, never the colour alone. */
+  iconTone?: ChipTone;
   title: string;
   subtitle?: string;
   status?: { label: string; tone: BadgeTone };
@@ -270,6 +511,7 @@ export interface ListRowProps {
 export function ListRow({
   icon,
   initials,
+  iconTone,
   title,
   subtitle,
   status,
@@ -280,35 +522,10 @@ export function ListRow({
   style,
 }: ListRowProps): React.JSX.Element {
   const { colors } = useTheme();
-  return (
-    <Pressable
-      accessibilityRole={onPress ? "button" : undefined}
-      onPress={onPress}
-      style={({ pressed }) => [
-        styles.row,
-        { opacity: onPress && pressed ? 0.75 : 1 },
-        style,
-      ]}
-    >
+  const content = (
+    <>
       {icon || initials ? (
-        <View
-          style={[
-            styles.rowBadge,
-            { backgroundColor: colors.surfaceSecondary },
-          ]}
-        >
-          {initials ? (
-            <NText
-              variant="caption"
-              color={colors.textSecondary}
-              style={{ fontWeight: "600" }}
-            >
-              {initials}
-            </NText>
-          ) : (
-            <NIcon name={icon!} size={16} color={colors.textSecondary} />
-          )}
-        </View>
+        <IconChip icon={icon} initials={initials} tone={iconTone} />
       ) : null}
       <View style={{ flex: 1, minWidth: 0 }}>
         <NText variant="strong" color={colors.textPrimary} numberOfLines={1}>
@@ -340,7 +557,18 @@ export function ListRow({
           <TrailingNode value={trailingBottom} />
         </View>
       ) : null}
-    </Pressable>
+    </>
+  );
+  if (!onPress) return <View style={[styles.row, style]}>{content}</View>;
+  return (
+    <PressableScale
+      scale="row"
+      accessibilityRole="button"
+      onPress={onPress}
+      style={[styles.row, style]}
+    >
+      {content}
+    </PressableScale>
   );
 }
 
@@ -382,13 +610,8 @@ export function EmptyState({
       {illustration ? (
         <Illustration name={illustration} width={160} />
       ) : (
-        <View
-          style={[
-            styles.emptyIcon,
-            { backgroundColor: colors.surfaceSecondary },
-          ]}
-        >
-          <NIcon name={icon} size={20} color={colors.textTertiary} />
+        <View style={{ marginBottom: 14 }}>
+          <IconChip icon={icon} size="xl" tone="muted" />
         </View>
       )}
       <NText
@@ -446,11 +669,13 @@ export function ErrorState({
         </NText>
       ) : null}
       {onRetry ? (
-        <Pressable onPress={onRetry} style={{ marginTop: 10 }}>
-          <NText variant="label" color={colors.accentStrong}>
-            Try again
-          </NText>
-        </Pressable>
+        <Button
+          variant="secondary"
+          onPress={onRetry}
+          style={{ marginTop: 10, alignSelf: "center" }}
+        >
+          Try again
+        </Button>
       ) : null}
     </View>
   );
@@ -519,7 +744,7 @@ export function PromptChip({
 export function RowSkeleton(): React.JSX.Element {
   return (
     <View style={styles.row}>
-      <Skeleton width={36} height={36} radius={10} />
+      <Skeleton width={40} height={40} radius="md" />
       <View style={{ flex: 1 }}>
         <Skeleton height={12} width="55%" />
         <Skeleton height={10} width="35%" style={{ marginTop: 5 }} />
@@ -695,7 +920,7 @@ export function EvidenceRow({
           {
             width: 36,
             height: 36,
-            borderRadius: 10,
+            borderRadius: radius.sm,
             backgroundColor: colors.infoSubtle,
           },
         ]}
@@ -861,7 +1086,7 @@ export function Step({
         }}
       >
         {state === "done" ? (
-          <NIcon name="check" size={14} color={ring.fg} />
+          <SuccessMark size={18} ring={false} color={ring.fg} />
         ) : (
           <NText variant="small" color={ring.fg} style={{ fontWeight: "600" }}>
             {index}
@@ -888,6 +1113,7 @@ export function Step({
 
 export function Choice({
   icon,
+  initials,
   title,
   subtitle,
   selected = false,
@@ -895,6 +1121,7 @@ export function Choice({
   style,
 }: {
   icon?: IconName;
+  initials?: string;
   title: string;
   subtitle?: string;
   selected?: boolean;
@@ -919,7 +1146,9 @@ export function Choice({
         style,
       ]}
     >
-      {icon ? (
+      {initials ? (
+        <IconChip initials={initials} />
+      ) : icon ? (
         <View
           style={[
             styles.taskTile,
@@ -961,19 +1190,29 @@ export function Choice({
 }
 
 const styles = StyleSheet.create({
+  filterChips: { gap: 8, alignItems: "stretch" },
+  filterChip: {
+    minHeight: 48,
+    justifyContent: "center",
+    gap: 2,
+    borderRadius: radius.card,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  filterChipHead: { flexDirection: "row", alignItems: "center", gap: 6 },
   navItem: {
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
     height: 44,
-    borderRadius: 12,
+    borderRadius: radius.sm,
     paddingHorizontal: 12,
     marginBottom: 2,
   },
   navRail: {
     width: 48,
     height: 48,
-    borderRadius: 12,
+    borderRadius: radius.sm,
     alignItems: "center",
     justifyContent: "center",
     marginBottom: 4,
@@ -995,7 +1234,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
-    borderRadius: 14,
+    borderRadius: radius.card,
     borderWidth: 1,
     padding: 10,
     marginBottom: 6,
@@ -1003,10 +1242,11 @@ const styles = StyleSheet.create({
   metricCard: {
     flex: 1,
     minWidth: "46%",
-    borderRadius: 16,
+    borderRadius: radius.card,
     borderWidth: 1,
     padding: 14,
   },
+  metricLabel: { flexDirection: "row", alignItems: "center", gap: 8 },
   row: {
     flexDirection: "row",
     alignItems: "center",
@@ -1015,13 +1255,19 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
     paddingVertical: 6,
   },
-  rowBadge: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
+  tileGrid: { flexDirection: "row", flexWrap: "wrap", marginHorizontal: -4 },
+  tileCell: { width: "33.333%", padding: 4 },
+  tileHalf: { width: "50%" },
+  tile: {
+    flex: 1,
     alignItems: "center",
-    justifyContent: "center",
+    gap: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 4,
   },
+  iconChip: { alignItems: "center", justifyContent: "center" },
+  sectionTitle: { flexDirection: "row", alignItems: "center", gap: 12 },
+  tileLabel: { textAlign: "center", fontWeight: "500" },
   empty: {
     alignItems: "center",
     paddingVertical: 28,
@@ -1030,7 +1276,7 @@ const styles = StyleSheet.create({
   emptyIcon: {
     width: 44,
     height: 44,
-    borderRadius: 14,
+    borderRadius: radius.md,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -1039,7 +1285,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 6,
     height: 30,
-    borderRadius: 999,
+    borderRadius: radius.full,
     paddingHorizontal: 10,
   },
   taskRow: {
@@ -1049,13 +1295,13 @@ const styles = StyleSheet.create({
     minHeight: 80,
     paddingVertical: 12,
     paddingHorizontal: 16,
-    borderRadius: 16,
+    borderRadius: radius.card,
     borderWidth: 1,
   },
   taskTile: {
     width: 40,
     height: 40,
-    borderRadius: 12,
+    borderRadius: radius.sm,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -1072,7 +1318,7 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingVertical: 12,
     paddingHorizontal: 14,
-    borderRadius: 12,
+    borderRadius: radius.card,
   },
   choice: {
     flexDirection: "row",
@@ -1081,7 +1327,7 @@ const styles = StyleSheet.create({
     minHeight: 64,
     paddingVertical: 12,
     paddingHorizontal: 16,
-    borderRadius: 16,
+    borderRadius: radius.card,
     borderWidth: 1,
   },
 });

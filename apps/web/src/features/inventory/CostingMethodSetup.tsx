@@ -5,7 +5,7 @@
 
 import { useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Button, Field, InlineError, Select } from "@finops/ui/primitives";
+import { Button, Field, InlineError, SectionTitle, Select } from "@finops/ui/primitives";
 
 import { newAttemptKey, suiteKeys } from "../suite/api";
 import { refusalSentence } from "./errors";
@@ -22,20 +22,13 @@ export function costingMethodLabel(method: string): string {
 
 const today = () => new Date().toISOString().slice(0, 10);
 
-/** `inline` is for use inside a dialog, where the dialog's own title is the
- * largest heading. */
-export function CostingMethodSetup({
-  bookId,
-  inline = false,
-}: {
-  bookId: string;
-  inline?: boolean;
-}): React.JSX.Element {
+export function CostingMethodSetup({ bookId }: { bookId: string }): React.JSX.Element {
   const client = useQueryClient();
   const [method, setMethod] = useState(COSTING_METHODS[0]?.value ?? "WEIGHTED_AVERAGE");
   const [error, setError] = useState<string | null>(null);
   const key = useRef(newAttemptKey("costing"));
   const save = useMutation({
+    meta: { success: "Costing method set" },
     mutationFn: () =>
       chooseCostingMethod({ book_id: bookId, method, effective_from: today() }, key.current),
     onSuccess: async () => {
@@ -51,13 +44,7 @@ export function CostingMethodSetup({
 
   return (
     <section aria-label="Costing method" className="flex max-w-reading flex-col gap-3">
-      <h2
-        className={
-          inline ? "m-0 text-lg font-medium text-text" : "m-0 text-xl font-semibold text-text"
-        }
-      >
-        Choose how stock is valued
-      </h2>
+      <SectionTitle icon="accounting">Choose how stock is valued</SectionTitle>
       <Field label="Costing method">
         {(c) => (
           <Select

@@ -12,6 +12,7 @@ import { comingItem, doneItem, needItem } from "../home/surfaceWorld";
 import { suiteKeys } from "../suite/api";
 import { NeedRow } from "../tasks/NeedRow";
 import { NoReadableChange, ReadablePreview, readableView } from "./ReadablePreview";
+import { formatMoney } from "@finops/api-client";
 
 afterEach(cleanup);
 
@@ -122,9 +123,9 @@ describe("ReadablePreview with a v2 change", () => {
 
   it("shows the tax effect by code and the explicit no-ledger sentence for a draft", () => {
     render(<ReadablePreview preview={view(draftV2)} />);
-    expect(screen.getByText("200.0000 INR")).toBeTruthy();
-    expect(screen.getAllByText("36.0000 INR").length).toBe(2);
-    expect(screen.getByText("236.0000 INR")).toBeTruthy();
+    expect(screen.getByText("₹200.00")).toBeTruthy();
+    expect(screen.getAllByText("₹36.00").length).toBe(2);
+    expect(screen.getByText("₹236.00")).toBeTruthy();
     expect(screen.getByText("GST18 at 18%")).toBeTruthy();
     expect(screen.getByText("No ledger entry until a person issues it.")).toBeTruthy();
     expect(screen.getByText("Tax code GST18")).toBeTruthy();
@@ -177,8 +178,8 @@ describe("ReadablePreview with an older v1 preview", () => {
   it("shows the amounts, the lines, the note and how to undo it", () => {
     render(<ReadablePreview preview={view(draftV1)} technical={{ kind: "INVOICE" }} />);
     expect(screen.getByRole("heading", { name: "Draft invoice for Acme Ltd" })).toBeTruthy();
-    expect(screen.getByText("236.0000 INR")).toBeTruthy();
-    expect(screen.getByText("36.0000 INR")).toBeTruthy();
+    expect(screen.getByText("₹236.00")).toBeTruthy();
+    expect(screen.getByText("₹36.00")).toBeTruthy();
     expect(screen.getByText("“Consulting”")).toBeTruthy();
     expect(screen.getByText("Descriptions written by Copilot")).toBeTruthy();
     expect(screen.getByText("Tax code GST18")).toBeTruthy();
@@ -201,7 +202,7 @@ describe("ReadablePreview with an older v1 preview", () => {
     );
     expect(screen.getByText("Reason written by Copilot")).toBeTruthy();
     expect(screen.getByText("“Wrong quantity delivered”")).toBeTruthy();
-    expect(screen.getByText("120.0000 USD")).toBeTruthy();
+    expect(screen.getByText("$120.00")).toBeTruthy();
     expect(screen.queryByText("Technical details")).toBeNull();
   });
 });
@@ -250,9 +251,9 @@ describe("NoReadableChange", () => {
  * Validates: Requirements 2.7, 9.2 and the exact-money constraint.
  *
  * For generated decimal strings with up to 28 digits and 4 decimals, the web
- * renderer displays exactly the input digits with the currency code. Digits
- * past the precision of a binary float would change if the string were ever
- * converted to a number, so equality of the displayed text proves it was not.
+ * renderer writes exactly the input value in its currency. Digits past the
+ * precision of a binary float would change if the string were ever converted to
+ * a number, so equality of the value on screen proves it was not.
  */
 describe("Property 29: money is rendered from strings only", () => {
   const digits = (min: number, max: number) =>
@@ -263,8 +264,15 @@ describe("Property 29: money is rendered from strings only", () => {
     .tuple(fc.boolean(), digits(1, 24), digits(4, 4))
     .map(([negative, whole, frac]) => `${negative ? "-" : ""}${whole}.${frac}`);
   const currency = fc.constantFrom("INR", "USD", "EUR", "JPY", "KWD");
+  /** One spelling per exact value. */
+  const plain = (value: string) => {
+    const [, sign = "", whole = "", fraction = ""] = /^(-?)(\d+)(?:\.(\d+))?$/.exec(value)!;
+    const digits = whole.replace(/^0+(?=\d)/, "");
+    const rest = fraction.replace(/0+$/, "");
+    return `${digits === "0" && !rest ? "" : sign}${digits}.${rest}`;
+  };
 
-  it("displays exactly the input digits with the currency code", () => {
+  it("writes exactly the input value in its currency", () => {
     fc.assert(
       fc.property(money, money, money, money, currency, (net, tax, total, debit, code) => {
         const { container, unmount } = render(
@@ -291,15 +299,24 @@ describe("Property 29: money is rendered from strings only", () => {
             })}
           />,
         );
-        const text = container.textContent ?? "";
-        expect(text).toContain(`${net} ${code}`);
-        expect(text).toContain(`${tax} ${code}`);
-        expect(text).toContain(`${total} ${code}`);
-        expect(text).toContain(debit);
+        // A code with no symbol is joined by a non-breaking space.
+        const text = (container.textContent ?? "").replace(/\u00a0/g, " ");
+        /** The amount as written, checked to hold exactly the input's value. */
+        const shown = (value: string) => {
+          const written = formatMoney(value, code);
+          expect(plain(written.replace(/[^0-9.-]/g, ""))).toBe(plain(value));
+          return written.replace(/\u00a0/g, " ");
+        };
+        expect(text).toContain(shown(net));
+        expect(text).toContain(shown(tax));
+        expect(text).toContain(shown(total));
+        expect(text).toContain(shown(debit));
+        // Before and after are the server's own text, left as it came.
+        expect(text).toContain(net);
         unmount();
 
         // The lists of Needs you, Done for you and Coming up show their amounts
-        // the same way: the server's digits with the currency code in front.
+        // the same way.
         const client = new QueryClient();
         client.setQueryData(suiteKeys.members(), []);
         client.setQueryData(workspaceKeys.suggestions(), []);
@@ -315,10 +332,10 @@ describe("Property 29: money is rendered from strings only", () => {
             </ul>
           </QueryClientProvider>,
         );
-        const listed = rows.container.textContent ?? "";
-        expect(listed).toContain(`${code} ${net}`);
-        expect(listed).toContain(`${code} ${total}`);
-        expect(listed).toContain(`${code} ${tax}`);
+        const listed = (rows.container.textContent ?? "").replace(/\u00a0/g, " ");
+        expect(listed).toContain(shown(net));
+        expect(listed).toContain(shown(total));
+        expect(listed).toContain(shown(tax));
         rows.unmount();
         client.clear();
       }),

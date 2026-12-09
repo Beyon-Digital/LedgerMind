@@ -14,9 +14,12 @@ on:
       - 'packages/icons/**'
       - 'packages/design-tokens/**'
       - 'packages/config/**'
+      - 'packages/agent-host/**'
       - 'package*.json'
       - 'scripts/*desktop*'
       - 'scripts/fetch-pg-archive.sh'
+      - 'scripts/fetch-agent-node.sh'
+      - 'scripts/stage-desktop-agent.sh'
       - 'scripts/fetch-ocr-models.sh'
       - 'scripts/test_fetch_ocr_models.py'
       - 'scripts/local-lan-gateway*.mjs'
@@ -32,9 +35,12 @@ on:
       - 'packages/icons/**'
       - 'packages/design-tokens/**'
       - 'packages/config/**'
+      - 'packages/agent-host/**'
       - 'package*.json'
       - 'scripts/*desktop*'
       - 'scripts/fetch-pg-archive.sh'
+      - 'scripts/fetch-agent-node.sh'
+      - 'scripts/stage-desktop-agent.sh'
       - 'scripts/fetch-ocr-models.sh'
       - 'scripts/test_fetch_ocr_models.py'
       - 'scripts/local-lan-gateway*.mjs'
@@ -109,7 +115,7 @@ jobs:
           "$RUNNER_TEMP/postgres-path-tests"
       - name: Check portable shell scripts
         run: |
-          for script in scripts/prepare-desktop.sh scripts/fetch-pg-archive.sh scripts/fetch-ocr-models.sh; do
+          for script in scripts/prepare-desktop.sh scripts/prepare-desktop-dev.sh scripts/stage-desktop-agent.sh scripts/fetch-agent-node.sh scripts/fetch-pg-archive.sh scripts/fetch-ocr-models.sh; do
             bash -n "$script"
           done
       - name: Check OCR model integrity and atomic downloads
@@ -118,6 +124,14 @@ jobs:
         run: node --test scripts/local-lan-gateway.test.mjs
       - name: Install locked frontend dependencies
         run: npm ci
+      - name: Check the desktop agent host and approval window
+        run: |
+          npm -w @finops/agent-host run lint
+          npm -w @finops/agent-host test
+          npm -w @finops/agent-host run build
+          npm -w @finops/desktop run typecheck
+          npm -w @finops/desktop run test:window
+          npm -w @finops/desktop run build:agent-ui
       - name: Check web types
         working-directory: apps/web
         run: npx --no-install tsc --noEmit
@@ -292,7 +306,30 @@ jobs:
           APPLE_PASSWORD: ${{ runner.os == 'macOS' && inputs.release_tag != '' && secrets.APPLE_PASSWORD || '' }}
           APPLE_TEAM_ID: ${{ runner.os == 'macOS' && inputs.release_tag != '' && secrets.APPLE_TEAM_ID || '' }}
           APPIMAGE_EXTRACT_AND_RUN: '1'
-        run: npm -w @finops/desktop run build
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" != "macOS" ]]; then
+            exec npm -w @finops/desktop run build
+          fi
+          # On a macOS runner the disk image step can fail with hdiutil
+          # "Resource busy" while Spotlight is still indexing the build volume,
+          # or a previous attempt's image is still mounted. Stop indexing, and
+          # when that is the only thing that went wrong, detach and try again.
+          sudo mdutil -a -i off || true
+          for attempt in 1 2 3; do
+            if npm -w @finops/desktop run build 2>&1 | tee "$RUNNER_TEMP/desktop-build.log"; then
+              exit 0
+            fi
+            if ! grep -q "Resource busy" "$RUNNER_TEMP/desktop-build.log"; then
+              exit 1
+            fi
+            echo "::warning::hdiutil reported 'Resource busy' (attempt $attempt of 3); detaching and retrying"
+            for volume in /Volumes/dmg.* /Volumes/LedgerMind*; do
+              [[ -e "$volume" ]] && hdiutil detach -force "$volume" || true
+            done
+            sleep 20
+          done
+          exit 1
 
       - name: Validate and stage every expected installer
         env:

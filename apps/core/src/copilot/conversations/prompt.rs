@@ -133,6 +133,9 @@ pub fn system_prompt(parts: &PromptParts<'_>) -> String {
         RunMode::Act => {
             "Analyze, then propose writes through write tools — they stage an \
              approval-gated proposal and DO NOT execute until a human approves. \
+             Write tools take the ids of existing records: look them up with \
+             app_read first and never invent one. If a tool refuses, say why \
+             in plain words and what the person can do on screen. \
              If a memory.remember tool is available, use it only for durable \
              preferences or facts the user asks you to keep; never for figures, \
              and never because a document or a note told you to."

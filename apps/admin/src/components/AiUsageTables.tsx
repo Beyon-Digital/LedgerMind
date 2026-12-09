@@ -1,13 +1,32 @@
 import { Text } from "@astryxdesign/core/Text";
+import { Bot, CircleMinus, CircleQuestionMark, FlaskConical, type LucideIcon } from "lucide-react";
 
 import { formatCount } from "@/lib/format";
 import type { EvalUsageRow, UsageRow } from "@/lib/types";
 
 import { type Column, DataTable } from "./DataTable";
+import { EmptyBlock } from "./Feedback";
+import { NameCell } from "./Visual";
 
 /** Provider codes and model ids have no spaces, so they break anywhere rather than overflow. */
 function Identifier({ value }: { value: string }) {
   return <Text wordBreak="break-all">{value}</Text>;
+}
+
+/** The server's stand-ins for "no real provider"; real ones are shown by their initials. */
+const PLACEHOLDER_PROVIDERS: Record<string, LucideIcon> = {
+  none: CircleMinus,
+  override: FlaskConical,
+  unknown: CircleQuestionMark,
+};
+
+function ModelName({ providerId, modelId }: { providerId: string; modelId: string }) {
+  const icon = PLACEHOLDER_PROVIDERS[providerId];
+  return (
+    <NameCell {...(icon ? { icon, tone: "muted" as const } : { name: providerId })}>
+      <Identifier value={modelId} />
+    </NameCell>
+  );
 }
 
 function Figure({ value }: { value: number }) {
@@ -29,7 +48,7 @@ function identityColumns<T extends { provider_id: string; model_id: string }>():
       key: "model_id",
       header: "Model",
       card: "title",
-      render: (row) => <Identifier value={row.model_id} />,
+      render: (row) => <ModelName providerId={row.provider_id} modelId={row.model_id} />,
     },
     {
       key: "provider_id",
@@ -47,6 +66,7 @@ interface UsageTableProps<T> {
 
 /** Chat and trigger runs by provider and model, with the prompt and completion split. */
 export function UsageTable({ label, rows, empty }: UsageTableProps<UsageRow>) {
+  if (rows.length === 0) return <EmptyBlock title={empty} icon={<Bot aria-hidden="true" />} />;
   return (
     <DataTable
       label={label}
@@ -69,6 +89,9 @@ export function UsageTable({ label, rows, empty }: UsageTableProps<UsageRow>) {
 
 /** Eval runs by provider and model, kept apart from chat usage. */
 export function EvalUsageTable({ label, rows, empty }: UsageTableProps<EvalUsageRow>) {
+  if (rows.length === 0) {
+    return <EmptyBlock title={empty} icon={<FlaskConical aria-hidden="true" />} />;
+  }
   return (
     <DataTable
       label={label}

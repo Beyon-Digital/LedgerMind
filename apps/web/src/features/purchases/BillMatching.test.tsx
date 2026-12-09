@@ -308,7 +308,9 @@ describe("Match to purchase order", () => {
   it("says in words how a bill's price and quantity differ from the order, inside the tolerance", async () => {
     billLines = [billLine({ unit_price: "12.9000" })];
     mount(dialog());
-    expect(await screen.findByText("Price 12.90, order 12.50: +0.4 (3.2%)")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Price €12.90, order €12.50: +€0.40 (3.2%)"),
+    ).toBeInTheDocument();
     expect(screen.getByText("Receipts fund all 6 billed.")).toBeInTheDocument();
     expect(screen.getByText("Inside the tolerance")).toBeInTheDocument();
     expect(screen.queryByText(/will wait for an approver/)).toBeNull();

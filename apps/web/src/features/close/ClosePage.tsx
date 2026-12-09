@@ -13,7 +13,6 @@ import {
   Button,
   CardShell,
   EmptyState,
-  Icon,
   Kv,
   Notice,
   PageHeader,
@@ -21,11 +20,15 @@ import {
   Skeleton,
   Spinner,
   Step,
-  Surface,
   Text,
 } from "@finops/ui";
 import { ApiError, type FiscalPeriodRead } from "@finops/api-client";
-import { EmptyState as ActionEmptyState } from "@finops/ui/primitives";
+import {
+  Button as ActionButton,
+  CompletionHero,
+  EmptyState as ActionEmptyState,
+  IconChip,
+} from "@finops/ui/primitives";
 
 import { routeCommandError } from "../common/RecoveryPages";
 import { useBackStep } from "../../app/back-step";
@@ -58,6 +61,7 @@ import { navigate, usePathname } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
 import { ClosedPeriodsSection } from "./ClosedPeriodsSection";
 import { FiscalYearsSection } from "./FiscalYearsSection";
+import { checkIcon } from "./close-messages";
 import { ReopenPeriodDialog } from "./ReopenPeriodDialog";
 import { SetupChecklistDialog } from "./SetupChecklistDialog";
 
@@ -107,14 +111,12 @@ const VERDICT_TONE: Record<string, "success" | "danger" | "warning" | "neutral">
   UNAVAILABLE: "warning",
 };
 
-/** Semantic color token for the verdict glyph — independent of BadgeTone
- * (the badge calls green `success`; the token is `--lm-positive-*`). */
-const VERDICT_COLOR: Record<string, string> = {
-  PASS: "var(--lm-positive-default)",
-  WAIVED: "var(--lm-positive-default)",
-  FAIL: "var(--lm-danger-default)",
-  STALE: "var(--lm-danger-default)",
-  UNAVAILABLE: "var(--lm-warning-default)",
+/** Tone of the check's picture; the badge beside the title says it in words. */
+const VERDICT_CHIP: Record<string, "success" | "danger"> = {
+  PASS: "success",
+  WAIVED: "success",
+  FAIL: "danger",
+  STALE: "danger",
 };
 
 function CheckRow({
@@ -137,15 +139,11 @@ function CheckRow({
         borderBottom: "1px solid var(--lm-border-subtle)",
       }}
     >
-      <span
-        className="fu-reset"
-        style={{ marginTop: 2, color: VERDICT_COLOR[outcome.verdict] ?? "var(--lm-text-tertiary)" }}
-      >
-        <Icon
-          name={outcome.verdict === "PASS" || outcome.verdict === "WAIVED" ? "check" : "warning"}
-          size={16}
-        />
-      </span>
+      <IconChip
+        icon={checkIcon(outcome.kind)}
+        size="sm"
+        tone={VERDICT_CHIP[outcome.verdict] ?? "muted"}
+      />
       <div className="fu-reset" style={{ flex: 1, minWidth: 0 }}>
         <div
           className="fu-reset"
@@ -183,29 +181,51 @@ function CheckRow({
   );
 }
 
-function ResultsCard({
-  title,
+function ResultRows({
   results,
   onResolve,
 }: {
-  title: string;
   results: CheckOutcome[];
   onResolve?: (href: string) => void;
 }) {
+  return results.length === 0 ? (
+    <Text variant="small" color="tertiary" style={{ padding: "4px 12px 8px" }}>
+      No checks recorded
+    </Text>
+  ) : (
+    <div className="fu-reset" style={{ margin: "0 -4px" }}>
+      {results.map((outcome) => (
+        <CheckRow key={outcome.check_key} outcome={outcome} onResolve={onResolve} />
+      ))}
+    </div>
+  );
+}
+
+interface CloseMessage {
+  tone: "danger" | "warning" | "positive";
+  title: string;
+  body?: string;
+}
+
+/** The page's one notice. Messages come most urgent first: the first sets the
+ * tone and heading, and any others are listed inside the same box. */
+function CloseNotice({ messages }: { messages: Array<CloseMessage | false | null> }) {
+  const [first, ...rest] = messages.filter((m): m is CloseMessage => Boolean(m));
+  if (!first) return null;
   return (
-    <CardShell title={title}>
-      {results.length === 0 ? (
-        <Text variant="small" color="tertiary" style={{ padding: "4px 12px 8px" }}>
-          No checks recorded
-        </Text>
-      ) : (
-        <div className="fu-reset" style={{ margin: "0 -4px" }}>
-          {results.map((outcome) => (
-            <CheckRow key={outcome.check_key} outcome={outcome} onResolve={onResolve} />
+    <Notice tone={first.tone} title={first.title} style={{ marginBottom: 12 }}>
+      {first.body || rest.length > 0 ? (
+        <>
+          {first.body ? <span className="block">{first.body}</span> : null}
+          {rest.map((message) => (
+            <span key={message.title} className="mt-2 block">
+              <span className="block font-medium">{message.title}</span>
+              {message.body ? <span className="block">{message.body}</span> : null}
+            </span>
           ))}
-        </div>
-      )}
-    </CardShell>
+        </>
+      ) : undefined}
+    </Notice>
   );
 }
 
@@ -405,7 +425,7 @@ export function ClosePage(): React.JSX.Element {
   if (scopeLoading) {
     return (
       <div className="fu-reset" style={{ maxWidth: 920 }}>
-        <PageHeader title="Close the month" />
+        <PageHeader title="Close books" />
         <div style={{ display: "grid", gap: 12 }}>
           <Skeleton height={88} radius={16} />
           <Skeleton height={220} radius={16} />
@@ -417,7 +437,7 @@ export function ClosePage(): React.JSX.Element {
   if (!bookId) {
     return (
       <div className="fu-reset" style={{ maxWidth: 920 }}>
-        <PageHeader title="Close the month" />
+        <PageHeader title="Close books" />
         <EmptyState icon="book" title="No accounting book yet" />
       </div>
     );
@@ -426,7 +446,7 @@ export function ClosePage(): React.JSX.Element {
   if (scopeError) {
     return (
       <div className="fu-reset" style={{ maxWidth: 920 }}>
-        <PageHeader title="Close the month" />
+        <PageHeader title="Close books" />
         <Notice tone="danger" title="Couldn't load the close workspace">
           {queryError(scopeError)}
         </Notice>
@@ -437,8 +457,9 @@ export function ClosePage(): React.JSX.Element {
   if (!definition) {
     return (
       <div className="fu-reset" style={{ maxWidth: 920 }}>
-        <PageHeader title="Close the month" />
+        <PageHeader title="Close books" />
         <ActionEmptyState
+          icon="tasks"
           message="No close checklist yet."
           action={<SetupChecklistDialog bookId={bookId} />}
         />
@@ -460,49 +481,20 @@ export function ClosePage(): React.JSX.Element {
     const shown = view === "closed" ? period : closedPeriod;
     return (
       <div className="fu-reset" style={{ maxWidth: 920 }}>
-        <PageHeader title="Close the month" />
-        <Surface tone="primary" radius="xl" bordered elevation="md" style={{ padding: 28 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-            <span
-              className="fu-reset"
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                width: 44,
-                height: 44,
-                borderRadius: 999,
-                background: "var(--lm-positive-subtle)",
-                color: "var(--lm-positive-default)",
-                flex: "none",
-              }}
-            >
-              <Icon name="check" size={20} />
-            </span>
-            <div style={{ minWidth: 0 }}>
-              <Text variant="headingSm" color="primary">
-                {shown ? `${shown.name} is closed` : "The period is closed"}
-              </Text>
-            </div>
-          </div>
-          <div
-            style={{ marginTop: 18, borderTop: "1px solid var(--lm-border-subtle)", paddingTop: 8 }}
-          >
-            {shown ? (
-              <Kv
-                label="Period"
-                value={`${shown.name} · ${shown.start_date} → ${shown.end_date}`}
-              />
-            ) : null}
-            {shown ? <Kv label="State" value={view === "closed" ? "CLOSED" : shown.state} /> : null}
-            {run ? <Kv label="Close run" value={run.run_id} /> : null}
-          </div>
-          <div style={{ display: "flex", gap: 10, marginTop: 20, flexWrap: "wrap" }}>
-            <Button variant="secondary" onClick={() => navigate("/app/home")}>
+        <PageHeader title="Close books" />
+        <CompletionHero
+          title={shown ? `${shown.name} is closed` : "The period is closed"}
+          detail={shown ? `${shown.start_date} → ${shown.end_date}` : undefined}
+          primary={
+            <ActionButton variant="primary" onClick={() => navigate("/app/home")}>
               Go home
-            </Button>
-          </div>
-        </Surface>
+            </ActionButton>
+          }
+        />
+        <div style={{ borderTop: "1px solid var(--lm-border-subtle)", paddingTop: 8 }}>
+          {shown ? <Kv label="State" value={view === "closed" ? "CLOSED" : shown.state} /> : null}
+          {run ? <Kv label="Close run" value={run.run_id} /> : null}
+        </div>
         {shown && shown.state === "CLOSED" ? (
           <div className="mt-4">
             <ReopenPeriodDialog bookId={bookId} period={shown} onReopened={handleReopened} />
@@ -518,7 +510,7 @@ export function ClosePage(): React.JSX.Element {
   if (!period) {
     return (
       <div className="fu-reset" style={{ maxWidth: 920 }}>
-        <PageHeader title="Close the month" />
+        <PageHeader title="Close books" />
         <EmptyState icon="check" title="Nothing waiting to close" />
         <FiscalYearsSection bookId={bookId} periods={periods.data ?? []} />
       </div>
@@ -533,11 +525,11 @@ export function ClosePage(): React.JSX.Element {
     return (
       <div className="fu-reset" style={{ maxWidth: 920 }}>
         <PageHeader
-          title="Close confirm"
+          title="Review and close"
           subtitle={`${period.name} · ${period.start_date} → ${period.end_date}`}
         />
         {busy === "commit" ? (
-          <CardShell title="Closing the period">
+          <CardShell icon="close-period" title="Closing the period">
             <div style={{ padding: "4px 12px 10px" }}>
               {stages.map((stage, index) => (
                 <Step
@@ -554,19 +546,25 @@ export function ClosePage(): React.JSX.Element {
           </CardShell>
         ) : evaluation ? (
           <>
-            {confirmBlockers.length > 0 ? (
-              <Notice tone="warning" title="This preview found blockers" />
-            ) : (
-              <Notice tone="positive" title="Fresh close preview is clear">
-                Closing {period.name} is final.
-              </Notice>
-            )}
-            <ResultsCard title="Close preview" results={evaluation.results} />
-            {error ? (
-              <Notice tone="danger" title="The close didn't complete">
-                {queryError(error)}
-              </Notice>
-            ) : null}
+            <CloseNotice
+              messages={[
+                error && {
+                  tone: "danger",
+                  title: "The close didn't complete",
+                  body: queryError(error),
+                },
+                confirmBlockers.length > 0
+                  ? { tone: "warning", title: "This preview found blockers" }
+                  : {
+                      tone: "positive",
+                      title: "Fresh close preview is clear",
+                      body: `Closing ${period.name} is final.`,
+                    },
+              ]}
+            />
+            <CardShell icon="search" title="Close preview">
+              <ResultRows results={evaluation.results} />
+            </CardShell>
           </>
         ) : (
           <Spinner size={18} />
@@ -612,7 +610,7 @@ export function ClosePage(): React.JSX.Element {
   return (
     <div className="fu-reset" style={{ maxWidth: 920 }}>
       <PageHeader
-        title={blocked ? "Close needs attention" : "Close the month"}
+        title="Close books"
         subtitle={`${period.name} · ${period.start_date} → ${period.end_date}`}
       />
 
@@ -636,50 +634,39 @@ export function ClosePage(): React.JSX.Element {
         </div>
       ) : null}
 
-      {reopenedNotice ? (
-        <Notice tone="positive" title="Period reopened" style={{ marginBottom: 12 }}>
-          {reopenedNotice}
-        </Notice>
-      ) : null}
-
-      {denial ? (
-        <Notice tone="danger" title="The close was denied" style={{ marginBottom: 12 }}>
-          {denial} — the period stays open; resolve the exceptions and run the checks again.
-        </Notice>
-      ) : null}
-
-      {blocked ? (
-        <Notice tone="warning" title="Period stays open" style={{ marginBottom: 12 }}>
-          {blockers.length === 1
-            ? "Resolve one blocking check before closing."
-            : `Resolve ${blockers.length} blocking checks before closing.`}
-        </Notice>
-      ) : null}
-
-      {advisories.length > 0 && !blocked ? (
-        <Notice tone="warning" title="Advisory findings" style={{ marginBottom: 12 }} />
-      ) : null}
-
-      {evaluation && !blocked ? (
-        <Notice tone="positive" title="Close ready" style={{ marginBottom: 12 }} />
-      ) : null}
-
-      {error ? (
-        <Notice tone="danger" title="The close couldn't run" style={{ marginBottom: 12 }}>
-          {queryError(error)}
-        </Notice>
-      ) : null}
+      <CloseNotice
+        messages={[
+          error && { tone: "danger", title: "The close couldn't run", body: queryError(error) },
+          denial
+            ? {
+                tone: "danger",
+                title: "The close was denied",
+                body: `${denial} — the period stays open; resolve the exceptions and run the checks again.`,
+              }
+            : null,
+          blocked && {
+            tone: "warning",
+            title: "Period stays open",
+            body:
+              blockers.length === 1
+                ? "Resolve one blocking check before closing."
+                : `Resolve ${blockers.length} blocking checks before closing.`,
+          },
+          reopenedNotice
+            ? { tone: "positive", title: "Period reopened", body: reopenedNotice }
+            : null,
+          advisories.length > 0 && !blocked && { tone: "warning", title: "Advisory findings" },
+          evaluation !== null && !blocked && { tone: "positive", title: "Close ready" },
+        ]}
+      />
 
       <CardShell
+        icon="tasks"
         title={definition.name || "Close checklist"}
         subtitle={`Checklist v${definition.version} · ${checks.data?.length ?? 0} checks`}
       >
         {evaluation ? (
-          <ResultsCard
-            title={blocked ? "Blocking checks" : "Check results"}
-            results={evaluation.results}
-            onResolve={(href) => navigate(href)}
-          />
+          <ResultRows results={evaluation.results} onResolve={(href) => navigate(href)} />
         ) : (
           <div className="fu-reset" style={{ margin: "0 -4px" }}>
             {(checks.data ?? []).map((check) => (
@@ -694,6 +681,7 @@ export function ClosePage(): React.JSX.Element {
                   borderBottom: "1px solid var(--lm-border-subtle)",
                 }}
               >
+                <IconChip icon={checkIcon(check.kind)} size="sm" />
                 <Text variant="strong" color="primary" style={{ flex: 1, minWidth: 0 }}>
                   {checkTitle({ check_key: check.check_key, kind: check.kind })}
                 </Text>

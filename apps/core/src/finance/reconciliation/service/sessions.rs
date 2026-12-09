@@ -11,6 +11,7 @@
 use sea_orm::DatabaseTransaction;
 use uuid::Uuid;
 
+use super::categorized;
 use super::digest;
 use super::error::ReconError;
 use super::rows::{self, AccountRow};
@@ -84,6 +85,13 @@ pub(crate) async fn attach_in_window(
             )
             .await?;
             attached += 1;
+            // A line categorised before this session saw it is already in the
+            // books: resolve it here, or the session could never close.
+            if line.recon_status == "MATCHED" {
+                if let Some(done) = categorized::for_line(tx, session.entity_id, line).await? {
+                    categorized::resolve_in_session(tx, session, &done).await?;
+                }
+            }
         }
     }
     if attached > 0 {

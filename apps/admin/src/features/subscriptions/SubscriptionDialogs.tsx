@@ -2,18 +2,27 @@ import { type ComponentProps, useState } from "react";
 
 import { DateInput } from "@astryxdesign/core/DateInput";
 import { RadioList, RadioListItem } from "@astryxdesign/core/RadioList";
+import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import { Selector } from "@astryxdesign/core/Selector";
+import { VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
+import { CircleAlert, CircleCheck, Clock, type LucideIcon } from "lucide-react";
 
 import { ActionDialog } from "@/components/ActionDialog";
 import { FormDialog } from "@/components/FormDialog";
 import { ErrorNotice, PanelSkeleton } from "@/components/Feedback";
+import { useTouchSize } from "@/lib/breakpoint";
 import { intervalLabel, sentenceCase } from "@/lib/format";
 import { formatMoney } from "@/lib/money";
 import { useActivePlans, useSubscriptionMutations } from "@/lib/queries";
 import type { LiveSubscriptionStatus, SubscriptionDetail } from "@/lib/types";
 
-const LIVE_STATUSES: LiveSubscriptionStatus[] = ["TRIALING", "ACTIVE", "PAST_DUE"];
+/** The same picture each status carries on its badge. */
+const LIVE_STATUSES: [LiveSubscriptionStatus, LucideIcon][] = [
+  ["TRIALING", Clock],
+  ["ACTIVE", CircleCheck],
+  ["PAST_DUE", CircleAlert],
+];
 
 interface AssignPlanDialogProps {
   tenantId: string;
@@ -29,6 +38,7 @@ export function AssignPlanDialog({
   current,
   onClose,
 }: AssignPlanDialogProps) {
+  const touch = useTouchSize();
   const plans = useActivePlans();
   const { put } = useSubscriptionMutations();
   const [planId, setPlanId] = useState(current?.plan_id ?? "");
@@ -118,13 +128,25 @@ export function AssignPlanDialog({
             }
             isRequired
           />
-          <Selector
-            label="Status"
-            value={status}
-            presentation="adaptive"
-            onChange={(value) => setStatus(value as LiveSubscriptionStatus)}
-            options={LIVE_STATUSES.map((value) => ({ value, label: sentenceCase(value) }))}
-          />
+          <VStack gap={2}>
+            <Text type="label">Status</Text>
+            <SegmentedControl
+              label="Status"
+              value={status}
+              onChange={(value) => setStatus(value as LiveSubscriptionStatus)}
+              layout="fill"
+              size={touch}
+            >
+              {LIVE_STATUSES.map(([value, Icon]) => (
+                <SegmentedControlItem
+                  key={value}
+                  value={value}
+                  label={sentenceCase(value)}
+                  icon={<Icon aria-hidden="true" />}
+                />
+              ))}
+            </SegmentedControl>
+          </VStack>
           {status === "TRIALING" ? (
             <DateInput label="Trial ends" value={trialEnd} onChange={setTrialEnd} isOptional />
           ) : null}

@@ -42,6 +42,7 @@ function ProjectDetail({ row }: { row: ProjectRow }): React.JSX.Element {
         />
       ) : p ? (
         <CardShell
+          icon="projects"
           title={`${p.code} — ${p.name}`}
           aside={<Badge tone={lifecycleTone(p.lifecycle)}>{lifecycleLabel(p.lifecycle)}</Badge>}
         >

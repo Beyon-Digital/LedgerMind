@@ -6,6 +6,24 @@ OCR engine, and the MCP endpoints. Everything runs offline on `127.0.0.1`;
 the only network call is hosted LLM inference, and only after the user signs
 in via the Cloud AI card in Settings.
 
+## Workspaces
+
+The app opens one workspace at a time. The **Workspaces** menu, and the
+workspace card at the top of the sidebar, switch between them; **Manage
+workspaces** creates one on this computer or adds a LedgerMind server. The list
+is `workspaces.json` in the data directory. Opening another restarts the app.
+
+- **On this computer**: its own data directory (`workspaces/<id>`, the first
+  one is the data directory itself), so books, files, AI key and Copilot
+  permissions are separate. Only servers can be removed from the list.
+- **LedgerMind server**: no local runtime starts; the main window shows the
+  server's web app, where the person signs in. Data and AI are the server's. The
+  address must be `https`, or `http` on this computer. The window gets no IPC and
+  no launch secret, and its page cannot switch workspaces or see the others.
+  Copilot on this computer signs in separately, in the person's browser; the
+  server's operator must register the desktop client first (see
+  `.kiro/specs/desktop-agent/design.md`).
+
 ## Layout
 
 ```
@@ -15,7 +33,13 @@ apps/desktop/
     tauri.conf.json       bundle config (sidecar + web resources)
     tauri.linux.conf.json PostgreSQL runtime dependencies and AppImage libraries
     src/main.rs           spawn sidecar → wait for server.json → navigate window
-    ui/index.html         static loading surface (frontendDist placeholder)
+    src/splash.rs         splash screen until the web app has drawn its first screen
+    ui/index.html         the splash screen's page (also under the failure message)
+  src-tauri/src/agent.rs  agent host process + the "Copilot on this computer" window
+  agent-ui/               that window: React on @finops/ui AI Elements, built by Vite
+                          (bundled; the only webview with IPC)
+  splash-ui/              splash styles (built into src-tauri/ui/ beside index.html)
+packages/agent-host/      Node sidecar: files, terminal, agent-browser, screen, imports
 apps/core/
   src/local/              loopback runtime (embedded PG, session, SPA, /mcp)
   src/mcp.rs              JSON-RPC 2.0 MCP dispatch over the copilot tools
@@ -85,17 +109,58 @@ npm -w @finops/web run build
 |---|---|
 | `GET /` + SPA assets | the app |
 | `GET /runtime-config.json` | SPA boot config (`local: true`) |
-| `POST /api/v1/local/session` | mint the loopback HS256 token |
+| `POST /api/v1/local/session` | mint the loopback HS256 token; needs this launch's secret |
+| `POST /api/v1/local/mcp-session` | a token for `/mcp` only, while MCP access is on |
 | `GET /api/v1/local/status` | mode/data-dir/cloud/OCR status |
 | `POST /api/v1/local/cloud/{connect,disconnect}` | hosted LLM on/off |
 | `POST /api/v1/media/{id}/extract` | on-device OCR (`ocr` feature) |
-| `POST /mcp` | streamable-HTTP MCP (bearer = session token) |
-| `ledgermind-mcp` binary | stdio MCP for agent harnesses — mints a session token and proxies `POST /mcp` when the app is running, else boots its own embedded runtime |
+| `POST /mcp` | streamable-HTTP MCP (bearer = session or MCP token) |
+| `ledgermind-mcp` binary | stdio MCP for agent harnesses — proxies `POST /mcp` when the app is running (MCP access must be on), else boots its own embedded runtime |
 
 Data lives under the OS app-data dir (`~/.local/share/app.ledgermind.desktop`,
 `%APPDATA%/app.ledgermind.desktop`,
 `~/Library/Application Support/app.ledgermind.desktop`) unless
 `LEDGERMIND_DATA_DIR` overrides it.
+
+## Copilot on this computer
+
+Open it from the **Copilot** menu (`Cmd/Ctrl+Shift+K`). The design and what is
+never allowed are in
+[ADR-0016](../../docs/finance-os/adr/0016-machine-capable-copilot-on-desktop.md)
+and `.kiro/specs/desktop-agent/`. In short: pick folders under **Settings** (the cog);
+reading inside them is free; every command, file write, click, typing and
+browser submit waits for your approval. Screen control is implemented for
+macOS only and needs Screen Recording and Accessibility permission.
+
+The session endpoint needs a per-launch secret. The shell passes it to the
+runtime and the agent host over stdin. A runtime started by hand writes it to
+`<data>/launch-secret`:
+
+```bash
+curl -X POST -H "x-ledgermind-launch: $(cat "$DATA_DIR/launch-secret")" \
+  http://127.0.0.1:8480/api/v1/local/session
+```
+
+Development build with the agent (debug binaries, your own Node):
+
+```bash
+npm -w @finops/desktop run prepare-dev
+```
+
+```bash
+npm -w @finops/desktop run dev
+```
+
+To try the agent without an AI account, run the scripted model and point the
+runtime at it:
+
+```bash
+node scripts/desktop-agent-scripted-model.mjs --folder /path/to/a/test/folder
+```
+
+with `<data>/cloud-session.json` containing
+`{"token":"scripted","base_url":"http://127.0.0.1:8499/v1","model":"scripted"}`.
+`LEDGERMIND_DATA_DIR` keeps such a run away from your real data.
 
 ## Build and release CI
 

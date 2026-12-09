@@ -2,6 +2,7 @@
 # Stage the desktop bundle inputs:
 #   1. build the web SPA  -> apps/desktop/src-tauri/web/
 #   2. build ledgermind-local (local-bundled PG + ocr) -> binaries/<triple>
+#   3. stage the agent host, agent-browser and its Node runtime
 #
 # Then `npm -w @finops/desktop run build` produces installers.
 set -euo pipefail
@@ -49,5 +50,10 @@ rm -rf "$TAURI_DIR/binaries" "$TAURI_DIR/web"
 mkdir -p "$TAURI_DIR/binaries" "$TAURI_DIR/web"
 cp "$ROOT/target/$TRIPLE/release/ledgermind-local$EXT" "$TAURI_DIR/binaries/ledgermind-local-$TRIPLE$EXT"
 cp -a "$ROOT/apps/web/dist/." "$TAURI_DIR/web/"
+
+# Copilot on this computer (ADR-0016): the agent host, agent-browser and a
+# pinned Node runtime to run it.
+bash "$ROOT/scripts/stage-desktop-agent.sh" "$TRIPLE"
+bash "$ROOT/scripts/fetch-agent-node.sh" "$TRIPLE" "$TAURI_DIR/binaries/ledgermind-agent-node-$TRIPLE$EXT"
 
 echo ">> staged binaries/ledgermind-local-$TRIPLE$EXT and web/ — run npm -w @finops/desktop run build"

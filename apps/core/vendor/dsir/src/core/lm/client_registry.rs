@@ -360,9 +360,43 @@ impl AnthropicMessagesModel {
         Self { inner }
     }
 
-    /// Replace each tool name in the request (definitions, history tool calls)
-    /// with its wire-safe form, and return the wire name to original name map.
+    /// An assistant turn as it is replayed: without its thinking blocks, or
+    /// nothing when that was all it held. rig cannot keep a streamed block's
+    /// signature (it drops the block when the text is empty, and leaves an
+    /// unsigned copy of the text), and the API answers 400 to an unsigned one.
+    /// Leaving every thinking block out is accepted.
+    fn without_thinking(message: Message) -> Option<Message> {
+        match message {
+            Message::Assistant { id, content } => {
+                let kept: Vec<AssistantContent> = content
+                    .into_iter()
+                    .filter(|part| !matches!(part, AssistantContent::Reasoning(_)))
+                    .collect();
+                rig::OneOrMany::many(kept)
+                    .ok()
+                    .map(|content| Message::Assistant { id, content })
+            }
+            other => Some(other),
+        }
+    }
+
+    /// Make a request the Messages API accepts. No `temperature` is sent: newer
+    /// Claude models answer 400 to it, and older ones take the API default. No
+    /// earlier thinking is sent (see `without_thinking`). Each tool name
+    /// (definitions, history tool calls) takes its wire-safe form; returns the
+    /// wire name to original name map.
     fn sanitize(request: &mut CompletionRequest) -> std::collections::HashMap<String, String> {
+        request.temperature = None;
+        let replayed: Vec<Message> = request
+            .chat_history
+            .iter()
+            .cloned()
+            .filter_map(Self::without_thinking)
+            .collect();
+        // The history always holds a user message, so something is left.
+        if let Ok(history) = rig::OneOrMany::many(replayed) {
+            request.chat_history = history;
+        }
         let mut back = std::collections::HashMap::new();
         for tool in request.tools.iter_mut() {
             let safe = anthropic_safe_tool_name(&tool.name);

@@ -1,9 +1,10 @@
-//! The quiet icon row under a finished answer: copy, rate, share, retry. It shows
-//! on hover or focus (always on a touch screen). Copied is the icon turning into
+//! The quiet icon row under a finished answer: copy, rate, share, retry. It is
+//! always in view under the latest answer; earlier ones show it on hover or focus
+//! (always on a touch screen). Copied is the icon turning into
 //! a check; a rating is pressed and filled, never colour alone.
 
 import { useEffect, useId, useRef, useState } from "react";
-import { Check, Copy, RotateCcw, Share2, ThumbsDown, ThumbsUp } from "lucide-react";
+import { Check, Copy, RotateCcw, Share2, ThumbsDown, ThumbsUp } from "@finops/ui/icons";
 import {
   Button,
   Label,
@@ -17,7 +18,7 @@ import { FEEDBACK_COMMENT_MAX, type FeedbackRating } from "../../lib/copilot-api
 import { copyText } from "./clipboard";
 
 /** 36px on a desktop, 44px on a touch screen. */
-const ICON_BUTTON = "size-9 pointer-coarse:size-11";
+export const ICON_BUTTON = "size-9 pointer-coarse:size-11";
 
 export interface ReplyActionsProps {
   /** The answer, as the markdown it was written in. */
@@ -36,6 +37,8 @@ export interface ReplyActionsProps {
   /** Present only where this answer may be retried. */
   onRetry?: () => void;
   retryDisabled?: boolean;
+  /** The thread's latest answer: the row does not wait for a pointer. */
+  latest?: boolean;
 }
 
 type Copied = "copy" | "share";
@@ -49,6 +52,7 @@ export function ReplyActions({
   onRate,
   onRetry,
   retryDisabled = false,
+  latest = false,
 }: ReplyActionsProps): React.JSX.Element {
   const [copied, setCopied] = useState<Copied | null>(null);
   const [pending, setPending] = useState<{ rating: FeedbackRating | null } | null>(null);
@@ -119,7 +123,8 @@ export function ReplyActions({
       aria-label="Reply actions"
       data-slot="reply-actions"
       data-open={open || problem ? "" : undefined}
-      className="flex flex-wrap items-center gap-1 opacity-0 transition-opacity duration-150 ease-out group-hover/message:opacity-100 group-focus-within/message:opacity-100 pointer-coarse:opacity-100 data-[open]:opacity-100 motion-reduce:transition-none"
+      data-latest={latest ? "" : undefined}
+      className="flex flex-wrap items-center gap-1 opacity-0 transition-opacity duration-150 ease-out group-hover/message:opacity-100 group-focus-within/message:opacity-100 pointer-coarse:opacity-100 data-[open]:opacity-100 data-[latest]:opacity-100 motion-reduce:transition-none"
     >
       <Button
         variant="ghost"

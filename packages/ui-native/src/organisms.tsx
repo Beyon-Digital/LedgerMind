@@ -1,5 +1,6 @@
 import React from "react";
 import {
+  ActivityIndicator,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -9,8 +10,14 @@ import {
   type ViewStyle,
 } from "react-native";
 import type { IconName } from "@finops/icons";
-import { displayMoney, scaledMoney } from "@finops/api-client";
+import { motion, radius } from "@finops/design-tokens";
+import { formatMoney, scaledMoney } from "@finops/api-client";
 import type { ReadableView, RuleWords } from "@finops/api-client";
+import Animated, {
+  FadeIn,
+  FadeOut,
+  LinearTransition,
+} from "react-native-reanimated";
 
 import {
   Badge,
@@ -22,7 +29,10 @@ import {
   SearchField,
   Spinner,
 } from "./atoms";
-import { EmptyState, ErrorState, RowSkeleton } from "./molecules";
+import { EmptyState, ErrorState, IconChip, RowSkeleton } from "./molecules";
+import { PressableScale, useReducedMotion } from "./motion";
+import { SuccessMark } from "./success-mark";
+import { Symbol } from "./native/symbol";
 import { useTheme } from "./theme";
 
 export function PageHeader({
@@ -64,9 +74,18 @@ export function CardShell({
   title,
   subtitle,
   aside,
+  icon,
   children,
   style,
+  onPress,
+  pressLabel,
 }: {
+  /** Opens what the card sums up: the heading becomes the button. */
+  onPress?: () => void;
+  /** Its spoken name, e.g. "View invoices". */
+  pressLabel?: string;
+  /** The section's picture, beside its title. */
+  icon?: IconName;
   title?: string;
   subtitle?: string;
   aside?: React.ReactNode;
@@ -74,34 +93,52 @@ export function CardShell({
   style?: StyleProp<ViewStyle>;
 }): React.JSX.Element {
   const { colors } = useTheme();
+  const heading = (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: icon && !subtitle ? "center" : "flex-start",
+        gap: icon ? 12 : 0,
+      }}
+    >
+      {icon ? <IconChip icon={icon} size="sm" /> : null}
+      <View style={{ flex: 1, minWidth: 0 }}>
+        {title ? (
+          <NText variant="headingSm" color={colors.textPrimary}>
+            {title}
+          </NText>
+        ) : null}
+        {subtitle ? (
+          <NText
+            variant="caption"
+            color={colors.textTertiary}
+            style={{ marginTop: 2 }}
+          >
+            {subtitle}
+          </NText>
+        ) : null}
+      </View>
+      {aside}
+      {onPress ? (
+        <Symbol name="chevron" size={18} color={colors.textTertiary} />
+      ) : null}
+    </View>
+  );
   return (
     <Card style={style}>
       {title || aside ? (
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "flex-start",
-            marginBottom: 10,
-          }}
-        >
-          <View style={{ flex: 1, minWidth: 0 }}>
-            {title ? (
-              <NText variant="headingSm" color={colors.textPrimary}>
-                {title}
-              </NText>
-            ) : null}
-            {subtitle ? (
-              <NText
-                variant="caption"
-                color={colors.textTertiary}
-                style={{ marginTop: 2 }}
-              >
-                {subtitle}
-              </NText>
-            ) : null}
-          </View>
-          {aside}
-        </View>
+        onPress ? (
+          <PressableScale
+            accessibilityRole="button"
+            accessibilityLabel={pressLabel ?? title}
+            onPress={onPress}
+            style={{ marginBottom: 10, minHeight: 44 }}
+          >
+            {heading}
+          </PressableScale>
+        ) : (
+          <View style={{ marginBottom: 10 }}>{heading}</View>
+        )
       ) : null}
       {children}
     </Card>
@@ -124,9 +161,12 @@ export function DataCard({
   onRetry,
   empty,
   footer,
+  icon,
   children,
   style,
 }: {
+  /** The section's picture; its empty state shows it too. */
+  icon?: IconName;
   title?: string;
   subtitle?: string;
   aside?: React.ReactNode;
@@ -134,7 +174,12 @@ export function DataCard({
   loading?: boolean;
   error?: { message: string } | null;
   onRetry?: () => void;
-  empty?: { title: string; body?: string; action?: React.ReactNode } | null;
+  empty?: {
+    title: string;
+    body?: string;
+    icon?: IconName;
+    action?: React.ReactNode;
+  } | null;
   footer?: React.ReactNode;
   children: React.ReactNode;
   style?: StyleProp<ViewStyle>;
@@ -160,7 +205,7 @@ export function DataCard({
   } else if (count === 0) {
     body = (
       <EmptyState
-        icon="inbox"
+        icon={empty?.icon ?? icon}
         title={empty?.title ?? "Nothing here yet"}
         body={empty?.body}
         action={empty?.action}
@@ -168,7 +213,13 @@ export function DataCard({
     );
   }
   return (
-    <CardShell title={title} subtitle={subtitle} aside={aside} style={style}>
+    <CardShell
+      title={title}
+      subtitle={subtitle}
+      aside={aside}
+      icon={icon}
+      style={style}
+    >
       {filter ? (
         <View style={{ marginBottom: 8 }}>
           <SearchField
@@ -184,64 +235,105 @@ export function DataCard({
   );
 }
 
-/** Figma cash-flow bar chart — paired in/out columns scaled with bigint
- * ratios (no float on money). */
+export interface CashFlowRow {
+  key: string;
+  /** The month in words, as shown. */
+  month: string;
+  /** Exact amounts, which only size the bars. */
+  inflow: string;
+  outflow: string;
+  /** The amounts as shown and as read aloud. */
+  inflowText: string;
+  outflowText: string;
+}
+
+/** Share of the longest bar in thousandths, by bigint division: money is never
+ * a binary float. Only a bar's length comes from it. */
+function barShare(value: string, longest: bigint): number {
+  const scaled = scaledMoney(value);
+  if (longest <= 0n || scaled <= 0n) return 0;
+  return Number((scaled * 1000n) / longest);
+}
+
+/** Cash in and cash out by month as two bars each. Direction is carried by the
+ * words and by solid against outlined bars, never by colour alone; each month is
+ * one spoken line with both values. Static: money never animates. */
 export function CashFlowCard({
-  title = "Cash flow",
+  title = "Cash in and out",
   subtitle,
-  series,
+  rows,
 }: {
   title?: string;
   subtitle?: string;
-  series: Array<[inflow: string, outflow: string]>;
+  rows: CashFlowRow[];
 }): React.JSX.Element {
   const { colors } = useTheme();
-  const maxScaled = series.reduce((acc, [inn, out]) => {
-    const a = scaledMoney(inn);
-    const b = scaledMoney(out);
-    return acc > (a > b ? a : b) ? acc : a > b ? a : b;
+  const longest = rows.reduce((max, row) => {
+    for (const value of [row.inflow, row.outflow]) {
+      const scaled = scaledMoney(value);
+      if (scaled > max) max = scaled;
+    }
+    return max;
   }, 0n);
-  const heightFor = (value: string): number => {
-    if (maxScaled === 0n) return 4;
-    const scaled = scaledMoney(value);
-    const pct = Number((scaled * 1000n) / maxScaled) / 10;
-    return Math.max(4, Math.round((pct / 100) * 96));
-  };
+  const solid = { backgroundColor: colors.accentDefault };
+  const outlined = { borderWidth: 1.5, borderColor: colors.textSecondary };
+  const bar = (value: string, look: ViewStyle) => (
+    <View style={styles.flowTrack}>
+      <View
+        style={[
+          styles.flowBar,
+          look,
+          { width: `${barShare(value, longest) / 10}%` },
+        ]}
+      />
+    </View>
+  );
   return (
-    <CardShell title={title} subtitle={subtitle}>
-      {series.length === 0 ? (
-        <EmptyState
-          title="No cash-flow data"
-          body="Postings render here once the ledger has activity."
-        />
-      ) : (
-        <View style={styles.chart}>
-          {series.map(([inn, out], i) => (
-            <View key={i} style={styles.chartCol}>
-              <View
-                style={{ flexDirection: "row", alignItems: "flex-end", gap: 2 }}
+    <CardShell title={title} subtitle={subtitle} icon="chart">
+      <View style={styles.flowLegend}>
+        {(
+          [
+            ["Cash in", solid],
+            ["Cash out", outlined],
+          ] as const
+        ).map(([label, look]) => (
+          <View key={label} style={styles.flowKey}>
+            <View style={[styles.flowSwatch, look]} />
+            <NText variant="small" color={colors.textSecondary}>
+              {label}
+            </NText>
+          </View>
+        ))}
+      </View>
+      {rows.map((row) => (
+        <View
+          key={row.key}
+          accessible
+          accessibilityLabel={`${row.month}: cash in ${row.inflowText}, cash out ${row.outflowText}`}
+          style={styles.flowMonth}
+        >
+          <NText variant="label" color={colors.textPrimary}>
+            {row.month}
+          </NText>
+          {(
+            [
+              ["In", row.inflow, row.inflowText, solid],
+              ["Out", row.outflow, row.outflowText, outlined],
+            ] as const
+          ).map(([way, value, text, look]) => (
+            <View key={way} style={styles.flowLine}>
+              {bar(value, look)}
+              <NText
+                variant="caption"
+                color={colors.textSecondary}
+                style={styles.flowValue}
               >
-                <View
-                  style={{
-                    width: 7,
-                    height: heightFor(inn),
-                    borderRadius: 3,
-                    backgroundColor: colors.accentDefault,
-                  }}
-                />
-                <View
-                  style={{
-                    width: 7,
-                    height: heightFor(out),
-                    borderRadius: 3,
-                    backgroundColor: colors.borderStrong,
-                  }}
-                />
-              </View>
+                {`${way} ${text}`}
+              </NText>
             </View>
           ))}
         </View>
-      )}
+      ))}
     </CardShell>
   );
 }
@@ -259,17 +351,22 @@ export function FinancialReport({
   sections,
   totals,
   loading = false,
+  currency = null,
+  icon,
 }: {
+  icon?: IconName;
   title: string;
   subtitle?: string;
   columns: string[];
   sections: Array<{ name: string; rows: ReportRow[]; total?: string[] }>;
   totals?: string[];
   loading?: boolean;
+  /** The books' currency, for every amount in the report. */
+  currency?: string | null;
 }): React.JSX.Element {
   const { colors } = useTheme();
   return (
-    <CardShell title={title} subtitle={subtitle}>
+    <CardShell title={title} subtitle={subtitle} icon={icon}>
       {loading ? (
         <Spinner />
       ) : (
@@ -323,7 +420,7 @@ export function FinancialReport({
                       adjustsFontSizeToFit
                       minimumFontScale={0.72}
                     >
-                      {displayMoney(a)}
+                      {formatMoney(a, currency)}
                     </NText>
                   ))}
                 </View>
@@ -352,7 +449,7 @@ export function FinancialReport({
                       adjustsFontSizeToFit
                       minimumFontScale={0.72}
                     >
-                      {displayMoney(a)}
+                      {formatMoney(a, currency)}
                     </NText>
                   ))}
                 </View>
@@ -387,7 +484,7 @@ export function FinancialReport({
                   adjustsFontSizeToFit
                   minimumFontScale={0.72}
                 >
-                  {displayMoney(a)}
+                  {formatMoney(a, currency)}
                 </NText>
               ))}
             </View>
@@ -434,24 +531,43 @@ export function CopilotMessage({
   );
 }
 
+/** The leading mark of a tool row: a small spinner while it runs, a drawn check
+ * once it is done. With reduced motion the spinner is a still clock. */
+function ToolStateMark({ done }: { done: boolean }): React.JSX.Element {
+  const { colors } = useTheme();
+  const reduced = useReducedMotion();
+  return (
+    <View style={styles.toolMark}>
+      {done ? (
+        <SuccessMark size={18} ring={false} />
+      ) : reduced ? (
+        <NIcon name="clock" size={15} color={colors.textSecondary} />
+      ) : (
+        <ActivityIndicator size="small" color={colors.textSecondary} />
+      )}
+    </View>
+  );
+}
+
 export function CopilotToolCard({
   name,
   status,
   meta,
-  icon = "sparkles",
 }: {
   name: string;
   status: { label: string; tone: "success" | "info" | "neutral" };
   meta?: string;
+  /** Kept for callers that pass one; the mark now follows the status. */
   icon?: IconName;
 }): React.JSX.Element {
   const { colors } = useTheme();
+  const done = status.tone === "success";
   return (
     <View
       style={[styles.toolCard, { backgroundColor: colors.surfaceSecondary }]}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <NIcon name={icon} size={15} color={colors.accentStrong} />
+        <ToolStateMark done={done} />
         <NText
           variant="smallMedium"
           color={colors.textPrimary}
@@ -475,11 +591,14 @@ export function CopilotToolCard({
   );
 }
 
+export type ApprovalDecision = "approved" | "rejected";
+
 export function CopilotApprovalCard({
   title,
   detail,
   approving,
   rejecting,
+  decided,
   onApprove,
   onReject,
 }: {
@@ -487,27 +606,55 @@ export function CopilotApprovalCard({
   detail?: string;
   approving?: boolean;
   rejecting?: boolean;
+  /** The decision was recorded: the clock becomes a check or a cross, the
+   * border settles to neutral, and the actions give way to one outcome line.
+   * Rejecting is a calm change of state, never a bounce. */
+  decided?: ApprovalDecision;
   onApprove?: () => void;
   onReject?: () => void;
 }): React.JSX.Element {
   const { colors } = useTheme();
+  const reduced = useReducedMotion();
+  const approved = decided === "approved";
+  const collapse = LinearTransition.springify()
+    .stiffness(motion.spring.snappy.stiffness)
+    .damping(motion.spring.snappy.damping);
   return (
-    <View
+    <Animated.View
+      layout={reduced ? undefined : collapse}
       style={[
         styles.approval,
-        {
-          backgroundColor: colors.warningSubtle,
-          borderColor: colors.warningDefault,
-        },
+        decided
+          ? {
+              backgroundColor: colors.surfaceSecondary,
+              borderColor: approved
+                ? colors.positiveDefault
+                : colors.borderStrong,
+            }
+          : {
+              backgroundColor: colors.warningSubtle,
+              borderColor: colors.warningDefault,
+            },
       ]}
     >
-      <NText
-        variant="caption"
-        color={colors.warningDefault}
-        style={{ textTransform: "uppercase" }}
-      >
-        Approval required
-      </NText>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        {decided ? (
+          approved ? (
+            <SuccessMark size={20} ring={false} />
+          ) : (
+            <NIcon name="close" size={16} color={colors.textSecondary} />
+          )
+        ) : (
+          <NIcon name="clock" size={16} color={colors.warningDefault} />
+        )}
+        <NText
+          variant="caption"
+          color={decided ? colors.textSecondary : colors.warningDefault}
+          style={{ textTransform: "uppercase" }}
+        >
+          {decided ? (approved ? "Approved" : "Rejected") : "Approval required"}
+        </NText>
+      </View>
       <NText
         variant="headingSm"
         color={colors.textPrimary}
@@ -515,35 +662,57 @@ export function CopilotApprovalCard({
       >
         {title}
       </NText>
-      {detail ? (
-        <NText
-          variant="small"
-          color={colors.textSecondary}
-          style={{ marginTop: 3 }}
+      {decided ? (
+        <Animated.View
+          entering={FadeIn.duration(150)}
+          accessibilityLiveRegion="polite"
         >
-          {detail}
-        </NText>
-      ) : null}
-      <View style={{ flexDirection: "row", gap: 10, marginTop: 12 }}>
-        <Button
-          size="sm"
-          onPress={onApprove}
-          loading={approving}
-          disabled={rejecting}
-        >
-          Approve
-        </Button>
-        <Button
-          size="sm"
-          variant="secondary"
-          onPress={onReject}
-          loading={rejecting}
-          disabled={approving}
-        >
-          Reject
-        </Button>
-      </View>
-    </View>
+          <NText
+            variant="small"
+            color={colors.textSecondary}
+            style={{ marginTop: 3 }}
+          >
+            {approved
+              ? "You approved this. It runs under the workspace policy."
+              : "You rejected this. Nothing was changed."}
+          </NText>
+        </Animated.View>
+      ) : (
+        <>
+          {detail ? (
+            <NText
+              variant="small"
+              color={colors.textSecondary}
+              style={{ marginTop: 3 }}
+            >
+              {detail}
+            </NText>
+          ) : null}
+          <Animated.View
+            exiting={FadeOut.duration(120)}
+            style={{ flexDirection: "row", gap: 10, marginTop: 12 }}
+          >
+            <Button
+              size="sm"
+              onPress={onApprove}
+              loading={approving}
+              disabled={rejecting}
+            >
+              Approve
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onPress={onReject}
+              loading={rejecting}
+              disabled={approving}
+            >
+              Reject
+            </Button>
+          </Animated.View>
+        </>
+      )}
+    </Animated.View>
   );
 }
 
@@ -553,12 +722,6 @@ const TAX_ROLE_WORDS = {
   TAX_PAYABLE: "Tax payable account",
   TAX_RECEIVABLE: "Tax receivable account",
 } as const;
-
-/** An amount exactly as the server wrote it, then the currency code. It is
- * never parsed, rounded or grouped: the digits on screen are the digits sent. */
-function exactMoney(value: string, currency: string | null): string {
-  return currency ? `${value} ${currency}` : value;
-}
 
 function stringifyPayload(value: unknown): string | null {
   if (value === undefined || value === null) return null;
@@ -720,11 +883,11 @@ export function ReadableChange({
         <View style={{ gap: 4 }}>
           <ReadableAmountRow
             label="Before tax"
-            value={exactMoney(tax.net, currency)}
+            value={formatMoney(tax.net, currency)}
           />
           <ReadableAmountRow
             label="Tax"
-            value={exactMoney(tax.tax, currency)}
+            value={formatMoney(tax.tax, currency)}
           />
           {tax.by_code.map((entry) => (
             <ReadableAmountRow
@@ -733,20 +896,20 @@ export function ReadableChange({
               label={
                 entry.rate ? `${entry.code} at ${entry.rate}%` : entry.code
               }
-              value={exactMoney(entry.tax, currency)}
+              value={formatMoney(entry.tax, currency)}
             />
           ))}
           <ReadableAmountRow
             strong
             label="Total"
-            value={exactMoney(tax.total, currency)}
+            value={formatMoney(tax.total, currency)}
           />
         </View>
       ) : change.amount !== null ? (
         <ReadableAmountRow
           strong
           label="Total"
-          value={exactMoney(change.amount, currency)}
+          value={formatMoney(change.amount, currency)}
         />
       ) : null}
 
@@ -813,12 +976,12 @@ export function ReadableChange({
               <ReadableAmountRow
                 small
                 label={`Debit ${unit}`.trim()}
-                value={line.debit}
+                value={formatMoney(line.debit, currency)}
               />
               <ReadableAmountRow
                 small
                 label={`Credit ${unit}`.trim()}
-                value={line.credit}
+                value={formatMoney(line.credit, currency)}
               />
             </View>
           ))}
@@ -830,12 +993,12 @@ export function ReadableChange({
           <ReadableAmountRow
             strong
             label={`Total debit ${unit}`.trim()}
-            value={accounts.total_debit}
+            value={formatMoney(accounts.total_debit, currency)}
           />
           <ReadableAmountRow
             strong
             label={`Total credit ${unit}`.trim()}
-            value={accounts.total_credit}
+            value={formatMoney(accounts.total_credit, currency)}
           />
         </ReadableBlock>
       ) : null}
@@ -860,7 +1023,7 @@ export function ReadableChange({
               <ReadableAmountRow
                 small
                 label="Unit price"
-                value={exactMoney(line.unit_price, currency)}
+                value={formatMoney(line.unit_price, currency)}
               />
               {line.tax_code ? (
                 <NText variant="small" color={colors.textTertiary}>
@@ -919,7 +1082,7 @@ export function CopilotComposer({
   attaching = false,
   sending = false,
   disabled = false,
-  placeholder = "Ask LedgerMind…",
+  placeholder = "Message Copilot…",
   prompts,
   onPrompt,
 }: {
@@ -951,6 +1114,8 @@ export function CopilotComposer({
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
+          // A suggestion sends on the first tap, keyboard up or not.
+          keyboardShouldPersistTaps="handled"
           style={{ marginBottom: 8 }}
         >
           <View style={{ flexDirection: "row", gap: 6 }}>
@@ -963,7 +1128,7 @@ export function CopilotComposer({
                   alignItems: "center",
                   gap: 5,
                   height: 28,
-                  borderRadius: 999,
+                  borderRadius: radius.full,
                   paddingHorizontal: 10,
                   backgroundColor: colors.surfaceSecondary,
                 }}
@@ -1047,17 +1212,17 @@ const styles = StyleSheet.create({
     paddingLeft: 12,
   },
   readableCode: {
-    borderRadius: 8,
+    borderRadius: radius.sm,
     padding: 12,
   },
-  chart: {
-    flexDirection: "row",
-    alignItems: "flex-end",
-    justifyContent: "space-between",
-    height: 100,
-    paddingTop: 8,
-  },
-  chartCol: { flex: 1, alignItems: "center" },
+  flowLegend: { flexDirection: "row", gap: 16, marginBottom: 8 },
+  flowKey: { flexDirection: "row", alignItems: "center", gap: 6 },
+  flowSwatch: { width: 12, height: 12, borderRadius: 3 },
+  flowMonth: { paddingVertical: 6, gap: 3 },
+  flowLine: { flexDirection: "row", alignItems: "center", gap: 8 },
+  flowTrack: { flex: 1, height: 8 },
+  flowBar: { height: 8, borderRadius: 3 },
+  flowValue: { minWidth: 148, textAlign: "right" },
   reportHead: {
     flexDirection: "row",
     alignItems: "center",
@@ -1072,23 +1237,29 @@ const styles = StyleSheet.create({
   },
   bubble: {
     maxWidth: "88%",
-    borderRadius: 16,
+    borderRadius: radius.md,
     paddingHorizontal: 12,
     paddingVertical: 8,
   },
+  toolMark: {
+    width: 18,
+    height: 18,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   toolCard: {
-    borderRadius: 14,
+    borderRadius: radius.card,
     padding: 10,
     marginVertical: 4,
   },
   approval: {
-    borderRadius: 16,
+    borderRadius: radius.card,
     borderWidth: 1,
     padding: 14,
     marginVertical: 6,
   },
   composer: {
-    borderRadius: 16,
+    borderRadius: radius.control,
     borderWidth: 1,
     padding: 10,
   },

@@ -105,6 +105,12 @@ async function choose(label: string, option: string) {
   return user;
 }
 
+/** The report is picked from its tile. */
+async function chooseReport(name: string) {
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("radio", { name }));
+}
+
 it("sends the period to the statement and shows it in the subtitle", async () => {
   mount();
   expect(await screen.findByRole("table", { name: "Profit and loss" })).toBeInTheDocument();
@@ -112,8 +118,8 @@ it("sends the period to the statement and shows it in the subtitle", async () =>
   expect(lastCall("income_statement").searchParams.get("start")).toBe("2026-11-01");
   expect(lastCall("income_statement").searchParams.get("end")).toBe("2026-11-30");
   // Money is rendered exactly as returned.
-  expect(screen.getAllByText("-1200.0500")).toHaveLength(2);
-  expect(screen.getByText("900.0500")).toBeInTheDocument();
+  expect(screen.getAllByText("-1,200.05")).toHaveLength(2);
+  expect(screen.getByText("900.05")).toBeInTheDocument();
   // The book selector is gone: nothing can scope these reads to a book.
   expect(screen.queryByLabelText("Book")).not.toBeInTheDocument();
 });
@@ -164,7 +170,7 @@ it("sends the as-at date to the balance sheet", async () => {
       balanced: true,
     });
   mount();
-  await choose("Report", "Balance sheet");
+  await chooseReport("Balance sheet");
   await screen.findByRole("table", { name: "Balance sheet" });
   expect(screen.getByText("As at 18 Nov 2026")).toBeInTheDocument();
   expect(lastCall("balance_sheet").searchParams.get("as_of")).toBe("2026-11-18");
@@ -213,11 +219,11 @@ it("shows receivables aging by bucket with party names and the server totals", a
       next_cursor: null,
     });
   mount();
-  await choose("Report", "Receivables aging");
-  const table = await screen.findByRole("table", { name: "Receivables aging" });
+  await chooseReport("Invoice aging");
+  const table = await screen.findByRole("table", { name: "Invoice aging" });
   expect(within(table).getByText("Acme Pty Ltd")).toBeInTheDocument();
   expect(within(table).getByText("INV-001")).toBeInTheDocument();
-  expect(within(table).getAllByText("1000.0000")).toHaveLength(2);
+  expect(within(table).getAllByText("A$1,000.00")).toHaveLength(2);
   for (const heading of ["Current", "1-30", "31-60", "61-90", "91+"]) {
     expect(within(table).getByRole("columnheader", { name: heading })).toBeInTheDocument();
   }
@@ -239,7 +245,7 @@ it("asks for payables aging from the payables read", async () => {
     });
   handlers[`${READS}/commercial/search_parties`] = () => ok({ items: [], next_cursor: null });
   mount();
-  await choose("Report", "Payables aging");
+  await chooseReport("Bill aging");
   expect(await screen.findByText("No outstanding supplier bills")).toBeInTheDocument();
   expect(specOf(lastCall("ap_aging")).as_of).toBe("2026-11-18");
 });
@@ -280,7 +286,7 @@ it("loads a customer statement for the chosen customer and period", async () => 
       page: { has_more: false, next_cursor: null },
     });
   mount();
-  await choose("Report", "Customer statement");
+  await chooseReport("Customer statement");
   expect(screen.getByText("No customer selected")).toBeInTheDocument();
   expect(callsTo("customer_statement")).toHaveLength(0);
 
@@ -291,7 +297,7 @@ it("loads a customer statement for the chosen customer and period", async () => 
   const table = await screen.findByRole("table", { name: "Customer statement" });
   expect(within(table).getByText("INV-77")).toBeInTheDocument();
   expect(within(table).getByText("Closing balance")).toBeInTheDocument();
-  expect(within(table).getAllByText("330.0000")).toHaveLength(2);
+  expect(within(table).getAllByText("A$330.00")).toHaveLength(2);
   expect(screen.getByText("Birch Co, 1 Nov 2026 to 30 Nov 2026")).toBeInTheDocument();
   expect(specOf(lastCall("customer_statement"))).toMatchObject({
     party_id: "party-2",
@@ -321,7 +327,7 @@ it("searches vendors for a vendor statement and clears the party when the report
       page: { has_more: false, next_cursor: null },
     });
   mount();
-  await choose("Report", "Vendor statement");
+  await chooseReport("Vendor statement");
   const user = userEvent.setup({ advanceTimers: () => {} });
   await user.click(screen.getByRole("combobox", { name: "Vendor" }));
   await user.click(await screen.findByText("Fenwick Supplies"));
@@ -330,7 +336,7 @@ it("searches vendors for a vendor statement and clears the party when the report
     "VENDOR",
   );
 
-  await choose("Report", "Customer statement");
+  await chooseReport("Customer statement");
   expect(screen.getByText("No customer selected")).toBeInTheDocument();
 });
 
@@ -392,7 +398,7 @@ it("shows the no-access message for the spec reads too", async () => {
   handlers[`${READS}/commercial/search_parties`] = () => ok({ items: [], next_cursor: null });
   handlers[`${READS}/reporting/ar_aging`] = () => forbidden();
   mount();
-  await choose("Report", "Receivables aging");
+  await chooseReport("Invoice aging");
   expect(await screen.findByText("You don't have access to this report.")).toBeInTheDocument();
 });
 
@@ -474,9 +480,9 @@ it("compares the control accounts for the primary book", async () => {
       gaps: [],
     });
   mount();
-  await choose("Report", "Control tie-out");
-  const table = await screen.findByRole("table", { name: "Control tie-out" });
-  expect(within(table).getByText("Receivables")).toBeInTheDocument();
+  await chooseReport("Reconciliation report");
+  const table = await screen.findByRole("table", { name: "Reconciliation report" });
+  expect(within(table).getByText("Invoices")).toBeInTheDocument();
   expect(within(table).getByText("Ties out")).toBeInTheDocument();
   expect(specOf(lastCall("control_tie_out"))).toMatchObject({
     as_of: "2026-11-18",

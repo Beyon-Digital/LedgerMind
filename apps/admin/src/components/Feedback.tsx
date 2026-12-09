@@ -37,11 +37,14 @@ interface EmptyBlockProps {
   title: string;
   description?: string;
   action?: ReactNode;
+  icon?: ReactNode;
 }
 
 /** One sentence and at most one action. */
-export function EmptyBlock({ title, description, action }: EmptyBlockProps) {
-  return <EmptyState title={title} description={description} actions={action} isCompact />;
+export function EmptyBlock({ title, description, action, icon }: EmptyBlockProps) {
+  return (
+    <EmptyState title={title} description={description} actions={action} icon={icon} isCompact />
+  );
 }
 
 export function PanelSkeleton({ lines = 3 }: { lines?: number }) {

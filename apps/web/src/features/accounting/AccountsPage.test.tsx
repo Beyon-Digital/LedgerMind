@@ -71,7 +71,7 @@ describe("AccountsPage", () => {
     );
     expect(within(cash!).getByText("1000 Operating cash")).toBeTruthy();
     expect(within(cash!).getByText("Asset")).toBeTruthy();
-    expect(within(cash!).getByText("1250.0000")).toBeTruthy();
+    expect(within(cash!).getByText("1,250.00")).toBeTruthy();
     expect(within(cash!).queryByText("Active")).toBeNull();
     expect(within(cash!).queryByText("Inactive")).toBeNull();
     expect(within(loan!).getByText("Inactive")).toBeTruthy();

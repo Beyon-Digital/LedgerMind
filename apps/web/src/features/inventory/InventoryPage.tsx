@@ -6,10 +6,17 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeftRight, Gauge, PackagePlus, Warehouse } from "lucide-react";
+import { ArrowLeftRight, Gauge, PackagePlus, Warehouse } from "@finops/ui/icons";
 
 import { Badge, Select } from "@finops/ui";
-import { Disclosure, EmptyState, EntityPicker, Field } from "@finops/ui/primitives";
+import {
+  ChoiceTiles,
+  Disclosure,
+  EmptyState,
+  EntityPicker,
+  Field,
+  type ChoiceOption,
+} from "@finops/ui/primitives";
 import { HeaderAction, HeaderOverflow } from "../../app/HeaderAction";
 import { stale, workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
@@ -17,10 +24,8 @@ import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import {
   BookScopeSelect,
   FactGrid,
-  ScopeTabs,
   TableCard,
   Workbench,
-  displayMoney,
   fmtDate,
   statusTone,
   titleCase,
@@ -42,16 +47,28 @@ import {
 import { ItemsList, itemPath } from "./ItemsList";
 import { itemName, searchItemChoices, useItemNames, type ItemChoice } from "./items";
 import { MoveStockDialog } from "./MoveStockDialog";
+import { MovementKind } from "./MovementKind";
 import { MovementNotice } from "./MovementParts";
 import { ReceiveStockDialog } from "./ReceiveStockDialog";
 import { TransfersInTransit } from "./TransfersInTransit";
 import { TURNAROUND_PATH } from "./TurnaroundPage";
 import { WAREHOUSES_PATH, useWarehouseNames, warehouseName } from "./warehouses";
+import { useBaseCurrency } from "../../lib/base-currency";
+import { formatAmount } from "@finops/api-client";
 
 type InvTab = "items" | "balances" | "movements" | "reservations" | "transfers";
 
+const VIEWS: ReadonlyArray<ChoiceOption<InvTab>> = [
+  { value: "items", label: "Items", icon: "package" },
+  { value: "balances", label: "Balances", icon: "inventory" },
+  { value: "movements", label: "Movements", icon: "refresh" },
+  { value: "reservations", label: "Reservations", icon: "shield" },
+  { value: "transfers", label: "Transfers", icon: "send" },
+];
+
 export function InventoryPage(): React.JSX.Element {
   const tenant = useActiveTenant();
+  const base = useBaseCurrency();
   const scope = useBookScope();
   const [tab, setTab] = useState<InvTab>("items");
   const [item, setItem] = useState<ItemChoice | null>(null);
@@ -107,7 +124,7 @@ export function InventoryPage(): React.JSX.Element {
 
   return (
     <Workbench
-      title="Stock and costs"
+      title="Stock"
       actions={
         <>
           <HeaderOverflow
@@ -128,16 +145,13 @@ export function InventoryPage(): React.JSX.Element {
       scope={
         <>
           <BookScopeSelect scope={scope} />
-          <ScopeTabs<InvTab>
+          <ChoiceTiles<InvTab>
+            layout="bar"
+            label="Stock view"
             value={tab}
             onChange={setTab}
-            options={[
-              { value: "items", label: "Items" },
-              { value: "balances", label: "Balances" },
-              { value: "movements", label: "Movements" },
-              { value: "reservations", label: "Reservations" },
-              { value: "transfers", label: "Transfers" },
-            ]}
+            options={VIEWS}
+            className="w-full"
           />
         </>
       }
@@ -175,6 +189,7 @@ export function InventoryPage(): React.JSX.Element {
       ) : null}
       {tab === "balances" ? (
         <TableCard<StockBalanceRow>
+          icon="inventory"
           title="On hand"
           columns={[
             { label: "Item", width: "2fr", render: (b) => itemName(names, b.item_id) },
@@ -189,13 +204,13 @@ export function InventoryPage(): React.JSX.Element {
               label: "Unit cost",
               width: "120px",
               align: "right",
-              render: (b) => displayMoney(b.unit_cost),
+              render: (b) => formatAmount(b.unit_cost, base),
             },
             {
               label: "Value",
               width: "130px",
               align: "right",
-              render: (b) => displayMoney(b.value),
+              render: (b) => formatAmount(b.value, base),
             },
           ]}
           rows={balances.data?.items ?? []}
@@ -207,13 +222,16 @@ export function InventoryPage(): React.JSX.Element {
           emptyTitle="No stock balances"
         />
       ) : null}
-      {tab === "movements" && itemId == null ? <EmptyState message="Choose an item." /> : null}
+      {tab === "movements" && itemId == null ? (
+        <EmptyState icon="search" message="Choose an item." />
+      ) : null}
       {tab === "movements" && itemId != null ? (
         <TableCard<StockMovementRow>
+          icon="refresh"
           title="Movements"
           columns={[
             { label: "Date", width: "110px", render: (m) => fmtDate(m.accounting_date) },
-            { label: "Kind", width: "130px", render: (m) => titleCase(m.kind) },
+            { label: "Kind", width: "190px", render: (m) => <MovementKind kind={m.kind} /> },
             {
               label: "Warehouse",
               width: "140px",
@@ -225,7 +243,7 @@ export function InventoryPage(): React.JSX.Element {
               label: "Value change",
               width: "130px",
               align: "right",
-              render: (m) => displayMoney(m.value_delta),
+              render: (m) => formatAmount(m.value_delta, base),
             },
           ]}
           rows={movements.data?.items ?? []}
@@ -238,6 +256,7 @@ export function InventoryPage(): React.JSX.Element {
       ) : null}
       {tab === "reservations" ? (
         <TableCard<ReservationRow>
+          icon="shield"
           title="Reservations"
           columns={[
             { label: "Item", width: "2fr", render: (r) => itemName(names, r.item_id) },
@@ -283,6 +302,7 @@ export function InventoryPage(): React.JSX.Element {
       ) : null}
       {tab === "transfers" ? (
         <TableCard<TransferRow>
+          icon="arrow"
           title="Transfers"
           columns={[
             { label: "Item", width: "2fr", render: (t) => itemName(names, t.item_id) },

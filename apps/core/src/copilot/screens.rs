@@ -4,8 +4,9 @@
 //! return) it points to the screen that does it, instead of describing a path
 //! from memory or inventing one.
 //!
-//! Paths are the web app's routes. `tests::every_path_is_a_unique_app_route`
-//! keeps the list well formed; the web app owns the routes themselves.
+//! Paths and names are the web app's menu (`apps/web/src/app/nav.ts`, ADR-0014).
+//! `tests::every_path_is_a_unique_app_route` keeps the list well formed; the
+//! web app owns the routes themselves.
 
 use serde_json::{json, Value};
 
@@ -35,41 +36,36 @@ const fn screen(
 }
 
 pub const SCREENS: &[Screen] = &[
+    // Home, Inbox and Copilot
     screen(
         "/app/home",
         "Home",
-        "See what needs attention, the books at a glance and recent postings",
+        "See what needs you, bank balances, invoices and bills, profit and loss and what is coming up",
         None,
     ),
     screen(
         "/app/tasks",
-        "Tasks",
-        "Review and decide what is waiting for a person",
+        "Inbox",
+        "Decide what needs you and review, correct or undo what was done for you",
         None,
     ),
     screen(
-        "/app/money",
-        "Money",
-        "Money coming in, money going out and cash at a glance",
+        "/app/ask",
+        "Copilot",
+        "Chat with the copilot",
         None,
     ),
-    screen("/app/ask", "Copilot", "Chat with the copilot", None),
     screen(
         "/app/ask/history",
         "Copilot history",
         "Reopen an earlier conversation",
         None,
     ),
-    screen(
-        "/app/ask/activity",
-        "AI activity",
-        "See what the copilot read, proposed and changed",
-        None,
-    ),
+    // Sales
     screen(
         "/app/money/incoming",
-        "Money in",
-        "Open invoices, what customers owe and what is overdue",
+        "Invoices",
+        "Sales invoices, what customers owe and what is overdue",
         Some("sme.ar_aging"),
     ),
     screen(
@@ -79,52 +75,89 @@ pub const SCREENS: &[Screen] = &[
         Some("ar.draft_invoice"),
     ),
     screen(
+        "/app/sales/quotes",
+        "Quotes",
+        "Quotes sent to customers and their status",
+        None,
+    ),
+    screen(
+        "/app/tools/sales",
+        "Sales orders",
+        "Sales orders and their status",
+        None,
+    ),
+    screen(
+        "/app/sales/payments",
+        "Payments received",
+        "Money received from customers",
+        None,
+    ),
+    screen(
         "/app/money/receipts/new",
-        "Record receipt",
+        "Receive payment",
         "Record a payment received from a customer",
         Some("sme.preview_record_receipt"),
     ),
     screen(
-        "/app/money/outgoing",
-        "Money out",
-        "Bills, payments and what is owed to suppliers",
-        Some("sme.ap_aging"),
+        "/app/sales/credit-notes",
+        "Credit notes",
+        "Credit notes given to customers",
+        None,
     ),
+    screen(
+        "/app/tools/projects",
+        "Projects",
+        "Projects with their costs and revenue",
+        None,
+    ),
+    // Purchases
     screen(
         "/app/money/bills",
         "Bills",
-        "Review supplier bills waiting to be approved",
+        "Supplier bills, their approval and what is overdue",
         Some("sme.bill_status"),
     ),
     screen(
         "/app/money/bills/new",
-        "Enter a bill",
+        "New bill",
         "Enter a supplier bill by hand",
         Some("ap.draft_bill"),
     ),
     screen(
-        "/app/money/documents/new",
-        "Add a document",
-        "Upload a bill, receipt or statement for the workspace",
+        "/app/tools/expenses",
+        "Expenses",
+        "Review expenses and expense claims",
         None,
     ),
     screen(
-        "/app/money/evidence",
-        "Documents",
-        "Browse documents added to the workspace",
-        Some("list_media"),
+        "/app/purchases/expenses/new",
+        "New expense",
+        "Record an expense that has already been paid",
+        None,
     ),
     screen(
-        "/app/money/bank",
-        "Bank activity",
-        "Open a bank account, import a statement and see bank lines",
-        Some("sme.unmatched_bank_items"),
+        "/app/tools/expense",
+        "New expense claim",
+        "Submit an expense claim with a receipt",
+        None,
     ),
     screen(
-        "/app/money/bank/match",
-        "Match bank lines",
-        "Match bank lines to invoices and bills",
-        Some("sme.preview_confirm_match"),
+        "/app/tools/purchases",
+        "Purchase orders",
+        "Purchase orders, receiving goods and matching bills",
+        None,
+    ),
+    screen(
+        "/app/purchases/payments",
+        "Payments made",
+        "Money paid to suppliers",
+        None,
+    ),
+    screen(
+        "/app/money/payments",
+        "Pay bills",
+        "Supplier payments in every stage, from prepared to settled",
+        Some("sme.payment_status"),
     ),
     screen(
         "/app/money/payments/prepare",
@@ -145,65 +178,49 @@ pub const SCREENS: &[Screen] = &[
         None,
     ),
     screen(
-        "/app/tools/expense",
-        "New expense",
-        "Submit an expense claim with a receipt",
+        "/app/purchases/vendor-credits",
+        "Vendor credits",
+        "Credits from suppliers",
         None,
     ),
     screen(
-        "/app/tools/expenses",
-        "Expenses",
-        "Review expense claims",
+        "/app/money/evidence",
+        "Documents",
+        "Browse documents added to the workspace",
+        Some("list_media"),
+    ),
+    screen(
+        "/app/money/documents/new",
+        "Upload document",
+        "Upload a bill, receipt or statement",
+        None,
+    ),
+    // Banking
+    screen(
+        "/app/money/bank",
+        "Bank accounts",
+        "Open a bank account, import a statement and see balances",
         None,
     ),
     screen(
-        "/app/tools/payments",
-        "Payments",
-        "Payments in every stage, from prepared to settled",
-        Some("sme.payment_status"),
+        "/app/money/bank/review",
+        "To review",
+        "Categorise or match bank lines that await review",
+        Some("sme.unmatched_bank_items"),
     ),
     screen(
-        "/app/tools/accounting",
-        "Accounting",
-        "The chart of accounts, balances and account activity",
-        Some("list_accounts"),
-    ),
-    screen(
-        "/app/tools/journal",
-        "Journal",
-        "Postings and manual journal entries",
-        Some("submit_journal_entry"),
-    ),
-    screen(
-        "/app/tools/reports",
-        "Reports",
-        "Trial balance, income statement, balance sheet and ledgers",
-        Some("income_statement"),
-    ),
-    screen(
-        "/app/tools/close",
-        "Close the month",
-        "Close periods and fiscal years",
+        "/app/money/bank?view=reconcile",
+        "Reconcile",
+        "Reconcile a bank account to its statement",
         None,
     ),
     screen(
-        "/app/tools/tax",
-        "Tax & rules",
-        "Prepare GST returns, set up tax registrations and rule packs",
-        Some("tax_report"),
+        "/app/money/bank/match",
+        "Match bank lines",
+        "Match bank lines to invoices and bills",
+        Some("sme.preview_confirm_match"),
     ),
-    screen(
-        "/app/tools/customers",
-        "Customers",
-        "Customers and what each owes",
-        Some("sme.customer_statement"),
-    ),
-    screen(
-        "/app/tools/vendors",
-        "Vendors",
-        "Suppliers and what each is owed",
-        Some("sme.vendor_statement"),
-    ),
+    // Items
     screen(
         "/app/tools/items",
         "Items",
@@ -211,20 +228,8 @@ pub const SCREENS: &[Screen] = &[
         None,
     ),
     screen(
-        "/app/tools/sales",
-        "Sales orders",
-        "Sales orders and their status",
-        None,
-    ),
-    screen(
-        "/app/tools/purchases",
-        "Purchase orders",
-        "Purchase orders, receiving goods and matching bills",
-        None,
-    ),
-    screen(
         "/app/tools/inventory",
-        "Inventory",
+        "Stock",
         "Stock on hand, valuation and movements",
         None,
     ),
@@ -240,46 +245,128 @@ pub const SCREENS: &[Screen] = &[
         "How fast stock sells, by item and warehouse",
         None,
     ),
+    // Reports
     screen(
-        "/app/tools/projects",
-        "Projects",
-        "Projects with their costs and revenue",
-        None,
-    ),
-    screen(
-        "/app/tools/assets",
-        "Assets",
-        "Fixed assets, leases and prepaid schedules",
-        None,
+        "/app/tools/reports",
+        "Reports",
+        "Trial balance, income statement, balance sheet and ledgers",
+        Some("income_statement"),
     ),
     screen(
         "/app/tools/treasury",
-        "Treasury",
+        "Cash flow forecast",
         "Cash positions, forecasts and bank connections",
         Some("sme.cash_movement"),
     ),
     screen(
         "/app/tools/group",
-        "Group",
+        "Group reporting",
         "Companies in the group and consolidation",
         None,
     ),
+    // Accounting
     screen(
-        "/app/tools/automations",
+        "/app/tools/accounting",
+        "Chart of accounts",
+        "Accounts, balances and account activity",
+        Some("list_accounts"),
+    ),
+    screen(
+        "/app/tools/journal",
+        "Journal entries",
+        "Postings and manual journal entries",
+        Some("submit_journal_entry"),
+    ),
+    screen(
+        "/app/tools/close",
+        "Close books",
+        "Close periods and fiscal years",
+        None,
+    ),
+    screen(
+        "/app/tools/assets",
+        "Fixed assets",
+        "Fixed assets, leases and prepaid schedules",
+        None,
+    ),
+    // GST (called Tax outside India) and Contacts
+    screen(
+        "/app/tools/tax",
+        "GST",
+        "Prepare GST and tax returns (the section is called Tax outside India)",
+        Some("tax_report"),
+    ),
+    screen(
+        "/app/tools/contacts",
+        "All contacts",
+        "Every customer and vendor with what each owes and is owed",
+        None,
+    ),
+    screen(
+        "/app/tools/customers",
+        "Customers",
+        "Customers and what each owes",
+        Some("sme.customer_statement"),
+    ),
+    screen(
+        "/app/tools/vendors",
+        "Vendors",
+        "Suppliers and what each is owed",
+        Some("sme.vendor_statement"),
+    ),
+    // Settings
+    screen(
+        "/app/settings",
+        "Settings",
+        "Business details, and the other settings tabs",
+        None,
+    ),
+    screen(
+        "/app/settings?tab=team",
+        "Team",
+        "People, roles and invites",
+        None,
+    ),
+    screen(
+        "/app/settings?tab=tax",
+        "Tax setup",
+        "GST registrations and rule packs",
+        None,
+    ),
+    screen(
+        "/app/settings?tab=ai",
+        "AI settings",
+        "Copilot models and what it may do on its own",
+        None,
+    ),
+    screen(
+        "/app/settings?tab=ai&view=activity",
+        "AI activity",
+        "See what the copilot read, proposed and changed",
+        None,
+    ),
+    screen(
+        "/app/settings?tab=ai&view=automations",
         "Automations",
         "Rules that act on documents and bank imports",
         None,
     ),
     screen(
-        "/app/tools/audit",
-        "Audit",
-        "The audit trail of changes",
+        "/app/settings?tab=email",
+        "Email-in",
+        "The mailbox that takes in documents by email",
         None,
     ),
     screen(
-        "/app/settings",
-        "Settings",
-        "Company details, team, invites and email-in",
+        "/app/settings?tab=appearance",
+        "Appearance",
+        "Light, dark or system theme",
+        None,
+    ),
+    screen(
+        "/app/settings?tab=audit",
+        "Audit log",
+        "The audit trail of changes",
         None,
     ),
     screen(
@@ -334,7 +421,7 @@ mod tests {
                 screen
                     .path
                     .chars()
-                    .all(|c| c.is_ascii_lowercase() || c == '/' || c == '-'),
+                    .all(|c| c.is_ascii_lowercase() || "/-?=&".contains(c)),
                 "{}",
                 screen.path
             );

@@ -2,22 +2,24 @@ import { useState } from "react";
 
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
-import { Heading } from "@astryxdesign/core/Heading";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Switch } from "@astryxdesign/core/Switch";
 import { Text } from "@astryxdesign/core/Text";
+import { Archive, Layers, Pencil, Plus, Tag } from "lucide-react";
 
 import { BillingTabs } from "@/components/BillingTabs";
 import { DataTable } from "@/components/DataTable";
 import { EmptyBlock, ErrorNotice, PanelSkeleton } from "@/components/Feedback";
 import { PageHeader } from "@/components/PageHeader";
 import { StatusBadge } from "@/components/StatusBadge";
+import { NameCell, SectionTitle } from "@/components/Visual";
 import { useBreakpoint, useTouchSize } from "@/lib/breakpoint";
 import { formatDate, intervalLabel } from "@/lib/format";
 import { formatDecimal } from "@/lib/money";
 import { usePlans } from "@/lib/queries";
 import type { Plan, Price } from "@/lib/types";
 
+import { intervalIcon } from "./interval-icon";
 import { ArchivePlanDialog, ArchivePriceDialog, PlanDialog, PriceDialog } from "./PlanDialogs";
 
 type Dialog =
@@ -39,12 +41,12 @@ export function PlansPage() {
       <BillingTabs current="plans" />
       <PageHeader
         title="Plans and prices"
-        description="Prices are immutable. To change one, add a new price and archive the old one."
         actions={
           <Button
             label="New plan"
             variant="primary"
             size={touch}
+            icon={<Plus aria-hidden="true" />}
             onClick={() => setDialog({ kind: "new-plan" })}
           />
         }
@@ -63,12 +65,13 @@ export function PlansPage() {
       ) : query.data.items.length === 0 ? (
         <EmptyBlock
           title="No plans yet."
-          description="Create a plan, then add the prices tenants can subscribe to."
+          icon={<Layers aria-hidden="true" />}
           action={
             <Button
               label="New plan"
               variant="secondary"
               size={touch}
+              icon={<Plus aria-hidden="true" />}
               onClick={() => setDialog({ kind: "new-plan" })}
             />
           }
@@ -106,9 +109,9 @@ function PlanSection({ plan, onAction }: { plan: Plan; onAction: (dialog: Dialog
           <HStack gap={3} hAlign="between" vAlign="start" wrap="wrap">
             <VStack gap={1}>
               <HStack gap={2} vAlign="center" wrap="wrap">
-                <Heading level={2} id={headingId}>
+                <SectionTitle icon={archived ? Archive : Layers} id={headingId}>
                   {plan.name}
-                </Heading>
+                </SectionTitle>
                 <StatusBadge status={plan.status} />
               </HStack>
               <Text type="code" color="secondary">
@@ -126,25 +129,30 @@ function PlanSection({ plan, onAction }: { plan: Plan; onAction: (dialog: Dialog
                   label="Add price"
                   size={touch}
                   variant="secondary"
+                  icon={<Plus aria-hidden="true" />}
                   onClick={() => onAction({ kind: "add-price", plan })}
                 />
                 <Button
                   label="Edit"
                   size={touch}
                   variant="ghost"
+                  icon={<Pencil aria-hidden="true" />}
                   onClick={() => onAction({ kind: "edit-plan", plan })}
                 />
                 <Button
                   label="Archive plan"
                   size={touch}
                   variant="ghost"
+                  icon={<Archive aria-hidden="true" />}
                   onClick={() => onAction({ kind: "archive-plan", plan })}
                 />
               </HStack>
             )}
           </HStack>
           {plan.prices.length === 0 ? (
-            <Text type="supporting">No prices yet.</Text>
+            <NameCell icon={Tag} tone="muted">
+              <Text type="supporting">No prices yet.</Text>
+            </NameCell>
           ) : (
             <DataTable
               label={`${plan.name} prices`}
@@ -157,16 +165,20 @@ function PlanSection({ plan, onAction }: { plan: Plan; onAction: (dialog: Dialog
               empty={{ title: "No prices yet." }}
               columns={[
                 {
+                  key: "interval",
+                  header: "Interval",
+                  card: "hidden",
+                  render: (price) => (
+                    <NameCell icon={intervalIcon(price.interval)}>
+                      <Text>{intervalLabel(price.interval)}</Text>
+                    </NameCell>
+                  ),
+                },
+                {
                   key: "currency",
                   header: "Currency",
                   card: "hidden",
                   render: (price) => price.currency,
-                },
-                {
-                  key: "interval",
-                  header: "Interval",
-                  card: "hidden",
-                  render: (price) => <Text>{intervalLabel(price.interval)}</Text>,
                 },
                 {
                   key: "amount",
@@ -175,10 +187,12 @@ function PlanSection({ plan, onAction }: { plan: Plan; onAction: (dialog: Dialog
                   card: "title",
                   render: (price) => <Text hasTabularNumbers>{formatDecimal(price.amount)}</Text>,
                   cardRender: (price) => (
-                    <Text weight="medium" hasTabularNumbers>
-                      {price.currency} {formatDecimal(price.amount)} per{" "}
-                      {intervalLabel(price.interval)}
-                    </Text>
+                    <NameCell icon={intervalIcon(price.interval)}>
+                      <Text weight="medium" hasTabularNumbers>
+                        {price.currency} {formatDecimal(price.amount)} per{" "}
+                        {intervalLabel(price.interval)}
+                      </Text>
+                    </NameCell>
                   ),
                 },
                 {
@@ -196,7 +210,7 @@ function PlanSection({ plan, onAction }: { plan: Plan; onAction: (dialog: Dialog
                   key: "actions",
                   header: "",
                   align: "end",
-                  minWidth: 220,
+                  minWidth: 260,
                   card: "actions",
                   render: (price) =>
                     price.status === "ACTIVE" && !archived ? (
@@ -204,6 +218,7 @@ function PlanSection({ plan, onAction }: { plan: Plan; onAction: (dialog: Dialog
                         label={`Archive ${price.currency} ${intervalLabel(price.interval)} price`}
                         size={touch === "lg" ? "lg" : "sm"}
                         variant="ghost"
+                        icon={<Archive aria-hidden="true" />}
                         onClick={() => onAction({ kind: "archive-price", plan, price })}
                       />
                     ) : null,

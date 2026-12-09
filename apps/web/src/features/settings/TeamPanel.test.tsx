@@ -286,7 +286,7 @@ describe("invite links", () => {
     await user.click(screen.getByRole("button", { name: "Invite someone" }));
     const dialog = await screen.findByRole("dialog", { name: "Invite someone" });
     // Least privilege by default.
-    expect(within(dialog).getByRole("combobox", { name: "Role" })).toHaveTextContent("Data entry");
+    expect(within(dialog).getByRole("radio", { name: "Data entry" })).toBeChecked();
     await user.type(within(dialog).getByLabelText("Who is this for?"), "  Ravi, bookkeeper ");
     await user.click(within(dialog).getByRole("combobox", { name: "Link expires" }));
     await user.click(await screen.findByRole("option", { name: "7 days" }));
@@ -366,9 +366,9 @@ describe("invite links", () => {
     await screen.findByText("Asha from accounts");
     await user.click(screen.getByRole("button", { name: "Invite someone" }));
     const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("combobox", { name: "Role" }));
-    expect(await screen.findByRole("option", { name: "Auditor" })).toBeVisible();
-    expect(screen.queryByRole("option", { name: "Owner" })).not.toBeInTheDocument();
+    const roles = within(dialog).getByRole("radiogroup", { name: "Role" });
+    expect(within(roles).getByRole("radio", { name: "Auditor" })).toBeVisible();
+    expect(within(roles).queryByRole("radio", { name: "Owner" })).not.toBeInTheDocument();
   });
 
   it("lists links with status words and revokes only pending ones", async () => {

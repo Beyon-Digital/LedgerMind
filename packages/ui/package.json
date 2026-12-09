@@ -10,6 +10,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./ai-elements": "./src/ai-elements/index.ts",
+    "./icons": "./src/icons.tsx",
     "./primitives": "./src/primitives/index.ts",
     "./styles.css": "./src/styles.css",
     "./tailwind.css": "./src/tailwind.css"
@@ -27,6 +28,7 @@
     "format": "prettier --check \"src/**/*.{ts,tsx}\""
   },
   "dependencies": {
+    "@finops/api-client": "*",
     "@finops/design-tokens": "*",
     "@finops/icons": "*",
     "@shadcn/react": "0.3.1",

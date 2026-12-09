@@ -1,14 +1,11 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 
 import { Badge, Button, DataCard, ErrorState, PageHeader, RecordRow } from "@finops/ui";
-import {
-  displayMoney,
-  findAccountByNumber,
-  listAccountLines,
-  usePrimaryBook,
-} from "../../lib/finance";
+import { findAccountByNumber, listAccountLines, usePrimaryBook } from "../../lib/finance";
 import { stale, workspaceKeys } from "../../lib/query";
 import { useActiveTenant, queryError, shortDate } from "../../lib/ui-hooks";
+import { useBaseCurrency } from "../../lib/base-currency";
+import { formatAmount } from "@finops/api-client";
 
 /** AccountDetailPage — one account's detail + its general-ledger history.
  * v2: the account resolves through the book's ordered account list and the
@@ -17,6 +14,7 @@ import { useActiveTenant, queryError, shortDate } from "../../lib/ui-hooks";
  * (reported gap) — the row shows currency + reversal lineage instead. */
 export function AccountDetailPage({ number }: { number: string }): React.JSX.Element {
   const tenant = useActiveTenant();
+  const base = useBaseCurrency();
   const book = usePrimaryBook();
   const bookId = book.data ?? null;
   const detail = useQuery({
@@ -65,7 +63,7 @@ export function AccountDetailPage({ number }: { number: string }): React.JSX.Ele
     <div className="lm-page">
       <PageHeader
         title={account ? `${account.account_number} · ${account.account_name}` : "Account"}
-        subtitle={account ? `Current balance ${displayMoney(account.balance)}` : undefined}
+        subtitle={account ? `Current balance ${formatAmount(account.balance, base)}` : undefined}
         actions={
           account ? (
             <Badge tone={account.is_active ? "success" : "neutral"}>
@@ -76,6 +74,7 @@ export function AccountDetailPage({ number }: { number: string }): React.JSX.Ele
       />
       <DataCard
         title="General ledger"
+        icon="book"
         loading={book.isLoading || detail.isLoading || ledger.isLoading}
         error={null}
         empty={{ title: "No postings yet" }}
@@ -95,9 +94,13 @@ export function AccountDetailPage({ number }: { number: string }): React.JSX.Ele
         {lines.map((line) => (
           <RecordRow
             key={line.line_id}
+            icon={line.reversal_of ? "refresh" : "book"}
             title={line.journal_description || "Journal entry"}
             subtitle={shortDate(line.posted_at)}
-            trailingTop={displayMoney(line.debit !== "0.0000" ? line.debit : line.credit)}
+            trailingTop={formatAmount(
+              line.debit !== "0.0000" ? line.debit : line.credit,
+              line.currency,
+            )}
             trailingBottom={line.reversal_of ? `${line.currency} · reversal` : line.currency}
           />
         ))}

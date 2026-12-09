@@ -234,6 +234,13 @@ export interface World {
   /** v1 routes by `METHOD path`. */
   http: Record<string, () => Response>;
   calls: Array<{ method: string; path: string; body: unknown; headers: Record<string, string> }>;
+  /** Home's cards and chart. Their reads fail with `banks`, `invoices`,
+   * `bills`, `income` or `cash` in `fail`. */
+  accounts: unknown[];
+  invoices: unknown[];
+  bills: unknown[];
+  income: unknown[];
+  cash: unknown[];
 }
 
 export function makeWorld(over: Partial<World> = {}): World {
@@ -258,6 +265,11 @@ export function makeWorld(over: Partial<World> = {}): World {
     hold: {},
     http: {},
     calls: [],
+    accounts: [],
+    invoices: [],
+    bills: [],
+    income: [],
+    cash: [],
     ...over,
   };
 }
@@ -334,6 +346,22 @@ export function install(world: World): void {
             items: world.coming,
           },
         });
+      }
+      const card = (name: string, data: unknown) =>
+        world.fail.has(name) ? json({ error: "down" }, 500) : json({ ok: true, data });
+      if (path.endsWith("/reads/banking/account_summaries")) {
+        return card("banks", { items: world.accounts });
+      }
+      if (path.endsWith("/reads/commercial/status_totals")) {
+        return url.searchParams.get("kind") === "BILL"
+          ? card("bills", { items: world.bills })
+          : card("invoices", { items: world.invoices });
+      }
+      if (path.endsWith("/reads/reporting/income_statement_monthly")) {
+        return card("income", { items: world.income });
+      }
+      if (path.endsWith("/reads/reporting/cash_flow_monthly")) {
+        return card("cash", { items: world.cash });
       }
       if (path.endsWith("/reads/workflow/autonomy")) {
         if (world.fail.has("autonomy")) return json({ error: "down" }, 500);

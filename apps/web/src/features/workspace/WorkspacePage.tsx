@@ -45,7 +45,7 @@ export function WorkspacePage(): React.JSX.Element {
         // screen.workspace-empty — honest zero-membership state, with a real
         // way forward in runtimes that can provision.
         <EmptyState
-          icon="inbox"
+          icon="workspace"
           title="No workspaces yet"
           body={isLocalRuntime() ? "Check that the local runtime is running." : undefined}
           action={
@@ -57,7 +57,7 @@ export function WorkspacePage(): React.JSX.Element {
           }
         />
       ) : (
-        <CardShell title="Your workspaces">
+        <CardShell icon="workspace" title="Your workspaces">
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             {mappings.map((mapping) => {
               const label = mapping.label ?? mapping.name ?? mapping.tenant_id;

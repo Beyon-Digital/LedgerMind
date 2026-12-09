@@ -10,4 +10,7 @@ specification tokens (`../tailwind.css`). Differences from upstream:
   own run event stream;
 - no shimmer; a running step shows a spinner.
 
+`Trace` is a quiet one-line step; `Tool` is the card for a call whose input and
+result a person will want to read.
+
 Web only. Import from `@finops/ui/ai-elements`.

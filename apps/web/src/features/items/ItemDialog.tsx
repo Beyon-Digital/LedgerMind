@@ -6,6 +6,7 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
+  ChoiceTiles,
   Dialog,
   DialogClose,
   DialogContent,
@@ -184,6 +185,7 @@ export function ItemDialog({
   const invalid = Object.values(errors).some(Boolean);
 
   const save = useMutation({
+    meta: { success: "Item saved" },
     mutationFn: async () => {
       const saved = await upsertCatalogItem(
         {
@@ -252,6 +254,7 @@ export function ItemDialog({
   });
 
   const relink = useMutation({
+    meta: { success: "Item linked to stock" },
     mutationFn: (link: LinkInput) => linkStockItem(link, newAttemptKey("catalog-link")),
     onSuccess: async () => {
       key.current = newAttemptKey("catalog");
@@ -308,32 +311,33 @@ export function ItemDialog({
               if (!invalid) save.mutate();
             }}
           >
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Code" required error={submitted ? errors.sku : null}>
-                {(c) => (
-                  <Input
-                    {...c}
-                    value={sku}
-                    disabled={editing}
-                    maxLength={63}
-                    onChange={(e) => setSku(e.target.value)}
-                  />
-                )}
-              </Field>
-              <Field label="Kind">
-                {(c) => (
-                  <Select
-                    id={c.id}
-                    value={kind}
-                    onValueChange={(v) => setKind(v as "GOOD" | "SERVICE")}
-                    options={[
-                      { value: "GOOD", label: "Goods" },
-                      { value: "SERVICE", label: "Service" },
-                    ]}
-                  />
-                )}
-              </Field>
+            <div className="flex flex-col gap-2">
+              <span aria-hidden="true" className="text-sm font-medium text-text">
+                Kind
+              </span>
+              <ChoiceTiles<"GOOD" | "SERVICE">
+                layout="bar"
+                label="Kind"
+                value={kind}
+                onChange={setKind}
+                options={[
+                  { value: "GOOD", label: "Goods", icon: "package" },
+                  { value: "SERVICE", label: "Service", icon: "tool" },
+                ]}
+                className="grid-cols-2 md:grid-cols-2 lg:grid-cols-2"
+              />
             </div>
+            <Field label="Code" required error={submitted ? errors.sku : null}>
+              {(c) => (
+                <Input
+                  {...c}
+                  value={sku}
+                  disabled={editing}
+                  maxLength={63}
+                  onChange={(e) => setSku(e.target.value)}
+                />
+              )}
+            </Field>
             <Field label="Name" required error={submitted ? errors.label : null}>
               {(c) => (
                 <Input

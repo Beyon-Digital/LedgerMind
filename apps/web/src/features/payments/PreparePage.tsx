@@ -25,7 +25,7 @@ import {
   TextField,
 } from "@finops/ui";
 import type { JsonRecord } from "@finops/api-client";
-import { Disclosure } from "@finops/ui/primitives";
+import { Disclosure, SectionTitle } from "@finops/ui/primitives";
 
 import { navigate } from "../../lib/router";
 import { displayMoney, usePrimaryBook } from "../../lib/finance";
@@ -171,7 +171,7 @@ export function PreparePaymentPage(): React.JSX.Element {
       <div className="lm-page">
         <PageHeader title="Prepare a payment" />
         <Card>
-          <EmptyState title="No active book" />
+          <EmptyState icon="book" title="No active book" />
         </Card>
       </div>
     );
@@ -218,15 +218,15 @@ export function PreparePaymentPage(): React.JSX.Element {
 
       {partyId ? (
         <Card style={{ marginTop: 12 }}>
-          <Text variant="label" color="primary" style={{ display: "block", marginBottom: 8 }}>
+          <SectionTitle icon="receipt" className="mb-3">
             Bills to pay
-          </Text>
+          </SectionTitle>
           {openItems.isLoading ? <RowSkeleton /> : null}
           {openItems.error ? (
             <ErrorState error={openItems.error} onRetry={() => openItems.refetch()} />
           ) : null}
           {!openItems.isLoading && !openItems.error && items.length === 0 ? (
-            <EmptyState title="Nothing open for this vendor" />
+            <EmptyState icon="receipt" title="Nothing open for this vendor" />
           ) : null}
           {items.map((item) => {
             const sel = picked[item.open_item_id];
@@ -378,7 +378,7 @@ export function PreparePaymentPage(): React.JSX.Element {
             </Text>
             <MoneyText
               amount={displayMoney(targets.length ? itemsTotalString(pickedItems, picked) : "0")}
-              currency={currency ?? undefined}
+              currency={currency ?? null}
               variant="money"
               color="primary"
             />

@@ -2,7 +2,7 @@ import React from "react";
 import fc from "fast-check";
 import { fireEvent, render, screen } from "@testing-library/react-native";
 import { ReadableChange, ThemeProvider } from "@finops/ui-native";
-import { readableView } from "@finops/api-client";
+import { readableView, formatMoney } from "@finops/api-client";
 
 const tree = (ui: React.ReactElement) =>
   render(<ThemeProvider>{ui}</ThemeProvider>);
@@ -142,9 +142,9 @@ describe("ReadableChange organism", () => {
     expect(
       screen.getByText("Held: this kind of change always needs a person"),
     ).toBeTruthy();
-    expect(screen.getByText("200.0000 INR")).toBeTruthy();
-    expect(screen.getAllByText("36.0000 INR")).toHaveLength(2);
-    expect(screen.getByText("236.0000 INR")).toBeTruthy();
+    expect(screen.getByText("₹200.00")).toBeTruthy();
+    expect(screen.getAllByText("₹36.00")).toHaveLength(2);
+    expect(screen.getByText("₹236.00")).toBeTruthy();
     expect(screen.getByText("GST18 at 18%")).toBeTruthy();
     expect(
       screen.getByText("No ledger entry until a person issues it."),
@@ -171,7 +171,7 @@ describe("ReadableChange organism", () => {
   it("shows an older v1 preview", () => {
     tree(<ReadableChange change={view(draftV1)} />);
     expect(screen.getByText("Draft invoice for Acme Ltd")).toBeTruthy();
-    expect(screen.getByText("236.0000 INR")).toBeTruthy();
+    expect(screen.getByText("₹236.00")).toBeTruthy();
     expect(screen.getByText("Reason written by Copilot")).toBeTruthy();
     expect(screen.getByText(/Nothing is posted/)).toBeTruthy();
     expect(screen.queryByText("Ledger accounts")).toBeNull();
@@ -222,9 +222,9 @@ describe("ReadableChange organism", () => {
  * Validates: Requirements 2.7, 9.2 and the exact-money constraint.
  *
  * For generated decimal strings with up to 28 digits and 4 decimals, the
- * native renderer displays exactly the input digits with the currency code.
- * Digits beyond a binary float's precision would change if the string were
- * ever converted to a number, so equal text proves it was not.
+ * native renderer writes exactly the input value in its currency. Digits beyond
+ * a binary float's precision would change if the string were ever converted to
+ * a number, so an equal value on screen proves it was not.
  */
 describe("Property 29: money is rendered from strings only (native)", () => {
   const digits = (min: number, max: number) =>
@@ -235,8 +235,23 @@ describe("Property 29: money is rendered from strings only (native)", () => {
     .tuple(fc.boolean(), digits(1, 24), digits(4, 4))
     .map(([negative, whole, frac]) => `${negative ? "-" : ""}${whole}.${frac}`);
   const currency = fc.constantFrom("INR", "USD", "EUR", "JPY", "KWD");
+  /** One spelling per exact value. */
+  const plain = (value: string) => {
+    const [, sign = "", whole = "", fraction = ""] =
+      /^(-?)(\d+)(?:\.(\d+))?$/.exec(value)!;
+    const digits = whole.replace(/^0+(?=\d)/, "");
+    const rest = fraction.replace(/0+$/, "");
+    return `${digits === "0" && !rest ? "" : sign}${digits}.${rest}`;
+  };
+  /** The amount as written, checked to hold exactly the input's value. A code
+   * with no symbol is joined by a non-breaking space, which queries collapse. */
+  const shown = (value: string, code: string) => {
+    const written = formatMoney(value, code);
+    expect(plain(written.replace(/[^0-9.-]/g, ""))).toBe(plain(value));
+    return written.replace(/\u00a0/g, " ");
+  };
 
-  it("displays exactly the input digits with the currency code", () => {
+  it("writes exactly the input value in its currency", () => {
     fc.assert(
       fc.property(
         money,
@@ -284,12 +299,20 @@ describe("Property 29: money is rendered from strings only (native)", () => {
               })}
             />,
           );
-          expect(screen.getByText(`${net} ${code}`)).toBeTruthy();
-          expect(screen.getAllByText(`${tax} ${code}`).length).toBeGreaterThan(
+          expect(screen.getAllByText(shown(net, code)).length).toBeGreaterThan(
             0,
           );
-          expect(screen.getByText(`${total} ${code}`)).toBeTruthy();
-          expect(screen.getAllByText(debit).length).toBeGreaterThan(0);
+          expect(screen.getAllByText(shown(tax, code)).length).toBeGreaterThan(
+            0,
+          );
+          expect(
+            screen.getAllByText(shown(total, code)).length,
+          ).toBeGreaterThan(0);
+          expect(
+            screen.getAllByText(shown(debit, code)).length,
+          ).toBeGreaterThan(0);
+          // Before and after are the server's own text, left as it came.
+          expect(screen.getByText(net)).toBeTruthy();
           unmount();
         },
       ),

@@ -1330,7 +1330,16 @@ impl<'a> ReadCtx<'a> {
         d: impl Fn(&Value) -> Result<T, ApiErr>,
     ) -> Result<Option<T>, ApiErr> {
         self.q_json(f)?
-            .map(|v| d(&v).map_err(|e| e.field(f)))
+            .map(|v| {
+                d(&v).map_err(|e| {
+                    // Name the field inside the parameter, not only the parameter.
+                    let at = match &e.field {
+                        Some(inner) => format!("{f}.{inner}"),
+                        None => f.to_string(),
+                    };
+                    e.field(&at)
+                })
+            })
             .transpose()
     }
     pub fn q_naive_date(&self, f: &str) -> Result<Option<NaiveDate>, ApiErr> {

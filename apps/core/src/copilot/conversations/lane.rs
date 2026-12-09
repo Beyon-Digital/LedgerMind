@@ -166,7 +166,7 @@ pub fn on_claim(f: ClaimFacts) -> ClaimAction {
     match f.run {
         Some(status) if status.is_terminal() => return ClaimAction::CompleteNoop,
         Some(RunStatus::Running) if f.fencing > 1 => return ClaimAction::FailInterrupted,
-        Some(RunStatus::AwaitingApproval | RunStatus::Executing) => {
+        Some(RunStatus::AwaitingApproval | RunStatus::ClientToolPending | RunStatus::Executing) => {
             return ClaimAction::CompleteNoop
         }
         _ => {}

@@ -1,41 +1,61 @@
 import { useState } from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Drawer, DrawerContent } from "@finops/ui/primitives";
 
 import { MobileTabBar } from "./MobileTabBar";
-import { DESTINATIONS } from "./nav";
 
 afterEach(() => {
   cleanup();
   window.history.replaceState({}, "", "/");
 });
 
-const tabs = DESTINATIONS.slice(0, 4);
+function bar(active: string | null, count = 0, onMenu: () => void = () => undefined) {
+  const client = new QueryClient();
+  const tree = (id: string | null) => (
+    <QueryClientProvider client={client}>
+      <MobileTabBar active={id} count={count} onMenu={onMenu} />
+    </QueryClientProvider>
+  );
+  const utils = render(tree(active));
+  return { show: (id: string | null) => utils.rerender(tree(id)) };
+}
 
-describe("bottom tabs", () => {
-  it("marks the open tab and moves one indicator under it", () => {
-    const { rerender } = render(<MobileTabBar entries={tabs} active="home" />);
+describe("bottom bar", () => {
+  it("names Home, Inbox, New, Copilot and Menu, in that order", () => {
+    bar("home");
+    const nav = screen.getByRole("navigation", { name: "Primary mobile" });
+    const labels = Array.from(nav.querySelectorAll("a, button")).map((tab) => tab.textContent);
+    expect(labels).toEqual(["Home", "Inbox", "New", "Copilot", "Menu"]);
+  });
+
+  it("marks the open tab alone, with its name kept for screen readers", () => {
+    const { show } = bar("home");
     expect(screen.getByRole("link", { name: "Home" })).toHaveAttribute("aria-current", "page");
-    const indicator = screen.getByTestId("tab-indicator");
-    expect(indicator.style.translate).toBe("0% 0");
-    rerender(<MobileTabBar entries={tabs} active="tasks" />);
-    expect(screen.getByRole("link", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
+    show("inbox");
+    expect(screen.getByRole("link", { name: "Inbox" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("link", { name: "Home" })).not.toHaveAttribute("aria-current");
-    expect(indicator.style.translate).toBe("200% 0");
+    for (const name of ["Home", "Inbox", "Copilot"]) {
+      expect(screen.getByRole("link", { name }).querySelector(".sr-only")).toHaveTextContent(name);
+    }
   });
 
   it("marks nothing on a page that is not one of the tabs", () => {
-    render(<MobileTabBar entries={tabs} active="tools" />);
-    expect(screen.getByTestId("tab-indicator").style.opacity).toBe("0");
+    bar("sales");
     expect(screen.queryByRole("link", { current: "page" })).not.toBeInTheDocument();
   });
 
-  it("opens a tab's page", async () => {
-    render(<MobileTabBar entries={tabs} active="home" />);
-    await userEvent.click(screen.getByRole("link", { name: "Money" }));
-    expect(window.location.pathname).toBe("/app/money");
+  it("opens a tab's page, the menu and + New", async () => {
+    const menu = vi.fn();
+    bar("home", 3, menu);
+    await userEvent.click(screen.getByRole("link", { name: /^Inbox\W+3 waiting$/ }));
+    expect(window.location.pathname).toBe("/app/tasks");
+    await userEvent.click(screen.getByRole("button", { name: "Menu" }));
+    expect(menu).toHaveBeenCalledOnce();
+    await userEvent.click(screen.getByRole("button", { name: "New" }));
+    expect(await screen.findByRole("menuitem", { name: "Invoice" })).toBeVisible();
   });
 });
 

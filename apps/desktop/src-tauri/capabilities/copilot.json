@@ -1,0 +1,13 @@
+{
+  "identifier": "copilot-window",
+  "description": "Only the bundled approval window may drive the agent host. The main window, which shows the web app, is granted nothing.",
+  "windows": ["copilot"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-agent-request",
+    "allow-agent-state",
+    "allow-agent-pick-folder",
+    "allow-agent-pick-import"
+  ]
+}

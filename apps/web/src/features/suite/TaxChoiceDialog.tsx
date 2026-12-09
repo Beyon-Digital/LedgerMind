@@ -86,6 +86,7 @@ export function TaxChoiceDialog({
   const whyError = needsReason ? reasonError(reason) : null;
 
   const save = useMutation({
+    meta: { success: "Tax treatment saved" },
     mutationFn: async () => {
       if (choice === null) return;
       await saveDraftTax(

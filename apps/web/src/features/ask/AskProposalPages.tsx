@@ -17,9 +17,14 @@
 
 import { useEffect, useMemo, useState } from "react";
 import type { CopilotRunEvent } from "@finops/api-client";
-import { Confirmation, ConfirmationActions, Markdown } from "@finops/ui/ai-elements";
+import {
+  Confirmation,
+  ConfirmationActions,
+  ConfirmationOutcomeMark,
+  Markdown,
+} from "@finops/ui/ai-elements";
 import { PageHeader } from "@finops/ui";
-import { Badge, Button, EmptyState, InlineError, Skeleton } from "@finops/ui/primitives";
+import { Badge, Button, EmptyState, IconChip, InlineError, Skeleton } from "@finops/ui/primitives";
 
 import {
   TERMINAL_RUN_STATUSES,
@@ -149,7 +154,11 @@ export function AskProposalPage(): React.JSX.Element {
   if (!runId) {
     return (
       <RunPage title="Approve the proposal">
-        <EmptyState message="No run selected." action={<BackToChat href={backToChat} />} />
+        <EmptyState
+          icon="message"
+          message="No run selected."
+          action={<BackToChat href={backToChat} />}
+        />
       </RunPage>
     );
   }
@@ -212,7 +221,8 @@ export function AskProposalPage(): React.JSX.Element {
             <Button
               variant="primary"
               // Not before the change can be read.
-              disabled={deciding || details.loading}
+              pending={approve.isPending}
+              disabled={(deciding && !approve.isPending) || details.loading}
               onClick={() => {
                 setDecisionError(null);
                 approve.mutate(pending.proposalId, {
@@ -221,11 +231,12 @@ export function AskProposalPage(): React.JSX.Element {
                 });
               }}
             >
-              {approve.isPending ? "Approving…" : "Approve & run"}
+              Approve & run
             </Button>
             <Button
               variant="destructive"
-              disabled={deciding}
+              pending={reject.isPending}
+              disabled={deciding && !reject.isPending}
               onClick={() => {
                 setDecisionError(null);
                 reject.mutate(pending.proposalId, {
@@ -234,13 +245,26 @@ export function AskProposalPage(): React.JSX.Element {
                 });
               }}
             >
-              {reject.isPending ? "Rejecting…" : "Reject"}
+              Reject
             </Button>
           </ConfirmationActions>
         </Confirmation>
       ) : resolvedLabel ? (
-        <Confirmation>
+        <Confirmation
+          decided={
+            resolvedLabel === "Approved"
+              ? "approved"
+              : resolvedLabel === "Rejected"
+                ? "rejected"
+                : undefined
+          }
+        >
           <div className="flex flex-wrap items-center gap-3">
+            {resolvedLabel === "Approved" || resolvedLabel === "Rejected" ? (
+              <ConfirmationOutcomeMark
+                decided={resolvedLabel === "Approved" ? "approved" : "rejected"}
+              />
+            ) : null}
             <h2 className="text-xl font-semibold">Proposal {resolvedLabel.toLowerCase()}</h2>
             <Badge tone={resolvedLabel === "Approved" ? "success" : "neutral"}>
               {resolvedLabel}
@@ -254,6 +278,7 @@ export function AskProposalPage(): React.JSX.Element {
         </Confirmation>
       ) : (
         <EmptyState
+          icon={stream.error ? "warning" : "clock"}
           message={stream.error ? "Run disconnected. Reopen the chat." : "Waiting for a proposal."}
           action={<BackToChat href={backToChat} />}
         />
@@ -274,7 +299,11 @@ export function AskResultPage(): React.JSX.Element {
   if (!runId) {
     return (
       <RunPage title="Result">
-        <EmptyState message="No run selected." action={<BackToChat href={backToChat} />} />
+        <EmptyState
+          icon="message"
+          message="No run selected."
+          action={<BackToChat href={backToChat} />}
+        />
       </RunPage>
     );
   }
@@ -295,6 +324,18 @@ export function AskResultPage(): React.JSX.Element {
     <RunPage title="Result">
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center gap-3">
+          <IconChip
+            icon={
+              status === "completed"
+                ? "check"
+                : status === "cancelled"
+                  ? "close"
+                  : status === "failed"
+                    ? "warning"
+                    : "clock"
+            }
+            tone={status === "completed" ? "success" : status === "failed" ? "danger" : "muted"}
+          />
           <h2 className="text-xl font-semibold">
             {status === "completed"
               ? "Done"
@@ -340,6 +381,7 @@ export function AskCancelledPage(): React.JSX.Element {
         {status === "cancelled" ? "Copilot stopped" : "Checking response status"}
       </h2>
       <EmptyState
+        icon={status === "cancelled" ? "close" : "clock"}
         message={
           status === "cancelled"
             ? "Approved changes may have completed."

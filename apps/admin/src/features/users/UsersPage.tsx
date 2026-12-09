@@ -4,11 +4,14 @@ import { Button } from "@astryxdesign/core/Button";
 import { Link } from "@astryxdesign/core/Link";
 import { VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
+import { SearchX, Users } from "lucide-react";
 
 import { type Column, DataTable } from "@/components/DataTable";
+import { EmptyBlock } from "@/components/Feedback";
 import { FilterBar } from "@/components/FilterBar";
 import { PageHeader } from "@/components/PageHeader";
 import { StatusBadge } from "@/components/StatusBadge";
+import { NameCell } from "@/components/Visual";
 import { formatCount, formatDate } from "@/lib/format";
 import { flattenPages, useDebouncedValue } from "@/lib/hooks";
 import { useUserList } from "@/lib/queries";
@@ -30,11 +33,17 @@ const columns: Column<AdminUser>[] = [
     header: "User",
     card: "title",
     render: (user) => (
-      <Link href={`/users/${encodeURIComponent(user.id)}`} color="accent">
-        {userName(user)}
-      </Link>
+      <NameCell name={userName(user)} tone={user.is_active ? "accent" : "muted"}>
+        <Link href={`/users/${encodeURIComponent(user.id)}`} color="accent">
+          {userName(user)}
+        </Link>
+      </NameCell>
     ),
-    cardRender: (user) => <Text weight="medium">{userName(user)}</Text>,
+    cardRender: (user) => (
+      <NameCell name={userName(user)} tone={user.is_active ? "accent" : "muted"}>
+        <Text weight="medium">{userName(user)}</Text>
+      </NameCell>
+    ),
   },
   {
     key: "email",
@@ -81,7 +90,7 @@ export function UsersPage() {
 
   return (
     <VStack gap={6}>
-      <PageHeader title="Users" description="Everyone who can sign in to LedgerMind." />
+      <PageHeader title="Users" />
       <FilterBar
         search={{
           label: "Search users",
@@ -101,28 +110,34 @@ export function UsersPage() {
         ]}
         onClear={clearFilters}
       />
-      <DataTable
-        label="Users"
-        columns={columns}
-        rows={rows}
-        getRowId={(user) => user.id}
-        getRowHref={(user) => `/users/${encodeURIComponent(user.id)}`}
-        isPending={query.isPending}
-        error={query.error}
-        onRetry={() =>
-          void (query.isError && rows.length > 0 ? query.fetchNextPage() : query.refetch())
-        }
-        empty={{
-          title: filtered ? "No users match these filters." : "No users yet.",
-          description: filtered ? "Clear the search or status filter to see all users." : undefined,
-          action: filtered ? (
-            <Button label="Clear filters" variant="secondary" onClick={clearFilters} />
-          ) : undefined,
-        }}
-        hasMore={query.hasNextPage}
-        isLoadingMore={query.isFetchingNextPage}
-        onLoadMore={() => void query.fetchNextPage()}
-      />
+      {!query.isPending && !query.error && rows.length === 0 ? (
+        filtered ? (
+          <EmptyBlock
+            title="No users match these filters."
+            icon={<SearchX aria-hidden="true" />}
+            action={<Button label="Clear filters" variant="secondary" onClick={clearFilters} />}
+          />
+        ) : (
+          <EmptyBlock title="No users yet." icon={<Users aria-hidden="true" />} />
+        )
+      ) : (
+        <DataTable
+          label="Users"
+          columns={columns}
+          rows={rows}
+          getRowId={(user) => user.id}
+          getRowHref={(user) => `/users/${encodeURIComponent(user.id)}`}
+          isPending={query.isPending}
+          error={query.error}
+          onRetry={() =>
+            void (query.isError && rows.length > 0 ? query.fetchNextPage() : query.refetch())
+          }
+          empty={{ title: "No users yet." }}
+          hasMore={query.hasNextPage}
+          isLoadingMore={query.isFetchingNextPage}
+          onLoadMore={() => void query.fetchNextPage()}
+        />
+      )}
     </VStack>
   );
 }

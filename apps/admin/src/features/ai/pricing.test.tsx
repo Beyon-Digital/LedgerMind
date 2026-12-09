@@ -72,12 +72,10 @@ describe("pricing summary", () => {
 describe("AI providers: credits column", () => {
   it("shows each provider's rates and multiplier in one compact cell", async () => {
     renderApp({ path: "/ai-providers" });
-    const table = await screen.findByRole("table", { name: "AI providers" });
-    expect(
-      within(table).getByRole("columnheader", { name: "Credits per 1k tokens" }),
-    ).toBeVisible();
-    expect(within(table).getByText("in 1.2 · out 3.6 · ×2")).toBeInTheDocument();
-    expect(within(table).getByText("Unpriced")).toBeInTheDocument();
+    const list = await screen.findByRole("list", { name: "AI providers" });
+    expect(within(list).getAllByText("Credits per 1k tokens")).toHaveLength(2);
+    expect(within(list).getByText("in 1.2 · out 3.6 · ×2")).toBeInTheDocument();
+    expect(within(list).getByText("Unpriced")).toBeInTheDocument();
   });
 });
 

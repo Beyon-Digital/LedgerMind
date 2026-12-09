@@ -812,6 +812,10 @@ pub async fn linkable_payments(
                    AND p.accounting_date BETWEEN $3::date AND $4::date \
                    AND NOT EXISTS (SELECT 1 FROM recon_matches m \
                         WHERE m.linked_payment_id = p.payment_id AND m.state = 'COMMITTED') \
+                   AND NOT EXISTS (SELECT 1 FROM command_receipts c \
+                        WHERE c.operation = 'banking.line.categorize' AND c.state = 'SUCCEEDED' \
+                          AND c.entity_id = p.entity_id \
+                          AND c.result->>'journal_id' = p.journal_id::text) \
                  ORDER BY p.payment_id LIMIT $5::bigint"
             ),
             vec![
@@ -1274,7 +1278,8 @@ pub async fn supersede_overlapping(
     Ok(out)
 }
 
-/// A committed link claim on a payment exists?
+/// Is the payment already explaining a statement line: a committed link, or a
+/// categorisation that posted or matched its journal?
 pub async fn committed_link_exists(
     tx: &DatabaseTransaction,
     payment_id: Uuid,
@@ -1282,7 +1287,14 @@ pub async fn committed_link_exists(
     let row = tx
         .query_one(stmt(
             "SELECT 1 AS v FROM recon_matches \
-             WHERE linked_payment_id = $1::uuid AND state = 'COMMITTED' LIMIT 1",
+             WHERE linked_payment_id = $1::uuid AND state = 'COMMITTED' \
+             UNION ALL \
+             SELECT 1 FROM payment_records p \
+             JOIN command_receipts c ON c.operation = 'banking.line.categorize' \
+              AND c.state = 'SUCCEEDED' AND c.entity_id = p.entity_id \
+              AND c.result->>'journal_id' = p.journal_id::text \
+             WHERE p.payment_id = $1::uuid \
+             LIMIT 1",
             vec![payment_id.to_string().into()],
         ))
         .await?;

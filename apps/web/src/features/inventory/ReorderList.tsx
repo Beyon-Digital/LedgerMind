@@ -6,17 +6,16 @@
 //! what to do. Rows stack below the page's own width, as columns above it.
 
 import { useState } from "react";
-import { CircleAlert, FilePlus, Plus } from "lucide-react";
-import { Button, EmptyState, InlineError, Skeleton } from "@finops/ui/primitives";
+import { CircleAlert, FilePlus, Plus } from "@finops/ui/icons";
+import { Button, EmptyState, IconChip, InlineError, Skeleton } from "@finops/ui/primitives";
 
-import { displayMoney } from "../../lib/finance";
 import { navigate } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
 import { PurchaseOrderDialog } from "../purchases/PurchaseOrderDialog";
 import type { PurchaseOrderPrefill } from "../purchases/orderModel";
 import { orderPath } from "../purchases/purchasePaths";
 import { listCatalogItems } from "../suite/api";
-import { QTY_SCALE, formatQty, parseDec } from "./decimal";
+import { QTY_SCALE, formatQty, parseDec, sign } from "./decimal";
 import type { ReorderException, ReorderLine, ReorderSuggestions } from "./turnaroundApi";
 import {
   daysText,
@@ -25,6 +24,7 @@ import {
   reorderPrefill,
   suggestionText,
 } from "./turnaroundModel";
+import { formatAmount } from "@finops/api-client";
 
 const qty = (text: string): string => {
   const parsed = parseDec(text, QTY_SCALE, true);
@@ -54,7 +54,7 @@ function vendorLine(line: ReorderLine): string {
   if (!line.preferred_vendor_party_id) return "No preferred vendor";
   const vendor = line.vendor_name ?? "The preferred vendor";
   const price = line.last_price
-    ? `approved price ${displayMoney(line.last_price)} ${line.currency ?? ""}`
+    ? `approved price ${formatAmount(line.last_price, line.currency)}`
     : "no approved price";
   return `${vendor} · ${price} · lead time ${daysText(String(line.lead_time_days))}`;
 }
@@ -70,14 +70,20 @@ function SuggestionRow({
   busy: boolean;
   problem: string | null;
 }): React.JSX.Element {
+  const projected = parseDec(line.projected, QTY_SCALE, true);
+  const out = projected != null && sign(projected) <= 0;
   return (
     <li className="flex flex-col gap-2 border-b border-border py-3">
       <div className="grid grid-cols-1 gap-3 @3xl:grid-cols-12 @3xl:items-center">
-        <div className="flex min-w-0 flex-col gap-1 @3xl:col-span-4">
-          <span className="text-sm font-medium text-text">{line.item_name}</span>
-          <span className="text-xs text-text-3">
-            {line.sku} · {line.warehouse_name}
-          </span>
+        <div className="flex min-w-0 items-center gap-3 @3xl:col-span-4">
+          {/* Running out reads differently from merely low. */}
+          <IconChip icon={out ? "warning" : "package"} size="sm" tone={out ? "danger" : "accent"} />
+          <div className="flex min-w-0 flex-col gap-1">
+            <span className="text-sm font-medium text-text">{line.item_name}</span>
+            <span className="text-xs text-text-3">
+              {line.sku} · {line.warehouse_name}
+            </span>
+          </div>
         </div>
         <Figure label="Projected available" className="@3xl:col-span-2">
           {qty(line.projected)} {line.uom}
@@ -189,6 +195,7 @@ export function ReorderList({
     <div className="@container flex flex-col">
       {items.length === 0 ? (
         <EmptyState
+          icon="success"
           message="Nothing to reorder."
           action={
             <Button variant="secondary" onClick={() => navigate("/app/tools/inventory")}>

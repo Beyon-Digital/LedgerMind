@@ -4,7 +4,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Badge,
   Button,
-  CardShell,
   EmptyState,
   ErrorState,
   MoneyText,
@@ -16,7 +15,9 @@ import {
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
+import { SectionCard } from "../money-in/shared";
 import { moneyOutReads, resolveBillDuplicate, submissionKey, type Bill } from "./api";
+import { billIcon } from "./rowIcons";
 
 function BillFacts({ bill }: { bill: Bill }): React.JSX.Element {
   return (
@@ -39,7 +40,7 @@ function BillFacts({ bill }: { bill: Bill }): React.JSX.Element {
         <Text variant="small" color="tertiary">
           Declared total
         </Text>
-        <MoneyText amount={bill.declared_total} currency={bill.currency === "INR" ? "₹" : ""} />
+        <MoneyText amount={bill.declared_total} currency={bill.currency} />
       </div>
     </div>
   );
@@ -115,7 +116,8 @@ export function DuplicatePage({ billId }: { billId: string }): React.JSX.Element
         />
       ) : bill ? (
         <div className="lm-grid-2">
-          <CardShell
+          <SectionCard
+            icon="receipt"
             title="New bill"
             subtitle={bill.duplicate_state === "SUSPECT" ? "Flagged for review" : "Awaiting review"}
           >
@@ -125,9 +127,9 @@ export function DuplicatePage({ billId }: { billId: string }): React.JSX.Element
                 Matched against bill {bill.duplicate_of_bill_id.slice(0, 8)}…
               </Text>
             ) : null}
-          </CardShell>
+          </SectionCard>
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-            <CardShell title="Look-alikes on file">
+            <SectionCard icon="copy" title="Look-alikes on file">
               {candidates.isLoading ? (
                 <Text variant="small" color="tertiary">
                   Checking…
@@ -144,7 +146,7 @@ export function DuplicatePage({ billId }: { billId: string }): React.JSX.Element
                 rows.map((candidate) => (
                   <RecordRow
                     key={candidate.bill_id}
-                    icon="receipt"
+                    icon={billIcon(candidate.lifecycle)}
                     title={candidate.vendor_reference}
                     subtitle={`${shortDate(candidate.vendor_invoice_date)} · ${candidate.lifecycle}`}
                     status={{
@@ -159,9 +161,9 @@ export function DuplicatePage({ billId }: { billId: string }): React.JSX.Element
                   />
                 ))
               )}
-            </CardShell>
+            </SectionCard>
             {bill.duplicate_state === "SUSPECT" ? (
-              <CardShell title="Decision">
+              <SectionCard icon="check" title="Decision">
                 <div className="lm-form">
                   <div className="lm-sticky-cta">
                     <Button
@@ -185,7 +187,7 @@ export function DuplicatePage({ billId }: { billId: string }): React.JSX.Element
                     </Badge>
                   </div>
                 </div>
-              </CardShell>
+              </SectionCard>
             ) : (
               <Badge tone="neutral">This bill is {bill.duplicate_state.toLowerCase()}</Badge>
             )}

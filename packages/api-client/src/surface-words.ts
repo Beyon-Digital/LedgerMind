@@ -1,11 +1,11 @@
 //! The words under a row of the AI-first surface, shared by web and native:
-//! when something happened, an amount with its currency code, what a
-//! suggestion would post, and what a refused decision says. Pure. Money is a
-//! string end to end: it is displayed with the currency code the record carries
-//! and never parsed to a number.
+//! when something happened, an amount in its currency, what a suggestion would
+//! post, and what a refused decision says. Pure. Money is a string end to end:
+//! it is written by `formatMoney` and never parsed to a number.
 
 import { ApiError } from "./errors";
 import { isMoneyString } from "./money";
+import { formatMoney } from "./money-format";
 import type { NeedItem } from "./needs-you";
 
 const MINUTE = 60_000;
@@ -48,16 +48,16 @@ export function relativeWords(
 /** What an amount that is not a decimal string shows instead of its text. */
 const MONEY_PLACEHOLDER = "—";
 
-/** An amount with its currency code in front. The code comes from the record
- * or the workspace preferences, never from a fixed symbol; until it is known
- * the bare amount is shown. */
+/** An amount off the wire, in its currency. The code comes from the record or
+ * the workspace preferences; until it is known the grouped amount is shown
+ * alone. Text that is not an amount shows a dash, never a guess. */
 export function formatAmount(
   amount: string | null | undefined,
   currency: string | null | undefined,
 ): string {
   const text = (amount ?? "").trim();
-  const shown = isMoneyString(text) ? text : MONEY_PLACEHOLDER;
-  return currency ? `${currency} ${shown}` : shown;
+  if (isMoneyString(text)) return formatMoney(text, currency);
+  return currency ? `${currency} ${MONEY_PLACEHOLDER}` : MONEY_PLACEHOLDER;
 }
 
 /** The words under a Needs-you row's title: when it was asked and when it

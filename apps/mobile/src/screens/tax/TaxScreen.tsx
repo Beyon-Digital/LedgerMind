@@ -11,6 +11,7 @@ import {
 } from "@finops/ui-native";
 
 import { stale, workspaceKeys } from "../../lib/query";
+import { useTaxName } from "../../lib/standard-hooks";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import {
   fmtDate,
@@ -32,6 +33,7 @@ export function TaxScreen(): React.JSX.Element {
   const { colors } = useTheme();
   const [advanced, setAdvanced] = useState(false);
   const tenant = useActiveTenant();
+  const taxName = useTaxName();
   const [packKey, setPackKey] = useState<{
     pack_id: string;
     pack_version: string;
@@ -57,14 +59,15 @@ export function TaxScreen(): React.JSX.Element {
   const detail = pack.data;
 
   return (
-    <ScreenShell title="Tax">
+    <ScreenShell route="/tax" title={taxName}>
       <GstReturnScreen />
       <Button variant="secondary" onPress={() => setAdvanced(!advanced)}>
-        {advanced ? "Hide tax rule packs" : "View tax rule packs"}
+        {advanced ? "Hide tax setup" : "Tax setup"}
       </Button>
       {advanced ? (
         <>
           <DataCard
+            icon="tax"
             title="Packs"
             subtitle="Jurisdiction packs — tap one for rates and forms."
             loading={packs.isLoading}
@@ -98,6 +101,7 @@ export function TaxScreen(): React.JSX.Element {
             <>
               {detail ? (
                 <CardShell
+                  icon="tax"
                   title={`${detail.display_name} ${detail.pack_version}`}
                   subtitle={`${pick(detail.jurisdiction)} · compat ${detail.compat_min}–${detail.compat_max}`}
                 >
@@ -114,6 +118,7 @@ export function TaxScreen(): React.JSX.Element {
                 </CardShell>
               ) : null}
               <DataCard
+                icon="settings"
                 title="Config rows"
                 subtitle="Rates, forms, numbering, payment files, reporting maps."
                 loading={pack.isLoading}
@@ -134,6 +139,7 @@ export function TaxScreen(): React.JSX.Element {
                 ))}
               </DataCard>
               <DataCard
+                icon="clock"
                 title="Activation events"
                 loading={pack.isLoading}
                 empty={{
@@ -144,15 +150,14 @@ export function TaxScreen(): React.JSX.Element {
                 {(detail?.activations ?? []).map((a) => (
                   <ListRow
                     key={a.activation_id}
-                    icon="shield"
+                    icon="clock"
                     title={titleCase(a.event)}
                     subtitle={`${pick(a.scope)} · ${fmtDateTime(a.created_at)}`}
                   />
                 ))}
               </DataCard>
               <NText variant="small" color={colors.textTertiary}>
-                Rule packs provide configuration. Review the GST working papers
-                above; filing is not available.
+                Filing is not available.
               </NText>
             </>
           ) : null}

@@ -25,6 +25,9 @@ set -euo pipefail
 DATA_DIR="${1:-/tmp/hc10h-rehearsal/data}"
 BIN="${2:-./target/debug/ledgermind-local}"
 LOG_DIR="$(dirname "$DATA_DIR")"
+# The rehearsal forges extra-tenant tokens, so it pins the signing key the
+# runtime would otherwise make per boot and never write down.
+export JWT_SIGNING_SECRET="${JWT_SIGNING_SECRET:-$(python3 -c 'import secrets;print(secrets.token_hex(32))')}"
 SEED_TENANT=""   # bootstrap seed id — random v4 per data dir, derived post-mint
 SEED_SCHEMA="tenant_bootstrap_seed"
 LOCAL_USER="11111111-1111-1111-1111-111111111111"
@@ -55,7 +58,8 @@ mint_token() { # $1 = extra tenant_id, $2 = extra schema_name (optional)
     python3 - "$DATA_DIR" "$SEED_TENANT" "$SEED_SCHEMA" "$LOCAL_USER" "${1:-}" "${2:-}" <<'PY'
 import json, sys, time, hmac, hashlib, base64
 data_dir, seed_t, seed_s, user, extra_t, extra_s = sys.argv[1:7]
-secret = open(f"{data_dir}/local-signing-secret").read().strip()
+import os
+secret = os.environ["JWT_SIGNING_SECRET"]
 scopes = ["ledger:read","ledger:write","tax:read","tax:write","media:read",
           "media:write","copilot:write","invoice:approve","workspace:read","workspace:write"]
 maps = [{"tenant_id": seed_t, "schema_name": seed_s, "scopes": scopes}]
@@ -113,7 +117,7 @@ echo "serving at $ORIGIN (pid $BOOT_PID)"
 grep -E "local bootstrap complete|created=" "$LOG_DIR/boot1.log" | tail -2
 
 say "session mint"
-TOKEN=$(curl -fsS -X POST "$ORIGIN/api/v1/local/session" | python3 -c "import json,sys;print(json.load(sys.stdin)['token'])")
+TOKEN=$(curl -fsS -X POST -H "x-ledgermind-launch: $(cat "$DATA_DIR/launch-secret")" "$ORIGIN/api/v1/local/session" | python3 -c "import json,sys;print(json.load(sys.stdin)['token'])")
 # The seed tenant id is generated per data dir (v4) — recover it (and the
 # schema) from the minted claims rather than hardcoding yesterday's run.
 SEED_TENANT=$(python3 -c "import json,base64;p='$TOKEN'.split('.')[1];p+='='*(-len(p)%4);print(json.loads(base64.urlsafe_b64decode(p))['active_tenant_context'])")
@@ -249,7 +253,7 @@ sed -e 's/\x1b\[[0-9;]*m//g' "$LOG_DIR/boot2-restart.log" | grep -E "created=" |
 grep -E "orphaned postmaster|stale postmaster" "$LOG_DIR/boot2-restart.log" || true
 PORT=$(python3 -c "import json;print(json.load(open('$DATA_DIR/server.json'))['port'])")
 ORIGIN="http://127.0.0.1:$PORT"
-TOKEN=$(curl -fsS -X POST "$ORIGIN/api/v1/local/session" | python3 -c "import json,sys;print(json.load(sys.stdin)['token'])")
+TOKEN=$(curl -fsS -X POST -H "x-ledgermind-launch: $(cat "$DATA_DIR/launch-secret")" "$ORIGIN/api/v1/local/session" | python3 -c "import json,sys;print(json.load(sys.stdin)['token'])")
 curl -fsS -G -H "Authorization: Bearer $TOKEN" -H "x-tenant-id: $SEED_TENANT" \
   "$ORIGIN/api/v2/finance/reads/core/journals" --data-urlencode "book_id=$BOOK_ID" \
   | python3 -c "import json,sys;d=json.load(sys.stdin);items=(d.get('data',{}) or {}).get('items') or [];print('post-restart journals:',len(items));sys.exit(0 if items else 1)"
@@ -267,7 +271,7 @@ wait_serving "$BOOT3_PID" 120
 sed -e 's/\x1b\[[0-9;]*m//g' "$LOG_DIR/boot3-restart.log" | grep -E "created=" | tail -1
 PORT=$(python3 -c "import json;print(json.load(open('$DATA_DIR/server.json'))['port'])")
 ORIGIN="http://127.0.0.1:$PORT"
-TOKEN=$(curl -fsS -X POST "$ORIGIN/api/v1/local/session" | python3 -c "import json,sys;print(json.load(sys.stdin)['token'])")
+TOKEN=$(curl -fsS -X POST -H "x-ledgermind-launch: $(cat "$DATA_DIR/launch-secret")" "$ORIGIN/api/v1/local/session" | python3 -c "import json,sys;print(json.load(sys.stdin)['token'])")
 curl -fsS -G -H "Authorization: Bearer $TOKEN" -H "x-tenant-id: $SEED_TENANT" \
   "$ORIGIN/api/v2/finance/reads/core/journals" --data-urlencode "book_id=$BOOK_ID" \
   | python3 -c "import json,sys;d=json.load(sys.stdin);items=(d.get('data',{}) or {}).get('items') or [];print('post-crash journals:',len(items));sys.exit(0 if items else 1)"

@@ -9,13 +9,13 @@
 //! Route: `/app/money/payments/sent?intent=<id>`.
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CircleCheck } from "lucide-react";
-import { Badge, Button, Divider, Kv, PageHeader, RecordRow, Spinner, Text } from "@finops/ui";
+import { EmptyState, Kv, PageHeader, RecordRow, Text } from "@finops/ui";
+import { Button, CompletionHero, SectionTitle } from "@finops/ui/primitives";
 
-import { HeaderAction } from "../../app/HeaderAction";
 import { navigate } from "../../lib/router";
 import { workspaceKeys } from "../../lib/query";
-import { Card, EmptyState as SharedEmpty, ErrorState } from "../common/States";
+import { CompletionSkeleton } from "../common/CompletionSkeleton";
+import { Card, ErrorState } from "../common/States";
 import {
   dispatchStage,
   getDispatchByIntent,
@@ -25,18 +25,11 @@ import {
   parseTargets,
   type PaymentIntent,
 } from "./paymentsLib";
+import { formatAmount } from "@finops/api-client";
 
 function params(): URLSearchParams {
   return new URLSearchParams(window.location.search);
 }
-
-const DISPATCH_LABEL: Record<string, string> = {
-  none: "Not dispatched",
-  accepted: "Provider accepted",
-  submitted: "Sent — awaiting bank",
-  settled: "Settled",
-  failed: "Failed",
-};
 
 export function PaymentSentPage(): React.JSX.Element {
   const intentId = params().get("intent");
@@ -73,10 +66,11 @@ export function PaymentSentPage(): React.JSX.Element {
       <div className="lm-page">
         <PageHeader title="Sent, awaiting bank" />
         <Card>
-          <SharedEmpty
+          <EmptyState
+            icon="payments"
             title="No payment selected"
             action={
-              <Button size="sm" onClick={() => navigate("/app/tools/payments")}>
+              <Button size="compact" onClick={() => navigate("/app/tools/payments")}>
                 Open payments
               </Button>
             }
@@ -113,99 +107,86 @@ export function PaymentSentPage(): React.JSX.Element {
   const settled = dsp === "settled" || (stage === "released" && !!paymentId);
   const failed = dsp === "failed";
 
+  if (!intent) {
+    return (
+      <div className="lm-page">
+        <CompletionSkeleton cards={1} />
+      </div>
+    );
+  }
+
+  const title = settled
+    ? "Bank confirms payment"
+    : failed
+      ? "Payment failed at the provider"
+      : "Sent, awaiting bank";
+  const detail = `Released ${intent.value_date} via ${intent.connector.toLowerCase()}`;
+  const next =
+    settled && paymentId ? (
+      <Button
+        variant="primary"
+        onClick={() => navigate(`/app/money/payments/settled?intent=${intentId}`)}
+      >
+        View settled payment
+      </Button>
+    ) : (
+      <Button variant="primary" onClick={() => navigate("/app/tools/payments")}>
+        Open payments
+      </Button>
+    );
+
   return (
     <div className="lm-page">
-      <PageHeader
-        title={
-          settled
-            ? "Bank confirms payment"
-            : failed
-              ? "Payment failed at the provider"
-              : "Sent, awaiting bank"
-        }
-        subtitle={
-          intent ? `Released ${intent.value_date} via ${intent.connector.toLowerCase()}` : undefined
-        }
-        actions={
-          settled && paymentId ? (
-            <HeaderAction
-              icon={CircleCheck}
-              label="View settled payment"
-              primary
-              onClick={() => navigate(`/app/money/payments/settled?intent=${intentId}`)}
-            />
-          ) : undefined
-        }
-      />
+      {failed ? (
+        <>
+          <PageHeader title={title} subtitle={detail} />
+          <Text variant="body" color="secondary" style={{ display: "block", marginTop: 8 }}>
+            The provider reports {dispatch?.state?.toLowerCase()}. The recorded payment is
+            unchanged; don&apos;t retry this dispatch.
+          </Text>
+        </>
+      ) : (
+        <CompletionHero as="h1" title={title} detail={detail} primary={next} />
+      )}
 
       <Card style={{ marginTop: 8 }}>
-        {!intent ? (
-          <Spinner />
-        ) : (
-          <>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-              <Text variant="heading" color="primary">
-                {DISPATCH_LABEL[dsp === "none" ? (stage === "released" ? "accepted" : dsp) : dsp]}
-              </Text>
-              <Badge tone={settled ? "success" : failed ? "danger" : "accent"}>
-                {dispatch?.state ?? lifecycleLabel(intent.lifecycle)}
-              </Badge>
-            </div>
-            {!settled && !failed ? (
-              <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 12 }}>
-                <Spinner />
-                <Text variant="body" color="secondary">
-                  Don&apos;t resubmit while the bank settles.
-                </Text>
-              </div>
-            ) : null}
-            {failed ? (
-              <Text variant="body" color="secondary" style={{ display: "block", marginTop: 12 }}>
-                The provider reports {dispatch?.state?.toLowerCase()}. The recorded payment is
-                unchanged; don&apos;t retry this dispatch.
-              </Text>
-            ) : null}
-            <Divider style={{ margin: "14px 0" }} />
-            <Kv
-              label="Amount"
-              value={
-                <Text variant="strong" color="primary">
-                  {intent.total} {intent.currency}
-                </Text>
-              }
-            />
-            <Kv label="Beneficiary" value={`${intent.beneficiary_id.slice(0, 8)}…`} />
-            <Kv label="Value date" value={intent.value_date} />
-            <Kv label="Provider" value={dispatch?.provider ?? "—"} />
-            <Kv label="Provider reference" value={dispatch?.provider_ref ?? "Not issued yet"} />
-            <Kv label="Submissions" value={String(dispatch?.submission_attempts ?? 0)} />
-            <Kv
-              label="Effect"
-              value={dispatch?.effect_id?.slice(0, 12) ?? intent.effect_id?.slice(0, 12) ?? "—"}
-            />
-          </>
-        )}
+        <Kv label="Status" value={dispatch?.state ?? lifecycleLabel(intent.lifecycle)} />
+        <Kv
+          label="Amount"
+          value={
+            <Text variant="strong" color="primary">
+              {formatAmount(intent.total, intent.currency)}
+            </Text>
+          }
+        />
+        <Kv label="Beneficiary" value={`${intent.beneficiary_id.slice(0, 8)}…`} />
+        <Kv label="Value date" value={intent.value_date} />
+        <Kv label="Provider" value={dispatch?.provider ?? "—"} />
+        <Kv label="Provider reference" value={dispatch?.provider_ref ?? "Not issued yet"} />
+        <Kv label="Submissions" value={String(dispatch?.submission_attempts ?? 0)} />
+        <Kv
+          label="Effect"
+          value={dispatch?.effect_id?.slice(0, 12) ?? intent.effect_id?.slice(0, 12) ?? "—"}
+        />
       </Card>
 
-      {intent ? (
-        <Card style={{ marginTop: 12 }}>
-          <Text variant="label" color="primary" style={{ display: "block", marginBottom: 8 }}>
-            Pays
-          </Text>
-          {parseTargets(intent.targets).map((t) => (
-            <RecordRow
-              key={t.open_item_id}
-              icon="document"
-              title={`Open item ${t.open_item_id.slice(0, 8)}…`}
-              trailingTop={
-                <Text variant="strong" color="primary">
-                  {t.amount} {intent.currency}
-                </Text>
-              }
-            />
-          ))}
-        </Card>
-      ) : null}
+      <Card style={{ marginTop: 12 }}>
+        <SectionTitle icon="money-out" className="mb-2">
+          Pays
+        </SectionTitle>
+        {parseTargets(intent.targets).map((t) => (
+          <RecordRow
+            key={t.open_item_id}
+            icon="document"
+            title={`Open item ${t.open_item_id.slice(0, 8)}…`}
+            trailingTop={
+              <Text variant="strong" color="primary">
+                {formatAmount(t.amount, intent.currency)}
+              </Text>
+            }
+          />
+        ))}
+      </Card>
     </div>
   );
 }

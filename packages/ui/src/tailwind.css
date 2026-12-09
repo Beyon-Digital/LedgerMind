@@ -19,6 +19,10 @@
     flex-shrink: 0;
     vertical-align: middle;
   }
+  /* A pressed toggle fills its drawing as well as taking the colour. */
+  svg.lm-glyph.fill-current .lm-glyph-soft {
+    fill-opacity: 1;
+  }
   :where(span:has(> svg.lucide:only-child)) {
     display: inline-flex;
     flex-shrink: 0;
@@ -51,10 +55,22 @@
   /* Modal scrim from the specification (rgb(0 0 0 / 0.4)). */
   --color-scrim: rgb(0 0 0 / 0.4);
 
-  /* Radius: 8 (controls, cards), 12 (modals, composer), full (avatars, badges). */
+  /* What sits on an area's colour (ADR-0017): white, and two see-through whites
+   * for a badge and for the faint part of a small picture. */
+  --color-on-area: #ffffff;
+  --color-on-area-soft: rgb(255 255 255 / 0.2);
+  --color-on-area-faint: rgb(255 255 255 / 0.4);
+
+  /* Radius: 8 (controls), 12 (menus, composer), full (avatars, badges) and one
+   * corner for every card, panel and dialog (ADR-0017). */
   --radius-*: initial;
   --radius-md: 8px;
   --radius-lg: 12px;
+  --radius-card: 24px;
+  /* Buttons and inputs: a pill at their usual height. */
+  --radius-control: 24px;
+  /* Multi-line boxes: less, so text and the resize grip clear the curve. */
+  --radius-multiline: 16px;
 
   /* Type scale. Weights are 400, 500 and 600 only. */
   --text-*: initial;
@@ -132,6 +148,63 @@
   max-height: min(320px, 50dvh);
 }
 
+/* One gradient per area of the business (ADR-0017), the same in light and dark.
+ * The values are `areas` in @finops/design-tokens; a test holds them equal.
+ * `area-shaded` darkens one enough for small white text. */
+@utility bg-area-sales {
+  background-image:
+    linear-gradient(var(--area-shade, transparent), var(--area-shade, transparent)),
+    linear-gradient(135deg, #f2763a, #d4491c);
+}
+@utility bg-area-purchases {
+  background-image:
+    linear-gradient(var(--area-shade, transparent), var(--area-shade, transparent)),
+    linear-gradient(135deg, #8f6cf0, #6543cc);
+}
+@utility bg-area-banking {
+  background-image:
+    linear-gradient(var(--area-shade, transparent), var(--area-shade, transparent)),
+    linear-gradient(135deg, #14a394, #087067);
+}
+@utility bg-area-items {
+  background-image:
+    linear-gradient(var(--area-shade, transparent), var(--area-shade, transparent)),
+    linear-gradient(135deg, #d48a06, #a86500);
+}
+@utility bg-area-reports {
+  background-image:
+    linear-gradient(var(--area-shade, transparent), var(--area-shade, transparent)),
+    linear-gradient(135deg, #3f7cf0, #2455c7);
+}
+@utility bg-area-accounting {
+  background-image:
+    linear-gradient(var(--area-shade, transparent), var(--area-shade, transparent)),
+    linear-gradient(135deg, #27a35c, #17713d);
+}
+@utility bg-area-tax {
+  background-image:
+    linear-gradient(var(--area-shade, transparent), var(--area-shade, transparent)),
+    linear-gradient(135deg, #e44a82, #b9235c);
+}
+@utility bg-area-contacts {
+  background-image:
+    linear-gradient(var(--area-shade, transparent), var(--area-shade, transparent)),
+    linear-gradient(135deg, #129bd6, #08709f);
+}
+@utility bg-area-settings {
+  background-image:
+    linear-gradient(var(--area-shade, transparent), var(--area-shade, transparent)),
+    linear-gradient(135deg, #6b7482, #474f5c);
+}
+@utility bg-area-today {
+  background-image:
+    linear-gradient(var(--area-shade, transparent), var(--area-shade, transparent)),
+    linear-gradient(135deg, #c95a2f, #5b2a63);
+}
+@utility area-shaded {
+  --area-shade: rgb(0 0 0 / 0.24);
+}
+
 /* Prose and reading widths from the specification. */
 @utility max-w-prose-spec {
   max-width: 68ch;
@@ -201,6 +274,16 @@
     transform: translateX(-100%);
   }
 }
+@keyframes spec-slide-in-up {
+  from {
+    transform: translateY(100%);
+  }
+}
+@keyframes spec-slide-out-down {
+  to {
+    transform: translateY(100%);
+  }
+}
 @keyframes spec-slide-out-left {
   to {
     transform: translateX(-100%);
@@ -235,19 +318,30 @@
     animation: spec-fade-out 120ms ease-out forwards;
   }
 }
-/* Dialogs. */
+/* Dialogs. The spring has no overshoot; it is compressed to a quick 260ms. */
 @utility motion-pop-in {
-  animation: spec-pop-in 180ms ease-out;
+  animation: spec-pop-in 260ms var(--motion-spring-smooth);
   &[data-state="closed"] {
     animation: spec-pop-out 140ms ease-out forwards;
   }
 }
 /* The side drawer. */
 @utility motion-drawer-left {
-  animation: spec-slide-in-left 200ms ease-out;
+  animation: spec-slide-in-left 280ms var(--motion-spring-smooth);
   &[data-state="closed"] {
     animation: spec-slide-out-left 160ms ease-out forwards;
   }
+}
+/* The bottom sheet. */
+@utility motion-sheet-up {
+  animation: spec-slide-in-up 280ms var(--motion-spring-smooth);
+  &[data-state="closed"] {
+    animation: spec-slide-out-down 160ms ease-out forwards;
+  }
+}
+/* A sheet leaves part of the page in view above it. */
+@utility max-h-sheet {
+  max-height: 85dvh;
 }
 @utility w-drawer {
   width: min(288px, calc(100vw - 56px));
@@ -256,13 +350,137 @@
 @utility pb-safe {
   padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
 }
+/* Expressive feedback (ADR-0013). Springs come from the shared tokens
+ * (--motion-spring-*, generated into @finops/design-tokens/motion.css). Money
+ * never animates; these only move icons, marks, toasts and rows. */
+@keyframes spec-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+}
+@keyframes spec-toast-out {
+  to {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+@keyframes spec-mark-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+@keyframes spec-check-draw {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes spec-ring-draw {
+  from {
+    stroke-dashoffset: 63;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes spec-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+@keyframes spec-tint {
+  from {
+    background-color: var(--surface-2);
+  }
+}
+/* Toasts slide up on the smooth spring and leave quickly. */
+@utility motion-toast {
+  animation: spec-toast-in var(--motion-spring-smooth-dur) var(--motion-spring-smooth);
+  &[data-state="closed"] {
+    animation: spec-toast-out 140ms ease-out forwards;
+  }
+}
+/* A success mark settles with a light overshoot (lively) or a larger one
+ * (celebrate, completion pages only). */
+@utility motion-mark-lively {
+  animation: spec-mark-pop var(--motion-spring-lively-dur) var(--motion-spring-lively) backwards;
+}
+@utility motion-mark-celebrate {
+  animation: spec-mark-pop var(--motion-spring-celebrate-dur) var(--motion-spring-celebrate)
+    backwards;
+}
+@utility motion-draw-ring {
+  stroke-dasharray: 63;
+  animation: spec-ring-draw 260ms ease-out backwards;
+}
+@utility motion-draw-check {
+  stroke-dasharray: 24;
+  animation: spec-check-draw 200ms ease-out 140ms backwards;
+}
+/* Loading placeholders breathe; the pulse never touches layout. */
+@utility motion-pulse {
+  animation: spec-pulse 1.6s ease-in-out infinite;
+}
+/* A row leaving a list: its content takes a tint, then the row collapses. */
+@utility motion-row-leave {
+  display: grid;
+  grid-template-rows: 1fr;
+  & > * {
+    min-height: 0;
+    overflow: hidden;
+    transition: background-color 120ms ease-out;
+  }
+  &[data-leaving="true"] {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition:
+      grid-template-rows var(--motion-spring-snappy-dur) var(--motion-spring-snappy) 140ms,
+      opacity 160ms ease-out 140ms;
+  }
+  &[data-leaving="true"][data-tone="success"] > * {
+    background-color: color-mix(in srgb, var(--success) 10%, transparent);
+  }
+  &[data-leaving="true"][data-tone="neutral"] > * {
+    background-color: var(--surface-2);
+  }
+}
+/* Swipe to dismiss a toast. */
+[data-slot="toast"][data-swipe="move"] {
+  transform: translateY(var(--radix-toast-swipe-move-y));
+}
+[data-slot="toast"][data-swipe="cancel"] {
+  transform: translateY(0);
+  transition: transform 200ms ease-out;
+}
+[data-slot="toast"][data-swipe="end"] {
+  animation: spec-toast-out 140ms ease-out forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .motion-spin,
   .motion-fade-in,
   .motion-drop-in,
   .motion-pop-in,
-  .motion-drawer-left {
+  .motion-drawer-left,
+  .motion-sheet-up,
+  .motion-toast,
+  .motion-mark-lively,
+  .motion-mark-celebrate,
+  .motion-draw-ring,
+  .motion-draw-check {
     animation-duration: 1ms;
+    animation-delay: 0ms;
     animation-iteration-count: 1;
+  }
+  .motion-pulse {
+    animation: none;
+  }
+  .motion-row-leave {
+    transition-duration: 1ms;
+    transition-delay: 0ms;
   }
 }

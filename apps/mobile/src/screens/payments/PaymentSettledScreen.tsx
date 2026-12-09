@@ -3,11 +3,13 @@
 
 import React from "react";
 import { View } from "react-native";
-import { useLocalSearchParams } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import {
   Badge,
+  Button,
   CardShell,
+  CompletionHero,
   EmptyState,
   Kv,
   ListRow,
@@ -15,6 +17,7 @@ import {
   NText,
   RowSkeleton,
   useTheme,
+  SectionTitle,
 } from "@finops/ui-native";
 
 import { stale, workspaceKeys } from "../../lib/query";
@@ -29,6 +32,7 @@ import { ScreenShell } from "../../components/shell";
 
 export function PaymentSettledScreen(): React.JSX.Element {
   const { colors } = useTheme();
+  const router = useRouter();
   const { intent: intentId, payment: paymentId } = useLocalSearchParams<{
     intent?: string;
     payment?: string;
@@ -71,9 +75,10 @@ export function PaymentSettledScreen(): React.JSX.Element {
 
   if (!intentId && !paymentId) {
     return (
-      <ScreenShell title="Settled payment">
+      <ScreenShell route="/payments" title="Settled payment">
         <CardShell>
           <EmptyState
+            icon="payments"
             title="No payment selected"
             body="Settled payments open here from the queue or dispatch."
           />
@@ -83,28 +88,46 @@ export function PaymentSettledScreen(): React.JSX.Element {
   }
 
   return (
-    <ScreenShell title="Settled payment">
+    <ScreenShell route="/payments" title="Settled payment">
       {paymentQ.isLoading || intentQ.isLoading ? <RowSkeleton /> : null}
       {payment ? (
         <View style={{ gap: 14 }}>
+          <CompletionHero
+            title="Payment settled"
+            detail="The provider settled it and the books are updated."
+            primaryAction={
+              <Button block onPress={() => router.push("/payments" as never)}>
+                Back to payments
+              </Button>
+            }
+          >
+            {payment.amount ? (
+              <MoneyText
+                amount={payment.amount}
+                currency={payment.currency ?? null}
+                variant="money"
+              />
+            ) : null}
+          </CompletionHero>
           <CardShell>
-            <View
-              style={{
-                flexDirection: "row",
-                justifyContent: "space-between",
-                alignItems: "center",
-              }}
-            >
-              <NText variant="headingSm" color={colors.textPrimary}>
-                Payment record
-              </NText>
-              <Badge tone="success">{payment.status ?? "SETTLED"}</Badge>
-            </View>
+            <SectionTitle
+              icon="payments"
+              title="Payment record"
+              aside={
+                <Badge tone="success">{payment.status ?? "SETTLED"}</Badge>
+              }
+            />
             <View style={{ marginTop: 10 }}>
               {payment.amount ? (
                 <Kv
                   label="Amount"
-                  value={<MoneyText amount={payment.amount} variant="strong" />}
+                  value={
+                    <MoneyText
+                      amount={payment.amount}
+                      currency={payment.currency ?? null}
+                      variant="strong"
+                    />
+                  }
                 />
               ) : null}
               <Kv label="Payment" value={payment.payment_id} />
@@ -126,6 +149,7 @@ export function PaymentSettledScreen(): React.JSX.Element {
                   value={
                     <MoneyText
                       amount={payment.unapplied_amount}
+                      currency={payment.currency ?? null}
                       variant="small"
                     />
                   }
@@ -134,14 +158,20 @@ export function PaymentSettledScreen(): React.JSX.Element {
             </View>
           </CardShell>
 
-          <CardShell title="Where the money went">
+          <CardShell icon="money-out" title="Where the money went">
             {allocations.map((a) => (
               <ListRow
                 key={a.allocation_id}
-                icon="document"
+                icon="receipt"
                 title={`Open item ${a.open_item_id.slice(0, 8)}…`}
                 subtitle={`${a.kind} · ${a.accounting_date}`}
-                trailingTop={<MoneyText amount={a.amount} variant="small" />}
+                trailingTop={
+                  <MoneyText
+                    amount={a.amount}
+                    currency={a.currency ?? null}
+                    variant="small"
+                  />
+                }
               />
             ))}
             {allocationsQ.isLoading ? <RowSkeleton /> : null}

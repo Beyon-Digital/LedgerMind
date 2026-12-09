@@ -6,9 +6,9 @@
 
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight } from "@finops/ui/icons";
 import { ApiError } from "@finops/api-client";
-import { Button, InlineError } from "@finops/ui/primitives";
+import { Button, IconChip, InlineError } from "@finops/ui/primitives";
 
 import { selectWorkspace } from "../../lib/active-workspace";
 import { workspaceKeys } from "../../lib/query";
@@ -108,6 +108,7 @@ export function JoinPage(): React.JSX.Element {
       <div className="flex flex-col gap-4 py-8">
         {state.kind === "loading" ? (
           <>
+            <IconChip icon="workspace" size="lg" />
             <h1>Joining the workspace</h1>
             <p role="status" className="text-base text-text-2">
               Checking your invitation…
@@ -115,6 +116,7 @@ export function JoinPage(): React.JSX.Element {
           </>
         ) : state.kind === "joined" ? (
           <>
+            <IconChip icon="success" size="lg" tone="success" />
             <h1>You&rsquo;ve joined {state.workspace.name}</h1>
             <div>
               <Button variant="primary" onClick={openWorkspace}>
@@ -125,6 +127,7 @@ export function JoinPage(): React.JSX.Element {
           </>
         ) : state.kind === "missing" ? (
           <>
+            <IconChip icon="link" size="lg" tone="muted" />
             <h1>This invitation link is incomplete</h1>
             <p className="text-base text-text-2">Ask the owner for a new link.</p>
             <div>
@@ -135,6 +138,7 @@ export function JoinPage(): React.JSX.Element {
           </>
         ) : (
           <>
+            <IconChip icon="warning" size="lg" tone="danger" />
             <h1>We couldn&rsquo;t add you</h1>
             {state.status !== null && MESSAGES[state.status] ? (
               <>

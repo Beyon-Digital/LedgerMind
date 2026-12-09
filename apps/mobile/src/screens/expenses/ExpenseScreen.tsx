@@ -27,6 +27,7 @@ import {
 import { stale, workspaceKeys } from "../../lib/query";
 import { useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
+import { expenseCategoryIcon } from "../../lib/row-icons";
 
 const CATEGORIES = ["TRAVEL", "MEALS", "SUPPLIES", "SOFTWARE", "OTHER"];
 
@@ -174,11 +175,15 @@ export function ExpenseScreen(): React.JSX.Element {
   };
 
   return (
-    <ScreenShell title="Submit an expense">
-      <NText variant="body" color={colors.textSecondary}>
-        One claim, checked by policy before it posts — approval is not
-        settlement.
-      </NText>
+    <ScreenShell
+      route="/tools/expense"
+      title="Expenses"
+      headerAction={{
+        icon: "plus",
+        label: "Record a paid expense",
+        onPress: () => router.push("/purchases/expenses/new" as never),
+      }}
+    >
       {notice ? (
         <Surface tone="secondary" bordered={false} style={{ padding: 12 }}>
           <NText variant="small" color={colors.textPrimary}>
@@ -193,7 +198,11 @@ export function ExpenseScreen(): React.JSX.Element {
         />
       ) : (
         <>
-          <CardShell title="The claim" subtitle={`Amounts in ${currency}`}>
+          <CardShell
+            icon="expenses"
+            title="The claim"
+            subtitle={`Amounts in ${currency}`}
+          >
             <FormField
               label="Claimant"
               hint="The employee's party id — the directory read is a pending contract gap"
@@ -222,7 +231,7 @@ export function ExpenseScreen(): React.JSX.Element {
             </FormField>
           </CardShell>
           {lines.map((line, index) => (
-            <CardShell key={index} title={`Line ${index + 1}`}>
+            <CardShell icon="receipt" key={index} title={`Line ${index + 1}`}>
               <FormField label="Description">
                 <TextField
                   value={line.description}
@@ -243,6 +252,7 @@ export function ExpenseScreen(): React.JSX.Element {
                   options={CATEGORIES.map((category) => ({
                     value: category,
                     label: category.charAt(0) + category.slice(1).toLowerCase(),
+                    icon: expenseCategoryIcon(category),
                   }))}
                   value={line.category}
                   onChange={(value) => setLine(index, { category: value })}
@@ -251,8 +261,12 @@ export function ExpenseScreen(): React.JSX.Element {
               <FormField label="Paid by">
                 <Segmented
                   options={[
-                    { value: "PERSONAL", label: "Personal" },
-                    { value: "COMPANY_CARD", label: "Company card" },
+                    { value: "PERSONAL", label: "Personal", icon: "wallet" },
+                    {
+                      value: "COMPANY_CARD",
+                      label: "Company card",
+                      icon: "payments",
+                    },
                   ]}
                   value={line.paid_by}
                   onChange={(value) =>
@@ -301,6 +315,7 @@ export function ExpenseScreen(): React.JSX.Element {
             Add a line
           </Button>
           <CardShell
+            icon="attachment"
             title="Receipt"
             subtitle="Optional — attaches the upload to the claim"
           >
@@ -314,6 +329,7 @@ export function ExpenseScreen(): React.JSX.Element {
             </Button>
           </CardShell>
           <CardShell
+            icon="check"
             title="Review"
             subtitle={`Recording to book ${book.data.slice(0, 8)}…`}
           >

@@ -4,7 +4,7 @@
 
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { CalendarPlus } from "lucide-react";
+import { CalendarPlus } from "@finops/ui/icons";
 import type { FiscalPeriodRead } from "@finops/api-client";
 
 import {
@@ -14,6 +14,7 @@ import {
   DialogContent,
   DialogTrigger,
   Disclosure,
+  IconChip,
   InlineError,
 } from "@finops/ui/primitives";
 
@@ -82,7 +83,10 @@ export function FiscalYearsSection({
               key={year.code}
               className="flex min-h-11 flex-wrap items-center justify-between gap-2 border-b border-border py-2 text-sm last:border-b-0"
             >
-              <span className="font-medium text-text">{year.code}</span>
+              <span className="flex items-center gap-3 font-medium text-text">
+                <IconChip icon="calendar" size="sm" />
+                {year.code}
+              </span>
               <span className="text-text-2">
                 Starts {plainDate(year.start)} · {year.periods} monthly periods
               </span>

@@ -28,6 +28,7 @@ import {
   titleCase,
 } from "../../lib/workbench";
 import { ScreenShell } from "../../components/shell";
+import { movementIcon } from "../../lib/row-icons";
 
 type Tab = "balances" | "movements" | "reservations" | "transfers";
 
@@ -81,21 +82,37 @@ export function InventoryScreen(): React.JSX.Element {
   const policy = costing.data ?? null;
 
   return (
-    <ScreenShell title="Inventory">
+    <ScreenShell
+      route="/inventory"
+      title="Stock"
+      headerActions={[
+        {
+          icon: "clock",
+          label: "Turnaround",
+          onPress: () => router.push("/inventory/turnaround" as never),
+        },
+        {
+          icon: "workspace",
+          label: "Warehouses",
+          onPress: () => router.push("/inventory/warehouses" as never),
+        },
+      ]}
+    >
       <View style={styles.tabs}>
         <Segmented<Tab>
           value={tab}
           onChange={setTab}
           options={[
-            { value: "balances", label: "Balances" },
-            { value: "movements", label: "Movements" },
-            { value: "reservations", label: "Reservations" },
-            { value: "transfers", label: "Transfers" },
+            { value: "balances", label: "Balances", icon: "package" },
+            { value: "movements", label: "Movements", icon: "refresh" },
+            { value: "reservations", label: "Reservations", icon: "clock" },
+            { value: "transfers", label: "Transfers", icon: "arrow" },
           ]}
         />
       </View>
       {policy ? (
         <CardShell
+          icon="settings"
           title="Costing policy"
           subtitle="Active for the primary book"
         >
@@ -105,6 +122,7 @@ export function InventoryScreen(): React.JSX.Element {
       ) : null}
       {tab === "balances" ? (
         <DataCard
+          icon="package"
           title="On hand"
           subtitle="Physical vs reserved stock per item and warehouse."
           filter={{
@@ -125,7 +143,7 @@ export function InventoryScreen(): React.JSX.Element {
           {(balances.data?.items ?? []).map((b) => (
             <ListRow
               key={`${b.item_id}-${b.warehouse_id}`}
-              icon="inventory"
+              icon="package"
               title={shortId(b.item_id)}
               subtitle={`${shortId(b.warehouse_id)} · reserved ${money(b.qty_reserved)}`}
               amount={b.qty_physical}
@@ -138,6 +156,7 @@ export function InventoryScreen(): React.JSX.Element {
       ) : null}
       {tab === "movements" ? (
         <DataCard
+          icon="refresh"
           title="Movement journal"
           subtitle="Movements are item-scoped — enter an item id to read the journal."
           filter={{
@@ -160,7 +179,7 @@ export function InventoryScreen(): React.JSX.Element {
           {(movements.data?.items ?? []).map((m) => (
             <ListRow
               key={m.movement_id}
-              icon="inventory"
+              icon={movementIcon(m.qty_delta)}
               title={titleCase(m.kind)}
               subtitle={`${fmtDateTime(m.created_at)} · seq ${m.seq}`}
               amount={m.qty_delta}
@@ -170,6 +189,7 @@ export function InventoryScreen(): React.JSX.Element {
       ) : null}
       {tab === "reservations" ? (
         <DataCard
+          icon="clock"
           title="Reservations"
           filter={{
             search: itemFilter,
@@ -191,7 +211,7 @@ export function InventoryScreen(): React.JSX.Element {
           {(reservations.data?.items ?? []).map((r) => (
             <ListRow
               key={r.reservation_id}
-              icon="inventory"
+              icon="clock"
               title={shortId(r.item_id)}
               subtitle={`${shortId(r.reservation_id)} · ${pick(r.source_document_id)}`}
               status={{ label: titleCase(r.state), tone: statusTone(r.state) }}
@@ -202,6 +222,7 @@ export function InventoryScreen(): React.JSX.Element {
       ) : null}
       {tab === "transfers" ? (
         <DataCard
+          icon="arrow"
           title="Transfers"
           filter={{
             search: itemFilter,
@@ -221,7 +242,7 @@ export function InventoryScreen(): React.JSX.Element {
           {(transfers.data?.items ?? []).map((t) => (
             <ListRow
               key={t.transfer_id}
-              icon="inventory"
+              icon="arrow"
               title={`${shortId(t.from_warehouse_id)} → ${shortId(t.to_warehouse_id)}`}
               subtitle={shortId(t.item_id)}
               status={{ label: titleCase(t.state), tone: statusTone(t.state) }}

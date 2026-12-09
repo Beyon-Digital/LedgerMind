@@ -6,7 +6,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
 
-import { Button, DataCard, ErrorState, PageHeader } from "@finops/ui";
+import { Button, ErrorState, PageHeader, RowSkeleton } from "@finops/ui";
 import { Button as ActionButton, InlineError } from "@finops/ui/primitives";
 
 import { navigate, replace } from "../../lib/router";
@@ -29,9 +29,18 @@ import {
   receiptError,
   receiptSucceeded,
 } from "./api";
+import { documentPath, documentWords } from "./kinds";
 import { documentRef, todayIsoDate } from "./model";
 import { InvoiceTotalsPreview, useTotalsPreview } from "./InvoiceTotalsPreview";
-import { DecisionBar, LaneLoading, LaneNotice, Money, partyName, StatusPill } from "./shared";
+import {
+  DecisionBar,
+  LaneLoading,
+  LaneNotice,
+  Money,
+  partyName,
+  SectionCard,
+  StatusPill,
+} from "./shared";
 
 export function InvoiceReviewPage({
   tenant,
@@ -66,6 +75,8 @@ export function InvoiceReviewPage({
   });
 
   const header = headerQuery.data;
+  const words = documentWords(header?.kind);
+  const path = (screen?: "issued" | "edit") => documentPath(header?.kind, headerId, screen);
   const lines = linesQuery.data ?? [];
   const previewQuery = useTotalsPreview(
     tenant,
@@ -139,7 +150,7 @@ export function InvoiceReviewPage({
         showFailure(receiptError(result));
         return;
       }
-      navigate(`/app/money/invoices/${headerId}/issued`);
+      navigate(path("issued"));
     } catch (reason) {
       showFailure(queryError(reason));
     }
@@ -153,7 +164,7 @@ export function InvoiceReviewPage({
         setError(receiptError(result));
         return;
       }
-      navigate("/app/money/incoming");
+      navigate(words.list);
     } catch (reason) {
       setError(queryError(reason));
     }
@@ -162,7 +173,7 @@ export function InvoiceReviewPage({
   if (headerQuery.isLoading) {
     return (
       <div className="lm-page">
-        <PageHeader title="Review invoice" />
+        <PageHeader title="Review" />
         <LaneLoading />
       </div>
     );
@@ -170,7 +181,7 @@ export function InvoiceReviewPage({
   if (headerQuery.isError) {
     return (
       <div className="lm-page">
-        <PageHeader title="Review invoice" />
+        <PageHeader title="Review" />
         <ErrorState
           title="Draft unavailable"
           body={queryError(headerQuery.error)}
@@ -182,7 +193,7 @@ export function InvoiceReviewPage({
   if (!header) {
     return (
       <div className="lm-page">
-        <PageHeader title="Review invoice" />
+        <PageHeader title="Review" />
         <ErrorState title="Not found" body="This draft doesn't exist (or was discarded)." />
       </div>
     );
@@ -190,15 +201,18 @@ export function InvoiceReviewPage({
   if (header.status !== "DRAFT") {
     // Already issued/voided — the review step is moot; send to the detail.
     // Replaced, so Back from there does not land here and bounce forward again.
-    replace(`/app/money/invoices/${headerId}`);
+    replace(path());
     return <div className="lm-page" />;
   }
 
   return (
     <div className="lm-page">
-      <PageHeader title="Review invoice" actions={<StatusPill label="Draft" tone="neutral" />} />
+      <PageHeader
+        title={`Review ${words.noun}`}
+        actions={<StatusPill label="Draft" tone="neutral" />}
+      />
 
-      <DataCard title={documentRef(header)}>
+      <SectionCard icon="receipt" title={documentRef(header)}>
         <div className="lm-facts">
           <div>
             <div className="lm-fact-label">Customer</div>
@@ -221,44 +235,48 @@ export function InvoiceReviewPage({
             </div>
           ) : null}
         </div>
-      </DataCard>
+      </SectionCard>
 
-      <DataCard
-        title="Lines"
-        loading={linesQuery.isLoading}
-        error={linesQuery.error ? { message: queryError(linesQuery.error) } : null}
-        onRetry={() => void linesQuery.refetch()}
-        empty={{ title: "No lines" }}
-      >
-        <table className="lm-lines">
-          <thead>
-            <tr>
-              <th>Description</th>
-              <th className="lm-lines-num">Qty</th>
-              <th className="lm-lines-num">Unit price</th>
-              <th className="lm-lines-num">Amount</th>
-            </tr>
-          </thead>
-          <tbody>
-            {lines.map((line) => (
-              <tr key={line.line_id}>
-                <td>{line.description}</td>
-                <td className="lm-lines-num">{line.quantity}</td>
-                <td className="lm-lines-num">
-                  <Money amount={line.unit_price} currency={header.currency} variant="body" />
-                </td>
-                <td className="lm-lines-num">
-                  <Money
-                    amount={previewLines.get(line.line_id)?.gross}
-                    currency={header.currency}
-                    variant="body"
-                  />
-                </td>
+      <SectionCard icon="tasks" title="Lines">
+        {linesQuery.error ? (
+          <ErrorState
+            title="Couldn’t load this list"
+            body={queryError(linesQuery.error)}
+            onRetry={() => void linesQuery.refetch()}
+          />
+        ) : linesQuery.isLoading ? (
+          Array.from({ length: 3 }, (_, i) => <RowSkeleton key={i} />)
+        ) : (
+          <table className="lm-lines">
+            <thead>
+              <tr>
+                <th>Description</th>
+                <th className="lm-lines-num">Qty</th>
+                <th className="lm-lines-num">Unit price</th>
+                <th className="lm-lines-num">Amount</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </DataCard>
+            </thead>
+            <tbody>
+              {lines.map((line) => (
+                <tr key={line.line_id}>
+                  <td>{line.description}</td>
+                  <td className="lm-lines-num">{line.quantity}</td>
+                  <td className="lm-lines-num">
+                    <Money amount={line.unit_price} currency={header.currency} variant="body" />
+                  </td>
+                  <td className="lm-lines-num">
+                    <Money
+                      amount={previewLines.get(line.line_id)?.gross}
+                      currency={header.currency}
+                      variant="body"
+                    />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </SectionCard>
 
       <LineTaxSection
         target={{ headerId, version: header.row_version, bookId: header.book_id }}
@@ -328,8 +346,14 @@ export function InvoiceReviewPage({
         </LaneNotice>
       ) : null}
 
-      <DecisionBar note="Issuing assigns the invoice number, posts revenue, and opens the receivable.">
-        <Button variant="ghost" onClick={() => navigate(`/app/money/invoices/${headerId}/edit`)}>
+      <DecisionBar
+        note={
+          header.kind === "QUOTE"
+            ? "Issuing assigns the quote number."
+            : "Issuing assigns the invoice number and posts revenue."
+        }
+      >
+        <Button variant="ghost" onClick={() => navigate(path("edit"))}>
           Edit
         </Button>
         <Button
@@ -345,7 +369,7 @@ export function InvoiceReviewPage({
           loading={issue.isPending}
           disabled={!previewQuery.isSuccess || previewQuery.isPlaceholderData}
         >
-          Issue invoice
+          Issue {words.noun}
         </Button>
       </DecisionBar>
     </div>

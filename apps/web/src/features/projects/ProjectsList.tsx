@@ -4,12 +4,14 @@
 
 import { useState } from "react";
 import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
-import { FilterX } from "lucide-react";
+import { FilterX } from "@finops/ui/icons";
+import type { IconName } from "@finops/icons";
 
 import {
   Badge,
   Button,
   EmptyState,
+  IconChip,
   InlineError,
   Input,
   Select,
@@ -46,6 +48,14 @@ export function lifecycleTone(lifecycle: string): "neutral" | "success" | "dange
   if (lifecycle === "CANCELLED") return "danger";
   return "neutral";
 }
+
+const LIFECYCLE_ICON: Record<string, IconName> = {
+  DRAFT: "document",
+  ACTIVE: "projects",
+  ON_HOLD: "clock",
+  CLOSED: "check",
+  CANCELLED: "close",
+};
 
 const HEAD = "h-10 border-b border-border px-3 text-sm font-medium text-text-2";
 const CELL = "h-11 border-b border-border px-3 text-sm text-text";
@@ -116,6 +126,7 @@ export function ProjectsList({
         />
       ) : rows.length === 0 ? (
         <EmptyState
+          icon={filtered ? "filter" : "projects"}
           message={filtered ? "No projects match these filters." : "No projects yet."}
           action={
             filtered ? (
@@ -162,13 +173,19 @@ export function ProjectsList({
                   <tr key={project.project_id} className="hover:bg-surface-2">
                     <td className={CELL}>{project.code}</td>
                     <td className={CELL}>
-                      <button
-                        type="button"
-                        className="text-left font-medium text-text hover:underline"
-                        onClick={() => onOpen(project)}
-                      >
-                        {project.name}
-                      </button>
+                      <span className="flex items-center gap-3">
+                        <IconChip
+                          icon={LIFECYCLE_ICON[project.lifecycle] ?? "projects"}
+                          size="sm"
+                        />
+                        <button
+                          type="button"
+                          className="text-left font-medium text-text hover:underline"
+                          onClick={() => onOpen(project)}
+                        >
+                          {project.name}
+                        </button>
+                      </span>
                     </td>
                     <td className={`${CELL} ${PHONE_HIDDEN}`}>{project.customer_name ?? "—"}</td>
                     <td className={CELL}>

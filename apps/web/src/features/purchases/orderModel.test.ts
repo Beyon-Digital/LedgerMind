@@ -17,7 +17,6 @@ import {
   orderActions,
   orderName,
   orderTotal,
-  priceText,
   receiptProgress,
   toOrderInput,
   validateLine,
@@ -27,6 +26,7 @@ import {
   type OrderValues,
 } from "./orderModel";
 import type { PoLifecycle } from "./purchasesApi";
+import { formatMoney } from "@finops/api-client";
 
 const item = (over: Partial<CatalogItem> = {}): ItemChoice => {
   const catalog: CatalogItem = {
@@ -151,12 +151,12 @@ describe("progress", () => {
 
 describe("unit prices", () => {
   it("shows every digit the server holds with at least two places, rounding nothing", () => {
-    expect(priceText("12")).toBe("12.00");
-    expect(priceText("2.5")).toBe("2.50");
-    expect(priceText("12.34")).toBe("12.34");
-    expect(priceText("12.3456")).toBe("12.3456");
-    expect(priceText("12.34567891")).toBe("12.34567891");
-    expect(priceText("0.00005")).toBe("0.00005");
+    expect(formatMoney("12")).toBe("12.00");
+    expect(formatMoney("2.5")).toBe("2.50");
+    expect(formatMoney("12.34")).toBe("12.34");
+    expect(formatMoney("12.3456")).toBe("12.3456");
+    expect(formatMoney("12.34567891")).toBe("12.34567891");
+    expect(formatMoney("0.00005")).toBe("0.00005");
   });
 });
 

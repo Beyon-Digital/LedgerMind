@@ -9,6 +9,7 @@ import { createLanGateway, isPrivateLanAddress, startLanGateway, validateUpstrea
 
 const CODE = '12AB34CD56';
 const TOKEN = 'synthetic.jwt.token';
+const LAUNCH = 'fixture-launch-secret-0123456789abcdef';
 const SESSION = { token: TOKEN, tenant_id: 'fixture-tenant', user_id: 'fixture-user', expires_in: 43200 };
 const MEMBERSHIPS = '{ "tenants": [{ "id": "fixture-tenant", "name": "Fixture workspace" }] }';
 async function listen(server) {
@@ -52,7 +53,7 @@ async function fixture(t, options = {}) {
     }
   });
   const upstreamOrigin = await listen(upstream);
-  const gateway = createLanGateway({ upstream: upstreamOrigin, pairingCode: CODE, ...options });
+  const gateway = createLanGateway({ upstream: upstreamOrigin, pairingCode: CODE, launchSecret: async () => `${LAUNCH}\n`, ...options });
   const origin = await listen(gateway.server);
   t.after(async () => { await close(gateway.server); await close(upstream); });
   return { ...gateway, origin, received };
@@ -103,6 +104,7 @@ test('pairing is one-time and atomically reserves concurrent redemption', async 
   assert.deepEqual(responses.map((r) => r.status).sort(), [200, 401]);
   assert.deepEqual(await responses.find((r) => r.status === 200).json(), SESSION);
   assert.equal(received.filter((r) => r.path === '/api/v1/local/session').length, 1);
+  assert.equal(received.find((r) => r.path === '/api/v1/local/session').headers['x-ledgermind-launch'], LAUNCH);
   assert.equal((await pair(origin)).status, 401);
   rotatePairingCode('ABCDEF1234');
   assert.equal((await pair(origin, 'ABCD-EF12-34')).status, 200);

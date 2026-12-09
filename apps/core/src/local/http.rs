@@ -4,9 +4,11 @@
 //! `AppState.local` is populated:
 //!
 //! * `POST /api/v1/local/session` — mint the 12h HS256 session token the SPA
-//!   stores as its bearer. Unauthenticated: the caller is the machine's owner
-//!   sitting at `127.0.0.1` (documented trust boundary — the token only
-//!   unlocks the owner's own data dir).
+//!   stores as its bearer. Needs this launch's secret in
+//!   `x-ledgermind-launch` (ADR-0016 §6): reaching the port proves nothing.
+//! * `POST /api/v1/local/mcp-session` — the same for MCP, with the MCP secret,
+//!   only while MCP access is on; the token opens `/mcp` only.
+//! * `POST /api/v1/local/mcp-access` — turn MCP access on or off.
 //! * `GET /api/v1/local/status` — runtime health: data dir, tenant, whether
 //!   cloud inference is connected, whether OCR models are bundled.
 //! * `POST /api/v1/local/cloud/connect` + `.../disconnect` — persist the
@@ -15,14 +17,14 @@
 //! * `GET /runtime-config.json` — SPA runtime config (same-origin API,
 //!   `desktop: true`, cloud-login issuer details when configured).
 //! * `POST /mcp` — bearer-gated single-shot MCP JSON-RPC (Streamable-HTTP
-//!   style) for agentic harnesses; `ledgermind-mcp` mints a session token
-//!   first and attaches it.
+//!   style) for agentic harnesses; `ledgermind-mcp` mints an MCP token first
+//!   and attaches it.
 //! * Fallback — static SPA serving from the resolved web dir with
 //!   client-route fallback to `index.html`.
 
 use axum::{
     body::Body,
-    extract::State,
+    extract::{rejection::JsonRejection, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -33,6 +35,7 @@ use serde_json::json;
 
 use crate::{auth, mcp, AppState};
 
+use super::launch::{self, LAUNCH_HEADER};
 use super::{
     CloudSession, LocalContext, CLOUD_BASE_URL_ENV, CLOUD_TOKEN_ENV, LOCAL_AUTH_AUDIENCE_ENV,
     LOCAL_AUTH_CLIENT_ID_ENV, LOCAL_AUTH_ISSUER_ENV,
@@ -42,6 +45,8 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .merge(super::gmail::router())
         .route("/api/v1/local/session", post(local_session))
+        .route("/api/v1/local/mcp-session", post(mcp_session))
+        .route("/api/v1/local/mcp-access", post(mcp_access))
         .route("/api/v1/local/status", get(local_status))
         .route("/api/v1/local/cloud/connect", post(cloud_connect))
         .route("/api/v1/local/cloud/disconnect", post(cloud_disconnect))
@@ -76,11 +81,38 @@ fn error_response(status: StatusCode, code: &'static str, message: String) -> Re
         .into_response()
 }
 
-/// `POST /api/v1/local/session` → `{token, user_id, tenant_id, expires_in}`.
-async fn local_session(State(state): State<AppState>) -> Response {
+/// Refuse a request that did not arrive under a loopback host name.
+fn require_loopback_host(headers: &HeaderMap) -> Option<Response> {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    // HTTP/2 and test clients may omit Host; a browser never does.
+    if host.is_empty() || launch::is_loopback_host(host) {
+        return None;
+    }
+    Some(err(StatusCode::FORBIDDEN, "not a loopback host"))
+}
+
+fn presented_secret(headers: &HeaderMap) -> &str {
+    headers
+        .get(LAUNCH_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+}
+
+/// `POST /api/v1/local/session` → `{token, user_id, tenant_id, expires_in}`,
+/// only for a caller that holds this launch's secret.
+async fn local_session(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let Some(local) = local_ctx(&state) else {
         return err(StatusCode::NOT_FOUND, "local mode is not active");
     };
+    if let Some(r) = require_loopback_host(&headers) {
+        return r;
+    }
+    if !local.auth.launch_matches(presented_secret(&headers)) {
+        return err(StatusCode::UNAUTHORIZED, "launch secret required");
+    }
     let secret = match std::env::var(auth::JWT_SIGNING_SECRET_ENV) {
         Ok(s) if !s.is_empty() => s,
         _ => {
@@ -90,7 +122,14 @@ async fn local_session(State(state): State<AppState>) -> Response {
             )
         }
     };
-    match super::mint_session_token(local, &secret) {
+    session_response(local, super::mint_session_token(local, &secret))
+}
+
+fn session_response(
+    local: &LocalContext,
+    token: Result<String, jsonwebtoken::errors::Error>,
+) -> Response {
+    match token {
         Ok(token) => Json(json!({
             "token": token,
             "user_id": local.user_id,
@@ -102,6 +141,59 @@ async fn local_session(State(state): State<AppState>) -> Response {
         Err(e) => err(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("token sign failed: {e}"),
+        ),
+    }
+}
+
+/// `POST /api/v1/local/mcp-session` → a token for `/mcp` only.
+async fn mcp_session(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(local) = local_ctx(&state) else {
+        return err(StatusCode::NOT_FOUND, "local mode is not active");
+    };
+    if let Some(r) = require_loopback_host(&headers) {
+        return r;
+    }
+    let presented = presented_secret(&headers);
+    let allowed = local.auth.launch_matches(presented)
+        || (launch::mcp_enabled(&local.data_dir) && local.auth.mcp_matches(presented));
+    if !allowed {
+        return err(
+            StatusCode::UNAUTHORIZED,
+            "MCP access is off, or its secret is wrong",
+        );
+    }
+    session_response(local, super::mint_mcp_token(local))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpAccessBody {
+    enabled: bool,
+}
+
+/// `POST /api/v1/local/mcp-access` — the signed-in person turns MCP on or off.
+async fn mcp_access(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<McpAccessBody>, JsonRejection>,
+) -> Response {
+    let Some(local) = local_ctx(&state) else {
+        return err(StatusCode::NOT_FOUND, "local mode is not active");
+    };
+    if let Some(r) = require_local_auth(local, &headers) {
+        return r;
+    }
+    // A body that is not the JSON this route takes is answered here, as it was
+    // when the bytes were read by hand, and only after the caller is known.
+    let Json(body) = match body {
+        Ok(body) => body,
+        Err(_) => return err(StatusCode::BAD_REQUEST, "request body must be JSON"),
+    };
+    match local.auth.set_mcp_access(&local.data_dir, body.enabled) {
+        Ok(()) => Json(json!({"enabled": body.enabled})).into_response(),
+        Err(e) => err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not change MCP access: {e}"),
         ),
     }
 }
@@ -132,6 +224,7 @@ async fn local_status(State(state): State<AppState>, headers: HeaderMap) -> Resp
             "auth_configured": auth_login_configured(),
         },
         "ocr": { "models_bundled": ocr_models_available() },
+        "mcp_access": launch::mcp_enabled(&local.data_dir),
         "media_root": local.media_root,
     }))
     .into_response()
@@ -223,6 +316,9 @@ fn bearer(headers: &HeaderMap) -> Option<String> {
 /// Loopback routes that mutate local state still require the session bearer —
 /// any local process can hit 127.0.0.1, so the token is the only gate.
 pub(super) fn require_local_auth(_local: &LocalContext, headers: &HeaderMap) -> Option<Response> {
+    if let Some(r) = require_loopback_host(headers) {
+        return Some(r);
+    }
     let Some(token) = bearer(headers) else {
         return Some(err(StatusCode::UNAUTHORIZED, "missing bearer token"));
     };
@@ -238,6 +334,20 @@ pub(super) fn require_local_auth(_local: &LocalContext, headers: &HeaderMap) -> 
     None
 }
 
+/// A session token, or an MCP token while MCP access is on.
+fn require_mcp_auth(local: &LocalContext, headers: &HeaderMap) -> Option<Response> {
+    if let Some(r) = require_loopback_host(headers) {
+        return Some(r);
+    }
+    let mcp_token_ok = launch::mcp_enabled(&local.data_dir)
+        && bearer(headers)
+            .is_some_and(|t| super::resolve_local_context(&t, local.auth.mcp_key()).is_ok());
+    if mcp_token_ok {
+        return None;
+    }
+    require_local_auth(local, headers)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CloudConnectBody {
@@ -247,14 +357,18 @@ struct CloudConnectBody {
     base_url: Option<String>,
     /// Optional override for the hosted model slug.
     model: Option<String>,
+    /// The model reads images.
+    #[serde(default)]
+    vision: Option<bool>,
 }
 
 /// `POST /api/v1/local/cloud/connect` — persist + live-rebind the LM.
-/// Body is bytes so authentication is checked before JSON validation.
+/// The body arrives as a `Result` so authentication is checked before JSON
+/// validation: a caller who is not signed in is refused first.
 async fn cloud_connect(
     State(state): State<AppState>,
     headers: HeaderMap,
-    body: axum::body::Bytes,
+    body: Result<Json<CloudConnectBody>, JsonRejection>,
 ) -> Response {
     let Some(local) = local_ctx(&state) else {
         return err(StatusCode::NOT_FOUND, "local mode is not active");
@@ -262,8 +376,8 @@ async fn cloud_connect(
     if let Some(r) = require_local_auth(local, &headers) {
         return r;
     }
-    let body: CloudConnectBody = match serde_json::from_slice(&body) {
-        Ok(b) => b,
+    let Json(body) = match body {
+        Ok(body) => body,
         Err(_) => return err(StatusCode::BAD_REQUEST, "request body must be JSON"),
     };
     if body.token.trim().is_empty() {
@@ -291,6 +405,7 @@ async fn cloud_connect(
             .model
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty()),
+        vision: body.vision,
     };
     if let Err(e) = session.save(&local.data_dir) {
         return err(
@@ -298,12 +413,7 @@ async fn cloud_connect(
             format!("could not persist cloud session: {e}"),
         );
     }
-    let settings = crate::copilot::lm::hosted_settings(
-        session.base_url(),
-        session.model(),
-        session.token.clone(),
-    );
-    let bound = crate::copilot::lm::configure_lm(&settings).await;
+    let bound = crate::copilot::lm::configure_lm(&session.lm_settings()).await;
     Json(json!({
         "connected": true,
         "lm_bound": bound,
@@ -351,9 +461,8 @@ async fn runtime_config(State(state): State<AppState>) -> Response {
 
 /// `POST /mcp` — bearer-gated loopback MCP dispatch (Streamable-HTTP style:
 /// one JSON-RPC message in, one JSON response or 202 for notifications).
-/// `tools/call` can mutate the ledger, so even though only local processes
-/// can reach this port, a valid session token is required — the stdio
-/// `ledgermind-mcp` proxy mints one via `/api/v1/local/session` first.
+/// `tools/call` can mutate the ledger, so a token is required: a session token,
+/// or an MCP token from `/api/v1/local/mcp-session` while MCP access is on.
 async fn mcp_http(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -362,7 +471,7 @@ async fn mcp_http(
     let Some(local) = local_ctx(&state) else {
         return err(StatusCode::NOT_FOUND, "local mode is not active");
     };
-    if let Some(r) = require_local_auth(local, &headers) {
+    if let Some(r) = require_mcp_auth(local, &headers) {
         return r;
     }
     let Some(registry) = state.registry.as_deref() else {

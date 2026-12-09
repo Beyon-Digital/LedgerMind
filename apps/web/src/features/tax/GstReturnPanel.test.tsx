@@ -34,6 +34,13 @@ it("offers a guided draft and never suggests an empty register is a nil return",
   await screen.findByRole("heading", STEP_ONE);
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   expect(screen.getByRole("heading", { name: "Step 2 of 4 · Check questions" })).toBeVisible();
+  const steps = within(screen.getByRole("list", { name: "Return steps" })).getAllByRole("listitem");
+  expect(steps.map((step) => step.getAttribute("aria-current"))).toEqual([
+    null,
+    "step",
+    null,
+    null,
+  ]);
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   expect(screen.getByText("Not a nil return")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));

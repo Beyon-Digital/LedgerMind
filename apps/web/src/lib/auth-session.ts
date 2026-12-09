@@ -1,8 +1,14 @@
 /** Browser public-PKCE sessions. Rotation is serialized across tabs; a lost
  * refresh response is never retried because Py-mono revokes reused families.
- * Local/Tauri API bearers and the separate Cloud AI connection stay separate. */
+ * Local/Tauri API bearers and the separate Cloud AI connection stay separate.
+ *
+ * The saved session is kept sealed (see session-vault): localStorage holds only
+ * encrypted text. Each page keeps the opened copy in memory, which is what the
+ * synchronous readers use, and opens the stored text again inside the cross-tab
+ * lock and whenever another tab changes it. */
 import { clearWorkspace } from "./active-workspace";
 import { isLocalRuntime, runtimeConfig } from "./runtime-config";
+import { isSealed, protect, unprotect, VaultError } from "./session-vault";
 
 const RECORD_KEY = "ledgermind.oauth_session.v1";
 const FENCE_KEY = "ledgermind.oauth_session_epoch";
@@ -10,6 +16,9 @@ const ACCESS_KEY = "ledgermind.access_token";
 const LOCK_NAME = "ledgermind.oauth_session.rotation.v1";
 const LOGOUT_KEY = "ledgermind.oauth_logout_callback";
 const REQUEST_TIMEOUT = 10_000;
+const UNREADABLE = "Your saved sign-in is unavailable. Sign in again.";
+const NOT_SAVED =
+  "Your browser could not save the secure session. Enable site storage and sign in again.";
 
 interface Binding {
   issuer: string;
@@ -66,6 +75,9 @@ let refreshFlight: { id: string; promise: Promise<string | null> } | null = null
 let fallbackLock: Promise<unknown> = Promise.resolve();
 let volatileNotice: string | null = null;
 let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+let mirror: RecordState | null = null;
+let mirrorRaw: string | null = null;
+let mirrorStamp = 0;
 const blockedEpochs = new Set<string>();
 
 function binding(): Binding {
@@ -88,24 +100,72 @@ function matches(value: Binding): boolean {
 function readRecord(): RecordState {
   const raw = localStorage.getItem(RECORD_KEY);
   if (!raw) return { version: 1, pending: [] };
+  // Opened by syncMirror; until then, or when it cannot be opened, nothing is read.
+  if (!mirror) throw new SessionError(UNREADABLE);
+  return JSON.parse(JSON.stringify(mirror)) as RecordState;
+}
+/** Opens the stored record when it has changed since this page last did. */
+async function syncMirror(): Promise<void> {
+  let raw: string | null;
   try {
-    const parsed = JSON.parse(raw) as RecordState;
-    if (parsed.version !== 1 || !Array.isArray(parsed.pending)) throw new Error();
-    return parsed;
+    raw = localStorage.getItem(RECORD_KEY);
   } catch {
-    throw new SessionError("Your saved sign-in is unavailable. Sign in again.");
+    return;
   }
+  if (raw === mirrorRaw) return;
+  if (raw === null) {
+    mirror = null;
+    mirrorRaw = null;
+    mirrorStamp += 1;
+    return;
+  }
+  const stamp = mirrorStamp;
+  try {
+    const parsed = JSON.parse(
+      isSealed(raw) ? await unprotect(raw, RECORD_KEY) : raw,
+    ) as RecordState;
+    if (parsed.version !== 1 || !Array.isArray(parsed.pending)) throw new SyntaxError("record");
+    // Something saved a newer record while this one was being opened.
+    if (stamp !== mirrorStamp) return;
+    mirror = parsed;
+    mirrorRaw = raw;
+    mirrorStamp += 1;
+  } catch (error) {
+    if (stamp !== mirrorStamp) return;
+    // The key could not be loaded just now: try again at the next read.
+    if (error instanceof VaultError && error.reason === "key") return;
+    discardUnreadable(raw);
+  }
+}
+/** A saved session that can never be opened again is dropped, so signing in works. */
+function discardUnreadable(raw: string): void {
+  mirror = null;
+  mirrorRaw = null;
+  mirrorStamp += 1;
+  try {
+    if (localStorage.getItem(RECORD_KEY) === raw) localStorage.removeItem(RECORD_KEY);
+    localStorage.setItem(FENCE_KEY, crypto.randomUUID());
+    localStorage.removeItem(ACCESS_KEY);
+  } catch {
+    /* the in-memory state is already signed out */
+  }
+  forcedOut = true;
+  volatileNotice = UNREADABLE;
+  clearWorkspace();
+  emit();
 }
 function fence(): string {
   return localStorage.getItem(FENCE_KEY) ?? "";
 }
-function writeRecord(record: RecordState): void {
+async function writeRecord(record: RecordState): Promise<void> {
   try {
-    localStorage.setItem(RECORD_KEY, JSON.stringify(record));
+    const sealed = await protect(JSON.stringify(record), RECORD_KEY);
+    localStorage.setItem(RECORD_KEY, sealed);
+    mirror = JSON.parse(JSON.stringify(record)) as RecordState;
+    mirrorRaw = sealed;
+    mirrorStamp += 1;
   } catch {
-    throw new SessionError(
-      "Your browser could not save the secure session. Enable site storage and sign in again.",
-    );
+    throw new SessionError(NOT_SAVED);
   }
 }
 function active(record: RecordState): Session | undefined {
@@ -254,19 +314,40 @@ function storageChanged(event: StorageEvent): void {
     event.key === ACCESS_KEY ||
     event.key === null
   ) {
-    try {
-      const record = readRecord();
-      if (
-        record.session?.id === fence() &&
-        !blockedEpochs.has(record.session.id) &&
-        matches(record.session)
-      )
-        forcedOut = false;
-    } catch {
-      /* never resurrect a session when its logout fence could not persist */
-    }
-    volatileNotice = null;
-    emit();
+    const apply = () => {
+      try {
+        const record = readRecord();
+        if (
+          record.session?.id === fence() &&
+          !blockedEpochs.has(record.session.id) &&
+          matches(record.session)
+        )
+          forcedOut = false;
+      } catch {
+        /* never resurrect a session when its logout fence could not persist */
+      }
+      volatileNotice = null;
+      emit();
+    };
+    // A changed record is opened first. The fence and the local token already
+    // say who is signed in, so a change to one of those applies at once.
+    if (event.key === RECORD_KEY || event.key === null) void syncMirror().then(apply);
+    else apply();
+  }
+}
+/** Opens the saved sign-in before anything reads it, and seals a record, or
+ * drops a token copy, that an earlier version kept in the clear. */
+export async function hydrateSession(): Promise<void> {
+  if (isLocalRuntime()) return;
+  try {
+    await locked(async () => {
+      const raw = localStorage.getItem(RECORD_KEY);
+      if (raw === null) return;
+      if (mirror && !isSealed(raw)) await writeRecord(mirror);
+      localStorage.removeItem(ACCESS_KEY);
+    });
+  } catch {
+    /* the first request reports storage that cannot be used */
   }
 }
 export function startSessionSync(): () => void {
@@ -347,10 +428,15 @@ export function sessionEpoch(): string {
 }
 
 async function locked<T>(work: (crossTab: boolean) => Promise<T>): Promise<T> {
+  // Whatever another tab saved while this one waited is opened before it is read.
+  const run = async (crossTab: boolean) => {
+    await syncMirror();
+    return work(crossTab);
+  };
   if (typeof navigator !== "undefined" && navigator.locks?.request) {
-    return navigator.locks.request(LOCK_NAME, { mode: "exclusive" }, () => work(true));
+    return navigator.locks.request(LOCK_NAME, { mode: "exclusive" }, () => run(true));
   }
-  const result = fallbackLock.catch(() => undefined).then(() => work(false));
+  const result = fallbackLock.catch(() => undefined).then(() => run(false));
   fallbackLock = result;
   return result;
 }
@@ -403,13 +489,13 @@ function invalidate(notice: string): string {
   emit();
   return epoch;
 }
-function expire(record: RecordState, notice: string): void {
+async function expire(record: RecordState, notice: string): Promise<void> {
   if (record.session) addPending(record, record.session, false);
   delete record.session;
   delete record.rotating;
   record.notice = notice;
   invalidate(notice);
-  writeRecord(record);
+  await writeRecord(record);
   emit();
 }
 
@@ -424,17 +510,18 @@ export async function acceptWebSession(
     const next: Session = { ...expectedBinding, ...credentials(tokens), id: crypto.randomUUID() };
     if (fence() !== expectedEpoch || blockedEpochs.has(expectedEpoch) || !matches(next)) {
       addPending(record, next, false);
-      writeRecord(record);
+      await writeRecord(record);
       throw new SessionError("This sign-in was superseded. Start again.");
     }
     if (record.session && record.session.id !== next.id) addPending(record, record.session, false);
     record.session = next;
     delete record.rotating;
     delete record.notice;
-    writeRecord(record);
+    await writeRecord(record);
     try {
       localStorage.setItem(FENCE_KEY, next.id);
-      localStorage.setItem(ACCESS_KEY, next.accessToken);
+      // Earlier versions kept the token here in the clear; nothing reads it now.
+      localStorage.removeItem(ACCESS_KEY);
     } catch {
       invalidate("Your browser could not save the secure session. Sign in again.");
       throw new SessionError(sessionNotice()!);
@@ -453,7 +540,7 @@ async function rotate(forceToken?: string, expectedId?: string | null): Promise<
     if (!session || (expectedId !== undefined && session.id !== expectedId)) return null;
     if (record.rotating) {
       const notice = "The previous session refresh was interrupted. Sign in again securely.";
-      expire(record, notice);
+      await expire(record, notice);
       throw new SessionError(notice);
     }
     if (forceToken && session.accessToken !== forceToken) return session.accessToken;
@@ -461,13 +548,13 @@ async function rotate(forceToken?: string, expectedId?: string | null): Promise<
       return session.accessToken;
     if (!crossTab || !session.refreshToken) {
       const notice = "Your sign-in has expired. Sign in again securely.";
-      expire(record, notice);
+      await expire(record, notice);
       throw new SessionError(notice);
     }
     // A crash after this durable marker must never resend the consumed token.
     record.rotating = session.id;
     try {
-      writeRecord(record);
+      await writeRecord(record);
     } catch (error) {
       invalidate((error as Error).message);
       throw error;
@@ -511,22 +598,21 @@ async function rotate(forceToken?: string, expectedId?: string | null): Promise<
       ) {
         addPending(latest, next, false);
         if (latest.rotating === session.id) delete latest.rotating;
-        writeRecord(latest);
+        await writeRecord(latest);
         emit();
         return null;
       }
       latest.session = next;
       delete latest.rotating;
       delete latest.notice;
-      writeRecord(latest);
-      localStorage.setItem(ACCESS_KEY, next.accessToken);
+      await writeRecord(latest);
       emit();
       return next.accessToken;
     } catch (error) {
       const latest = readRecord();
       // Never clear a newer sign-in, nor reuse this token after ambiguous I/O.
       if (latest.session?.id === session.id && fence() === session.id) {
-        expire(
+        await expire(
           latest,
           error instanceof SessionError
             ? error.message
@@ -535,7 +621,7 @@ async function rotate(forceToken?: string, expectedId?: string | null): Promise<
       } else if (latest.rotating === session.id) {
         addPending(latest, session, false);
         delete latest.rotating;
-        writeRecord(latest);
+        await writeRecord(latest);
       }
       throw error instanceof SessionError
         ? error
@@ -545,6 +631,7 @@ async function rotate(forceToken?: string, expectedId?: string | null): Promise<
 }
 export async function getValidAccessToken(): Promise<string | null> {
   if (isLocalRuntime()) return rawLegacy();
+  await syncMirror();
   const record = readRecord();
   const session = active(record);
   if (!session) {
@@ -582,7 +669,7 @@ export async function noteAccessRejected(token: string, expectedId: string | nul
     const session = active(record);
     if (session?.id === expectedId && session.accessToken === token) {
       session.refreshAt = 0;
-      writeRecord(record);
+      await writeRecord(record);
     }
   });
 }
@@ -624,7 +711,7 @@ export async function endWebSession(): Promise<SignOutResult> {
       delete record.rotating;
     }
     if (fence() === epoch) record.notice = "Signing out securely…";
-    writeRecord(record);
+    await writeRecord(record);
   });
   return revokePending(epoch);
 }
@@ -634,6 +721,9 @@ export function acceptLegacyAccessToken(token: string): void {
   if (pendingRevocations())
     throw new SessionError("Finish secure sign-out before opening another session.");
   localStorage.removeItem(RECORD_KEY);
+  mirror = null;
+  mirrorRaw = null;
+  mirrorStamp += 1;
   localStorage.setItem(FENCE_KEY, crypto.randomUUID());
   localStorage.setItem(ACCESS_KEY, token);
   forcedOut = false;
@@ -659,7 +749,7 @@ export async function revokePending(epoch = sessionEpoch()): Promise<SignOutResu
       } catch {
         record.notice =
           "You are signed out of LedgerMind. The sign-in service could not finish secure sign-out. Retry when connected.";
-        writeRecord(record);
+        await writeRecord(record);
         volatileNotice = record.notice;
         emit();
         throw new SessionError(record.notice);
@@ -667,11 +757,11 @@ export async function revokePending(epoch = sessionEpoch()): Promise<SignOutResu
       endSessionUrl = hostedLogout(item, epoch) ?? endSessionUrl;
       record.pending = record.pending.filter((value) => value.id !== item.id);
       delete record.notice;
-      writeRecord(record);
+      await writeRecord(record);
     }
     if (!record.pending.some(matches)) {
       delete record.notice;
-      writeRecord(record);
+      await writeRecord(record);
       volatileNotice = null;
     }
     emit();
@@ -691,7 +781,7 @@ export function consumeLogoutCallback(): string | null {
     )
       return null;
     sessionStorage.removeItem(LOGOUT_KEY);
-    return fence() === saved.epoch && !readSessionAccessToken() ? "/app/sign-in" : "/app/ask";
+    return fence() === saved.epoch && !readSessionAccessToken() ? "/app/sign-in" : "/app/home";
   } catch {
     sessionStorage.removeItem(LOGOUT_KEY);
     return null;

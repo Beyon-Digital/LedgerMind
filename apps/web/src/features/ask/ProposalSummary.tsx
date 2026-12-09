@@ -1,7 +1,7 @@
 //! The proposal at a glance, in the chat: which accounts or items, and how much.
 //! The proposal screen shows the whole change.
 
-import type { ReadableView } from "@finops/api-client";
+import { formatMoney, type ReadableView } from "@finops/api-client";
 
 /** Rows shown in the chat; the rest are one tap away. */
 const ROWS = 4;
@@ -13,7 +13,9 @@ export function ProposalSummary({ view }: { view: ReadableView }): React.JSX.Ele
           const credit = /^[0.,]*$/.test(line.debit);
           return {
             what: `${line.number} ${line.name}`,
-            value: credit ? `Credit ${line.credit}` : `Debit ${line.debit}`,
+            value: credit
+              ? `Credit ${formatMoney(line.credit, view.currency)}`
+              : `Debit ${formatMoney(line.debit, view.currency)}`,
           };
         })
       : view.changes.map((change) => ({ what: change.subject, value: change.after ?? "" }));
@@ -26,7 +28,7 @@ export function ProposalSummary({ view }: { view: ReadableView }): React.JSX.Ele
           {rows.slice(0, ROWS).map((row, index) => (
             <li key={index} className="flex flex-wrap justify-between gap-x-3">
               <span className="min-w-0 break-words text-text">{row.what}</span>
-              <span className="tabular-nums text-text-2">{row.value}</span>
+              <span className="whitespace-nowrap tabular-nums text-text-2">{row.value}</span>
             </li>
           ))}
           {rows.length > ROWS ? (

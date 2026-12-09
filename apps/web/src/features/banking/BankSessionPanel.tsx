@@ -1,4 +1,4 @@
-//! screen.bank (workspace) — "Bank activity": the recon session surface on
+//! screen.bank (workspace) — "Reconcile": the recon session surface on
 //! the Banking page. Opening a session (`recon.session.open`) binds a bank
 //! account + statement window + asserted opening/closing balances; pending
 //! lines list for matching; proposed/confirmed matches deep-link into
@@ -25,7 +25,7 @@ import {
   TextField,
 } from "@finops/ui";
 
-import { Disclosure } from "@finops/ui/primitives";
+import { Disclosure, SectionTitle } from "@finops/ui/primitives";
 
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
@@ -34,6 +34,7 @@ import { commandErrorText, extractUuid, runV2Command } from "../payments/payment
 import { listBankAccounts, suiteKeys } from "../suite/api";
 import {
   candidatesPayload,
+  directionIcon,
   fetchSession,
   fetchSessionLines,
   sessionClosePayload,
@@ -42,6 +43,7 @@ import {
   sessionOpenPayload,
   type SessionLine,
 } from "./bankingLib";
+import { formatAmount } from "@finops/api-client";
 
 function sessionParam(): string | null {
   return new URLSearchParams(window.location.search).get("session");
@@ -202,6 +204,9 @@ function OpenSessionForm({ onOpened }: { onOpened: (sessionId: string) => void }
   );
 }
 
+/** The words for a line's state, where the server's own are not the usual ones. */
+const RESOLUTION_WORDS: Record<string, string> = { PARKED: "set aside", IGNORED: "excluded" };
+
 const RESOLUTION_TONE: Record<string, "neutral" | "success" | "warning" | "danger" | "info"> = {
   PENDING: "warning",
   COMMITTED: "success",
@@ -278,8 +283,8 @@ function SessionDashboard({ sessionId }: { sessionId: string }) {
           <div style={{ display: "flex", gap: 18, flexWrap: "wrap", marginBottom: 10 }}>
             <Text variant="small" color="secondary">
               Window {s.window_start} → {s.window_end} · {s.currency} ·{" "}
-              <MoneyText amount={s.opening_balance} variant="small" /> →{" "}
-              <MoneyText amount={s.closing_balance} variant="small" />
+              <MoneyText amount={s.opening_balance} currency={s.currency} variant="small" /> →{" "}
+              <MoneyText amount={s.closing_balance} currency={s.currency} variant="small" />
             </Text>
             <Badge tone={s.status === "OPEN" ? "accent" : "neutral"}>{s.status}</Badge>
             <Text variant="small" color="tertiary">
@@ -335,15 +340,15 @@ function SessionDashboard({ sessionId }: { sessionId: string }) {
       {openMatches.length ? (
         <>
           <Divider style={{ margin: "10px 0" }} />
-          <Text variant="small" color="tertiary" style={{ display: "block", marginBottom: 6 }}>
+          <SectionTitle icon="link" as="h3" className="mb-2">
             Suggested matches
-          </Text>
+          </SectionTitle>
           {openMatches.map((m) => (
             <RecordRow
               key={m.match_id}
-              icon="check"
-              title={`${m.rule.toLowerCase().replace(/_/g, " ")} match`}
-              subtitle={`diff ${m.difference} · policy ${m.policy_id}/${m.policy_version}`}
+              icon={m.state === "CONFIRMED" ? "success" : "link"}
+              title="Match"
+              subtitle={`Difference ${formatAmount(m.difference, s?.currency)}`}
               status={{
                 label: m.state === "CONFIRMED" ? "Confirmed" : "Suggested",
                 tone: m.state === "CONFIRMED" ? "info" : "accent",
@@ -355,17 +360,17 @@ function SessionDashboard({ sessionId }: { sessionId: string }) {
       ) : null}
 
       <Divider style={{ margin: "10px 0" }} />
-      <Text variant="small" color="tertiary" style={{ display: "block", marginBottom: 6 }}>
+      <SectionTitle icon="bank" as="h3" className="mb-2">
         Statement lines
-      </Text>
+      </SectionTitle>
       {(lines.data?.items ?? []).map((l: SessionLine) => (
         <RecordRow
           key={l.bank_line_id}
-          icon="bank"
+          icon={directionIcon(l.direction)}
           title={l.booking_date}
-          subtitle={`${l.direction.toLowerCase()} · line ${l.bank_line_id.slice(0, 8)}…`}
+          subtitle={l.direction === "CREDIT" ? "Money in" : "Money out"}
           status={{
-            label: l.resolution.toLowerCase(),
+            label: RESOLUTION_WORDS[l.resolution] ?? l.resolution.toLowerCase(),
             tone: RESOLUTION_TONE[l.resolution] ?? "neutral",
           }}
           trailingTop={<MoneyText amount={l.amount} currency={l.currency} variant="smallMedium" />}
@@ -401,18 +406,19 @@ export function BankSessionPanel(): React.JSX.Element | null {
 
   return (
     <DataCard
-      title="Transaction inbox"
+      icon="inbox"
+      title="Reconcile"
       loading={false}
       error={null}
       empty={null}
       footer={
         sessionId ? (
           <a
-            href="/app/money/bank"
+            href="/app/money/bank?view=reconcile"
             className="fu-link"
             onClick={(e) => {
               e.preventDefault();
-              navigate("/app/money/bank");
+              navigate("/app/money/bank?view=reconcile");
             }}
           >
             Start a different session

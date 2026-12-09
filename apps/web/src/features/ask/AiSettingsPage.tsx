@@ -1,7 +1,6 @@
-import { Activity } from "lucide-react";
-import { PageHeader, RecordRow, Spinner, Text } from "@finops/ui";
+import { PageHeader, RecordRow, Spinner } from "@finops/ui";
+import { SectionTitle } from "@finops/ui/primitives";
 
-import { HeaderAction } from "../../app/HeaderAction";
 import { useCopilotCapabilities, useCopilotModels } from "../../lib/copilot-hooks";
 import { Card, ErrorState } from "../common/States";
 import { AutonomySection } from "./AutonomySection";
@@ -15,23 +14,20 @@ export function AiSettingsPage(): React.JSX.Element {
 
   return (
     <div className="lm-page">
-      <PageHeader
-        title="AI settings"
-        actions={<HeaderAction icon={Activity} label="AI activity" href="/app/ask/activity" />}
-      />
+      <PageHeader title="AI settings" />
 
       <AutonomySection />
 
       <Card style={{ marginBottom: 16 }}>
-        <Text variant="headingSm" color="primary" style={{ display: "block", marginBottom: 12 }}>
+        <SectionTitle icon="sparkles" className="mb-3">
           Model
-        </Text>
+        </SectionTitle>
         {models.isLoading ? <Spinner /> : null}
         {models.error ? <ErrorState error={models.error} /> : null}
         {models.data?.models.map((m) => (
           <RecordRow
             key={`${m.provider_id}/${m.model_id}`}
-            icon="sparkles"
+            icon={m.vision ? "image" : m.tools ? "tool" : "message"}
             title={m.model_id}
             subtitle={`${m.provider_id} · ${m.tools ? "tools" : "no tools"}${
               m.vision ? " · vision" : ""

@@ -43,11 +43,22 @@ async fn running_server_origin(
     healthy.then_some(origin)
 }
 
-/// Mint a loopback session token from the running server — `POST /mcp` is
-/// bearer-gated, so the proxy authenticates like the SPA does.
-async fn mint_session(client: &reqwest::Client, origin: &str) -> Option<String> {
+/// The secret a running server published for local tools: the MCP secret (MCP
+/// access turned on in the desktop app) or a headless server's launch secret.
+fn published_secret(data_dir: &std::path::Path) -> Option<String> {
+    [local::launch::MCP_SECRET_FILE, local::launch::LAUNCH_FILE]
+        .iter()
+        .find_map(|name| std::fs::read_to_string(data_dir.join(name)).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Mint an MCP token from the running server — `POST /mcp` is bearer-gated and
+/// the token it hands out opens nothing else.
+async fn mint_session(client: &reqwest::Client, origin: &str, secret: &str) -> Option<String> {
     let response = client
-        .post(format!("{origin}/api/v1/local/session"))
+        .post(format!("{origin}/api/v1/local/mcp-session"))
+        .header(local::launch::LAUNCH_HEADER, secret)
         .send()
         .await
         .ok()?;
@@ -138,16 +149,20 @@ async fn run() {
     let http = reqwest::Client::new();
     let mut proxy_token: Option<String> = None;
     let proxy_origin = running_server_origin(&http, &data_dir).await;
+    let mut refused = false;
     if let Some(origin) = &proxy_origin {
-        match mint_session(&http, origin).await {
+        let token = match published_secret(&data_dir) {
+            Some(secret) => mint_session(&http, origin, &secret).await,
+            None => None,
+        };
+        match token {
             Some(token) => {
                 proxy_token = Some(token);
                 log(format!("proxying to running server at {origin}"));
             }
             None => {
-                log(format!(
-                    "running server at {origin} refused a session token; falling back to standalone"
-                ));
+                refused = true;
+                log("LedgerMind is running but MCP access is off. Turn it on in the app, under Copilot on this computer.");
             }
         }
     }
@@ -156,7 +171,7 @@ async fn run() {
     // Standalone mode boots the embedded runtime in-process. It is kept
     // alive for the whole stdio session and stopped on EOF.
     let mut standalone: Option<local::LocalRuntime> = None;
-    if proxy_origin.is_none() {
+    if proxy_origin.is_none() && !refused {
         match local::boot(&local::LocalOptions {
             data_dir: Some(data_dir.clone()),
             ..Default::default()
@@ -225,6 +240,8 @@ async fn run() {
                     &message,
                 )
                 .await
+            } else if refused {
+                mcp::Outcome::Response(rpc_error(&id, "MCP access is off in LedgerMind"))
             } else {
                 mcp::Outcome::Response(rpc_error(&id, "local runtime failed to boot"))
             };

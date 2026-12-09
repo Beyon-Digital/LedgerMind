@@ -4,7 +4,7 @@
 //! asked to approve an operation name and an id. Arguments that cannot be read
 //! faithfully produce nothing, never a guess.
 
-import { formatScaled, scaledMoney, type ReadableView } from "@finops/api-client";
+import { formatScaled, scaledMoney, type ReadableView, formatAmount } from "@finops/api-client";
 
 type Row = Record<string, unknown>;
 
@@ -59,6 +59,9 @@ const plain = (headline: string, extra: Partial<ReadableView> = {}): ReadableVie
   ...extra,
 });
 
+/** A scaled total as plain exact text: the screen does the grouping. */
+const exact = (scaled: bigint): string => formatScaled(scaled).replaceAll(",", "");
+
 function accountName(number: string, names: BookNames): string {
   if (!names.accounts) return "(name unavailable)";
   return names.accounts.get(number) ?? "(not in your chart)";
@@ -84,15 +87,14 @@ function journal(args: Row, names: BookNames, taxed: boolean): ReadableView | nu
     lines.push({
       number,
       name: code ? `${accountName(number, names)} · ${code}` : accountName(number, names),
-      debit: formatScaled(owed),
-      credit: formatScaled(paid),
+      debit: exact(owed),
+      credit: exact(paid),
       tax_role: null,
     });
   }
   const date = text(args.value_date);
   const description = text(args.description);
-  const total = formatScaled(debit);
-  const money = names.currency ? `${total} ${names.currency}` : total;
+  const money = formatAmount(exact(debit), names.currency);
   return plain(
     [
       taxed ? `Post a taxed journal of ${money} before tax` : `Post a journal of ${money}`,
@@ -105,8 +107,8 @@ function journal(args: Row, names: BookNames, taxed: boolean): ReadableView | nu
       accounts: {
         kind: "touched",
         lines,
-        total_debit: formatScaled(debit),
-        total_credit: formatScaled(credit),
+        total_debit: exact(debit),
+        total_credit: exact(credit),
         more: null,
       },
       model_text: description ? [{ label: "Description", text: description }] : [],

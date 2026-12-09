@@ -45,6 +45,7 @@ import {
   type Entries,
   type Resolution,
 } from "./salesModel";
+import { useBaseCurrency } from "../../lib/base-currency";
 
 type OrderRef = Pick<
   SalesOrderRow,
@@ -69,6 +70,7 @@ export function DeliveryDialog({
   onDone: (message: string) => void;
 }): React.JSX.Element {
   const client = useQueryClient();
+  const base = useBaseCurrency();
   const rows = deliveryRows(lines);
   const warehouses = useActiveWarehouses();
   const setup = useMovementDefaults();
@@ -150,7 +152,7 @@ export function DeliveryDialog({
     onSuccess: async (result) => {
       attempt.succeeded();
       await client.invalidateQueries({ queryKey: workspaceKeys.tenant() });
-      onDone(deliveredSentence(result, "delivery"));
+      onDone(deliveredSentence(result, "delivery", base));
       onOpenChange(false);
     },
     onError: (reason) => {
@@ -262,7 +264,7 @@ export function DeliveryDialog({
           <legend className="mb-1 text-sm font-medium text-text">
             Stock reserved at {reservedAt}
           </legend>
-          <label className="flex cursor-pointer items-start gap-3 rounded-md border border-border p-3 has-[:checked]:border-accent">
+          <label className="flex cursor-pointer items-start gap-3 rounded-card border border-border p-3 has-[:checked]:border-accent">
             <input
               type="radio"
               name="reservation"
@@ -278,7 +280,7 @@ export function DeliveryDialog({
             />
             <span className="text-sm font-medium text-text">Deliver from {reservedAt}</span>
           </label>
-          <label className="flex cursor-pointer items-start gap-3 rounded-md border border-border p-3 has-[:checked]:border-accent">
+          <label className="flex cursor-pointer items-start gap-3 rounded-card border border-border p-3 has-[:checked]:border-accent">
             <input
               type="radio"
               name="reservation"

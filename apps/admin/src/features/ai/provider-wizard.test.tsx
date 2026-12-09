@@ -300,7 +300,6 @@ describe("Add provider: connect", () => {
     expect(createCalls(backend)).toHaveLength(0);
   });
 
-
   it("needs no key field for a local preset and discovers without one", async () => {
     const { dialog, backend } = await openAdd();
     await pickPreset(dialog, "ollama");
@@ -691,11 +690,11 @@ describe("Provider list", () => {
       "t",
     );
     renderApp({ backend, path: "/ai-providers" });
-    const table = await screen.findByRole("table", { name: "AI providers" });
-    const row = within(table).getByText("Router prod").closest("tr") as HTMLElement;
+    const list = await screen.findByRole("list", { name: "AI providers" });
+    const row = within(list).getByText("Router prod").closest("li") as HTMLElement;
     expect(await within(row).findByText("OpenRouter")).toBeInTheDocument();
     expect(within(row).getByText("Responses")).toBeInTheDocument();
-    const legacy = within(table).getByText("Azure OpenAI production").closest("tr") as HTMLElement;
+    const legacy = within(list).getByText("Azure OpenAI production").closest("li") as HTMLElement;
     expect(within(legacy).getByText("Chat Completions")).toBeInTheDocument();
   });
 

@@ -10,7 +10,23 @@
     "esModuleInterop": true,
     "resolveJsonModule": true,
     "isolatedModules": true,
-    "types": []
+    "types": [],
+    "paths": {
+      "expo-haptics": ["../../apps/mobile/node_modules/expo-haptics"],
+      "expo-symbols": ["../../apps/mobile/node_modules/expo-symbols"],
+      "react-native-gesture-handler": [
+        "../../apps/mobile/node_modules/react-native-gesture-handler"
+      ],
+      "react-native-reanimated": [
+        "../../apps/mobile/node_modules/react-native-reanimated"
+      ],
+      "react-native-safe-area-context": [
+        "../../apps/mobile/node_modules/react-native-safe-area-context"
+      ],
+      "react-native-worklets": [
+        "../../apps/mobile/node_modules/react-native-worklets"
+      ]
+    }
   },
   "include": ["src/**/*"]
 }

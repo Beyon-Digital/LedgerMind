@@ -7,6 +7,10 @@ import { Text } from "@astryxdesign/core/Text";
 import { ChevronLeft } from "lucide-react";
 
 import { useBreakpoint } from "@/lib/breakpoint";
+import { ROUTE_ICONS } from "@/lib/nav-icons";
+import { matchRoute, useLocation } from "@/lib/router";
+
+import { IconChip } from "./Visual";
 
 interface PageHeaderProps {
   title: string;
@@ -31,6 +35,8 @@ export function PageHeader({
 }: PageHeaderProps) {
   const phone = useBreakpoint() === "phone";
   const sticky = phone && actions && actionsPlacement === "sticky";
+  const { pathname } = useLocation();
+  const icon = ROUTE_ICONS[matchRoute(pathname)?.name ?? ""];
 
   return (
     <VStack gap={2}>
@@ -46,14 +52,17 @@ export function PageHeader({
         </div>
       ) : null}
       <HStack gap={3} hAlign="between" vAlign="center" wrap="wrap">
-        <VStack gap={1}>
-          <Heading level={1}>{title}</Heading>
-          {description ? (
-            <Text type="supporting" display="block">
-              {description}
-            </Text>
-          ) : null}
-        </VStack>
+        <div className="page-title">
+          {icon ? <IconChip icon={icon} /> : null}
+          <VStack gap={1}>
+            <Heading level={1}>{title}</Heading>
+            {description ? (
+              <Text type="supporting" display="block">
+                {description}
+              </Text>
+            ) : null}
+          </VStack>
+        </div>
         {actions && !sticky ? (
           <HStack gap={2} wrap="wrap">
             {actions}

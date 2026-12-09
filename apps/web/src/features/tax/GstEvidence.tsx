@@ -5,11 +5,12 @@ import {
   type GstDraft,
   type GstDraftInput,
   type GstRecord,
+  formatMoney,
 } from "@finops/api-client";
-import { Button, FilePicker } from "@finops/ui/primitives";
+import { Button, FilePicker, IconChip } from "@finops/ui/primitives";
 import { accountingApi } from "../../lib/accounting-api";
 import { useEffect, useRef, useState } from "react";
-import { Download } from "lucide-react";
+import { Download } from "@finops/ui/icons";
 import { queryError } from "../../lib/ui-hooks";
 export const OUTWARD_LABELS = {
   UNCLASSIFIED: "Choose the sales treatment",
@@ -302,7 +303,10 @@ export function GstEvidenceSummary({ draft }: { draft: GstDraft }): React.JSX.El
   if (!sections) return null;
   return (
     <>
-      <h4>Purchase matches</h4>
+      <h4 className="flex items-center gap-2">
+        <IconChip icon="link" size="sm" />
+        Purchase matches
+      </h4>
       {reconciliation && (
         <>
           <p>
@@ -320,14 +324,17 @@ export function GstEvidenceSummary({ draft }: { draft: GstDraft }): React.JSX.El
           </ul>
         </>
       )}
-      <h4>{credit_eligible ? "Credit after confirmed checks" : "Provisional credit candidates"}</h4>
+      <h4 className="flex items-center gap-2">
+        <IconChip icon="tax" size="sm" />
+        {credit_eligible ? "Credit after confirmed checks" : "Provisional credit candidates"}
+      </h4>
       {credit_candidate &&
         draft.input.records.some((record) => record.reviewed && !record.excluded) && (
           <dl>
             {Object.entries(credit_eligible ?? credit_candidate).map(([k, v]) => (
               <div key={k}>
                 <dt>{k.replaceAll("_", " ").toUpperCase()}</dt>
-                <dd>₹{v}</dd>
+                <dd className="whitespace-nowrap tabular-nums">{formatMoney(v, "INR")}</dd>
               </div>
             ))}
           </dl>
@@ -346,7 +353,7 @@ export function GstEvidenceSummary({ draft }: { draft: GstDraft }): React.JSX.El
                 {Object.entries(s.totals).map(([k, v]) => (
                   <div key={k}>
                     <dt>{k.replaceAll("_", " ").toUpperCase()}</dt>
-                    <dd>₹{v}</dd>
+                    <dd className="whitespace-nowrap tabular-nums">{formatMoney(v, "INR")}</dd>
                   </div>
                 ))}
               </dl>
@@ -385,7 +392,10 @@ export function GstOfflineExport({ draft }: { draft: GstDraft }): React.JSX.Elem
   if (!pack) return null;
   return (
     <section>
-      <h4>GST Returns Offline Tool files</h4>
+      <h4 className="flex items-center gap-2">
+        <IconChip icon="file" size="sm" />
+        GST Returns Offline Tool files
+      </h4>
       <p>
         Template version {pack.tool_version}. <a href={pack.source_url}>Official tool download</a>
       </p>

@@ -50,7 +50,7 @@ textarea {
 }
 .lm-sidebar-search {
   border: 1px solid var(--lm-border-default);
-  border-radius: 8px;
+  border-radius: var(--lm-radius-control);
   width: calc(100% - 36px);
   margin: 0 18px 24px;
   min-height: 36px;
@@ -62,10 +62,7 @@ textarea {
   border-radius: 8px;
   padding: 0 4px;
 }
-.lm-sidebar-nav {
-  gap: 4px;
-  padding: 0 14px;
-}
+
 .lm-navlink {
   min-height: 41px;
   border-radius: 8px;
@@ -76,69 +73,11 @@ textarea {
     background 140ms ease,
     color 140ms ease;
 }
-.lm-navlink--active {
-  background: var(--lm-accent-subtle);
-  color: var(--lm-accent-strong);
-  font-weight: 600;
-}
-.lm-navlink--active > svg {
-  stroke-width: 2px;
-}
-.lm-work-nav {
-  margin: 22px 14px 0;
-  padding-top: 18px;
-  border-top: 1px solid var(--lm-border-default);
-}
-.lm-work-nav h2 {
-  color: var(--lm-text-tertiary);
-  font-size: 11px;
-  line-height: 18px;
-  font-weight: 500;
-  padding: 0 12px 8px;
-}
-.lm-work-nav .lm-navlink {
-  min-height: 36px;
-  padding-top: 7px;
-  padding-bottom: 7px;
-}
-.lm-chat-history {
-  margin-top: 20px;
-  min-height: 80px;
-}
-.lm-sidebar-section-head {
-  padding-left: 26px;
-}
-.lm-sidebar-section-head h2 {
-  font-size: 11px;
-}
-.lm-chatlink {
-  font-size: 12px;
-  color: var(--lm-text-secondary);
-  padding-left: 16px;
-}
-.lm-sidebar-hint {
-  font-size: 11px;
-  padding-left: 16px;
-  max-width: 185px;
-}
-.lm-sidebar-history-all {
-  font-size: 11px;
-  padding-left: 26px;
-}
+
 .lm-sidebar-foot {
   padding: 12px 14px 0;
   margin-top: 10px;
   border-top: 1px solid var(--lm-border-default);
-}
-.lm-sidebar-foot .lm-workspace-button {
-  padding: 10px 8px;
-  background: var(--lm-surface-secondary);
-  border: 1px solid var(--lm-border-default);
-  border-radius: 8px;
-  margin-bottom: 7px;
-}
-.lm-sidebar-foot .lm-workspace-button strong {
-  font-size: 12px;
 }
 .lm-sidebar-foot .lm-navlink {
   font-size: 12px;
@@ -232,19 +171,11 @@ textarea {
   .lm-sidebar-search {
     margin-bottom: 14px;
   }
-  .lm-work-nav {
-    margin-top: 14px;
-    padding-top: 10px;
-  }
-  .lm-chat-history {
-    margin-top: 10px;
-  }
+
   .lm-sidebar-content {
     overflow-y: auto;
   }
-  .lm-chat-history {
-    flex: 1 0 80px;
-  }
+
   .lm-sidebar-foot {
     margin-top: auto;
   }
@@ -304,9 +235,6 @@ textarea {
   .lm-decision-row > svg {
     display: none;
   }
-  .lm-work-nav {
-    margin-bottom: 6px;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -328,10 +256,6 @@ textarea {
 }
 .lm-wb-cell-value {
   display: block;
-}
-.lm-wb-cell--numeric .fu-reset {
-  white-space: normal !important;
-  overflow-wrap: anywhere;
 }
 @media (max-width: 767px) {
   .lm-wb-table {
@@ -375,6 +299,13 @@ textarea {
     white-space: normal !important;
     overflow-wrap: anywhere;
   }
+}
+/* A figure never breaks inside the number; the table scrolls if it must. After
+ * the narrow-screen rules so that it wins there too. */
+.lm-wb-cell--numeric .lm-wb-cell-value,
+.lm-wb-cell--numeric .fu-reset {
+  white-space: nowrap !important;
+  overflow-wrap: normal !important;
 }
 
 /* Input boundaries are functional controls, not decorative card rules. */

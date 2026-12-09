@@ -38,6 +38,10 @@ pub enum Undo {
     CreationOnly,
     /// A person runs the compensating action (text says which).
     Person(&'static str),
+    /// No Undo in the app's activity log: the whole sentence is shown as written,
+    /// and says what cannot be taken back. Only for `Review::Always` tools, whose
+    /// every write a person approved.
+    Manual(&'static str),
 }
 
 /// Why staging or a gate check refused. The text is safe for a model: a reason

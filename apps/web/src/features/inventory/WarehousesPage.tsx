@@ -5,12 +5,12 @@
 
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { CircleCheck, CircleOff, Plus } from "lucide-react";
+import { CircleCheck, CircleOff, Plus } from "@finops/ui/icons";
 import { PageHeader } from "@finops/ui";
-import { Badge, Button, EmptyState, InlineError, Skeleton } from "@finops/ui/primitives";
+import { Badge, Button, EmptyState, IconChip, InlineError, Skeleton } from "@finops/ui/primitives";
 
 import { HeaderAction } from "../../app/HeaderAction";
-import { displayMoney, usePrimaryBook } from "../../lib/finance";
+import { usePrimaryBook } from "../../lib/finance";
 import { stale } from "../../lib/query";
 import { queryError } from "../../lib/ui-hooks";
 import { CostingMethodSetup, costingMethodLabel } from "./CostingMethodSetup";
@@ -23,10 +23,13 @@ import {
   type WarehouseRow,
 } from "./stockApi";
 import { DeactivateWarehouseDialog, LocationDialog, WarehouseDialog } from "./WarehouseDialogs";
+import { useBaseCurrency } from "../../lib/base-currency";
+import { formatAmount } from "@finops/api-client";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 export function WarehousesPage(): React.JSX.Element {
+  const base = useBaseCurrency();
   const book = usePrimaryBook();
   const bookId = book.data ?? null;
   const warehouses = useQuery({
@@ -102,6 +105,7 @@ export function WarehousesPage(): React.JSX.Element {
           />
         ) : rows.length === 0 ? (
           <EmptyState
+            icon="workspace"
             message="No warehouses yet."
             action={
               <Button variant="primary" onClick={() => setCreating(true)}>
@@ -121,15 +125,21 @@ export function WarehousesPage(): React.JSX.Element {
                   className="flex flex-col gap-3 border-b border-border py-3 last:border-b-0"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex min-w-0 flex-col gap-1">
-                      <span className="text-sm font-medium text-text">{warehouse.name}</span>
-                      <span className="text-xs text-text-3">
-                        {warehouse.code} ·{" "}
-                        {plural(warehouse.location_count, "location", "locations")} · On hand{" "}
-                        <span className="tabular-nums">
-                          {displayMoney(warehouse.on_hand_value)}
+                    <div className="flex min-w-0 items-center gap-3">
+                      <IconChip
+                        icon={active ? "workspace" : "close"}
+                        tone={active ? "accent" : "muted"}
+                      />
+                      <div className="flex min-w-0 flex-col gap-1">
+                        <span className="text-sm font-medium text-text">{warehouse.name}</span>
+                        <span className="text-xs text-text-3">
+                          {warehouse.code} ·{" "}
+                          {plural(warehouse.location_count, "location", "locations")} · On hand{" "}
+                          <span className="whitespace-nowrap tabular-nums">
+                            {formatAmount(warehouse.on_hand_value, base)}
+                          </span>
                         </span>
-                      </span>
+                      </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge tone={active ? "success" : "neutral"} className="gap-1">

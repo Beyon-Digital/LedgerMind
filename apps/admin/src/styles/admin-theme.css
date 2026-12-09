@@ -33,6 +33,9 @@
   --chart-h-phone: 7rem;
   --chart-gutter: var(--space-8);
   --stat-min: 14rem;
+  --usage-tile-h: 9rem;
+  --usage-bar-max: 1.5rem;
+  --usage-gap: 0.125rem;
   /* Height of a key figure's line; touch screens use larger type, so the skeleton follows. */
   --stat-value-h: var(--space-8);
   --filter-min: 14rem;
@@ -467,6 +470,411 @@ html.reduce-motion[data-vt]::view-transition-group(*) {
 .legend-swatch line {
   vector-effect: none;
   stroke-width: 2;
+}
+
+/* ---- AI usage ------------------------------------------------------------------ */
+
+.usage-body {
+  transition: opacity var(--motion-fast) var(--motion-ease);
+}
+
+.usage-body[data-stale] {
+  opacity: 0.6;
+}
+
+.usage-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--stat-min)), 1fr));
+  gap: var(--space-3);
+}
+
+.usage-tile,
+.usage-panel {
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-element);
+  background: var(--color-background-surface);
+}
+
+.usage-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  min-height: var(--usage-tile-h);
+  padding: var(--space-4);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.usage-tile[aria-pressed="true"] {
+  border-color: var(--color-accent);
+  box-shadow: inset 0 0 0 var(--border-width) var(--color-accent);
+}
+
+.usage-tile:focus-visible,
+.usage-model-button:focus-visible,
+.usage-columns:focus-visible {
+  outline: var(--focus-outline-width) var(--focus-outline-style) var(--focus-outline-color);
+  outline-offset: var(--focus-outline-offset);
+}
+
+.usage-tile-icon {
+  display: inline-grid;
+  place-items: center;
+  width: var(--space-8);
+  height: var(--space-8);
+  border-radius: var(--radius-inner);
+  background: var(--color-background-body);
+  color: var(--color-accent);
+}
+
+.usage-tile[aria-pressed="true"] .usage-tile-icon {
+  background: var(--color-accent);
+  color: var(--color-background-surface);
+}
+
+.usage-tile-icon svg,
+.usage-model-name svg {
+  width: var(--space-4);
+  height: var(--space-4);
+  flex: none;
+}
+
+/* On a phone each total is one compact row, so the chart starts on the first screen. */
+@media (max-width: 39.999rem) {
+  :root {
+    --usage-tile-h: 4.5rem;
+  }
+
+  .usage-tile {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: var(--space-3);
+    padding: var(--space-3);
+  }
+
+  .usage-tile-icon {
+    grid-area: 1 / 1 / span 2;
+  }
+
+  .usage-tile-label {
+    grid-area: 1 / 2;
+  }
+
+  .usage-tile-hint {
+    grid-area: 2 / 2;
+  }
+
+  .usage-tile-value {
+    grid-area: 1 / 3 / span 2;
+  }
+
+  .usage-tile .usage-split {
+    grid-area: 3 / 1 / auto / -1;
+  }
+}
+
+/* Prompt and completion as parts of one bar; the line under it names both. */
+.usage-split {
+  display: flex;
+  gap: var(--usage-gap);
+  width: 100%;
+  height: var(--space-2);
+}
+
+.usage-split span {
+  flex-basis: 0;
+  border-radius: var(--radius-inner);
+  background: var(--color-accent);
+}
+
+.usage-split span:first-child {
+  background: color-mix(in srgb, var(--color-accent) 40%, transparent);
+}
+
+.usage-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-4);
+  min-width: 0;
+}
+
+.usage-columns {
+  display: flex;
+  align-items: stretch;
+  gap: var(--usage-gap);
+  height: var(--chart-h);
+  border-block-start: var(--border-width) solid var(--color-border);
+  border-block-end: var(--border-width) solid var(--color-border);
+  touch-action: pan-y;
+  cursor: crosshair;
+}
+
+.usage-column {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.usage-column[data-picked] {
+  background: color-mix(in srgb, var(--color-text-secondary) 12%, transparent);
+}
+
+.usage-bar {
+  width: 100%;
+  max-width: var(--usage-bar-max);
+  min-height: var(--usage-gap);
+  border-radius: var(--space-1) var(--space-1) 0 0;
+  background: var(--color-accent);
+  transform-origin: bottom;
+  animation: usage-grow var(--motion-base) var(--motion-ease) backwards;
+}
+
+.usage-bar[data-empty] {
+  min-height: 0;
+}
+
+@keyframes usage-grow {
+  from {
+    transform: scaleY(0);
+  }
+
+  to {
+    transform: none;
+  }
+}
+
+.bar-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bar-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: var(--touch-target);
+  padding: var(--space-2);
+  border: var(--border-width) solid transparent;
+  border-radius: var(--radius-inner);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+.bar-row-button {
+  cursor: pointer;
+}
+
+.bar-row-button:hover {
+  border-color: var(--color-border);
+}
+
+.bar-row-button[aria-pressed="true"] {
+  border-color: var(--color-accent);
+}
+
+.bar-row-button:focus-visible {
+  outline: var(--focus-outline-width) var(--focus-outline-style) var(--focus-outline-color);
+  outline-offset: var(--focus-outline-offset);
+}
+
+.bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.bar-name,
+.bar-figure {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.bar-name {
+  min-width: 0;
+}
+
+.bar-name svg {
+  width: var(--space-4);
+  height: var(--space-4);
+  flex: none;
+}
+
+.bar-figure {
+  flex: none;
+}
+
+.bar-track {
+  display: block;
+  height: var(--space-2);
+  border-radius: var(--radius-inner);
+  background: var(--color-background-body);
+}
+
+.bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-inner);
+  background: var(--color-accent);
+}
+
+/* ---- Icon chips and headings --------------------------------------------------- */
+
+.icon-chip {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: var(--spacing-10);
+  height: var(--spacing-10);
+  border-radius: var(--radius-element);
+  background: var(--color-background-surface);
+  box-shadow: inset 0 0 0 var(--border-width) var(--color-border);
+  color: var(--color-accent);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+}
+
+.icon-chip svg {
+  width: var(--space-4);
+  height: var(--space-4);
+}
+
+.icon-chip[data-size="sm"] {
+  width: var(--space-8);
+  height: var(--space-8);
+  border-radius: var(--radius-inner);
+  font-size: var(--font-size-xs);
+}
+
+.icon-chip[data-size="lg"] {
+  width: var(--space-12);
+  height: var(--space-12);
+}
+
+.icon-chip[data-tone="solid"] {
+  background: var(--color-accent);
+  box-shadow: none;
+  color: var(--color-background-surface);
+}
+
+.icon-chip[data-tone="muted"] {
+  color: var(--color-text-secondary);
+}
+
+.icon-chip[data-tone="success"] {
+  color: var(--color-success);
+}
+
+.icon-chip[data-tone="warning"] {
+  color: var(--color-warning);
+}
+
+.icon-chip[data-tone="error"] {
+  color: var(--color-error);
+}
+
+.page-title,
+.section-title,
+.name-cell {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.name-cell {
+  gap: var(--space-2);
+}
+
+.name-cell-text {
+  min-width: 0;
+}
+
+/* ---- AI provider cards --------------------------------------------------------- */
+
+.card-grid.provider-cards {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--filter-max)), 1fr));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.provider-head,
+.provider-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.provider-actions {
+  justify-content: flex-end;
+  margin-block-start: auto;
+}
+
+.provider-facts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.provider-facts > div {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: var(--space-3);
+}
+
+.provider-facts dt {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.provider-facts dt svg {
+  width: var(--space-4);
+  height: var(--space-4);
+  flex: none;
+  color: var(--color-accent);
+}
+
+.provider-facts dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A grid of cards, one per thing, as many across as fit. */
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--stat-min)), 1fr));
+  gap: var(--space-3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .usage-bar {
+    animation: none;
+  }
+}
+
+:root.reduce-motion .usage-bar {
+  animation: none;
 }
 
 /* ---- Lists and forms ----------------------------------------------------------- */

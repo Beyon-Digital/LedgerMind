@@ -863,7 +863,7 @@ export const STARTER_CHECKLIST: readonly ChecklistCheck[] = [
     check_key: "ar-ap-tie-out",
     kind: "AR_AP_CONTROL_TIE_OUT",
     level: "HARD",
-    label: "Receivables and payables agree with the ledger",
+    label: "Invoices and bills agree with the ledger",
   },
   {
     check_key: "suspense-review",

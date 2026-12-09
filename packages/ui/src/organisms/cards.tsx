@@ -5,10 +5,13 @@ import { Select } from "../components/input";
 import { ActivityItem } from "../components/rows";
 import { Surface } from "../components/surface";
 import { Text } from "../components/surface";
+import { IconChip } from "../primitives/icon-visuals";
 import type { IconName } from "@finops/icons";
 
 export interface CardShellProps extends React.HTMLAttributes<HTMLDivElement> {
   title: string;
+  /** A picture of what the card holds, drawn before its title. */
+  icon?: IconName;
   subtitle?: string;
   /** Right side of the card header (link, select, FilterBar…). */
   aside?: React.ReactNode;
@@ -19,6 +22,7 @@ export interface CardShellProps extends React.HTMLAttributes<HTMLDivElement> {
  * shadow-md, pad x8 y12 with a 15/22 title header. */
 export function CardShell({
   title,
+  icon,
   subtitle,
   aside,
   className,
@@ -46,7 +50,8 @@ export function CardShell({
           padding: "10px 12px 8px",
         }}
       >
-        <div className="fu-card-heading" style={{ minWidth: 0 }}>
+        {icon ? <IconChip icon={icon} size="sm" /> : null}
+        <div className="fu-card-heading" style={{ minWidth: 0, flex: 1 }}>
           <Text as="h2" variant="headingSm" color="primary">
             {title}
           </Text>

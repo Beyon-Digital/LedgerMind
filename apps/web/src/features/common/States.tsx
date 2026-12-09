@@ -1,5 +1,7 @@
 import { ApiError } from "@finops/api-client";
+import type { IconName } from "@finops/icons";
 import { Button, EmptyState as SharedEmptyState, Surface, Text } from "@finops/ui";
+import { IconChip } from "@finops/ui/primitives";
 
 /** Shared padded panel — the surface card used across v2 screens
  * (radius-20, 1px border, 20px padding). */
@@ -77,6 +79,15 @@ const COPY: Record<RecoveryKind, { title: string; body: string }> = {
   },
 };
 
+const ICONS: Record<RecoveryKind, IconName> = {
+  forbidden: "shield",
+  unavailable: "clock",
+  offline: "link",
+  validation: "warning",
+  conflict: "refresh",
+  unknown: "search",
+};
+
 export function ErrorState({
   error,
   onRetry,
@@ -90,6 +101,7 @@ export function ErrorState({
     : { title: "Something went wrong", body: "Try again in a moment." };
   return (
     <Card role="alert">
+      <IconChip icon={kind ? ICONS[kind] : "warning"} tone="muted" className="mb-3" />
       <Text variant="heading" color="primary" as="h2">
         {copy.title}
       </Text>
@@ -106,17 +118,19 @@ export function ErrorState({
 }
 
 export function EmptyState({
+  icon,
   title,
   body,
   action,
 }: {
+  icon?: IconName;
   title: string;
   body?: string;
   action?: React.ReactNode;
 }): React.JSX.Element {
   return (
     <Card>
-      <SharedEmptyState title={title} body={body} action={action} />
+      <SharedEmptyState icon={icon} title={title} body={body} action={action} />
     </Card>
   );
 }

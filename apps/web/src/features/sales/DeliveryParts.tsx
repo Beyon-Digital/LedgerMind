@@ -1,14 +1,15 @@
 //! Pieces the delivery, return and invoice-delivery dialogs share: one quantity
 //! box for each line, a wrong entry named under its box once the form is sent.
 
-import { Undo2 } from "lucide-react";
-import { Button, Field, Input } from "@finops/ui/primitives";
+import { Undo2 } from "@finops/ui/icons";
+import { Button, Field, IconChip, Input } from "@finops/ui/primitives";
 
-import { displayMoney } from "../../lib/finance";
 import { parseDec } from "../inventory/decimal";
 import { fmtDate } from "../workbench/helpers";
 import type { DeliveryRow } from "./salesApi";
 import { deliveryTitle, quantityError, type Entries, type QuantityRow } from "./salesModel";
+import { useBaseCurrency } from "../../lib/base-currency";
+import { formatAmount } from "@finops/api-client";
 
 /** One quantity box per row. The label is the line and the empty box says how
  * much it can take. */
@@ -63,6 +64,7 @@ export function DeliveryList({
   returnable: boolean;
   onReturn: (delivery: DeliveryRow) => void;
 }): React.JSX.Element {
+  const base = useBaseCurrency();
   const refOf = (id: string | null) =>
     deliveries.find((d) => d.delivery_id === id)?.delivery_ref ?? null;
   return (
@@ -75,24 +77,29 @@ export function DeliveryList({
             key={delivery.delivery_id}
             className="flex flex-wrap items-center justify-between gap-3 border-b border-border py-3"
           >
-            <div className="flex min-w-0 flex-col gap-1">
-              <span className="text-sm font-medium text-text">{deliveryTitle(delivery)}</span>
-              <span className="text-xs text-text-3">
-                {[
-                  fmtDate(delivery.delivery_date),
-                  delivery.warehouse_name,
-                  corrects ? `Corrects ${corrects}` : null,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-                {cost && cost.units > 0n ? (
-                  <>
-                    {" · "}
-                    {delivery.doc_kind === "RETURN" ? "Cost reversed " : "Cost "}
-                    <span className="tabular-nums">{displayMoney(delivery.total_value)}</span>
-                  </>
-                ) : null}
-              </span>
+            <div className="flex min-w-0 items-center gap-3">
+              <IconChip icon={delivery.doc_kind === "RETURN" ? "back" : "send"} size="sm" />
+              <div className="flex min-w-0 flex-col gap-1">
+                <span className="text-sm font-medium text-text">{deliveryTitle(delivery)}</span>
+                <span className="text-xs text-text-3">
+                  {[
+                    fmtDate(delivery.delivery_date),
+                    delivery.warehouse_name,
+                    corrects ? `Corrects ${corrects}` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                  {cost && cost.units > 0n ? (
+                    <>
+                      {" · "}
+                      {delivery.doc_kind === "RETURN" ? "Cost reversed " : "Cost "}
+                      <span className="whitespace-nowrap tabular-nums">
+                        {formatAmount(delivery.total_value, base)}
+                      </span>
+                    </>
+                  ) : null}
+                </span>
+              </div>
             </div>
             {delivery.doc_kind === "DELIVERY" && returnable ? (
               <Button size="compact" variant="secondary" onClick={() => onReturn(delivery)}>

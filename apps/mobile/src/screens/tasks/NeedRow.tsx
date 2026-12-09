@@ -5,9 +5,10 @@
 //! from here. An accepted suggestion first shows what will happen. Mirrors the
 //! web `NeedRow`; money is shown as the string the server sent.
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
 import { useRouter } from "expo-router";
+import Animated, { FadeOut, LinearTransition } from "react-native-reanimated";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   decisionErrorText,
@@ -27,8 +28,13 @@ import {
   Notice,
   NText,
   ReadableChange,
+  haptic,
+  toast,
+  useReducedMotion,
   useTheme,
+  IconChip,
 } from "@finops/ui-native";
+import { motion } from "@finops/design-tokens";
 
 import { Disclosure } from "../../components/disclosure";
 import { Sheet } from "../../components/sheet";
@@ -39,6 +45,7 @@ import { dropNeed } from "../../lib/needs-you-hooks";
 import { stale, workspaceKeys } from "../../lib/query";
 import { openRoute } from "../../lib/surface-routes";
 import { useActiveTenant } from "../../lib/ui-hooks";
+import { needIcon } from "../../lib/row-icons";
 
 /** Whether accepting here posts something that needs a second look first. */
 function isSuggestionAccept(item: NeedItem): boolean {
@@ -61,9 +68,27 @@ export function NeedRow({
   unseen?: boolean;
 }): React.JSX.Element {
   const { colors } = useTheme();
+  const reduced = useReducedMotion();
   const router = useRouter();
   const tenant = useActiveTenant();
   const client = useQueryClient();
+  /** Set once the decision is recorded: the row shows it, then leaves. */
+  const [decided, setDecided] = useState<Verdict | null>(null);
+  /** The pending removal after a decision. Leaving the screen first completes
+   * it at once, so the list never keeps a row that was decided. */
+  const leaving = useRef<{
+    timer: ReturnType<typeof setTimeout>;
+    leave: () => void;
+  } | null>(null);
+  useEffect(
+    () => () => {
+      if (!leaving.current) return;
+      clearTimeout(leaving.current.timer);
+      leaving.current.leave();
+      leaving.current = null;
+    },
+    [],
+  );
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [lastVerdict, setLastVerdict] = useState<Verdict | null>(null);
@@ -81,7 +106,25 @@ export function NeedRow({
     },
     onSuccess: (_, verdict) => {
       setConfirming(false);
-      dropNeed(client, tenant, item.key);
+      setDecided(verdict);
+      if (verdict === "APPROVE") {
+        haptic.success();
+        toast.success(accepting ? "Accepted" : "Approved");
+      } else {
+        haptic.light();
+        toast.info("Rejected");
+      }
+      // The row shows what was decided before it leaves the list.
+      const leave = () => dropNeed(client, tenant, item.key);
+      if (reduced) {
+        leave();
+      } else {
+        const timer = setTimeout(() => {
+          leaving.current = null;
+          leave();
+        }, motion.duration.slow + motion.duration.control);
+        leaving.current = { timer, leave };
+      }
       if (item.kind === "suggestion") {
         void client.invalidateQueries({
           queryKey: workspaceKeys.suggestions(tenant),
@@ -145,255 +188,285 @@ export function NeedRow({
   const when = needWhen(item);
   const accessibleName = item.title;
 
+  const spring = motion.spring.snappy;
   return (
-    <Card>
-      <View style={{ gap: 10 }}>
-        <View
-          style={{ flexDirection: "row", gap: 12, alignItems: "flex-start" }}
-        >
-          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-            <NText
-              variant="strong"
-              color={colors.textPrimary}
-              accessibilityRole="header"
-            >
-              {item.title}
-            </NText>
-            {item.detail ? (
-              <NText variant="label" color={colors.textSecondary}>
-                {item.detail}
+    <Animated.View
+      testID={`need-row-${item.key}`}
+      layout={
+        reduced
+          ? undefined
+          : LinearTransition.springify()
+              .stiffness(spring.stiffness)
+              .damping(spring.damping)
+      }
+      exiting={reduced ? undefined : FadeOut.duration(motion.duration.control)}
+    >
+      <Card
+        style={
+          decided
+            ? {
+                backgroundColor: colors.surfaceSecondary,
+                borderColor:
+                  decided === "APPROVE"
+                    ? colors.positiveDefault
+                    : colors.borderStrong,
+              }
+            : undefined
+        }
+      >
+        <View style={{ gap: 10 }}>
+          <View
+            style={{ flexDirection: "row", gap: 12, alignItems: "flex-start" }}
+          >
+            <IconChip icon={needIcon(item)} />
+            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+              <NText
+                variant="strong"
+                color={colors.textPrimary}
+                accessibilityRole="header"
+              >
+                {item.title}
               </NText>
-            ) : null}
-            <NText variant="small" color={colors.textTertiary}>
-              {[item.who, when].filter(Boolean).join(" · ")}
-            </NText>
-          </View>
-          <View style={{ alignItems: "flex-end", gap: 4 }}>
-            {amount ? (
-              <NText variant="strong" color={colors.textPrimary}>
-                {amount}
+              {item.detail ? (
+                <NText variant="label" color={colors.textSecondary}>
+                  {item.detail}
+                </NText>
+              ) : null}
+              <NText variant="small" color={colors.textTertiary}>
+                {[item.who, when].filter(Boolean).join(" · ")}
               </NText>
-            ) : null}
-            {unseen ? <Badge tone="neutral">New</Badge> : null}
+            </View>
+            <View style={{ alignItems: "flex-end", gap: 4 }}>
+              {amount ? (
+                <NText variant="strong" color={colors.textPrimary}>
+                  {amount}
+                </NText>
+              ) : null}
+              {unseen ? <Badge tone="neutral">New</Badge> : null}
+            </View>
           </View>
-        </View>
 
-        <NText variant="label" color={colors.textSecondary}>
-          {item.waiting_reason.words}
-        </NText>
+          <NText variant="label" color={colors.textSecondary}>
+            {item.waiting_reason.words}
+          </NText>
 
-        {readable && compact ? (
-          <Disclosure label="What it changes">
+          {readable && compact ? (
+            <Disclosure label="What it changes">
+              <ReadableChange
+                change={readable}
+                rule={item.rule}
+                showHeadline={false}
+              />
+            </Disclosure>
+          ) : readable ? (
             <ReadableChange
               change={readable}
               rule={item.rule}
               showHeadline={false}
             />
-          </Disclosure>
-        ) : readable ? (
-          <ReadableChange
-            change={readable}
-            rule={item.rule}
-            showHeadline={false}
-          />
-        ) : null}
-
-        {decide.kind === "reject_only" || decide.kind === "none" ? (
-          <NText variant="label" color={colors.textPrimary}>
-            {decide.why}
-          </NText>
-        ) : null}
-
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-          {decide.kind === "inline" ? (
-            <>
-              <Button
-                variant="secondary"
-                hitSlop={4}
-                accessibilityLabel={`${accepting ? "Accept" : "Approve"}: ${accessibleName}`}
-                disabled={busy}
-                onPress={() => {
-                  if (accepting) {
-                    setError(null);
-                    setConfirming(true);
-                  } else {
-                    resolve.mutate("APPROVE");
-                  }
-                }}
-              >
-                {accepting
-                  ? "Accept"
-                  : busy && lastVerdict === "APPROVE"
-                    ? "Approving"
-                    : "Approve"}
-              </Button>
-              <Button
-                variant="secondary"
-                hitSlop={4}
-                accessibilityLabel={`Reject: ${accessibleName}`}
-                disabled={busy}
-                onPress={() => resolve.mutate("REJECT")}
-              >
-                {busy && lastVerdict === "REJECT" ? "Rejecting" : "Reject"}
-              </Button>
-            </>
           ) : null}
-          {decide.kind === "reject_only" ? (
-            <>
-              <Button
-                variant="secondary"
-                hitSlop={4}
-                accessibilityLabel={`Reject: ${accessibleName}`}
-                disabled={busy}
-                onPress={() => resolve.mutate("REJECT")}
-              >
-                {busy ? "Rejecting" : "Reject"}
-              </Button>
-              {askCopilot ? (
+
+          {decide.kind === "reject_only" || decide.kind === "none" ? (
+            <NText variant="label" color={colors.textPrimary}>
+              {decide.why}
+            </NText>
+          ) : null}
+
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+            {decide.kind === "inline" ? (
+              <>
                 <Button
-                  variant="ghost"
+                  variant="secondary"
                   hitSlop={4}
-                  accessibilityLabel={`Ask Copilot to do it: ${accessibleName}`}
-                  disabled={busy}
-                  onPress={askCopilot}
+                  accessibilityLabel={`${accepting ? "Accept" : "Approve"}: ${accessibleName}`}
+                  loading={!accepting && busy && lastVerdict === "APPROVE"}
+                  succeeded={decided === "APPROVE"}
+                  disabled={busy || decided !== null}
+                  onPress={() => {
+                    if (accepting) {
+                      setError(null);
+                      setConfirming(true);
+                    } else {
+                      resolve.mutate("APPROVE");
+                    }
+                  }}
                 >
-                  Ask Copilot to do it
+                  {accepting ? "Accept" : "Approve"}
                 </Button>
-              ) : null}
-            </>
-          ) : null}
-          {route ? (
-            <Button
-              variant="ghost"
-              hitSlop={4}
-              accessibilityLabel={`${decide.kind === "open_record" ? "Review" : "Open"}: ${accessibleName}`}
-              onPress={() => router.push(route as never)}
+                <Button
+                  variant="secondary"
+                  hitSlop={4}
+                  accessibilityLabel={`Reject: ${accessibleName}`}
+                  loading={busy && lastVerdict === "REJECT"}
+                  disabled={busy || decided !== null}
+                  onPress={() => resolve.mutate("REJECT")}
+                >
+                  Reject
+                </Button>
+              </>
+            ) : null}
+            {decide.kind === "reject_only" ? (
+              <>
+                <Button
+                  variant="secondary"
+                  hitSlop={4}
+                  accessibilityLabel={`Reject: ${accessibleName}`}
+                  loading={busy}
+                  disabled={busy || decided !== null}
+                  onPress={() => resolve.mutate("REJECT")}
+                >
+                  Reject
+                </Button>
+                {askCopilot ? (
+                  <Button
+                    variant="ghost"
+                    hitSlop={4}
+                    accessibilityLabel={`Ask Copilot to do it: ${accessibleName}`}
+                    disabled={busy}
+                    onPress={askCopilot}
+                  >
+                    Ask Copilot to do it
+                  </Button>
+                ) : null}
+              </>
+            ) : null}
+            {route ? (
+              <Button
+                variant="ghost"
+                hitSlop={4}
+                accessibilityLabel={`${decide.kind === "open_record" ? "Review" : "Open"}: ${accessibleName}`}
+                onPress={() => router.push(route as never)}
+              >
+                {decide.kind === "open_record" ? "Review" : "Open"}
+              </Button>
+            ) : null}
+          </View>
+
+          {error && !confirming ? (
+            <Notice
+              tone="danger"
+              action={
+                lastVerdict && resolve.isError && error !== PERMISSION_TEXT ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    hitSlop={8}
+                    disabled={busy}
+                    onPress={() => resolve.mutate(lastVerdict)}
+                  >
+                    Try again
+                  </Button>
+                ) : undefined
+              }
             >
-              {decide.kind === "open_record" ? "Review" : "Open"}
-            </Button>
+              {error}
+            </Notice>
           ) : null}
         </View>
 
-        {error && !confirming ? (
-          <Notice
-            tone="danger"
-            action={
-              lastVerdict && resolve.isError && error !== PERMISSION_TEXT ? (
+        {accepting ? (
+          <Sheet
+            open={confirming}
+            title="Accept this suggestion?"
+            subtitle="This posts a journal entry to your books. Check the details first."
+            onClose={() => {
+              if (!resolve.isPending) {
+                setConfirming(false);
+                setError(null);
+              }
+            }}
+            footer={
+              <>
                 <Button
                   variant="ghost"
-                  size="sm"
-                  hitSlop={8}
-                  disabled={busy}
-                  onPress={() => resolve.mutate(lastVerdict)}
+                  disabled={resolve.isPending}
+                  onPress={() => {
+                    setConfirming(false);
+                    setError(null);
+                  }}
                 >
-                  Try again
+                  Not now
                 </Button>
-              ) : undefined
+                <Button
+                  loading={resolve.isPending}
+                  onPress={() => resolve.mutate("APPROVE")}
+                >
+                  Accept
+                </Button>
+              </>
             }
           >
-            {error}
-          </Notice>
-        ) : null}
-      </View>
-
-      {accepting ? (
-        <Sheet
-          open={confirming}
-          title="Accept this suggestion?"
-          subtitle="This posts a journal entry to your books. Check the details first."
-          onClose={() => {
-            if (!resolve.isPending) {
-              setConfirming(false);
-              setError(null);
-            }
-          }}
-          footer={
-            <>
-              <Button
-                variant="ghost"
-                disabled={resolve.isPending}
-                onPress={() => {
-                  setConfirming(false);
-                  setError(null);
-                }}
-              >
-                Not now
-              </Button>
-              <Button
-                loading={resolve.isPending}
-                onPress={() => resolve.mutate("APPROVE")}
-              >
-                Accept
-              </Button>
-            </>
-          }
-        >
-          <View style={{ gap: 10 }}>
-            <NText variant="strong" color={colors.textPrimary}>
-              {item.title}
-            </NText>
-            {item.detail ? (
-              <NText variant="label" color={colors.textSecondary}>
-                {item.detail}
+            <View style={{ gap: 10 }}>
+              <NText variant="strong" color={colors.textPrimary}>
+                {item.title}
               </NText>
-            ) : null}
-            {amount ? (
-              <View>
-                <NText variant="small" color={colors.textTertiary}>
-                  Amount
+              {item.detail ? (
+                <NText variant="label" color={colors.textSecondary}>
+                  {item.detail}
                 </NText>
-                <NText variant="body" color={colors.textPrimary}>
-                  {amount}
-                </NText>
-              </View>
-            ) : null}
-            {fields
-              .filter(
-                (field) =>
-                  field.value !== item.detail &&
-                  !(amount && field.label.toLowerCase() === "amount"),
-              )
-              .map((field) => (
-                <View key={field.label}>
+              ) : null}
+              {amount ? (
+                <View>
                   <NText variant="small" color={colors.textTertiary}>
-                    {field.label}
+                    Amount
                   </NText>
-                  {Array.isArray(field.value) ? (
-                    field.value.map((line, i) => (
-                      <NText key={i} variant="body" color={colors.textPrimary}>
-                        {line}
-                      </NText>
-                    ))
-                  ) : (
-                    <NText variant="body" color={colors.textPrimary}>
-                      {field.value}
-                    </NText>
-                  )}
+                  <NText variant="body" color={colors.textPrimary}>
+                    {amount}
+                  </NText>
                 </View>
-              ))}
-            {error ? (
-              <Notice
-                tone="danger"
-                action={
-                  error !== PERMISSION_TEXT ? (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      hitSlop={8}
-                      disabled={resolve.isPending}
-                      onPress={() => resolve.mutate("APPROVE")}
-                    >
-                      Try again
-                    </Button>
-                  ) : undefined
-                }
-              >
-                {error}
-              </Notice>
-            ) : null}
-          </View>
-        </Sheet>
-      ) : null}
-    </Card>
+              ) : null}
+              {fields
+                .filter(
+                  (field) =>
+                    field.value !== item.detail &&
+                    !(amount && field.label.toLowerCase() === "amount"),
+                )
+                .map((field) => (
+                  <View key={field.label}>
+                    <NText variant="small" color={colors.textTertiary}>
+                      {field.label}
+                    </NText>
+                    {Array.isArray(field.value) ? (
+                      field.value.map((line, i) => (
+                        <NText
+                          key={i}
+                          variant="body"
+                          color={colors.textPrimary}
+                        >
+                          {line}
+                        </NText>
+                      ))
+                    ) : (
+                      <NText variant="body" color={colors.textPrimary}>
+                        {field.value}
+                      </NText>
+                    )}
+                  </View>
+                ))}
+              {error ? (
+                <Notice
+                  tone="danger"
+                  action={
+                    error !== PERMISSION_TEXT ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        hitSlop={8}
+                        disabled={resolve.isPending}
+                        onPress={() => resolve.mutate("APPROVE")}
+                      >
+                        Try again
+                      </Button>
+                    ) : undefined
+                  }
+                >
+                  {error}
+                </Notice>
+              ) : null}
+            </View>
+          </Sheet>
+        ) : null}
+      </Card>
+    </Animated.View>
   );
 }

@@ -153,7 +153,7 @@ describe("Autonomy, changing it", () => {
       name: "Let Copilot do routine work on its own?",
     });
     expect(
-      within(dialog).getByText("Copilot posts journals up to INR 5000.5000 without approval."),
+      within(dialog).getByText("Copilot posts journals up to ₹5,000.50 without approval."),
     ).toBeVisible();
     expect(applyCalls(world)).toHaveLength(0);
 
@@ -170,7 +170,7 @@ describe("Autonomy, changing it", () => {
       },
     });
     expect(await screen.findByRole("status")).toHaveTextContent(
-      "Routine on its own is on, up to INR 5000.5000.",
+      "Routine on its own is on, up to ₹5,000.50.",
     );
     // The section reads the new setting: the cap shows as the server holds it.
     await waitFor(() => expect(capField()).toHaveValue("5000.5000"));
@@ -384,7 +384,7 @@ describe("Autonomy, changing it", () => {
     release();
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(await screen.findByRole("status")).toHaveTextContent(
-      "Routine on its own is on, up to INR 100.0000.",
+      "Routine on its own is on, up to ₹100.00.",
     );
   });
 });

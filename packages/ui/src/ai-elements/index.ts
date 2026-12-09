@@ -13,6 +13,7 @@ export {
   Confirmation,
   ConfirmationActions,
   ConfirmationDescription,
+  ConfirmationOutcomeMark,
   ConfirmationTitle,
 } from "./confirmation";
 export { Markdown, safeUrl } from "./markdown";
@@ -47,6 +48,7 @@ export {
   tableToCsv,
   type ReportTableData,
 } from "./report-table";
+export { Tool, ToolContent, ToolHeader, ToolSection, ToolText } from "./tool";
 export {
   Trace,
   TraceCollapsible,

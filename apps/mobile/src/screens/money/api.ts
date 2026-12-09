@@ -520,6 +520,8 @@ export async function draftInvoice(
   tenantId: string,
   bookId: string,
   input: {
+    /** Invoices unless said otherwise; quotes use the same form. */
+    kind?: "INVOICE" | "QUOTE";
     party_id: string;
     currency: string;
     due_date: string | null;
@@ -530,7 +532,7 @@ export async function draftInvoice(
   options: CallOptions = {},
 ): Promise<ExecutionResult> {
   const payload: JsonRecord = {
-    kind: "INVOICE",
+    kind: input.kind ?? "INVOICE",
     party_id: input.party_id,
     book_id: bookId,
     series_id: null,

@@ -1,5 +1,5 @@
-//! Optional extension-pack inspector. Guided tax profile setup lives in
-//! TaxSetupPanel; these existing reads retain the installed pack history.
+//! The installed extension packs and their history, shown as a group of Tax
+//! setup. Guided tax profile setup lives in TaxSetupPanel.
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -10,7 +10,6 @@ import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import {
   FactGrid,
   TableCard,
-  Workbench,
   fmtDate,
   fmtDateTime,
   pick,
@@ -55,10 +54,7 @@ export function TaxPackInspector(): React.JSX.Element {
     (detail?.config_rows ?? []).filter((r) => r.row_kind === k).length;
 
   return (
-    <Workbench
-      title="Installed rule packs"
-      actions={packKey ? <Badge tone="neutral">pack {shortId(packKey.pack_id)}</Badge> : undefined}
-    >
+    <div className="flex min-w-0 flex-col gap-4">
       <TableCard<ExtensionPackRow>
         title="Packs"
         columns={[
@@ -81,11 +77,13 @@ export function TaxPackInspector(): React.JSX.Element {
         error={packs.error ? queryError(packs.error) : null}
         onRetry={() => void packs.refetch()}
         emptyTitle="No packs installed"
+        icon="package"
       />
       {packKey ? (
         <>
           {detail ? (
             <CardShell
+              icon="package"
               title={`${detail.display_name} ${detail.pack_version}`}
               subtitle={`${pick(detail.jurisdiction)} · compat ${detail.compat_min}–${detail.compat_max}`}
             >
@@ -141,6 +139,7 @@ export function TaxPackInspector(): React.JSX.Element {
             error={pack.error ? queryError(pack.error) : null}
             onRetry={() => void pack.refetch()}
             emptyTitle="No config rows"
+            icon="settings"
           />
           <TableCard<ExtensionActivationRow>
             title="Activation events"
@@ -158,9 +157,10 @@ export function TaxPackInspector(): React.JSX.Element {
             error={pack.error ? queryError(pack.error) : null}
             onRetry={() => void pack.refetch()}
             emptyTitle="No activations"
+            icon="clock"
           />
         </>
       ) : null}
-    </Workbench>
+    </div>
   );
 }

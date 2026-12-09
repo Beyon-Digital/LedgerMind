@@ -6,7 +6,6 @@ import { View } from "react-native";
 import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import {
-  Button,
   CardShell,
   EmptyState,
   ListRow,
@@ -32,19 +31,24 @@ export function PaymentsScreen(): React.JSX.Element {
   const queue = (approvals.data?.items ?? []).filter(isPaymentApproval);
 
   return (
-    <ScreenShell title="Payments">
+    <ScreenShell
+      route="/payments"
+      title="Pay bills"
+      headerActions={[
+        {
+          icon: "money-out",
+          label: "Payments made",
+          onPress: () => router.push("/purchases/payments" as never),
+        },
+        {
+          icon: "plus",
+          label: "Prepare a payment",
+          onPress: () => router.push("/payments/prepare" as never),
+        },
+      ]}
+    >
       <View style={{ gap: 14 }}>
-        <Button
-          block
-          icon="plus"
-          onPress={() => router.push("/payments/prepare" as never)}
-        >
-          Prepare a payment
-        </Button>
-        <CardShell
-          title="Waiting for approval"
-          subtitle="Prepared payments that need a decision."
-        >
+        <CardShell icon="clock" title="Waiting for approval">
           {queue.length ? (
             queue.map((a) => (
               <ListRow
@@ -58,7 +62,11 @@ export function PaymentsScreen(): React.JSX.Element {
                 subtitle={a.currency ? undefined : a.approval_id.slice(0, 12)}
                 trailingTop={
                   a.amount && a.currency ? (
-                    <MoneyText amount={a.amount} variant="strong" />
+                    <MoneyText
+                      amount={a.amount}
+                      currency={a.currency}
+                      variant="strong"
+                    />
                   ) : undefined
                 }
                 onPress={() =>
@@ -69,10 +77,7 @@ export function PaymentsScreen(): React.JSX.Element {
               />
             ))
           ) : (
-            <EmptyState
-              title="Nothing waiting"
-              body="Prepared payments land here for a different person to approve."
-            />
+            <EmptyState icon="payments" title="Nothing waiting" />
           )}
           {approvals.error ? (
             <NText

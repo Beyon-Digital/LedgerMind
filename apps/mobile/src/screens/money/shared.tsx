@@ -13,12 +13,12 @@ import {
   Surface,
   useTheme,
 } from "@finops/ui-native";
+import { radius } from "@finops/design-tokens";
 
 import { Sheet } from "../../components/sheet";
-import { currencySymbol } from "./model";
 import type { CommercialContact } from "./api";
 
-/** Money rendered as MoneyText + the currency symbol — "—" when absent. */
+/** An amount in its currency — "—" when absent. */
 export function Money({
   amount,
   currency,
@@ -48,7 +48,8 @@ export function Money({
   }
   return (
     <MoneyText
-      amount={`${currencySymbol(currency)}${amount}`}
+      amount={amount}
+      currency={currency ?? null}
       variant={variant}
       color={color ?? colors.textPrimary}
     />
@@ -251,7 +252,7 @@ const styles = StyleSheet.create({
     alignItems: "flex-start",
     gap: 8,
     padding: 12,
-    borderRadius: 10,
+    borderRadius: radius.card,
   },
   fact: { marginBottom: 12, minWidth: "45%" },
   decisionBar: {
@@ -265,8 +266,8 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    borderRadius: 10,
-    paddingHorizontal: 12,
+    borderRadius: radius.control,
+    paddingHorizontal: 16,
     height: 44,
   },
 });

@@ -23,6 +23,7 @@ import {
   returnRows,
   type Entries,
 } from "./salesModel";
+import { useBaseCurrency } from "../../lib/base-currency";
 
 export function DeliveryReturnDialog({
   delivery,
@@ -34,6 +35,7 @@ export function DeliveryReturnDialog({
   onDone: (message: string) => void;
 }): React.JSX.Element {
   const client = useQueryClient();
+  const base = useBaseCurrency();
   const detail = useQuery({
     queryKey: salesKeys.delivery(delivery.delivery_id),
     staleTime: stale.accounts,
@@ -72,7 +74,7 @@ export function DeliveryReturnDialog({
     onSuccess: async (result) => {
       attempt.succeeded();
       await client.invalidateQueries({ queryKey: workspaceKeys.tenant() });
-      onDone(deliveredSentence(result, "return"));
+      onDone(deliveredSentence(result, "return", base));
       onOpenChange(false);
     },
     onError: (reason) => {

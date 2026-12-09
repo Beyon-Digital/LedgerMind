@@ -34,7 +34,7 @@ export function buildUsageCsv(rows: readonly AiUsageRow[]): string {
     lines.push(
       [
         csvText(row.day),
-        csvText(row.model_id),
+        csvText(row.model_id ?? ""),
         csvFigure(row.runs),
         csvFigure(row.prompt_tokens),
         csvFigure(row.completion_tokens),

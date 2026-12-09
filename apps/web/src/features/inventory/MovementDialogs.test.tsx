@@ -222,7 +222,7 @@ describe("Receive stock", () => {
     await userEvent.type(screen.getByLabelText(/^Cost of one/), "2.5");
 
     // 10 x 2.5 adds 25.0000 to an empty shelf: the value added and the value after.
-    expect(await screen.findAllByText("25.0000")).toHaveLength(2);
+    expect(await screen.findAllByText("25.00")).toHaveLength(2);
     expect(screen.getByText("10 EA")).toBeInTheDocument();
 
     commandReply = () => succeeded(movement("10", "25.0000"));
@@ -242,7 +242,7 @@ describe("Receive stock", () => {
     expect(String(sent[0]?.payload.accounting_date)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     await waitFor(() =>
       expect(onDone).toHaveBeenCalledWith(
-        "Received 10 EA of Blue widget. On hand is now 10 EA, worth 25.0000.",
+        "Received 10 EA of Blue widget. On hand is now 10 EA, worth 25.00.",
       ),
     );
     expect(onOpenChange).toHaveBeenCalledWith(false);
@@ -255,9 +255,9 @@ describe("Receive stock", () => {
     );
     await userEvent.type(await screen.findByLabelText(/^Quantity/), "5");
     await userEvent.type(screen.getByLabelText(/^Cost of one/), "12.5");
-    expect(await screen.findByText("62.5000")).toBeInTheDocument();
+    expect(await screen.findByText("62.50")).toBeInTheDocument();
     expect(screen.getByText("15 EA")).toBeInTheDocument();
-    expect(screen.getByText("162.5000")).toBeInTheDocument();
+    expect(screen.getByText("162.50")).toBeInTheDocument();
   });
 
   it("asks for what is missing and sends nothing", async () => {
@@ -333,7 +333,7 @@ describe("Count stock", () => {
     mount(dialog({ onDone }));
     await userEvent.type(await screen.findByLabelText(/^Counted quantity/), "8");
     expect(await screen.findByText("-2 EA")).toBeInTheDocument();
-    expect(screen.getByText("-20.0000")).toBeInTheDocument();
+    expect(screen.getByText("-20.00")).toBeInTheDocument();
     expect(screen.getByText("10 EA")).toBeInTheDocument();
 
     commandReply = () => succeeded(movement("8", "80.0000"));
@@ -351,9 +351,7 @@ describe("Count stock", () => {
       expected_balance_version: 7,
     });
     await waitFor(() =>
-      expect(onDone).toHaveBeenCalledWith(
-        "Counted Blue widget. On hand is now 8 EA, worth 80.0000.",
-      ),
+      expect(onDone).toHaveBeenCalledWith("Counted Blue widget. On hand is now 8 EA, worth 80.00."),
     );
   });
 
@@ -409,7 +407,7 @@ describe("Count stock", () => {
     mount(dialog());
     await userEvent.type(await screen.findByLabelText(/^Counted quantity/), "6");
     // round4(3 x 3.33333333) = 10.0000, not 3 x 3.3333 = 9.9999.
-    expect(await screen.findByText("+10.0000")).toBeInTheDocument();
+    expect(await screen.findByText("+10.00")).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/9\.9999/);
   });
 
@@ -477,7 +475,7 @@ describe("Write off stock", () => {
     mount(writeOff(onDone));
     await userEvent.type(await screen.findByLabelText(/^Quantity to write off/), "3");
     await userEvent.type(screen.getByLabelText(/^Reason/), "Water damage");
-    expect(await screen.findByText("30.0000")).toBeInTheDocument();
+    expect(await screen.findByText("30.00")).toBeInTheDocument();
     expect(screen.getByText("7 EA")).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Review write-off" }));
@@ -503,7 +501,7 @@ describe("Write off stock", () => {
     });
     await waitFor(() =>
       expect(onDone).toHaveBeenCalledWith(
-        "Wrote off 3 EA of Blue widget. On hand is now 7 EA, worth 70.0000.",
+        "Wrote off 3 EA of Blue widget. On hand is now 7 EA, worth 70.00.",
       ),
     );
   });
@@ -660,8 +658,8 @@ describe("Revalue stock", () => {
     mount(revalue());
     await userEvent.type(await screen.findByLabelText(/^Change in value/), "-25");
     await userEvent.type(screen.getByLabelText(/^Reason/), "Supplier credit");
-    expect(await screen.findByText("-25.0000")).toBeInTheDocument();
-    expect(screen.getByText("75.0000")).toBeInTheDocument();
+    expect(await screen.findByText("-25.00")).toBeInTheDocument();
+    expect(screen.getByText("75.00")).toBeInTheDocument();
     expect(screen.getByText("10 EA")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Post revaluation" }));
     await waitFor(() => expect(sent).toHaveLength(1));
@@ -680,7 +678,7 @@ describe("Revalue stock", () => {
     await userEvent.type(screen.getByLabelText(/^Reason/), "Mistake");
     await userEvent.click(screen.getByRole("button", { name: "Post revaluation" }));
     expect(
-      await screen.findByText(/below zero. The most you can take off is 100.0000/),
+      await screen.findByText(/below zero. The most you can take off is 100.00/),
     ).toBeInTheDocument();
     expect(sent).toHaveLength(0);
   });
@@ -713,7 +711,7 @@ describe("Move stock", () => {
     await userEvent.type(await screen.findByLabelText(/^Quantity/), "4");
     await userEvent.click(await screen.findByRole("combobox", { name: /Move to/ }));
     await userEvent.click(await screen.findByRole("option", { name: "North warehouse" }));
-    expect(await screen.findByText("40.0000")).toBeInTheDocument();
+    expect(await screen.findByText("40.00")).toBeInTheDocument();
     expect(screen.getByText("6 EA")).toBeInTheDocument();
 
     commandReply = () => succeeded({ transfer: { transfer_id: TRANSFER_ID } });

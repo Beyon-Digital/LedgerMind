@@ -73,7 +73,7 @@ it("imports source evidence and shares exact matching proposals without GST post
   await screen.findByText("card.csv · original saved");
   fireEvent.press(screen.getByText("Day / month / year"));
   fireEvent.press(screen.getByText("Find payment matches"));
-  await screen.findByText("2026-10-02 · INR 118.0200");
+  await screen.findByText("2026-10-02 · ₹118.02");
   expect(screen.getByText("Possible invoice match")).toBeTruthy();
   fireEvent.press(screen.getByText("I checked: business use"));
   fireEvent.press(screen.getByText("Share payment review"));

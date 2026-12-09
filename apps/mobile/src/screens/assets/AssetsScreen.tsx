@@ -63,12 +63,15 @@ export function AssetsScreen(): React.JSX.Element {
   const pr = profile.data;
 
   return (
-    <ScreenShell title="Assets">
+    <ScreenShell route="/assets" title="Fixed assets">
       <DataCard
+        icon="calendar"
         title="Schedules"
         subtitle="Depreciation schedules — tap one for its live version."
         loading={schedules.isLoading}
-        error={schedules.error ? { message: queryError(schedules.error) } : null}
+        error={
+          schedules.error ? { message: queryError(schedules.error) } : null
+        }
         onRetry={() => void schedules.refetch()}
         empty={{
           title: "No schedules",
@@ -90,14 +93,15 @@ export function AssetsScreen(): React.JSX.Element {
         ))}
       </DataCard>
       <DataCard
-        title="Adapter profiles"
+        icon="settings"
+        title="Depreciation methods"
         subtitle="Lease/valuation adapters — tap one to inspect."
         loading={profiles.isLoading}
         error={profiles.error ? { message: queryError(profiles.error) } : null}
         onRetry={() => void profiles.refetch()}
         empty={{
-          title: "No adapter profiles",
-          body: "No adapter profiles are registered for this entity.",
+          title: "No depreciation methods",
+          body: "No depreciation methods are set up for this business.",
         }}
       >
         {(profiles.data?.items ?? []).map((r) => (
@@ -115,7 +119,11 @@ export function AssetsScreen(): React.JSX.Element {
         ))}
       </DataCard>
       {activeError ? (
-        <CardShell title="Lookup failed" subtitle={queryError(activeError)}>
+        <CardShell
+          icon="warning"
+          title="Lookup failed"
+          subtitle={queryError(activeError)}
+        >
           <NText variant="small" color={colors.textTertiary}>
             Check the selection — `{lookup?.id}` — or retry.
           </NText>
@@ -123,6 +131,7 @@ export function AssetsScreen(): React.JSX.Element {
       ) : null}
       {lookup?.kind === "schedule" && s ? (
         <CardShell
+          icon="calendar"
           title={`Schedule ${shortId(s.schedule_id)}`}
           subtitle={`Version ${s.version} · effective ${fmtDate(s.effective_from)}`}
         >
@@ -136,6 +145,7 @@ export function AssetsScreen(): React.JSX.Element {
       ) : null}
       {lookup?.kind === "profile" && pr ? (
         <CardShell
+          icon="settings"
           title={`${pr.code} — ${titleCase(pr.adapter)}`}
           subtitle={titleCase(pr.status)}
         >

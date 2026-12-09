@@ -126,6 +126,9 @@ button[data-slot="drawer-row"] {
   border-bottom: 1px solid var(--border);
   padding: 8px 12px 8px 0;
   text-align: left;
+  /* Cells wrap between words only, so an amount is never split. A table too
+   * wide for the screen scrolls instead. */
+  overflow-wrap: normal;
 }
 [data-slot="markdown"] blockquote {
   border-left: 1px solid var(--border-strong);
@@ -160,10 +163,17 @@ a[data-slot] {
  * using a layout utility (flex or grid); :where() keeps specificity at zero so
  * any utility class still wins, and legacy prose lists are untouched. */
 ul:where(.flex, .grid),
-ol:where(.flex, .grid) {
+ol:where(.flex, .grid):not([data-slot="toast-viewport"]) {
   list-style: none;
   margin: 0;
   padding: 0;
+}
+/* This reset is unlayered, so it beats layered utilities whatever the
+ * specificity. The toast viewport takes its inset from p-4 / pb-16, so it only
+ * loses the bullets and margin here. */
+ol[data-slot="toast-viewport"] {
+  list-style: none;
+  margin: 0;
 }
 
 fieldset:where(.flex, .grid) {

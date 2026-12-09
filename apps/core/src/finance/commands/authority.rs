@@ -130,6 +130,19 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ("banking.import.parse", p(&["bank:import"], false, &[])),
     ("banking.import.process", p(&[], false, &[])),
     ("banking.import.stage", p(&["bank:import"], false, &[])),
+    (
+        "banking.line.categorize",
+        p(
+            &["bank:match"],
+            false,
+            &[
+                "BOOK_JOURNAL",
+                "COMMERCIAL_DOCUMENT",
+                "PAYMENT_RECORD",
+                "BANK_LINE",
+            ],
+        ),
+    ),
     ("books.adjustment.post", p(&["journal:adjust"], false, &[])),
     ("books.batch.post", p(&["journal:post"], false, &[])),
     ("books.initialize", p(&["policy:manage"], false, &[])),
@@ -849,6 +862,14 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["payment:reconcile"], false, &["WORK_ITEM"]),
     ),
     (
+        "purchases.expense.record",
+        p(
+            &["payment:record"],
+            false,
+            &["BOOK_JOURNAL", "COMMERCIAL_DOCUMENT", "PAYMENT_RECORD"],
+        ),
+    ),
+    (
         "receivables.allocation.apply",
         p(&["invoice:correct", "payment:record"], false, &[]),
     ),
@@ -1072,6 +1093,11 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     (
         "workflow.workitems.sync_dead_letters",
         p(&[], false, &["WORK_ITEM"]),
+    ),
+    // System maintenance only: no route mounts it (finance::identity::defaults).
+    (
+        "workspace.defaults.apply",
+        p(&["policy:manage"], false, &[]),
     ),
     (
         "x04.simulation/1",

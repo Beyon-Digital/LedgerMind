@@ -14,7 +14,8 @@
  * media, tax, settings, and unrelated routes untouched.
  */
 
-import { QueryClient } from "@tanstack/react-query";
+import { haptic, toast } from "@finops/ui-native";
+import { MutationCache, QueryClient } from "@tanstack/react-query";
 
 import { activeTenantId, onWorkspaceChange } from "./workspace";
 
@@ -206,8 +207,34 @@ export const stale = {
   copilotCatalog: 5 * 60_000,
 } as const;
 
+declare module "@tanstack/react-query" {
+  interface Register {
+    mutationMeta: {
+      /** A short sentence confirmed with a toast and a success haptic when the
+       * mutation succeeds (ADR-0013). Sentence case, no exclamation mark. */
+      success?: string;
+    };
+  }
+}
+
+/** A command that came back refused or still pending is not a success to
+ * announce: the screen shows the refusal inline instead. */
+function isUnsettledReceipt(data: unknown): boolean {
+  if (!data || typeof data !== "object") return false;
+  const receipt = (data as { receipt?: { state?: unknown } | null }).receipt;
+  return !!receipt && receipt.state !== "SUCCEEDED";
+}
+
 export function createAppQueryClient(): QueryClient {
   return new QueryClient({
+    mutationCache: new MutationCache({
+      onSuccess: (data, _variables, _context, mutation) => {
+        const message = mutation.meta?.success;
+        if (!message || isUnsettledReceipt(data)) return;
+        haptic.success();
+        toast.success(message);
+      },
+    }),
     defaultOptions: {
       queries: {
         staleTime: 30_000,
@@ -235,6 +262,7 @@ export function bindWorkspaceCache(client: QueryClient): () => void {
     void client.cancelQueries();
     if (sessionEnded) {
       client.clear();
+      toast.clear();
       return;
     }
     client.removeQueries({ queryKey: workspaceKeys.all() });

@@ -1,14 +1,15 @@
 import { useRef, useState } from "react";
-import { Upload } from "lucide-react";
+import { Upload } from "@finops/ui/icons";
 
-import { Button, Checkbox, FormField, PageHeader, Select, Surface, Text } from "@finops/ui";
-import { FilePicker } from "@finops/ui/primitives";
+import { Button, Checkbox, PageHeader, Surface, Text } from "@finops/ui";
+import { ChoiceTiles, FilePicker } from "@finops/ui/primitives";
 import { commandIdempotencyKey, documentApi, type MediaObject } from "@finops/api-client";
 import { accountingApi } from "../../lib/accounting-api";
 import { usePrimaryBook } from "../../lib/finance";
 import { navigate } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
 import { registerEvidence, type EvidenceObject } from "./api";
+import { documentTypeIcon } from "./rowIcons";
 
 // Backend `valid_document_type` only accepts UPPER_SNAKE tokens.
 const DOCUMENT_TYPES = [
@@ -63,7 +64,7 @@ export function UploadPage(): React.JSX.Element {
         | EvidenceObject["evidence_id"]
         | undefined;
       if (!evidenceId) {
-        setNotice("Evidence registered but the receipt returned no id — open Evidence to find it.");
+        setNotice("Document saved, but no id came back. Find it under Documents.");
         return;
       }
       setStage("Preparing extraction…");
@@ -107,20 +108,22 @@ export function UploadPage(): React.JSX.Element {
             </Text>
           ) : null}
         </div>
-        <FormField label="Document type">
-          <Select
-            aria-label="Document type"
+        <div className="flex flex-col gap-2">
+          <span aria-hidden="true" className="text-sm font-medium text-text">
+            Document type
+          </span>
+          <ChoiceTiles<string>
+            label="Document type"
             value={documentType}
             disabled={busy || !!savedMedia.current}
-            onChange={(event) => setDocumentType(event.target.value)}
-          >
-            {DOCUMENT_TYPES.map((type) => (
-              <option key={type.value} value={type.value}>
-                {type.label}
-              </option>
-            ))}
-          </Select>
-        </FormField>
+            onChange={setDocumentType}
+            className="grid-cols-2 sm:grid-cols-4 md:grid-cols-4 lg:grid-cols-4"
+            options={DOCUMENT_TYPES.map((type) => ({
+              ...type,
+              icon: documentTypeIcon(type.value),
+            }))}
+          />
+        </div>
         <label style={{ display: "flex", gap: 10, alignItems: "center" }}>
           <Checkbox
             checked={assistWithAi}

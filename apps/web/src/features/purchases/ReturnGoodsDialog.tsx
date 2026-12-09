@@ -40,7 +40,7 @@ export function ReturnGoodsDialog({
   onOpenChange,
   onDone,
 }: {
-  order: Pick<PurchaseOrderRow, "po_id" | "po_ref" | "vendor_name">;
+  order: Pick<PurchaseOrderRow, "po_id" | "po_ref" | "vendor_name" | "currency">;
   lines: readonly PoLineRow[];
   onOpenChange: (open: boolean) => void;
   onDone: (message: string) => void;
@@ -158,8 +158,10 @@ export function ReturnGoodsDialog({
         </ul>
         <p className="m-0 text-sm text-text-2">
           This cannot be undone:{" "}
-          <span className="tabular-nums">{money(add(plan.stockValue, plan.otherValue))}</span> comes
-          off goods received not invoiced.
+          <span className="tabular-nums">
+            {money(add(plan.stockValue, plan.otherValue), order.currency)}
+          </span>{" "}
+          comes off goods received not invoiced.
         </p>
       </MovementDialog>
     );
@@ -239,14 +241,19 @@ export function ReturnGoodsDialog({
         <PreviewPanel
           rows={[
             ...(plan.stockLines > 0
-              ? [{ label: "Out of stock, at the order price", value: money(plan.stockValue) }]
+              ? [
+                  {
+                    label: "Out of stock, at the order price",
+                    value: money(plan.stockValue, order.currency),
+                  },
+                ]
               : []),
             ...(plan.otherLines > 0
-              ? [{ label: "Booking reversed", value: money(plan.otherValue) }]
+              ? [{ label: "Booking reversed", value: money(plan.otherValue, order.currency) }]
               : []),
             {
               label: "Off goods received not invoiced",
-              value: money(add(plan.stockValue, plan.otherValue)),
+              value: money(add(plan.stockValue, plan.otherValue), order.currency),
             },
           ]}
         />

@@ -15,14 +15,9 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { useAuthRequest } from "expo-auth-session";
-import {
-  Button,
-  Illustration,
-  Notice,
-  NText,
-  TextField,
-  useTheme,
-} from "@finops/ui-native";
+import Animated, { FadeInDown } from "react-native-reanimated";
+import { motion } from "@finops/design-tokens";
+import { Button, Notice, TextField, useTheme } from "@finops/ui-native";
 
 import { authConfigured } from "../lib/config";
 import {
@@ -34,7 +29,8 @@ import {
 } from "../lib/auth";
 import { devAuthAvailable, requestEmailCode } from "../lib/email-auth";
 import { clearWorkspace } from "../lib/workspace";
-import { LogoMark } from "../components/shell";
+import { SignInButton } from "../components/sign-in-button";
+import { WelcomeOrbit } from "../components/welcome-orbit";
 import { LocalPairingForm } from "../components/LocalPairingForm";
 
 export default function SignInScreen(): React.JSX.Element {
@@ -158,51 +154,23 @@ export default function SignInScreen(): React.JSX.Element {
           paddingTop: insets.top + 28,
           paddingBottom: insets.bottom + 28,
         }}
-        contentInsetAdjustmentBehavior="automatic"
+        contentInsetAdjustmentBehavior="never"
         keyboardShouldPersistTaps="handled"
       >
-        <View style={styles.brand}>
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 10,
-              marginBottom: 20,
-            }}
-          >
-            <LogoMark size={30} />
-            <NText variant="smallMedium" color={colors.textPrimary}>
-              LedgerMind
-            </NText>
-          </View>
-          <Illustration name="security" width={208} />
-          <NText
-            variant="title"
-            color={colors.textPrimary}
-            style={{ marginTop: 14 }}
-          >
-            Sign in to LedgerMind
-          </NText>
-          <NText
-            variant="body"
-            color={colors.textSecondary}
-            style={{ marginTop: 6, textAlign: "center" }}
-          >
-            One secure connection to your workspace, documents, and team.
-          </NText>
+        <View style={styles.hero}>
+          <WelcomeOrbit />
         </View>
-        <View style={styles.actions}>
+        <Animated.View
+          style={styles.actions}
+          entering={FadeInDown.delay(motion.stagger * 16).springify()}
+        >
           {authConfigured() ? (
-            <Button
-              variant="primary"
-              size="lg"
-              block
-              disabled={!request || submitting || sending || pairing}
+            <SignInButton
+              label="Continue with SSO"
+              disabled={!request || sending || pairing}
               loading={submitting}
-              onPress={startSignIn}
-            >
-              Continue with single sign-on
-            </Button>
+              onPress={() => void startSignIn()}
+            />
           ) : demoAvailable === false && !__DEV__ ? (
             <Notice tone="warning" title="Sign-in is unavailable">
               Ask your workspace administrator to enable single sign-on for this
@@ -257,14 +225,7 @@ export default function SignInScreen(): React.JSX.Element {
               onBusyChange={setPairing}
             />
           ) : null}
-          <NText
-            variant="caption"
-            color={colors.textTertiary}
-            style={{ marginTop: 18, textAlign: "center" }}
-          >
-            Your identity provider handles your credentials securely.
-          </NText>
-        </View>
+        </Animated.View>
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -272,6 +233,6 @@ export default function SignInScreen(): React.JSX.Element {
 
 const styles = StyleSheet.create({
   shell: { flex: 1, paddingHorizontal: 28 },
-  brand: { alignItems: "center", paddingHorizontal: 4, paddingBottom: 32 },
+  hero: { flexGrow: 1, justifyContent: "center", paddingBottom: 24 },
   actions: { marginBottom: 12 },
 });

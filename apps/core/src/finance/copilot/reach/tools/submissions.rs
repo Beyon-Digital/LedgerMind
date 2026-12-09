@@ -51,16 +51,16 @@ const BILL_SOURCE_KIND: &str = "AP_BILL";
 const CLAIM_SOURCE_KIND: &str = "EXPENSE_CLAIM";
 const ITEM_SOURCE_KIND: &str = "AR_OPEN_ITEM";
 
-fn invalid(msg: impl Into<String>) -> ReachError {
+pub(super) fn invalid(msg: impl Into<String>) -> ReachError {
     ReachError::Invalid(msg.into())
 }
 
-fn unavailable() -> ReachError {
+pub(super) fn unavailable() -> ReachError {
     ReachError::Dependency("temporarily unavailable".into())
 }
 
 /// A strict `YYYY-MM-DD` date, re-emitted in that form, in a sane range.
-fn date(o: &Map<String, Value>, key: &str) -> Result<String, ReachError> {
+pub(super) fn date(o: &Map<String, Value>, key: &str) -> Result<String, ReachError> {
     let raw = common::text(o, key, 10, true)?.unwrap_or_default();
     let parsed = chrono::NaiveDate::parse_from_str(&raw, "%Y-%m-%d")
         .map_err(|_| invalid(format!("{key} must be a date as YYYY-MM-DD")))?;
@@ -75,7 +75,7 @@ fn date(o: &Map<String, Value>, key: &str) -> Result<String, ReachError> {
     Ok(canonical)
 }
 
-fn display_str<'a>(facts: &'a ToolFacts, key: &str) -> Option<&'a str> {
+pub(super) fn display_str<'a>(facts: &'a ToolFacts, key: &str) -> Option<&'a str> {
     facts
         .display
         .get(key)
@@ -91,7 +91,7 @@ fn title_case(token: &str) -> String {
     }
 }
 
-fn payload_id(payload: &Value, key: &str) -> Result<Uuid, ReachError> {
+pub(super) fn payload_id(payload: &Value, key: &str) -> Result<Uuid, ReachError> {
     payload
         .get(key)
         .and_then(Value::as_str)
@@ -100,7 +100,7 @@ fn payload_id(payload: &Value, key: &str) -> Result<Uuid, ReachError> {
 }
 
 /// An exact money string from a NUMERIC rendered as text.
-fn money_of(text: &str) -> Result<String, ReachError> {
+pub(super) fn money_of(text: &str) -> Result<String, ReachError> {
     Decimal::from_str_exact(text)
         .map(|d| format_money(&d))
         .map_err(|_| unavailable())

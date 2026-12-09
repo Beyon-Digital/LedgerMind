@@ -8,7 +8,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, MessageSquare } from "lucide-react";
+import { ArrowLeft, MessageSquare, Plus } from "@finops/ui/icons";
 import {
   Avatar,
   Badge,
@@ -26,10 +26,10 @@ import {
   DialogContent,
   Drawer,
   DrawerContent,
-  Select,
-  type SelectOption,
+  EmptyState,
+  IconChip,
+  Toaster,
 } from "@finops/ui/primitives";
-import type { IconName } from "@finops/icons";
 import { accountingApi } from "../lib/accounting-api";
 import { screenKey } from "../lib/adaptive/screens";
 import { recordVisit } from "../lib/adaptive/store";
@@ -39,13 +39,13 @@ import {
   onWorkspaceChange,
   selectWorkspace,
 } from "../lib/active-workspace";
-import { signOut } from "../lib/auth";
 import { useCopilotConversations } from "../lib/copilot-hooks";
+import { useInboxCount } from "../lib/inbox-hooks";
 import { stale, workspaceKeys } from "../lib/query";
 import { goBack, navigate, usePathname, useSearch, Link } from "../lib/router";
+import { desktop } from "../lib/desktop";
 import { isLocalRuntime } from "../lib/runtime-config";
 import { queryError } from "../lib/ui-hooks";
-import { useTheme } from "../design-system/theme";
 import {
   clampPanelWidth,
   loadPanelPrefs,
@@ -64,23 +64,17 @@ import { BackStepContext, type BackStep } from "./back-step";
 import { SuggestedActions } from "./SuggestedActions";
 import { contextSearch } from "./copilot-record";
 import { CopilotDock } from "./CopilotDock";
-import {
-  activeDestination,
-  activeNavEntry,
-  DESTINATIONS,
-  SECONDARY_ENTRIES,
-  TOOL_ENTRIES,
-} from "./nav";
+import { COPILOT, HOME, INBOX, placeOf, searchablePages, SETTINGS } from "./nav";
+import { ActionRow } from "./ActionRow";
+import { RecordResults } from "./RecordResults";
+import { NewMenu } from "./NewMenu";
+import { NavLink, SectionNav } from "./SectionNav";
 import { NotificationsBell } from "./NotificationsBell";
 import { DrawerMenu } from "./MobileDrawer";
 import { MobileTabBar } from "./MobileTabBar";
+import { WorkspaceCard } from "./WorkspaceCard";
+import { useSections } from "./useSections";
 import { useViewport } from "./viewport";
-
-const THEME_OPTIONS: readonly SelectOption[] = [
-  { value: "system", label: "System" },
-  { value: "light", label: "Light" },
-  { value: "dark", label: "Dark" },
-];
 
 /** Where focus goes when an overlay that was opened from a control closes. */
 function useOpener(): { remember: () => void; restore: (event: Event) => void } {
@@ -97,35 +91,45 @@ function useOpener(): { remember: () => void; restore: (event: Event) => void } 
   };
 }
 
-function ActionRow({
-  label,
-  description,
-  icon,
-  onClick,
-  disabled,
-}: {
-  label: string;
-  description?: string;
-  icon: IconName;
-  onClick: () => void;
-  disabled?: boolean;
-}): React.JSX.Element {
-  return (
-    <button type="button" className="lm-actionrow" onClick={onClick} disabled={disabled}>
-      <Icon name={icon} size={18} />
-      <span>
-        <strong>{label}</strong>
-        {description ? <small>{description}</small> : null}
-      </span>
-      <Icon name="chevron" size={14} />
-    </button>
-  );
-}
-
 /** The shell, with the record a person has open held above the page and the docked
  * panel, so the composer's chip outlives the panel opening and closing. */
-/** How many destinations a phone shows as bottom tabs. */
-const PHONE_TABS = 4;
+/** The desktop app's other workspaces, on this computer and on servers. */
+function DesktopWorkspaces({ onChoose }: { onChoose: () => void }): React.JSX.Element | null {
+  const info = desktop.info();
+  if (!info) return null;
+  return (
+    <>
+      {info.places
+        .filter((place) => !place.current)
+        .map((place) => (
+          <button
+            key={place.id}
+            type="button"
+            className="lm-workspace-button"
+            onClick={() => {
+              onChoose();
+              desktop.open(place.id);
+            }}
+          >
+            <Avatar initials={place.name.slice(0, 2).toUpperCase()} size="sm" />
+            <strong>{place.name}</strong>
+            <Badge tone="neutral" className="lm-workspace-current">
+              {place.server ? "Server" : "On this computer"}
+            </Badge>
+          </button>
+        ))}
+      <Button
+        variant="secondary"
+        onClick={() => {
+          onChoose();
+          desktop.manage();
+        }}
+      >
+        New workspace or server
+      </Button>
+    </>
+  );
+}
 
 export function AppShell({ children }: { children: React.ReactNode }): React.JSX.Element {
   return (
@@ -155,8 +159,9 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
         .filter((chat) => !chat.archived_at) ?? [],
     [conversations.data],
   );
-  const currentConversation = new URLSearchParams(search).get("conversation");
-  const active = activeDestination(path);
+  const sections = useSections();
+  const place = placeOf(path, search, sections);
+  const inboxCount = useInboxCount();
   const isChat = path === "/app/ask";
   // The newest step the open screen holds, if any, is what Back leaves first.
   const [steps, setSteps] = useState<BackStep[]>([]);
@@ -166,8 +171,9 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
   }, []);
   const backStep = steps[steps.length - 1];
   const back = !!backStep || showsBack(path, search, compact);
-  const title = isChat ? "Copilot" : (activeNavEntry(path)?.label ?? "LedgerMind");
-  const { mode: themeMode, setMode } = useTheme();
+  const title = place?.page?.label ?? place?.section.label ?? "LedgerMind";
+  // The header repeats the picture of the screen's section.
+  const screenIcon = place?.section.icon;
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   // The shared header: the open page draws its title and actions into these.
   const [titleSlot, setTitleSlot] = useState<HTMLElement | null>(null);
@@ -188,7 +194,6 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
   );
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
-  const [accountOpen, setAccountOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchText, setSearchText] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
@@ -207,7 +212,6 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
   const recordChip = useCopilotRecordChip();
   const copilotControl = useRef<HTMLButtonElement>(null);
   const workspaceOpener = useOpener();
-  const accountOpener = useOpener();
   const searchOpener = useOpener();
   const closeNavigation = useCallback(() => setNavigationOpen(false), []);
 
@@ -281,7 +285,6 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
       if (key === "k") {
         event.preventDefault();
         setNavigationOpen(false);
-        setAccountOpen(false);
         setSearchOpen((open) => !open);
       } else if (key === "j") {
         event.preventDefault();
@@ -321,13 +324,14 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
     setNavigationOpen(false);
     navigate(href);
   };
-  const searchable = [...DESTINATIONS, ...SECONDARY_ENTRIES, ...TOOL_ENTRIES].filter(
-    (item, index, all) => all.findIndex((other) => other.href === item.href) === index,
-  );
   const needle = searchText.trim().toLocaleLowerCase();
-  const pageResults = searchable
-    .filter((item) =>
-      `${item.label} ${"blurb" in item ? item.blurb : ""}`.toLocaleLowerCase().includes(needle),
+  const pageResults = searchablePages(sections)
+    .filter((item) => `${item.label} ${item.keywords}`.toLocaleLowerCase().includes(needle))
+    // A name that matches comes before a keyword that does.
+    .sort(
+      (a, b) =>
+        Number(b.label.toLocaleLowerCase().includes(needle)) -
+        Number(a.label.toLocaleLowerCase().includes(needle)),
     )
     .slice(0, 8);
   const chatResults = needle
@@ -336,140 +340,11 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
         .slice(0, 6)
     : [];
 
-  /** What the drawer lists: everything the bottom tabs do not already cover. */
-  const listed = DESTINATIONS.slice(PHONE_TABS);
-  const drawerLinks = [
-    ...listed.map((entry) => ({
-      label: entry.label,
-      href: entry.href,
-      icon: entry.icon,
-      current: path === entry.href,
-    })),
-    {
-      label: "More tools",
-      href: "/app/tools",
-      icon: "tools" as const,
-      current: active === "tools" && !listed.some((entry) => entry.href === path),
-    },
-  ];
-
-  const sidebarContent = (
-    <div className="lm-sidebar-content">
-      <nav aria-label="Primary" className="lm-sidebar-nav">
-        {DESTINATIONS.map((entry) => (
-          <Link
-            key={entry.id}
-            href={entry.href}
-            onClick={closeNavigation}
-            className={`lm-navlink${active === entry.id ? " lm-navlink--active" : ""}`}
-            aria-current={active === entry.id ? "page" : undefined}
-          >
-            <Icon name={entry.icon} size={18} />
-            <span>{entry.label}</span>
-          </Link>
-        ))}
-        <Link
-          href="/app/tools"
-          onClick={closeNavigation}
-          className={`lm-navlink${active === "tools" ? " lm-navlink--active" : ""}`}
-          aria-current={active === "tools" ? "page" : undefined}
-        >
-          <Icon name="tools" size={18} />
-          <span>More tools</span>
-        </Link>
-      </nav>
-      <section className="lm-chat-history" aria-labelledby="sidebar-chats-title">
-        <div className="lm-sidebar-section-head">
-          <h2 id="sidebar-chats-title">Your chats</h2>
-          <IconButton
-            icon="plus"
-            variant="ghost"
-            size="sm"
-            aria-label="New chat"
-            onClick={() => choosePage("/app/ask")}
-          />
-        </div>
-        <div className="lm-chat-history-list">
-          {conversations.isLoading ? (
-            <span className="lm-sidebar-hint" role="status">
-              Loading chats…
-            </span>
-          ) : null}
-          {conversations.error ? (
-            <div className="lm-sidebar-hint" role="status">
-              Chats could not load.
-              <button
-                className="fu-link"
-                type="button"
-                onClick={() => void conversations.refetch()}
-              >
-                Try again
-              </button>
-            </div>
-          ) : null}
-          {!conversations.isLoading && !conversations.error && chats.length === 0 ? (
-            <p className="lm-sidebar-hint">No chats yet.</p>
-          ) : null}
-          {chats.map((chat) => (
-            <Link
-              key={chat.id}
-              href={`/app/ask?conversation=${encodeURIComponent(chat.id)}`}
-              onClick={closeNavigation}
-              className={`lm-chatlink${isChat && currentConversation === chat.id ? " lm-chatlink--active" : ""}`}
-              aria-current={isChat && currentConversation === chat.id ? "page" : undefined}
-              title={chat.title ?? "New conversation"}
-            >
-              {chat.title ?? "New conversation"}
-            </Link>
-          ))}
-          {conversations.hasNextPage ? (
-            <button
-              type="button"
-              className="lm-sidebar-load"
-              disabled={conversations.isFetchingNextPage}
-              onClick={() => void conversations.fetchNextPage()}
-            >
-              {conversations.isFetchingNextPage ? "Loading…" : "Show older chats"}
-            </button>
-          ) : null}
-        </div>
-        <Link href="/app/ask/history" onClick={closeNavigation} className="lm-sidebar-history-all">
-          View all chats <Icon name="chevron" size={12} />
-        </Link>
-      </section>
-      <div className="lm-sidebar-foot">
-        <button
-          type="button"
-          className="lm-workspace-button"
-          onClick={() => {
-            workspaceOpener.remember();
-            setNavigationOpen(false);
-            setWorkspaceOpen(true);
-          }}
-          aria-label="Switch workspace"
-        >
-          <Avatar initials={workspaceLabel.slice(0, 2).toUpperCase()} size="sm" />
-          <span>
-            <strong>{workspaceLabel}</strong>
-            {isLocalRuntime() ? <small>On this device</small> : null}
-          </span>
-          <Icon name="down" size={14} />
-        </button>
-        <button
-          type="button"
-          className="lm-navlink"
-          onClick={() => {
-            accountOpener.remember();
-            setNavigationOpen(false);
-            setAccountOpen(true);
-          }}
-        >
-          <Icon name="settings" size={18} />
-          <span>Settings & account</span>
-        </button>
-      </div>
-    </div>
-  );
+  const switchWorkspace = () => {
+    workspaceOpener.remember();
+    setNavigationOpen(false);
+    setWorkspaceOpen(true);
+  };
 
   return (
     <div className={`lm-shell${isChat ? " lm-shell--chat" : ""}`}>
@@ -479,7 +354,7 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
       {!compact && !sidebarCollapsed ? (
         <aside className="lm-sidebar" aria-label="Workspace sidebar">
           <div className="lm-sidebar-brand">
-            <Link href="/app/ask" className="lm-brand">
+            <Link href={HOME.href} className="lm-brand">
               <LogoMark size={32} />
               <strong>LedgerMind</strong>
             </Link>
@@ -490,12 +365,51 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
               onClick={() => setSidebarCollapsed(true)}
             />
           </div>
-          <button type="button" className="lm-navlink lm-sidebar-search" onClick={openSearch}>
-            <Icon name="search" size={18} />
-            <span>Search</span>
-            <kbd>⌘ K</kbd>
-          </button>
-          {sidebarContent}
+          <div className="shrink-0 px-3 pb-3">
+            <WorkspaceCard label={workspaceLabel} onClick={switchWorkspace} />
+          </div>
+          <div className="lm-sidebar-content">
+            <div className="lm-sidebar-top">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className="lm-navlink lm-sidebar-search min-w-0 flex-1"
+                  onClick={openSearch}
+                >
+                  <Icon name="search" size={18} />
+                  <span>Search</span>
+                  <kbd>⌘ K</kbd>
+                </button>
+                <NewMenu>
+                  <Button
+                    variant="primary"
+                    size="icon"
+                    className="shrink-0"
+                    aria-label="New"
+                    title="New"
+                  >
+                    <Plus aria-hidden="true" />
+                  </Button>
+                </NewMenu>
+              </div>
+            </div>
+            <nav aria-label="Primary" className="flex flex-none flex-col">
+              <div className="lm-sidebar-top">
+                <NavLink section={COPILOT} current={place?.section.id === COPILOT.id} />
+                <NavLink
+                  section={INBOX}
+                  current={place?.section.id === INBOX.id}
+                  count={inboxCount}
+                />
+              </div>
+              <div className="lm-sidebar-menu">
+                <SectionNav sections={sections} place={place} />
+              </div>
+            </nav>
+            <div className="lm-sidebar-foot">
+              <NavLink section={SETTINGS} current={place?.section.id === SETTINGS.id} />
+            </div>
+          </div>
         </aside>
       ) : null}
       <div className="lm-frame">
@@ -512,15 +426,23 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
               <ArrowLeft aria-hidden="true" />
             </Button>
           ) : null}
-          {/* On a phone Back takes the menu's place; the tabs stay below. */}
-          {(compact && !back) || (!compact && sidebarCollapsed) ? (
-            <IconButton
-              icon="menu"
-              variant="ghost"
-              aria-label="Open sidebar"
-              onClick={() => (compact ? setNavigationOpen(true) : setSidebarCollapsed(false))}
-            />
+          {/* A phone keeps Menu and "+ New" in its bottom bar. */}
+          {!compact && sidebarCollapsed ? (
+            <>
+              <IconButton
+                icon="menu"
+                variant="ghost"
+                aria-label="Open sidebar"
+                onClick={() => setSidebarCollapsed(false)}
+              />
+              <NewMenu>
+                <Button variant="primary" size="icon" aria-label="New" title="New">
+                  <Plus aria-hidden="true" />
+                </Button>
+              </NewMenu>
+            </>
           ) : null}
+          {screenIcon ? <IconChip icon={screenIcon} size="sm" /> : null}
           <div className="lm-appbar-title">
             <div ref={setTitleSlot} className="lm-appbar-slot" />
             {headerClaims.length === 0 ? <span className="lm-context-title">{title}</span> : null}
@@ -556,7 +478,7 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
               </Button>
             ) : null}
             <NotificationsBell />
-            {/* On a phone, search is at the top of the drawer. */}
+            {/* On a phone, search is at the top of the Menu. */}
             {compact ? null : (
               <IconButton
                 icon="search"
@@ -570,7 +492,7 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
         <main id="workspace-content" tabIndex={-1} className="lm-main">
           <div key={tenant} className={isChat ? "lm-content lm-content--flush" : "lm-content"}>
             <PageHeaderSlotContext.Provider value={headerSlot}>
-              {isChat ? null : <SuggestedActions path={path} />}
+              <SuggestedActions path={path} />
               <BackStepContext.Provider value={registerStep}>{children}</BackStepContext.Provider>
             </PageHeaderSlotContext.Provider>
           </div>
@@ -592,8 +514,13 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
           onRemoveContext={recordChip.remove}
         />
       ) : null}
+      <Toaster />
       {compact ? (
-        <MobileTabBar entries={DESTINATIONS.slice(0, PHONE_TABS)} active={active} />
+        <MobileTabBar
+          active={place?.section.id ?? null}
+          count={inboxCount}
+          onMenu={() => setNavigationOpen(true)}
+        />
       ) : null}
       <Drawer open={compact && navigationOpen} onOpenChange={setNavigationOpen}>
         <DrawerContent
@@ -602,7 +529,7 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
           className="font-spec"
           header={
             <Link
-              href="/app/home"
+              href={HOME.href}
               onClick={closeNavigation}
               className="flex items-center gap-2 text-base font-semibold text-text"
             >
@@ -613,27 +540,10 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
         >
           <DrawerMenu
             workspaceLabel={workspaceLabel}
-            links={drawerLinks}
-            chats={chats.map((chat) => ({
-              id: chat.id,
-              title: chat.title ?? "New conversation",
-              current: isChat && currentConversation === chat.id,
-            }))}
-            chatsLoading={conversations.isLoading}
-            chatsFailed={!!conversations.error}
-            onRetryChats={() => void conversations.refetch()}
-            onSwitchWorkspace={() => {
-              workspaceOpener.remember();
-              setNavigationOpen(false);
-              setWorkspaceOpen(true);
-            }}
+            sections={sections}
+            place={place}
+            onSwitchWorkspace={switchWorkspace}
             onSearch={openSearch}
-            onNewChat={() => choosePage("/app/ask")}
-            onSettings={() => {
-              accountOpener.remember();
-              setNavigationOpen(false);
-              setAccountOpen(true);
-            }}
             onNavigate={closeNavigation}
           />
         </DrawerContent>
@@ -650,7 +560,7 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
             </p>
           ) : null}
           {!tenants.isLoading && !tenants.error && !tenants.data?.tenant_mappings.length ? (
-            <p>No workspaces yet.</p>
+            <EmptyState message="No workspaces yet." className="py-3" />
           ) : null}
           {(tenants.data?.tenant_mappings ?? []).map((mapping) => {
             const label = mapping.label ?? mapping.name ?? mapping.tenant_id;
@@ -663,7 +573,7 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
                   setWorkspaceOpen(false);
                   if (mapping.tenant_id !== activeTenantId()) {
                     selectWorkspace(mapping.tenant_id);
-                    navigate("/app/ask");
+                    navigate(HOME.href);
                   }
                 }}
               >
@@ -688,47 +598,7 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
               Add workspace
             </Button>
           )}
-        </DialogContent>
-      </Dialog>
-      <Dialog open={accountOpen} onOpenChange={setAccountOpen}>
-        <DialogContent title="Settings & account" onCloseAutoFocus={accountOpener.restore}>
-          <div className="lm-settings-theme">
-            <label htmlFor="shell-theme">Appearance</label>
-            <Select
-              id="shell-theme"
-              value={themeMode}
-              options={THEME_OPTIONS}
-              onValueChange={(value) => setMode(value as "light" | "dark" | "system")}
-            />
-          </div>
-          <ActionRow
-            label="Workspace settings"
-            icon="settings"
-            onClick={() => {
-              setAccountOpen(false);
-              navigate("/app/settings");
-            }}
-          />
-          <ActionRow
-            label="AI settings"
-            icon="ask"
-            onClick={() => {
-              setAccountOpen(false);
-              navigate("/app/ask/settings");
-            }}
-          />
-          {!isLocalRuntime() ? (
-            <ActionRow
-              label="Sign out"
-              icon="back"
-              onClick={() => {
-                setAccountOpen(false);
-                // The session lifecycle clears local state and owns provider
-                // navigation; its signed-out notice exposes revocation errors.
-                void signOut().catch(() => undefined);
-              }}
-            />
-          ) : null}
+          <DesktopWorkspaces onChoose={() => setWorkspaceOpen(false)} />
         </DialogContent>
       </Dialog>
       <Dialog open={searchOpen} onOpenChange={setSearchOpen}>
@@ -745,8 +615,8 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
             ref={searchRef}
             value={searchText}
             onChange={(event) => setSearchText(event.target.value)}
-            placeholder="Search pages and chats"
-            aria-label="Search pages and chats"
+            placeholder="Search pages, records and chats"
+            aria-label="Search pages, records and chats"
           />
           <div className="lm-search-results">
             {pageResults.length ? (
@@ -775,9 +645,12 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
                 onClick={() => choosePage(`/app/ask?conversation=${encodeURIComponent(chat.id)}`)}
               />
             ))}
-            {needle && pageResults.length === 0 && chatResults.length === 0 ? (
-              <p className="lm-search-empty">No matches.</p>
-            ) : null}
+            <RecordResults
+              key={tenant}
+              query={searchText}
+              nothingElse={pageResults.length === 0 && chatResults.length === 0}
+              onChoose={choosePage}
+            />
             {needle ? (
               <ActionRow
                 label="Ask Copilot about this"

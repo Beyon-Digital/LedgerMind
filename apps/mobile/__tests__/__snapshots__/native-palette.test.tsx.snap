@@ -6,7 +6,7 @@ exports[`dark theme renders the shared components in the specification's palette
     accessibilityRole="button"
     accessibilityState={
       {
-        "busy": undefined,
+        "busy": false,
         "checked": undefined,
         "disabled": false,
         "expanded": undefined,
@@ -27,6 +27,7 @@ exports[`dark theme renders the shared components in the specification's palette
     onBlur={[Function]}
     onClick={[Function]}
     onFocus={[Function]}
+    onLayout={[Function]}
     onResponderGrant={[Function]}
     onResponderMove={[Function]}
     onResponderRelease={[Function]}
@@ -35,27 +36,39 @@ exports[`dark theme renders the shared components in the specification's palette
     onStartShouldSetResponder={[Function]}
     style={
       [
+        [
+          {
+            "alignItems": "center",
+            "borderRadius": 24,
+            "borderWidth": 1,
+            "flexDirection": "row",
+            "gap": 8,
+            "justifyContent": "center",
+          },
+          {
+            "alignSelf": "flex-start",
+            "backgroundColor": "#de7e56",
+            "borderColor": "transparent",
+            "minHeight": 40,
+            "minWidth": undefined,
+            "opacity": 1,
+            "paddingHorizontal": 16,
+            "paddingVertical": 4,
+          },
+          undefined,
+        ],
         {
-          "alignItems": "center",
-          "borderRadius": 12,
-          "borderWidth": 1,
-          "flexDirection": "row",
-          "gap": 8,
-          "justifyContent": "center",
+          "transform": [
+            {
+              "scale": 1,
+            },
+          ],
         },
-        {
-          "alignSelf": "flex-start",
-          "backgroundColor": "#de7e56",
-          "borderColor": "transparent",
-          "height": 40,
-          "opacity": 1,
-          "paddingHorizontal": 16,
-        },
-        undefined,
       ]
     }
   >
     <Text
+      maxFontSizeMultiplier={2}
       style={
         [
           {
@@ -69,7 +82,9 @@ exports[`dark theme renders the shared components in the specification's palette
             "lineHeight": 20,
           },
           {
+            "flexShrink": 1,
             "includeFontPadding": false,
+            "textAlign": "center",
           },
         ]
       }
@@ -81,7 +96,7 @@ exports[`dark theme renders the shared components in the specification's palette
     accessibilityRole="button"
     accessibilityState={
       {
-        "busy": undefined,
+        "busy": false,
         "checked": undefined,
         "disabled": false,
         "expanded": undefined,
@@ -102,6 +117,7 @@ exports[`dark theme renders the shared components in the specification's palette
     onBlur={[Function]}
     onClick={[Function]}
     onFocus={[Function]}
+    onLayout={[Function]}
     onResponderGrant={[Function]}
     onResponderMove={[Function]}
     onResponderRelease={[Function]}
@@ -110,27 +126,39 @@ exports[`dark theme renders the shared components in the specification's palette
     onStartShouldSetResponder={[Function]}
     style={
       [
+        [
+          {
+            "alignItems": "center",
+            "borderRadius": 24,
+            "borderWidth": 1,
+            "flexDirection": "row",
+            "gap": 8,
+            "justifyContent": "center",
+          },
+          {
+            "alignSelf": "flex-start",
+            "backgroundColor": "#232220",
+            "borderColor": "#3a3835",
+            "minHeight": 40,
+            "minWidth": undefined,
+            "opacity": 1,
+            "paddingHorizontal": 16,
+            "paddingVertical": 4,
+          },
+          undefined,
+        ],
         {
-          "alignItems": "center",
-          "borderRadius": 12,
-          "borderWidth": 1,
-          "flexDirection": "row",
-          "gap": 8,
-          "justifyContent": "center",
+          "transform": [
+            {
+              "scale": 1,
+            },
+          ],
         },
-        {
-          "alignSelf": "flex-start",
-          "backgroundColor": "#232220",
-          "borderColor": "#3a3835",
-          "height": 40,
-          "opacity": 1,
-          "paddingHorizontal": 16,
-        },
-        undefined,
       ]
     }
   >
     <Text
+      maxFontSizeMultiplier={2}
       style={
         [
           {
@@ -144,7 +172,9 @@ exports[`dark theme renders the shared components in the specification's palette
             "lineHeight": 20,
           },
           {
+            "flexShrink": 1,
             "includeFontPadding": false,
+            "textAlign": "center",
           },
         ]
       }
@@ -156,7 +186,7 @@ exports[`dark theme renders the shared components in the specification's palette
     accessibilityRole="button"
     accessibilityState={
       {
-        "busy": undefined,
+        "busy": false,
         "checked": undefined,
         "disabled": false,
         "expanded": undefined,
@@ -177,6 +207,7 @@ exports[`dark theme renders the shared components in the specification's palette
     onBlur={[Function]}
     onClick={[Function]}
     onFocus={[Function]}
+    onLayout={[Function]}
     onResponderGrant={[Function]}
     onResponderMove={[Function]}
     onResponderRelease={[Function]}
@@ -185,27 +216,39 @@ exports[`dark theme renders the shared components in the specification's palette
     onStartShouldSetResponder={[Function]}
     style={
       [
+        [
+          {
+            "alignItems": "center",
+            "borderRadius": 24,
+            "borderWidth": 1,
+            "flexDirection": "row",
+            "gap": 8,
+            "justifyContent": "center",
+          },
+          {
+            "alignSelf": "flex-start",
+            "backgroundColor": "#f0877e",
+            "borderColor": "transparent",
+            "minHeight": 40,
+            "minWidth": undefined,
+            "opacity": 1,
+            "paddingHorizontal": 16,
+            "paddingVertical": 4,
+          },
+          undefined,
+        ],
         {
-          "alignItems": "center",
-          "borderRadius": 12,
-          "borderWidth": 1,
-          "flexDirection": "row",
-          "gap": 8,
-          "justifyContent": "center",
+          "transform": [
+            {
+              "scale": 1,
+            },
+          ],
         },
-        {
-          "alignSelf": "flex-start",
-          "backgroundColor": "#f0877e",
-          "borderColor": "transparent",
-          "height": 40,
-          "opacity": 1,
-          "paddingHorizontal": 16,
-        },
-        undefined,
       ]
     }
   >
     <Text
+      maxFontSizeMultiplier={2}
       style={
         [
           {
@@ -219,7 +262,9 @@ exports[`dark theme renders the shared components in the specification's palette
             "lineHeight": 20,
           },
           {
+            "flexShrink": 1,
             "includeFontPadding": false,
+            "textAlign": "center",
           },
         ]
       }
@@ -244,6 +289,7 @@ exports[`dark theme renders the shared components in the specification's palette
     }
   >
     <Text
+      maxFontSizeMultiplier={2}
       style={
         [
           {
@@ -282,6 +328,7 @@ exports[`dark theme renders the shared components in the specification's palette
     }
   >
     <Text
+      maxFontSizeMultiplier={2}
       style={
         [
           {
@@ -320,6 +367,7 @@ exports[`dark theme renders the shared components in the specification's palette
     }
   >
     <Text
+      maxFontSizeMultiplier={2}
       style={
         [
           {
@@ -358,6 +406,7 @@ exports[`dark theme renders the shared components in the specification's palette
     }
   >
     <Text
+      maxFontSizeMultiplier={2}
       style={
         [
           {
@@ -396,6 +445,7 @@ exports[`dark theme renders the shared components in the specification's palette
     }
   >
     <Text
+      maxFontSizeMultiplier={2}
       style={
         [
           {
@@ -434,6 +484,7 @@ exports[`dark theme renders the shared components in the specification's palette
     }
   >
     <Text
+      maxFontSizeMultiplier={2}
       style={
         [
           {
@@ -490,7 +541,7 @@ exports[`dark theme renders the shared components in the specification's palette
       {
         "backgroundColor": "#de7e56",
         "borderColor": "#de7e56",
-        "borderRadius": 13,
+        "borderRadius": 999,
         "borderWidth": 2,
         "height": 26,
         "justifyContent": "center",
@@ -501,13 +552,22 @@ exports[`dark theme renders the shared components in the specification's palette
   >
     <View
       style={
-        {
-          "alignSelf": "flex-end",
-          "backgroundColor": "#1a1917",
-          "borderRadius": 9,
-          "height": 18,
-          "width": 18,
-        }
+        [
+          {
+            "alignSelf": "flex-start",
+            "backgroundColor": "#1a1917",
+            "borderRadius": 999,
+            "height": 18,
+            "width": 18,
+          },
+          {
+            "transform": [
+              {
+                "translateX": 20,
+              },
+            ],
+          },
+        ]
       }
     />
   </View>,
@@ -515,7 +575,7 @@ exports[`dark theme renders the shared components in the specification's palette
     style={
       [
         {
-          "borderRadius": 12,
+          "borderRadius": 24,
           "flexDirection": "row",
           "flexWrap": "wrap",
           "gap": 2,
@@ -553,6 +613,7 @@ exports[`dark theme renders the shared components in the specification's palette
       onBlur={[Function]}
       onClick={[Function]}
       onFocus={[Function]}
+      onLayout={[Function]}
       onResponderGrant={[Function]}
       onResponderMove={[Function]}
       onResponderRelease={[Function]}
@@ -563,7 +624,7 @@ exports[`dark theme renders the shared components in the specification's palette
         [
           {
             "alignItems": "center",
-            "borderRadius": 8,
+            "borderRadius": 21,
             "flexBasis": "30%",
             "flexGrow": 1,
             "justifyContent": "center",
@@ -584,6 +645,7 @@ exports[`dark theme renders the shared components in the specification's palette
       }
     >
       <Text
+        maxFontSizeMultiplier={2}
         numberOfLines={1}
         style={
           [
@@ -629,6 +691,7 @@ exports[`dark theme renders the shared components in the specification's palette
       onBlur={[Function]}
       onClick={[Function]}
       onFocus={[Function]}
+      onLayout={[Function]}
       onResponderGrant={[Function]}
       onResponderMove={[Function]}
       onResponderRelease={[Function]}
@@ -639,7 +702,7 @@ exports[`dark theme renders the shared components in the specification's palette
         [
           {
             "alignItems": "center",
-            "borderRadius": 8,
+            "borderRadius": 21,
             "flexBasis": "30%",
             "flexGrow": 1,
             "justifyContent": "center",
@@ -651,6 +714,7 @@ exports[`dark theme renders the shared components in the specification's palette
       }
     >
       <Text
+        maxFontSizeMultiplier={2}
         numberOfLines={1}
         style={
           [
@@ -681,7 +745,7 @@ exports[`light theme renders the shared components in the specification's palett
     accessibilityRole="button"
     accessibilityState={
       {
-        "busy": undefined,
+        "busy": false,
         "checked": undefined,
         "disabled": false,
         "expanded": undefined,
@@ -702,6 +766,7 @@ exports[`light theme renders the shared components in the specification's palett
     onBlur={[Function]}
     onClick={[Function]}
     onFocus={[Function]}
+    onLayout={[Function]}
     onResponderGrant={[Function]}
     onResponderMove={[Function]}
     onResponderRelease={[Function]}
@@ -710,27 +775,39 @@ exports[`light theme renders the shared components in the specification's palett
     onStartShouldSetResponder={[Function]}
     style={
       [
+        [
+          {
+            "alignItems": "center",
+            "borderRadius": 24,
+            "borderWidth": 1,
+            "flexDirection": "row",
+            "gap": 8,
+            "justifyContent": "center",
+          },
+          {
+            "alignSelf": "flex-start",
+            "backgroundColor": "#b0502d",
+            "borderColor": "transparent",
+            "minHeight": 40,
+            "minWidth": undefined,
+            "opacity": 1,
+            "paddingHorizontal": 16,
+            "paddingVertical": 4,
+          },
+          undefined,
+        ],
         {
-          "alignItems": "center",
-          "borderRadius": 12,
-          "borderWidth": 1,
-          "flexDirection": "row",
-          "gap": 8,
-          "justifyContent": "center",
+          "transform": [
+            {
+              "scale": 1,
+            },
+          ],
         },
-        {
-          "alignSelf": "flex-start",
-          "backgroundColor": "#b0502d",
-          "borderColor": "transparent",
-          "height": 40,
-          "opacity": 1,
-          "paddingHorizontal": 16,
-        },
-        undefined,
       ]
     }
   >
     <Text
+      maxFontSizeMultiplier={2}
       style={
         [
           {
@@ -744,7 +821,9 @@ exports[`light theme renders the shared components in the specification's palett
             "lineHeight": 20,
           },
           {
+            "flexShrink": 1,
             "includeFontPadding": false,
+            "textAlign": "center",
           },
         ]
       }
@@ -756,7 +835,7 @@ exports[`light theme renders the shared components in the specification's palett
     accessibilityRole="button"
     accessibilityState={
       {
-        "busy": undefined,
+        "busy": false,
         "checked": undefined,
         "disabled": false,
         "expanded": undefined,
@@ -777,6 +856,7 @@ exports[`light theme renders the shared components in the specification's palett
     onBlur={[Function]}
     onClick={[Function]}
     onFocus={[Function]}
+    onLayout={[Function]}
     onResponderGrant={[Function]}
     onResponderMove={[Function]}
     onResponderRelease={[Function]}
@@ -785,27 +865,39 @@ exports[`light theme renders the shared components in the specification's palett
     onStartShouldSetResponder={[Function]}
     style={
       [
+        [
+          {
+            "alignItems": "center",
+            "borderRadius": 24,
+            "borderWidth": 1,
+            "flexDirection": "row",
+            "gap": 8,
+            "justifyContent": "center",
+          },
+          {
+            "alignSelf": "flex-start",
+            "backgroundColor": "#ffffff",
+            "borderColor": "#e6e3dc",
+            "minHeight": 40,
+            "minWidth": undefined,
+            "opacity": 1,
+            "paddingHorizontal": 16,
+            "paddingVertical": 4,
+          },
+          undefined,
+        ],
         {
-          "alignItems": "center",
-          "borderRadius": 12,
-          "borderWidth": 1,
-          "flexDirection": "row",
-          "gap": 8,
-          "justifyContent": "center",
+          "transform": [
+            {
+              "scale": 1,
+            },
+          ],
         },
-        {
-          "alignSelf": "flex-start",
-          "backgroundColor": "#ffffff",
-          "borderColor": "#e6e3dc",
-          "height": 40,
-          "opacity": 1,
-          "paddingHorizontal": 16,
-        },
-        undefined,
       ]
     }
   >
     <Text
+      maxFontSizeMultiplier={2}
       style={
         [
           {
@@ -819,7 +911,9 @@ exports[`light theme renders the shared components in the specification's palett
             "lineHeight": 20,
           },
           {
+            "flexShrink": 1,
             "includeFontPadding": false,
+            "textAlign": "center",
           },
         ]
       }
@@ -831,7 +925,7 @@ exports[`light theme renders the shared components in the specification's palett
     accessibilityRole="button"
     accessibilityState={
       {
-        "busy": undefined,
+        "busy": false,
         "checked": undefined,
         "disabled": false,
         "expanded": undefined,
@@ -852,6 +946,7 @@ exports[`light theme renders the shared components in the specification's palett
     onBlur={[Function]}
     onClick={[Function]}
     onFocus={[Function]}
+    onLayout={[Function]}
     onResponderGrant={[Function]}
     onResponderMove={[Function]}
     onResponderRelease={[Function]}
@@ -860,27 +955,39 @@ exports[`light theme renders the shared components in the specification's palett
     onStartShouldSetResponder={[Function]}
     style={
       [
+        [
+          {
+            "alignItems": "center",
+            "borderRadius": 24,
+            "borderWidth": 1,
+            "flexDirection": "row",
+            "gap": 8,
+            "justifyContent": "center",
+          },
+          {
+            "alignSelf": "flex-start",
+            "backgroundColor": "#b3261e",
+            "borderColor": "transparent",
+            "minHeight": 40,
+            "minWidth": undefined,
+            "opacity": 1,
+            "paddingHorizontal": 16,
+            "paddingVertical": 4,
+          },
+          undefined,
+        ],
         {
-          "alignItems": "center",
-          "borderRadius": 12,
-          "borderWidth": 1,
-          "flexDirection": "row",
-          "gap": 8,
-          "justifyContent": "center",
+          "transform": [
+            {
+              "scale": 1,
+            },
+          ],
         },
-        {
-          "alignSelf": "flex-start",
-          "backgroundColor": "#b3261e",
-          "borderColor": "transparent",
-          "height": 40,
-          "opacity": 1,
-          "paddingHorizontal": 16,
-        },
-        undefined,
       ]
     }
   >
     <Text
+      maxFontSizeMultiplier={2}
       style={
         [
           {
@@ -894,7 +1001,9 @@ exports[`light theme renders the shared components in the specification's palett
             "lineHeight": 20,
           },
           {
+            "flexShrink": 1,
             "includeFontPadding": false,
+            "textAlign": "center",
           },
         ]
       }
@@ -919,6 +1028,7 @@ exports[`light theme renders the shared components in the specification's palett
     }
   >
     <Text
+      maxFontSizeMultiplier={2}
       style={
         [
           {
@@ -957,6 +1067,7 @@ exports[`light theme renders the shared components in the specification's palett
     }
   >
     <Text
+      maxFontSizeMultiplier={2}
       style={
         [
           {
@@ -995,6 +1106,7 @@ exports[`light theme renders the shared components in the specification's palett
     }
   >
     <Text
+      maxFontSizeMultiplier={2}
       style={
         [
           {
@@ -1033,6 +1145,7 @@ exports[`light theme renders the shared components in the specification's palett
     }
   >
     <Text
+      maxFontSizeMultiplier={2}
       style={
         [
           {
@@ -1071,6 +1184,7 @@ exports[`light theme renders the shared components in the specification's palett
     }
   >
     <Text
+      maxFontSizeMultiplier={2}
       style={
         [
           {
@@ -1109,6 +1223,7 @@ exports[`light theme renders the shared components in the specification's palett
     }
   >
     <Text
+      maxFontSizeMultiplier={2}
       style={
         [
           {
@@ -1165,7 +1280,7 @@ exports[`light theme renders the shared components in the specification's palett
       {
         "backgroundColor": "#b0502d",
         "borderColor": "#b0502d",
-        "borderRadius": 13,
+        "borderRadius": 999,
         "borderWidth": 2,
         "height": 26,
         "justifyContent": "center",
@@ -1176,13 +1291,22 @@ exports[`light theme renders the shared components in the specification's palett
   >
     <View
       style={
-        {
-          "alignSelf": "flex-end",
-          "backgroundColor": "#ffffff",
-          "borderRadius": 9,
-          "height": 18,
-          "width": 18,
-        }
+        [
+          {
+            "alignSelf": "flex-start",
+            "backgroundColor": "#ffffff",
+            "borderRadius": 999,
+            "height": 18,
+            "width": 18,
+          },
+          {
+            "transform": [
+              {
+                "translateX": 20,
+              },
+            ],
+          },
+        ]
       }
     />
   </View>,
@@ -1190,7 +1314,7 @@ exports[`light theme renders the shared components in the specification's palett
     style={
       [
         {
-          "borderRadius": 12,
+          "borderRadius": 24,
           "flexDirection": "row",
           "flexWrap": "wrap",
           "gap": 2,
@@ -1228,6 +1352,7 @@ exports[`light theme renders the shared components in the specification's palett
       onBlur={[Function]}
       onClick={[Function]}
       onFocus={[Function]}
+      onLayout={[Function]}
       onResponderGrant={[Function]}
       onResponderMove={[Function]}
       onResponderRelease={[Function]}
@@ -1238,7 +1363,7 @@ exports[`light theme renders the shared components in the specification's palett
         [
           {
             "alignItems": "center",
-            "borderRadius": 8,
+            "borderRadius": 21,
             "flexBasis": "30%",
             "flexGrow": 1,
             "justifyContent": "center",
@@ -1259,6 +1384,7 @@ exports[`light theme renders the shared components in the specification's palett
       }
     >
       <Text
+        maxFontSizeMultiplier={2}
         numberOfLines={1}
         style={
           [
@@ -1304,6 +1430,7 @@ exports[`light theme renders the shared components in the specification's palett
       onBlur={[Function]}
       onClick={[Function]}
       onFocus={[Function]}
+      onLayout={[Function]}
       onResponderGrant={[Function]}
       onResponderMove={[Function]}
       onResponderRelease={[Function]}
@@ -1314,7 +1441,7 @@ exports[`light theme renders the shared components in the specification's palett
         [
           {
             "alignItems": "center",
-            "borderRadius": 8,
+            "borderRadius": 21,
             "flexBasis": "30%",
             "flexGrow": 1,
             "justifyContent": "center",
@@ -1326,6 +1453,7 @@ exports[`light theme renders the shared components in the specification's palett
       }
     >
       <Text
+        maxFontSizeMultiplier={2}
         numberOfLines={1}
         style={
           [

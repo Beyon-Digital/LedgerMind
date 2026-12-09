@@ -27,21 +27,22 @@ jest.mock("expo-router", () => {
 jest.mock("../src/components/shell", () => ({
   ScreenShell: ({
     children,
-    headerAction,
+    headerActions = [],
   }: {
     children: React.ReactNode;
-    headerAction?: { label: string; onPress: () => void };
+    headerActions?: Array<{ label: string; onPress: () => void }>;
   }) => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { Pressable, View } = require("react-native");
     return (
       <View>
-        {headerAction ? (
+        {headerActions.map((action) => (
           <Pressable
-            accessibilityLabel={headerAction.label}
-            onPress={headerAction.onPress}
+            key={action.label}
+            accessibilityLabel={action.label}
+            onPress={action.onPress}
           />
-        ) : null}
+        ))}
         {children}
       </View>
     );
@@ -145,7 +146,7 @@ describe("Ask with a record as context (requirement 9.4)", () => {
     mountScreen(<CopilotScreen />);
     await screen.findByText("Invoice: INV-7");
     fireEvent.changeText(
-      screen.getByPlaceholderText("Ask LedgerMind…"),
+      screen.getByPlaceholderText("Message Copilot…"),
       "Is it paid?",
     );
     fireEvent.press(screen.getByRole("button", { name: "Send" }));
@@ -169,7 +170,7 @@ describe("Ask with a record as context (requirement 9.4)", () => {
     );
     expect(screen.queryByText("Bill: VB-9 from Acme")).toBeNull();
     fireEvent.changeText(
-      screen.getByPlaceholderText("Ask LedgerMind…"),
+      screen.getByPlaceholderText("Message Copilot…"),
       "Hello",
     );
     fireEvent.press(screen.getByRole("button", { name: "Send" }));
@@ -195,7 +196,7 @@ describe("Ask with a record as context (requirement 9.4)", () => {
     });
     await screen.findByText("Invoice: INV-A");
     fireEvent.changeText(
-      screen.getByPlaceholderText("Ask LedgerMind…"),
+      screen.getByPlaceholderText("Message Copilot…"),
       "Is it paid?",
     );
     fireEvent.press(screen.getByRole("button", { name: "Send" }));
@@ -210,14 +211,16 @@ describe("Ask with a record as context (requirement 9.4)", () => {
   it("has no chip, and sends no context, when the route names no record", async () => {
     mockParams = { context: "memo:1" };
     mountScreen(<CopilotScreen />);
-    await screen.findByPlaceholderText("Ask LedgerMind…");
+    await screen.findByPlaceholderText("Message Copilot…");
     expect(
       screen.queryByLabelText(/^Remove .* from this question$/),
     ).toBeNull();
   });
 
-  it("opens AI settings from the header", async () => {
+  it("opens chat history and AI settings from the header", async () => {
     mountScreen(<CopilotScreen />);
+    fireEvent.press(await screen.findByLabelText("Chat history"));
+    expect(mockPush).toHaveBeenCalledWith("/chats?current=c1");
     fireEvent.press(await screen.findByLabelText("AI settings"));
     expect(mockPush).toHaveBeenLastCalledWith("/ask/settings");
   });

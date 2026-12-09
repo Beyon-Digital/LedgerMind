@@ -2,6 +2,7 @@ import * as React from "react";
 
 import { cn } from "../lib/utils";
 import { radius, typography, type TypeToken } from "@finops/design-tokens";
+import { formatMoney } from "@finops/api-client";
 
 export type SurfaceTone = "primary" | "secondary" | "elevated" | "selected" | "subtle";
 export type SurfaceRadius = "md" | "lg" | "xl" | "2xl" | "3xl" | "full";
@@ -13,14 +14,14 @@ const toneVar: Record<SurfaceTone, string> = {
   selected: "var(--lm-surface-selected)",
   subtle: "var(--lm-bg-subtle)",
 };
-/** The shared specification has two corners: 8 for cards and controls, 12 for
- * large containers (full is for avatars and badges). The older names fold on. */
+/** A surface is a card, and every card has one corner (ADR-0017); `full` is for
+ * avatars and badges. The older size names fold on. */
 const radiusValue: Record<SurfaceRadius, number> = {
-  md: radius.sm,
-  lg: radius.sm,
-  xl: radius.md,
-  "2xl": radius.md,
-  "3xl": radius.md,
+  md: radius.card,
+  lg: radius.card,
+  xl: radius.card,
+  "2xl": radius.card,
+  "3xl": radius.card,
   full: radius.full,
 };
 
@@ -130,8 +131,9 @@ export function Text({
 export interface MoneyTextProps extends Omit<TextProps, "children" | "tabular"> {
   /** Monetary_String — exact decimal, never a JS number. */
   amount: string;
-  /** Optional currency prefix (₹ in Figma specimens). */
-  currency?: string;
+  /** ISO currency code of the amount (`null` while it is unknown). When given,
+   * the amount is written by `formatMoney`; when omitted it is shown as is. */
+  currency?: string | null;
 }
 
 /** MoneyText — Monetary_String rendering with tabular numerals. Amounts
@@ -146,7 +148,8 @@ export function MoneyText({
 }: MoneyTextProps) {
   // Signed zero arrives from the wire for rows that are exactly zero —
   // display the unsigned form (a nonzero sign is preserved verbatim).
-  const display = `${currency ?? ""}${amount.replace(/^-(?=0+(\.0+)?$)/, "")}`;
+  const display =
+    currency === undefined ? amount.replace(/^-(?=0+(\.0+)?$)/, "") : formatMoney(amount, currency);
   const t = typography[variant];
   return (
     <span

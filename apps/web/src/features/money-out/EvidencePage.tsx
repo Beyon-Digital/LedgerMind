@@ -1,12 +1,13 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { Upload } from "lucide-react";
+import { Upload } from "@finops/ui/icons";
 
-import { Button, DataCard, PageHeader, RecordRow } from "@finops/ui";
+import { Button, DataCard, EmptyState, PageHeader, RecordRow } from "@finops/ui";
 import { HeaderAction } from "../../app/HeaderAction";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { moneyOutReads } from "./api";
+import { documentTypeIcon } from "./rowIcons";
 
 /** Evidence vault list — every recorded object, newest first. Entry point
  * for `screen.evidence` ("Follow the evidence"). */
@@ -25,7 +26,7 @@ export function EvidencePage(): React.JSX.Element {
   return (
     <div className="lm-page">
       <PageHeader
-        title="Evidence"
+        title="Documents"
         actions={
           <HeaderAction
             icon={Upload}
@@ -36,12 +37,12 @@ export function EvidencePage(): React.JSX.Element {
         }
       />
       <DataCard
+        icon="documents"
         title="Recorded objects"
         subtitle={items.length > 0 ? `${items.length} shown` : undefined}
         loading={objects.isLoading}
         error={objects.error ? { message: queryError(objects.error) } : null}
         onRetry={() => void objects.refetch()}
-        empty={{ title: "No evidence yet" }}
         footer={
           objects.hasNextPage ? (
             <Button
@@ -55,10 +56,11 @@ export function EvidencePage(): React.JSX.Element {
           ) : undefined
         }
       >
+        {items.length === 0 ? <EmptyState icon="documents" title="No documents yet" /> : null}
         {items.map((object) => (
           <RecordRow
             key={object.evidence_id}
-            icon="file"
+            icon={documentTypeIcon(object.document_type)}
             title={object.document_type.replace(/_/g, " ")}
             subtitle={`${object.origin_channel} · ${shortDate(object.received_at ?? object.created_at ?? undefined)}`}
             status={

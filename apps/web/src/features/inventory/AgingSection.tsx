@@ -4,13 +4,14 @@
 //! on hand is the most recent receipts first. Quantities are only ever shown per
 //! item, because items count in different units.
 
-import { Button, EmptyState, InlineError, Skeleton } from "@finops/ui/primitives";
+import { Button, EmptyState, InlineError, SectionTitle, Skeleton } from "@finops/ui/primitives";
 
-import { displayMoney } from "../../lib/finance";
 import { queryError } from "../../lib/ui-hooks";
 import { QTY_SCALE, formatQty, parseDec } from "./decimal";
 import type { AgeBucket, StockAging } from "./turnaroundApi";
 import { bucketName } from "./turnaroundModel";
+import { useBaseCurrency } from "../../lib/base-currency";
+import { formatAmount } from "@finops/api-client";
 
 const qty = (text: string): string => {
   const parsed = parseDec(text, QTY_SCALE, true);
@@ -24,13 +25,14 @@ function BucketValues({
   buckets: AgeBucket[];
   uom: string | null;
 }): React.JSX.Element {
+  const base = useBaseCurrency();
   return (
     <dl className="m-0 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-5">
       {buckets.map((bucket, index) => (
         <div key={bucket.label} className="flex flex-col gap-1">
           <dt className="text-xs text-text-3">{bucketName(index)}</dt>
-          <dd className="m-0 text-sm tabular-nums text-text">
-            {displayMoney(bucket.value)}
+          <dd className="m-0 text-sm whitespace-nowrap tabular-nums text-text">
+            {formatAmount(bucket.value, base)}
             {uom ? (
               <span className="block text-xs text-text-3">
                 {qty(bucket.qty)} {uom}
@@ -54,6 +56,7 @@ export function AgingSection({
   error: unknown;
   onRetry: () => void;
 }): React.JSX.Element {
+  const base = useBaseCurrency();
   if (loading) {
     return (
       <div role="status" aria-label="Loading stock by age" className="flex flex-col gap-2">
@@ -75,12 +78,14 @@ export function AgingSection({
     );
   }
   if (!data || data.row_count === 0) {
-    return <EmptyState message="No stock is on hand." />;
+    return <EmptyState icon="inventory" message="No stock is on hand." />;
   }
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-3">
-        <h3 className="m-0 text-lg font-medium text-text">Value on hand by age</h3>
+        <SectionTitle as="h3" icon="clock">
+          Value on hand by age
+        </SectionTitle>
         <BucketValues buckets={data.buckets} uom={null} />
         <p className="m-0 text-xs text-text-3">Aged to {data.as_of}.</p>
       </div>
@@ -94,7 +99,9 @@ export function AgingSection({
               <span className="text-sm font-medium text-text">{row.item_name}</span>
               <span className="text-xs text-text-3">
                 {row.sku} · {row.warehouse_name} · {qty(row.qty_on_hand)} {row.uom} worth{" "}
-                <span className="tabular-nums">{displayMoney(row.value_on_hand)}</span>
+                <span className="whitespace-nowrap tabular-nums">
+                  {formatAmount(row.value_on_hand, base)}
+                </span>
               </span>
             </div>
             <BucketValues buckets={row.buckets} uom={row.uom} />

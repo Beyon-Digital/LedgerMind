@@ -107,6 +107,13 @@ fn only_the_reviewed_commands_are_offered() {
     let expected: BTreeSet<&str> = [
         "agent.memory.record",
         "banking.account.open",
+        "banking.line.categorize",
+        "commercial.catalog.upsert",
+        "commercial.document.issue",
+        "commercial.party.update",
+        "payables.bill.post",
+        "payments.unapplied.apply",
+        "purchases.expense.record",
         "commercial.document.draft",
         "close.readiness.evaluate",
         "commercial.party.create",
@@ -460,6 +467,94 @@ fn offered_services_never_spawn_tasks() {
         (
             "payables.open_item.hold",
             include_str!("../../finance/workflow/workitem.rs"),
+        ),
+        (
+            "commercial.document.issue",
+            include_str!("../../finance/commercial/documents/service.rs"),
+        ),
+        (
+            "commercial.document.issue",
+            include_str!("../../finance/commercial/documents/issue.rs"),
+        ),
+        (
+            "commercial.document.issue",
+            include_str!("../../finance/commercial/documents/issue_tax.rs"),
+        ),
+        (
+            "commercial.document.issue",
+            include_str!("../../finance/commercial/documents/posting.rs"),
+        ),
+        (
+            "commercial.document.issue",
+            include_str!("../../finance/commercial/documents/rows.rs"),
+        ),
+        (
+            "payables.bill.post",
+            include_str!("../../finance/payables/service.rs"),
+        ),
+        (
+            "payables.bill.post",
+            include_str!("../../finance/payables/bills.rs"),
+        ),
+        (
+            "payables.bill.post",
+            include_str!("../../finance/payables/materialize.rs"),
+        ),
+        (
+            "payables.bill.post",
+            include_str!("../../finance/commercial/documents/issue.rs"),
+        ),
+        (
+            "purchases.expense.record",
+            include_str!("../../finance/quick_entry.rs"),
+        ),
+        (
+            "banking.line.categorize",
+            include_str!("../../finance/quick_entry.rs"),
+        ),
+        (
+            "banking.line.categorize",
+            include_str!("../../finance/reconciliation/service/categorized.rs"),
+        ),
+        (
+            "banking.line.categorize",
+            include_str!("../../finance/reconciliation/service/sessions.rs"),
+        ),
+        (
+            "banking.line.categorize",
+            include_str!("../../finance/reconciliation/service/rows.rs"),
+        ),
+        (
+            "payments.unapplied.apply",
+            include_str!("../../finance/settlements/service.rs"),
+        ),
+        (
+            "payments.unapplied.apply",
+            include_str!("../../finance/settlements/payments.rs"),
+        ),
+        (
+            "payments.unapplied.apply",
+            include_str!("../../finance/receivables/allocations.rs"),
+        ),
+        (
+            "payments.unapplied.apply",
+            include_str!("../../finance/payables/allocations.rs"),
+        ),
+        (
+            "commercial.party.update",
+            include_str!("../../finance/commercial/master_data/service.rs"),
+        ),
+        (
+            "commercial.party.update",
+            include_str!("../../finance/commercial/master_data/parties.rs"),
+        ),
+        (
+            "commercial.catalog.upsert",
+            include_str!("../../finance/commercial/master_data/service.rs"),
+        ),
+        (
+            "commercial.catalog.upsert",
+            include_str!("../../finance/commercial/master_data/catalog.rs"),
         ),
     ];
     for r in DECISIONS.iter().filter(|r| r.decision == Decision::Offer) {

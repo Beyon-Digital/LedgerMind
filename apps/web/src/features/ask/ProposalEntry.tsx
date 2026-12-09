@@ -2,7 +2,7 @@
 //! ended. The change is read from the stored preview, or from the arguments the
 //! tool call was made with when no preview was kept.
 
-import { Check, CircleAlert, Clock, ShieldCheck, X, type LucideIcon } from "lucide-react";
+import { Check, CircleAlert, Clock, ShieldCheck, X, type LucideIcon } from "@finops/ui/icons";
 import { readableView } from "@finops/api-client";
 import { Confirmation } from "@finops/ui/ai-elements";
 import { Badge } from "@finops/ui/primitives";

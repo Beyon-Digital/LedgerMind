@@ -1,0 +1,12 @@
+{
+  "identifier": "workspaces-window",
+  "description": "Only the bundled workspaces window may change which workspaces there are and which is open.",
+  "windows": ["workspaces"],
+  "permissions": [
+    "allow-places-get",
+    "allow-places-switch",
+    "allow-places-add-local",
+    "allow-places-add-server",
+    "allow-places-remove"
+  ]
+}

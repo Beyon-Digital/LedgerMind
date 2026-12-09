@@ -32,6 +32,8 @@ import {
 } from "./MovementParts";
 import { dispatchTransfer } from "./stockApi";
 import { WAREHOUSES_PATH } from "./warehouses";
+import { useBaseCurrency } from "../../lib/base-currency";
+import { formatAmount } from "@finops/api-client";
 
 export function MoveStockDialog({
   item,
@@ -46,6 +48,7 @@ export function MoveStockDialog({
   onDone: (message: string) => void;
 }): React.JSX.Element {
   const client = useQueryClient();
+  const base = useBaseCurrency();
   const warehouses = useActiveWarehouses();
   const setup = useMovementDefaults();
   const [picked, setPicked] = useState<ItemChoice | null>(null);
@@ -99,7 +102,10 @@ export function MoveStockDialog({
       ? (() => {
           const out = outflowOutcome(balance.reading, quantity);
           return [
-            { label: "Leaves with it", value: formatMoney(negate(out.valueChange)) },
+            {
+              label: "Leaves with it",
+              value: formatAmount(formatMoney(negate(out.valueChange)), base),
+            },
             {
               label: from ? `Left in ${nameOf(from)}` : "Left behind",
               value: `${formatQty(out.quantityAfter)} ${unit}`,

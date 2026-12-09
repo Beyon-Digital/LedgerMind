@@ -6,8 +6,16 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { PackagePlus, Truck } from "lucide-react";
-import { Button, EmptyState, Field, InlineError, Input, Skeleton } from "@finops/ui/primitives";
+import { PackagePlus, Truck } from "@finops/ui/icons";
+import {
+  Button,
+  EmptyState,
+  Field,
+  InlineError,
+  Input,
+  SectionTitle,
+  Skeleton,
+} from "@finops/ui/primitives";
 
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
@@ -57,7 +65,7 @@ export function TransfersInTransit({
 
   return (
     <section aria-label="Transfers in transit" className="flex flex-col gap-3">
-      <h2 className="m-0 text-xl font-semibold text-text">In transit</h2>
+      <SectionTitle icon="send">In transit</SectionTitle>
       {transfers.isPending ? (
         <div role="status" aria-label="Loading transfers" className="flex flex-col gap-2">
           <Skeleton className="h-11 w-full" />
@@ -73,7 +81,7 @@ export function TransfersInTransit({
           }
         />
       ) : rows.length === 0 ? (
-        <EmptyState message="Nothing is in transit." />
+        <EmptyState icon="send" message="Nothing is in transit." />
       ) : (
         <ul aria-label="Transfers in transit" className="m-0 flex list-none flex-col p-0">
           {rows.map((transfer) => {

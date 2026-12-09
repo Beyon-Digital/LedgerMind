@@ -2,13 +2,12 @@
 //! and words, never colour alone) and the lines of a match with their variances.
 //! Quantities and money are exact text from the server; nothing here shows an id.
 
-import { CircleCheck, CircleX, Clock, type LucideIcon } from "lucide-react";
+import { CircleCheck, CircleX, Clock, type LucideIcon } from "@finops/ui/icons";
 import { Badge } from "@finops/ui/primitives";
 
-import { displayMoney } from "../../lib/finance";
-import { priceText } from "./orderModel";
 import { serverPercent } from "./matchModel";
 import type { MatchLineRow, MatchStatus } from "./matchApi";
+import { formatAmount } from "@finops/api-client";
 
 interface StatusView {
   label: string;
@@ -56,21 +55,29 @@ function Fact({ label, value }: { label: string; value: string }): React.JSX.Ele
   return (
     <div className="flex items-baseline justify-between gap-3 sm:flex-col sm:items-start sm:justify-start sm:gap-1">
       <dt className="text-xs text-text-3">{label}</dt>
-      <dd className="m-0 text-sm tabular-nums text-text wrap-anywhere">{value}</dd>
+      <dd className="m-0 text-sm whitespace-nowrap tabular-nums text-text">{value}</dd>
     </div>
   );
 }
 
 /** A signed difference, so that more and less read differently without colour. */
-function signed(text: string): string {
+function signed(text: string, currency: string | null): string {
   if (text === "0") return "no difference";
-  return text.startsWith("-") ? text : `+${text}`;
+  const amount = formatAmount(text, currency);
+  return text.startsWith("-") ? amount : `+${amount}`;
 }
 
 /** The lines of a match: each bill line against the order line it was bound to,
  * what the bill claimed and receipts funded, and how far the price and the
  * quantity are from the order, with the verdict against the tolerance. */
-export function MatchLines({ lines }: { lines: readonly MatchLineRow[] }): React.JSX.Element {
+export function MatchLines({
+  lines,
+  currency = null,
+}: {
+  lines: readonly MatchLineRow[];
+  /** The matched bill's currency. */
+  currency?: string | null;
+}): React.JSX.Element {
   return (
     <ul aria-label="Matched lines" className="m-0 flex list-none flex-col p-0">
       {lines.map((line) => (
@@ -93,18 +100,30 @@ export function MatchLines({ lines }: { lines: readonly MatchLineRow[] }): React
           <dl className="m-0 grid grid-cols-1 gap-2 sm:grid-cols-4">
             <Fact label="Billed" value={line.declared_qty} />
             <Fact label="Funded by receipts" value={line.billed_qty} />
-            <Fact label="Unit price on the order" value={priceText(line.po_unit_price)} />
-            <Fact label="Unit price on the bill" value={priceText(line.bill_unit_price)} />
+            <Fact
+              label="Unit price on the order"
+              value={formatAmount(line.po_unit_price, currency)}
+            />
+            <Fact
+              label="Unit price on the bill"
+              value={formatAmount(line.bill_unit_price, currency)}
+            />
             <Fact
               label="Price difference"
-              value={`${signed(line.price_variance)} (${serverPercent(line.price_variance_pct)})`}
+              value={`${signed(line.price_variance, currency)} (${serverPercent(line.price_variance_pct)})`}
             />
             <Fact
               label="Quantity not funded"
               value={`${line.qty_variance} (${serverPercent(line.qty_variance_pct)})`}
             />
-            <Fact label="At the order's price" value={displayMoney(line.po_basis_amount)} />
-            <Fact label="At the bill's price" value={displayMoney(line.bill_basis_amount)} />
+            <Fact
+              label="At the order's price"
+              value={formatAmount(line.po_basis_amount, currency)}
+            />
+            <Fact
+              label="At the bill's price"
+              value={formatAmount(line.bill_basis_amount, currency)}
+            />
           </dl>
         </li>
       ))}

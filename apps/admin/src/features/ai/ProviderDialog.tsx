@@ -4,10 +4,12 @@ import { Button } from "@astryxdesign/core/Button";
 import { Heading } from "@astryxdesign/core/Heading";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
+import { Boxes, Cable, Sparkles } from "lucide-react";
 
 import { ErrorNotice } from "@/components/Feedback";
 import { FormDialog } from "@/components/FormDialog";
 import { ResponsiveDialog } from "@/components/ResponsiveDialog";
+import { IconChip, SectionTitle } from "@/components/Visual";
 import { useBreakpoint } from "@/lib/breakpoint";
 import { trimDecimal } from "@/lib/credits";
 import { useAiPresets, useDiscoverModels, useProviderMutations, useProviders } from "@/lib/queries";
@@ -35,6 +37,8 @@ import {
 export { deploymentProblem, endpointProblem } from "./provider-rules";
 
 const STEPS = ["Provider", "Connect", "Models"] as const;
+/** One picture per step, beside its heading. */
+const STEP_ICONS = [Sparkles, Cable, Boxes] as const;
 const MODELS_REQUIRED_MESSAGE = "Add at least one model ID, for example gpt-4o-mini.";
 
 /** The discovery request for the current form. The key is sent only when one was typed. */
@@ -424,9 +428,13 @@ function AddProviderDialog({ onClose }: { onClose: () => void }) {
         <WizardProgress step={step} />
         <div key={step} className="wizard-step">
           <VStack gap={4}>
-            <Heading level={3} ref={headingRef} tabIndex={-1} className="wizard-heading">
-              {heading}
-            </Heading>
+            {/* Not SectionTitle: this heading takes focus on each step change. */}
+            <div className="section-title">
+              <IconChip icon={STEP_ICONS[step] ?? Sparkles} size="sm" />
+              <Heading level={3} ref={headingRef} tabIndex={-1} className="wizard-heading">
+                {heading}
+              </Heading>
+            </div>
             {body}
           </VStack>
         </div>
@@ -525,7 +533,9 @@ function EditProviderDialog({ provider, onClose }: { provider: Provider; onClose
         }
       />
       <VStack gap={3}>
-        <Heading level={3}>Models</Heading>
+        <SectionTitle icon={Boxes} level={3}>
+          Models
+        </SectionTitle>
         <ModelPicker
           providerLabel={preset?.label ?? KIND_LABEL[provider.kind]}
           discovery={discovery}

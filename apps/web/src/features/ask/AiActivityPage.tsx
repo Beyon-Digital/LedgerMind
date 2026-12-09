@@ -1,4 +1,3 @@
-import { Settings2 } from "lucide-react";
 //! The AI activity log (AI-first surface, requirements 6.1 to 6.6): every
 //! change Copilot tried to make in this workspace, newest first, with when, how
 //! it arrived, what it was, the amount and how it ended, in words. One entry is
@@ -35,6 +34,7 @@ import {
   buttonVariants,
   EmptyState,
   Field,
+  IconChip,
   InlineError,
   Input,
   Select,
@@ -47,7 +47,7 @@ import { useHandToCopilot } from "../../app/copilot-context";
 import { recordLabel } from "../../app/copilot-record";
 import { useAiActivity, type ActivityFilters } from "../../lib/ai-activity-hooks";
 import { refusalReason, useAcknowledge, useMembers } from "../../lib/done-for-you-hooks";
-import { HeaderAction } from "../../app/HeaderAction";
+import { settingsHref } from "../../app/nav";
 import { Link } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
 import { compensationLink, recordHref } from "../home/doneForYouWords";
@@ -57,6 +57,13 @@ import { ReadablePreview } from "./ReadablePreview";
 /** The room a region needs before the log reads as a table: five columns do not
  * fit in less. Narrower, each entry is a stacked row. */
 const TABLE_MIN = 640;
+
+/** The picture beside a stacked entry; the badge says the outcome in words. */
+const OUTCOME_CHIPS = {
+  success: { icon: "check", tone: "success" },
+  danger: { icon: "warning", tone: "danger" },
+  neutral: { icon: "clock", tone: "muted" },
+} as const;
 
 function Amount({ entry }: { entry: AiActivityEntry }): React.JSX.Element {
   if (!entry.amount) {
@@ -244,7 +251,9 @@ function Table({
               <Change entry={entry} onUndo={onUndo} />
             </td>
             <td className={`${cell} text-text-2`}>{channelLabel(entry)}</td>
-            <td className={`${cell} text-right font-medium tabular-nums text-text`}>
+            <td
+              className={`${cell} text-right font-medium whitespace-nowrap tabular-nums text-text`}
+            >
               <Amount entry={entry} />
             </td>
             <td className={`${cell} pr-0`}>
@@ -268,9 +277,16 @@ function Stacked({
     <ul className="m-0 flex list-none flex-col border-t border-border p-0">
       {entries.map((entry) => (
         <li key={entry.key} className="flex flex-col gap-3 border-b border-border py-4">
-          <div className="flex items-start justify-between gap-3">
-            <Outcome entry={entry} />
-            <p className="m-0 text-sm font-medium tabular-nums text-text">
+          <div className="flex items-start gap-3">
+            <IconChip
+              icon={OUTCOME_CHIPS[outcomeTone(entry.outcome)].icon}
+              size="sm"
+              tone={OUTCOME_CHIPS[outcomeTone(entry.outcome)].tone}
+            />
+            <div className="min-w-0 flex-1">
+              <Outcome entry={entry} />
+            </div>
+            <p className="m-0 text-sm font-medium whitespace-nowrap tabular-nums text-text">
               <Amount entry={entry} />
             </p>
           </div>
@@ -329,10 +345,7 @@ export function AiActivityPage(): React.JSX.Element {
   return (
     <div className="lm-page">
       <div ref={region} className="flex w-full flex-col gap-6">
-        <PageHeader
-          title="AI activity"
-          actions={<HeaderAction icon={Settings2} label="AI settings" href="/app/ask/settings" />}
-        />
+        <PageHeader title="AI activity" />
 
         <div role="group" aria-label="Filter the log" className="grid gap-3 sm:grid-cols-2">
           <Field label="Outcome">
@@ -407,6 +420,7 @@ export function AiActivityPage(): React.JSX.Element {
           </div>
         ) : entries.length === 0 ? (
           <EmptyState
+            icon={filtered ? "filter" : "sparkles"}
             message={filtered ? "Nothing matches these filters." : "No AI activity yet."}
             action={
               filtered ? (
@@ -415,7 +429,7 @@ export function AiActivityPage(): React.JSX.Element {
                 </Button>
               ) : (
                 <Link
-                  href="/app/ask/settings"
+                  href={settingsHref("ai")}
                   data-slot="button"
                   className={buttonVariants({ variant: "secondary", size: "compact" })}
                 >

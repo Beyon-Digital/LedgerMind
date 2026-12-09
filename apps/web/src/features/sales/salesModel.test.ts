@@ -331,13 +331,13 @@ describe("delivering an order", () => {
       ...over,
     });
     expect(deliveredSentence(result(), "delivery")).toBe(
-      "Delivery SO-000001-D1 recorded: 2 lines. Cost of goods sold of 30.1250 was posted.",
+      "Delivery SO-000001-D1 recorded: 2 lines. Cost of goods sold of 30.125 was posted.",
     );
     expect(deliveredSentence(result({ lines: 1, values: [], released: 1 }), "delivery")).toBe(
       "Delivery SO-000001-D1 recorded: 1 line. 1 reservation was released.",
     );
     expect(deliveredSentence(result({ deliveryRef: "SO-000001-R1" }), "return")).toBe(
-      "Return SO-000001-R1 recorded: 2 lines. Cost of goods sold of 30.1250 was reversed.",
+      "Return SO-000001-R1 recorded: 2 lines. Cost of goods sold of 30.125 was reversed.",
     );
     expect(deliveredSentence(result({ deduplicated: true }), "delivery")).toBe(
       "SO-000001-D1 was already recorded.",

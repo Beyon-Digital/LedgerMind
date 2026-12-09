@@ -1,15 +1,29 @@
-import { useState } from "react";
+import { type ComponentProps, useState } from "react";
 
 import { Button } from "@astryxdesign/core/Button";
 import { Link } from "@astryxdesign/core/Link";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
+import { ToggleButton } from "@astryxdesign/core/ToggleButton";
+import {
+  ArrowLeftRight,
+  Building2,
+  CircleAlert,
+  CircleCheck,
+  CircleMinus,
+  CircleX,
+  Clock,
+  CreditCard,
+  Layers,
+  SearchX,
+} from "lucide-react";
 
 import { BillingTabs } from "@/components/BillingTabs";
 import { type Column, DataTable } from "@/components/DataTable";
-import { FilterBar } from "@/components/FilterBar";
+import type { EmptyBlock } from "@/components/Feedback";
 import { PageHeader } from "@/components/PageHeader";
 import { StatusBadge } from "@/components/StatusBadge";
+import { NameCell } from "@/components/Visual";
 import { formatDate, intervalLabel } from "@/lib/format";
 import { useBreakpoint, useTouchSize } from "@/lib/breakpoint";
 import { flattenPages } from "@/lib/hooks";
@@ -17,14 +31,16 @@ import { formatMoney } from "@/lib/money";
 import { useSubscriptionList } from "@/lib/queries";
 import type { SubscriptionDetail, SubscriptionStatus } from "@/lib/types";
 
+import { intervalIcon } from "../plans/interval-icon";
 import { AssignPlanDialog, CancelSubscriptionDialog } from "./SubscriptionDialogs";
 
+/** The status filter. Each status carries the same picture as its badge. */
 const STATUS_OPTIONS = [
-  { value: "", label: "All statuses" },
-  { value: "TRIALING", label: "Trialing" },
-  { value: "ACTIVE", label: "Active" },
-  { value: "PAST_DUE", label: "Past due" },
-  { value: "CANCELED", label: "Canceled" },
+  { value: "", label: "All statuses", icon: Layers },
+  { value: "TRIALING", label: "Trialing", icon: Clock },
+  { value: "ACTIVE", label: "Active", icon: CircleCheck },
+  { value: "PAST_DUE", label: "Past due", icon: CircleAlert },
+  { value: "CANCELED", label: "Canceled", icon: CircleMinus },
 ];
 
 type Dialog = { kind: "change" | "cancel"; subscription: SubscriptionDetail };
@@ -44,17 +60,29 @@ export function SubscriptionsPage() {
       key: "tenant",
       header: "Tenant",
       card: "title",
-      cardRender: (subscription) => <Text weight="medium">{subscription.tenant_name}</Text>,
+      minWidth: 200,
+      cardRender: (subscription) => (
+        <NameCell name={subscription.tenant_name}>
+          <Text weight="medium">{subscription.tenant_name}</Text>
+        </NameCell>
+      ),
       render: (subscription) => (
-        <Link href={`/tenants/${encodeURIComponent(subscription.tenant_id)}`} color="accent">
-          {subscription.tenant_name}
-        </Link>
+        <NameCell name={subscription.tenant_name}>
+          <Link href={`/tenants/${encodeURIComponent(subscription.tenant_id)}`} color="accent">
+            {subscription.tenant_name}
+          </Link>
+        </NameCell>
       ),
     },
     {
       key: "plan",
       header: "Plan",
-      render: (subscription) => <Text>{subscription.plan_name}</Text>,
+      render: (subscription) => (
+        <NameCell icon={intervalIcon(subscription.interval)} tone="muted">
+          <Text>{subscription.plan_name}</Text>
+        </NameCell>
+      ),
+      cardRender: (subscription) => <Text>{subscription.plan_name}</Text>,
     },
     {
       key: "status",
@@ -91,7 +119,7 @@ export function SubscriptionsPage() {
       key: "actions",
       header: "",
       align: "end",
-      minWidth: 220,
+      minWidth: 300,
       card: "actions",
       render: (subscription) =>
         subscription.status === "CANCELED" ? null : (
@@ -100,6 +128,7 @@ export function SubscriptionsPage() {
               label="Change plan"
               size={touch === "lg" ? "lg" : "sm"}
               variant="ghost"
+              icon={<ArrowLeftRight aria-hidden="true" />}
               onClick={() => setDialog({ kind: "change", subscription })}
             />
             {subscription.cancel_at_period_end ? null : (
@@ -107,6 +136,7 @@ export function SubscriptionsPage() {
                 label="Cancel"
                 size={touch === "lg" ? "lg" : "sm"}
                 variant="ghost"
+                icon={<CircleX aria-hidden="true" />}
                 tooltip={`Cancel the subscription for ${subscription.tenant_name}`}
                 onClick={() => setDialog({ kind: "cancel", subscription })}
               />
@@ -116,6 +146,27 @@ export function SubscriptionsPage() {
     },
   ];
 
+  const empty: ComponentProps<typeof EmptyBlock> = status
+    ? {
+        title: "No subscriptions have this status.",
+        icon: <SearchX aria-hidden="true" />,
+        action: (
+          <Button label="Show all statuses" variant="secondary" onClick={() => setStatus("")} />
+        ),
+      }
+    : {
+        title: "No subscriptions yet.",
+        icon: <CreditCard aria-hidden="true" />,
+        action: (
+          <Button
+            label="View tenants"
+            variant="secondary"
+            icon={<Building2 aria-hidden="true" />}
+            href="/tenants"
+          />
+        ),
+      };
+
   return (
     <VStack gap={6}>
       <BillingTabs current="subscriptions" />
@@ -123,19 +174,18 @@ export function SubscriptionsPage() {
         title="Subscriptions"
         description="Commercial state only. Changes here do not charge a payment method."
       />
-      <FilterBar
-        fields={[
-          {
-            id: "status",
-            label: "Status",
-            kind: "select",
-            value: status,
-            onChange: setStatus,
-            options: STATUS_OPTIONS,
-          },
-        ]}
-        onClear={() => setStatus("")}
-      />
+      <HStack gap={2} wrap="wrap" role="group" aria-label="Status">
+        {STATUS_OPTIONS.map((option) => (
+          <ToggleButton
+            key={option.value}
+            label={option.label}
+            size={touch}
+            icon={<option.icon aria-hidden="true" />}
+            isPressed={status === option.value}
+            onPressedChange={() => setStatus(option.value)}
+          />
+        ))}
+      </HStack>
       <DataTable
         label="Subscriptions"
         presentation={layout === "desktop" ? "table" : "cards"}
@@ -148,13 +198,7 @@ export function SubscriptionsPage() {
         onRetry={() =>
           void (query.isError && rows.length > 0 ? query.fetchNextPage() : query.refetch())
         }
-        empty={{
-          title: status ? "No subscriptions have this status." : "No subscriptions yet.",
-          description: status ? undefined : "Assign a plan to a tenant from its detail page.",
-          action: status ? (
-            <Button label="Show all statuses" variant="secondary" onClick={() => setStatus("")} />
-          ) : undefined,
-        }}
+        empty={empty}
         hasMore={query.hasNextPage}
         isLoadingMore={query.isFetchingNextPage}
         onLoadMore={() => void query.fetchNextPage()}

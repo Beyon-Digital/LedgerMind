@@ -1,222 +1,63 @@
-//! `screen.incoming` — the "Money coming in" workspace. KPI strip from
-//! `reporting/money_snapshot` (server-computed, per currency), the list
-//! from `receivables/list_open_items` + `reporting/ar_aging` residuals.
+//! Sales → Invoices: the standard list. A draft reopens in the editor and can
+//! be discarded; an invoice awaiting money offers "Receive payment".
 
-import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { Plus, Receipt } from "lucide-react";
-
-import {
-  DataCard,
-  KPIGrid,
-  MetricCard,
-  PageHeader,
-  RecordRow,
-  Segmented,
-  Surface,
-  Text,
-} from "@finops/ui";
+import { Plus, Receipt } from "@finops/ui/icons";
+import { buttonVariants } from "@finops/ui/primitives";
 
 import { HeaderAction } from "../../app/HeaderAction";
-import { navigate } from "../../lib/router";
-import { usePrimaryBook } from "../../lib/finance";
-import { stale, workspaceKeys } from "../../lib/query";
-import { queryError, shortDate } from "../../lib/ui-hooks";
-import {
-  arAging,
-  getMoneySnapshot,
-  listCommercialContacts,
-  listOpenItems,
-  type AgingRow,
-  type OpenItem,
-} from "./api";
-import { isPartPaid, isZeroMoney, openItemBadge, currencySymbol } from "./model";
-import { DraftInvoices } from "./DraftInvoices";
-import { Money, partyName } from "./shared";
+import { Link, navigate } from "../../lib/router";
+import { DocumentList, isOpenStatus } from "../lists/DocumentList";
+import { DiscardDraft, draftEditPath } from "./DraftInvoices";
 
-type Segment = "open" | "part" | "settled";
+const NEW_INVOICE = "/app/money/invoices/new";
 
-const SEGMENTS: { value: Segment; label: string }[] = [
-  { value: "open", label: "Open" },
-  { value: "part", label: "Part paid" },
-  { value: "settled", label: "Settled" },
-];
-
-export function IncomingPage({ tenant }: { tenant: string }): React.JSX.Element {
-  const [segment, setSegment] = useState<Segment>("open");
-  const [search, setSearch] = useState("");
-  const book = usePrimaryBook();
-  const bookId = book.data ?? null;
-
-  // Customer names — party_id → display name map.
-  const contactsQuery = useQuery({
-    queryKey: workspaceKeys.moneyCustomers(tenant),
-    staleTime: stale.accounts,
-    queryFn: ({ signal }) => listCommercialContacts("CUSTOMER", { signal }),
-  });
-
-  // KPI strip — the server-computed money projection for this book.
-  const snapshotQuery = useQuery({
-    queryKey: [...workspaceKeys.moneyIncoming(bookId, tenant), "snapshot"],
-    staleTime: stale.overview,
-    enabled: bookId != null,
-    queryFn: ({ signal }) => getMoneySnapshot(bookId, null, { signal }),
-  });
-
-  // The workspace list — open items (all lifecycles; segment filter below).
-  const itemsQuery = useQuery({
-    queryKey: workspaceKeys.moneyOpenItems(null, tenant),
-    staleTime: stale.feed,
-    queryFn: ({ signal }) => listOpenItems({ lifecycle: null }, { signal }),
-  });
-
-  // Aging residuals — authoritative per-item open amounts + bucket labels,
-  // keyed by open_item_id for the row join. (list_open_items already carries
-  // open_amount; aging adds the CURRENT/1-30/… bucket for the row badge.)
-  const agingQuery = useQuery({
-    queryKey: [...workspaceKeys.moneyIncoming(bookId, tenant), "aging"],
-    staleTime: stale.feed,
-    enabled: bookId != null,
-    queryFn: ({ signal }) => arAging({ book_id: bookId }, { signal }),
-  });
-  const agingByItem = useMemo(() => {
-    const map = new Map<string, AgingRow>();
-    for (const row of agingQuery.data?.rows ?? []) map.set(row.open_item_id, row);
-    return map;
-  }, [agingQuery.data]);
-
-  const items = (itemsQuery.data ?? [])
-    .filter((item) => {
-      if (segment === "open") return item.lifecycle === "OPEN" && !isPartPaid(item);
-      if (segment === "part") return isPartPaid(item);
-      return item.lifecycle === "SETTLED";
-    })
-    .filter((item) => {
-      if (!search.trim()) return true;
-      const name = partyName(contactsQuery.data, item.party_id);
-      return `${name} ${item.document_number}`.toLowerCase().includes(search.trim().toLowerCase());
-    });
-
-  const figures = snapshotQuery.data?.figures ?? [];
-  const outstanding = figures.filter((f) => f.key === "ar_outstanding");
-  const overdue = figures.filter((f) => f.key === "ar_overdue");
-
+export function IncomingPage(): React.JSX.Element {
   return (
-    <div className="lm-page">
-      <PageHeader
-        title="Money coming in"
-        actions={
-          <>
-            <HeaderAction
-              icon={Receipt}
-              label="Record receipt"
-              onClick={() => navigate("/app/money/receipts/new")}
-            />
-            <HeaderAction
-              icon={Plus}
-              label="New invoice"
-              primary
-              onClick={() => navigate("/app/money/invoices/new")}
-            />
-          </>
-        }
-      />
-
-      {snapshotQuery.isError ? (
-        <Surface tone="secondary" radius="md" style={{ padding: "10px 14px" }}>
-          <Text variant="small" color="secondary">
-            Receivables snapshot unavailable — {queryError(snapshotQuery.error)}
-          </Text>
-        </Surface>
-      ) : outstanding.length === 0 && overdue.length === 0 && !snapshotQuery.isLoading ? null : (
-        <KPIGrid>
-          {(outstanding.length ? outstanding : [null]).map((f, i) => (
-            <MetricCard
-              key={`out-${f?.currency ?? i}`}
-              label={f ? `Outstanding · ${f.currency}` : "Outstanding"}
-              value={f?.amount ?? "0.0000"}
-              currency={currencySymbol(f?.currency)}
-              loading={snapshotQuery.isLoading || book.isLoading}
-              tone="accent"
-            />
-          ))}
-          {(overdue.length ? overdue : [null]).map((f, i) => (
-            <MetricCard
-              key={`due-${f?.currency ?? i}`}
-              label={f ? `Overdue · ${f.currency}` : "Overdue"}
-              value={f?.amount ?? "0.0000"}
-              currency={currencySymbol(f?.currency)}
-              loading={snapshotQuery.isLoading || book.isLoading}
-            />
-          ))}
-        </KPIGrid>
-      )}
-
-      <DraftInvoices />
-
-      <DataCard
-        title="Receivables"
-        subtitle={items.length > 0 ? `${items.length} invoices` : undefined}
-        filter={{
-          search,
-          onSearchChange: setSearch,
-          searchPlaceholder: "Search customer or invoice…",
-          extra: (
-            <Segmented
-              options={SEGMENTS}
-              value={segment}
-              onChange={(v) => setSegment(v)}
-              aria-label="Invoice state"
-            />
-          ),
-        }}
-        loading={itemsQuery.isLoading}
-        error={itemsQuery.error ? { message: queryError(itemsQuery.error) } : null}
-        onRetry={() => void itemsQuery.refetch()}
-        empty={{
-          title:
-            segment === "settled"
-              ? "Nothing settled yet"
-              : segment === "part"
-                ? "No part-paid invoices"
-                : "Nothing owed",
-        }}
-      >
-        {items.map((item: OpenItem) => {
-          const badge = openItemBadge(item);
-          const aging = agingByItem.get(item.open_item_id);
-          const remaining = item.open_amount;
-          return (
-            <RecordRow
-              key={item.open_item_id}
-              icon="receipt"
-              title={`${item.document_number} · ${partyName(contactsQuery.data, item.party_id)}`}
-              subtitle={
-                aging
-                  ? `Due ${shortDate(item.due_date)} · ${aging.bucket}`
-                  : `Due ${shortDate(item.due_date)}`
-              }
-              status={{ label: badge.label, tone: badge.tone }}
-              trailingTop={<Money amount={remaining} currency={item.currency} />}
-              trailingBottom={
-                !isZeroMoney(item.allocated_total) && isZeroMoney(remaining) === false ? (
-                  <Text variant="caption" color="tertiary" tabular>
-                    <Money amount={item.allocated_total} currency={item.currency} variant="small" />{" "}
-                    received
-                  </Text>
-                ) : undefined
-              }
-              onClick={() => navigate(`/app/money/invoices/${item.origin_header_id}`)}
-            />
-          );
-        })}
-      </DataCard>
-
-      {agingQuery.isError ? (
-        <Text variant="caption" color="tertiary">
-          Aging buckets unavailable — {queryError(agingQuery.error)}
-        </Text>
-      ) : null}
-    </div>
+    <DocumentList
+      kind="INVOICE"
+      title="Invoices"
+      noun="invoices"
+      icon="receipt"
+      actions={
+        <>
+          <HeaderAction icon={Receipt} label="Receive payment" href="/app/money/receipts/new" />
+          <HeaderAction
+            icon={Plus}
+            label="New invoice"
+            primary
+            onClick={() => navigate(NEW_INVOICE)}
+          />
+        </>
+      }
+      emptyMessage="No invoices yet."
+      emptyAction={
+        <Link
+          href={NEW_INVOICE}
+          data-slot="button"
+          className={buttonVariants({ variant: "secondary" })}
+        >
+          New invoice
+        </Link>
+      }
+      row={(entry, base) => {
+        const draft = entry.status === "DRAFT";
+        return {
+          ...base,
+          href: draft ? draftEditPath(entry.header_id) : `/app/money/invoices/${entry.header_id}`,
+          action: draft ? (
+            <DiscardDraft row={entry} />
+          ) : isOpenStatus(entry.display_status) ? (
+            <Link
+              href={`/app/money/receipts/new?invoice=${encodeURIComponent(entry.header_id)}`}
+              data-slot="button"
+              className={buttonVariants({ variant: "ghost", size: "compact" })}
+              aria-label={`Receive payment for ${entry.document_number ?? entry.temporary_ref}`}
+            >
+              Receive payment
+            </Link>
+          ) : undefined,
+        };
+      }}
+    />
   );
 }

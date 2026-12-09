@@ -16,7 +16,7 @@ use std::pin::Pin;
 use sea_orm::DatabaseTransaction;
 use serde_json::Value;
 
-use super::{ReadParam, ReadSpec};
+use super::{ReadField, ReadParam, ReadSpec};
 use crate::api::v2::wire::{ApiErr, ReadCtx};
 
 /// What every lifted body may name; each source file's own `use` lines follow
@@ -3960,7 +3960,28 @@ SELECT p.party_id::text AS party_id,
          ORDER BY c.is_primary DESC, c.created_at DESC, c.contact_channel_id LIMIT 1) AS phone,
        (SELECT t.identity_value FROM party_tax_identities t
          WHERE t.party_id = p.party_id
-         ORDER BY t.jurisdiction, t.identity_type LIMIT 1) AS tax_id
+         ORDER BY t.jurisdiction, t.identity_type LIMIT 1) AS tax_id,
+       -- What the party owes (receivable) and is owed (payable), per currency,
+       -- including records merged into it. A merged-away party shows none.
+       COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                     'currency', x.currency,
+                     'receivable', x.receivable::text,
+                     'payable', x.payable::text) ORDER BY x.currency)
+                   FROM (SELECT o.currency,
+                                SUM(o.receivable)::numeric(38,4) AS receivable,
+                                SUM(o.payable)::numeric(38,4) AS payable
+                           FROM (SELECT a.currency, a.open_amount AS receivable, 0 AS payable
+                                   FROM ar_open_items a
+                                  WHERE a.entity_id = p.entity_id AND a.lifecycle = 'OPEN'
+                                    AND a.party_id IN (SELECT party_family(p.party_id))
+                                 UNION ALL
+                                 SELECT b.currency, 0, b.open_amount
+                                   FROM ap_open_items b
+                                  WHERE b.entity_id = p.entity_id AND b.lifecycle = 'OPEN'
+                                    AND b.party_id IN (SELECT party_family(p.party_id))) o
+                          WHERE NOT EXISTS (SELECT 1 FROM party_aliases al
+                                             WHERE al.alias_party_id = p.party_id)
+                          GROUP BY o.currency) x), '[]'::jsonb) AS balances
 FROM parties p
 WHERE p.entity_id = $1::uuid
   AND ($2::text IS NULL OR p.status = $2::text)
@@ -4278,6 +4299,7 @@ WHERE h.entity_id = $1::uuid
        OR p.display_name ILIKE $7::text)
   AND ($8::text IS NULL
        OR (h.created_at, h.header_id) < ($8::timestamptz, $9::uuid))
+ORDER BY h.created_at DESC, h.header_id DESC
 LIMIT $10
 "#,
         order: "created_at DESC, header_id DESC",
@@ -4317,6 +4339,7 @@ WHERE c.entity_id = $1::uuid
   AND ($3::text IS NULL OR c.item_kind = $3::text)
   AND ($4::text IS NULL OR c.sku ILIKE $4::text OR c.label ILIKE $4::text)
   AND ($5::text IS NULL OR (c.sku, c.catalog_item_id::text) > ($5::text, $6::text))
+ORDER BY c.sku, c.catalog_item_id::text
 LIMIT $7
 "#,
         order: "sku, catalog_item_id",
@@ -4350,6 +4373,7 @@ FROM bank_import_rows
 WHERE entity_id = $1::uuid AND import_id = $2::uuid
   AND ($3::text IS NULL OR status = $3::text)
   AND ($4::bigint IS NULL OR row_index > $4::bigint)
+ORDER BY row_index
 LIMIT $5
 "#,
         order: "row_index",
@@ -4373,6 +4397,7 @@ WHERE c.entity_id = $1::uuid
   AND ($2::text IS NULL OR c.lifecycle = $2::text)
   AND ($3::text IS NULL OR c.employee_party_id = $3::uuid)
   AND ($4::text IS NULL OR (c.created_at, c.claim_id) < ($4::timestamptz, $5::uuid))
+ORDER BY c.created_at DESC, c.claim_id DESC
 LIMIT $6
 "#,
         order: "created_at DESC, claim_id DESC",
@@ -4394,6 +4419,7 @@ WHERE i.entity_id = $1::uuid
   AND ($2::text IS NULL OR i.lifecycle = $2::text)
   AND ($3::text IS NULL OR i.sku ILIKE $3::text OR i.name ILIKE $3::text)
   AND ($4::text IS NULL OR (i.sku, i.item_id::text) > ($4::text, $5::text))
+ORDER BY i.sku, i.item_id::text
 LIMIT $6
 "#,
         order: "sku, item_id",
@@ -5143,6 +5169,7 @@ WHERE j.entity_id = $1::uuid
   AND ($4::text IS NULL OR j.code ILIKE $4::text OR j.name ILIKE $4::text)
   AND ($5::boolean OR j.privacy = 'STANDARD')
   AND ($6::text IS NULL OR (j.code, j.project_id::text) > ($6::text, $7::text))
+ORDER BY j.code, j.project_id::text
 LIMIT $8
 "#,
         order: "code, project_id",
@@ -5156,10 +5183,378 @@ WHERE ($1::text IS NULL OR account_type = $1::text)
   AND ($2::boolean IS FALSE OR is_active)
   AND ($3::text IS NULL OR account_number ILIKE $3::text OR account_name ILIKE $3::text)
   AND ($4::text IS NULL OR (account_number, id::text) > ($4::text, $5::text))
+ORDER BY account_number, id::text
 LIMIT $6
 "#,
         order: "account_number, id",
     };
+    /// B1: each bank account's book balance (primary books, functional currency;
+    /// null for an account in another currency) and its lines awaiting review.
+    pub const Q_ACCOUNT_SUMMARIES: ReadSql = ReadSql {
+        name: "account_summaries",
+        sql: r#"
+SELECT a.bank_account_id::text AS bank_account_id, a.display_name,
+       a.currency::text AS currency, a.status,
+       f.funding_account_id::text AS funding_account_id,
+       CASE WHEN f.funding_account_id IS NULL OR a.currency <> e.functional_currency THEN NULL
+            ELSE (SELECT COALESCE(SUM(l.functional_debit - l.functional_credit), 0)::numeric(38,4)::text
+                    FROM book_journal_lines l
+                    JOIN books k ON k.id = l.book_id
+                   WHERE l.account_id = f.funding_account_id
+                     AND k.entity_id = a.entity_id AND k.kind = 'PRIMARY')
+       END AS book_balance,
+       (SELECT COUNT(*) FROM bank_statement_lines s
+         WHERE s.entity_id = a.entity_id AND s.bank_account_id = a.bank_account_id
+           AND s.recon_status = 'QUEUED') AS to_review_count
+FROM bank_accounts a
+JOIN legal_entity_profile e ON e.entity_id = a.entity_id
+CROSS JOIN LATERAL (SELECT CASE WHEN a.posting_role = 'CLEARING'
+                                THEN COALESCE(a.clearing_account_id, a.ledger_account_id)
+                                ELSE COALESCE(a.ledger_account_id, a.clearing_account_id)
+                           END AS funding_account_id) f
+WHERE a.entity_id = $1::uuid
+"#,
+        order: "display_name, bank_account_id",
+    };
+    /// B2 with the one definition of "already recorded" the command also uses.
+    fn review_queue_sql() -> String {
+        REVIEW_QUEUE.replace(
+            "/*recorded*/",
+            &crate::finance::reconciliation::service::categorized::recorded_candidates_sql(
+                "l.entity_id",
+                "l.bank_account_id",
+                "CASE WHEN a.posting_role = 'CLEARING' \
+                  THEN COALESCE(a.clearing_account_id, a.ledger_account_id) \
+                  ELSE COALESCE(a.ledger_account_id, a.clearing_account_id) END",
+                "CASE WHEN l.direction = 'CREDIT' THEN l.amount ELSE -l.amount END",
+                "l.booking_date",
+            ),
+        )
+    }
+    /// B2: statement lines awaiting review, whatever session they are in.
+    const REVIEW_QUEUE: &str = r#"
+SELECT l.bank_line_id::text AS bank_line_id, l.bank_account_id::text AS bank_account_id,
+       a.display_name AS bank_account_name,
+       l.booking_date::text AS booking_date, l.value_date::text AS value_date,
+       l.amount::text AS amount,
+       CASE l.direction WHEN 'CREDIT' THEN 'IN' ELSE 'OUT' END AS direction,
+       l.currency::text AS currency, l.description, l.reference, l.payee, l.row_version,
+       o.session_id::text AS open_session_id,
+       (SELECT jsonb_build_object(
+                   'match_id', m.match_id, 'session_id', m.session_id,
+                   'label', COALESCE((
+                       SELECT string_agg(
+                                CASE
+                                  WHEN x->>'kind' = 'open_item' AND x->>'id' LIKE 'ar:%' THEN
+                                    'Invoice ' || (SELECT i.document_number FROM ar_open_items i
+                                                    WHERE i.open_item_id = substr(x->>'id', 4)::uuid)
+                                  WHEN x->>'kind' = 'open_item' AND x->>'id' LIKE 'ap:%' THEN
+                                    'Bill ' || (SELECT i.document_number FROM ap_open_items i
+                                                 WHERE i.open_item_id = substr(x->>'id', 4)::uuid)
+                                  WHEN x->>'kind' = 'other.payment_record' THEN
+                                    (SELECT CASE WHEN r.direction = 'IN' THEN 'Payment from '
+                                                 ELSE 'Payment to ' END || q.display_name
+                                       FROM payment_records r
+                                       JOIN parties q ON q.party_id = r.party_id
+                                      WHERE r.payment_id = (x->>'id')::uuid)
+                                END, ', ')
+                         FROM jsonb_array_elements(m.allocations->'allocations') x
+                        WHERE x->>'side' = 'right'), 'Suggested match'))
+          FROM recon_matches m
+          JOIN recon_match_lines ml ON ml.match_id = m.match_id
+         WHERE ml.bank_line_id = l.bank_line_id AND m.session_id = o.session_id
+           -- Offered for one click only when a person confirmed it, or the
+           -- amounts agree one to one. Partial and grouped proposals are
+           -- judged on the reconcile screen, with their figures in view.
+           AND (m.state = 'CONFIRMED' OR (m.state = 'PROPOSED' AND m.rule = 'ONE_TO_ONE'))
+         ORDER BY (m.state = 'CONFIRMED') DESC, m.generated_at DESC, m.match_id
+         LIMIT 1) AS suggestion,
+       -- An entry already in the books for this money, to match instead of
+       -- posting it again.
+       CASE WHEN l.currency = (SELECT e.functional_currency FROM legal_entity_profile e
+                                WHERE e.entity_id = l.entity_id)
+            THEN (SELECT jsonb_build_object(
+                             'journal_id', r.id, 'journal_number', r.head_seq,
+                             'accounting_date', r.accounting_date::text,
+                             -- One-step entries carry an internal key.
+                             'label', btrim(regexp_replace(r.description, 'quick:[0-9a-f]{32}:?', '')))
+                    FROM (/*recorded*/) r
+                   ORDER BY abs(r.accounting_date - l.booking_date), r.head_seq
+                   LIMIT 1)
+       END AS recorded_entry
+FROM bank_statement_lines l
+JOIN bank_accounts a ON a.bank_account_id = l.bank_account_id AND a.entity_id = l.entity_id
+LEFT JOIN recon_sessions o
+       ON o.entity_id = l.entity_id AND o.bank_account_id = l.bank_account_id
+      AND o.status = 'OPEN'
+      AND (l.booking_date BETWEEN o.window_start AND o.window_end
+           OR EXISTS (SELECT 1 FROM recon_session_lines sl
+                       WHERE sl.session_id = o.session_id AND sl.bank_line_id = l.bank_line_id))
+WHERE l.entity_id = $1::uuid AND l.recon_status = 'QUEUED'
+  AND ($2::text IS NULL OR l.bank_account_id = $2::uuid)
+  AND ($3::text IS NULL OR (l.booking_date, l.bank_line_id) < ($3::date, $4::uuid))
+ORDER BY l.booking_date DESC, l.bank_line_id DESC
+LIMIT $5
+"#;
+    /// B5 list: `$6` bucket, `$7`/`$8` cursor, `$9` limit.
+    fn list_with_status_sql() -> String {
+        format!(
+        "SELECT d.* FROM ({DOC_STATUS}) d \
+         WHERE ($6::text IS NULL OR d.display_status = $6::text) \
+           AND ($7::text IS NULL OR (d.created_at, d.header_id::uuid) < ($7::timestamptz, $8::uuid)) \
+         ORDER BY d.created_at DESC, d.header_id DESC \
+         LIMIT $9"
+    )
+    }
+    // ---------------------------------------------------------------------------
+    // standard layout (spec `standard-layout`, B1-B9)
+    // ---------------------------------------------------------------------------
+
+    /// The workspace's today, in its accounting time zone.
+    async fn workspace_today(r: &ReadCtx<'_>, tx: &DatabaseTransaction) -> Result<String, ApiErr> {
+        let clock = crate::finance::reporting::coming_up::clock(tx, r.ctx)
+            .await
+            .map_err(ApiErr::from)?;
+        Ok(clock.today.to_string())
+    }
+    const DOCUMENT_KINDS: &[&str] = &["INVOICE", "BILL", "QUOTE", "CREDIT_NOTE", "DEBIT_NOTE"];
+    const DISPLAY_STATUSES: &[&str] = &[
+        "DRAFT",
+        "AWAITING_APPROVAL",
+        "AWAITING_PAYMENT",
+        "OVERDUE",
+        "PAID",
+        "VOID",
+        "ISSUED",
+    ];
+    /// B5: documents with the status a person reads. `$1` entity, `$2` kind,
+    /// `$3` party, `$4` search pattern, `$5` the workspace's today. The list, the
+    /// totals and record search all select from this one statement.
+    const DOC_STATUS: &str = r#"
+SELECT h.header_id::text AS header_id,
+       h.document_kind, h.status, h.document_number, h.temporary_ref,
+       h.party_id::text AS party_id, p.display_name AS party_name,
+       h.currency, h.issue_date::text AS issue_date,
+       COALESCE(i.due_date, h.due_date)::text AS due_date,
+       h.accounting_date::text AS accounting_date,
+       h.net_total::text AS net_total, h.tax_total::text AS tax_total,
+       h.gross_total::text AS gross_total,
+       (SELECT COALESCE(SUM(l.gross_amount), 0)::text
+          FROM commercial_lines_v2 l WHERE l.header_id = h.header_id) AS lines_gross_total,
+       h.memo, h.original_header_id::text AS original_header_id,
+       h.row_version, h.created_at,
+       CASE
+         WHEN h.status = 'VOID' THEN 'VOID'
+         WHEN h.status = 'DRAFT' THEN
+           CASE WHEN b.lifecycle IN ('SUBMITTED','APPROVED') THEN 'AWAITING_APPROVAL'
+                WHEN b.lifecycle IN ('CANCELLED','DUPLICATE') THEN 'VOID'
+                ELSE 'DRAFT' END
+         WHEN i.lifecycle = 'SETTLED'
+              OR (i.lifecycle = 'CLOSED' AND i.close_kind = 'MANUAL' AND i.settled_at IS NOT NULL)
+           THEN 'PAID'
+         WHEN i.lifecycle = 'OPEN' AND i.open_amount > 0 THEN
+           CASE WHEN i.due_date < $5::date THEN 'OVERDUE' ELSE 'AWAITING_PAYMENT' END
+         ELSE 'ISSUED'
+       END AS display_status,
+       CASE WHEN h.status = 'ISSUED' AND (i.lifecycle = 'OPEN' OR i.settled_at IS NOT NULL)
+            THEN i.open_amount::text END AS outstanding_amount,
+       b.bill_id::text AS bill_id
+FROM commercial_headers_v2 h
+LEFT JOIN parties p ON p.party_id = h.party_id
+LEFT JOIN LATERAL (
+    SELECT r.lifecycle, r.close_kind, r.settled_at, r.open_amount, r.due_date
+      FROM ar_open_items r
+     WHERE r.entity_id = h.entity_id AND r.origin_header_id = h.header_id
+    UNION ALL
+    SELECT y.lifecycle, y.close_kind, y.settled_at, y.open_amount, y.due_date
+      FROM ap_open_items y
+     WHERE y.entity_id = h.entity_id AND y.origin_header_id = h.header_id
+    LIMIT 1) i ON TRUE
+LEFT JOIN ap_bills b ON b.entity_id = h.entity_id AND b.header_id = h.header_id
+WHERE h.entity_id = $1::uuid
+  AND ($2::text IS NULL OR h.document_kind = $2::text)
+  AND ($3::text IS NULL OR h.party_id IN (SELECT party_family($3::uuid)))
+  AND ($4::text IS NULL
+       OR h.document_number ILIKE $4::text
+       OR h.temporary_ref ILIKE $4::text
+       OR p.display_name ILIKE $4::text
+       OR b.vendor_reference ILIKE $4::text)
+"#;
+    /// B5 totals: outstanding for awaiting payment and overdue; otherwise gross
+    /// (a draft's header totals are zero, so its lines' gross).
+    fn status_totals_sql() -> String {
+        format!(
+            "SELECT d.currency, d.display_status AS bucket, COUNT(*) AS count, \
+                SUM(CASE WHEN d.display_status IN ('AWAITING_PAYMENT','OVERDUE') \
+                           THEN d.outstanding_amount::numeric \
+                         WHEN d.status = 'DRAFT' THEN d.lines_gross_total::numeric \
+                         ELSE d.gross_total::numeric END)::numeric(38,4)::text AS total \
+         FROM ({DOC_STATUS}) d \
+         GROUP BY d.currency, d.display_status"
+        )
+    }
+    /// B6: money into and out of the bank and cash accounts (registered bank
+    /// accounts and any account a payment moved through), by month, in the books'
+    /// functional currency. A transfer between two such accounts is not counted.
+    /// `$1` entity, `$2` today, `$3` months.
+    pub const Q_CASH_FLOW_MONTHLY: ReadSql = ReadSql {
+        name: "cash_flow_monthly",
+        sql: r#"
+WITH months AS (
+    SELECT to_char(g, 'YYYY-MM') AS month
+      FROM generate_series(
+               date_trunc('month', $2::date::timestamp) - make_interval(months => $3::int - 1),
+               date_trunc('month', $2::date::timestamp),
+               interval '1 month') g),
+cash AS (
+    SELECT CASE WHEN posting_role = 'CLEARING'
+                THEN COALESCE(clearing_account_id, ledger_account_id)
+                ELSE COALESCE(ledger_account_id, clearing_account_id) END AS account_id
+      FROM bank_accounts WHERE entity_id = $1::uuid
+    UNION
+    SELECT funding_account_id FROM payment_records WHERE entity_id = $1::uuid),
+moved AS (
+    SELECT to_char(l.accounting_date, 'YYYY-MM') AS month,
+           l.functional_debit, l.functional_credit
+      FROM book_journal_lines l
+      JOIN books k ON k.id = l.book_id AND k.entity_id = $1::uuid AND k.kind = 'PRIMARY'
+     WHERE l.account_id IN (SELECT account_id FROM cash WHERE account_id IS NOT NULL)
+       AND l.accounting_date >= (date_trunc('month', $2::date::timestamp)
+                                  - make_interval(months => $3::int - 1))::date
+       AND EXISTS (SELECT 1 FROM book_journal_lines o
+                    WHERE o.journal_id = l.journal_id
+                      AND o.account_id NOT IN (SELECT account_id FROM cash
+                                                WHERE account_id IS NOT NULL)))
+SELECT m.month, e.functional_currency::text AS currency,
+       COALESCE(SUM(v.functional_debit), 0)::numeric(38,4)::text AS cash_in,
+       COALESCE(SUM(v.functional_credit), 0)::numeric(38,4)::text AS cash_out,
+       (COALESCE(SUM(v.functional_debit), 0) - COALESCE(SUM(v.functional_credit), 0))::numeric(38,4)::text AS net
+FROM months m
+JOIN legal_entity_profile e ON e.entity_id = $1::uuid
+LEFT JOIN moved v ON v.month = m.month
+GROUP BY m.month, e.functional_currency
+"#,
+        order: "month",
+    };
+    fn months_param(raw: Option<i64>) -> Result<i64, ApiErr> {
+        match raw.unwrap_or(6) {
+            months @ 1..=24 => Ok(months),
+            _ => Err(ApiErr::invalid_field("months", "range_1_24")),
+        }
+    }
+    /// B6: income, expense and profit by month, signed as the income statement is.
+    pub const Q_INCOME_STATEMENT_MONTHLY: ReadSql = ReadSql {
+        name: "income_statement_monthly",
+        sql: r#"
+WITH months AS (
+    SELECT to_char(g, 'YYYY-MM') AS month
+      FROM generate_series(
+               date_trunc('month', $2::date::timestamp) - make_interval(months => $3::int - 1),
+               date_trunc('month', $2::date::timestamp),
+               interval '1 month') g),
+activity AS (
+    SELECT to_char(l.accounting_date, 'YYYY-MM') AS month, c.account_type,
+           l.functional_debit, l.functional_credit
+      FROM book_journal_lines l
+      JOIN books k ON k.id = l.book_id AND k.entity_id = $1::uuid AND k.kind = 'PRIMARY'
+      JOIN chart_of_accounts c ON c.id = l.account_id
+     WHERE c.account_type IN ('REVENUE','EXPENSE')),
+totals AS (
+    SELECT m.month,
+           COALESCE(SUM(a.functional_credit - a.functional_debit)
+                      FILTER (WHERE a.account_type = 'REVENUE'), 0) AS income,
+           COALESCE(SUM(a.functional_debit - a.functional_credit)
+                      FILTER (WHERE a.account_type = 'EXPENSE'), 0) AS expense
+      FROM months m
+      LEFT JOIN activity a ON a.month = m.month
+     GROUP BY m.month)
+SELECT t.month, e.functional_currency::text AS currency,
+       t.income::numeric(38,4)::text AS income,
+       t.expense::numeric(38,4)::text AS expense,
+       (t.income - t.expense)::numeric(38,4)::text AS net_profit
+FROM totals t
+JOIN legal_entity_profile e ON e.entity_id = $1::uuid
+"#,
+        order: "month",
+    };
+    /// B7: customer receipts and vendor payments.
+    pub const Q_LIST_PAYMENTS: ReadSql = ReadSql {
+        name: "list_payments",
+        sql: r#"
+SELECT r.payment_id::text AS payment_id,
+       CASE r.kind WHEN 'RECEIPT' THEN 'RECEIVED' ELSE 'MADE' END AS direction,
+       r.accounting_date::text AS payment_date,
+       r.party_id::text AS party_id, p.display_name AS party_name,
+       r.amount::text AS amount, r.currency, r.channel AS method,
+       CASE WHEN r.source_ref LIKE 'quick:%' THEN NULLIF(substr(r.source_ref, 40), '')
+            ELSE r.source_ref END AS reference,
+       r.lifecycle AS status
+FROM payment_records r
+JOIN parties p ON p.party_id = r.party_id
+WHERE r.entity_id = $1::uuid
+  AND r.kind IN ('RECEIPT','PAYMENT')
+  AND ($2::text IS NULL OR r.kind = $2::text)
+  AND ($3::text IS NULL OR r.party_id IN (SELECT party_family($3::uuid)))
+  AND ($4::text IS NULL OR p.display_name ILIKE $4::text OR r.source_ref ILIKE $4::text)
+  AND ($5::text IS NULL OR (r.accounting_date, r.payment_id) < ($5::date, $6::uuid))
+ORDER BY r.accounting_date DESC, r.payment_id DESC
+LIMIT $7
+"#,
+        order: "payment_date DESC, payment_id DESC",
+    };
+    /// B9 documents: at most five per kind.
+    fn search_documents_sql() -> String {
+        format!(
+        "SELECT r.document_kind AS kind, r.header_id AS id, \
+                COALESCE(r.document_number, r.temporary_ref) AS title, \
+                r.party_name AS subtitle, \
+                CASE WHEN r.status = 'DRAFT' THEN r.lines_gross_total ELSE r.gross_total END AS amount, \
+                r.currency, r.display_status AS status, r.rank \
+         FROM (SELECT d.*, row_number() OVER ( \
+                          PARTITION BY d.document_kind ORDER BY d.created_at DESC, d.header_id) AS rank \
+                 FROM ({DOC_STATUS}) d \
+                WHERE d.document_kind IN ('INVOICE','BILL','QUOTE','CREDIT_NOTE')) r \
+         WHERE r.rank <= 5"
+    )
+    }
+    pub const Q_SEARCH_CONTACTS: ReadSql = ReadSql {
+        name: "search_records_contacts",
+        sql: r#"
+SELECT 'CONTACT' AS kind, p.party_id::text AS id, p.display_name AS title,
+       NULLIF((SELECT string_agg(initcap(r.role), ', ' ORDER BY r.role) FROM party_roles r
+                WHERE r.party_id = p.party_id AND r.closed_at IS NULL), '') AS subtitle,
+       NULL::text AS amount, NULL::text AS currency, p.status
+FROM parties p
+WHERE p.entity_id = $1::uuid AND p.status = 'ACTIVE'
+  AND (p.display_name ILIKE $2::text OR p.external_ref ILIKE $2::text
+       OR EXISTS (SELECT 1 FROM party_tax_identities t
+                   WHERE t.party_id = p.party_id AND t.identity_value ILIKE $2::text))
+ORDER BY lower(p.display_name), p.party_id
+LIMIT 5
+"#,
+        order: "lower(title), id",
+    };
+    pub const Q_SEARCH_RECORD_ACCOUNTS: ReadSql = ReadSql {
+        name: "search_records_accounts",
+        sql: r#"
+SELECT 'ACCOUNT' AS kind, id::text AS id, account_name AS title, account_number AS subtitle,
+       NULL::text AS amount, NULL::text AS currency,
+       CASE WHEN is_active THEN 'ACTIVE' ELSE 'INACTIVE' END AS status
+FROM chart_of_accounts
+WHERE is_active AND (account_number ILIKE $1::text OR account_name ILIKE $1::text)
+ORDER BY account_number, id
+LIMIT 5
+"#,
+        order: "subtitle, id",
+    };
+    const ACCOUNT_SEARCH_READ: &[&str] = &[
+        cap::PARTY_READ,
+        cap::JOURNAL_POST,
+        cap::REPORT_EXPORT,
+        cap::INVOICE_DRAFT,
+        cap::BILL_DRAFT,
+        cap::BANK_IMPORT,
+    ];
     // commercial.search_parties
     pub(super) async fn read_commercial_search_parties<'c>(
         r: &'c ReadCtx<'c>,
@@ -5453,14 +5848,11 @@ LIMIT $6
             &["PARSED", "MALFORMED", "COMMITTED", "DUPLICATE"],
         )?;
         let limit = r.limit(100)?;
-        let after = r.cursor()?;
-        let after_index: Option<i64> = match after {
-            None => None,
-            Some(c) => Some(
-                c.parse::<i64>()
-                    .map_err(|_| ApiErr::invalid_field("cursor", "invalid"))?,
-            ),
-        };
+        // The cursor is the one `finish` made, not a bare row number.
+        let after_index = decode_cursor(r.cursor()?, 1)?
+            .map(|parts| parts[0].parse::<i64>())
+            .transpose()
+            .map_err(|_| ApiErr::invalid_field("cursor", "invalid"))?;
         let items = rows(
             tx,
             Q_LIST_STAGED_ROWS.sql,
@@ -6134,6 +6526,231 @@ LIMIT $6
         let items = rows(tx, Q_SEARCH_ACCOUNTS.sql, Q_SEARCH_ACCOUNTS.order, params).await?;
         Ok(finish(items, limit, &["account_number", "id"]))
     }
+    // banking.account_summaries
+    pub(super) async fn read_banking_account_summaries<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, BANK_READ)?;
+        let items = rows(
+            tx,
+            Q_ACCOUNT_SUMMARIES.sql,
+            Q_ACCOUNT_SUMMARIES.order,
+            vec![s(r.entity().to_string())],
+        )
+        .await?;
+        Ok(json!({ "items": items }))
+    }
+    // banking.review_queue
+    pub(super) async fn read_banking_review_queue<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, BANK_READ)?;
+        let account = uuid_text(r.q_uuid("bank_account_id")?);
+        let limit = r.limit(50)?;
+        let after = decode_cursor(r.cursor()?, 2)?;
+        let mut params = vec![s(r.entity().to_string()), opt(account)];
+        params.extend(cursor_values(&after, 2));
+        params.push(DbValue::BigInt(Some(limit + 1)));
+        let items = rows(
+            tx,
+            &review_queue_sql(),
+            "booking_date DESC, bank_line_id DESC",
+            params,
+        )
+        .await?;
+        Ok(finish(items, limit, &["booking_date", "bank_line_id"]))
+    }
+    // commercial.list_with_status
+    pub(super) async fn read_commercial_list_with_status<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, DOC_READ)?;
+        let kind = one_of(r.q_string("kind")?, "kind", DOCUMENT_KINDS)?;
+        let bucket = one_of(r.q_string("bucket")?, "bucket", DISPLAY_STATUSES)?;
+        let party = uuid_text(r.q_uuid("party_id")?);
+        let pattern = like(r.q_string("q")?);
+        let limit = r.limit(50)?;
+        let after = decode_cursor(r.cursor()?, 2)?;
+        let today = workspace_today(r, tx).await?;
+        let mut params = vec![
+            s(r.entity().to_string()),
+            opt(kind),
+            opt(party),
+            opt(pattern),
+            s(today),
+            opt(bucket),
+        ];
+        params.extend(cursor_values(&after, 2));
+        params.push(DbValue::BigInt(Some(limit + 1)));
+        let items = rows(
+            tx,
+            &list_with_status_sql(),
+            "created_at DESC, header_id DESC",
+            params,
+        )
+        .await?;
+        Ok(finish(items, limit, &["created_at", "header_id"]))
+    }
+    // commercial.status_totals
+    pub(super) async fn read_commercial_status_totals<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, DOC_READ)?;
+        let kind = one_of(r.q_string("kind")?, "kind", DOCUMENT_KINDS)?
+            .ok_or_else(|| ApiErr::invalid_field("kind", "required"))?;
+        let today = workspace_today(r, tx).await?;
+        let items = rows(
+            tx,
+            &status_totals_sql(),
+            "currency, bucket",
+            vec![
+                s(r.entity().to_string()),
+                s(kind),
+                opt(None),
+                opt(None),
+                s(today),
+            ],
+        )
+        .await?;
+        Ok(json!({ "items": items }))
+    }
+    // reporting.cash_flow_monthly
+    pub(super) async fn read_reporting_cash_flow_monthly<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, &[cap::REPORT_EXPORT])?;
+        let months = months_param(r.q_i64("months")?)?;
+        let today = workspace_today(r, tx).await?;
+        let items = rows(
+            tx,
+            Q_CASH_FLOW_MONTHLY.sql,
+            Q_CASH_FLOW_MONTHLY.order,
+            vec![
+                s(r.entity().to_string()),
+                s(today),
+                DbValue::BigInt(Some(months)),
+            ],
+        )
+        .await?;
+        Ok(json!({ "items": items }))
+    }
+    // reporting.income_statement_monthly
+    pub(super) async fn read_reporting_income_statement_monthly<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, &[cap::REPORT_EXPORT])?;
+        let months = months_param(r.q_i64("months")?)?;
+        let today = workspace_today(r, tx).await?;
+        let items = rows(
+            tx,
+            Q_INCOME_STATEMENT_MONTHLY.sql,
+            Q_INCOME_STATEMENT_MONTHLY.order,
+            vec![
+                s(r.entity().to_string()),
+                s(today),
+                DbValue::BigInt(Some(months)),
+            ],
+        )
+        .await?;
+        Ok(json!({ "items": items }))
+    }
+    // settlements.list_payments
+    pub(super) async fn read_settlements_list_payments<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(
+            r,
+            &[
+                cap::PARTY_READ,
+                cap::PAYMENT_RECORD,
+                cap::REPORT_EXPORT,
+                cap::AUDIT_READ,
+            ],
+        )?;
+        let kind = one_of(r.q_string("direction")?, "direction", &["RECEIVED", "MADE"])?.map(|d| {
+            if d == "RECEIVED" {
+                "RECEIPT"
+            } else {
+                "PAYMENT"
+            }
+            .to_string()
+        });
+        let party = uuid_text(r.q_uuid("party_id")?);
+        let pattern = like(r.q_string("q")?);
+        let limit = r.limit(50)?;
+        let after = decode_cursor(r.cursor()?, 2)?;
+        let mut params = vec![
+            s(r.entity().to_string()),
+            opt(kind),
+            opt(party),
+            opt(pattern),
+        ];
+        params.extend(cursor_values(&after, 2));
+        params.push(DbValue::BigInt(Some(limit + 1)));
+        let items = rows(tx, Q_LIST_PAYMENTS.sql, Q_LIST_PAYMENTS.order, params).await?;
+        Ok(finish(items, limit, &["payment_date", "payment_id"]))
+    }
+    // core.search_records
+    pub(super) async fn read_core_search_records<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        let may = |caps: &[&str]| caps.iter().any(|c| r.ctx.has_capability(c));
+        let (documents, contacts, accounts) =
+            (may(DOC_READ), may(PARTY_READ), may(ACCOUNT_SEARCH_READ));
+        if !(documents || contacts || accounts) {
+            need_any(r, DOC_READ)?;
+        }
+        let Some(pattern) = like(r.q_string("q")?) else {
+            return Ok(json!({ "items": [] }));
+        };
+        let mut items = Vec::new();
+        if documents {
+            let today = workspace_today(r, tx).await?;
+            let found = rows(
+                tx,
+                &search_documents_sql(),
+                "kind, rank",
+                vec![
+                    s(r.entity().to_string()),
+                    opt(None),
+                    opt(None),
+                    s(pattern.clone()),
+                    s(today),
+                ],
+            )
+            .await?;
+            items.extend(found.into_iter().map(|mut row| {
+                if let Some(map) = row.as_object_mut() {
+                    map.remove("rank");
+                }
+                row
+            }));
+        }
+        if contacts {
+            let params = vec![s(r.entity().to_string()), s(pattern.clone())];
+            items.extend(rows(tx, Q_SEARCH_CONTACTS.sql, Q_SEARCH_CONTACTS.order, params).await?);
+        }
+        if accounts {
+            items.extend(
+                rows(
+                    tx,
+                    Q_SEARCH_RECORD_ACCOUNTS.sql,
+                    Q_SEARCH_RECORD_ACCOUNTS.order,
+                    vec![s(pattern)],
+                )
+                .await?,
+            );
+        }
+        Ok(json!({ "items": items }))
+    }
 }
 
 mod activity {
@@ -6699,6 +7316,10 @@ pub static READS: &[ReadSpec] = &[
         ],
     },
     ReadSpec {
+        name: "banking.account_summaries",
+        params: &[],
+    },
+    ReadSpec {
         name: "banking.get_account",
         params: &[ReadParam {
             name: "bank_account_id",
@@ -6733,6 +7354,26 @@ pub static READS: &[ReadSpec] = &[
             ReadParam {
                 name: "status",
                 kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "limit",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "cursor",
+                kind: "string",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
+        name: "banking.review_queue",
+        params: &[
+            ReadParam {
+                name: "bank_account_id",
+                kind: "uuid",
                 required: false,
             },
             ReadParam {
@@ -7174,6 +7815,41 @@ pub static READS: &[ReadSpec] = &[
         params: &[],
     },
     ReadSpec {
+        name: "commercial.list_with_status",
+        params: &[
+            ReadParam {
+                name: "kind",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "bucket",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "party_id",
+                kind: "uuid",
+                required: false,
+            },
+            ReadParam {
+                name: "q",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "limit",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "cursor",
+                kind: "string",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
         name: "commercial.load_journal_mirror",
         params: &[
             ReadParam {
@@ -7233,6 +7909,14 @@ pub static READS: &[ReadSpec] = &[
                 required: false,
             },
         ],
+    },
+    ReadSpec {
+        name: "commercial.status_totals",
+        params: &[ReadParam {
+            name: "kind",
+            kind: "string",
+            required: false,
+        }],
     },
     ReadSpec {
         name: "consolidation.current_head",
@@ -7812,6 +8496,14 @@ pub static READS: &[ReadSpec] = &[
                 required: false,
             },
         ],
+    },
+    ReadSpec {
+        name: "core.search_records",
+        params: &[ReadParam {
+            name: "q",
+            kind: "string",
+            required: false,
+        }],
     },
     ReadSpec {
         name: "evidence.extraction_status",
@@ -9914,6 +10606,14 @@ pub static READS: &[ReadSpec] = &[
         }],
     },
     ReadSpec {
+        name: "reporting.cash_flow_monthly",
+        params: &[ReadParam {
+            name: "months",
+            kind: "int",
+            required: false,
+        }],
+    },
+    ReadSpec {
         name: "reporting.coming_up",
         params: &[ReadParam {
             name: "days",
@@ -9951,6 +10651,14 @@ pub static READS: &[ReadSpec] = &[
                 required: false,
             },
         ],
+    },
+    ReadSpec {
+        name: "reporting.income_statement_monthly",
+        params: &[ReadParam {
+            name: "months",
+            kind: "int",
+            required: false,
+        }],
     },
     ReadSpec {
         name: "reporting.money_snapshot",
@@ -10176,6 +10884,36 @@ pub static READS: &[ReadSpec] = &[
                 name: "source_event_id",
                 kind: "string",
                 required: true,
+            },
+        ],
+    },
+    ReadSpec {
+        name: "settlements.list_payments",
+        params: &[
+            ReadParam {
+                name: "direction",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "party_id",
+                kind: "uuid",
+                required: false,
+            },
+            ReadParam {
+                name: "q",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "limit",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "cursor",
+                kind: "string",
+                required: false,
             },
         ],
     },
@@ -10774,6 +11512,771 @@ pub static READS: &[ReadSpec] = &[
     },
 ];
 
+/// `(read, param, fields)` of every `spec` parameter.
+pub static SPEC_FIELDS: &[(&str, &str, &[ReadField])] = &[
+    (
+        "consolidation.read_source",
+        "member",
+        &[
+            ReadField {
+                name: "member_id",
+                kind: "uuid",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "cons_group_id",
+                kind: "uuid",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "source_entity_id",
+                kind: "uuid",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "source_tenant_id",
+                kind: "uuid",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "source_book_id",
+                kind: "uuid",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "ownership_pct",
+                kind: "decimal",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "effective_from",
+                kind: "date",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "effective_to",
+                kind: "date",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "included",
+                kind: "bool",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "status",
+                kind: "enum",
+                required: true,
+                values: &["ACTIVE", "REMOVED"],
+            },
+            ReadField {
+                name: "authorized_by",
+                kind: "uuid",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "authorized_principal_kind",
+                kind: "string",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "authorized_membership_id",
+                kind: "uuid",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "authorized_version",
+                kind: "int",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "version",
+                kind: "int",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "created_command_id",
+                kind: "uuid",
+                required: true,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "controls.list_findings",
+        "query",
+        &[
+            ReadField {
+                name: "state",
+                kind: "enum",
+                required: false,
+                values: &["OPEN", "ACKED", "RESOLVED"],
+            },
+            ReadField {
+                name: "control_key",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "limit",
+                kind: "int",
+                required: true,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "jobs.report_ambiguous",
+        "lease",
+        &[
+            ReadField {
+                name: "owner",
+                kind: "string",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "fencing",
+                kind: "int",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "lease_ms",
+                kind: "int",
+                required: true,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "payables.list_bills",
+        "filter",
+        &[
+            ReadField {
+                name: "party_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "lifecycle",
+                kind: "enum",
+                required: false,
+                values: &[
+                    "RECEIVED",
+                    "SUBMITTED",
+                    "APPROVED",
+                    "REJECTED",
+                    "POSTED",
+                    "CANCELLED",
+                    "DUPLICATE",
+                ],
+            },
+            ReadField {
+                name: "cursor",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "limit",
+                kind: "int",
+                required: true,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "payables.list_open_items",
+        "filter",
+        &[
+            ReadField {
+                name: "party_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "lifecycle",
+                kind: "enum",
+                required: false,
+                values: &["OPEN", "SETTLED", "WRITTEN_OFF", "CLOSED"],
+            },
+            ReadField {
+                name: "hold_state",
+                kind: "enum",
+                required: false,
+                values: &["NONE", "ON_HOLD"],
+            },
+            ReadField {
+                name: "cursor",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "limit",
+                kind: "int",
+                required: true,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "receivables.list_open_items",
+        "filter",
+        &[
+            ReadField {
+                name: "party_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "lifecycle",
+                kind: "enum",
+                required: false,
+                values: &["OPEN", "SETTLED", "WRITTEN_OFF", "CLOSED"],
+            },
+            ReadField {
+                name: "dispute_state",
+                kind: "enum",
+                required: false,
+                values: &["NONE", "DISPUTED", "RESOLVED"],
+            },
+            ReadField {
+                name: "cursor",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "limit",
+                kind: "int",
+                required: true,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "reporting.ap_aging",
+        "spec",
+        &[
+            ReadField {
+                name: "as_of",
+                kind: "date",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "party_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "book_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "currency",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "bucket_days",
+                kind: "list",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "limit",
+                kind: "int",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "cursor",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "reporting.ar_aging",
+        "spec",
+        &[
+            ReadField {
+                name: "as_of",
+                kind: "date",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "party_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "book_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "currency",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "bucket_days",
+                kind: "list",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "limit",
+                kind: "int",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "cursor",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "reporting.control_tie_out",
+        "spec",
+        &[
+            ReadField {
+                name: "as_of",
+                kind: "date",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "book_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "currency",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "reporting.customer_statement",
+        "spec",
+        &[
+            ReadField {
+                name: "party_id",
+                kind: "uuid",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "from",
+                kind: "date",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "to",
+                kind: "date",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "book_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "currency",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "limit",
+                kind: "int",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "cursor",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "reporting.money_snapshot",
+        "spec",
+        &[
+            ReadField {
+                name: "as_of",
+                kind: "date",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "book_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "currency",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "reporting.vendor_statement",
+        "spec",
+        &[
+            ReadField {
+                name: "party_id",
+                kind: "uuid",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "from",
+                kind: "date",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "to",
+                kind: "date",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "book_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "currency",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "limit",
+                kind: "int",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "cursor",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "temporal.account_activity",
+        "spec",
+        &[
+            ReadField {
+                name: "book_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "from",
+                kind: "date",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "to",
+                kind: "date",
+                required: true,
+                values: &[],
+            },
+            ReadField {
+                name: "manifest_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "account_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "currency",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "cursor",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "limit",
+                kind: "int",
+                required: false,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "temporal.coverage_report",
+        "spec",
+        &[ReadField {
+            name: "book_id",
+            kind: "uuid",
+            required: false,
+            values: &[],
+        }],
+    ),
+    (
+        "temporal.journal_lines",
+        "spec",
+        &[
+            ReadField {
+                name: "book_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "from",
+                kind: "date",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "to",
+                kind: "date",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "manifest_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "account_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "currency",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "cursor",
+                kind: "string",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "limit",
+                kind: "int",
+                required: false,
+                values: &[],
+            },
+        ],
+    ),
+    (
+        "temporal.lineage_drilldown",
+        "spec",
+        &[
+            ReadField {
+                name: "journal_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "line_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "manifest_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "account_id",
+                kind: "uuid",
+                required: false,
+                values: &[],
+            },
+            ReadField {
+                name: "bound_at_manifest",
+                kind: "bool",
+                required: true,
+                values: &[],
+            },
+        ],
+    ),
+];
+
+/// `(read, param, accepted words)` of the `enum` parameters.
+pub static ENUM_VALUES: &[(&str, &str, &[&str])] = &[
+    (
+        "commercial.get_by_key",
+        "account_role",
+        &[
+            "AR_CONTROL",
+            "AP_CONTROL",
+            "CUSTOMER_ADVANCE",
+            "VENDOR_ADVANCE",
+            "REVENUE_DEFAULT",
+            "EXPENSE_DEFAULT",
+            "TAX_PAYABLE",
+            "TAX_RECEIVABLE",
+            "BANK_FEES",
+            "SUSPENSE",
+            "INVENTORY",
+            "COGS",
+            "STOCK_ADJUSTMENT",
+            "GRNI",
+        ],
+    ),
+    (
+        "commercial.list_with_status",
+        "bucket",
+        &[
+            "DRAFT",
+            "AWAITING_APPROVAL",
+            "AWAITING_PAYMENT",
+            "OVERDUE",
+            "PAID",
+            "VOID",
+            "ISSUED",
+        ],
+    ),
+    (
+        "commercial.list_with_status",
+        "kind",
+        &["INVOICE", "BILL", "QUOTE", "CREDIT_NOTE", "DEBIT_NOTE"],
+    ),
+    (
+        "commercial.status_totals",
+        "kind",
+        &["INVOICE", "BILL", "QUOTE", "CREDIT_NOTE", "DEBIT_NOTE"],
+    ),
+    (
+        "copilot.list_automations",
+        "state",
+        &[
+            "NEEDS_REVIEW",
+            "DISABLED",
+            "ACTIVE",
+            "SUSPENDED",
+            "EXHAUSTED",
+            "CANCELLED",
+        ],
+    ),
+    (
+        "extensions.list_capabilities",
+        "env",
+        &["SANDBOX", "PRODUCTION"],
+    ),
+    (
+        "inventory.list_reservations",
+        "state",
+        &["ACTIVE", "RELEASED", "CONSUMED"],
+    ),
+    (
+        "inventory.list_transfers",
+        "state",
+        &["IN_TRANSIT", "COMPLETED", "CANCELLED"],
+    ),
+    (
+        "projects.get_wip_evaluation_at",
+        "kind",
+        &["EVALUATION", "RECOGNITION"],
+    ),
+    (
+        "receivables.get_settlement_by_ref",
+        "kind",
+        &["RECEIPT", "CREDIT_NOTE", "WRITE_OFF", "VOID_ABSORB"],
+    ),
+    (
+        "workflow.list_approvals",
+        "state",
+        &["REQUESTED", "APPROVED", "REJECTED", "EXPIRED", "REVOKED"],
+    ),
+    (
+        "workflow.list_previews",
+        "status",
+        &["VALID", "EXECUTED", "STALE", "EXPIRED"],
+    ),
+    (
+        "workflow.list_work_items",
+        "status",
+        &[
+            "OPEN",
+            "IN_PROGRESS",
+            "BLOCKED",
+            "SNOOZED",
+            "RESOLVED",
+            "DISMISSED",
+            "SUPERSEDED",
+        ],
+    ),
+];
+
 /// Reads that need the pinned read-only transaction (`wire::read_tx`).
 pub static TX_READS: &[&str] = &[
     "assets.current_version",
@@ -10781,10 +12284,12 @@ pub static TX_READS: &[&str] = &[
     "assets.get_version",
     "assets.list_profiles",
     "assets.list_schedules",
+    "banking.account_summaries",
     "banking.get_account",
     "banking.get_import",
     "banking.list_accounts",
     "banking.list_staged_rows",
+    "banking.review_queue",
     "books.active_map_for",
     "books.get_map",
     "close.get_definition",
@@ -10816,10 +12321,12 @@ pub static TX_READS: &[&str] = &[
     "commercial.list_headers",
     "commercial.list_lines",
     "commercial.list_payment_terms",
+    "commercial.list_with_status",
     "commercial.load_journal_mirror",
     "commercial.load_tax_code",
     "commercial.preview_totals",
     "commercial.search_parties",
+    "commercial.status_totals",
     "consolidation.current_head",
     "consolidation.drilldown_lines",
     "consolidation.get_member",
@@ -10848,6 +12355,7 @@ pub static TX_READS: &[&str] = &[
     "core.fiscal_years",
     "core.journals",
     "core.search_accounts",
+    "core.search_records",
     "evidence.fetch_in_scope",
     "evidence.list_for_object",
     "expenses.active_profile",
@@ -10959,7 +12467,9 @@ pub static TX_READS: &[&str] = &[
     "reconciliation.match_events",
     "reconciliation.match_left_lines",
     "reconciliation.session_matches",
+    "reporting.cash_flow_monthly",
     "reporting.coming_up",
+    "reporting.income_statement_monthly",
     "revenue.current_version",
     "revenue.get_contract",
     "revenue.get_version",
@@ -10971,6 +12481,7 @@ pub static TX_READS: &[&str] = &[
     "sales.order_cycle",
     "settlements.get_payment_by_settlement",
     "settlements.get_source_event",
+    "settlements.list_payments",
     "tax.catalog",
     "tax.gst-draft",
     "tax.packs",
@@ -11514,6 +13025,11 @@ pub fn in_tx<'c>(
                 .await
                 .map(into_value)
         }),
+        "banking.account_summaries" => boxed(async move {
+            suite_reads::read_banking_account_summaries(r, tx)
+                .await
+                .map(into_value)
+        }),
         "banking.get_account" => boxed(async move {
             suite_reads::read_banking_get_account(r, tx)
                 .await
@@ -11531,6 +13047,11 @@ pub fn in_tx<'c>(
         }),
         "banking.list_staged_rows" => boxed(async move {
             suite_reads::read_banking_list_staged_rows(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "banking.review_queue" => boxed(async move {
+            suite_reads::read_banking_review_queue(r, tx)
                 .await
                 .map(into_value)
         }),
@@ -11681,6 +13202,11 @@ pub fn in_tx<'c>(
                 .await
                 .map(into_value)
         }),
+        "commercial.list_with_status" => boxed(async move {
+            suite_reads::read_commercial_list_with_status(r, tx)
+                .await
+                .map(into_value)
+        }),
         "commercial.load_journal_mirror" => boxed(async move {
             commercial::read_commercial_load_journal_mirror(r, tx)
                 .await
@@ -11698,6 +13224,11 @@ pub fn in_tx<'c>(
         }),
         "commercial.search_parties" => boxed(async move {
             suite_reads::read_commercial_search_parties(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "commercial.status_totals" => boxed(async move {
+            suite_reads::read_commercial_status_totals(r, tx)
                 .await
                 .map(into_value)
         }),
@@ -11824,6 +13355,11 @@ pub fn in_tx<'c>(
         }
         "core.search_accounts" => boxed(async move {
             suite_reads::read_core_search_accounts(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "core.search_records" => boxed(async move {
+            suite_reads::read_core_search_records(r, tx)
                 .await
                 .map(into_value)
         }),
@@ -12366,8 +13902,18 @@ pub fn in_tx<'c>(
                 .await
                 .map(into_value)
         }),
+        "reporting.cash_flow_monthly" => boxed(async move {
+            suite_reads::read_reporting_cash_flow_monthly(r, tx)
+                .await
+                .map(into_value)
+        }),
         "reporting.coming_up" => boxed(async move {
             autonomy::read_reporting_coming_up(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "reporting.income_statement_monthly" => boxed(async move {
+            suite_reads::read_reporting_income_statement_monthly(r, tx)
                 .await
                 .map(into_value)
         }),
@@ -12423,6 +13969,11 @@ pub fn in_tx<'c>(
         }),
         "settlements.get_source_event" => boxed(async move {
             settlements::read_settlements_get_source_event(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "settlements.list_payments" => boxed(async move {
+            suite_reads::read_settlements_list_payments(r, tx)
                 .await
                 .map(into_value)
         }),

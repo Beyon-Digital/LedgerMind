@@ -132,7 +132,7 @@ describe("WarehousesPage", () => {
     expect(screen.getByRole("status", { name: "Loading warehouses" })).toBeTruthy();
     expect(await screen.findByText("Main warehouse")).toBeTruthy();
     expect(screen.getByText(/MAIN · 2 locations · On hand/)).toBeTruthy();
-    expect(screen.getByText("1250.0000")).toBeTruthy();
+    expect(screen.getByText("1,250.00")).toBeTruthy();
     expect(screen.getByText("Active")).toBeTruthy();
     expect(screen.getByText("Old depot")).toBeTruthy();
     expect(screen.getByText("Inactive")).toBeTruthy();

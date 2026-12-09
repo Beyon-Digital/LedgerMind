@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { List, Upload } from "lucide-react";
+import { List, Upload } from "@finops/ui/icons";
 
 import { Button, ErrorState, FormField, PageHeader, Select, Text, TextField } from "@finops/ui";
 import {

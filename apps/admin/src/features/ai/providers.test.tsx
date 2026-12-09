@@ -26,11 +26,10 @@ function allFieldValues(root: HTMLElement): string[] {
 describe("AI providers", () => {
   it("lists providers with key presence and hint, never the key", async () => {
     renderApp({ path: "/ai-providers" });
-    const table = await screen.findByRole("table", { name: "AI providers" });
-    expect(within(table).getByText("Stored, ends in 9f3a")).toBeInTheDocument();
-    expect(within(table).getByText("Not set")).toBeInTheDocument();
+    const list = await screen.findByRole("list", { name: "AI providers" });
+    expect(within(list).getByText("Stored, ends in 9f3a")).toBeInTheDocument();
+    expect(within(list).getByText("Not set")).toBeInTheDocument();
     expect(document.body.textContent).not.toContain(SEEDED_KEY);
-    expect(screen.getByText(/applies to the running API immediately/i)).toBeInTheDocument();
   });
 
   it("never renders or prefills an existing key when editing", async () => {
@@ -92,7 +91,7 @@ describe("AI providers", () => {
 
   it("tests a connection and shows ok, latency and detail", async () => {
     renderApp({ path: "/ai-providers" });
-    const row = (await screen.findByText("Azure OpenAI production")).closest("tr") as HTMLElement;
+    const row = (await screen.findByText("Azure OpenAI production")).closest("li") as HTMLElement;
     await userEvent.click(within(row).getByRole("button", { name: "Test connection" }));
     expect(
       await screen.findByText("Azure OpenAI production: connection ok, 184 ms"),
@@ -111,12 +110,32 @@ describe("AI providers", () => {
           }
         : original(method, target, body, bearer);
     renderApp({ backend, path: "/ai-providers" });
-    const row = (await screen.findByText("Azure OpenAI production")).closest("tr") as HTMLElement;
+    const row = (await screen.findByText("Azure OpenAI production")).closest("li") as HTMLElement;
     await userEvent.click(within(row).getByRole("button", { name: "Test connection" }));
     expect(
       await screen.findByText("Azure OpenAI production: connection failed, 12 ms"),
     ).toBeInTheDocument();
     expect(screen.getByText("401 from provider: invalid credentials")).toBeInTheDocument();
+  });
+
+  it("says why a provider refused, once, in the provider's own words", async () => {
+    const backend = createFakeBackend();
+    const original = backend.handle;
+    const detail =
+      'HttpError: Invalid status code 400 Bad Request with message: {"type":"error","error":{"type":"invalid_request_error","message":"`temperature` is deprecated for this model."},"request_id":"req_1"}';
+    backend.handle = (method, target, body, bearer) =>
+      target.endsWith("/test")
+        ? { status: 200, body: { ok: false, latency_ms: 435, detail } }
+        : original(method, target, body, bearer);
+    renderApp({ backend, path: "/ai-providers" });
+    const row = (await screen.findByText("Azure OpenAI production")).closest("li") as HTMLElement;
+    await userEvent.click(within(row).getByRole("button", { name: "Test connection" }));
+    expect(
+      await screen.findByText("`temperature` is deprecated for this model. (400)"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/request_id/)).not.toBeInTheDocument();
+    // The banner is the only report: no second, pop-up one.
+    expect(screen.queryByText(/Connection test failed/)).not.toBeInTheDocument();
   });
 
   it("sets the default only after confirmation, and only for enabled providers", async () => {

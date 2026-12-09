@@ -1,8 +1,10 @@
 import { type KeyboardEvent, type PointerEvent, useRef, useState } from "react";
 
+import { Icon } from "@astryxdesign/core/Icon";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { VisuallyHidden } from "@astryxdesign/core/VisuallyHidden";
+import { Building2, Users } from "lucide-react";
 
 import { formatCount } from "@/lib/format";
 import type { CountSeriesPoint } from "@/lib/types";
@@ -79,12 +81,14 @@ export function SignupsChart({ tenants: rawTenants, users: rawUsers }: SignupsCh
           <svg className="legend-swatch" viewBox="0 0 12 4" aria-hidden="true">
             <line x1="0" y1="2" x2="12" y2="2" className="series-tenants" />
           </svg>
+          <Icon icon={Building2} size="sm" color="secondary" />
           <Text type="supporting">Tenants {formatCount(total(tenants))}</Text>
         </span>
         <span className="legend-item">
           <svg className="legend-swatch" viewBox="0 0 12 4" aria-hidden="true">
             <line x1="0" y1="2" x2="12" y2="2" className="series-users" />
           </svg>
+          <Icon icon={Users} size="sm" color="secondary" />
           <Text type="supporting">Users {formatCount(total(users))}</Text>
         </span>
       </HStack>

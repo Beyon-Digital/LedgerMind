@@ -114,11 +114,11 @@ describe("claims list", () => {
     expect(rows).toHaveLength(2);
     expect(within(rows[0]!).getByText("Asha Rao")).toBeVisible();
     expect(within(rows[0]!).getByText(/EXP-2026-1001/)).toBeVisible();
-    expect(within(rows[0]!).getByText("INR 1250.0000")).toBeVisible();
+    expect(within(rows[0]!).getByText("₹1,250.00")).toBeVisible();
     expect(within(rows[0]!).getByText("Draft")).toBeVisible();
     // Card spend appears separately and only when it is not zero.
     expect(within(rows[0]!).queryByText(/card INR/)).toBeNull();
-    expect(within(rows[1]!).getByText("card INR 90.0000")).toBeVisible();
+    expect(within(rows[1]!).getByText("card ₹90.00")).toBeVisible();
     expect(within(rows[1]!).getByText("Posted")).toBeVisible();
     expect(rows[0]!.textContent).not.toContain("claim-1");
   });

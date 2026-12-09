@@ -2,51 +2,46 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>LedgerMind</title>
-    <style>
-      :root { color-scheme: light dark; }
-      body {
-        margin: 0;
-        display: grid;
-        place-items: center;
-        height: 100vh;
-        font-family: ui-sans-serif, system-ui, sans-serif;
-      }
-      .brand {
-        display: grid;
-        gap: 12px;
-        justify-items: center;
-        color: #4f46e5;
-      }
-      .mark {
-        width: 48px;
-        height: 48px;
-        border-radius: 12px;
-        background: #4f46e5;
-        color: #fff;
-        display: grid;
-        place-items: center;
-        font-weight: 700;
-        font-size: 22px;
-      }
-      .line {
-        width: 160px;
-        height: 3px;
-        border-radius: 3px;
-        background: linear-gradient(90deg, transparent, #4f46e5, transparent);
-        animation: pulse 1.4s ease-in-out infinite;
-      }
-      @keyframes pulse {
-        50% { opacity: 0.3; }
-      }
-    </style>
+    <link rel="stylesheet" href="splash.css" />
   </head>
   <body>
-    <div class="brand">
-      <div class="mark">L</div>
-      <strong>Starting LedgerMind…</strong>
-      <div class="line"></div>
-      <small>Embedded database and services are coming up.</small>
-    </div>
+    <main role="status" aria-label="LedgerMind is starting">
+      <div class="paper" aria-hidden="true"></div>
+      <div class="stage" aria-hidden="true">
+        <div class="ring"></div>
+        <div class="ring"></div>
+
+        <!-- Money in, the bank, money out and tax flying in to be filed, each
+             on its area's colour. This is the loading indicator. The drawings
+             come from the icon set when the app is built. -->
+        <div class="papers">
+          <i class="slip sales"></i>
+          <i class="slip banking"></i>
+          <i class="slip purchases"></i>
+          <i class="slip tax"></i>
+        </div>
+
+        <div class="book">
+          <svg class="mark" viewBox="0 0 64 64" fill="none">
+            <rect class="tile" x="3" y="3" width="58" height="58" rx="17" />
+            <g class="sheet">
+              <path class="page" d="M19 17H36L45 26V47H19V17Z" />
+              <path class="fold" d="M36 17V26H45" />
+              <path class="spine" d="M15 20V46" />
+            </g>
+            <path class="entry" d="M24 28V41H38M29 28V35H38" pathLength="1" />
+            <path class="dot" d="M24 20H28V24H24Z" />
+          </svg>
+        </div>
+      </div>
+
+      <h1 aria-hidden="true">
+        <span>L</span><span>e</span><span>d</span><span>g</span><span>e</span
+        ><span>r</span><span>M</span><span>i</span><span>n</span><span>d</span>
+      </h1>
+      <p class="slow">Still getting things ready…</p>
+    </main>
   </body>
 </html>

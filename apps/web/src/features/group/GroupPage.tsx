@@ -7,6 +7,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { Badge, CardShell } from "@finops/ui";
+import { IconChip } from "@finops/ui/primitives";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import {
@@ -32,6 +33,7 @@ import {
   type ConsolidationRunRow,
   type ConsolidationRunSourceRow,
 } from "../../lib/workbench";
+import { partyInitials } from "../contacts/partyModel";
 
 export function GroupPage(): React.JSX.Element {
   const tenant = useActiveTenant();
@@ -75,10 +77,20 @@ export function GroupPage(): React.JSX.Element {
   return (
     <Workbench title="Group reporting">
       <TableCard<ConsolidationGroupSummary>
+        icon="group"
         title="Consolidation groups"
         columns={[
           { label: "Code", width: "110px", render: (r) => r.code },
-          { label: "Name", width: "1.6fr", render: (r) => r.name },
+          {
+            label: "Name",
+            width: "1.6fr",
+            render: (r) => (
+              <span className="flex items-center gap-2">
+                <IconChip initials={partyInitials(r.name)} size="sm" />
+                {r.name}
+              </span>
+            ),
+          },
           { label: "Currency", width: "90px", render: (r) => r.reporting_currency },
           {
             label: "Status",
@@ -106,6 +118,7 @@ export function GroupPage(): React.JSX.Element {
       {g ? (
         <>
           <CardShell
+            icon="workspace"
             title={`${g.name} (${g.code})`}
             aside={<Badge tone={statusTone(g.status)}>{titleCase(g.status)}</Badge>}
           >
@@ -121,6 +134,7 @@ export function GroupPage(): React.JSX.Element {
             />
           </CardShell>
           <TableCard<ConsolidationMemberRow>
+            icon="users"
             title="Members"
             columns={[
               { label: "Entity", width: "1.4fr", render: (m) => shortId(m.source_entity_id) },
@@ -149,6 +163,7 @@ export function GroupPage(): React.JSX.Element {
             emptyTitle="No members"
           />
           <TableCard<ConsolidationMappingRow>
+            icon="link"
             title="Account mappings"
             columns={[
               {
@@ -165,6 +180,7 @@ export function GroupPage(): React.JSX.Element {
             emptyTitle="No mappings"
           />
           <TableCard<ConsolidationRuleRow>
+            icon="filter"
             title="Elimination rules"
             columns={[
               { label: "Kind", width: "140px", render: (r) => titleCase(r.kind) },
@@ -184,7 +200,20 @@ export function GroupPage(): React.JSX.Element {
           <TableCard<ConsolidationRunRow>
             title="Runs"
             columns={[
-              { label: "Cutoff", width: "110px", render: (r) => fmtDate(r.cutoff_date) },
+              {
+                label: "Cutoff",
+                width: "150px",
+                render: (r) => (
+                  <span className="flex items-center gap-2">
+                    <IconChip
+                      icon={r.state === "COMPLETE" ? "success" : "warning"}
+                      size="sm"
+                      tone="muted"
+                    />
+                    {fmtDate(r.cutoff_date)}
+                  </span>
+                ),
+              },
               {
                 label: "State",
                 width: "100px",
@@ -226,6 +255,7 @@ export function GroupPage(): React.JSX.Element {
           />
           {runId ? (
             <TableCard<ConsolidationRunSourceRow>
+              icon="refresh"
               title={`Run ${shortId(runId)} — member coverage`}
               columns={[
                 { label: "Entity", width: "1.4fr", render: (s) => shortId(s.source_entity_id) },
@@ -261,6 +291,7 @@ export function GroupPage(): React.JSX.Element {
         </>
       ) : groupId ? (
         <TableCard
+          icon="group"
           title="Loading group"
           columns={[{ label: "", render: () => "" }]}
           rows={[]}

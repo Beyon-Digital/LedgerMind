@@ -5,17 +5,18 @@
 //! that cannot scope the numbers is worse than none.
 
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { Download, Printer } from "lucide-react";
+import { Download, Printer } from "@finops/ui/icons";
 import { useState } from "react";
 
 import { ApiError } from "@finops/api-client";
+import type { IconName } from "@finops/icons";
 import {
   Button,
+  ChoiceTiles,
   EmptyState,
   EntityPicker,
   Field,
   InlineError,
-  Select,
   type PickerItem,
 } from "@finops/ui/primitives";
 import { PageHeader } from "@finops/ui";
@@ -49,6 +50,7 @@ import {
 } from "./period";
 import { ReportSkeleton, ReportTableView } from "./ReportTableView";
 import "./reports-print.css";
+import { useBaseCurrency } from "../../lib/base-currency";
 
 type ReportKind =
   | "income"
@@ -63,6 +65,7 @@ type ReportKind =
 interface ReportDefinition {
   value: ReportKind;
   title: string;
+  icon: IconName;
   /** `range` takes a period, `as-at` one date. */
   period: "range" | "as-at";
   columns: number;
@@ -73,6 +76,7 @@ const REPORTS: readonly ReportDefinition[] = [
   {
     value: "income",
     title: "Profit and loss",
+    icon: "trend",
     period: "range",
     columns: 3,
     empty: "Nothing posted this period",
@@ -80,6 +84,7 @@ const REPORTS: readonly ReportDefinition[] = [
   {
     value: "balance",
     title: "Balance sheet",
+    icon: "accounting",
     period: "as-at",
     columns: 3,
     empty: "No balances at this date",
@@ -87,20 +92,23 @@ const REPORTS: readonly ReportDefinition[] = [
   {
     value: "trial",
     title: "Trial balance",
+    icon: "book",
     period: "range",
     columns: 5,
     empty: "Nothing posted this period",
   },
   {
     value: "ar-aging",
-    title: "Receivables aging",
+    title: "Invoice aging",
+    icon: "money-in",
     period: "as-at",
     columns: 8,
     empty: "No outstanding customer invoices",
   },
   {
     value: "ap-aging",
-    title: "Payables aging",
+    title: "Bill aging",
+    icon: "money-out",
     period: "as-at",
     columns: 8,
     empty: "No outstanding supplier bills",
@@ -108,6 +116,7 @@ const REPORTS: readonly ReportDefinition[] = [
   {
     value: "customer-statement",
     title: "Customer statement",
+    icon: "customers",
     period: "range",
     columns: 5,
     empty: "No customer activity",
@@ -115,20 +124,22 @@ const REPORTS: readonly ReportDefinition[] = [
   {
     value: "vendor-statement",
     title: "Vendor statement",
+    icon: "vendors",
     period: "range",
     columns: 5,
     empty: "No vendor activity",
   },
   {
     value: "tie-out",
-    title: "Control tie-out",
+    title: "Reconciliation report",
+    icon: "link",
     period: "as-at",
     columns: 8,
     empty: "No control accounts",
   },
 ];
 
-const REPORT_OPTIONS = REPORTS.map((r) => ({ value: r.value, label: r.title }));
+const REPORT_OPTIONS = REPORTS.map((r) => ({ value: r.value, label: r.title, icon: r.icon }));
 
 const NO_ACCESS = "You don't have access to this report.";
 
@@ -162,6 +173,7 @@ interface View {
 
 export function ReportsPage(): React.JSX.Element {
   const tenant = useActiveTenant();
+  const base = useBaseCurrency();
   const today = todayIso();
   const [kind, setKind] = useState<ReportKind>("income");
   const [period, setPeriod] = useState<PeriodValue>({
@@ -414,17 +426,19 @@ export function ReportsPage(): React.JSX.Element {
         }
       />
 
+      <div className="reports-no-print flex max-w-reading flex-col gap-2">
+        <span className="text-sm font-medium text-text">Report</span>
+        <ChoiceTiles<ReportKind>
+          layout="bar"
+          label="Report"
+          value={kind}
+          options={REPORT_OPTIONS}
+          onChange={changeReport}
+          className="lg:grid-cols-4"
+        />
+      </div>
+
       <div className="reports-no-print flex flex-wrap items-start gap-4">
-        <Field label="Report" className="w-full sm:w-56">
-          {(control) => (
-            <Select
-              {...control}
-              value={kind}
-              onValueChange={(next) => changeReport(next as ReportKind)}
-              options={REPORT_OPTIONS}
-            />
-          )}
-        </Field>
         {isStatement ? (
           <Field
             label={kind === "customer-statement" ? "Customer" : "Vendor"}
@@ -462,7 +476,16 @@ export function ReportsPage(): React.JSX.Element {
         className="flex flex-col gap-4"
       >
         {view.prompt ? (
-          <EmptyState message={view.prompt} />
+          <EmptyState
+            icon={
+              isStatement && party === null
+                ? definition.icon
+                : view.prompt === "No active book yet"
+                  ? "book"
+                  : "calendar"
+            }
+            message={view.prompt}
+          />
         ) : view.loading ? (
           <ReportSkeleton columns={definition.columns} />
         ) : view.error != null ? (
@@ -479,14 +502,14 @@ export function ReportsPage(): React.JSX.Element {
             />
           )
         ) : view.table === null ? (
-          <EmptyState message={definition.empty} />
+          <EmptyState icon={definition.icon} message={definition.empty} />
         ) : (
           <>
-            <ReportTableView table={view.table} label={definition.title} />
+            <ReportTableView table={view.table} label={definition.title} currency={base} />
             {view.more ? (
               <div className="reports-no-print flex flex-wrap items-center gap-3">
-                <Button onClick={view.more.load} disabled={view.more.loading}>
-                  {view.more.loading ? "Loading" : "Load more"}
+                <Button onClick={view.more.load} pending={view.more.loading}>
+                  Load more
                 </Button>
                 <p className="text-sm text-text-2">Export includes loaded rows only.</p>
                 {view.more.error != null ? (

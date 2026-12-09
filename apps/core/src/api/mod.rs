@@ -35,6 +35,7 @@ use crate::media::{self, MediaError};
 use crate::AppState;
 use uuid::Uuid;
 
+mod devices;
 pub mod v2;
 
 // ---------------------------------------------------------------------------
@@ -1323,6 +1324,7 @@ pub fn api_router(media_max_bytes: u64) -> Router<AppState> {
             "/api/v1/copilot/proposals/{id}/reject",
             post(proposals_reject),
         )
+        .merge(devices::router())
         .route("/api/v1/copilot/models", get(copilot_models))
         .route("/api/v1/copilot/credits", get(copilot_credits))
         .route("/api/v1/copilot/capabilities", get(copilot_capabilities))
@@ -1591,7 +1593,12 @@ async fn conversations_start_run(
         Ok(pair) => pair,
         Err(r) => return r,
     };
-    match engine.start_run(&ctx, id, body).await {
+    let started = match devices::binding_from(&state, &headers, &ctx).await {
+        Ok(Some(device)) => engine.start_device_run(&ctx, id, body, device).await,
+        Ok(None) => engine.start_run(&ctx, id, body).await,
+        Err(r) => return r,
+    };
+    match started {
         Ok(run) => (StatusCode::ACCEPTED, Json(serde_json::json!({"run": run}))).into_response(),
         Err(e) => start_error_response(e),
     }
@@ -1673,7 +1680,11 @@ async fn runs_retry(
             Some("idempotency_key".into()),
         );
     }
-    match engine.start_retry(&ctx, id, key).await {
+    let device = match devices::binding_from(&state, &headers, &ctx).await {
+        Ok(device) => device,
+        Err(r) => return r,
+    };
+    match engine.start_retry_on_device(&ctx, id, key, device).await {
         Ok(run) => (StatusCode::ACCEPTED, Json(serde_json::json!({"run": run}))).into_response(),
         Err(e) => start_error_response(e),
     }

@@ -1,4 +1,6 @@
 export { iconGlyphs } from "./glyphs";
+export { ledgerGlyphs } from "./ledger-glyphs";
+export type { LedgerGlyph, LedgerGlyphName } from "./ledger-glyphs";
 export type { Glyph, GlyphVector } from "./glyphs";
 
 export const iconNames = [
@@ -15,6 +17,9 @@ export const iconNames = [
   "send",
   "copy",
   "star",
+  "share",
+  "thumb-up",
+  "thumb-down",
   /* Core interface icons */
   /* Finance-specific destinations */
   "tax",
@@ -121,6 +126,9 @@ const keyByName: Record<IconName, string> = {
   send: "Send",
   copy: "Copy",
   star: "Star",
+  share: "Share",
+  "thumb-up": "ThumbUp",
+  "thumb-down": "ThumbDown",
   /* Core interface artwork */
   home: "Home",
   tasks: "Tasks",

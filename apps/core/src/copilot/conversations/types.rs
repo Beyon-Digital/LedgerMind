@@ -113,6 +113,9 @@ pub enum RunStatus {
     Queued,
     Running,
     AwaitingApproval,
+    /// Parked on a machine tool call that a paired device must answer
+    /// (ADR-0016). Chat runs only.
+    ClientToolPending,
     /// An approved write is dispatching — cancellation cannot claim the run
     /// is cancelled; it records `cancellation_requested_at` instead and the
     /// settle path honors it once the write's receipt is durable.
@@ -128,6 +131,7 @@ impl RunStatus {
             RunStatus::Queued => "queued",
             RunStatus::Running => "running",
             RunStatus::AwaitingApproval => "awaiting_approval",
+            RunStatus::ClientToolPending => "client_tool_pending",
             RunStatus::Executing => "executing",
             RunStatus::Completed => "completed",
             RunStatus::Failed => "failed",
@@ -140,6 +144,7 @@ impl RunStatus {
             "queued" => Some(RunStatus::Queued),
             "running" => Some(RunStatus::Running),
             "awaiting_approval" => Some(RunStatus::AwaitingApproval),
+            "client_tool_pending" => Some(RunStatus::ClientToolPending),
             "executing" => Some(RunStatus::Executing),
             "completed" => Some(RunStatus::Completed),
             "failed" => Some(RunStatus::Failed),
@@ -163,6 +168,7 @@ impl RunStatus {
             RunStatus::Queued,
             RunStatus::Running,
             RunStatus::AwaitingApproval,
+            RunStatus::ClientToolPending,
             RunStatus::Executing,
         ]
     }
@@ -173,6 +179,7 @@ impl RunStatus {
             RunStatus::Queued,
             RunStatus::Running,
             RunStatus::AwaitingApproval,
+            RunStatus::ClientToolPending,
         ]
     }
 }
@@ -340,6 +347,13 @@ pub struct Run {
     /// staged, approved and executed against. `None` = no reach tools.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// The paired computer this run may act on; the only source machine tools
+    /// are offered from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<Uuid>,
+    /// The device schedule that started the run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_schedule_id: Option<Uuid>,
     /// The provider that actually served the run (requirement 5.1): the admin
     /// console's provider code, the provider kind, `override` for an engine
     /// given its LM directly, or `none` when no settings resolved. Unlike
@@ -516,6 +530,12 @@ pub mod event {
     pub const TOOL_DENIED: &str = "tool.denied";
     pub const APPROVAL_REQUIRED: &str = "tool.approval_required";
     pub const RUN_AWAITING: &str = "run.awaiting_approval";
+    /// A machine tool call is waiting on the run's device.
+    pub const CLIENT_TOOL_REQUESTED: &str = "client_tool.requested";
+    pub const RUN_CLIENT_PENDING: &str = "run.client_tool_pending";
+    /// The person's decision on a machine tool call.
+    pub const CLIENT_TOOL_APPROVED: &str = "client_tool.approved";
+    pub const CLIENT_TOOL_DENIED: &str = "client_tool.denied";
     pub const RUN_RESUMED: &str = "run.resumed";
     pub const PROPOSAL_APPROVED: &str = "proposal.approved";
     pub const PROPOSAL_REJECTED: &str = "proposal.rejected";

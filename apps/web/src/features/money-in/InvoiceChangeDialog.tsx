@@ -5,11 +5,13 @@
 //! inline in words and keep the dialog open.
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { FilePenLine } from "lucide-react";
+import { FilePenLine } from "@finops/ui/icons";
 import * as React from "react";
+import type { IconName } from "@finops/icons";
 
 import {
   Button,
+  ChoiceTiles,
   Dialog,
   DialogClose,
   DialogContent,
@@ -34,10 +36,15 @@ import { documentRef, todayIsoDate } from "./model";
 
 export type InvoiceChangeKind = "void" | "credit" | "replace";
 
-const CHOICES: { kind: InvoiceChangeKind; label: string; confirm: string }[] = [
-  { kind: "void", label: "Void it", confirm: "Void invoice" },
-  { kind: "credit", label: "Issue a credit note", confirm: "Issue credit note" },
-  { kind: "replace", label: "Cancel and replace", confirm: "Cancel and replace" },
+const CHOICES: {
+  kind: InvoiceChangeKind;
+  label: string;
+  confirm: string;
+  icon: IconName;
+}[] = [
+  { kind: "void", label: "Void it", confirm: "Void invoice", icon: "error" },
+  { kind: "credit", label: "Issue a credit note", confirm: "Issue credit note", icon: "receipt" },
+  { kind: "replace", label: "Cancel and replace", confirm: "Cancel and replace", icon: "refresh" },
 ];
 
 const REASON_MAX = 255;
@@ -52,13 +59,16 @@ interface Done {
 export function InvoiceChangeDialog({
   tenant,
   header,
+  initial,
 }: {
   tenant: string;
   header: DocumentHeader;
+  /** Open at once on this correction. */
+  initial?: InvoiceChangeKind;
 }): React.JSX.Element {
   const queryClient = useQueryClient();
-  const [open, setOpen] = React.useState(false);
-  const [kind, setKind] = React.useState<InvoiceChangeKind>("void");
+  const [open, setOpen] = React.useState(initial !== undefined);
+  const [kind, setKind] = React.useState<InvoiceChangeKind>(initial ?? "void");
   const [reason, setReason] = React.useState("");
   const [date, setDate] = React.useState(() => todayIsoDate());
   const [touched, setTouched] = React.useState(false);
@@ -100,7 +110,9 @@ export function InvoiceChangeDialog({
         const out = await creditInvoice(target, input);
         return {
           message: `Credit note${out.document_number ? ` ${out.document_number}` : ""} issued for invoice ${ref}.`,
-          href: out.correction_header_id ? `/app/money/invoices/${out.correction_header_id}` : null,
+          href: out.correction_header_id
+            ? `/app/sales/credit-notes/${out.correction_header_id}`
+            : null,
           hrefLabel: "View credit note",
         };
       }
@@ -212,28 +224,17 @@ export function InvoiceChangeDialog({
               submit();
             }}
           >
-            <fieldset className="flex flex-col gap-2" disabled={change.isPending}>
-              <legend className="sr-only">Correction</legend>
-              {CHOICES.map((c) => (
-                <label
-                  key={c.kind}
-                  className="flex cursor-pointer items-start gap-3 rounded-md border border-border p-3 has-[:checked]:border-accent"
-                >
-                  <input
-                    type="radio"
-                    name="invoice-change"
-                    value={c.kind}
-                    checked={kind === c.kind}
-                    onChange={() => {
-                      setKind(c.kind);
-                      setFailure(null);
-                    }}
-                    className="mt-1 accent-accent"
-                  />
-                  <span className="text-sm font-medium text-text">{c.label}</span>
-                </label>
-              ))}
-            </fieldset>
+            <ChoiceTiles<InvoiceChangeKind>
+              label="Correction"
+              value={kind}
+              disabled={change.isPending}
+              className="md:grid-cols-3 lg:grid-cols-3"
+              options={CHOICES.map((c) => ({ value: c.kind, label: c.label, icon: c.icon }))}
+              onChange={(next) => {
+                setKind(next);
+                setFailure(null);
+              }}
+            />
             <Field label="Reason" required error={touched ? reasonError : null}>
               {(control) => (
                 <Textarea

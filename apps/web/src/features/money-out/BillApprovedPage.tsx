@@ -1,19 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 
-import {
-  Badge,
-  Button,
-  CardShell,
-  ErrorState,
-  MoneyText,
-  PageHeader,
-  Surface,
-  Text,
-} from "@finops/ui";
+import { ErrorState, MoneyText, PageHeader, Text } from "@finops/ui";
+import { Button, CompletionHero, Skeleton } from "@finops/ui/primitives";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { ApiError } from "@finops/api-client";
+import { CompletionSkeleton } from "../common/CompletionSkeleton";
+import { SectionCard } from "../money-in/shared";
 import { moneyOutReads } from "./api";
 
 /** screen.bill-approved — "Bill approved, not paid" (workspace layout).
@@ -49,7 +43,7 @@ export function BillApprovedPage({ billId }: { billId: string }): React.JSX.Elem
   if (!bill) {
     return (
       <div className="lm-page">
-        <PageHeader title="Bill approved" subtitle={detail.isLoading ? "Loading…" : undefined} />
+        {detail.isLoading ? <CompletionSkeleton /> : <PageHeader title="Bill approved" />}
       </div>
     );
   }
@@ -58,109 +52,94 @@ export function BillApprovedPage({ billId }: { billId: string }): React.JSX.Elem
 
   return (
     <div className="lm-page">
-      <PageHeader title="Bill approved" actions={<Badge tone="success">{bill.lifecycle}</Badge>} />
-      <div className="lm-grid-2">
-        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <CardShell title="Approved bill">
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {[
-                ["Vendor reference", bill.vendor_reference],
-                ["Invoice date", shortDate(bill.vendor_invoice_date)],
-                ["Document", bill.document_number ?? "—"],
-              ].map(([label, value]) => (
-                <div
-                  key={label}
-                  style={{ display: "flex", justifyContent: "space-between", gap: 12 }}
-                >
-                  <Text variant="small" color="tertiary">
-                    {label}
-                  </Text>
-                  <Text variant="smallMedium" color="primary">
-                    {value}
-                  </Text>
-                </div>
-              ))}
-              <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
-                <Text variant="small" color="tertiary">
-                  Declared total
-                </Text>
-                <MoneyText
-                  amount={bill.declared_total}
-                  currency={bill.currency === "INR" ? "₹" : ""}
-                  variant="bodyMedium"
-                />
-              </div>
-            </div>
-          </CardShell>
-          <CardShell title="Payment schedule">
-            {schedule.isLoading ? (
-              <Text variant="small" color="tertiary">
-                Loading schedule…
-              </Text>
-            ) : schedule.error &&
-              !(schedule.error instanceof ApiError && schedule.error.kind === "not_found") ? (
-              <ErrorState
-                title="Couldn't load the schedule"
-                body={queryError(schedule.error)}
-                onRetry={() => void schedule.refetch()}
-              />
-            ) : rows.length === 0 ? (
-              <Text variant="small" color="tertiary">
-                No schedule yet.
-              </Text>
-            ) : (
-              rows.map((row) => (
-                <div
-                  key={row.schedule_id}
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    gap: 12,
-                    padding: "8px 0",
-                    borderBottom: "1px solid var(--lm-border-default)",
-                  }}
-                >
-                  <div>
-                    <Text variant="smallMedium" color="primary" as="p">
-                      Due {shortDate(row.due_date)}
-                    </Text>
-                    <Text variant="caption" color="tertiary" as="p">
-                      {row.state}
-                      {row.early_discount_percent
-                        ? ` · ${row.early_discount_percent} early discount before ${shortDate(row.early_discount_before ?? "")}`
-                        : ""}
-                    </Text>
-                  </div>
-                  <MoneyText
-                    amount={row.amount}
-                    currency={bill.currency === "INR" ? "₹" : ""}
-                    variant="smallMedium"
-                  />
-                </div>
-              ))
-            )}
-          </CardShell>
-        </div>
-        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <div className="lm-sticky-cta">
-            <Button icon="wallet" onClick={() => navigate("/app/money/payments")}>
-              Go to payments
+      <CompletionHero
+        as="h1"
+        title="Bill approved"
+        detail="Not paid yet"
+        amount={
+          <MoneyText amount={bill.declared_total} currency={bill.currency} variant="heading" />
+        }
+        primary={
+          <Button variant="primary" onClick={() => navigate("/app/money/payments")}>
+            Go to payments
+          </Button>
+        }
+        secondary={
+          bill.evidence_id ? (
+            <Button
+              variant="ghost"
+              onClick={() => navigate(`/app/money/evidence/${bill.evidence_id}`)}
+            >
+              View document
             </Button>
-          </div>
-          {bill.evidence_id ? (
-            <Surface tone="secondary" radius="md" style={{ padding: 12 }}>
-              <Button
-                variant="ghost"
-                size="sm"
-                icon="file"
-                onClick={() => navigate(`/app/money/evidence/${bill.evidence_id}`)}
+          ) : undefined
+        }
+      />
+      <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+        <SectionCard icon="receipt" title="Approved bill">
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {[
+              ["Vendor reference", bill.vendor_reference],
+              ["Invoice date", shortDate(bill.vendor_invoice_date)],
+              ["Document", bill.document_number ?? "—"],
+            ].map(([label, value]) => (
+              <div
+                key={label}
+                style={{ display: "flex", justifyContent: "space-between", gap: 12 }}
               >
-                Follow the evidence
-              </Button>
-            </Surface>
-          ) : null}
-        </div>
+                <Text variant="small" color="tertiary">
+                  {label}
+                </Text>
+                <Text variant="smallMedium" color="primary">
+                  {value}
+                </Text>
+              </div>
+            ))}
+          </div>
+        </SectionCard>
+        <SectionCard icon="calendar" title="Payment schedule">
+          {schedule.isLoading ? (
+            <Skeleton className="h-10 w-full" />
+          ) : schedule.error &&
+            !(schedule.error instanceof ApiError && schedule.error.kind === "not_found") ? (
+            <ErrorState
+              title="Couldn't load the schedule"
+              body={queryError(schedule.error)}
+              onRetry={() => void schedule.refetch()}
+            />
+          ) : rows.length === 0 ? (
+            <Text variant="small" color="tertiary">
+              No schedule yet.
+            </Text>
+          ) : (
+            rows.map((row) => (
+              <div
+                key={row.schedule_id}
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 12,
+                  padding: "8px 0",
+                  borderBottom: "1px solid var(--lm-border-default)",
+                }}
+              >
+                <div>
+                  <Text variant="smallMedium" color="primary" as="p">
+                    Due {shortDate(row.due_date)}
+                  </Text>
+                  <Text variant="caption" color="tertiary" as="p">
+                    {row.state}
+                    {row.early_discount_percent
+                      ? ` · ${row.early_discount_percent} early discount before ${shortDate(row.early_discount_before ?? "")}`
+                      : ""}
+                  </Text>
+                </div>
+                <MoneyText amount={row.amount} currency={bill.currency} variant="smallMedium" />
+              </div>
+            ))
+          )}
+        </SectionCard>
       </div>
     </div>
   );

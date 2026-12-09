@@ -6,16 +6,16 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { FilePlus, Truck } from "lucide-react";
+import { Archive, Ban, CircleCheck, FilePlus, Pencil, Truck } from "@finops/ui/icons";
 import { PageHeader } from "@finops/ui";
-import { Button, EmptyState, InlineError, Skeleton } from "@finops/ui/primitives";
+import { Button, EmptyState, InlineError, SectionTitle, Skeleton } from "@finops/ui/primitives";
 
-import { displayMoney } from "../../lib/finance";
 import { stale } from "../../lib/query";
 import { Link, navigate } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
+import { partyInitials } from "../contacts/partyModel";
+import { IconFact } from "../inventory/IconFact";
 import { MovementNotice } from "../inventory/MovementParts";
-import { priceText } from "../purchases/orderModel";
 import { fmtDate } from "../workbench/helpers";
 import { DeliveryDialog } from "./DeliveryDialog";
 import { DeliveryList } from "./DeliveryParts";
@@ -39,6 +39,7 @@ import {
 import { canReturn, deliveryProgress, orderActions, withUnit } from "./salesModel";
 import { SALES_PATH, invoicePath } from "./salesPaths";
 import { formatQty, parseDec } from "../inventory/decimal";
+import { formatAmount } from "@finops/api-client";
 
 function SectionError({
   message,
@@ -80,9 +81,9 @@ function Quantity({ label, value }: { label: string; value: string }): React.JSX
 }
 
 /** The unit price with every digit, and the discount when the line has one. */
-function unitPriceText(line: SalesLineRow): string {
+function unitPriceText(line: SalesLineRow, currency: string): string {
   const discount = parseDec(line.discount_percent, 12);
-  const price = priceText(line.unit_price);
+  const price = formatAmount(line.unit_price, currency);
   return discount && discount.units > 0n ? `${price} less ${formatQty(discount)}%` : price;
 }
 
@@ -142,12 +143,14 @@ function Lines({
             <Quantity label="Cancelled" value={line.cancelled_qty} />
             <div className="flex items-baseline justify-between gap-3 @3xl:col-span-2 @3xl:justify-end">
               <span className="text-xs text-text-3 @3xl:sr-only">Unit price</span>
-              <span className="text-sm tabular-nums text-text">{unitPriceText(line)}</span>
+              <span className="text-sm tabular-nums text-text">
+                {unitPriceText(line, currency)}
+              </span>
             </div>
             <div className="flex items-baseline justify-between gap-3 @3xl:col-span-2 @3xl:justify-end">
               <span className="text-xs text-text-3 @3xl:sr-only">Amount</span>
-              <span className="text-sm font-medium tabular-nums text-text">
-                {displayMoney(line.extended_amount)}
+              <span className="text-sm font-medium whitespace-nowrap tabular-nums text-text">
+                {formatAmount(line.extended_amount, currency)}
               </span>
             </div>
           </li>
@@ -156,7 +159,7 @@ function Lines({
       <p className="m-0 flex items-baseline justify-between gap-3 py-3 text-sm text-text-2 @3xl:justify-end">
         <span>Order total</span>
         <span className="text-base font-semibold tabular-nums text-text">
-          {displayMoney(total)} {currency}
+          {formatAmount(total, currency)}
         </span>
       </p>
     </div>
@@ -195,6 +198,7 @@ export function SalesOrderPage({ id }: { id: string }): React.JSX.Element {
         <PageHeader title="Sales order" />
         <div className="mt-4 px-2">
           <EmptyState
+            icon="search"
             message="Order not found."
             action={
               <Button variant="primary" onClick={() => navigate(SALES_PATH)}>
@@ -257,66 +261,52 @@ function OrderView({ po }: { po: SalesOrderDetail }): React.JSX.Element {
       <div className="mt-4 flex max-w-app flex-col gap-8 px-2">
         <section aria-label="Order summary" className="flex flex-col gap-4">
           <dl className="m-0 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="flex flex-col gap-1">
-              <dt className="text-xs text-text-3">Customer</dt>
-              <dd className="m-0 text-sm text-text">
-                {po.customer_name ? (
-                  // The legacy link colour is violet and outranks utilities, so the
-                  // accent comes from the parent, which the link inherits from.
-                  <span className="text-accent">
-                    <Link
-                      href={`/app/tools/customers/${encodeURIComponent(po.party_id)}`}
-                      data-slot="link"
-                      className="hover:underline"
-                    >
-                      {po.customer_name}
-                    </Link>
-                  </span>
-                ) : (
-                  customer
-                )}
-              </dd>
-            </div>
-            <div className="flex flex-col gap-1">
-              <dt className="text-xs text-text-3">Status</dt>
-              <dd className="m-0">
-                <StatusBadge lifecycle={po.lifecycle} />
-              </dd>
-            </div>
-            <div className="flex flex-col gap-1">
-              <dt className="text-xs text-text-3">Total</dt>
-              <dd className="m-0 text-sm text-text">
-                <span className="tabular-nums">{displayMoney(po.ordered_total)}</span> {po.currency}
-              </dd>
-            </div>
-            <div className="flex flex-col gap-1">
-              <dt className="text-xs text-text-3">Delivery</dt>
-              <dd className="m-0 text-sm text-text">{deliveryProgress(po)}</dd>
-            </div>
-            <div className="flex flex-col gap-1">
-              <dt className="text-xs text-text-3">Order date</dt>
-              <dd className="m-0 text-sm text-text">{fmtDate(po.order_date)}</dd>
-            </div>
+            <IconFact initials={partyInitials(customer)} label="Customer">
+              {po.customer_name ? (
+                // The legacy link colour is violet and outranks utilities, so the
+                // accent comes from the parent, which the link inherits from.
+                <span className="text-accent">
+                  <Link
+                    href={`/app/tools/customers/${encodeURIComponent(po.party_id)}`}
+                    data-slot="link"
+                    className="hover:underline"
+                  >
+                    {po.customer_name}
+                  </Link>
+                </span>
+              ) : (
+                customer
+              )}
+            </IconFact>
+            <IconFact icon="info" label="Status">
+              <StatusBadge lifecycle={po.lifecycle} />
+            </IconFact>
+            <IconFact icon="money" label="Total">
+              <span className="whitespace-nowrap tabular-nums">
+                {formatAmount(po.ordered_total, po.currency)}
+              </span>
+            </IconFact>
+            <IconFact icon="package" label="Delivery">
+              {deliveryProgress(po)}
+            </IconFact>
+            <IconFact icon="calendar" label="Order date">
+              {fmtDate(po.order_date)}
+            </IconFact>
             {po.requested_date ? (
-              <div className="flex flex-col gap-1">
-                <dt className="text-xs text-text-3">Delivery wanted by</dt>
-                <dd className="m-0 text-sm text-text">{fmtDate(po.requested_date)}</dd>
-              </div>
+              <IconFact icon="clock" label="Delivery wanted by">
+                {fmtDate(po.requested_date)}
+              </IconFact>
             ) : null}
             {po.order_ref ? (
-              <div className="flex flex-col gap-1">
-                <dt className="text-xs text-text-3">Customer's reference</dt>
-                <dd className="m-0 text-sm text-text">{po.order_ref}</dd>
-              </div>
+              <IconFact icon="link" label="Customer's reference">
+                {po.order_ref}
+              </IconFact>
             ) : null}
             {po.warehouse_name ? (
-              <div className="flex flex-col gap-1">
-                <dt className="text-xs text-text-3">Warehouse</dt>
-                <dd className="m-0 text-sm text-text">
-                  {po.warehouse_name}
-                  {po.reserve_stock ? " · stock reserved" : ""}
-                </dd>
-              </div>
+              <IconFact icon="workspace" label="Warehouse">
+                {po.warehouse_name}
+                {po.reserve_stock ? " · stock reserved" : ""}
+              </IconFact>
             ) : null}
           </dl>
           {po.memo ? <p className="m-0 max-w-prose-spec text-sm text-text-2">{po.memo}</p> : null}
@@ -329,6 +319,7 @@ function OrderView({ po }: { po: SalesOrderDetail }): React.JSX.Element {
                   disabled={busy}
                   onClick={confirm.start}
                 >
+                  <CircleCheck aria-hidden="true" />
                   {confirm.pending ? "Confirming…" : "Confirm order"}
                 </Button>
               ) : null}
@@ -354,16 +345,19 @@ function OrderView({ po }: { po: SalesOrderDetail }): React.JSX.Element {
               ) : null}
               {actions.edit ? (
                 <Button variant="secondary" disabled={busy} onClick={() => setEditing(true)}>
+                  <Pencil aria-hidden="true" />
                   Edit order
                 </Button>
               ) : null}
               {actions.close ? (
                 <Button variant="destructive" disabled={busy} onClick={() => setClosing(true)}>
+                  <Archive aria-hidden="true" />
                   {actions.close}
                 </Button>
               ) : null}
               {actions.cancel ? (
                 <Button variant="destructive" disabled={busy} onClick={() => setCancelling(true)}>
+                  <Ban aria-hidden="true" />
                   Cancel order
                 </Button>
               ) : null}
@@ -373,20 +367,20 @@ function OrderView({ po }: { po: SalesOrderDetail }): React.JSX.Element {
         </section>
 
         <section aria-labelledby="so-lines" className="flex flex-col gap-3">
-          <h2 id="so-lines" className="m-0 text-xl font-semibold text-text">
+          <SectionTitle id="so-lines" icon="document">
             Lines
-          </h2>
+          </SectionTitle>
           {lines.length === 0 ? (
-            <EmptyState message="This order has no lines." />
+            <EmptyState icon="document" message="This order has no lines." />
           ) : (
             <Lines lines={lines} total={po.ordered_total} currency={po.currency} />
           )}
         </section>
 
         <section aria-labelledby="so-deliveries" className="flex flex-col gap-3">
-          <h2 id="so-deliveries" className="m-0 text-xl font-semibold text-text">
+          <SectionTitle id="so-deliveries" icon="package">
             Deliveries and returns
-          </h2>
+          </SectionTitle>
           {deliveries.isPending ? (
             <SectionSkeleton label="Loading the deliveries" />
           ) : deliveries.error ? (
@@ -395,7 +389,7 @@ function OrderView({ po }: { po: SalesOrderDetail }): React.JSX.Element {
               onRetry={() => void deliveries.refetch()}
             />
           ) : (deliveries.data ?? []).length === 0 ? (
-            <EmptyState message="No deliveries yet." />
+            <EmptyState icon="package" message="No deliveries yet." />
           ) : (
             <DeliveryList
               deliveries={deliveries.data ?? []}

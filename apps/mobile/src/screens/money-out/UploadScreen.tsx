@@ -1,4 +1,5 @@
 import React, { useRef, useState } from "react";
+import { View } from "react-native";
 import { useRouter } from "expo-router";
 
 import {
@@ -9,6 +10,7 @@ import {
   Illustration,
   NSwitch,
   Segmented,
+  Step,
   Surface,
   useTheme,
 } from "@finops/ui-native";
@@ -26,12 +28,21 @@ import {
 import { usePrimaryBook } from "../../lib/finance";
 import { registerEvidence } from "../../lib/money-out";
 import { ScreenShell } from "../../components/shell";
+import { documentTypeIcon } from "../../lib/row-icons";
 
 const DOCUMENT_TYPES = [
   { value: "SUPPLIER_BILL", label: "Supplier bill" },
   { value: "RECEIPT", label: "Receipt" },
   { value: "BANK_STATEMENT", label: "Bank statement" },
   { value: "OTHER", label: "Other" },
+];
+
+/** The three things that happen after a file is picked, in order. The label a
+ * step carries is also what `stage` holds while that step runs. */
+const STAGES = [
+  "Uploading the original…",
+  "Saving to your workspace…",
+  "Preparing extraction…",
 ];
 
 /** screen.upload — "Add a document". Picks a file, uploads it to the media
@@ -55,7 +66,6 @@ export function UploadScreen(): React.JSX.Element {
     bookId: string | null;
     documentType: string;
   } | null>(null);
-  const recordingBook = pending.current ? pending.current.bookId : book.data;
 
   const upload = async () => {
     if (inFlight.current) return;
@@ -102,11 +112,7 @@ export function UploadScreen(): React.JSX.Element {
   };
 
   return (
-    <ScreenShell title="Add a document">
-      <NText variant="body" color={colors.textSecondary}>
-        Add a bill, receipt, or statement. We’ll extract the details for you to
-        check.
-      </NText>
+    <ScreenShell route="/money/evidence" title="Add a document">
       {notice ? (
         <Surface tone="secondary" bordered={false} style={{ padding: 12 }}>
           <NText variant="small" color={colors.textPrimary}>
@@ -115,6 +121,7 @@ export function UploadScreen(): React.JSX.Element {
         </Surface>
       ) : null}
       <CardShell
+        icon="upload"
         title="Document"
         subtitle={pickedName || "Choose a PDF, image, or statement"}
       >
@@ -124,6 +131,7 @@ export function UploadScreen(): React.JSX.Element {
             options={DOCUMENT_TYPES.map((type) => ({
               value: type.value,
               label: type.label,
+              icon: documentTypeIcon(type.value),
             }))}
             value={documentType}
             onChange={(value) => {
@@ -148,7 +156,21 @@ export function UploadScreen(): React.JSX.Element {
           whether or not this is enabled. The draft waits for a person to
           approve it.
         </NText>
-        {busy ? <NText accessibilityLiveRegion="polite">{stage}</NText> : null}
+        {busy ? (
+          <View accessibilityLiveRegion="polite">
+            {STAGES.map((label, i) => {
+              const at = Math.max(0, STAGES.indexOf(stage));
+              return (
+                <Step
+                  key={label}
+                  index={i + 1}
+                  title={label.replace("…", "")}
+                  state={i < at ? "done" : i === at ? "current" : "todo"}
+                />
+              );
+            })}
+          </View>
+        ) : null}
         <Button
           icon="upload"
           onPress={() => void upload()}
@@ -170,15 +192,6 @@ export function UploadScreen(): React.JSX.Element {
             Choose a different file
           </Button>
         ) : null}
-      </CardShell>
-      <CardShell
-        title="Recording to"
-        subtitle={`Book ${recordingBook ? `${recordingBook.slice(0, 8)}…` : "unassigned"} — evidence stays immutable once recorded.`}
-      >
-        <NText variant="caption" color={colors.textTertiary}>
-          The document lands in the vault first; you check the details before
-          anything registers as a bill.
-        </NText>
       </CardShell>
     </ScreenShell>
   );

@@ -408,7 +408,7 @@ export interface CheckResolution {
 export function resolutionForCheck(kind: string): CheckResolution | null {
   switch (kind) {
     case "BANK_RECONCILIATION":
-      return { href: "/app/money/bank", label: "Open bank activity" };
+      return { href: "/app/money/bank?view=reconcile", label: "Open Banking" };
     case "AR_AP_CONTROL_TIE_OUT":
       return { href: "/app/tools/accounting", label: "Open accounting" };
     case "INVENTORY_GL_TIE_OUT":
@@ -416,13 +416,13 @@ export function resolutionForCheck(kind: string): CheckResolution | null {
     case "SUSPENSE_REVIEW":
       return { href: "/app/tools/accounting", label: "Open accounting" };
     case "SCHEDULED_POSTINGS":
-      return { href: "/app/tasks", label: "Open tasks" };
+      return { href: "/app/tasks", label: "Open Inbox" };
     case "INTERCOMPANY_BALANCE":
       return { href: "/app/tools/group", label: "Open group reporting" };
     case "CONTROL_FINDINGS":
-      return { href: "/app/tools/audit", label: "Open audit" };
+      return { href: "/app/settings?tab=audit", label: "Open audit log" };
     case "OPEN_WORK_ITEMS":
-      return { href: "/app/tasks", label: "Open tasks" };
+      return { href: "/app/tasks", label: "Open Inbox" };
     default:
       return null;
   }

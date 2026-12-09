@@ -71,9 +71,9 @@ describe("relativeWords", () => {
 });
 
 describe("formatAmount", () => {
-  it("puts the code in front of the digits as sent, and shows a dash for a non-amount", () => {
-    expect(formatAmount("12500.0000", "INR")).toBe("INR 12500.0000");
-    expect(formatAmount("12500.0000", null)).toBe("12500.0000");
+  it("writes the amount in its currency, and shows a dash for a non-amount", () => {
+    expect(formatAmount("12500.0000", "INR")).toBe("₹12,500.00");
+    expect(formatAmount("12500.0000", null)).toBe("12,500.00");
     expect(formatAmount("12,500", "USD")).toBe("USD —");
     expect(formatAmount(null, "USD")).toBe("USD —");
   });

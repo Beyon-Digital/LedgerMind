@@ -3,16 +3,12 @@ import { useEffect } from "react";
 import { AccountsPage } from "../features/accounting/AccountsPage";
 import { AccountDetailPage } from "../features/accounting/AccountDetailPage";
 import { AssetsPage } from "../features/assets/AssetsPage";
-import { AuditPage } from "../features/audit/AuditPage";
-import { AutomationsPage } from "../features/automations/AutomationsPage";
 import { BankingPage } from "../features/banking/BankingPage";
 import { ContactsPage } from "../features/contacts/ContactsPage";
 import { PartyRecordPage } from "../features/contacts/PartyRecordPage";
 import { ItemsPage } from "../features/items/ItemsPage";
 import { GroupPage } from "../features/group/GroupPage";
 import { AskPage } from "../features/ask/AskPage";
-import { AiActivityPage } from "../features/ask/AiActivityPage";
-import { AiSettingsPage } from "../features/ask/AiSettingsPage";
 import { ChatHistoryPage } from "../features/ask/ChatHistoryPage";
 import { AskCancelledPage, AskProposalPage, AskResultPage } from "../features/ask/AskProposalPages";
 import { BankMatchPage } from "../features/banking/BankMatchPage";
@@ -53,8 +49,15 @@ import { TurnaroundPage } from "../features/inventory/TurnaroundPage";
 import { WarehousesPage } from "../features/inventory/WarehousesPage";
 import { JournalDetailPage } from "../features/journal/JournalDetailPage";
 import { JournalPage } from "../features/journal/JournalPage";
-import { MoneyPage } from "../features/money/MoneyPage";
 import { ProjectsPage } from "../features/projects/ProjectsPage";
+import { PaidExpensePage } from "../features/expenses/PaidExpensePage";
+import { ReviewQueuePage } from "../features/banking/ReviewQueuePage";
+import { AllContactsPage } from "../features/lists/AllContactsPage";
+import { CreditNotesPage } from "../features/lists/CreditNotesPage";
+import { PaymentsMadePage } from "../features/lists/PaymentsMadePage";
+import { PaymentsReceivedPage } from "../features/lists/PaymentsReceivedPage";
+import { QuotesPage } from "../features/lists/QuotesPage";
+import { VendorCreditsPage } from "../features/lists/VendorCreditsPage";
 import { SalesOrderPage } from "../features/sales/SalesOrderPage";
 import { SalesOrdersPage } from "../features/sales/SalesOrdersPage";
 import { PurchaseOrderPage } from "../features/purchases/PurchaseOrderPage";
@@ -64,7 +67,6 @@ import { ReportsPage } from "../features/reports/ReportsPage";
 import { SettingsPage } from "../features/settings/SettingsPage";
 import { TasksPage } from "../features/tasks/TasksPage";
 import { TaxPage } from "../features/tax/TaxPage";
-import { ToolsPage } from "../features/tools/ToolsPage";
 import { TreasuryPage } from "../features/treasury/TreasuryPage";
 import { JoinPage } from "../features/workspace/JoinPage";
 import { WorkspacePage } from "../features/workspace/WorkspacePage";
@@ -72,18 +74,28 @@ import { useActiveTenant } from "../lib/ui-hooks";
 import { replace } from "../lib/router";
 import { LEGACY_REDIRECTS } from "./nav";
 
+/** The target, keeping whatever the old address was asked with. */
+function withSearch(to: string): string {
+  const [path, own] = to.split("?");
+  const params = new URLSearchParams(own);
+  for (const [name, value] of new URLSearchParams(window.location.search)) {
+    if (!params.has(name)) params.set(name, value);
+  }
+  const query = params.toString();
+  return query ? `${path}?${query}` : (path ?? to);
+}
+
 function Redirect({ to }: { to: string }): null {
   // Replaced, not pushed: Back must not land on an address that sends it on again.
   useEffect(() => {
-    replace(to);
+    replace(withSearch(to));
   }, [to]);
   return null;
 }
 
-/** Route dispatch — v2 information architecture: four destinations
- * (Home, Tasks, Money, Ask) plus the More-tools expert hub. Legacy v1
- * paths redirect through LEGACY_REDIRECTS so old deep links keep working.
- * A path that matches nothing renders a not-found page. */
+/** Route dispatch for the standard accounting menu (`app/nav.ts`). Removed
+ * addresses redirect through LEGACY_REDIRECTS so old links keep working. A path
+ * that matches nothing renders a not-found page. */
 export function RoutePage({ path }: { path: string }): React.JSX.Element {
   const tenant = useActiveTenant();
   const legacy = LEGACY_REDIRECTS[path];
@@ -107,6 +119,17 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
     if (invoice[2] === "review") return <InvoiceReviewPage tenant={tenant} headerId={headerId} />;
     if (invoice[2] === "issued") return <InvoiceIssuedPage tenant={tenant} headerId={headerId} />;
     if (invoice[2] === "edit") return <InvoiceNewPage tenant={tenant} headerId={headerId} />;
+    return <InvoiceDetailPage tenant={tenant} headerId={headerId} />;
+  }
+  // Quotes and credits use the invoice screens under their own addresses.
+  const sibling = path.match(
+    /^\/app\/(?:sales\/(?:quotes|credit-notes)|purchases\/vendor-credits)\/(?!new$)([^/]+)(?:\/(review|issued|edit))?$/,
+  );
+  if (sibling) {
+    const headerId = decodeURIComponent(sibling[1] ?? "");
+    if (sibling[2] === "review") return <InvoiceReviewPage tenant={tenant} headerId={headerId} />;
+    if (sibling[2] === "issued") return <InvoiceIssuedPage tenant={tenant} headerId={headerId} />;
+    if (sibling[2] === "edit") return <InvoiceNewPage tenant={tenant} headerId={headerId} />;
     return <InvoiceDetailPage tenant={tenant} headerId={headerId} />;
   }
   const receiptNew = path.match(/^\/app\/money\/receipts\/new(?:\/([^/]+))?$/);
@@ -150,21 +173,15 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
   switch (path) {
     case "/app":
     case "/app/":
-      return <Redirect to="/app/ask" />;
+      return <Redirect to="/app/home" />;
     case "/app/home":
       return <HomePage />;
     case "/app/tasks":
       return <TasksPage />;
-    case "/app/money":
-      return <MoneyPage />;
     case "/app/ask":
       return <AskPage />;
     case "/app/ask/history":
       return <ChatHistoryPage />;
-    case "/app/ask/settings":
-      return <AiSettingsPage />;
-    case "/app/ask/activity":
-      return <AiActivityPage />;
     // ── Ask proposals — staged writes waiting on a decision ──
     case "/app/ask/proposal":
       return <AskProposalPage />;
@@ -177,20 +194,17 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
       return <OutcomeRecoveryPage />;
     case "/app/recovery/period-blocked":
       return <PeriodBlockedPage />;
-    case "/app/tools":
-      return <ToolsPage />;
     case "/app/workspace":
       return <WorkspacePage />;
     case "/app/join":
       return <JoinPage />;
     case "/app/settings":
       return <SettingsPage />;
-    // ── Money sub-surfaces (Phase 3 lanes build the journeys) ──
+    // ── Sales, purchases and banking ──
     case "/app/money/incoming":
-      return <IncomingPage tenant={tenant} />;
+      return <IncomingPage />;
     case "/app/money/invoices/new":
       return <InvoiceNewPage tenant={tenant} />;
-    case "/app/money/outgoing":
     case "/app/money/bills":
       return <BillsPage />;
     case "/app/money/bills/new":
@@ -203,6 +217,22 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
       return <ExpensePage />;
     case "/app/money/bank":
       return <BankingPage />;
+    case "/app/money/bank/review":
+      return <ReviewQueuePage />;
+    case "/app/sales/quotes":
+      return <QuotesPage />;
+    case "/app/sales/quotes/new":
+      return <InvoiceNewPage tenant={tenant} kind="QUOTE" />;
+    case "/app/sales/payments":
+      return <PaymentsReceivedPage />;
+    case "/app/sales/credit-notes":
+      return <CreditNotesPage />;
+    case "/app/purchases/payments":
+      return <PaymentsMadePage />;
+    case "/app/purchases/vendor-credits":
+      return <VendorCreditsPage />;
+    case "/app/purchases/expenses/new":
+      return <PaidExpensePage />;
     case "/app/money/bank/match":
       return <BankMatchPage />;
     case "/app/money/bank/matched":
@@ -221,7 +251,7 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
       return <PaymentSentPage />;
     case "/app/money/payments/settled":
       return <PaymentSettledPage />;
-    // ── Expert tools — mounted real surfaces today ──
+    // ── Books, stock, reports and contacts ──
     case "/app/tools/accounting":
       return <AccountsPage />;
     case "/app/tools/reports":
@@ -232,15 +262,14 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
       return <WarehousesPage />;
     case "/app/tools/inventory/turnaround":
       return <TurnaroundPage />;
-    case "/app/tools/automations":
-      return <AutomationsPage />;
+    case "/app/tools/contacts":
+      return <AllContactsPage />;
     case "/app/tools/items":
       return <ItemsPage />;
     case "/app/tools/customers":
       return <ContactsPage tenant={tenant} kind="CUSTOMER" title="Customers" singular="Customer" />;
     case "/app/tools/vendors":
       return <ContactsPage tenant={tenant} kind="VENDOR" title="Vendors" singular="Vendor" />;
-    // ── Expert tools landing in Phase 4/5 — typed placeholder, no dead end ──
     case "/app/tools/payments":
       return <PaymentsPage />;
     case "/app/tools/expenses":
@@ -263,8 +292,6 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
       return <TreasuryPage />;
     case "/app/tools/group":
       return <GroupPage />;
-    case "/app/tools/audit":
-      return <AuditPage />;
     default:
       return <NotFoundPage path={path} />;
   }

@@ -152,7 +152,7 @@ describe("JournalEntryModal submit gate (ported from Property 10)", () => {
   it("an untouched (empty-line) form reads as balanced — the gate mirrors the wire rule", () => {
     const button = renderModal();
     expect(button).toBeEnabled();
-    expect(screen.getByTestId("journal-totals").textContent).toContain("0.0000");
+    expect(screen.getByTestId("journal-totals").textContent).toContain("0.00");
   });
 
   it("the gate closes while debits do not equal credits, opens at exact balance", async () => {

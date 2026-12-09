@@ -19,6 +19,7 @@ import {
   type Dec,
 } from "../inventory/decimal";
 import type { PutIntoStockInput, PoLineRow, ReceiptLineRow, ReceiptRow } from "./purchasesApi";
+import { formatAmount } from "@finops/api-client";
 
 export const REFERENCE_MAX = 127;
 
@@ -324,7 +325,7 @@ export function putSentence(reference: string, plan: PutPlan): string {
   return `${reference}: ${parts.join(", ") || "recorded"}.`;
 }
 
-/** Money as the screens show it, always four places. */
-export function money(value: Dec): string {
-  return formatMoney(value);
+/** An exact money value as the screens show it, in the order's currency. */
+export function money(value: Dec, currency: string | null): string {
+  return formatAmount(formatMoney(value), currency);
 }

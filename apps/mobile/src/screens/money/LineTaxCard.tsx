@@ -49,6 +49,7 @@ export function LineTaxCard({
 
   return (
     <DataCard
+      icon="tax"
       title="Tax"
       subtitle={view?.taxDate ?? undefined}
       loading={loading}

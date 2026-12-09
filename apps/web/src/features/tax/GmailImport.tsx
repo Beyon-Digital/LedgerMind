@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Link2, Plus, RefreshCw, Search, X } from "lucide-react";
+import { Check, Link2, Plus, RefreshCw, Search, X } from "@finops/ui/icons";
 import {
   blankGstRecord,
   gmailApi,
@@ -9,7 +9,7 @@ import {
   type GmailPart,
   type GstRecord,
 } from "@finops/api-client";
-import { Button, Disclosure } from "@finops/ui/primitives";
+import { Button, Disclosure, Skeleton } from "@finops/ui/primitives";
 import { accountingApi } from "../../lib/accounting-api";
 import { isLocalRuntime } from "../../lib/runtime-config";
 import { queryError } from "../../lib/ui-hooks";
@@ -178,7 +178,12 @@ export function GmailImport({
           Load more emails
         </Button>
       )}
-      {busy && <p role="status">Working…</p>}
+      {busy && (
+        <div role="status" aria-label="Checking email" className="flex flex-col gap-2">
+          <Skeleton className="h-11 w-full" />
+          <Skeleton className="h-11 w-full" />
+        </div>
+      )}
       {error && <p role="alert">{error}</p>}
     </Disclosure>
   );

@@ -4,24 +4,14 @@
   "version": "0.1.0",
   "identifier": "app.ledgermind.desktop",
   "build": {
-    "frontendDist": "./ui"
+    "frontendDist": "./ui",
+    "beforeDevCommand": "npm run build:agent-ui",
+    "beforeBuildCommand": "npm run build:agent-ui"
   },
   "app": {
-    "windows": [
-      {
-        "label": "main",
-        "title": "LedgerMind",
-        "url": "about:blank",
-        "visible": false,
-        "width": 1320,
-        "height": 860,
-        "minWidth": 960,
-        "minHeight": 640,
-        "center": true
-      }
-    ],
+    "windows": [],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:*; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'"
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:* http://localhost:* ws://127.0.0.1:*; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'"
     }
   },
   "bundle": {
@@ -40,9 +30,14 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "externalBin": ["binaries/ledgermind-local"],
+    "externalBin": [
+      "binaries/ledgermind-local",
+      "binaries/ledgermind-agent-node",
+      "binaries/agent-browser"
+    ],
     "resources": {
-      "web": "web/"
+      "web": "web/",
+      "agent-host": "agent-host/"
     }
   }
 }

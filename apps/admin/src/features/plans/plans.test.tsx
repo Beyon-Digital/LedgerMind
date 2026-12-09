@@ -13,12 +13,11 @@ async function openAddPrice(planName: string) {
 }
 
 describe("plans and prices", () => {
-  it("lists plans with exact prices and the immutability note", async () => {
+  it("lists plans with exact prices", async () => {
     renderApp({ path: "/plans" });
     expect(
       await screen.findByRole("heading", { name: "Plans and prices", level: 1 }),
     ).toBeInTheDocument();
-    expect(screen.getByText(/Prices are immutable/)).toBeInTheDocument();
     const table = await screen.findByRole("table", { name: "Scale prices" });
     // 99999.5000 is shown exactly, with the trailing zeros trimmed to 2 dp.
     expect(within(table).getByText("99,999.50")).toBeInTheDocument();
@@ -71,6 +70,21 @@ describe("plans and prices", () => {
     expect(await screen.findByText("12.3456")).toBeInTheDocument();
   });
 
+  it("sends the billing interval picked in the segmented control", async () => {
+    const { backend } = renderApp({ path: "/plans" });
+    const dialog = await openAddPrice("Starter");
+    const interval = within(dialog).getByRole("radiogroup", { name: "Billing interval" });
+    expect(within(interval).getByRole("radio", { name: "Month" })).toBeChecked();
+    await userEvent.click(within(interval).getByRole("radio", { name: "Year" }));
+    await userEvent.type(within(dialog).getByRole("textbox", { name: /amount/i }), "5990");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add price" }));
+    await waitFor(() =>
+      expect(
+        backend.calls.find((c) => c.method === "POST" && c.path.endsWith("/prices"))?.body,
+      ).toEqual({ currency: "INR", interval: "YEAR", amount: "5990" }),
+    );
+  });
+
   it("surfaces a 409 when an active price already exists", async () => {
     renderApp({ path: "/plans" });
     const dialog = await openAddPrice("Starter");
@@ -117,6 +131,8 @@ describe("plans and prices", () => {
       within(table).getAllByRole("button", { name: /Archive .* price/ })[0] as HTMLElement,
     );
     const dialog = await screen.findByRole("dialog");
+    // Immutability is stated where it matters: at the point of archiving.
+    expect(within(dialog).getByText(/Prices cannot be edited or restored/)).toBeInTheDocument();
     expect(backend.calls.some((call) => call.path.startsWith("/prices"))).toBe(false);
     await userEvent.click(within(dialog).getByRole("button", { name: "Archive price" }));
     await waitFor(() =>

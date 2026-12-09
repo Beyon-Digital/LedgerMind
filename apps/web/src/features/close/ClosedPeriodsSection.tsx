@@ -3,7 +3,7 @@
 
 import type { FiscalPeriodRead } from "@finops/api-client";
 
-import { Badge, Disclosure } from "@finops/ui/primitives";
+import { Badge, Disclosure, IconChip } from "@finops/ui/primitives";
 
 import { plainDate } from "./close-messages";
 import { ReopenPeriodDialog } from "./ReopenPeriodDialog";
@@ -33,9 +33,10 @@ export function ClosedPeriodsSection({
         {closed.map((period) => (
           <li
             key={period.id}
-            className="flex min-h-11 flex-wrap items-center justify-between gap-3 border-b border-border py-2 last:border-b-0"
+            className="flex min-h-11 flex-wrap items-center gap-3 border-b border-border py-2 last:border-b-0"
           >
-            <span className="flex min-w-0 flex-col">
+            <IconChip icon={period.state === "LOCKED" ? "shield" : "close-period"} size="sm" />
+            <span className="flex min-w-0 grow basis-1/2 flex-col">
               <span className="text-sm font-medium text-text">{period.name}</span>
               <span className="text-xs text-text-3">
                 {plainDate(period.start_date)} to {plainDate(period.end_date)}

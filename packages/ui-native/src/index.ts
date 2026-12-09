@@ -31,21 +31,28 @@ export {
   EmptyState,
   ErrorState,
   EvidenceRow,
+  FilterChips,
   FormField,
+  IconChip,
   Kv,
   ListRow,
   MetricCard,
   MoneyRow,
   NavItem,
   NavSection,
+  NavTile,
   Notice,
   PromptChip,
   RowSkeleton,
+  SectionTitle,
   Step,
   TaskRow,
+  TileGrid,
   WorkspaceSwitcher,
 } from "./molecules";
 export type {
+  ChipTone,
+  FilterChip,
   ListRowProps,
   NavItemLayout,
   NavItemSpec,
@@ -64,7 +71,26 @@ export {
   PageHeader,
   ReadableChange,
 } from "./organisms";
-export type { DataCardFilter, ReportRow } from "./organisms";
+export type {
+  ApprovalDecision,
+  CashFlowRow,
+  DataCardFilter,
+  ReportRow,
+} from "./organisms";
+export {
+  PressableScale,
+  haptic,
+  springTo,
+  springs,
+  useReducedMotion,
+} from "./motion";
+export type { PressableScaleProps, SpringName } from "./motion";
+export { SuccessMark } from "./success-mark";
+export type { SuccessMarkProps } from "./success-mark";
+export { CompletionHero } from "./completion-hero";
+export type { CompletionHeroProps } from "./completion-hero";
+export { ToastHost, toast, useToast } from "./toast";
+export type { ToastAction, ToastItem, ToastOptions, ToastTone } from "./toast";
 export { THEME_STORAGE_KEY, ThemeProvider, useTheme } from "./theme";
 export type {
   NativeTheme,
@@ -75,3 +101,7 @@ export type {
 
 export { Illustration, type IllustrationProps } from "./illustration";
 export type { IllustrationName } from "@finops/icons";
+export { AreaFill, AreaTile, LedgerIcon } from "./ledger-icon";
+export { MonthBars, ProgressRing, SplitBar } from "./charts";
+export type { MonthBar, SplitSegment, SplitTone } from "./charts";
+export * from "./native";

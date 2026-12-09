@@ -15,7 +15,6 @@ import { usePrimaryBook } from "../../lib/finance";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import {
-  displayMoney,
   fmtDate,
   getCashPositions,
   getForecast,
@@ -28,6 +27,7 @@ import {
   titleCase,
 } from "../../lib/workbench";
 import { ScreenShell } from "../../components/shell";
+import { formatAmount } from "@finops/api-client";
 
 type Tab = "position" | "forecast" | "suggestions" | "accounts";
 
@@ -75,31 +75,43 @@ export function TreasuryScreen(): React.JSX.Element {
   const pos = positions.data;
 
   return (
-    <ScreenShell title="Cash ahead">
+    <ScreenShell route="/treasury" title="Cash flow forecast">
       {pos ? (
         <View style={styles.metrics}>
           <MetricCard
+            icon="wallet"
             label="Available"
-            value={displayMoney(pos.totals.confirmed.available)}
+            value={formatAmount(
+              pos.totals.confirmed.available,
+              pos.functional_currency,
+            )}
             footer={`As of ${fmtDate(pos.as_of)}`}
             style={{ flex: 1 }}
           />
           <MetricCard
+            icon="money-in"
             label="Expected in"
-            value={displayMoney(pos.totals.expected.inflows)}
+            value={formatAmount(
+              pos.totals.expected.inflows,
+              pos.functional_currency,
+            )}
             footer="Not spendable"
             style={{ flex: 1 }}
           />
           <MetricCard
+            icon="money-out"
             label="Expected out"
-            value={displayMoney(pos.totals.expected.outflows)}
+            value={formatAmount(
+              pos.totals.expected.outflows,
+              pos.functional_currency,
+            )}
             footer="Scheduled"
             style={{ flex: 1 }}
           />
         </View>
       ) : null}
       {pos && pos.disclosures.length > 0 ? (
-        <CardShell title="Disclosures">
+        <CardShell icon="info" title="Disclosures">
           {pos.disclosures.map((d) => (
             <NText
               key={d}
@@ -116,14 +128,15 @@ export function TreasuryScreen(): React.JSX.Element {
         value={tab}
         onChange={setTab}
         options={[
-          { value: "position", label: "Position" },
-          { value: "forecast", label: "Forecast" },
-          { value: "suggestions", label: "Suggestions" },
-          { value: "accounts", label: "Accounts" },
+          { value: "position", label: "Position", icon: "wallet" },
+          { value: "forecast", label: "Forecast", icon: "trend" },
+          { value: "suggestions", label: "Suggestions", icon: "sparkles" },
+          { value: "accounts", label: "Accounts", icon: "bank" },
         ]}
       />
       {tab === "position" ? (
         <DataCard
+          icon="bank"
           title="Accounts"
           subtitle={`Book balances as of ${pos ? fmtDate(pos.as_of) : "—"}`}
           loading={positions.isLoading}
@@ -148,7 +161,7 @@ export function TreasuryScreen(): React.JSX.Element {
                 label: titleCase(a.status),
                 tone: statusTone(a.status),
               }}
-              amount={a.book_balance}
+              amount={formatAmount(a.book_balance, a.currency)}
             />
           ))}
         </DataCard>
@@ -156,19 +169,20 @@ export function TreasuryScreen(): React.JSX.Element {
       {tab === "forecast" ? (
         <>
           <DataCard
+            icon="trend"
             title="Forecast runs"
             loading={runs.isLoading}
             error={runs.error ? { message: queryError(runs.error) } : null}
             onRetry={() => void runs.refetch()}
             empty={{
               title: "No forecasts",
-              body: "Run a forecast from Ask to see the horizon here.",
+              body: "Run a forecast from Copilot to see the horizon here.",
             }}
           >
             {(runs.data ?? []).map((r) => (
               <ListRow
                 key={r.forecast_run_id}
-                icon="treasury"
+                icon={r.stale_sources ? "clock" : "trend"}
                 title={`${titleCase(r.kind)} · ${r.horizon_weeks}w`}
                 subtitle={`as of ${fmtDate(r.as_of)}`}
                 status={
@@ -182,6 +196,7 @@ export function TreasuryScreen(): React.JSX.Element {
           </DataCard>
           {runId ? (
             <DataCard
+              icon="calendar"
               title={`Forecast ${shortId(runId)}`}
               loading={forecast.isLoading}
               error={
@@ -196,10 +211,16 @@ export function TreasuryScreen(): React.JSX.Element {
               {(forecast.data?.lines ?? []).map((l) => (
                 <ListRow
                   key={`${l.week_index}-${l.measure}`}
-                  icon="treasury"
+                  icon={
+                    /out/i.test(l.measure)
+                      ? "money-out"
+                      : /in/i.test(l.measure)
+                        ? "money-in"
+                        : "treasury"
+                  }
                   title={`${fmtDate(l.week_start)} · ${titleCase(l.measure)}`}
                   subtitle={l.currency}
-                  amount={l.amount}
+                  amount={formatAmount(l.amount, l.currency)}
                 />
               ))}
             </DataCard>
@@ -208,6 +229,7 @@ export function TreasuryScreen(): React.JSX.Element {
       ) : null}
       {tab === "suggestions" ? (
         <DataCard
+          icon="sparkles"
           title="Suggestions"
           loading={suggestions.isLoading}
           error={
@@ -231,13 +253,14 @@ export function TreasuryScreen(): React.JSX.Element {
                 label: titleCase(s.status),
                 tone: statusTone(s.status),
               }}
-              amount={s.amount}
+              amount={formatAmount(s.amount, s.currency)}
             />
           ))}
         </DataCard>
       ) : null}
       {tab === "accounts" ? (
         <DataCard
+          icon="bank"
           title="Cash accounts"
           loading={accounts.isLoading}
           error={

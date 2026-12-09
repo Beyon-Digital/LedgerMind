@@ -14,7 +14,8 @@
  * media, tax, settings, and unrelated routes untouched.
  */
 
-import { QueryClient } from "@tanstack/react-query";
+import { toast } from "@finops/ui/primitives";
+import { MutationCache, QueryClient } from "@tanstack/react-query";
 
 import { activeTenantId, onWorkspaceChange } from "./active-workspace";
 
@@ -173,8 +174,23 @@ export const stale = {
   copilotCatalog: 5 * 60_000,
 } as const;
 
+declare module "@tanstack/react-query" {
+  interface Register {
+    mutationMeta: {
+      /** A short sentence confirmed with a toast when the mutation succeeds (ADR-0013). */
+      success?: string;
+    };
+  }
+}
+
 export function createAppQueryClient(): QueryClient {
   return new QueryClient({
+    mutationCache: new MutationCache({
+      onSuccess: (_data, _variables, _context, mutation) => {
+        const message = mutation.meta?.success;
+        if (message) toast.success(message);
+      },
+    }),
     defaultOptions: {
       queries: {
         staleTime: 30_000,
@@ -201,7 +217,10 @@ export function bindWorkspaceCache(client: QueryClient): () => void {
     if (!switched && !sessionEnded) return;
     void client.cancelQueries();
     client.removeQueries({ queryKey: workspaceKeys.all() });
-    if (sessionEnded) client.removeQueries({ queryKey: workspaceKeys.sessionAll() });
+    if (sessionEnded) {
+      client.removeQueries({ queryKey: workspaceKeys.sessionAll() });
+      toast.clear();
+    }
   });
 }
 

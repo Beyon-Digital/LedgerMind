@@ -40,9 +40,9 @@ export function JournalPage(): React.JSX.Element {
       `${j.description} ${j.id} ${j.head_seq}`.toLowerCase().includes(search.trim().toLowerCase()),
   );
   return (
-    <Workbench title="Journal" scope={<BookScopeSelect scope={scope} />}>
+    <Workbench title="Journal entries" scope={<BookScopeSelect scope={scope} />}>
       <TableCard<JournalEntryRow>
-        title="Committed journals"
+        title="Journal entries"
         columns={[
           { label: "Seq", width: "70px", align: "right", render: (j) => `#${j.head_seq}` },
           { label: "Date", width: "110px", render: (j) => fmtDate(j.accounting_date) },
@@ -68,6 +68,7 @@ export function JournalPage(): React.JSX.Element {
         error={scope.error || journals.error ? (scope.error ?? queryError(journals.error)) : null}
         onRetry={() => void journals.refetch()}
         emptyTitle="No journals yet"
+        icon="book"
         footer={
           journals.hasNextPage ? (
             <Button

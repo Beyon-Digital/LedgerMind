@@ -10,14 +10,17 @@
   "exports": {
     ".": "./src/index.ts",
     "./styles.css": "./styles.css",
-    "./spec.css": "./spec.css"
+    "./spec.css": "./spec.css",
+    "./motion.css": "./motion.css"
   },
   "files": [
     "src",
     "styles.css",
-    "spec.css"
+    "spec.css",
+    "motion.css"
   ],
   "scripts": {
+    "gen:motion": "node scripts/generate-springs.mjs",
     "build": "tsc --noEmit",
     "dev": "tsc --noEmit --watch",
     "lint": "eslint \"src/**/*.{ts,tsx}\" --max-warnings=0",

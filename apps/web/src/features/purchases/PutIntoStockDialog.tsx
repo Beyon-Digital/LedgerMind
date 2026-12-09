@@ -45,7 +45,7 @@ export function PutIntoStockDialog({
   onOpenChange,
   onDone,
 }: {
-  receipt: Pick<ReceiptRow, "receipt_id" | "receipt_ref" | "goods_line_count">;
+  receipt: Pick<ReceiptRow, "receipt_id" | "receipt_ref" | "goods_line_count" | "currency">;
   orderLines: readonly PoLineRow[];
   onOpenChange: (open: boolean) => void;
   onDone: (message: string) => void;
@@ -204,12 +204,15 @@ export function PutIntoStockDialog({
         <PreviewPanel
           rows={[
             ...(plan.lines.length > 0
-              ? [{ label: "Into stock", value: money(plan.stockValue) }]
+              ? [{ label: "Into stock", value: money(plan.stockValue, receipt.currency) }]
               : []),
             ...(plan.accrueOnly.length > 0
-              ? [{ label: "Booked to accounts", value: money(plan.otherValue) }]
+              ? [{ label: "Booked to accounts", value: money(plan.otherValue, receipt.currency) }]
               : []),
-            { label: "Total", value: money(add(plan.stockValue, plan.otherValue)) },
+            {
+              label: "Total",
+              value: money(add(plan.stockValue, plan.otherValue), receipt.currency),
+            },
           ]}
         />
       ) : null}

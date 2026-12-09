@@ -14,6 +14,7 @@ export {
 } from "./dialog";
 export { Disclosure, type DisclosureProps } from "./disclosure";
 export { Drawer, DrawerClose, DrawerContent, type DrawerContentProps } from "./drawer";
+export { Sheet, SheetContent, SheetTrigger, type SheetContentProps } from "./sheet";
 export { FilePicker, type FilePickerProps } from "./file-picker";
 export {
   DropdownMenu,
@@ -36,7 +37,22 @@ export {
   type InputProps,
   type TextareaProps,
 } from "./field";
-export { Badge, EmptyState, InlineError, Skeleton } from "./feedback";
+export { Badge, CompletionHero, EmptyState, InlineError, Skeleton } from "./feedback";
+export { CollapsingRow } from "./collapsing-row";
+export {
+  ChoiceTiles,
+  IconChip,
+  IconTile,
+  SectionTitle,
+  TileGrid,
+  type ChoiceOption,
+  type IconChipProps,
+  type IconTileProps,
+} from "./icon-visuals";
+export { SuccessMark } from "./success-mark";
+export { AreaTile, areaClass } from "./area";
+export { Toaster, toast, type ToastAction, type ToastOptions, type ToastTone } from "./toast";
+export { useFlash } from "./use-flash";
 export {
   Popover,
   PopoverAnchor,

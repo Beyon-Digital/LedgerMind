@@ -8,7 +8,7 @@
 
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, X } from "lucide-react";
+import { Plus, X } from "@finops/ui/icons";
 import {
   Button,
   Dialog,
@@ -47,6 +47,7 @@ import {
   type PurchaseOrderPrefill,
 } from "./orderModel";
 import { createPurchaseOrder, purchaseKeys } from "./purchasesApi";
+import { formatAmount } from "@finops/api-client";
 
 const CURRENCIES = [
   "INR",
@@ -118,6 +119,7 @@ export function PurchaseOrderDialog({
   const total = orderTotal(lines);
 
   const save = useMutation({
+    meta: { success: "Purchase order created" },
     mutationFn: () => createPurchaseOrder(toOrderInput(values, bookId as string), key.current),
     onSuccess: async ({ po_id }) => {
       key.current = newAttemptKey("po-create");
@@ -376,7 +378,7 @@ export function PurchaseOrderDialog({
                         <p className="m-0 text-right text-sm text-text-2">
                           Line total{" "}
                           <span className="font-medium tabular-nums text-text">
-                            {formatMoney(amount)}
+                            {formatAmount(formatMoney(amount), effectiveCurrency)}
                           </span>
                         </p>
                       ) : null}
@@ -397,9 +399,8 @@ export function PurchaseOrderDialog({
                 <p className="m-0 text-sm text-text-2">
                   Order total{" "}
                   <span className="text-base font-semibold tabular-nums text-text">
-                    {total ?? "–"}
+                    {total ? formatAmount(total, effectiveCurrency) : "–"}
                   </span>
-                  {effectiveCurrency ? ` ${effectiveCurrency}` : ""}
                 </p>
               </div>
             </section>

@@ -11,7 +11,7 @@ import {
   PackageCheck,
   PackageOpen,
   type LucideIcon,
-} from "lucide-react";
+} from "@finops/ui/icons";
 import { Badge } from "@finops/ui/primitives";
 
 import { lifecycleView, type StatusIcon } from "./orderModel";

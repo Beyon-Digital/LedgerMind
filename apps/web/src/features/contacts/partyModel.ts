@@ -2,6 +2,8 @@
 //! party-item-data): labels, grouping, address formatting and form checks.
 //! No React and no network, so every rule here has a plain unit test.
 
+import type { IconName } from "@finops/icons";
+
 import type {
   DuplicateReason,
   AddressChange,
@@ -20,6 +22,15 @@ export const ADDRESS_KINDS: ReadonlyArray<{ value: AddressKind; label: string }>
   { value: "REMIT_TO", label: "Remit to" },
   { value: "OTHER", label: "Other" },
 ];
+
+/** The picture for each kind of address, on the record and in its editor. */
+export const ADDRESS_ICON: Record<AddressKind, IconName> = {
+  REGISTERED: "workspace",
+  BILLING: "receipt",
+  SHIPPING: "package",
+  REMIT_TO: "bank",
+  OTHER: "home",
+};
 
 export const ROLE_LABEL: Record<PartyRole, string> = {
   CUSTOMER: "Customer",
@@ -61,6 +72,18 @@ export const COUNTRIES: ReadonlyArray<{ value: string; label: string }> = [
   { value: "SG", label: "Singapore" },
   { value: "US", label: "United States" },
 ];
+
+/** Up to two letters that stand for a person or company in its icon chip. */
+export function partyInitials(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  return (
+    words
+      .slice(0, 2)
+      .map((word) => word.charAt(0))
+      .join("")
+      .toUpperCase() || "?"
+  );
+}
 
 export function countryLabel(code: string): string {
   return COUNTRIES.find((c) => c.value === code)?.label ?? code;
@@ -252,27 +275,6 @@ export function creditLimitError(text: string): string | null {
     return "Enter an amount such as 250000 or 250000.50, with at most four decimals.";
   }
   return null;
-}
-
-function group(int: string, indian: boolean): string {
-  if (int.length <= 3) return int;
-  const head = int.slice(0, -3);
-  const tail = int.slice(-3);
-  const size = indian ? 2 : 3;
-  const parts: string[] = [];
-  for (let i = head.length; i > 0; i -= size) parts.unshift(head.slice(Math.max(0, i - size), i));
-  return `${parts.join(",")},${tail}`;
-}
-
-/** "125000.5000" in INR becomes "INR 1,25,000.50". Exact string handling: the
- * digits are only regrouped, never converted to a number. Keeps four decimals
- * only when the last two are not zero. */
-export function formatCreditLimit(text: string, currency: string | null): string {
-  const [int = "0", frac = ""] = text.split(".");
-  const cents = frac.padEnd(4, "0");
-  const shown = cents.slice(2) === "00" ? cents.slice(0, 2) : cents;
-  const amount = `${group(int, currency === "INR")}.${shown}`;
-  return currency ? `${currency} ${amount}` : amount;
 }
 
 /** A sentence for the reasons the server gives when a tax number is refused. */

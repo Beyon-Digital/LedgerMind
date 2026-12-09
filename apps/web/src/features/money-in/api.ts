@@ -472,6 +472,8 @@ export async function draftInvoice(
   tenantId: string,
   bookId: string,
   input: {
+    /** Invoices unless said otherwise; quotes use the same form. */
+    kind?: "INVOICE" | "QUOTE";
     party_id: string;
     currency: string;
     due_date: string | null;
@@ -486,9 +488,12 @@ export async function draftInvoice(
     }[];
   },
   options: CallOptions = {},
+  /** One per open form (and per recorded refusal): a retry replays, while a
+   * later, identical document is a new one. */
+  form = "",
 ): Promise<ExecutionResult> {
   const payload: JsonRecord = {
-    kind: "INVOICE",
+    kind: input.kind ?? "INVOICE",
     party_id: input.party_id,
     book_id: bookId,
     series_id: null,
@@ -515,7 +520,7 @@ export async function draftInvoice(
       source_line_ref: null,
     })),
   };
-  const key = laneKey(`commercial.document.draft:${tenantId}`, payload);
+  const key = laneKey(`commercial.document.draft:${tenantId}${form ? `#${form}` : ""}`, payload);
   return financeV2Api.commandWithRecovery(
     "commercial.document.draft",
     payload,
@@ -618,6 +623,8 @@ export async function issueInvoice(
     issue_date?: string | null;
   },
   options: CallOptions = {},
+  /** Moves only after a recorded refusal, so a retry is judged afresh. */
+  attempt = 0,
 ): Promise<ExecutionResult> {
   const payload: JsonRecord = {
     header_id: input.header_id,
@@ -629,7 +636,10 @@ export async function issueInvoice(
     approval_id: null,
     rate_version_id: null,
   };
-  const key = laneKey(`commercial.document.issue:${tenantId}`, payload);
+  const key = laneKey(
+    `commercial.document.issue:${tenantId}${attempt ? `#${attempt}` : ""}`,
+    payload,
+  );
   return financeV2Api.commandWithRecovery(
     "commercial.document.issue",
     payload,

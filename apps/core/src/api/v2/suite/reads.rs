@@ -209,6 +209,46 @@ pub static READS: &[(&str, &str, &str)] = &[
         "search_accounts",
         "/api/v2/finance/reads/core/search_accounts",
     ),
+    (
+        "banking",
+        "account_summaries",
+        "/api/v2/finance/reads/banking/account_summaries",
+    ),
+    (
+        "banking",
+        "review_queue",
+        "/api/v2/finance/reads/banking/review_queue",
+    ),
+    (
+        "commercial",
+        "list_with_status",
+        "/api/v2/finance/reads/commercial/list_with_status",
+    ),
+    (
+        "commercial",
+        "status_totals",
+        "/api/v2/finance/reads/commercial/status_totals",
+    ),
+    (
+        "reporting",
+        "cash_flow_monthly",
+        "/api/v2/finance/reads/reporting/cash_flow_monthly",
+    ),
+    (
+        "reporting",
+        "income_statement_monthly",
+        "/api/v2/finance/reads/reporting/income_statement_monthly",
+    ),
+    (
+        "settlements",
+        "list_payments",
+        "/api/v2/finance/reads/settlements/list_payments",
+    ),
+    (
+        "core",
+        "search_records",
+        "/api/v2/finance/reads/core/search_records",
+    ),
 ];
 
 /// One read's SQL and the output columns it is ordered by. Kept as named
@@ -240,7 +280,28 @@ SELECT p.party_id::text AS party_id,
          ORDER BY c.is_primary DESC, c.created_at DESC, c.contact_channel_id LIMIT 1) AS phone,
        (SELECT t.identity_value FROM party_tax_identities t
          WHERE t.party_id = p.party_id
-         ORDER BY t.jurisdiction, t.identity_type LIMIT 1) AS tax_id
+         ORDER BY t.jurisdiction, t.identity_type LIMIT 1) AS tax_id,
+       -- What the party owes (receivable) and is owed (payable), per currency,
+       -- including records merged into it. A merged-away party shows none.
+       COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                     'currency', x.currency,
+                     'receivable', x.receivable::text,
+                     'payable', x.payable::text) ORDER BY x.currency)
+                   FROM (SELECT o.currency,
+                                SUM(o.receivable)::numeric(38,4) AS receivable,
+                                SUM(o.payable)::numeric(38,4) AS payable
+                           FROM (SELECT a.currency, a.open_amount AS receivable, 0 AS payable
+                                   FROM ar_open_items a
+                                  WHERE a.entity_id = p.entity_id AND a.lifecycle = 'OPEN'
+                                    AND a.party_id IN (SELECT party_family(p.party_id))
+                                 UNION ALL
+                                 SELECT b.currency, 0, b.open_amount
+                                   FROM ap_open_items b
+                                  WHERE b.entity_id = p.entity_id AND b.lifecycle = 'OPEN'
+                                    AND b.party_id IN (SELECT party_family(p.party_id))) o
+                          WHERE NOT EXISTS (SELECT 1 FROM party_aliases al
+                                             WHERE al.alias_party_id = p.party_id)
+                          GROUP BY o.currency) x), '[]'::jsonb) AS balances
 FROM parties p
 WHERE p.entity_id = $1::uuid
   AND ($2::text IS NULL OR p.status = $2::text)
@@ -359,6 +420,7 @@ WHERE h.entity_id = $1::uuid
        OR p.display_name ILIKE $7::text)
   AND ($8::text IS NULL
        OR (h.created_at, h.header_id) < ($8::timestamptz, $9::uuid))
+ORDER BY h.created_at DESC, h.header_id DESC
 LIMIT $10
 "#,
     order: "created_at DESC, header_id DESC",
@@ -385,6 +447,7 @@ WHERE c.entity_id = $1::uuid
   AND ($3::text IS NULL OR c.item_kind = $3::text)
   AND ($4::text IS NULL OR c.sku ILIKE $4::text OR c.label ILIKE $4::text)
   AND ($5::text IS NULL OR (c.sku, c.catalog_item_id::text) > ($5::text, $6::text))
+ORDER BY c.sku, c.catalog_item_id::text
 LIMIT $7
 "#,
     order: "sku, catalog_item_id",
@@ -399,6 +462,7 @@ FROM bank_import_rows
 WHERE entity_id = $1::uuid AND import_id = $2::uuid
   AND ($3::text IS NULL OR status = $3::text)
   AND ($4::bigint IS NULL OR row_index > $4::bigint)
+ORDER BY row_index
 LIMIT $5
 "#,
     order: "row_index",
@@ -422,6 +486,7 @@ WHERE c.entity_id = $1::uuid
   AND ($2::text IS NULL OR c.lifecycle = $2::text)
   AND ($3::text IS NULL OR c.employee_party_id = $3::uuid)
   AND ($4::text IS NULL OR (c.created_at, c.claim_id) < ($4::timestamptz, $5::uuid))
+ORDER BY c.created_at DESC, c.claim_id DESC
 LIMIT $6
 "#,
     order: "created_at DESC, claim_id DESC",
@@ -443,6 +508,7 @@ WHERE i.entity_id = $1::uuid
   AND ($2::text IS NULL OR i.lifecycle = $2::text)
   AND ($3::text IS NULL OR i.sku ILIKE $3::text OR i.name ILIKE $3::text)
   AND ($4::text IS NULL OR (i.sku, i.item_id::text) > ($4::text, $5::text))
+ORDER BY i.sku, i.item_id::text
 LIMIT $6
 "#,
     order: "sku, item_id",
@@ -1074,6 +1140,7 @@ WHERE j.entity_id = $1::uuid
   AND ($4::text IS NULL OR j.code ILIKE $4::text OR j.name ILIKE $4::text)
   AND ($5::boolean OR j.privacy = 'STANDARD')
   AND ($6::text IS NULL OR (j.code, j.project_id::text) > ($6::text, $7::text))
+ORDER BY j.code, j.project_id::text
 LIMIT $8
 "#,
     order: "code, project_id",
@@ -1087,9 +1154,350 @@ WHERE ($1::text IS NULL OR account_type = $1::text)
   AND ($2::boolean IS FALSE OR is_active)
   AND ($3::text IS NULL OR account_number ILIKE $3::text OR account_name ILIKE $3::text)
   AND ($4::text IS NULL OR (account_number, id::text) > ($4::text, $5::text))
+ORDER BY account_number, id::text
 LIMIT $6
 "#,
     order: "account_number, id",
+};
+
+/// B1: each bank account's book balance (primary books, functional currency;
+/// null for an account in another currency) and its lines awaiting review.
+pub const Q_ACCOUNT_SUMMARIES: ReadSql = ReadSql {
+    name: "account_summaries",
+    sql: r#"
+SELECT a.bank_account_id::text AS bank_account_id, a.display_name,
+       a.currency::text AS currency, a.status,
+       f.funding_account_id::text AS funding_account_id,
+       CASE WHEN f.funding_account_id IS NULL OR a.currency <> e.functional_currency THEN NULL
+            ELSE (SELECT COALESCE(SUM(l.functional_debit - l.functional_credit), 0)::numeric(38,4)::text
+                    FROM book_journal_lines l
+                    JOIN books k ON k.id = l.book_id
+                   WHERE l.account_id = f.funding_account_id
+                     AND k.entity_id = a.entity_id AND k.kind = 'PRIMARY')
+       END AS book_balance,
+       (SELECT COUNT(*) FROM bank_statement_lines s
+         WHERE s.entity_id = a.entity_id AND s.bank_account_id = a.bank_account_id
+           AND s.recon_status = 'QUEUED') AS to_review_count
+FROM bank_accounts a
+JOIN legal_entity_profile e ON e.entity_id = a.entity_id
+CROSS JOIN LATERAL (SELECT CASE WHEN a.posting_role = 'CLEARING'
+                                THEN COALESCE(a.clearing_account_id, a.ledger_account_id)
+                                ELSE COALESCE(a.ledger_account_id, a.clearing_account_id)
+                           END AS funding_account_id) f
+WHERE a.entity_id = $1::uuid
+"#,
+    order: "display_name, bank_account_id",
+};
+/// B2: statement lines awaiting review, whatever session they are in.
+const REVIEW_QUEUE: &str = r#"
+SELECT l.bank_line_id::text AS bank_line_id, l.bank_account_id::text AS bank_account_id,
+       a.display_name AS bank_account_name,
+       l.booking_date::text AS booking_date, l.value_date::text AS value_date,
+       l.amount::text AS amount,
+       CASE l.direction WHEN 'CREDIT' THEN 'IN' ELSE 'OUT' END AS direction,
+       l.currency::text AS currency, l.description, l.reference, l.payee, l.row_version,
+       o.session_id::text AS open_session_id,
+       (SELECT jsonb_build_object(
+                   'match_id', m.match_id, 'session_id', m.session_id,
+                   'label', COALESCE((
+                       SELECT string_agg(
+                                CASE
+                                  WHEN x->>'kind' = 'open_item' AND x->>'id' LIKE 'ar:%' THEN
+                                    'Invoice ' || (SELECT i.document_number FROM ar_open_items i
+                                                    WHERE i.open_item_id = substr(x->>'id', 4)::uuid)
+                                  WHEN x->>'kind' = 'open_item' AND x->>'id' LIKE 'ap:%' THEN
+                                    'Bill ' || (SELECT i.document_number FROM ap_open_items i
+                                                 WHERE i.open_item_id = substr(x->>'id', 4)::uuid)
+                                  WHEN x->>'kind' = 'other.payment_record' THEN
+                                    (SELECT CASE WHEN r.direction = 'IN' THEN 'Payment from '
+                                                 ELSE 'Payment to ' END || q.display_name
+                                       FROM payment_records r
+                                       JOIN parties q ON q.party_id = r.party_id
+                                      WHERE r.payment_id = (x->>'id')::uuid)
+                                END, ', ')
+                         FROM jsonb_array_elements(m.allocations->'allocations') x
+                        WHERE x->>'side' = 'right'), 'Suggested match'))
+          FROM recon_matches m
+          JOIN recon_match_lines ml ON ml.match_id = m.match_id
+         WHERE ml.bank_line_id = l.bank_line_id AND m.session_id = o.session_id
+           -- Offered for one click only when a person confirmed it, or the
+           -- amounts agree one to one. Partial and grouped proposals are
+           -- judged on the reconcile screen, with their figures in view.
+           AND (m.state = 'CONFIRMED' OR (m.state = 'PROPOSED' AND m.rule = 'ONE_TO_ONE'))
+         ORDER BY (m.state = 'CONFIRMED') DESC, m.generated_at DESC, m.match_id
+         LIMIT 1) AS suggestion,
+       -- An entry already in the books for this money, to match instead of
+       -- posting it again.
+       CASE WHEN l.currency = (SELECT e.functional_currency FROM legal_entity_profile e
+                                WHERE e.entity_id = l.entity_id)
+            THEN (SELECT jsonb_build_object(
+                             'journal_id', r.id, 'journal_number', r.head_seq,
+                             'accounting_date', r.accounting_date::text,
+                             -- One-step entries carry an internal key.
+                             'label', btrim(regexp_replace(r.description, 'quick:[0-9a-f]{32}:?', '')))
+                    FROM (/*recorded*/) r
+                   ORDER BY abs(r.accounting_date - l.booking_date), r.head_seq
+                   LIMIT 1)
+       END AS recorded_entry
+FROM bank_statement_lines l
+JOIN bank_accounts a ON a.bank_account_id = l.bank_account_id AND a.entity_id = l.entity_id
+LEFT JOIN recon_sessions o
+       ON o.entity_id = l.entity_id AND o.bank_account_id = l.bank_account_id
+      AND o.status = 'OPEN'
+      AND (l.booking_date BETWEEN o.window_start AND o.window_end
+           OR EXISTS (SELECT 1 FROM recon_session_lines sl
+                       WHERE sl.session_id = o.session_id AND sl.bank_line_id = l.bank_line_id))
+WHERE l.entity_id = $1::uuid AND l.recon_status = 'QUEUED'
+  AND ($2::text IS NULL OR l.bank_account_id = $2::uuid)
+  AND ($3::text IS NULL OR (l.booking_date, l.bank_line_id) < ($3::date, $4::uuid))
+ORDER BY l.booking_date DESC, l.bank_line_id DESC
+LIMIT $5
+"#;
+
+/// B2 with the one definition of "already recorded" the command also uses.
+fn review_queue_sql() -> String {
+    REVIEW_QUEUE.replace(
+        "/*recorded*/",
+        &crate::finance::reconciliation::service::categorized::recorded_candidates_sql(
+            "l.entity_id",
+            "l.bank_account_id",
+            "CASE WHEN a.posting_role = 'CLEARING' \
+                  THEN COALESCE(a.clearing_account_id, a.ledger_account_id) \
+                  ELSE COALESCE(a.ledger_account_id, a.clearing_account_id) END",
+            "CASE WHEN l.direction = 'CREDIT' THEN l.amount ELSE -l.amount END",
+            "l.booking_date",
+        ),
+    )
+}
+
+/// B5: documents with the status a person reads. `$1` entity, `$2` kind,
+/// `$3` party, `$4` search pattern, `$5` the workspace's today. The list, the
+/// totals and record search all select from this one statement.
+const DOC_STATUS: &str = r#"
+SELECT h.header_id::text AS header_id,
+       h.document_kind, h.status, h.document_number, h.temporary_ref,
+       h.party_id::text AS party_id, p.display_name AS party_name,
+       h.currency, h.issue_date::text AS issue_date,
+       COALESCE(i.due_date, h.due_date)::text AS due_date,
+       h.accounting_date::text AS accounting_date,
+       h.net_total::text AS net_total, h.tax_total::text AS tax_total,
+       h.gross_total::text AS gross_total,
+       (SELECT COALESCE(SUM(l.gross_amount), 0)::text
+          FROM commercial_lines_v2 l WHERE l.header_id = h.header_id) AS lines_gross_total,
+       h.memo, h.original_header_id::text AS original_header_id,
+       h.row_version, h.created_at,
+       CASE
+         WHEN h.status = 'VOID' THEN 'VOID'
+         WHEN h.status = 'DRAFT' THEN
+           CASE WHEN b.lifecycle IN ('SUBMITTED','APPROVED') THEN 'AWAITING_APPROVAL'
+                WHEN b.lifecycle IN ('CANCELLED','DUPLICATE') THEN 'VOID'
+                ELSE 'DRAFT' END
+         WHEN i.lifecycle = 'SETTLED'
+              OR (i.lifecycle = 'CLOSED' AND i.close_kind = 'MANUAL' AND i.settled_at IS NOT NULL)
+           THEN 'PAID'
+         WHEN i.lifecycle = 'OPEN' AND i.open_amount > 0 THEN
+           CASE WHEN i.due_date < $5::date THEN 'OVERDUE' ELSE 'AWAITING_PAYMENT' END
+         ELSE 'ISSUED'
+       END AS display_status,
+       CASE WHEN h.status = 'ISSUED' AND (i.lifecycle = 'OPEN' OR i.settled_at IS NOT NULL)
+            THEN i.open_amount::text END AS outstanding_amount,
+       b.bill_id::text AS bill_id
+FROM commercial_headers_v2 h
+LEFT JOIN parties p ON p.party_id = h.party_id
+LEFT JOIN LATERAL (
+    SELECT r.lifecycle, r.close_kind, r.settled_at, r.open_amount, r.due_date
+      FROM ar_open_items r
+     WHERE r.entity_id = h.entity_id AND r.origin_header_id = h.header_id
+    UNION ALL
+    SELECT y.lifecycle, y.close_kind, y.settled_at, y.open_amount, y.due_date
+      FROM ap_open_items y
+     WHERE y.entity_id = h.entity_id AND y.origin_header_id = h.header_id
+    LIMIT 1) i ON TRUE
+LEFT JOIN ap_bills b ON b.entity_id = h.entity_id AND b.header_id = h.header_id
+WHERE h.entity_id = $1::uuid
+  AND ($2::text IS NULL OR h.document_kind = $2::text)
+  AND ($3::text IS NULL OR h.party_id IN (SELECT party_family($3::uuid)))
+  AND ($4::text IS NULL
+       OR h.document_number ILIKE $4::text
+       OR h.temporary_ref ILIKE $4::text
+       OR p.display_name ILIKE $4::text
+       OR b.vendor_reference ILIKE $4::text)
+"#;
+
+/// B5 list: `$6` bucket, `$7`/`$8` cursor, `$9` limit.
+fn list_with_status_sql() -> String {
+    format!(
+        "SELECT d.* FROM ({DOC_STATUS}) d \
+         WHERE ($6::text IS NULL OR d.display_status = $6::text) \
+           AND ($7::text IS NULL OR (d.created_at, d.header_id::uuid) < ($7::timestamptz, $8::uuid)) \
+         ORDER BY d.created_at DESC, d.header_id DESC \
+         LIMIT $9"
+    )
+}
+
+/// B5 totals: outstanding for awaiting payment and overdue; otherwise gross
+/// (a draft's header totals are zero, so its lines' gross).
+fn status_totals_sql() -> String {
+    format!(
+        "SELECT d.currency, d.display_status AS bucket, COUNT(*) AS count, \
+                SUM(CASE WHEN d.display_status IN ('AWAITING_PAYMENT','OVERDUE') \
+                           THEN d.outstanding_amount::numeric \
+                         WHEN d.status = 'DRAFT' THEN d.lines_gross_total::numeric \
+                         ELSE d.gross_total::numeric END)::numeric(38,4)::text AS total \
+         FROM ({DOC_STATUS}) d \
+         GROUP BY d.currency, d.display_status"
+    )
+}
+
+/// B9 documents: at most five per kind.
+fn search_documents_sql() -> String {
+    format!(
+        "SELECT r.document_kind AS kind, r.header_id AS id, \
+                COALESCE(r.document_number, r.temporary_ref) AS title, \
+                r.party_name AS subtitle, \
+                CASE WHEN r.status = 'DRAFT' THEN r.lines_gross_total ELSE r.gross_total END AS amount, \
+                r.currency, r.display_status AS status, r.rank \
+         FROM (SELECT d.*, row_number() OVER ( \
+                          PARTITION BY d.document_kind ORDER BY d.created_at DESC, d.header_id) AS rank \
+                 FROM ({DOC_STATUS}) d \
+                WHERE d.document_kind IN ('INVOICE','BILL','QUOTE','CREDIT_NOTE')) r \
+         WHERE r.rank <= 5"
+    )
+}
+
+pub const Q_SEARCH_CONTACTS: ReadSql = ReadSql {
+    name: "search_records_contacts",
+    sql: r#"
+SELECT 'CONTACT' AS kind, p.party_id::text AS id, p.display_name AS title,
+       NULLIF((SELECT string_agg(initcap(r.role), ', ' ORDER BY r.role) FROM party_roles r
+                WHERE r.party_id = p.party_id AND r.closed_at IS NULL), '') AS subtitle,
+       NULL::text AS amount, NULL::text AS currency, p.status
+FROM parties p
+WHERE p.entity_id = $1::uuid AND p.status = 'ACTIVE'
+  AND (p.display_name ILIKE $2::text OR p.external_ref ILIKE $2::text
+       OR EXISTS (SELECT 1 FROM party_tax_identities t
+                   WHERE t.party_id = p.party_id AND t.identity_value ILIKE $2::text))
+ORDER BY lower(p.display_name), p.party_id
+LIMIT 5
+"#,
+    order: "lower(title), id",
+};
+pub const Q_SEARCH_RECORD_ACCOUNTS: ReadSql = ReadSql {
+    name: "search_records_accounts",
+    sql: r#"
+SELECT 'ACCOUNT' AS kind, id::text AS id, account_name AS title, account_number AS subtitle,
+       NULL::text AS amount, NULL::text AS currency,
+       CASE WHEN is_active THEN 'ACTIVE' ELSE 'INACTIVE' END AS status
+FROM chart_of_accounts
+WHERE is_active AND (account_number ILIKE $1::text OR account_name ILIKE $1::text)
+ORDER BY account_number, id
+LIMIT 5
+"#,
+    order: "subtitle, id",
+};
+
+/// B6: money into and out of the bank and cash accounts (registered bank
+/// accounts and any account a payment moved through), by month, in the books'
+/// functional currency. A transfer between two such accounts is not counted.
+/// `$1` entity, `$2` today, `$3` months.
+pub const Q_CASH_FLOW_MONTHLY: ReadSql = ReadSql {
+    name: "cash_flow_monthly",
+    sql: r#"
+WITH months AS (
+    SELECT to_char(g, 'YYYY-MM') AS month
+      FROM generate_series(
+               date_trunc('month', $2::date::timestamp) - make_interval(months => $3::int - 1),
+               date_trunc('month', $2::date::timestamp),
+               interval '1 month') g),
+cash AS (
+    SELECT CASE WHEN posting_role = 'CLEARING'
+                THEN COALESCE(clearing_account_id, ledger_account_id)
+                ELSE COALESCE(ledger_account_id, clearing_account_id) END AS account_id
+      FROM bank_accounts WHERE entity_id = $1::uuid
+    UNION
+    SELECT funding_account_id FROM payment_records WHERE entity_id = $1::uuid),
+moved AS (
+    SELECT to_char(l.accounting_date, 'YYYY-MM') AS month,
+           l.functional_debit, l.functional_credit
+      FROM book_journal_lines l
+      JOIN books k ON k.id = l.book_id AND k.entity_id = $1::uuid AND k.kind = 'PRIMARY'
+     WHERE l.account_id IN (SELECT account_id FROM cash WHERE account_id IS NOT NULL)
+       AND l.accounting_date >= (date_trunc('month', $2::date::timestamp)
+                                  - make_interval(months => $3::int - 1))::date
+       AND EXISTS (SELECT 1 FROM book_journal_lines o
+                    WHERE o.journal_id = l.journal_id
+                      AND o.account_id NOT IN (SELECT account_id FROM cash
+                                                WHERE account_id IS NOT NULL)))
+SELECT m.month, e.functional_currency::text AS currency,
+       COALESCE(SUM(v.functional_debit), 0)::numeric(38,4)::text AS cash_in,
+       COALESCE(SUM(v.functional_credit), 0)::numeric(38,4)::text AS cash_out,
+       (COALESCE(SUM(v.functional_debit), 0) - COALESCE(SUM(v.functional_credit), 0))::numeric(38,4)::text AS net
+FROM months m
+JOIN legal_entity_profile e ON e.entity_id = $1::uuid
+LEFT JOIN moved v ON v.month = m.month
+GROUP BY m.month, e.functional_currency
+"#,
+    order: "month",
+};
+/// B6: income, expense and profit by month, signed as the income statement is.
+pub const Q_INCOME_STATEMENT_MONTHLY: ReadSql = ReadSql {
+    name: "income_statement_monthly",
+    sql: r#"
+WITH months AS (
+    SELECT to_char(g, 'YYYY-MM') AS month
+      FROM generate_series(
+               date_trunc('month', $2::date::timestamp) - make_interval(months => $3::int - 1),
+               date_trunc('month', $2::date::timestamp),
+               interval '1 month') g),
+activity AS (
+    SELECT to_char(l.accounting_date, 'YYYY-MM') AS month, c.account_type,
+           l.functional_debit, l.functional_credit
+      FROM book_journal_lines l
+      JOIN books k ON k.id = l.book_id AND k.entity_id = $1::uuid AND k.kind = 'PRIMARY'
+      JOIN chart_of_accounts c ON c.id = l.account_id
+     WHERE c.account_type IN ('REVENUE','EXPENSE')),
+totals AS (
+    SELECT m.month,
+           COALESCE(SUM(a.functional_credit - a.functional_debit)
+                      FILTER (WHERE a.account_type = 'REVENUE'), 0) AS income,
+           COALESCE(SUM(a.functional_debit - a.functional_credit)
+                      FILTER (WHERE a.account_type = 'EXPENSE'), 0) AS expense
+      FROM months m
+      LEFT JOIN activity a ON a.month = m.month
+     GROUP BY m.month)
+SELECT t.month, e.functional_currency::text AS currency,
+       t.income::numeric(38,4)::text AS income,
+       t.expense::numeric(38,4)::text AS expense,
+       (t.income - t.expense)::numeric(38,4)::text AS net_profit
+FROM totals t
+JOIN legal_entity_profile e ON e.entity_id = $1::uuid
+"#,
+    order: "month",
+};
+/// B7: customer receipts and vendor payments.
+pub const Q_LIST_PAYMENTS: ReadSql = ReadSql {
+    name: "list_payments",
+    sql: r#"
+SELECT r.payment_id::text AS payment_id,
+       CASE r.kind WHEN 'RECEIPT' THEN 'RECEIVED' ELSE 'MADE' END AS direction,
+       r.accounting_date::text AS payment_date,
+       r.party_id::text AS party_id, p.display_name AS party_name,
+       r.amount::text AS amount, r.currency, r.channel AS method,
+       CASE WHEN r.source_ref LIKE 'quick:%' THEN NULLIF(substr(r.source_ref, 40), '')
+            ELSE r.source_ref END AS reference,
+       r.lifecycle AS status
+FROM payment_records r
+JOIN parties p ON p.party_id = r.party_id
+WHERE r.entity_id = $1::uuid
+  AND r.kind IN ('RECEIPT','PAYMENT')
+  AND ($2::text IS NULL OR r.kind = $2::text)
+  AND ($3::text IS NULL OR r.party_id IN (SELECT party_family($3::uuid)))
+  AND ($4::text IS NULL OR p.display_name ILIKE $4::text OR r.source_ref ILIKE $4::text)
+  AND ($5::text IS NULL OR (r.accounting_date, r.payment_id) < ($5::date, $6::uuid))
+ORDER BY r.accounting_date DESC, r.payment_id DESC
+LIMIT $7
+"#,
+    order: "payment_date DESC, payment_id DESC",
 };
 
 // ---------------------------------------------------------------------------
@@ -1760,14 +2168,11 @@ async fn list_staged_rows(
                 &["PARSED", "MALFORMED", "COMMITTED", "DUPLICATE"],
             )?;
             let limit = r.limit(100)?;
-            let after = r.cursor()?;
-            let after_index: Option<i64> = match after {
-                None => None,
-                Some(c) => Some(
-                    c.parse::<i64>()
-                        .map_err(|_| ApiErr::invalid_field("cursor", "invalid"))?,
-                ),
-            };
+            // The cursor is the one `finish` made, not a bare row number.
+            let after_index = decode_cursor(r.cursor()?, 1)?
+                .map(|parts| parts[0].parse::<i64>())
+                .transpose()
+                .map_err(|_| ApiErr::invalid_field("cursor", "invalid"))?;
             let items = rows(
                 tx,
                 Q_LIST_STAGED_ROWS.sql,
@@ -2824,6 +3229,330 @@ async fn search_accounts(
     .await
 }
 
+// ---------------------------------------------------------------------------
+// standard layout (spec `standard-layout`, B1-B9)
+// ---------------------------------------------------------------------------
+
+/// The workspace's today, in its accounting time zone.
+async fn workspace_today(r: &ReadCtx<'_>, tx: &DatabaseTransaction) -> Result<String, ApiErr> {
+    let clock = crate::finance::reporting::coming_up::clock(tx, r.ctx)
+        .await
+        .map_err(ApiErr::from)?;
+    Ok(clock.today.to_string())
+}
+
+/// `banking/account_summaries`.
+async fn account_summaries(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, BANK_READ)?;
+            let items = rows(
+                tx,
+                Q_ACCOUNT_SUMMARIES.sql,
+                Q_ACCOUNT_SUMMARIES.order,
+                vec![s(r.entity().to_string())],
+            )
+            .await?;
+            Ok(json!({ "items": items }))
+        })
+    })
+    .await
+}
+
+/// `banking/review_queue` — lines awaiting review, newest first.
+async fn review_queue(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, BANK_READ)?;
+            let account = uuid_text(r.q_uuid("bank_account_id")?);
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let mut params = vec![s(r.entity().to_string()), opt(account)];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(
+                tx,
+                &review_queue_sql(),
+                "booking_date DESC, bank_line_id DESC",
+                params,
+            )
+            .await?;
+            Ok(finish(items, limit, &["booking_date", "bank_line_id"]))
+        })
+    })
+    .await
+}
+
+const DOCUMENT_KINDS: &[&str] = &["INVOICE", "BILL", "QUOTE", "CREDIT_NOTE", "DEBIT_NOTE"];
+const DISPLAY_STATUSES: &[&str] = &[
+    "DRAFT",
+    "AWAITING_APPROVAL",
+    "AWAITING_PAYMENT",
+    "OVERDUE",
+    "PAID",
+    "VOID",
+    "ISSUED",
+];
+
+/// `commercial/list_with_status`.
+async fn list_with_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, DOC_READ)?;
+            let kind = one_of(r.q_string("kind")?, "kind", DOCUMENT_KINDS)?;
+            let bucket = one_of(r.q_string("bucket")?, "bucket", DISPLAY_STATUSES)?;
+            let party = uuid_text(r.q_uuid("party_id")?);
+            let pattern = like(r.q_string("q")?);
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let today = workspace_today(r, tx).await?;
+            let mut params = vec![
+                s(r.entity().to_string()),
+                opt(kind),
+                opt(party),
+                opt(pattern),
+                s(today),
+                opt(bucket),
+            ];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(
+                tx,
+                &list_with_status_sql(),
+                "created_at DESC, header_id DESC",
+                params,
+            )
+            .await?;
+            Ok(finish(items, limit, &["created_at", "header_id"]))
+        })
+    })
+    .await
+}
+
+/// `commercial/status_totals` — count and total per currency and status.
+async fn status_totals(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, DOC_READ)?;
+            let kind = one_of(r.q_string("kind")?, "kind", DOCUMENT_KINDS)?
+                .ok_or_else(|| ApiErr::invalid_field("kind", "required"))?;
+            let today = workspace_today(r, tx).await?;
+            let items = rows(
+                tx,
+                &status_totals_sql(),
+                "currency, bucket",
+                vec![
+                    s(r.entity().to_string()),
+                    s(kind),
+                    opt(None),
+                    opt(None),
+                    s(today),
+                ],
+            )
+            .await?;
+            Ok(json!({ "items": items }))
+        })
+    })
+    .await
+}
+
+fn months_param(raw: Option<i64>) -> Result<i64, ApiErr> {
+    match raw.unwrap_or(6) {
+        months @ 1..=24 => Ok(months),
+        _ => Err(ApiErr::invalid_field("months", "range_1_24")),
+    }
+}
+
+/// `reporting/cash_flow_monthly`.
+async fn cash_flow_monthly(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, &[cap::REPORT_EXPORT])?;
+            let months = months_param(r.q_i64("months")?)?;
+            let today = workspace_today(r, tx).await?;
+            let items = rows(
+                tx,
+                Q_CASH_FLOW_MONTHLY.sql,
+                Q_CASH_FLOW_MONTHLY.order,
+                vec![
+                    s(r.entity().to_string()),
+                    s(today),
+                    DbValue::BigInt(Some(months)),
+                ],
+            )
+            .await?;
+            Ok(json!({ "items": items }))
+        })
+    })
+    .await
+}
+
+/// `reporting/income_statement_monthly`.
+async fn income_statement_monthly(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, &[cap::REPORT_EXPORT])?;
+            let months = months_param(r.q_i64("months")?)?;
+            let today = workspace_today(r, tx).await?;
+            let items = rows(
+                tx,
+                Q_INCOME_STATEMENT_MONTHLY.sql,
+                Q_INCOME_STATEMENT_MONTHLY.order,
+                vec![
+                    s(r.entity().to_string()),
+                    s(today),
+                    DbValue::BigInt(Some(months)),
+                ],
+            )
+            .await?;
+            Ok(json!({ "items": items }))
+        })
+    })
+    .await
+}
+
+/// `settlements/list_payments` — payments received and made, newest first.
+async fn list_payments(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(
+                r,
+                &[
+                    cap::PARTY_READ,
+                    cap::PAYMENT_RECORD,
+                    cap::REPORT_EXPORT,
+                    cap::AUDIT_READ,
+                ],
+            )?;
+            let kind =
+                one_of(r.q_string("direction")?, "direction", &["RECEIVED", "MADE"])?.map(|d| {
+                    if d == "RECEIVED" {
+                        "RECEIPT"
+                    } else {
+                        "PAYMENT"
+                    }
+                    .to_string()
+                });
+            let party = uuid_text(r.q_uuid("party_id")?);
+            let pattern = like(r.q_string("q")?);
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let mut params = vec![
+                s(r.entity().to_string()),
+                opt(kind),
+                opt(party),
+                opt(pattern),
+            ];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, Q_LIST_PAYMENTS.sql, Q_LIST_PAYMENTS.order, params).await?;
+            Ok(finish(items, limit, &["payment_date", "payment_id"]))
+        })
+    })
+    .await
+}
+
+const ACCOUNT_SEARCH_READ: &[&str] = &[
+    cap::PARTY_READ,
+    cap::JOURNAL_POST,
+    cap::REPORT_EXPORT,
+    cap::INVOICE_DRAFT,
+    cap::BILL_DRAFT,
+    cap::BANK_IMPORT,
+];
+
+/// `core/search_records` — documents, contacts and accounts matching `q`, at
+/// most five of each kind, only the kinds the caller may read.
+async fn search_records(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            let may = |caps: &[&str]| caps.iter().any(|c| r.ctx.has_capability(c));
+            let (documents, contacts, accounts) =
+                (may(DOC_READ), may(PARTY_READ), may(ACCOUNT_SEARCH_READ));
+            if !(documents || contacts || accounts) {
+                need_any(r, DOC_READ)?;
+            }
+            let Some(pattern) = like(r.q_string("q")?) else {
+                return Ok(json!({ "items": [] }));
+            };
+            let mut items = Vec::new();
+            if documents {
+                let today = workspace_today(r, tx).await?;
+                let found = rows(
+                    tx,
+                    &search_documents_sql(),
+                    "kind, rank",
+                    vec![
+                        s(r.entity().to_string()),
+                        opt(None),
+                        opt(None),
+                        s(pattern.clone()),
+                        s(today),
+                    ],
+                )
+                .await?;
+                items.extend(found.into_iter().map(|mut row| {
+                    if let Some(map) = row.as_object_mut() {
+                        map.remove("rank");
+                    }
+                    row
+                }));
+            }
+            if contacts {
+                let params = vec![s(r.entity().to_string()), s(pattern.clone())];
+                items.extend(
+                    rows(tx, Q_SEARCH_CONTACTS.sql, Q_SEARCH_CONTACTS.order, params).await?,
+                );
+            }
+            if accounts {
+                items.extend(
+                    rows(
+                        tx,
+                        Q_SEARCH_RECORD_ACCOUNTS.sql,
+                        Q_SEARCH_RECORD_ACCOUNTS.order,
+                        vec![s(pattern)],
+                    )
+                    .await?,
+                );
+            }
+            Ok(json!({ "items": items }))
+        })
+    })
+    .await
+}
+
 /// Every query this module runs, including the two bank-account reads that
 /// share a column list (`sql` for those is built here, as the handlers do).
 pub fn all_queries() -> Vec<(String, String, String)> {
@@ -2856,6 +3585,12 @@ pub fn all_queries() -> Vec<(String, String, String)> {
         &Q_INVOICE_FULFILMENT_LINES,
         &Q_LIST_PROJECTS,
         &Q_SEARCH_ACCOUNTS,
+        &Q_ACCOUNT_SUMMARIES,
+        &Q_SEARCH_CONTACTS,
+        &Q_SEARCH_RECORD_ACCOUNTS,
+        &Q_CASH_FLOW_MONTHLY,
+        &Q_INCOME_STATEMENT_MONTHLY,
+        &Q_LIST_PAYMENTS,
     ]
     .iter()
     .map(|q| (q.name.to_string(), q.sql.to_string(), q.order.to_string()))
@@ -2865,6 +3600,26 @@ pub fn all_queries() -> Vec<(String, String, String)> {
             .iter()
             .map(|(n, q, o)| (n.to_string(), q.to_string(), o.to_string())),
     );
+    for (name, sql, order) in [
+        (
+            "review_queue",
+            review_queue_sql(),
+            "booking_date DESC, bank_line_id DESC",
+        ),
+        (
+            "list_with_status",
+            list_with_status_sql(),
+            "created_at DESC, header_id DESC",
+        ),
+        ("status_totals", status_totals_sql(), "currency, bucket"),
+        (
+            "search_records_documents",
+            search_documents_sql(),
+            "kind, rank",
+        ),
+    ] {
+        out.push((name.into(), sql, order.into()));
+    }
     out.push((
         "list_accounts".into(),
         format!("{BANK_ACCOUNT_COLUMNS} WHERE entity_id = $1::uuid AND ($2::text IS NULL OR status = $2::text)"),
@@ -3006,11 +3761,62 @@ pub fn router() -> Router<AppState> {
             "/api/v2/finance/reads/core/search_accounts",
             get(search_accounts),
         )
+        .route(
+            "/api/v2/finance/reads/banking/account_summaries",
+            get(account_summaries),
+        )
+        .route(
+            "/api/v2/finance/reads/banking/review_queue",
+            get(review_queue),
+        )
+        .route(
+            "/api/v2/finance/reads/commercial/list_with_status",
+            get(list_with_status),
+        )
+        .route(
+            "/api/v2/finance/reads/commercial/status_totals",
+            get(status_totals),
+        )
+        .route(
+            "/api/v2/finance/reads/reporting/cash_flow_monthly",
+            get(cash_flow_monthly),
+        )
+        .route(
+            "/api/v2/finance/reads/reporting/income_statement_monthly",
+            get(income_statement_monthly),
+        )
+        .route(
+            "/api/v2/finance/reads/settlements/list_payments",
+            get(list_payments),
+        )
+        .route(
+            "/api/v2/finance/reads/core/search_records",
+            get(search_records),
+        )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `rows` orders OUTSIDE the statement, so a `LIMIT` without its own
+    /// `ORDER BY` would cut an arbitrary page and the cursor would skip rows.
+    #[test]
+    fn every_limited_query_orders_before_it_limits() {
+        for (name, sql, _) in all_queries() {
+            let Some((before, limit)) = sql.trim_end().rsplit_once("LIMIT $") else {
+                continue;
+            };
+            if !limit.chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            let last = before.trim_end().rsplit('\n').next().unwrap_or_default();
+            assert!(
+                last.contains("ORDER BY"),
+                "{name}: LIMIT without ORDER BY before it"
+            );
+        }
+    }
 
     /// The order-line read runs its invoiced-quantity lateral once per line. The
     /// only index on `source_line_ref` is partial (`LIKE 'sales-line:%'`), and the

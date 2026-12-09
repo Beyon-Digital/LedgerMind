@@ -14,6 +14,7 @@ import {
   Text,
   TextField,
 } from "@finops/ui";
+import { Button as ActionButton, CompletionHero } from "@finops/ui/primitives";
 import { commandIdempotencyKey, financeV2Api } from "@finops/api-client";
 import {
   authConfigured,
@@ -159,9 +160,9 @@ export function SignInGate(): React.JSX.Element {
             {connectionError}
           </Notice>
         ) : null}
-        <Button
-          loading={connecting}
-          disabled={connecting}
+        <ActionButton
+          variant="primary"
+          pending={connecting}
           onClick={() => {
             setConnecting(true);
             setConnectionError(null);
@@ -175,8 +176,8 @@ export function SignInGate(): React.JSX.Element {
               });
           }}
         >
-          {connecting ? "Connecting…" : "Retry connection"}
-        </Button>
+          Retry connection
+        </ActionButton>
       </AuthFrame>
     );
   }
@@ -340,14 +341,9 @@ export function SignInPage(): React.JSX.Element {
               {error}
             </Notice>
           ) : null}
-          <Button
-            type="submit"
-            variant="secondary"
-            loading={sending}
-            disabled={sending || signIn.busy}
-          >
-            {sending ? "Opening preview…" : "Continue to development preview"}
-          </Button>
+          <ActionButton type="submit" variant="secondary" pending={sending} disabled={signIn.busy}>
+            Continue to development preview
+          </ActionButton>
         </form>
       ) : null}
       <OverviewLink />
@@ -387,7 +383,7 @@ export function VerifyCodePage(): React.JSX.Element {
       const { token } = await verifyEmailCode(email, code.trim());
       acceptToken(token);
       sessionStorage.removeItem(PENDING_EMAIL_KEY);
-      navigate(consumeAuthReturnPath("/app/ask"));
+      navigate(consumeAuthReturnPath("/app/home"));
     } catch (cause) {
       setError(
         cause instanceof EmailAuthUnavailable
@@ -426,9 +422,9 @@ export function VerifyCodePage(): React.JSX.Element {
               {error}
             </Notice>
           ) : null}
-          <Button type="submit" loading={busy} disabled={busy || code.length !== 6}>
-            {busy ? "Opening workspace…" : "Open development workspace"}
-          </Button>
+          <ActionButton type="submit" variant="primary" pending={busy} disabled={code.length !== 6}>
+            Open development workspace
+          </ActionButton>
         </form>
       ) : demoAvailable === false ? (
         <Notice tone="warning" title="Preview sign-in is unavailable">
@@ -688,15 +684,20 @@ export function Onboarding(): React.JSX.Element {
                 {error}
               </Notice>
             ) : null}
-            <Button type="submit" loading={busy} disabled={busy || name.trim().length === 0}>
-              {busy ? "Creating workspace…" : "Create workspace"}
-            </Button>
+            <ActionButton
+              type="submit"
+              variant="primary"
+              pending={busy}
+              disabled={name.trim().length === 0}
+            >
+              Create workspace
+            </ActionButton>
             {hasWorkspace ? (
               <Button
                 type="button"
                 variant="ghost"
                 disabled={busy}
-                onClick={() => navigate("/app/ask")}
+                onClick={() => navigate("/app/home")}
               >
                 Cancel
               </Button>
@@ -735,18 +736,16 @@ export function WelcomePage(): React.JSX.Element {
         elevation="lg"
         className="lm-gate-card lm-welcome-card"
       >
-        <LogoMark />
-        <div>
-          <Text as="h1" variant="title" color="primary">
-            Your workspace is ready.
-          </Text>
-          {workspaceName ? (
-            <Text variant="body" color="secondary" style={{ display: "block", marginTop: 8 }}>
-              {workspaceName}
-            </Text>
-          ) : null}
-        </div>
-        <Button onClick={() => navigate("/app/ask")}>Open Copilot</Button>
+        <CompletionHero
+          as="h1"
+          title="Your workspace is ready"
+          detail={workspaceName ?? undefined}
+          primary={
+            <ActionButton variant="primary" onClick={() => navigate("/app/home")}>
+              Go to Home
+            </ActionButton>
+          }
+        />
       </Surface>
     </main>
   );
@@ -862,7 +861,7 @@ export function Marketing(): React.JSX.Element {
           },
           {
             icon: "document" as const,
-            title: "Keep the evidence close",
+            title: "Keep documents close",
             copy: "Upload a document, review its details, and follow it through to the books.",
           },
           {

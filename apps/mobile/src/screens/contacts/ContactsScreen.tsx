@@ -1,21 +1,23 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Alert } from "react-native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import {
   Button,
   DataCard,
   FormField,
   ListRow,
+  Notice,
   NText,
   TextField,
   useTheme,
 } from "@finops/ui-native";
 
 import { accountingApi, type Contact } from "../../lib/api";
+import { duplicateReasons, findPartyDuplicates } from "../../lib/contacts";
 import { activeTenantId } from "../../lib/workspace";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
-import { AskCopilotButton } from "../../components/ask-copilot-button";
 import { ScreenShell } from "../../components/shell";
 import { Sheet } from "../../components/sheet";
 
@@ -43,6 +45,24 @@ function ContactEditor({
   const [notes, setNotes] = useState(editing?.notes ?? "");
   const [error, setError] = useState("");
   const queryClient = useQueryClient();
+  const router = useRouter();
+  const tenant = useActiveTenant();
+  // Look for similar records once typing pauses: a heads-up, never a block.
+  const [probe, setProbe] = useState({ name: "", email: "" });
+  const typedEmail = (email ?? "").trim();
+  const typedName = name.trim();
+  useEffect(() => {
+    const timer = setTimeout(
+      () => setProbe({ name: typedName, email: typedEmail }),
+      300,
+    );
+    return () => clearTimeout(timer);
+  }, [typedName, typedEmail]);
+  const similar = useQuery({
+    queryKey: [...workspaceKeys.contacts(tenant), "similar", probe],
+    enabled: !editing && (probe.name.length >= 2 || probe.email.includes("@")),
+    queryFn: ({ signal }) => findPartyDuplicates(probe, { signal }),
+  });
   const save = useMutation({
     mutationFn: () =>
       editing
@@ -92,14 +112,6 @@ function ContactEditor({
         </>
       }
     >
-      <AskCopilotButton
-        record={
-          editing?.party_id
-            ? { kind: "party", id: editing.party_id, label: editing.name }
-            : null
-        }
-        beforeOpen={onClose}
-      />
       <FormField label="Name">
         <TextField
           value={name}
@@ -132,6 +144,27 @@ function ContactEditor({
           placeholder="Payment terms, context…"
         />
       </FormField>
+      {similar.data?.length ? (
+        <>
+          <Notice tone="warning">Similar records already exist.</Notice>
+          {similar.data.map((match) => (
+            <ListRow
+              key={match.party_id}
+              title={match.display_name}
+              subtitle={[
+                duplicateReasons(match.reasons),
+                match.status === "INACTIVE" ? "Inactive" : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+              onPress={() => {
+                onClose();
+                router.push(`/contacts/${match.party_id}` as never);
+              }}
+            />
+          ))}
+        </>
+      ) : null}
       {error ? (
         <NText variant="small" color={colors.dangerDefault}>
           {error}
@@ -145,18 +178,19 @@ export function ContactsScreen({
   kind,
   title,
   plural,
-  description,
 }: {
   kind: "CUSTOMER" | "VENDOR";
   title: string;
   plural: string;
-  description: string;
 }): React.JSX.Element {
   const { colors } = useTheme();
   const tenant = useActiveTenant();
+  const router = useRouter();
+  // "+ New" lands here with `?new=1` to open the form straight away.
+  const params = useLocalSearchParams<{ new?: string }>();
   const [editor, setEditor] = useState<EditorState>({
     contact: null,
-    open: false,
+    open: params?.new === "1",
   });
   const [search, setSearch] = useState("");
   const contacts = useQuery({
@@ -191,17 +225,18 @@ export function ContactsScreen({
   );
 
   return (
-    <ScreenShell title={title}>
-      <Button
-        icon="plus"
-        onPress={() => setEditor({ contact: null, open: true })}
-        block
-      >
-        New {plural.slice(0, -1).toLowerCase()}
-      </Button>
+    <ScreenShell
+      route={kind === "VENDOR" ? "/purchases/vendors" : "/sales/customers"}
+      title={title}
+      headerAction={{
+        icon: "plus",
+        label: `New ${plural.slice(0, -1).toLowerCase()}`,
+        onPress: () => setEditor({ contact: null, open: true }),
+      }}
+    >
       <DataCard
+        icon={kind === "VENDOR" ? "vendors" : "customers"}
         title={plural}
-        subtitle={description}
         loading={contacts.isLoading}
         error={contacts.error ? { message: queryError(contacts.error) } : null}
         onRetry={() => void contacts.refetch()}
@@ -212,7 +247,14 @@ export function ContactsScreen({
         }}
         empty={{
           title: `No ${plural.toLowerCase()} yet`,
-          body: `Add your first ${plural.slice(0, -1).toLowerCase()} to keep their details beside the ledger.`,
+          action: (
+            <Button
+              variant="secondary"
+              onPress={() => setEditor({ contact: null, open: true })}
+            >
+              {`New ${plural.slice(0, -1).toLowerCase()}`}
+            </Button>
+          ),
         }}
       >
         {rows.map((contact) => (
@@ -225,7 +267,13 @@ export function ContactsScreen({
               label: contact.is_active ? "Active" : "Inactive",
               tone: contact.is_active ? "success" : "neutral",
             }}
-            onPress={() => setEditor({ contact, open: true })}
+            // A contact's record opens; one never made a party can only be
+            // edited in place.
+            onPress={() =>
+              contact.party_id != null
+                ? router.push(`/contacts/${contact.party_id}` as never)
+                : setEditor({ contact, open: true })
+            }
             trailingBottom={
               contact.is_active && contact.party_id != null ? (
                 <NText

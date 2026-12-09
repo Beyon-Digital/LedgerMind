@@ -30,12 +30,22 @@ static TOOLS: &[&dyn ReachTool] = &[
     &super::tools::RECON_FIND_MATCHES,
     &super::tools::CLOSE_CHECK_READINESS,
     &super::tools::PAYABLES_HOLD_PAYMENT,
+    &super::tools::AR_ISSUE_INVOICE,
+    &super::tools::PAYABLES_POST_BILL,
+    &super::tools::PURCHASES_RECORD_EXPENSE,
+    &super::tools::BANK_CATEGORIZE_LINE,
+    &super::tools::PAYMENTS_APPLY,
+    &super::tools::PARTY_UPDATE,
+    &super::tools::CATALOG_UPDATE_ITEM,
 ];
 
 /// Every registered reach tool: draft invoice, draft bill, dispute an open
 /// receivable, save a private note, add a customer or vendor, open a bank
 /// account, raise a sales order, requisition or purchase order, register an
-/// expense claim, and register a drafted bill. None posts or moves money.
+/// expense claim, register a drafted bill, and the everyday actions: issue an
+/// invoice, post an approved bill, record an expense, categorise a bank line,
+/// apply a payment, and edit a contact or an item. None releases or sends money;
+/// the everyday actions can post to the books, always on a person's click.
 pub fn all_tools() -> &'static [&'static dyn ReachTool] {
     TOOLS
 }

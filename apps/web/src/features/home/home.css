@@ -1,0 +1,183 @@
+/* Home's pictures (ADR-0017). Marks differ by lightness, outline or direction as
+ * well as hue, stay inside the design tokens, and every one is named in words
+ * beside it. Marks may grow into place; money never moves. */
+
+.lm-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+}
+
+/* --- Today ring ------------------------------------------------------------ */
+
+.lm-ring {
+  position: relative;
+  display: grid;
+  flex-shrink: 0;
+  width: 96px;
+  height: 96px;
+}
+
+.lm-ring > svg {
+  width: 100%;
+  height: 100%;
+}
+
+.lm-ring-arc {
+  fill: none;
+  stroke: var(--surface-2);
+  stroke-width: 12;
+  stroke-linecap: round;
+}
+
+.lm-ring-arc[data-filled="true"] {
+  stroke: var(--accent);
+  animation: lm-fade var(--motion-spring-lively-dur) var(--motion-ease-out) backwards;
+}
+
+.lm-ring[data-closed="true"] .lm-ring-arc {
+  stroke: var(--success);
+}
+
+.lm-ring-middle {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+/* --- The tiles' small pictures --------------------------------------------- */
+
+.lm-spark-zero {
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 1px;
+}
+
+.lm-spark-bar {
+  position: absolute;
+  right: 0;
+  left: 0;
+  min-height: 2px;
+  animation: lm-grow-y var(--motion-spring-lively-dur) var(--motion-spring-lively) backwards;
+}
+
+.lm-spark-profit {
+  border-radius: 3px 3px 0 0;
+  transform-origin: bottom;
+}
+
+.lm-spark-loss {
+  border-radius: 0 0 3px 3px;
+  transform-origin: top;
+}
+
+.lm-meter {
+  animation: lm-grow-x var(--motion-spring-lively-dur) var(--motion-spring-lively) backwards;
+  transform-origin: left;
+}
+
+/* --- Cash in and out: solid for money in, outlined for money out ----------- */
+
+.lm-cash-in {
+  background: var(--accent);
+}
+
+.lm-cash-out {
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 2px var(--text-3);
+}
+
+.lm-cash-month {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
+}
+
+.lm-cash-month[aria-pressed="true"] {
+  background: var(--surface-2);
+}
+
+.lm-cash-bars {
+  display: flex;
+  width: 100%;
+  height: 160px;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 2px;
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.lm-cash-bar {
+  width: 40%;
+  max-width: 20px;
+  border-radius: 8px 8px 0 0;
+  animation: lm-grow-y var(--motion-spring-lively-dur) var(--motion-spring-lively) backwards;
+  transform-origin: bottom;
+}
+
+/* --- Coming up: days left, and the line the dates hang on ------------------ */
+
+.lm-days {
+  position: relative;
+  display: grid;
+  flex-shrink: 0;
+  width: 56px;
+  height: 56px;
+}
+
+.lm-days svg {
+  width: 100%;
+  height: 100%;
+}
+
+.lm-days circle {
+  fill: none;
+  stroke: var(--surface-2);
+  stroke-width: 5;
+}
+
+.lm-days circle + circle {
+  stroke: var(--accent);
+  stroke-linecap: round;
+}
+
+/* The inset is here, not a utility: spec-guard's unlayered list reset removes
+ * the padding of any flex list. */
+.lm-timeline {
+  border-left: 2px solid var(--border);
+  padding-left: 16px;
+}
+
+/* --- Motion ---------------------------------------------------------------- */
+
+@keyframes lm-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes lm-grow-x {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+@keyframes lm-grow-y {
+  from {
+    transform: scaleY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lm-ring-arc[data-filled="true"],
+  .lm-meter,
+  .lm-spark-bar,
+  .lm-cash-bar {
+    animation: none;
+  }
+}

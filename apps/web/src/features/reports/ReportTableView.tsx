@@ -1,6 +1,7 @@
 //! Renders a {@link ReportTable}: semantic table, row dividers only, right
 //! aligned tabular numerals. Also the loading skeleton that matches it.
 
+import { formatMoney } from "@finops/api-client";
 import { Skeleton } from "@finops/ui/primitives";
 
 import type { ReportRow, ReportTable } from "./model";
@@ -22,7 +23,10 @@ function cellClass(align: "right" | undefined, kind: ReportRow["kind"]): string 
 export function ReportTableView({
   table,
   label,
+  currency = null,
 }: {
+  /** The books' currency, for reports whose rows do not name one. */
+  currency?: string | null;
   table: ReportTable;
   /** Accessible name for the table. */
   label: string;
@@ -70,7 +74,14 @@ export function ReportTableView({
                     key={cellIndex}
                     className={cellClass(table.columns[cellIndex]?.align, row.kind)}
                   >
-                    {cell}
+                    {table.columns[cellIndex]?.money
+                      ? formatMoney(
+                          cell,
+                          table.currencyColumn === undefined
+                            ? currency
+                            : row.cells[table.currencyColumn],
+                        )
+                      : cell}
                   </td>
                 ))}
               </tr>

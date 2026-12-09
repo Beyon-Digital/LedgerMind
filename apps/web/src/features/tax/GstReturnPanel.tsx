@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, Plus, Upload } from "lucide-react";
+import { Download, Plus, Upload } from "@finops/ui/icons";
+import type { IconName } from "@finops/icons";
 import {
   blankGstDraft,
   blankGstRecord,
@@ -11,8 +12,18 @@ import {
   type GstDraft,
   type GstDraftInput,
   type GstRecord,
+  formatMoney,
 } from "@finops/api-client";
-import { Button, Disclosure, FilePicker } from "@finops/ui/primitives";
+import {
+  Button,
+  ChoiceTiles,
+  Disclosure,
+  EmptyState,
+  FilePicker,
+  IconChip,
+  SectionTitle,
+  Skeleton,
+} from "@finops/ui/primitives";
 import { queryError } from "../../lib/ui-hooks";
 import {
   GstTreatmentFields,
@@ -29,6 +40,15 @@ import { accountingApi } from "../../lib/accounting-api";
 import { GmailImport } from "./GmailImport";
 
 const STEPS = ["Add records", "Check questions", "Review totals", "Export"];
+const STEP_ICONS: readonly IconName[] = ["upload", "tasks", "chart", "documents"];
+const RECORD_KINDS = [
+  { value: "PURCHASE", label: "Purchase bill", icon: "money-out" },
+  { value: "SALE", label: "Sales invoice", icon: "money-in" },
+  { value: "PURCHASE_CREDIT", label: "Purchase credit note", icon: "receipt" },
+  { value: "SALE_CREDIT", label: "Sales credit note", icon: "refresh" },
+] as const satisfies ReadonlyArray<{ value: GstRecord["kind"]; label: string; icon: IconName }>;
+const recordIcon = (kind: GstRecord["kind"]): IconName =>
+  RECORD_KINDS.find((entry) => entry.value === kind)?.icon ?? "document";
 const DOCUMENT_TYPES =
   ".pdf,.png,.jpg,.jpeg,.csv,.ofx,.qfx,.xlsx,.docx,.txt,.json,application/json";
 const isRegister = (file: File) => /\.json$/i.test(file.name) || file.type === "application/json";
@@ -43,6 +63,37 @@ function currentMonth(): string {
   return new Date()
     .toLocaleDateString("en-CA", { year: "numeric", month: "2-digit", timeZone: "Asia/Kolkata" })
     .replace(/^(\d{2})\/(\d{4})$/, "$2-$1");
+}
+/** Where this month's return stands. The heading names the step for screen
+ * readers; the row of steps shows the same thing, with a tick on those passed. */
+function Stepper({ step }: { step: number }): React.JSX.Element {
+  return (
+    <>
+      <h2 className="sr-only">
+        Step {step + 1} of {STEPS.length} · {STEPS[step]}
+      </h2>
+      <ol aria-label="Return steps" className="m-0 grid list-none grid-cols-4 gap-2 p-0">
+        {STEPS.map((name, index) => (
+          <li
+            key={name}
+            aria-current={index === step ? "step" : undefined}
+            className={
+              index === step
+                ? "flex flex-col items-center gap-2 border-b-2 border-accent pb-2 text-center text-sm font-semibold text-text md:flex-row md:text-left"
+                : "flex flex-col items-center gap-2 border-b-2 border-border pb-2 text-center text-sm text-text-2 md:flex-row md:text-left"
+            }
+          >
+            <IconChip
+              icon={index < step ? "check" : (STEP_ICONS[index] ?? "tasks")}
+              size="sm"
+              tone={index === step ? "solid" : "muted"}
+            />
+            {name}
+          </li>
+        ))}
+      </ol>
+    </>
+  );
 }
 export function GstReturnPanel({ tenant }: { tenant: string }): React.JSX.Element {
   const [period, setPeriod] = useState(currentMonth);
@@ -218,7 +269,17 @@ function GstEditor({
     if (failure) setError(failure);
     setBusy(false);
   }
-  if (query.isPending) return <p role="status">Loading…</p>;
+  if (query.isPending)
+    return (
+      <div role="status" aria-label="Loading this month" className="flex flex-col gap-4">
+        <Skeleton className="h-6 w-48" />
+        <div className="flex flex-col gap-3">
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-10 w-full" />
+        </div>
+        <Skeleton className="h-11 w-full" />
+      </div>
+    );
   if (query.error)
     return (
       <div className="lm-tax-card" role="alert">
@@ -231,9 +292,7 @@ function GstEditor({
     );
   return (
     <div className="lm-gst-workspace">
-      <h2 className="lm-gst-step">
-        Step {step + 1} of {STEPS.length} · {STEPS[step]}
-      </h2>
+      <Stepper step={step} />
       <fieldset disabled={busy} className="lm-gst-body">
         {step === 0 && (
           <div className="lm-gst-panel">
@@ -300,7 +359,7 @@ function GstEditor({
         {step === 1 && (
           <div className="lm-gst-panel">
             {input.records.length === 0 && (input.advances?.length ?? 0) === 0 && (
-              <p>No documents yet.</p>
+              <EmptyState icon="documents" message="No documents yet." />
             )}
             <GstAdvanceEditor
               advances={input.advances ?? []}
@@ -313,6 +372,7 @@ function GstEditor({
             {input.records.map((r, i) => (
               <details className="lm-gst-record" key={i}>
                 <summary>
+                  <IconChip icon={recordIcon(r.kind)} size="sm" className="mr-2 align-middle" />
                   Document {i + 1} · {r.reviewed ? "Reviewed" : "Needs review"}
                   {r.excluded ? " · Excluded" : ""}
                 </summary>
@@ -325,21 +385,16 @@ function GstEditor({
                     onFields={(patch) => rowEdit(i, patch)}
                   />
                   <div className="lm-gst-form">
+                    <span className="text-sm">Document type</span>
+                    <ChoiceTiles<GstRecord["kind"]>
+                      label="Document type"
+                      value={r.kind}
+                      disabled={busy}
+                      options={RECORD_KINDS}
+                      onChange={(kind) => rowEdit(i, { kind })}
+                      className="grid-cols-2 md:grid-cols-4 lg:grid-cols-4"
+                    />
                     <div className="lm-gst-fields">
-                      <label>
-                        Document type
-                        <select
-                          value={r.kind}
-                          onChange={(e) =>
-                            rowEdit(i, { kind: e.target.value as GstRecord["kind"] })
-                          }
-                        >
-                          <option value="PURCHASE">Purchase bill</option>
-                          <option value="SALE">Sales invoice</option>
-                          <option value="PURCHASE_CREDIT">Purchase credit note</option>
-                          <option value="SALE_CREDIT">Sales credit note</option>
-                        </select>
-                      </label>
                       <label>
                         Invoice number
                         <input
@@ -444,7 +499,9 @@ function GstEditor({
               <Gstr2bImport input={input} onChange={edit} onBusy={setBusy} />
             </Disclosure>
             <StatementReview records={input.records} onBusyChange={setBusy} />
-            <h3>Anything missing?</h3>
+            <SectionTitle as="h3" icon="search">
+              Anything missing?
+            </SectionTitle>
             {(
               [
                 ["registration_confirmed", "I checked the business registration and GSTIN"],
@@ -476,17 +533,22 @@ function GstEditor({
                   <div className="lm-gst-fields">
                     {(
                       [
-                        ["sales", "Sales after credit notes"],
-                        ["purchases", "Purchases after credit notes"],
+                        ["sales", "Sales after credit notes", "money-in"],
+                        ["purchases", "Purchases after credit notes", "money-out"],
                       ] as const
-                    ).map(([kind, label]) => (
+                    ).map(([kind, label, icon]) => (
                       <section key={kind}>
-                        <h4>{label}</h4>
+                        <h4 className="flex items-center gap-2">
+                          <IconChip icon={icon} size="sm" />
+                          {label}
+                        </h4>
                         <dl>
                           {Object.entries(saved.summary[kind]).map(([field, amount]) => (
                             <div key={field}>
                               <dt>{field.replaceAll("_", " ").toUpperCase()}</dt>
-                              <dd>₹{amount}</dd>
+                              <dd className="whitespace-nowrap tabular-nums">
+                                {formatMoney(amount, "INR")}
+                              </dd>
                             </div>
                           ))}
                         </dl>
@@ -570,10 +632,11 @@ function GstEditor({
         )}
         <Button
           variant="secondary"
-          disabled={busy || !input.business_name.trim()}
+          pending={busy}
+          disabled={!input.business_name.trim()}
           onClick={() => void save()}
         >
-          {busy ? "Saving…" : "Save draft"}
+          Save draft
         </Button>
         {step < STEPS.length - 1 && (
           <Button variant="primary" disabled={busy} onClick={() => setStep(step + 1)}>

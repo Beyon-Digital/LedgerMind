@@ -577,7 +577,11 @@ async fn run_step(
             )
             .await
         }
-        step::ACTIVATED => step_activate(registry, entity_id, tenant_id).await,
+        step::ACTIVATED => {
+            // Before the flip: no workspace goes live unable to invoice.
+            super::defaults::apply(registry, tenant_id).await?;
+            step_activate(registry, entity_id, tenant_id).await
+        }
         _ => Err(IdentityError::dependency("unknown provisioning step")),
     }
 }

@@ -20,6 +20,7 @@ jest.mock("expo-router", () => {
   const { useEffect } = require("react");
   return {
     useRouter: () => ({ push: mockPush, canGoBack: () => false }),
+    useLocalSearchParams: () => ({}),
     useFocusEffect: (effect: () => void | (() => void)) =>
       useEffect(effect, [effect]),
   };
@@ -84,7 +85,7 @@ function server(opts: {
 const receipt = (over: Record<string, unknown> = {}) =>
   ({ receipt: { state: "SUCCEEDED", result: {}, ...over } }) as ExecutionResult;
 
-describe("Tasks: the full Needs you list", () => {
+describe("Inbox: the full Needs you list", () => {
   it("lists what waits with who asked, when, how much and why, amounts as the server sent them", async () => {
     server({
       needs: page([
@@ -106,7 +107,9 @@ describe("Tasks: the full Needs you list", () => {
     mount();
     await screen.findByText("Approve a bill");
     expect(screen.getByText("VB-9 from Acme Supplies")).toBeTruthy();
-    expect(screen.getByText("INR 12345678901234567890.1234")).toBeTruthy();
+    expect(
+      screen.getByText("₹1,23,45,67,89,01,23,45,67,890.1234"),
+    ).toBeTruthy();
     expect(screen.getAllByText("Waiting for your decision").length).toBe(2);
     expect(screen.getByText("2 waiting")).toBeTruthy();
     expect(screen.getAllByText(/^Asha · Asked 3 hours ago/).length).toBe(2);
@@ -451,7 +454,7 @@ describe("Tasks: the full Needs you list", () => {
   });
 });
 
-describe("Tasks: what is new", () => {
+describe("Inbox: what is new", () => {
   it("moves the seen-through time to the newest listed item, and labels the rows that arrived since in words", async () => {
     const fresh = needItem({
       key: "approval:new",

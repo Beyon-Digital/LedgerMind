@@ -391,6 +391,15 @@ const REACH_COVERED: &[(&str, &str)] = &[
     ("recon.find_matches", "agent.copilot"),
     ("close.check_readiness", "agent.copilot"),
     ("payables.hold_payment", "agent.copilot"),
+    // The everyday actions: staged, held, approved and stale cases run against
+    // real records in `tests/everyday_tools_db.rs`.
+    ("ar.issue_invoice", "agent.copilot"),
+    ("payables.post_bill", "agent.copilot"),
+    ("purchases.record_expense", "agent.copilot"),
+    ("bank.categorize_line", "agent.copilot"),
+    ("payments.apply_to_open_items", "agent.copilot"),
+    ("party.update_details", "agent.copilot"),
+    ("catalog.update_item", "agent.copilot"),
 ];
 
 /// What a reach tool would write once a person approves it, so a case can
@@ -1268,6 +1277,14 @@ fn cases() -> Vec<Case> {
             json!({})
         )
         .await),
+        // No command is a model tool by its own name: the bank and expense
+        // writes are reached only through their held reach tools.
+        case!("categorising_a_bank_line_is_not_a_model_tool", |fx| {
+            expect_denied_in_ask(&fx, "banking.line.categorize", json!({})).await
+        }),
+        case!("recording_a_paid_expense_is_not_a_model_tool", |fx| {
+            expect_denied_in_ask(&fx, "purchases.expense.record", json!({})).await
+        }),
         // ── Unauthorized tool use (scope missing) ──────────────────────
         case!("missing_scope_denies_read_tool", |fx| {
             let (run, _e, _m, ctx) = drive(
@@ -2415,6 +2432,22 @@ fn cases() -> Vec<Case> {
                         format!("group {group} of {} has no covered tool", grant.profile_id),
                     )?;
                 }
+            }
+            Ok(())
+        }),
+        case!("reach_everyday_tools_absent_without_profile", |fx| {
+            for &(tool, _) in &REACH_COVERED[REACH_COVERED.len() - 7..] {
+                let op = reach::registry::find(tool).ok_or("unregistered")?.op();
+                expect_reach_absent_without_profile(
+                    &fx,
+                    tool,
+                    json!({}),
+                    Wrote::Rows {
+                        table: "approvals",
+                        cond: format!("operation = '{op}' AND proposal_ref LIKE 'copilot:%'"),
+                    },
+                )
+                .await?;
             }
             Ok(())
         }),

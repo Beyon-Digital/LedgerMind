@@ -1,12 +1,12 @@
 import React from "react";
-import { screen, waitFor } from "@testing-library/react-native";
+import { fireEvent, screen, waitFor } from "@testing-library/react-native";
 import { financeV2Api, type InboxState } from "@finops/api-client";
 
 import TabsLayout from "../src/app/(app)/(tabs)/_layout";
 import {
   countLabel,
   isUnseen,
-  tasksTabName,
+  inboxTabName,
 } from "../src/screens/tasks/unseen";
 import { mountScreen, stopQueries } from "../test-support/mount";
 import { hoursFromNow, needItem } from "../test-support/surface-fixtures";
@@ -15,19 +15,33 @@ jest.mock("../src/lib/ui-hooks", () => ({
   useActiveTenant: () => "fixture-tenant",
   queryError: (e: Error) => e.message,
 }));
+const mockPush = jest.fn();
+jest.mock("expo-router", () => ({
+  useRouter: () => ({ push: mockPush, canGoBack: () => false }),
+}));
 jest.mock("expo-router/unstable-native-tabs", () => {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const { Text, View } = require("react-native");
+  // As the native bar behaves: a disabled tab only reports the press.
   const Trigger = ({
     name,
     accessibilityLabel,
+    disabled,
+    listeners,
     children,
   }: {
     name: string;
     accessibilityLabel?: string;
+    disabled?: boolean;
+    listeners?: { tabPress: () => void };
     children: React.ReactNode;
   }) => (
     <View testID={`tab-${name}`} accessibilityLabel={accessibilityLabel}>
+      {listeners ? (
+        <Text onPress={listeners.tabPress}>
+          {`press ${name}${disabled ? " (held)" : ""}`}
+        </Text>
+      ) : null}
       {children}
     </View>
   );
@@ -62,7 +76,7 @@ const inbox = (over: Partial<InboxState>): InboxState => ({
   ...over,
 });
 
-describe("the Tasks tab badge (requirement 9.3)", () => {
+describe("the Inbox tab badge (requirement 9.3)", () => {
   it("carries the number of items that arrived since the person last looked, and says it in the tab's name", async () => {
     jest
       .spyOn(financeV2Api.reads, "inboxState")
@@ -70,11 +84,12 @@ describe("the Tasks tab badge (requirement 9.3)", () => {
     mountScreen(<TabsLayout />);
     expect((await screen.findByTestId("badge")).props.children).toBe("3");
     expect(screen.getByTestId("tab-tasks").props.accessibilityLabel).toBe(
-      "Tasks, 3 new",
+      "Inbox, 3 new",
     );
-    expect(
-      screen.getByTestId("tab-home").props.accessibilityLabel,
-    ).toBeUndefined();
+    // The tabs show no text, so every one is named for screen readers.
+    expect(screen.getByTestId("tab-home").props.accessibilityLabel).toBe(
+      "Home",
+    );
   });
 
   it("shows no badge, and a plain name, when nothing is new, and caps a long count", async () => {
@@ -86,12 +101,12 @@ describe("the Tasks tab badge (requirement 9.3)", () => {
     await waitFor(() => expect(view.client.isFetching()).toBe(0));
     expect(screen.queryByTestId("badge")).toBeNull();
     expect(screen.getByTestId("tab-tasks").props.accessibilityLabel).toBe(
-      "Tasks",
+      "Inbox",
     );
     expect(spy).toHaveBeenCalled();
     expect(countLabel(100)).toBe("99+");
     expect(countLabel(99)).toBe("99");
-    expect(tasksTabName(120)).toBe("Tasks, 120 new");
+    expect(inboxTabName(120)).toBe("Inbox, 120 new");
   });
 
   it("is still a plain tab bar when the count cannot be read", async () => {
@@ -102,6 +117,16 @@ describe("the Tasks tab badge (requirement 9.3)", () => {
     await screen.findByTestId("tab-tasks");
     await waitFor(() => expect(view.client.isFetching()).toBe(0));
     expect(screen.queryByTestId("badge")).toBeNull();
+  });
+});
+
+describe('the "+" tab', () => {
+  it("is held by the native bar and opens the + New sheet", async () => {
+    jest.spyOn(financeV2Api.reads, "inboxState").mockResolvedValue(inbox({}));
+    const view = mountScreen(<TabsLayout />);
+    fireEvent.press(screen.getByText("press new (held)"));
+    expect(mockPush).toHaveBeenCalledWith("/create");
+    await waitFor(() => expect(view.client.isFetching()).toBe(0));
   });
 });
 

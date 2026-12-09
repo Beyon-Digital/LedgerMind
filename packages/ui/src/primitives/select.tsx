@@ -1,4 +1,4 @@
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown } from "../icons";
 import { Select as SelectPrimitive } from "radix-ui";
 import * as React from "react";
 
@@ -48,7 +48,7 @@ export function Select({
         data-slot="select"
         aria-invalid={invalid || undefined}
         className={cn(
-          "flex h-10 w-full items-center justify-between gap-2 rounded-md border bg-surface px-3 text-left text-base text-text",
+          "flex h-10 w-full items-center justify-between gap-2 rounded-control border bg-surface px-4 text-left text-base text-text",
           "data-[placeholder]:text-text-3 disabled:cursor-not-allowed disabled:opacity-50",
           invalid ? "border-danger" : "border-border-strong",
           className,

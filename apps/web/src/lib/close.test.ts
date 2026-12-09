@@ -94,7 +94,7 @@ describe("close pure helpers", () => {
   });
 
   it("maps known check kinds to resolution surfaces and leaves unknown ones blank", () => {
-    expect(resolutionForCheck("BANK_RECONCILIATION")?.href).toBe("/app/money/bank");
+    expect(resolutionForCheck("BANK_RECONCILIATION")?.href).toBe("/app/money/bank?view=reconcile");
     expect(resolutionForCheck("OPEN_WORK_ITEMS")?.href).toBe("/app/tasks");
     expect(resolutionForCheck("SOMETHING_NEW")).toBeNull();
   });

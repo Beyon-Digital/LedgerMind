@@ -1,4 +1,5 @@
 import { Tab, TabList } from "@astryxdesign/core/TabList";
+import { CreditCard, Layers } from "lucide-react";
 
 import { useBreakpoint } from "@/lib/breakpoint";
 import { navigate } from "@/lib/router";
@@ -17,8 +18,8 @@ export function BillingTabs({ current }: { current: "subscriptions" | "plans" })
       hasDivider
       role="tablist"
     >
-      <Tab value="subscriptions" label="Subscriptions" />
-      <Tab value="plans" label="Plans and prices" />
+      <Tab value="subscriptions" label="Subscriptions" icon={<CreditCard aria-hidden="true" />} />
+      <Tab value="plans" label="Plans and prices" icon={<Layers aria-hidden="true" />} />
     </TabList>
   );
 }

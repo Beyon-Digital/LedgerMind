@@ -63,6 +63,13 @@ test('a missing, empty, or wrong-target sidecar cannot pass the build shim', (t)
   writeFileSync(path, '');
   assert.throws(() => verifyInputs(dir, targets['linux-x86_64']), /Missing desktop build input/);
   writeFileSync(path, 'runtime');
+  assert.throws(() => verifyInputs(dir, targets['linux-x86_64']), /ledgermind-agent-node/);
+  mkdirSync(join(dir, 'agent-host'));
+  for (const input of [
+    join(dir, 'binaries', `ledgermind-agent-node-${targets['linux-x86_64']}`),
+    join(dir, 'binaries', `agent-browser-${targets['linux-x86_64']}`),
+    join(dir, 'agent-host', 'agent-host.mjs'),
+  ]) writeFileSync(input, 'agent');
   assert.equal(verifyInputs(dir, targets['linux-x86_64']).sidecar, path);
   assert.throws(() => verifyInputs(dir, targets['windows-x86_64']), /Missing desktop build input/);
 });
@@ -200,4 +207,19 @@ test('PostgreSQL fetch rejects unpinned versions and unsupported targets before 
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, expected);
   }
+});
+
+test('the shell forwards every request the Copilot window sends, and nothing the host does not know', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const shell = readFileSync(join(root, 'apps/desktop/src-tauri/src/agent.rs'), 'utf8');
+  const allowed = [...shell.match(/const FROM_WINDOW: &\[&str\] = &\[([^\]]*)\]/)[1].matchAll(/"(\w+)"/g)].map((m) => m[1]);
+  const ui = join(root, 'apps/desktop/agent-ui');
+  const sent = new Set();
+  for (const file of readdirSync(ui).filter((f) => /\.tsx$/.test(f) && !/\.test\./.test(f))) {
+    for (const m of readFileSync(join(ui, file), 'utf8').matchAll(/\brequest\("(\w+)"/g)) sent.add(m[1]);
+  }
+  assert.ok(sent.size > 10, 'the window sends its requests through request("name")');
+  assert.deepEqual([...sent].filter((name) => !allowed.includes(name)).sort(), [], 'sent by the window but refused by the shell');
+  const host = readFileSync(join(root, 'packages/agent-host/src/protocol.ts'), 'utf8');
+  assert.deepEqual(allowed.filter((name) => !new RegExp(`\\b${name}:`).test(host)).sort(), [], 'allowed by the shell but unknown to the host');
 });

@@ -1,4 +1,4 @@
-import { ChevronRight, CircleAlert, CircleCheck, CircleSlash, LoaderCircle } from "lucide-react";
+import { ChevronRight, CircleAlert, CircleCheck, CircleSlash, LoaderCircle } from "../icons";
 import { Collapsible } from "radix-ui";
 import * as React from "react";
 
@@ -79,16 +79,27 @@ const STATUS_ICON = {
   waiting: CircleAlert,
 } as const;
 
-/** Status icon. Always paired with words: never colour or shape alone. */
+/**
+ * Status icon. Always paired with words: never colour or shape alone. A step
+ * that finishes while you watch settles its check with a light spring
+ * (ADR-0013); rows that load already done stay still.
+ */
 export function TraceIcon({ status }: { status: TraceStatus }) {
   const Glyph = STATUS_ICON[status];
+  const previous = React.useRef(status);
+  const justFinished = status === "done" && previous.current === "running";
+  React.useEffect(() => {
+    previous.current = status;
+  }, [status]);
   return (
     <span data-slot="trace-icon" aria-hidden="true" className="flex size-4 shrink-0">
       <Glyph
+        key={status}
         className={cn(
           "size-4 stroke-icon",
           status === "running" && "motion-spin",
           status === "done" && "text-success",
+          justFinished && "motion-mark-lively",
           status === "error" && "text-danger",
         )}
       />

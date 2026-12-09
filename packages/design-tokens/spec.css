@@ -8,7 +8,11 @@
  *    existing theme switch already sets, so there is ONE toggle point.
  *
  * Native reads the same values from src/palette.ts; a test in apps/mobile
- * compares the two. */
+ * compares the two.
+ *
+ * Motion presets (ADR-0013) are generated into motion.css and imported here. */
+
+@import "./motion.css";
 
 :root {
   --bg: #faf9f7; /* page */

@@ -4,9 +4,17 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Pause, Play } from "lucide-react";
+import { Pause, Play } from "@finops/ui/icons";
 
-import { Badge, Button, InlineError, Skeleton } from "@finops/ui/primitives";
+import type { IconName } from "@finops/icons";
+import {
+  Badge,
+  Button,
+  IconChip,
+  InlineError,
+  SectionTitle,
+  Skeleton,
+} from "@finops/ui/primitives";
 
 import { sessionUserId } from "../../lib/auth-session";
 import { listAutomations, type AutomationRead } from "../../lib/finance";
@@ -25,6 +33,7 @@ import {
   turnOnTrigger,
   type TriggerDef,
   type TriggerFailure,
+  type TriggerKind,
 } from "../../lib/triggers";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 
@@ -33,6 +42,12 @@ const PROBLEM: Record<TriggerFailure, string> = {
   changed:
     "This changed while you were looking, so nothing was applied. The list is up to date; try again.",
   failed: "Could not change this. Nothing was applied, so you can try again.",
+};
+
+const TRIGGER_ICONS: Record<TriggerKind, IconName> = {
+  DOCUMENT_REGISTERED: "upload",
+  BANK_IMPORT_COMMITTED: "bank",
+  DAILY_SWEEP: "calendar",
 };
 
 type Change = { def: TriggerDef; rows: readonly AutomationRead[]; to: "on" | "paused" };
@@ -77,11 +92,9 @@ export function TriggersPanel(): React.JSX.Element {
 
   return (
     <section aria-labelledby="triggers-heading" className="flex flex-col gap-4">
-      <div className="flex flex-col gap-1">
-        <h2 id="triggers-heading" className="text-xl font-semibold text-text">
-          Automatic AI tasks
-        </h2>
-      </div>
+      <SectionTitle id="triggers-heading" icon="automation">
+        Automatic AI tasks
+      </SectionTitle>
 
       <p role="status" className="sr-only">
         {announce}
@@ -111,8 +124,12 @@ export function TriggersPanel(): React.JSX.Element {
             const pending = change.isPending && change.variables?.def.kind === def.kind;
             const person = runsAs(row, me);
             return (
-              <li key={def.kind} className="flex flex-wrap items-start justify-between gap-4 py-4">
-                <div className="flex min-w-0 flex-col gap-1">
+              <li key={def.kind} className="flex flex-wrap items-start gap-3 py-4">
+                <IconChip
+                  icon={TRIGGER_ICONS[def.kind]}
+                  tone={status === "on" ? "accent" : "muted"}
+                />
+                <div className="flex min-w-0 grow basis-1/2 flex-col gap-1">
                   <p className="flex flex-wrap items-center gap-2 text-base font-medium text-text">
                     {def.title}
                     <Badge

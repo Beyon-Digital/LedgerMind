@@ -170,7 +170,7 @@ describe("states of the section", () => {
     const row = screen.getByRole("listitem");
     expect(within(row).getByText("Line 1")).toBeVisible();
     expect(within(row).getByText(/Consulting services/)).toBeVisible();
-    expect(row).toHaveTextContent("GST18 · CGST 9% + SGST 9% · Tax INR 180.0000");
+    expect(row).toHaveTextContent("GST18 · CGST 9% + SGST 9% · Tax ₹180.00");
     expect(within(row).getByText("Set from item and place of supply")).toBeVisible();
     expect(within(row).getByRole("button", { name: "Change tax for line 1" })).toBeVisible();
   });
@@ -227,7 +227,7 @@ describe("states of the section", () => {
     expect(within(rows[0]!).getByText("Chosen by you")).toBeVisible();
     expect(within(rows[0]!).getByText(/Chosen after talking/)).toBeVisible();
     expect(within(rows[1]!).getByText("No tax")).toBeVisible();
-    expect(rows[1]).toHaveTextContent("Tax INR 0.0000");
+    expect(rows[1]).toHaveTextContent("Tax ₹0.00");
     expect(within(rows[1]!).getByText("The supplier does not charge GST.")).toBeVisible();
     expect(within(rows[2]!).getByText("Same as the original document")).toBeVisible();
   });

@@ -17,11 +17,16 @@ import {
 } from "../../lib/workbench";
 import { AskCopilotButton } from "../../components/ask-copilot-button";
 import { ScreenShell } from "../../components/shell";
+import { movementIcon } from "../../lib/row-icons";
+import { ReorderRules } from "./ReorderRules";
+import { useBaseCurrency } from "../../lib/base-currency";
+import { formatAmount } from "@finops/api-client";
 
 /** `screen.inventory-item` — one stock item: its accounts/policy facts,
  * on-hand balances per warehouse, and the movement journal. */
 export function InventoryItemScreen(): React.JSX.Element {
   const tenant = useActiveTenant();
+  const base = useBaseCurrency();
   const { id } = useLocalSearchParams<{ id: string }>();
   const itemId = typeof id === "string" ? id : "";
 
@@ -48,7 +53,7 @@ export function InventoryItemScreen(): React.JSX.Element {
   const it = item.data;
 
   return (
-    <ScreenShell title="Item">
+    <ScreenShell route="/inventory" title="Item">
       <AskCopilotButton
         record={
           it
@@ -61,7 +66,11 @@ export function InventoryItemScreen(): React.JSX.Element {
         }
       />
       {it ? (
-        <CardShell title={it.name} subtitle={it.sku || shortId(it.item_id)}>
+        <CardShell
+          icon="package"
+          title={it.name}
+          subtitle={it.sku || shortId(it.item_id)}
+        >
           <Kv label="Item" value={it.item_id} />
           <Kv label="Base UoM" value={pick(it.base_uom)} />
           <Kv label="Stock policy" value={titleCase(it.stock_policy)} />
@@ -75,6 +84,7 @@ export function InventoryItemScreen(): React.JSX.Element {
         </CardShell>
       ) : null}
       <DataCard
+        icon="inventory"
         title="On hand"
         subtitle="Balances per warehouse."
         loading={item.isLoading || balances.isLoading}
@@ -96,11 +106,17 @@ export function InventoryItemScreen(): React.JSX.Element {
             title={shortId(b.warehouse_id)}
             subtitle={`reserved ${money(b.qty_reserved)} · ${pick(b.location_id)}`}
             amount={b.qty_physical}
-            trailingBottom={<Kv label="Value" value={money(b.value)} />}
+            trailingBottom={
+              <Kv label="Value" value={formatAmount(b.value, base)} />
+            }
           />
         ))}
       </DataCard>
+      {it ? (
+        <ReorderRules itemId={itemId} itemName={it.name} uom={it.base_uom} />
+      ) : null}
       <DataCard
+        icon="refresh"
         title="Movement journal"
         loading={movements.isLoading}
         error={
@@ -115,7 +131,7 @@ export function InventoryItemScreen(): React.JSX.Element {
         {(movements.data?.items ?? []).map((m) => (
           <ListRow
             key={m.movement_id}
-            icon="inventory"
+            icon={movementIcon(m.qty_delta)}
             title={titleCase(m.kind)}
             subtitle={`${fmtDateTime(m.created_at)} · seq ${m.seq}`}
             amount={m.qty_delta}

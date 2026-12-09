@@ -233,7 +233,7 @@ describe("the sales orders list", () => {
     ).toBeInTheDocument();
     expect(within(partial!).getByText("Part delivered")).toBeInTheDocument();
     expect(within(partial!).getByText("2 of 5 lines delivered")).toBeInTheDocument();
-    expect(within(partial!).getByText("239.4568")).toBeInTheDocument();
+    expect(within(partial!).getByText("€239.4568")).toBeInTheDocument();
     expect(within(partial!).getByRole("link")).toHaveAttribute("href", `/app/tools/sales/${SO_A}`);
     expect(document.body.textContent).not.toMatch(/11111111|aaaaaaaa|eeeeeeee/);
   });
@@ -353,13 +353,13 @@ describe("creating a sales order", () => {
     await user.type(line.getByLabelText(/^Unit price/), "19.99");
     await user.type(line.getByLabelText(/^Discount/), "10");
     // The line's own total and the order total.
-    expect(within(dialog).getAllByText("53.9730")).toHaveLength(2);
+    expect(within(dialog).getAllByText("€53.973")).toHaveLength(2);
     await user.click(within(dialog).getByRole("button", { name: "Add line" }));
     const second = within(within(dialog).getByRole("group", { name: "Line 2" }));
     await user.type(second.getByLabelText(/^Unit price/), "0.5");
-    expect(within(dialog).getByText("54.4730")).toBeInTheDocument();
+    expect(within(dialog).getByText("€54.473")).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Remove line 1" }));
-    expect(within(dialog).getAllByText("0.5000")).toHaveLength(2);
+    expect(within(dialog).getAllByText("€0.50")).toHaveLength(2);
   });
 
   it("creates the order with the typed values and opens its page", async () => {

@@ -402,7 +402,7 @@ describe("delivering an invoice", () => {
     expect(sent.key).toMatch(/^inv-deliver-/);
     expect(
       await screen.findByText(
-        "Delivery INV-000042-D2 recorded: 1 line. Cost of goods sold of 20.0000 was posted.",
+        "Delivery INV-000042-D2 recorded: 1 line. Cost of goods sold of 20.00 was posted.",
       ),
     ).toBeInTheDocument();
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -502,7 +502,7 @@ describe("returning goods from an invoice's delivery", () => {
     });
     expect(
       await screen.findByText(
-        "Return INV-000042-R1 recorded: 1 line. Cost of goods sold of 10.0000 was reversed.",
+        "Return INV-000042-R1 recorded: 1 line. Cost of goods sold of 10.00 was reversed.",
       ),
     ).toBeInTheDocument();
   });

@@ -1,4 +1,4 @@
-import { X } from "lucide-react";
+import { X } from "@finops/ui/icons";
 import { Button } from "@finops/ui/primitives";
 
 import { recordKindWords, type RecordRef } from "../../app/copilot-record";
@@ -22,7 +22,7 @@ export function ContextChip({
       role="group"
       aria-label="Record in context"
       data-testid="context-chip"
-      className="flex max-w-full items-center gap-2 self-start rounded-md border border-border bg-surface-2 pl-3 text-sm text-text"
+      className="flex max-w-full items-center gap-2 self-start rounded-control border border-border bg-surface-2 pl-3 text-sm text-text"
     >
       <span className="shrink-0 text-text-2">{recordKindWords(record.kind)}</span>
       <span className="min-w-0 truncate font-medium" title={record.label}>

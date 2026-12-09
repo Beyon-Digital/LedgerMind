@@ -1,8 +1,9 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { taxV2Api, type ExecutionResult, type TaxProfile } from "@finops/api-client";
 import * as preferences from "../../lib/preferences";
+import * as workbench from "../../lib/workbench";
 import {
   clearWorkspace,
   resolveActiveWorkspace,
@@ -49,7 +50,7 @@ function mount() {
       <TaxPage />
     </QueryClientProvider>,
   );
-  fireEvent.click(screen.getByRole("tab", { name: "Your tax setup" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Tax setup" }));
   return view;
 }
 beforeEach(() => {
@@ -70,6 +71,7 @@ beforeEach(() => {
     version: 1,
     updated_at: "2026-10-18T00:00:00+00:00",
   });
+  vi.spyOn(workbench, "listExtensionPacks").mockResolvedValue({ items: [], next_cursor: null });
   vi.spyOn(taxV2Api, "registrations").mockResolvedValue({ registrations: [], can_configure: true });
   vi.spyOn(taxV2Api, "packs").mockResolvedValue({ packs: [], can_configure: true });
   vi.spyOn(taxV2Api, "profile").mockResolvedValue(null);
@@ -97,9 +99,7 @@ afterEach(() => {
 async function fillProfile() {
   await screen.findByRole("heading", { name: "Let's set up your taxes" });
   fireEvent.change(screen.getByRole("combobox", { name: /^Country/ }), { target: { value: "IN" } });
-  fireEvent.change(screen.getByRole("combobox", { name: /^Accounting profile/ }), {
-    target: { value: "COMPANY" },
-  });
+  fireEvent.click(screen.getByRole("radio", { name: "Company" }));
   fireEvent.change(screen.getByLabelText(/Period starts/), { target: { value: "2026-04-01" } });
   fireEvent.change(screen.getByLabelText(/Period ends/), { target: { value: "2027-03-31" } });
   fireEvent.click(screen.getByRole("button", { name: "Find my rules" }));
@@ -150,12 +150,12 @@ describe("tax setup journey", () => {
     mount();
     await screen.findByRole("heading", { name: "Let's set up your taxes" });
     fireEvent.change(screen.getByLabelText(/Period starts/), { target: { value: "2026-04-01" } });
-    fireEvent.change(screen.getByRole("combobox", { name: /^Accounting profile/ }), {
-      target: { value: "PERSONAL" },
-    });
+    fireEvent.click(screen.getByRole("radio", { name: "Personal" }));
+    expect(screen.getByRole("radio", { name: "Personal" })).toBeChecked();
     act(() => selectWorkspace("tenant-b"));
     await waitFor(() => expect(screen.getByLabelText(/Period starts/)).toHaveValue(""));
-    expect(screen.getByRole("combobox", { name: /^Accounting profile/ })).toHaveValue("");
+    const profiles = screen.getByRole("radiogroup", { name: "Accounting profile" });
+    expect(within(profiles).queryByRole("radio", { checked: true })).not.toBeInTheDocument();
     expect(taxV2Api.saveProfile).not.toHaveBeenCalled();
   });
 
@@ -246,18 +246,49 @@ describe("tax input boundaries", () => {
   });
 });
 
+describe("tax setup groups", () => {
+  const group = (name: string) => screen.getByRole("button", { name });
+
+  it("opens only the group that needs something done, each with its state in a line", async () => {
+    vi.mocked(taxV2Api.profile).mockResolvedValue(PROFILE);
+    mount();
+    await screen.findByRole("heading", { name: "Your tax profile" });
+    expect(group("Your tax profile")).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Rules not chosen")).toBeVisible();
+    expect(group("Tax registrations")).toHaveAttribute("aria-expanded", "false");
+    expect(await screen.findByText("None on")).toBeVisible();
+    expect(group("Rule packs")).toHaveAttribute("aria-expanded", "false");
+    expect(await screen.findByText("None installed")).toBeVisible();
+    fireEvent.click(group("Tax registrations"));
+    expect(group("Tax registrations")).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("No tax registrations yet")).toBeVisible();
+  });
+
+  it("opens registrations when rules are chosen but nothing is on", async () => {
+    vi.mocked(taxV2Api.profile).mockResolvedValue({
+      ...PROFILE,
+      plugin_id: "in-gst",
+      plugin_version: "2026.1.0",
+      readiness: "REVIEW_REQUIRED",
+    });
+    mount();
+    expect(await screen.findByText("No tax registrations yet")).toBeVisible();
+    expect(group("Your tax profile")).toHaveAttribute("aria-expanded", "false");
+  });
+});
+
 describe("India-only tabs", () => {
   const tabNames = () => screen.queryAllByRole("tab").map((tab) => tab.textContent);
 
   it("lists GST preparation only for India, and never while the country is loading", () => {
-    expect(taxTabs("IN", false).map((t) => t.key)).toEqual(["gst", "setup", "packs"]);
+    expect(taxTabs("IN", false).map((t) => t.key)).toEqual(["gst", "setup"]);
     expect(taxTabs("in", false)[0]!.key).toBe("gst");
     for (const country of ["GB", "US", "DE", "", null, undefined])
-      expect(taxTabs(country, false).map((t) => t.key)).toEqual(["setup", "packs"]);
-    expect(taxTabs("IN", true).map((t) => t.key)).toEqual(["setup", "packs"]);
+      expect(taxTabs(country, false).map((t) => t.key)).toEqual(["setup"]);
+    expect(taxTabs("IN", true).map((t) => t.key)).toEqual(["setup"]);
   });
 
-  it("shows the GST tab for an Indian workspace and not for a British one", async () => {
+  it("shows the Returns tab for an Indian workspace and not for a British one", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
     clients.push(client);
     const view = render(
@@ -265,9 +296,9 @@ describe("India-only tabs", () => {
         <TaxPage />
       </QueryClientProvider>,
     );
-    // Country not known yet: no GST tab.
-    expect(tabNames().some((name) => name?.includes("Prepare GST"))).toBe(false);
-    await waitFor(() => expect(tabNames()[0]).toContain("Prepare GST"));
+    // Country not known yet: no Returns tab.
+    expect(tabNames().some((name) => name?.includes("Returns"))).toBe(false);
+    await waitFor(() => expect(tabNames()[0]).toContain("Returns"));
     view.unmount();
 
     vi.spyOn(preferences, "getPreferences").mockResolvedValue({
@@ -285,9 +316,9 @@ describe("India-only tabs", () => {
         <TaxPage />
       </QueryClientProvider>,
     );
-    await waitFor(() => expect(screen.getByText("Your tax setup")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Tax setup" })).toBeInTheDocument());
     await act(async () => {});
-    expect(tabNames().some((name) => name?.includes("Prepare GST"))).toBe(false);
-    expect(screen.getByRole("tab", { selected: true })).toHaveTextContent("Your tax setup");
+    expect(tabNames().some((name) => name?.includes("Returns"))).toBe(false);
+    expect(screen.getByRole("tab", { selected: true })).toHaveTextContent("Tax setup");
   });
 });

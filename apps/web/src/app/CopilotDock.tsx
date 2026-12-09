@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { History, Plus, X } from "lucide-react";
+import { History, Plus, X } from "@finops/ui/icons";
 import {
   Button,
   InlineError,

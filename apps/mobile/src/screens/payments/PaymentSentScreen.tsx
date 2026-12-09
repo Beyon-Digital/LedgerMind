@@ -10,6 +10,7 @@ import {
   Badge,
   Button,
   CardShell,
+  CompletionHero,
   EmptyState,
   Kv,
   ListRow,
@@ -17,6 +18,7 @@ import {
   NText,
   RowSkeleton,
   useTheme,
+  SectionTitle,
 } from "@finops/ui-native";
 
 import { stale, workspaceKeys } from "../../lib/query";
@@ -40,7 +42,6 @@ const DISPATCH_LABEL: Record<string, string> = {
 };
 
 export function PaymentSentScreen(): React.JSX.Element {
-  const { colors } = useTheme();
   const router = useRouter();
   const { intent: intentId } = useLocalSearchParams<{ intent?: string }>();
   const tenant = useActiveTenant();
@@ -76,9 +77,10 @@ export function PaymentSentScreen(): React.JSX.Element {
 
   if (!intentId) {
     return (
-      <ScreenShell title="Payment sent">
+      <ScreenShell route="/payments" title="Payment sent">
         <CardShell>
           <EmptyState
+            icon="payments"
             title="No payment selected"
             body="Released payments land here while the provider settles them."
           />
@@ -88,39 +90,64 @@ export function PaymentSentScreen(): React.JSX.Element {
   }
 
   return (
-    <ScreenShell title="Payment sent">
+    <ScreenShell route="/payments" title="Payment sent">
       {intentQ.isLoading ? <RowSkeleton /> : null}
       {intent ? (
         <View style={{ gap: 14 }}>
-          <CardShell>
-            <View
-              style={{
-                flexDirection: "row",
-                justifyContent: "space-between",
-                alignItems: "center",
-              }}
+          {settled ? (
+            <CompletionHero
+              title="Payment sent"
+              detail="The provider settled it."
+              primaryAction={
+                <Button
+                  block
+                  onPress={() =>
+                    router.replace(
+                      `/payments/settled?intent=${intentId}` as never,
+                    )
+                  }
+                >
+                  View settled payment
+                </Button>
+              }
             >
-              <NText variant="headingSm" color={colors.textPrimary}>
-                {DISPATCH_LABEL[dStage]}
-              </NText>
-              <Badge
-                tone={
-                  dStage === "settled"
-                    ? "success"
-                    : dStage === "failed"
-                      ? "danger"
-                      : "info"
-                }
-              >
-                {dispatch?.state ?? intent.lifecycle}
-              </Badge>
-            </View>
+              {intent.total_amount ? (
+                <MoneyText
+                  amount={intent.total_amount}
+                  currency={intent.currency ?? null}
+                  variant="money"
+                />
+              ) : null}
+            </CompletionHero>
+          ) : null}
+          <CardShell>
+            <SectionTitle
+              icon="payments"
+              title={DISPATCH_LABEL[dStage]}
+              aside={
+                <Badge
+                  tone={
+                    dStage === "settled"
+                      ? "success"
+                      : dStage === "failed"
+                        ? "danger"
+                        : "info"
+                  }
+                >
+                  {dispatch?.state ?? intent.lifecycle}
+                </Badge>
+              }
+            />
             <View style={{ marginTop: 10 }}>
               {intent.total_amount ? (
                 <Kv
                   label="Amount"
                   value={
-                    <MoneyText amount={intent.total_amount} variant="strong" />
+                    <MoneyText
+                      amount={intent.total_amount}
+                      currency={intent.currency ?? null}
+                      variant="strong"
+                    />
                   }
                 />
               ) : null}
@@ -141,27 +168,23 @@ export function PaymentSentScreen(): React.JSX.Element {
             </View>
           </CardShell>
 
-          <CardShell title="Bills covered">
+          <CardShell icon="receipt" title="Bills covered">
             {parseTargets(intent.targets).map((t) => (
               <ListRow
                 key={t.open_item_id}
-                icon="document"
+                icon="receipt"
                 title={`Open item ${t.open_item_id.slice(0, 8)}…`}
-                trailingTop={<MoneyText amount={t.amount} variant="small" />}
+                trailingTop={
+                  <MoneyText
+                    amount={t.amount}
+                    currency={intent.currency ?? null}
+                    variant="small"
+                  />
+                }
               />
             ))}
           </CardShell>
 
-          {settled ? (
-            <Button
-              block
-              onPress={() =>
-                router.replace(`/payments/settled?intent=${intentId}` as never)
-              }
-            >
-              View settled payment
-            </Button>
-          ) : null}
           {dStage === "failed" ? (
             <NoticeCard text="The provider rejected the send — the payment record shows the failure. No money left the account." />
           ) : null}

@@ -1,6 +1,7 @@
 //! Words for team roles and team-call errors. Kept apart from the panel so the
 //! Access card and the join page speak the same language.
 
+import type { IconName } from "@finops/icons";
 import { ApiError } from "@finops/api-client";
 
 export const ROLE_OPTIONS = [
@@ -25,6 +26,25 @@ export const ROLE_OPTIONS = [
     label: "Accountant (CA)",
   },
 ] as const;
+
+const ROLE_ICONS: Record<string, IconName> = {
+  COMPANY_OWNER: "shield",
+  FINANCE_MANAGER: "treasury",
+  DATA_ENTRY: "document",
+  EXTERNAL_AUDITOR: "audit",
+  CA_PARTNER: "accounting",
+};
+
+export function roleIcon(role: string): IconName {
+  return ROLE_ICONS[role] ?? "users";
+}
+
+/** Two letters for a person or company: the first of each of the first two
+ * words. */
+export function initialsOf(name: string): string {
+  const [first = "", second = ""] = name.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  return (second ? first.charAt(0) + second.charAt(0) : first.slice(0, 2)).toUpperCase();
+}
 
 /** Sentence-case fallback for a role this app does not know yet. */
 function humanise(role: string): string {

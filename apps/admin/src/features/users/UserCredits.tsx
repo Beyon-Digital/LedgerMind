@@ -2,15 +2,27 @@ import { useState } from "react";
 
 import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
-import { Heading } from "@astryxdesign/core/Heading";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
-import { Plus } from "lucide-react";
+import {
+  CircleDot,
+  CircleMinus,
+  CirclePlus,
+  Coins,
+  Gift,
+  type LucideIcon,
+  Plus,
+  ShieldOff,
+  SlidersHorizontal,
+  Undo2,
+} from "lucide-react";
 
 import { ActionDialog } from "@/components/ActionDialog";
 import { type Column, DataTable } from "@/components/DataTable";
+import { EmptyBlock } from "@/components/Feedback";
 import { FormDialog } from "@/components/FormDialog";
+import { NameCell, SectionTitle } from "@/components/Visual";
 import { useTouchSize } from "@/lib/breakpoint";
 import {
   addCredits,
@@ -21,7 +33,16 @@ import {
 } from "@/lib/credits";
 import { formatCount, formatDateTime, sentenceCase } from "@/lib/format";
 import { useAdjustUserCredits, useUserCredits } from "@/lib/queries";
-import type { CreditEntry } from "@/lib/types";
+import type { CreditEntry, CreditKind } from "@/lib/types";
+
+/** What each ledger line did to the balance; the signed amount states the direction. */
+const KIND_ICONS: Record<CreditKind, LucideIcon> = {
+  SIGNUP: Gift,
+  GRANT: CirclePlus,
+  DEBIT: CircleMinus,
+  REFUND: Undo2,
+  ADJUST: SlidersHorizontal,
+};
 
 function tokensText(entry: CreditEntry): string {
   const prompt = entry.prompt_tokens;
@@ -36,11 +57,19 @@ const columns: Column<CreditEntry>[] = [
     key: "kind",
     header: "Kind",
     card: "title",
-    render: (entry) => <Text weight="medium">{sentenceCase(entry.kind)}</Text>,
+    render: (entry) => (
+      <NameCell
+        icon={KIND_ICONS[entry.kind] ?? CircleDot}
+        tone={entry.kind === "DEBIT" ? "muted" : "accent"}
+      >
+        <Text weight="medium">{sentenceCase(entry.kind)}</Text>
+      </NameCell>
+    ),
   },
   {
     key: "at",
     header: "When",
+    minWidth: 180,
     render: (entry) => <Text className="nowrap">{formatDateTime(entry.at)}</Text>,
   },
   {
@@ -101,15 +130,21 @@ export function UserCreditsSection({ userId, userLabel }: { userId: string; user
     <VStack gap={3} as="section" aria-labelledby="user-credits-heading">
       <HStack gap={3} hAlign="between" vAlign="center" wrap="wrap">
         <VStack gap={1}>
-          <Heading level={2} id="user-credits-heading">
+          <SectionTitle icon={Coins} id="user-credits-heading">
             Credits
-          </Heading>
+          </SectionTitle>
           {first ? (
             <HStack gap={2} vAlign="center" wrap="wrap">
-              <Text size="lg" weight="semibold" hasTabularNumbers>
+              <Text size="2xl" weight="semibold" hasTabularNumbers>
                 {formatCredits(first.balance)} credits
               </Text>
-              {first.enforced === false ? <Badge variant="neutral" label="Not enforced" /> : null}
+              {first.enforced === false ? (
+                <Badge
+                  variant="neutral"
+                  label="Not enforced"
+                  icon={<ShieldOff aria-hidden="true" />}
+                />
+              ) : null}
             </HStack>
           ) : null}
         </VStack>
@@ -122,21 +157,25 @@ export function UserCreditsSection({ userId, userLabel }: { userId: string; user
           onClick={() => setAdjusting(true)}
         />
       </HStack>
-      <DataTable
-        label="Credit ledger"
-        columns={columns}
-        rows={entries}
-        getRowId={(entry) => entry.id}
-        isPending={query.isPending}
-        error={query.error}
-        onRetry={() =>
-          void (query.isError && entries.length > 0 ? query.fetchNextPage() : query.refetch())
-        }
-        empty={{ title: "No credit activity yet." }}
-        hasMore={query.hasNextPage}
-        isLoadingMore={query.isFetchingNextPage}
-        onLoadMore={() => void query.fetchNextPage()}
-      />
+      {!query.isPending && !query.error && entries.length === 0 ? (
+        <EmptyBlock title="No credit activity yet." icon={<Coins aria-hidden="true" />} />
+      ) : (
+        <DataTable
+          label="Credit ledger"
+          columns={columns}
+          rows={entries}
+          getRowId={(entry) => entry.id}
+          isPending={query.isPending}
+          error={query.error}
+          onRetry={() =>
+            void (query.isError && entries.length > 0 ? query.fetchNextPage() : query.refetch())
+          }
+          empty={{ title: "No credit activity yet." }}
+          hasMore={query.hasNextPage}
+          isLoadingMore={query.isFetchingNextPage}
+          onLoadMore={() => void query.fetchNextPage()}
+        />
+      )}
       {adjusting && first ? (
         <AdjustCreditsDialog
           userId={userId}

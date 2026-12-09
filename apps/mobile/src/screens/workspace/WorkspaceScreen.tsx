@@ -62,7 +62,7 @@ export function WorkspaceScreen(): React.JSX.Element {
   );
 
   return (
-    <ScreenShell title="Workspaces">
+    <ScreenShell route="/workspace" title="Workspaces">
       <NText variant="body" color={colors.textSecondary}>
         Each workspace has its own books — queries restart against the one you
         pick.
@@ -76,7 +76,7 @@ export function WorkspaceScreen(): React.JSX.Element {
         // screen.workspace-empty — honest zero-membership state with a real
         // way forward.
         <EmptyState
-          icon="inbox"
+          icon="workspace"
           title="No workspaces yet"
           body="Your account isn't a member of any workspace yet — create one to start the books."
           action={
@@ -124,6 +124,14 @@ export function WorkspaceScreen(): React.JSX.Element {
           Create another workspace
         </Button>
       ) : null}
+      <Button
+        variant="ghost"
+        icon="link"
+        style={{ alignSelf: "flex-start" }}
+        onPress={() => router.push("/join" as never)}
+      >
+        Join with an invite
+      </Button>
     </ScreenShell>
   );
 }

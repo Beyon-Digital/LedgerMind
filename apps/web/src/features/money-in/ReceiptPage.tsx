@@ -32,6 +32,7 @@ import {
 } from "./api";
 import { isZeroMoney, todayIsoDate, validateReceiptInput } from "./model";
 import { DecisionBar, LaneLoading, LaneNotice, Money, partyName } from "./shared";
+import { formatAmount } from "@finops/api-client";
 
 export function ReceiptPage({
   tenant,
@@ -81,6 +82,14 @@ export function ReceiptPage({
     () => (itemsQuery.data ?? []).filter((i) => !isZeroMoney(i.open_amount)),
     [itemsQuery.data],
   );
+  // From an invoice row the address names the invoice, not its open item.
+  const [invoiceId] = useState(() => new URLSearchParams(window.location.search).get("invoice"));
+  const asked = invoiceId ? openItems.find((i) => i.origin_header_id === invoiceId) : undefined;
+  const [applied, setApplied] = useState(false);
+  if (asked && !applied) {
+    setApplied(true);
+    setSelectedItemId(asked.open_item_id);
+  }
   const selectedItem =
     openItems.find((i) => i.open_item_id === selectedItemId) ?? selectedItemQuery.data ?? null;
 
@@ -114,7 +123,7 @@ export function ReceiptPage({
       accounting_date: accountingDate,
     });
     if (invalid) {
-      if (/^Receipt date/.test(invalid)) setDetailsOpen(true);
+      if (/^Payment date/.test(invalid)) setDetailsOpen(true);
       setError(invalid);
       return;
     }
@@ -141,7 +150,7 @@ export function ReceiptPage({
 
   return (
     <div className="lm-page">
-      <PageHeader title="Record receipt" />
+      <PageHeader title="Receive payment" />
 
       {loading ? (
         <LaneLoading />
@@ -180,7 +189,7 @@ export function ReceiptPage({
                   <option value="">Choose an invoice…</option>
                   {openItems.map((i) => (
                     <option key={i.open_item_id} value={i.open_item_id}>
-                      {`${i.document_number} · ${partyName(contactsQuery.data, i.party_id)} · ${i.open_amount} ${i.currency} open`}
+                      {`${i.document_number} · ${partyName(contactsQuery.data, i.party_id)} · ${formatAmount(i.open_amount, i.currency)} open`}
                     </option>
                   ))}
                 </Select>
@@ -265,7 +274,7 @@ export function ReceiptPage({
                 summary="More details"
                 defaultOpen={detailsOpen}
               >
-                <FormField label="Receipt date" required>
+                <FormField label="Payment date" required>
                   <TextField
                     value={accountingDate}
                     onChange={(e) => setAccountingDate(e.currentTarget.value)}
@@ -288,7 +297,7 @@ export function ReceiptPage({
               Cancel
             </Button>
             <Button icon="check" onClick={() => void submit()} loading={record.isPending}>
-              Record receipt
+              Receive payment
             </Button>
           </DecisionBar>
         </>

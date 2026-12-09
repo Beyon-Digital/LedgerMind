@@ -1,6 +1,6 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { Upload } from "lucide-react";
+import { Upload } from "../icons";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Disclosure, FilePicker } from "./index";

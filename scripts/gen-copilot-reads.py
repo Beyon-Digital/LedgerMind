@@ -482,7 +482,7 @@ use std::pin::Pin;
 use sea_orm::DatabaseTransaction;
 use serde_json::Value;
 
-use super::{ReadParam, ReadSpec};
+use super::{ReadField, ReadParam, ReadSpec};
 use crate::api::v2::wire::{ApiErr, ReadCtx};
 
 /// What every lifted body may name; each source file's own `use` lines follow
@@ -514,6 +514,116 @@ fn into_value<T: Into<Value>>(v: T) -> Value {
     v.into()
 }
 """
+
+
+# ---------------------------------------------------------------------------
+# what is inside a `spec` parameter, and which words an enum accepts
+#
+# Without this a model is told only that a read takes `spec`, and has to guess
+# the fields. They are read from the same decoders the server runs.
+
+SPECS_RS = REPO / "apps/core/src/api/v2/specs.rs"
+SRC = REPO / "apps/core/src"
+SPEC_CALL = re.compile(r'\bq_spec\s*(?:::\s*<[^()]*?>\s*)?\(\s*"([^"]+)"\s*,\s*specs::(decode_\w+_v)')
+# the enum's type is written either on the binding or as a turbofish
+ENUM_BOUND = re.compile(
+    r':\s*(?:Option\s*<\s*)?(crate::[\w:]+)\s*>?\s*=\s*(?:r|read)\s*\.\s*q_enum(?:_req)?\s*\(\s*"([^"]+)"'
+)
+ENUM_TURBOFISH = re.compile(r'\bq_enum(?:_req)?\s*::\s*<\s*([\w:]+)\s*>\s*\(\s*"([^"]+)"')
+# a text input checked against a word list: `one_of(r.q_string("p")?, "p", WORDS)`
+ONE_OF_CALL = re.compile(
+    r'\bone_of\(\s*(?:r|read)\s*\.\s*q_string\(\s*"(\w+)"\s*\)\?\s*,\s*"\w+"\s*,\s*([A-Z_]+)\s*,?\s*\)'
+)
+FIELD_CALL = re.compile(
+    r'\b(opt_|dec_opt|)(?:_)?'
+    r'(uuid_map|string_map|naive_date|uuid|string|date|datetime|i64|i32|bool|money|decimal|enum|list|value|dec)?'
+    r'_?field\s*(?:::\s*<\s*([\w:]+)\s*>\s*)?\(\s*v\s*,\s*"([^"]+)"'
+)
+FIELD_KIND = {
+    "uuid": "uuid", "string": "string", "date": "date", "naive_date": "date",
+    "datetime": "datetime", "i64": "int", "i32": "int", "bool": "bool",
+    "money": "decimal", "decimal": "decimal", "enum": "enum", "list": "list",
+    "value": "json", "uuid_map": "json", "string_map": "json", "dec": "json", "": "json",
+}
+
+
+def enum_values(path: str) -> list:
+    """The wire words of the enum at `crate::...::Name`, from its `parse`
+    (else `as_str`) match arms. Empty when they cannot be read."""
+    parts = path.split("::")
+    if parts[0] != "crate":
+        return []
+    name = parts[-1]
+    base = SRC.joinpath(*parts[1:-1])
+    files = [base.with_suffix(".rs"), base / "mod.rs"]
+    files += sorted(base.rglob("*.rs")) if base.is_dir() else []
+    for f in files:
+        if not f.is_file():
+            continue
+        text = f.read_text()
+        for start in re.finditer(r"^impl %s \{" % name, text, re.M):
+            body = text[start.end():text.find("\n}\n", start.end())]
+            found = re.findall(r'"([A-Za-z0-9_.\-]+)"\s*=>', body) or re.findall(
+                r'Self::\w+\s*=>\s*"([A-Za-z0-9_.\-]+)"', body
+            )
+            if found:
+                return list(dict.fromkeys(found))
+    return []
+
+
+def spec_fields(decoder: str) -> list:
+    """[(name, kind, required, values)] that `specs::<decoder>` reads."""
+    text = SPECS_RS.read_text()
+    start = re.search(r"^pub fn %s\(" % decoder, text, re.M)
+    if not start:
+        sys.exit(f"no decoder {decoder} in {SPECS_RS}")
+    body = text[start.start():text.find("\n}\n", start.start())]
+    out = []
+    for m in FIELD_CALL.finditer(body):
+        opt, kind, enum, name = m.groups()
+        values = enum_values(enum) if (kind == "enum" and enum) else []
+        out.append((name, FIELD_KIND[kind or ""], not opt, values))
+    return out
+
+
+def input_tables(modules, reads) -> list:
+    helpers_of = {module: helpers for module, _uses, helpers, _rs in modules}
+    specs, enums = [], []
+    for r in sorted(reads, key=lambda x: x.key):
+        blob = "\n".join([r.body] + [helpers_of[r.module][h] for h in r.helpers])
+        names = {n: k for n, k, _q in r.params}
+        for param, decoder in dict(SPEC_CALL.findall(blob)).items():
+            if names.get(param) == "spec":
+                specs.append((r.key, param, spec_fields(decoder)))
+        for path, param in set(ENUM_BOUND.findall(blob) + ENUM_TURBOFISH.findall(blob)):
+            if names.get(param) == "enum" and enum_values(path):
+                enums.append((r.key, param, enum_values(path)))
+        for param, const in set(ONE_OF_CALL.findall(blob)):
+            words_ = re.search(r"const %s: &\[&str\] = &\[(.*?)\];" % const, blob, re.S)
+            if names.get(param) == "string" and words_:
+                enums.append((r.key, param, re.findall(r'"([^"]+)"', words_.group(1))))
+        undescribed = [p for p, k, _q in r.params if k == "spec" and (r.key, p) not in {(a, b) for a, b, _ in specs}]
+        if undescribed:
+            sys.exit(f"{r.key}: cannot find the decoder for {undescribed}")
+
+    def words(values):
+        return "&[%s]" % ", ".join(rs_str(v) for v in values)
+
+    out = ["/// `(read, param, fields)` of every `spec` parameter."]
+    out.append("pub static SPEC_FIELDS: &[(&str, &str, &[ReadField])] = &[")
+    for read, param, fields in specs:
+        inner = ", ".join(
+            f"ReadField {{ name: {rs_str(n)}, kind: {rs_str(k)}, required: {'true' if q else 'false'}, values: {words(v)} }}"
+            for n, k, q, v in fields
+        )
+        out.append(f"    ({rs_str(read)}, {rs_str(param)}, &[{inner}]),")
+    out.append("];\n")
+    out.append("/// `(read, param, accepted words)` of the `enum` parameters.")
+    out.append("pub static ENUM_VALUES: &[(&str, &str, &[&str])] = &[")
+    for read, param, values in sorted(enums):
+        out.append(f"    ({rs_str(read)}, {rs_str(param)}, {words(values)}),")
+    out.append("];\n")
+    return out
 
 
 def rs_str(s: str) -> str:
@@ -568,6 +678,7 @@ def emit(modules, reads) -> str:
         )
         out.append(f"    ReadSpec {{ name: {rs_str(r.key)}, params: &[{ps}] }},")
     out.append("];\n")
+    out.extend(input_tables(modules, reads))
     # kinds
     out.append("/// Reads that need the pinned read-only transaction (`wire::read_tx`).")
     out.append("pub static TX_READS: &[&str] = &[")

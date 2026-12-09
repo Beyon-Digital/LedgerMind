@@ -1,19 +1,22 @@
 import { cva, type VariantProps } from "class-variance-authority";
+import { LoaderCircle } from "../icons";
 import { Slot } from "radix-ui";
 import * as React from "react";
 
 import { cn } from "../lib/utils";
+import { SuccessMark } from "./success-mark";
 
 /**
  * Button per the shared design specification: 40px tall (32px compact), 44px
  * on a touch screen (`pointer: coarse`), radius 8, sm/500 text, plain-verb labels. One primary button per view.
  * Disabled is 50% opacity with no hover. Focus ring comes from the
- * [data-slot]:focus-visible rule in the web app's spec-guard.css.
+ * [data-slot]:focus-visible rule in the web app's spec-guard.css. The press
+ * scale and its spring release come from the web app's motion.css (ADR-0013).
  */
 const buttonVariants = cva(
   [
-    "inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap",
-    "rounded-md text-sm font-medium transition-colors duration-150 ease-out",
+    "relative inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap",
+    "rounded-control text-sm font-medium transition-colors duration-150 ease-out",
     "disabled:pointer-events-none disabled:opacity-50",
     "[&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:stroke-icon",
   ],
@@ -43,22 +46,92 @@ export interface ButtonProps
     VariantProps<typeof buttonVariants> {
   /** Render the child element (for example a router link) with button styling. */
   asChild?: boolean;
+  /**
+   * A request is in flight. The label stays in place (so the width holds) under a
+   * spinner, the button is busy and ignores clicks, and it keeps focus. Not for
+   * `asChild`.
+   */
+  pending?: boolean;
+  /**
+   * The request just succeeded. A check replaces the label for a moment; drive it
+   * with `useFlash(mutation.isSuccess)`. Never use it on a button whose success
+   * ends the flow: navigate to a completion page instead. Not for `asChild`.
+   */
+  succeeded?: boolean;
 }
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  { className, variant, size, asChild = false, type, ...props },
+  {
+    className,
+    variant,
+    size,
+    asChild = false,
+    type,
+    pending = false,
+    succeeded = false,
+    onClick,
+    children,
+    ...props
+  },
   ref,
 ) {
-  const Comp = asChild ? Slot.Root : "button";
+  if (asChild) {
+    return (
+      <Slot.Root
+        ref={ref}
+        data-slot="button"
+        className={cn(buttonVariants({ variant, size }), className)}
+        onClick={onClick}
+        {...props}
+      >
+        {children}
+      </Slot.Root>
+    );
+  }
+  const overlay = pending || succeeded;
   return (
-    <Comp
+    <button
+      {...props}
       ref={ref}
       data-slot="button"
       // A bare <button> inside a form submits it; make that opt-in.
-      {...(asChild ? {} : { type: type ?? "button" })}
-      className={cn(buttonVariants({ variant, size }), className)}
-      {...props}
-    />
+      type={type ?? "button"}
+      aria-busy={pending || undefined}
+      // aria-disabled, not disabled, while pending: the button keeps focus and
+      // does not dim, but a second click does nothing.
+      aria-disabled={pending || props["aria-disabled"]}
+      data-pending={pending || undefined}
+      className={cn(buttonVariants({ variant, size }), pending && "cursor-progress", className)}
+      onClick={(event) => {
+        if (pending) {
+          event.preventDefault();
+          return;
+        }
+        onClick?.(event);
+      }}
+    >
+      {overlay ? (
+        <>
+          <span
+            className={cn(
+              "inline-flex items-center justify-center gap-2 transition-opacity duration-150 ease-out",
+              "opacity-0",
+            )}
+          >
+            {children}
+          </span>
+          <span aria-hidden="true" className="absolute inset-0 flex items-center justify-center">
+            {pending ? (
+              <LoaderCircle className="motion-spin" />
+            ) : (
+              <SuccessMark className="size-4 text-current" />
+            )}
+          </span>
+        </>
+      ) : (
+        children
+      )}
+    </button>
   );
 });
 

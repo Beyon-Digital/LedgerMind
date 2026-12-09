@@ -2,6 +2,7 @@
 // Exercise the actual built sidecar and a close/relaunch of the same database.
 // This does not load a user's database, call an LLM, or write financial entries.
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -20,7 +21,7 @@ const { sidecar, webDir } = verifyInputs(join(root, 'apps', 'desktop', 'src-taur
 // Include spaces as in macOS Application Support and Windows user profiles.
 // Native temp paths also exercise macOS's short Unix-socket path limit.
 const dataDir = await mkdtemp(join(tmpdir(), 'ledgermind runtime smoke-'));
-const childEnv = { ...process.env, RUST_LOG: 'warn', LEDGERMIND_PARENT_STDIN: '1' };
+const childEnv = { ...process.env, RUST_LOG: 'warn', LEDGERMIND_PARENT_STDIN: '1', LEDGERMIND_LAUNCH_STDIN: '1' };
 // The runtime must use the models in its executable, not developer overrides.
 delete childEnv.LEDGERMIND_OCR_MODELS_DIR;
 
@@ -32,6 +33,9 @@ function startRuntime() {
     windowsHide: true,
     stdio: ['pipe', 'ignore', 'pipe'],
   });
+  // Mirror the shell: this launch's secret is the first line of stdin.
+  runtime.launchSecret = randomBytes(32).toString('hex');
+  runtime.child.stdin.write(`${runtime.launchSecret}\n`);
   runtime.exit = new Promise((done) => {
     runtime.child.once('exit', (code) => { runtime.exitCode = code; runtime.exited = true; done(); });
     runtime.child.once('error', (error) => { runtime.spawnError = error; runtime.exited = true; done(); });
@@ -114,7 +118,10 @@ async function checkRuntime(runtime) {
   assert.match(await spa.text(), /<html/i);
   const anonymous = await fetch(new URL('/api/v1/local/status', origin), { signal: AbortSignal.timeout(10000) });
   assert.equal(anonymous.status, 401, 'Local status must remain bearer-gated');
-  const session = await json(origin, '/api/v1/local/session', { method: 'POST' });
+  const refused = await fetch(new URL('/api/v1/local/session', origin), { method: 'POST', signal: AbortSignal.timeout(10000) });
+  assert.equal(refused.status, 401, 'A session needs this launch\'s secret');
+  await assert.rejects(readFile(join(dataDir, 'launch-secret')), { code: 'ENOENT' });
+  const session = await json(origin, '/api/v1/local/session', { method: 'POST', headers: { 'x-ledgermind-launch': runtime.launchSecret } });
   assert.ok(session.token && session.tenant_id && session.user_id, 'A new local runtime must provision a usable session');
   const headers = { Authorization: `Bearer ${session.token}`, 'x-tenant-id': session.tenant_id };
   const status = await json(origin, '/api/v1/local/status', { headers });

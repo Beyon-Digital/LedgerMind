@@ -318,3 +318,27 @@ describe("request cancellation + error semantics", () => {
     expect((err as DOMException).name).toBe("AbortError");
   });
 });
+
+describe("mutation success feedback (ADR-0013)", () => {
+  it("raises a toast only for a mutation that names its success message", async () => {
+    const { toast, Toaster } = await import("@finops/ui/primitives");
+    const { render, screen, act } = await import("@testing-library/react");
+    const client = createAppQueryClient();
+    const { createElement } = await import("react");
+    render(createElement(Toaster));
+    await act(async () => {
+      toast.clear();
+      await client
+        .getMutationCache()
+        .build(client, { mutationFn: async () => 1, meta: { success: "Item saved" } })
+        .execute(undefined);
+      await client
+        .getMutationCache()
+        .build(client, { mutationFn: async () => 1 })
+        .execute(undefined);
+    });
+    expect(screen.queryAllByText("Item saved").length).toBeGreaterThan(0);
+    expect(screen.queryAllByRole("status").length).toBeGreaterThan(0);
+    toast.clear();
+  });
+});

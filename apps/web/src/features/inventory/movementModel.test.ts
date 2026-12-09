@@ -145,9 +145,9 @@ describe("what a movement does to the stock", () => {
   });
 
   it("writes signs onto changes", () => {
-    expect(signedMoney(dec("20"))).toBe("+20.0000");
-    expect(signedMoney(dec("-20"))).toBe("-20.0000");
-    expect(signedMoney(dec("0"))).toBe("0.0000");
+    expect(signedMoney(dec("20"))).toBe("+20.00");
+    expect(signedMoney(dec("-20"))).toBe("-20.00");
+    expect(signedMoney(dec("0"))).toBe("0.00");
     expect(signedQty(dec("2"))).toBe("+2");
     expect(signedQty(dec("-2.5"))).toBe("-2.5");
   });
@@ -160,7 +160,7 @@ describe("what a movement does to the stock", () => {
         quantityChange: "5",
         valueChange: "62.5000",
       }),
-    ).toBe("Received 5 EA of Widget. On hand is now 15 EA, worth 162.5000.");
+    ).toBe("Received 5 EA of Widget. On hand is now 15 EA, worth 162.50.");
     expect(
       resultSentence("Counted Widget", "EA", {
         quantity: "",

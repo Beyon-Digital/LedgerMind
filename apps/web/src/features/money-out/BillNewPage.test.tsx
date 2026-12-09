@@ -193,8 +193,7 @@ function mount() {
   );
 }
 
-const saveButton = () =>
-  screen.getByRole("button", { name: /^(Save bill|Try again|Register bill|Saving)$/ });
+const saveButton = () => screen.getByRole("button", { name: /^(Save|Try again|Saving)$/ });
 
 async function pickVendor(user: ReturnType<typeof userEvent.setup>, name = "Acme Supplies") {
   await user.click(await screen.findByRole("combobox", { name: /Vendor$|Vendor \(required\)/ }));
@@ -524,7 +523,7 @@ describe("failures", () => {
     expect(within(section).queryByText(/needs a tax code/)).toBeNull();
 
     registerReply = () => registered("bill-3");
-    await user.click(screen.getByRole("button", { name: "Register bill" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(window.location.pathname).toBe("/app/money/bills/bill-3"));
     expect(commands("commercial.document.draft")).toHaveLength(1);
     expect(commands("payables.bill.register")).toHaveLength(2);
@@ -665,6 +664,6 @@ describe("failures", () => {
     await user.click(screen.getByRole("button", { name: "Edit details" }));
     const line = within(screen.getByRole("group", { name: "Line 1" }));
     expect(line.getByLabelText(/Description/)).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Save bill" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Save" })).toBeVisible();
   });
 });

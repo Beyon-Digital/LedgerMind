@@ -26,6 +26,7 @@ import {
   ReadableChange,
   RowSkeleton,
   useTheme,
+  IconChip,
 } from "@finops/ui-native";
 
 import { Disclosure } from "../../components/disclosure";
@@ -33,6 +34,7 @@ import { useDoneForYou } from "../../lib/done-for-you-hooks";
 import { queryError } from "../../lib/ui-hooks";
 import { DoneActions } from "./DoneActions";
 import { UndoSheet } from "./UndoSheet";
+import { doneIcon } from "../../lib/row-icons";
 
 /** How many rows show before "Show more". */
 const SHOWN = 5;
@@ -62,6 +64,7 @@ export function DoneRow({
         <View
           style={{ flexDirection: "row", gap: 12, alignItems: "flex-start" }}
         >
+          <IconChip icon={doneIcon(item)} />
           <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
             <NText variant="strong" color={colors.textPrimary}>
               {title}
@@ -112,7 +115,6 @@ export function DoneRow({
 }
 
 export function DoneForYou(): React.JSX.Element {
-  const { colors } = useTheme();
   const router = useRouter();
   const state = useDoneForYou();
   const [shown, setShown] = useState(SHOWN);
@@ -133,19 +135,11 @@ export function DoneForYou(): React.JSX.Element {
 
   return (
     <View style={{ gap: 10 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <NText
-          variant="heading"
-          color={colors.textPrimary}
-          style={{ flex: 1 }}
-          accessibilityRole="header"
-        >
-          Done for you
-        </NText>
-        {state.unreviewed > 0 ? (
+      {state.unreviewed > 0 ? (
+        <View style={{ alignSelf: "flex-end" }}>
           <Badge tone="neutral">{`${state.unreviewed} to check`}</Badge>
-        ) : null}
-      </View>
+        </View>
+      ) : null}
       {state.failed ? (
         <View style={{ gap: 8 }}>
           <Notice tone="danger">
@@ -165,7 +159,6 @@ export function DoneForYou(): React.JSX.Element {
           <EmptyState
             icon="sparkles"
             title="Nothing done on its own yet"
-            body="When Copilot does routine work on its own, it shows here for you to check."
             action={
               <Button
                 variant="ghost"

@@ -136,7 +136,7 @@ it("keeps each line's override, reason, discount and account when the edit is sa
   const quantity = (await screen.findAllByLabelText(/^Qty/))[0]!;
   await userEvent.clear(quantity);
   await userEvent.type(quantity, "2");
-  await userEvent.click(screen.getByRole("button", { name: /Save/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Preview" }));
   await new Promise((r) => setTimeout(r, 300));
   console.log("DBG", document.body.textContent, JSON.stringify(commands));
 
@@ -172,7 +172,7 @@ it("sends a line added in the edit with no tax choice, to be settled by the book
   await userEvent.type(descriptions[2]!, "Support");
   const prices = screen.getAllByLabelText(/^Unit price/);
   await userEvent.type(prices[2]!, "500");
-  await userEvent.click(screen.getByRole("button", { name: /Save/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Preview" }));
 
   await waitFor(() =>
     expect(commands.find((c) => c.op === "commercial.document.update")).toBeDefined(),
@@ -204,7 +204,7 @@ it("saves nothing when the tax already set on the lines cannot be read", async (
         .some((q) => q.queryKey.includes("preview-totals") && q.state.status === "error"),
     ).toBe(true),
   );
-  await userEvent.click(screen.getByRole("button", { name: /Save/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Preview" }));
 
   expect(
     await screen.findByText(
@@ -224,7 +224,7 @@ it("keeps the currency, due date and memo behind more details, and still sends t
   expect(screen.getByLabelText(/^Currency/)).toHaveValue("INR");
   expect(screen.getByLabelText(/^Memo/)).toHaveValue("March");
   expect(screen.getByRole("combobox", { name: "Item for line 1" })).toBeVisible();
-  await userEvent.click(screen.getByRole("button", { name: /Save/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Preview" }));
   await waitFor(() =>
     expect(commands.find((c) => c.op === "commercial.document.update")).toBeDefined(),
   );
@@ -242,7 +242,7 @@ it("opens the details when the currency is missing, so it can be filled in", asy
   await userEvent.clear(screen.getByLabelText(/^Currency/));
   await userEvent.click(screen.getByRole("button", { name: "More details" }));
   expect(screen.queryByLabelText(/^Currency/)).toBeNull();
-  await userEvent.click(screen.getByRole("button", { name: /Save/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Preview" }));
   expect(await screen.findByText("A currency is required.")).toBeVisible();
   expect(screen.getByLabelText(/^Currency/)).toHaveValue("");
 });

@@ -11,8 +11,8 @@
 //!   (`~/.local/share/app.ledgermind.desktop`,
 //!   `%LOCALAPPDATA%\app.ledgermind.desktop`,
 //!   `~/Library/Application Support/app.ledgermind.desktop`).
-//! * The JWT signing secret lives at `<data>/local-signing-secret` (0600) —
-//!   generated once so session tokens survive restarts without leaking.
+//! * Session tokens need the per-launch secret ([`launch`]); the signing key
+//!   is made at each boot and kept in memory (ADR-0016 §6).
 //! * Cloud inference credentials live at `<data>/cloud-session.json`; they
 //!   rebind the copilot LM at boot and via `/api/v1/local/cloud/connect`.
 //!
@@ -20,8 +20,10 @@
 //! (`postgresql_embedded`); the context and HTTP surface compile everywhere
 //! so `AppState` can carry the context unconditionally.
 
+pub mod books;
 pub mod gmail;
 pub mod http;
+pub mod launch;
 
 #[cfg(feature = "local")]
 pub mod embedded;
@@ -35,7 +37,6 @@ pub use embedded::{boot, run_server, LocalError, LocalOptions, LocalRuntime};
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
-use uuid::Uuid;
 
 /// Fixed identity for the machine's owner. Single-user local mode: every
 /// request acts as this subject inside the seeded tenant.
@@ -124,6 +125,8 @@ pub struct LocalContext {
     pub issuer: String,
     /// Filesystem media root (`<data>/media`).
     pub media_root: PathBuf,
+    /// This boot's launch and MCP secrets.
+    pub auth: launch::LocalAuth,
 }
 
 impl LocalContext {
@@ -202,7 +205,8 @@ pub(crate) fn tighten_secret_perms(data_dir: &Path) {
     {
         use std::os::unix::fs::PermissionsExt;
         for rel in [
-            "local-signing-secret",
+            launch::LAUNCH_FILE,
+            launch::MCP_SECRET_FILE,
             "cloud-session.json",
             "gmail-session.json",
             "pg-credentials.json",
@@ -218,25 +222,6 @@ pub(crate) fn tighten_secret_perms(data_dir: &Path) {
     {
         let _ = data_dir;
     }
-}
-
-/// Read the persisted signing secret or generate it (0600 on unix).
-///
-/// A shared HS256 secret keeps locally minted session tokens valid across
-/// restarts; it never leaves the machine and is worthless off the loopback
-/// perimeter because the token only unlocks the owner's own data dir.
-pub fn ensure_signing_secret(data_dir: &Path) -> std::io::Result<String> {
-    let path = data_dir.join("local-signing-secret");
-    if let Ok(existing) = std::fs::read_to_string(&path) {
-        let trimmed = existing.trim();
-        if trimmed.len() >= 32 {
-            return Ok(trimmed.to_string());
-        }
-    }
-    // 128 bits of entropy, twice → a 64-char hex secret.
-    let secret = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    write_secret(&path, &secret)?;
-    Ok(secret)
 }
 
 /// Mint a 12h HS256 session token identical in shape to the compose-mode
@@ -265,6 +250,13 @@ pub fn mint_session_token(
     )
 }
 
+/// Mint a token that opens `/mcp` and nothing else: it carries the same claims
+/// as a session token but is signed with this boot's MCP key, which no other
+/// route verifies.
+pub fn mint_mcp_token(local: &LocalContext) -> Result<String, jsonwebtoken::errors::Error> {
+    mint_session_token(local, local.auth.mcp_key())
+}
+
 /// A verified local bearer → the fixed local context. Any token that
 /// resolves under the data-dir secret describes the same single tenant.
 pub fn resolve_local_context(
@@ -288,6 +280,15 @@ fn env_token() -> Option<String> {
         })
 }
 
+/// The model settings a durable Copilot run uses in local mode: an operator's
+/// (admin console or environment) when there is one, else the connected cloud
+/// account.
+pub fn run_lm_settings(data_dir: &Path) -> Option<crate::copilot::lm::LMSettings> {
+    crate::copilot::lm::effective_lm_settings()
+        .ok()
+        .or_else(|| CloudSession::load(data_dir).map(|session| session.lm_settings()))
+}
+
 /// Persisted cloud session (written by `/api/v1/local/cloud/connect`).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CloudSession {
@@ -297,6 +298,10 @@ pub struct CloudSession {
     pub base_url: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    /// The model reads images. Without it the screen tool is not offered
+    /// (ADR-0016); `LEDGERMIND_CLOUD_VISION=1` says the same.
+    #[serde(default)]
+    pub vision: Option<bool>,
 }
 
 impl CloudSession {
@@ -315,6 +320,35 @@ impl CloudSession {
 
     pub fn clear(data_dir: &Path) {
         let _ = std::fs::remove_file(data_dir.join("cloud-session.json"));
+    }
+
+    /// The session as provider settings.
+    pub fn lm_settings(&self) -> crate::copilot::lm::LMSettings {
+        let vision = self.vision.or_else(|| {
+            std::env::var("LEDGERMIND_CLOUD_VISION")
+                .ok()
+                .map(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
+        });
+        use crate::copilot::lm::WireApi;
+        // Anthropic is spoken to in its own API, as the hosted service does;
+        // every other address is treated as OpenAI-compatible.
+        let anthropic = reqwest::Url::parse(&self.base_url())
+            .is_ok_and(|url| url.host_str() == Some("api.anthropic.com"));
+        let wire = if anthropic {
+            WireApi::AnthropicMessages
+        } else {
+            WireApi::ChatCompletions
+        };
+        crate::copilot::lm::hosted_settings(self.base_url(), self.model(), self.token.clone())
+            .with_wire_api(wire)
+            .with_limits(
+                None,
+                None,
+                crate::copilot::lm::ProviderCapabilities {
+                    vision,
+                    ..Default::default()
+                },
+            )
     }
 
     /// Effective base URL — explicit value, env, or the LedgerMind cloud
@@ -343,6 +377,33 @@ impl CloudSession {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn anthropic_is_spoken_to_in_its_own_api() {
+        use crate::copilot::lm::WireApi;
+        let wire = |base_url: &str| {
+            let session = CloudSession {
+                token: "t".into(),
+                base_url: Some(base_url.into()),
+                model: Some("m".into()),
+                vision: None,
+            };
+            session.lm_settings().wire_api()
+        };
+        assert_eq!(
+            wire("https://api.anthropic.com/v1"),
+            WireApi::AnthropicMessages
+        );
+        for other in [
+            "https://api.openai.com/v1",
+            "https://openrouter.ai/api/v1",
+            "http://127.0.0.1:11434/v1",
+            "https://api.anthropic.com.example.net/v1",
+        ] {
+            assert_eq!(wire(other), WireApi::ChatCompletions, "{other}");
+        }
+    }
 
     #[test]
     fn local_scopes_cover_every_gate() {
@@ -363,17 +424,6 @@ mod tests {
     }
 
     #[test]
-    fn secret_persists_and_is_long() {
-        let dir = std::env::temp_dir().join(format!("lm-local-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let first = ensure_signing_secret(&dir).unwrap();
-        let second = ensure_signing_secret(&dir).unwrap();
-        assert_eq!(first, second);
-        assert!(first.len() >= 32);
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
     fn cloud_session_roundtrip() {
         let dir = std::env::temp_dir().join(format!("lm-cloud-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -381,11 +431,14 @@ mod tests {
             token: "tok".into(),
             base_url: Some("https://llm.example/v1".into()),
             model: None,
+            vision: None,
         };
         session.save(&dir).unwrap();
         let loaded = CloudSession::load(&dir).unwrap();
         assert_eq!(loaded.token, "tok");
         assert_eq!(loaded.base_url(), "https://llm.example/v1");
+        // Durable runs can use the connected account.
+        assert!(run_lm_settings(&dir).is_some());
         CloudSession::clear(&dir);
         assert!(CloudSession::load(&dir).is_none());
         std::fs::remove_dir_all(&dir).ok();
@@ -403,6 +456,7 @@ mod tests {
             scopes: local_scopes(),
             issuer: LOCAL_ISSUER.into(),
             media_root: PathBuf::from("/tmp"),
+            auth: launch::LocalAuth::new(None).unwrap(),
         }
     }
 

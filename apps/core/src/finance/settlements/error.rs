@@ -129,10 +129,15 @@ impl SettlementError {
     /// A well-formed but unconfigured value — e.g. an account-role mapping
     /// missing for the book, or a connector the lane does not execute.
     pub fn feature_unavailable(feature: &str) -> Self {
+        let next_action = if feature.starts_with("account_role:") {
+            "choose an account for this posting role, then retry"
+        } else {
+            "enable the capability or fix the reference before retrying"
+        };
         Self::new(
             vocab::FEATURE_UNAVAILABLE,
             format!("feature_unavailable:{feature}"),
-            "enable the capability or fix the reference before retrying",
+            next_action,
         )
     }
 

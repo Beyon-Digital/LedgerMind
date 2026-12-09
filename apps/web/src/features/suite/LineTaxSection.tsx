@@ -5,13 +5,12 @@
 //! lines, each with its own Change. Read-only once a bill is registered.
 
 import { type UseQueryResult } from "@tanstack/react-query";
-import { Check, CircleAlert, Minus, PencilLine, Undo2, UserCheck } from "lucide-react";
+import { Check, CircleAlert, Minus, PencilLine, Undo2, UserCheck } from "@finops/ui/icons";
 import { useEffect, useState } from "react";
 
-import { Button, EmptyState, InlineError, Skeleton } from "@finops/ui/primitives";
+import { Button, EmptyState, InlineError, SectionTitle, Skeleton } from "@finops/ui/primitives";
 import type { DraftTaxPreview, DraftTaxPreviewLine } from "@finops/api-client";
 
-import { displayMoney } from "../../lib/finance";
 import { queryError } from "../../lib/ui-hooks";
 import type { DocumentLine } from "../money-in/api";
 import { PlaceOfSupplyRow } from "./PlaceOfSupplyRow";
@@ -31,6 +30,7 @@ import {
   type TaxSourceIcon,
 } from "./lineTax";
 import { saveDraftTax, TaxSaveError, type DraftTarget } from "./lineTaxApi";
+import { formatAmount } from "@finops/api-client";
 
 const ICONS: Record<TaxSourceIcon, React.ComponentType<{ className?: string }>> = {
   check: Check,
@@ -128,12 +128,12 @@ function LineRow({
               <>
                 <span className="font-medium text-text">{tax.tax_code}</span>
                 {words ? ` · ${words}` : ""}
-                {` · Tax ${currency} ${displayMoney(tax.tax)}`}
+                {` · Tax ${formatAmount(tax.tax, currency)}`}
               </>
             ) : unresolved ? (
               "No tax code yet"
             ) : (
-              `Tax ${currency} ${displayMoney(tax.tax)}`
+              `Tax ${formatAmount(tax.tax, currency)}`
             )}
           </p>
         </div>
@@ -196,9 +196,9 @@ export function LineTaxSection({
   }, [requestedOrdinal, data, refreshing, lines, readOnly, onRequestHandled]);
 
   const heading = (
-    <h2 id="line-tax-heading" className="text-xl font-semibold text-text">
+    <SectionTitle id="line-tax-heading" icon="tax">
       Tax by line
-    </h2>
+    </SectionTitle>
   );
 
   if (query.isPending) {
@@ -294,7 +294,7 @@ export function LineTaxSection({
       ) : null}
       {recheckFailure ? <InlineError message={recheckFailure} /> : null}
       {data.lines.length === 0 ? (
-        <EmptyState message="Add a line to see its tax." />
+        <EmptyState icon="tax" message="Add a line to see its tax." />
       ) : (
         <ul className="flex flex-col divide-y divide-border border-y border-border">
           {data.lines.map((tax) => {

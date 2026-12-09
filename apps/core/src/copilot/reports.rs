@@ -77,9 +77,12 @@ pub fn list_reads(query: Option<&str>) -> Value {
         .map(|read| {
             json!({
                 "read": read.name,
-                "params": read.params.iter().map(|p| json!({
-                    "name": p.name, "type": p.kind, "required": p.required,
-                })).collect::<Vec<_>>(),
+                "params": read
+                    .params
+                    .iter()
+                    .filter(|p| !read_registry::FIXED_PARAMS.iter().any(|(name, _)| *name == p.name))
+                    .map(|p| describe_param(read.name, p))
+                    .collect::<Vec<_>>(),
             })
         })
         .collect();
@@ -88,6 +91,39 @@ pub fn list_reads(query: Option<&str>) -> Value {
         "reads": shown,
         "note": if matching.len() > MAX_LISTED { "Only the first reads are listed; add words to narrow it." } else { "" },
     })
+}
+
+/// What a caller must know to send one parameter: the fields inside a `spec`
+/// and the words an `enum` takes.
+fn describe_param(read: &str, param: &read_registry::ReadParam) -> Value {
+    let mut out = json!({
+        "name": param.name, "type": param.kind, "required": param.required,
+    });
+    let fields = read_registry::fields_of(read, param.name);
+    if !fields.is_empty() {
+        out["type"] = json!("object");
+        out["fields"] = fields
+            .iter()
+            .map(|f| {
+                let mut field = json!({
+                    // A page size is filled in when it is left out.
+                    "name": f.name, "type": f.kind, "required": f.required && f.name != "limit",
+                });
+                if !f.values.is_empty() {
+                    field["values"] = json!(f.values);
+                }
+                field
+            })
+            .collect();
+    }
+    let values = read_registry::values_of(read, param.name);
+    if !values.is_empty() {
+        out["values"] = json!(values);
+    }
+    if let Some(note) = read_registry::note_of(read, param.name) {
+        out["note"] = json!(note);
+    }
+    out
 }
 
 // ------------------------------------------------------------------- app_read

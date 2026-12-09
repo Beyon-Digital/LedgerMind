@@ -85,7 +85,7 @@ export function EvidenceDetailScreen(): React.JSX.Element {
 
   if (object.error) {
     return (
-      <ScreenShell title="Follow the evidence">
+      <ScreenShell route="/money/evidence" title="Documents">
         <ErrorState
           title="Couldn't load the object"
           body={queryError(object.error)}
@@ -96,7 +96,7 @@ export function EvidenceDetailScreen(): React.JSX.Element {
   }
   if (!object.data) {
     return (
-      <ScreenShell title="Follow the evidence">
+      <ScreenShell route="/money/evidence" title="Documents">
         <NText variant="body" color={colors.textSecondary}>
           {object.isLoading ? "Loading…" : "Object not found."}
         </NText>
@@ -109,7 +109,7 @@ export function EvidenceDetailScreen(): React.JSX.Element {
   const versionRows = versions.data?.versions ?? [];
 
   return (
-    <ScreenShell title="Follow the evidence">
+    <ScreenShell route="/money/evidence" title="Documents">
       <NText variant="body" color={colors.textSecondary}>
         Everything this document supports — the chain stays immutable.
       </NText>
@@ -121,6 +121,7 @@ export function EvidenceDetailScreen(): React.JSX.Element {
         <Badge tone="neutral">Recorded</Badge>
       )}
       <CardShell
+        icon="document"
         title="The object"
         subtitle={doc.document_type.replace(/_/g, " ")}
       >
@@ -139,11 +140,16 @@ export function EvidenceDetailScreen(): React.JSX.Element {
           Object {doc.evidence_id.slice(0, 8)}… · scan {doc.scan_status}
         </NText>
       </CardShell>
-      <CardShell title="Versions" subtitle="Every byte revision is kept">
+      <CardShell
+        icon="copy"
+        title="Versions"
+        subtitle="Every byte revision is kept"
+      >
         {versionRows.length === 0 ? (
           <EmptyState
+            icon="copy"
             title="No versions"
-            body="The vault holds no revisions yet."
+            body="No revisions yet."
           />
         ) : (
           versionRows.map((version) => (
@@ -157,11 +163,13 @@ export function EvidenceDetailScreen(): React.JSX.Element {
         )}
       </CardShell>
       <CardShell
+        icon="sparkles"
         title="Extraction runs"
         subtitle="What each parser read — reviewed or pending"
       >
         {runRows.length === 0 ? (
           <EmptyState
+            icon="sparkles"
             title="No extractions yet"
             body="Extraction runs land here once the document is parsed."
           />
@@ -186,19 +194,25 @@ export function EvidenceDetailScreen(): React.JSX.Element {
         )}
       </CardShell>
       <CardShell
+        icon="link"
         title="Linked records"
-        subtitle="The finance objects this evidence supports"
+        subtitle="What this document supports"
       >
         {/* Contract gap: no REST read exposes evidence_links —
             `evidence/list_for_object` returns extraction runs, and the
             `links::for_evidence` query has no route. Link traversal and the
             verify action land when the read ships. */}
         <EmptyState
+          icon="link"
           title="Link traversal is a pending contract"
           body="The links that bind this object to bills, claims, and invoices aren't readable over the API yet — the read model is on the platform backlog."
         />
       </CardShell>
-      <CardShell title="Custody" subtitle="Holds and redaction stay explicit">
+      <CardShell
+        icon="shield"
+        title="Custody"
+        subtitle="Holds and redaction stay explicit"
+      >
         <NText variant="small" color={colors.textSecondary}>
           A legal hold freezes this object for audit; redaction removes the
           content while the record stays.

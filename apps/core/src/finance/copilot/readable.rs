@@ -234,6 +234,7 @@ impl ReadableChange {
 pub fn undo_sentence(undo: Undo) -> String {
     match undo {
         Undo::Person(how) => format!("A person can {how}."),
+        Undo::Manual(sentence) => sentence.to_string(),
         Undo::CreationOnly => {
             "This only creates something new; a person can remove it afterwards.".to_string()
         }

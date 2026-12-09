@@ -381,7 +381,9 @@ export interface CreditAdjustInput {
 
 export interface AiUsageRow {
   day: string;
-  model_id: string;
+  provider_id?: string | null;
+  /** Null when the ledger row recorded no model. */
+  model_id: string | null;
   runs: number;
   prompt_tokens: number;
   completion_tokens: number;
@@ -398,7 +400,7 @@ export interface AiUsageTotals {
 
 /** `GET /ai-usage`. */
 export interface AiUsage {
-  rows: AiUsageRow[];
+  items: AiUsageRow[];
   totals?: AiUsageTotals | null;
 }
 

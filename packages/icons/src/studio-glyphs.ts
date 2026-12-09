@@ -43,6 +43,21 @@ export const studioGlyphs: Record<string, Glyph> = {
   ),
   ArrowUpRight: line("M5 18.5L18.5 5M8.5 5H18.5V15", "M5 12V18.5H11.5"),
   ArrowLeft: line("M20 12H4M10 6L4 12L10 18"),
+  Share: line(
+    "M20 5.5A2.5 2.5 0 1 1 15 5.5A2.5 2.5 0 1 1 20 5.5Z",
+    "M9 12A2.5 2.5 0 1 1 4 12A2.5 2.5 0 1 1 9 12Z",
+    "M20 18.5A2.5 2.5 0 1 1 15 18.5A2.5 2.5 0 1 1 20 18.5Z",
+    "M8.7 10.7L15.3 6.8M8.7 13.3L15.3 17.2",
+  ),
+  // Both thumbs are closed shapes, so a pressed rating can be drawn solid.
+  ThumbUp: line(
+    "M3.5 10.5H7V20.5H3.5Z",
+    "M7 10.5L11 3.5Q13.8 3.5 13.5 6.5L13 9.5H18.5Q21 9.5 20.5 12L19 19Q18.6 20.5 17 20.5H7Z",
+  ),
+  ThumbDown: line(
+    "M3.5 13.5H7V3.5H3.5Z",
+    "M7 13.5L11 20.5Q13.8 20.5 13.5 17.5L13 14.5H18.5Q21 14.5 20.5 12L19 5Q18.6 3.5 17 3.5H7Z",
+  ),
   ChevronRight: line("M9 6L15 12L9 18"),
   ChevronDown: line("M6 9L12 15L18 9"),
   Check: line("M4.5 12L9.5 17L19.5 6.5"),

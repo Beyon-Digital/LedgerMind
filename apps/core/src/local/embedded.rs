@@ -17,7 +17,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sea_orm::{ConnectionTrait, TransactionTrait};
+use sea_orm::ConnectionTrait;
 use serde_json::json;
 
 use crate::config::{DbTarget, Settings};
@@ -52,7 +52,7 @@ impl From<std::io::Error> for LocalError {
 }
 
 /// Boot parameters — all optional; defaults resolve from env/platform.
-#[derive(Debug, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct LocalOptions {
     /// `LEDGERMIND_DATA_DIR` override (tests should always pass one).
     pub data_dir: Option<PathBuf>,
@@ -61,6 +61,19 @@ pub struct LocalOptions {
     pub web_dir: Option<PathBuf>,
     /// `LEDGERMIND_LOCAL_PORT` override; 0 picks a free port.
     pub port: Option<u16>,
+    /// The parent's launch secret; `None` makes one and publishes it.
+    pub launch_secret: Option<String>,
+}
+
+/// The launch secret never reaches a log line.
+impl std::fmt::Debug for LocalOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalOptions")
+            .field("data_dir", &self.data_dir)
+            .field("web_dir", &self.web_dir)
+            .field("port", &self.port)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A live local runtime: data plane + identity + media root. The embedded
@@ -107,6 +120,15 @@ fn pick_port(requested: u16) -> Result<u16, LocalError> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         Ok(listener.local_addr()?.port())
     }
+}
+
+/// What the desktop app calls this workspace, when the person named it.
+const WORKSPACE_NAME_ENV: &str = "LEDGERMIND_WORKSPACE_NAME";
+
+fn workspace_label(name: Option<String>) -> String {
+    name.map(|name| name.trim().chars().take(80).collect::<String>())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Local Workspace".to_string())
 }
 
 fn resolve_web_dir(data_dir: &Path, explicit: Option<PathBuf>) -> Option<PathBuf> {
@@ -529,7 +551,10 @@ fn read_or_init_pg_credentials(data_dir: &Path) -> std::io::Result<(String, Stri
     if let Ok(raw) = std::fs::read_to_string(&path) {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
             let user = value.get("username").and_then(|v| v.as_str()).unwrap_or("");
-            let pass = value.get("password").and_then(|v| v.as_str()).unwrap_or("");
+            let pass = value
+                .get("password")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
             if !user.is_empty() && !pass.is_empty() {
                 return Ok((user.to_string(), pass.to_string()));
             }
@@ -610,16 +635,10 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
     let owner = claim_data_dir(&data_dir)?;
     reap_orphaned_postmaster(&data_dir).await?;
 
-    // The perimeter resolves legacy HS256 through this env — populate it
-    // BEFORE any pool opens so a token minted at boot verifies for the whole
-    // run. Honors a caller-provided secret (tests pin one).
-    if std::env::var(crate::auth::JWT_SIGNING_SECRET_ENV).is_err() {
-        let secret = super::ensure_signing_secret(&data_dir)?;
-        std::env::set_var(crate::auth::JWT_SIGNING_SECRET_ENV, secret);
-    } else {
-        // Keep the file in sync so later runs recover the same secret.
-        let _ = super::ensure_signing_secret(&data_dir);
-    }
+    // The signing key earlier versions kept on disk.
+    let _ = std::fs::remove_file(data_dir.join("local-signing-secret"));
+    let auth = super::launch::LocalAuth::new(options.launch_secret.as_deref())
+        .map_err(LocalError::Config)?;
     std::env::set_var(super::LOCAL_MODE_ENV, "1");
     // Media never honors inherited MEDIA_STORAGE_* env in local mode — the
     // router and the stdio runtime both pin `MediaBackend::Local` at
@@ -677,6 +696,19 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
         LocalError::Postgres(format!("start failed: {e}\n{detail}"))
     })?;
 
+    // The perimeter resolves legacy HS256 through this env — populate it
+    // BEFORE any data-plane pool opens so a token minted at boot verifies for
+    // the whole run, and AFTER the database server has started so the long-lived
+    // PostgreSQL processes never inherit it. Honors a caller-provided secret
+    // (tests pin one). Made at each boot and never persisted: nothing on disk can
+    // mint a session (ADR-0016 §6).
+    if std::env::var(crate::auth::JWT_SIGNING_SECRET_ENV).is_err() {
+        std::env::set_var(
+            crate::auth::JWT_SIGNING_SECRET_ENV,
+            super::launch::random_secret(),
+        );
+    }
+
     // `postgresql_embedded` initdb's only ever creates the bootstrap
     // superuser; the pool credentials therefore use `postgres` + our
     // persisted password — the cluster is loopback-bound so the role is not
@@ -705,12 +737,7 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
     let lm_bound = if crate::copilot::lm::bind_from_env_lenient().await {
         true
     } else if let Some(session) = super::CloudSession::load(&data_dir) {
-        crate::copilot::lm::configure_lm(&crate::copilot::lm::hosted_settings(
-            session.base_url(),
-            session.model(),
-            session.token,
-        ))
-        .await
+        crate::copilot::lm::configure_lm(&session.lm_settings()).await
     } else {
         false
     };
@@ -740,11 +767,12 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
             .unwrap_or(DEFAULT_PORT),
         tenant_id: boot.tenant_id.to_string(),
         schema_name: boot.schema_name.clone(),
-        tenant_label: "Local Workspace".to_string(),
+        tenant_label: workspace_label(std::env::var(WORKSPACE_NAME_ENV).ok()),
         user_id: super::LOCAL_USER_ID.to_string(),
         scopes: super::local_scopes(),
         issuer: super::LOCAL_ISSUER.to_string(),
         media_root,
+        auth,
     });
     Ok(LocalRuntime {
         ctx,
@@ -764,50 +792,9 @@ async fn local_worker_principal(
     registry: &DbRegistry,
     tenant_id: uuid::Uuid,
 ) -> Result<uuid::Uuid, LocalError> {
-    // The bootstrap seed schema carries no `workspace_preferences` row, so
-    // `map_existing_tenant` cannot finish the legacy profile seed without one
-    // — provision the single-tenant defaults the boot is documented to have
-    // ("the workspace provisioned at boot is already active"), else the
-    // entity maps PROVISIONING and the worker principal never registers.
-    {
-        let schema = registry
-            .catalog
-            .query_one(sea_orm::Statement::from_sql_and_values(
-                sea_orm::DbBackend::Postgres,
-                "SELECT target_schema_name FROM global_catalog.tenants WHERE id=$1::uuid",
-                vec![tenant_id.to_string().into()],
-            ))
-            .await
-            .map_err(|e| LocalError::Db(format!("seed tenant schema lookup: {e}")))?
-            .and_then(|row| row.try_get::<String>("", "target_schema_name").ok())
-            .ok_or_else(|| LocalError::Db("seed tenant has no schema".into()))?;
-        let safe = crate::identifiers::assert_safe_schema_name(&schema)
-            .map_err(|e| LocalError::Db(format!("seed schema unsafe: {e}")))?;
-        let tenant_conn = registry
-            .dedicated_tenant_pool_connection()
-            .await
-            .map_err(|e| LocalError::Db(format!("tenant pool connection: {e}")))?;
-        let tx = tenant_conn
-            .begin()
-            .await
-            .map_err(|e| LocalError::Db(format!("seed prefs tx: {e}")))?;
-        tx.execute_unprepared(&format!("SET LOCAL search_path TO \"{safe}\", public"))
-            .await
-            .map_err(|e| LocalError::Db(format!("seed prefs search_path: {e}")))?;
-        tx.execute_unprepared(
-            "INSERT INTO workspace_preferences \
-             (base_currency,country,fiscal_year_start_month,business_type) \
-             VALUES ('INR','IN',1,'service') ON CONFLICT (singleton) DO NOTHING",
-        )
+    let entity_id = super::books::open(registry, tenant_id)
         .await
-        .map_err(|e| LocalError::Db(format!("seed prefs insert: {e}")))?;
-        tx.commit()
-            .await
-            .map_err(|e| LocalError::Db(format!("seed prefs commit: {e}")))?;
-    }
-    let mapped = crate::finance::identity::map_existing_tenant(registry, tenant_id)
-        .await
-        .map_err(|e| LocalError::Db(format!("worker entity map: {e}")))?;
+        .map_err(|e| LocalError::Db(format!("local books: {e}")))?;
     let actor = uuid::Uuid::parse_str(super::LOCAL_USER_ID)
         .map_err(|e| LocalError::Config(format!("local user id: {e}")))?;
     registry
@@ -830,11 +817,7 @@ async fn local_worker_principal(
              SELECT $1,$2,'COMPANY_OWNER'::global_catalog.user_role,$3 \
              WHERE NOT EXISTS (SELECT 1 FROM global_catalog.entity_memberships \
                                WHERE entity_id=$1 AND user_id=$2)",
-            vec![
-                mapped.entity_id.into(),
-                actor.into(),
-                super::local_scopes().into(),
-            ],
+            vec![entity_id.into(), actor.into(), super::local_scopes().into()],
         ))
         .await
         .map_err(|e| LocalError::Db(format!("worker admin membership: {e}")))?;
@@ -845,7 +828,7 @@ async fn local_worker_principal(
             "SELECT id::text AS id FROM global_catalog.service_principals \
              WHERE entity_id=$1 AND display_name='local-worker' AND status='ACTIVE' \
              ORDER BY created_at LIMIT 1",
-            vec![mapped.entity_id.into()],
+            vec![entity_id.into()],
         ))
         .await
         .map_err(|e| LocalError::Db(format!("worker sp lookup: {e}")))?
@@ -858,7 +841,7 @@ async fn local_worker_principal(
         crate::finance::identity::register_service_principal(
             registry,
             actor,
-            mapped.entity_id,
+            entity_id,
             "local-worker",
             &super::local_scopes(),
             "local://embedded-worker",
@@ -950,11 +933,13 @@ pub async fn run_server(options: &LocalOptions) -> Result<(), LocalError> {
         ..(*runtime.ctx).clone()
     });
     runtime.ctx = Arc::clone(&ctx);
-    let app = crate::app_router_local(Some(Arc::clone(&runtime.registry)), Arc::clone(&ctx));
+    let (app, runner) =
+        crate::app_router_local_with_runner(Some(Arc::clone(&runtime.registry)), Arc::clone(&ctx));
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .map_err(|e| LocalError::Config(format!("bind 127.0.0.1:{port}: {e}")))?;
+    ctx.auth.publish(&ctx.data_dir)?;
     write_server_file(&ctx.data_dir, port, std::process::id())?;
     tracing::info!(origin = %format!("http://127.0.0.1:{port}"), "local ledgermind serving");
 
@@ -1013,10 +998,37 @@ pub async fn run_server(options: &LocalOptions) -> Result<(), LocalError> {
         }
     });
 
+    // ADR-0016 §7 — device schedules: start what is due, and move on any run
+    // whose computer never answered.
+    let schedule_task = runner.map(|engine| {
+        let registry = Arc::clone(&runtime.registry);
+        let tenant = ctx.tenant_context();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(20));
+            loop {
+                tick.tick().await;
+                if let Err(e) = engine.sweep_client_calls(&tenant).await {
+                    tracing::warn!("client call sweep: {e}");
+                }
+                if let Err(e) = crate::copilot::devices::schedules::dispatch_due(
+                    &engine,
+                    &registry,
+                    &tenant,
+                    chrono::Utc::now(),
+                )
+                .await
+                {
+                    tracing::warn!("device schedule dispatch: {e}");
+                }
+            }
+        })
+    });
+
     let serve_result = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await;
     clear_server_file(&ctx.data_dir);
+    super::launch::clear_published(&ctx.data_dir);
     // Draining order: flip the token (stop claiming), let the in-flight
     // row finalize (join), THEN stop the engine — never the reverse.
     worker.shutdown();
@@ -1032,6 +1044,9 @@ pub async fn run_server(options: &LocalOptions) -> Result<(), LocalError> {
         Err(e) => tracing::warn!("local finance worker join: {e}"),
     }
     sync_task.abort();
+    if let Some(task) = schedule_task {
+        task.abort();
+    }
     if let Err(e) = serve_result {
         let _ = runtime.shutdown().await;
         return Err(LocalError::Config(format!("server error: {e}")));
@@ -1237,5 +1252,21 @@ mod process_identity_tests {
             assert_eq!(comm_is_postmaster(comm), None, "{comm:?}");
             assert_eq!(comm_is_ledgermind(comm), None, "{comm:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::workspace_label;
+
+    #[test]
+    fn the_workspace_takes_the_name_the_person_gave_it() {
+        assert_eq!(workspace_label(None), "Local Workspace");
+        assert_eq!(workspace_label(Some("  ".into())), "Local Workspace");
+        assert_eq!(
+            workspace_label(Some(" Side business ".into())),
+            "Side business"
+        );
+        assert_eq!(workspace_label(Some("a".repeat(200))).len(), 80);
     }
 }

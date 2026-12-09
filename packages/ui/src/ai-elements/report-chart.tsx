@@ -1,5 +1,7 @@
 import * as React from "react";
 
+import { sumMoney } from "@finops/api-client";
+
 import { cn } from "../lib/utils";
 import { formatAmount, toNumber } from "./report-format";
 
@@ -411,7 +413,14 @@ function PieChart({
     positives.length > MAX_SLICES
       ? [
           ...positives.slice(0, MAX_SLICES - 1),
-          { label: "Other", value: otherTotal, raw: String(otherTotal) },
+          {
+            label: "Other",
+            value: otherTotal,
+            // Money is added as text; the float above only sizes the slice.
+            raw: chart.currency
+              ? sumMoney(positives.slice(MAX_SLICES - 1).map((p) => p.raw)).replaceAll(",", "")
+              : String(otherTotal),
+          },
         ]
       : positives;
   const total = slices.reduce((sum, p) => sum + p.value, 0) || 1;

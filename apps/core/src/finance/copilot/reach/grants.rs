@@ -41,6 +41,9 @@ pub static GRANTS: &[ReachGrant] = &[
             "procurement",
             "expenses",
             "memory",
+            // Everyday actions that post or overwrite (ADR-0011, 8 December
+            // 2026). A chat group only: no desk profile and no triggered run.
+            "everyday",
         ],
         writes: true,
     },

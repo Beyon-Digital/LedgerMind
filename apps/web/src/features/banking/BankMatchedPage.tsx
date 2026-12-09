@@ -4,22 +4,15 @@
 //! linked. `produced`/`linked_payment_id` distinguish the two honestly.
 
 import { useQuery } from "@tanstack/react-query";
-import {
-  Badge,
-  Button,
-  Divider,
-  EmptyState,
-  Kv,
-  MoneyText,
-  PageHeader,
-  RecordRow,
-  Text,
-} from "@finops/ui";
+import { Divider, EmptyState, Kv, MoneyText, PageHeader, RecordRow, Text } from "@finops/ui";
+import { Button, CompletionHero, SectionTitle } from "@finops/ui/primitives";
 
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
+import { CompletionSkeleton } from "../common/CompletionSkeleton";
 import { Card, ErrorState } from "../common/States";
 import {
+  directionIcon,
   fetchMatch,
   matchAllocations,
   matchLeftLines,
@@ -52,8 +45,8 @@ export function BankMatchedPage(): React.JSX.Element {
             icon="check"
             title="No match selected"
             action={
-              <Button size="sm" onClick={() => navigate("/app/money/bank")}>
-                Open bank activity
+              <Button size="compact" onClick={() => navigate("/app/money/bank")}>
+                Open Banking
               </Button>
             }
           />
@@ -77,120 +70,120 @@ export function BankMatchedPage(): React.JSX.Element {
   const right = m ? rightAllocations(m) : [];
   const totalLeft = matchAllocations(m ?? { allocations: null }).filter((a) => a.side === "left");
 
+  if (!m) {
+    return (
+      <div className="lm-page">
+        <CompletionSkeleton cards={2} />
+      </div>
+    );
+  }
+
   return (
     <div className="lm-page">
-      <PageHeader
+      <CompletionHero
+        as="h1"
         title="Transfer matched"
-        subtitle={m && !producedIds.length ? "No new receipt created" : undefined}
+        detail={producedIds.length ? undefined : "No new receipt created"}
+        primary={
+          <Button
+            variant="primary"
+            onClick={() => navigate(`/app/money/bank?session=${m.session_id}`)}
+          >
+            Back to session
+          </Button>
+        }
       />
-      {m ? (
-        <Card style={{ marginTop: 8 }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-            <Text variant="heading" color="primary">
-              {m.rule.toLowerCase().replace(/_/g, " ")}
-            </Text>
-            <Badge tone={m.state === "COMMITTED" ? "success" : "neutral"}>{m.state}</Badge>
-          </div>
-          <Divider style={{ margin: "14px 0" }} />
-          <Kv label="Difference" value={<MoneyText amount={m.difference} variant="strong" />} />
-          <Kv label="Policy" value={`${m.policy_id} / ${m.policy_version}`} />
-          {linked ? (
-            <Kv
-              label="Linked payment"
-              value={
-                <Text variant="small" color="primary" className="fu-mono">
-                  {linked}
-                </Text>
-              }
+      <Card style={{ marginTop: 8 }}>
+        <Kv label="State" value={m.state} />
+        <Kv
+          label="Difference"
+          value={
+            <MoneyText
+              amount={m.difference}
+              currency={leftLines[0]?.currency ?? right[0]?.currency ?? null}
+              variant="strong"
             />
-          ) : null}
-          {producedIds.map((id) => (
-            <Kv
-              key={id}
-              label="Payment recorded"
-              value={
-                <Text variant="small" color="primary" className="fu-mono">
-                  {id}
-                </Text>
-              }
-            />
-          ))}
-          {m.committed_command_id ? (
-            <Kv
-              label="Committed by command"
-              value={
-                <Text variant="small" color="tertiary" className="fu-mono">
-                  {m.committed_command_id}
-                </Text>
-              }
-            />
-          ) : null}
-        </Card>
-      ) : (
-        <Card style={{ marginTop: 8 }}>
-          <Text variant="body" color="secondary">
-            Loading match…
-          </Text>
-        </Card>
-      )}
+          }
+        />
+        {linked ? (
+          <Kv
+            label="Linked payment"
+            value={
+              <Text variant="small" color="primary" className="fu-mono">
+                {linked}
+              </Text>
+            }
+          />
+        ) : null}
+        {producedIds.map((id) => (
+          <Kv
+            key={id}
+            label="Payment recorded"
+            value={
+              <Text variant="small" color="primary" className="fu-mono">
+                {id}
+              </Text>
+            }
+          />
+        ))}
+        {m.committed_command_id ? (
+          <Kv
+            label="Committed by command"
+            value={
+              <Text variant="small" color="tertiary" className="fu-mono">
+                {m.committed_command_id}
+              </Text>
+            }
+          />
+        ) : null}
+      </Card>
 
-      {m ? (
-        <Card style={{ marginTop: 12 }}>
-          <Text variant="label" color="primary" style={{ display: "block", marginBottom: 8 }}>
-            Bank lines covered
-          </Text>
-          {leftLines.length
-            ? leftLines.map((l) => (
-                <RecordRow
-                  key={l.bank_line_id}
-                  icon="bank"
-                  title={l.description ?? l.payee ?? l.reference ?? "Bank line"}
-                  subtitle={`${l.booking_date} · ${l.direction.toLowerCase()}`}
-                  trailingTop={
-                    <MoneyText amount={l.amount} currency={l.currency} variant="smallMedium" />
-                  }
-                />
-              ))
-            : totalLeft.map((a) => (
-                <RecordRow
-                  key={a.id}
-                  icon="bank"
-                  title={`Bank line ${a.id.slice(0, 12)}…`}
-                  trailingTop={
-                    <MoneyText amount={a.amount} currency={a.currency} variant="smallMedium" />
-                  }
-                />
-              ))}
-          <Divider style={{ margin: "14px 0" }} />
-          <Text variant="label" color="primary" style={{ display: "block", marginBottom: 8 }}>
-            Ledger records
-          </Text>
-          {right.map((a) => (
-            <RecordRow
-              key={`${a.kind}:${a.id}`}
-              icon="document"
-              title={
-                a.kind === "open_item"
-                  ? `Open item ${a.id.slice(0, 12)}…`
-                  : `Journal line ${a.id.slice(0, 12)}…`
-              }
-              subtitle={a.kind}
-              trailingTop={
-                <MoneyText amount={a.amount} currency={a.currency} variant="smallMedium" />
-              }
-            />
-          ))}
-          <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => navigate(`/app/money/bank?session=${m.session_id}`)}
-            >
-              Back to session
-            </Button>
-          </div>
-        </Card>
-      ) : null}
+      <Card style={{ marginTop: 12 }}>
+        <SectionTitle icon="bank" className="mb-2">
+          Bank lines covered
+        </SectionTitle>
+        {leftLines.length
+          ? leftLines.map((l) => (
+              <RecordRow
+                key={l.bank_line_id}
+                icon={directionIcon(l.direction)}
+                title={l.description ?? l.payee ?? l.reference ?? "Bank line"}
+                subtitle={`${l.booking_date} · ${l.direction.toLowerCase()}`}
+                trailingTop={
+                  <MoneyText amount={l.amount} currency={l.currency} variant="smallMedium" />
+                }
+              />
+            ))
+          : totalLeft.map((a) => (
+              <RecordRow
+                key={a.id}
+                icon="bank"
+                title={`Bank line ${a.id.slice(0, 12)}…`}
+                trailingTop={
+                  <MoneyText amount={a.amount} currency={a.currency} variant="smallMedium" />
+                }
+              />
+            ))}
+        <Divider style={{ margin: "14px 0" }} />
+        <SectionTitle icon="book" className="mb-2">
+          Ledger records
+        </SectionTitle>
+        {right.map((a) => (
+          <RecordRow
+            key={`${a.kind}:${a.id}`}
+            icon={a.kind === "open_item" ? "document" : "book"}
+            title={
+              a.kind === "open_item"
+                ? `Open item ${a.id.slice(0, 12)}…`
+                : `Journal line ${a.id.slice(0, 12)}…`
+            }
+            subtitle={a.kind}
+            trailingTop={
+              <MoneyText amount={a.amount} currency={a.currency} variant="smallMedium" />
+            }
+          />
+        ))}
+      </Card>
     </div>
   );
 }

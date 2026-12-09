@@ -3,15 +3,24 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Plus } from "lucide-react";
+import { Plus } from "@finops/ui/icons";
 import { PageHeader } from "@finops/ui";
-import { Badge, Button, EmptyState, Input, InlineError, Skeleton } from "@finops/ui/primitives";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  IconChip,
+  Input,
+  InlineError,
+  Skeleton,
+} from "@finops/ui/primitives";
 
 import { HeaderAction } from "../../app/HeaderAction";
 import { listCatalogItems, suiteKeys, type CatalogItem } from "../suite/api";
 import { stale } from "../../lib/query";
 import { queryError } from "../../lib/ui-hooks";
 import { useDebouncedValue } from "../inventory/items";
+import { useNewParam } from "../../lib/new-param";
 import { ItemDialog } from "./ItemDialog";
 import { itemDetail } from "./itemModel";
 
@@ -19,6 +28,7 @@ export function ItemsPage(): React.JSX.Element {
   const [search, setSearch] = useState("");
   const q = useDebouncedValue(search.trim());
   const [editing, setEditing] = useState<CatalogItem | "new" | null>(null);
+  useNewParam(() => setEditing("new"));
   const items = useQuery({
     queryKey: suiteKeys.catalog(q),
     staleTime: stale.accounts,
@@ -58,7 +68,10 @@ export function ItemsPage(): React.JSX.Element {
             }
           />
         ) : rows.length === 0 ? (
-          <EmptyState message={q ? "No items match that search." : "No items yet."} />
+          <EmptyState
+            icon={q ? "search" : "package"}
+            message={q ? "No items match that search." : "No items yet."}
+          />
         ) : (
           <ul aria-label="Items" className="m-0 flex list-none flex-col p-0">
             {rows.map((item) => (
@@ -66,9 +79,22 @@ export function ItemsPage(): React.JSX.Element {
                 key={item.catalog_item_id}
                 className="flex min-h-11 flex-wrap items-center justify-between gap-3 border-b border-border py-3 last:border-b-0"
               >
-                <div className="flex min-w-0 flex-col gap-1">
-                  <span className="text-sm font-medium text-text">{item.label}</span>
-                  <span className="text-xs text-text-3">{itemDetail(item)}</span>
+                <div className="flex min-w-0 items-center gap-3">
+                  {/* A service, goods counted in stock, or goods that are not. */}
+                  <IconChip
+                    icon={
+                      item.item_kind === "SERVICE"
+                        ? "tool"
+                        : item.inv_item_id
+                          ? "inventory"
+                          : "package"
+                    }
+                    size="sm"
+                  />
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <span className="text-sm font-medium text-text">{item.label}</span>
+                    <span className="text-xs text-text-3">{itemDetail(item)}</span>
+                  </div>
                 </div>
                 <div className="flex items-center gap-2">
                   {item.status === "ACTIVE" ? null : <Badge tone="neutral">Inactive</Badge>}

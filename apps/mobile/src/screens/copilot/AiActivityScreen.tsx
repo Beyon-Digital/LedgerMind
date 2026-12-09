@@ -40,7 +40,9 @@ import {
   ReadableChange,
   RowSkeleton,
   useTheme,
+  IconChip,
 } from "@finops/ui-native";
+import { radius } from "@finops/design-tokens";
 
 import { DateField } from "../../components/date-field";
 import { Disclosure } from "../../components/disclosure";
@@ -54,6 +56,7 @@ import { recordRoute } from "../../lib/surface-routes";
 import { queryError } from "../../lib/ui-hooks";
 import { DoneActions } from "../home/DoneActions";
 import { UndoSheet } from "../home/UndoSheet";
+import { stateIcon } from "../../lib/row-icons";
 
 /** The days are UTC; the times in the log are in the phone's time zone. */
 const DAYS_NOTE =
@@ -89,7 +92,7 @@ function FilterPicker({
           alignItems: "center",
           gap: 8,
           minHeight: 44,
-          borderRadius: 10,
+          borderRadius: radius.control,
           paddingHorizontal: 12,
           backgroundColor: colors.surfaceSecondary,
         }}
@@ -170,6 +173,10 @@ function ActivityRow({
         <View
           style={{ flexDirection: "row", gap: 12, alignItems: "flex-start" }}
         >
+          <IconChip
+            icon={stateIcon(outcomeTone(entry.outcome))}
+            tone={outcomeTone(entry.outcome) === "danger" ? "danger" : "accent"}
+          />
           <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
             <Badge tone={outcomeTone(entry.outcome)}>
               {entry.outcome_words}
@@ -292,7 +299,7 @@ export function AiActivityScreen(): React.JSX.Element {
   const searching = entries.length === 0 && hasMore && !failed && !partial;
 
   return (
-    <ScreenShell title="AI activity">
+    <ScreenShell route="/ask/activity" title="AI activity">
       <NText variant="body" color={colors.textSecondary}>
         Every change Copilot tried to make in this workspace, newest first.
       </NText>

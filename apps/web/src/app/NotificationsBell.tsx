@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Bell } from "lucide-react";
+import { Bell } from "@finops/ui/icons";
 import { formatAmount, type NeedItem } from "@finops/api-client";
 import {
   Badge,
@@ -54,7 +54,7 @@ function Row({
         <span className="flex flex-wrap gap-x-3 text-xs text-text-3">
           <span>{item.who}</span>
           <span>{when(item.created_at)}</span>
-          {amount ? <span className="tabular-nums">{amount}</span> : null}
+          {amount ? <span className="whitespace-nowrap tabular-nums">{amount}</span> : null}
         </span>
       </Link>
     </li>
@@ -158,7 +158,7 @@ export function NotificationsBell(): React.JSX.Element {
                     onClick={() => setOpen(false)}
                     className={buttonVariants({ variant: "secondary", size: "compact" })}
                   >
-                    Open Tasks
+                    Open Inbox
                   </Link>
                 }
               />

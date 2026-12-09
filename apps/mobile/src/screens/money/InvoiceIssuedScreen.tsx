@@ -9,12 +9,14 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import {
   Button,
+  CompletionHero,
   DataCard,
   ErrorState,
   NText,
   Surface,
   useTheme,
 } from "@finops/ui-native";
+import { radius } from "@finops/design-tokens";
 
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
@@ -67,7 +69,7 @@ export function InvoiceIssuedScreen(): React.JSX.Element {
 
   if (headerQuery.isLoading) {
     return (
-      <ScreenShell title="Invoice issued">
+      <ScreenShell route="/money/incoming" title="Invoice issued">
         <LaneLoading />
       </ScreenShell>
     );
@@ -75,7 +77,7 @@ export function InvoiceIssuedScreen(): React.JSX.Element {
   const header = headerQuery.data;
   if (headerQuery.isError || !header) {
     return (
-      <ScreenShell title="Invoice issued">
+      <ScreenShell route="/money/incoming" title="Invoice issued">
         <ErrorState
           title="Couldn't confirm the issue"
           body={
@@ -94,19 +96,36 @@ export function InvoiceIssuedScreen(): React.JSX.Element {
 
   return (
     <ScreenShell
+      route="/money/incoming"
       title={issued ? `Invoice ${documentRef(header)} issued` : "Invoice"}
     >
-      <StatusPill
-        label={issued ? "Issued" : header.status}
-        tone={issued ? "accent" : "neutral"}
-      />
-      <NText variant="small" color={colors.textSecondary}>
-        {issued
-          ? "The receivable is open — the customer owes the amount below."
-          : "Still being finalized…"}
-      </NText>
+      {issued ? (
+        <CompletionHero
+          title="Invoice issued"
+          detail="The customer owes the amount below."
+          primaryAction={
+            <Button
+              block
+              onPress={() =>
+                router.push(`/money/invoices/${headerId}` as never)
+              }
+            >
+              View invoice
+            </Button>
+          }
+        >
+          <StatusPill label="Issued" tone="accent" />
+        </CompletionHero>
+      ) : (
+        <>
+          <StatusPill label={header.status} tone="neutral" />
+          <NText variant="small" color={colors.textSecondary}>
+            Still being finalized…
+          </NText>
+        </>
+      )}
 
-      <DataCard title="What the customer owes">
+      <DataCard icon="wallet" title="What the customer owes">
         <View style={styles.facts}>
           <Fact label="Customer">
             {partyName(contactsQuery.data, header.party_id)}
@@ -128,7 +147,7 @@ export function InvoiceIssuedScreen(): React.JSX.Element {
         </View>
       </DataCard>
 
-      <DataCard title="Lines" loading={linesQuery.isLoading}>
+      <DataCard icon="tasks" title="Lines" loading={linesQuery.isLoading}>
         {(linesQuery.data ?? []).map((line) => (
           <View key={line.line_id} style={styles.lineRow}>
             <NText
@@ -165,18 +184,19 @@ export function InvoiceIssuedScreen(): React.JSX.Element {
       </Surface>
       {item == null && issued ? (
         <LaneNotice tone="warning">
-          The receivable hasn't materialized yet — refresh in a moment or open
-          the invoice details.
+          The amount due isn't ready yet — refresh in a moment or open the
+          invoice details.
         </LaneNotice>
       ) : null}
 
-      <Button
-        icon="check"
-        block
-        onPress={() => router.push(`/money/invoices/${headerId}` as never)}
-      >
-        View invoice
-      </Button>
+      {!issued ? (
+        <Button
+          block
+          onPress={() => router.push(`/money/invoices/${headerId}` as never)}
+        >
+          View invoice
+        </Button>
+      ) : null}
       {item ? (
         <Button
           variant="secondary"
@@ -210,5 +230,5 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingVertical: 6,
   },
-  note: { borderRadius: 10, padding: 12 },
+  note: { borderRadius: radius.card, padding: 12 },
 });

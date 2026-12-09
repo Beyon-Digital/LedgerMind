@@ -363,7 +363,7 @@ pub fn app_router() -> axum::Router {
 
 /// Assemble the full axum router with a live data plane (production path).
 pub fn app_router_with(registry: Option<Arc<db::DbRegistry>>) -> axum::Router {
-    app_router_inner(registry, None)
+    app_router_inner(registry, None).0
 }
 
 /// Assemble the local-mode router: the full hosted surface plus the
@@ -373,13 +373,28 @@ pub fn app_router_local(
     registry: Option<Arc<db::DbRegistry>>,
     local: Arc<local::LocalContext>,
 ) -> axum::Router {
+    app_router_inner(registry, Some(local)).0
+}
+
+/// [`app_router_local`] plus the run engine behind it, so the local runtime's
+/// schedule dispatcher starts runs whose live events reach the same streams.
+pub fn app_router_local_with_runner(
+    registry: Option<Arc<db::DbRegistry>>,
+    local: Arc<local::LocalContext>,
+) -> (
+    axum::Router,
+    Option<Arc<copilot::conversations::runner::RunnerEngine>>,
+) {
     app_router_inner(registry, Some(local))
 }
 
 fn app_router_inner(
     registry: Option<Arc<db::DbRegistry>>,
     local: Option<Arc<local::LocalContext>>,
-) -> axum::Router {
+) -> (
+    axum::Router,
+    Option<Arc<copilot::conversations::runner::RunnerEngine>>,
+) {
     let schema = graphql::build_schema();
     let auth_verifier = auth::external_verifier_from_env()
         .unwrap_or_else(|error| panic!("auth configuration error: {error}"));
@@ -400,11 +415,17 @@ fn app_router_inner(
         media::max_bytes().unwrap_or_else(|error| panic!("media configuration error: {error}"));
     let media_backend = Arc::new(media_backend);
     let runner = registry.clone().map(|registry| {
-        Arc::new(copilot::conversations::runner::RunnerEngine::new(
+        let mut engine = copilot::conversations::runner::RunnerEngine::new(
             registry,
             Some(media_backend.clone()),
             copilot::conversations::fanout::Fanout::default(),
-        ))
+        );
+        // Local mode: a connected cloud account serves durable runs too.
+        if let Some(local) = &local {
+            let data_dir = local.data_dir.clone();
+            engine = engine.with_lm_settings(Arc::new(move || local::run_lm_settings(&data_dir)));
+        }
+        Arc::new(engine)
     });
     let mut router = realtime::ws::route(axum::Router::new())
         .route("/health", get(health))
@@ -419,14 +440,15 @@ fn app_router_inner(
             .merge(local::http::router())
             .fallback(local::http::spa_fallback);
     }
-    router.layer(cors_layer()).with_state(AppState {
+    let router = router.layer(cors_layer()).with_state(AppState {
         schema: Arc::new(schema),
         registry,
         auth_verifier,
         media_backend: Some(media_backend),
-        runner,
+        runner: runner.clone(),
         local,
-    })
+    });
+    (router, runner)
 }
 
 /// Process-wide env-mutation lock shared by integration tests (JWT secret is

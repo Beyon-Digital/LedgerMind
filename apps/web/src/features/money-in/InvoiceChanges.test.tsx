@@ -423,7 +423,7 @@ it("issues a full credit note that mirrors the original", async () => {
   expect(sent.body?.payload).not.toHaveProperty("lines");
   expect(await screen.findByRole("status")).toHaveTextContent("Credit note CN-0003 issued");
   await userEvent.click(screen.getByRole("button", { name: "View credit note" }));
-  expect(window.location.pathname).toBe("/app/money/invoices/cn-1");
+  expect(window.location.pathname).toBe("/app/sales/credit-notes/cn-1");
 });
 
 it("cancels and replaces, then opens the replacement invoice", async () => {
@@ -525,12 +525,12 @@ it("shows the server's net, tax by component and total on the review page", asyn
   const totals = await screen.findByRole("heading", { name: "Totals when you issue" });
   const section = totals.closest("section")!;
   await within(section).findByText("Total due");
-  expect(within(section).getByText("Net").parentElement).toHaveTextContent("USD 100.0000");
-  expect(within(section).getByText("Tax").parentElement).toHaveTextContent("USD 20.0000");
+  expect(within(section).getByText("Net").parentElement).toHaveTextContent("$100.00");
+  expect(within(section).getByText("Tax").parentElement).toHaveTextContent("$20.00");
   expect(within(section).getByText(/VAT 20%, Design work/).parentElement).toHaveTextContent(
-    "USD 20.0000",
+    "$20.00",
   );
-  expect(within(section).getByText("Total due").parentElement).toHaveTextContent("USD 120.0000");
+  expect(within(section).getByText("Total due").parentElement).toHaveTextContent("$120.00");
   expect(screen.queryByText(/computed when the invoice is issued/i)).toBeNull();
   const preview = seen.find((s) => s.path.endsWith("/commercial/preview_totals"));
   expect(preview).toBeDefined();
@@ -559,8 +559,8 @@ it("shows an inline error with a retry when the preview fails, and holds back is
 
 const openReverseDialog = async () => {
   wrap(<ReceiptRecordedPage tenant={TENANT} settlementId={SETTLEMENT_ID} />);
-  await userEvent.click(await screen.findByRole("button", { name: "Reverse this receipt" }));
-  return screen.findByRole("dialog", { name: "Reverse this receipt" });
+  await userEvent.click(await screen.findByRole("button", { name: "Reverse this payment" }));
+  return screen.findByRole("dialog", { name: "Reverse this payment" });
 };
 
 it("reverses a receipt with the payment, book and date, reason optional", async () => {
@@ -568,7 +568,7 @@ it("reverses a receipt with the payment, book and date, reason optional", async 
   fireEvent.change(within(dialog).getByLabelText(/Accounting date/), {
     target: { value: "2026-11-21" },
   });
-  await userEvent.click(within(dialog).getByRole("button", { name: "Reverse receipt" }));
+  await userEvent.click(within(dialog).getByRole("button", { name: "Reverse payment" }));
 
   await waitFor(() => expect(commands()).toHaveLength(1));
   const sent = commands()[0]!;
@@ -580,13 +580,13 @@ it("reverses a receipt with the payment, book and date, reason optional", async 
     accounting_date: "2026-11-21",
     reason: null,
   });
-  expect(await screen.findByRole("status")).toHaveTextContent("Receipt RCPT-9 is reversed");
+  expect(await screen.findByRole("status")).toHaveTextContent("Payment RCPT-9 is reversed");
 });
 
 it("sends a typed reason", async () => {
   const dialog = await openReverseDialog();
   await userEvent.type(within(dialog).getByLabelText(/Reason/), "Cheque bounced");
-  await userEvent.click(within(dialog).getByRole("button", { name: "Reverse receipt" }));
+  await userEvent.click(within(dialog).getByRole("button", { name: "Reverse payment" }));
   await waitFor(() => expect(commands()).toHaveLength(1));
   expect(commands()[0]!.body?.payload).toMatchObject({ reason: "Cheque bounced" });
 });
@@ -598,7 +598,7 @@ it("shows a denied reversal and a closed period inline, never as reversed", asyn
       error_reason: "period 2026-11 is closed",
     });
   const dialog = await openReverseDialog();
-  await userEvent.click(within(dialog).getByRole("button", { name: "Reverse receipt" }));
+  await userEvent.click(within(dialog).getByRole("button", { name: "Reverse payment" }));
   expect(await within(dialog).findByRole("alert")).toHaveTextContent(
     "That period is closed. Reopen it in Close, or pick a later date.",
   );
@@ -611,13 +611,13 @@ it("shows a plain denial reason from the server", async () => {
       error_reason: "payment already reversed",
     });
   const dialog = await openReverseDialog();
-  await userEvent.click(within(dialog).getByRole("button", { name: "Reverse receipt" }));
+  await userEvent.click(within(dialog).getByRole("button", { name: "Reverse payment" }));
   expect(await within(dialog).findByRole("alert")).toHaveTextContent("payment already reversed");
 });
 
 it("shows an already reversed receipt without the reverse action", async () => {
   paymentData = { payment_id: PAYMENT_ID, book_id: BOOK_ID, lifecycle: "REVERSED" };
   wrap(<ReceiptRecordedPage tenant={TENANT} settlementId={SETTLEMENT_ID} />);
-  expect(await screen.findByText("Receipt RCPT-9 reversed")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Reverse this receipt" })).toBeNull();
+  expect(await screen.findByText("Payment RCPT-9 reversed")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Reverse this payment" })).toBeNull();
 });

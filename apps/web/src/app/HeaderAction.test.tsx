@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { Trash2, Truck } from "lucide-react";
+import { Trash2, Truck } from "@finops/ui/icons";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { HeaderAction, HeaderOverflow } from "./HeaderAction";

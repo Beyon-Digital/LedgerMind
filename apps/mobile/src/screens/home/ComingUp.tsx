@@ -6,7 +6,7 @@
 //! section.
 
 import React from "react";
-import { View } from "react-native";
+import { StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
 import {
   formatAmount,
@@ -20,10 +20,13 @@ import {
   Button,
   Card,
   EmptyState,
+  IconButton,
   Notice,
   NText,
+  PressableScale,
   RowSkeleton,
   useTheme,
+  SectionTitle,
 } from "@finops/ui-native";
 
 import { askRoute } from "../../lib/ask-context";
@@ -31,6 +34,35 @@ import { COMING_UP_DAYS, useComingUp } from "../../lib/coming-up-hooks";
 import { openRoute } from "../../lib/surface-routes";
 import { queryError } from "../../lib/ui-hooks";
 
+/** The item's date as a calendar leaf: the day large over its month. */
+function DayTile({
+  date,
+  overdue,
+}: {
+  date: string;
+  overdue: boolean;
+}): React.JSX.Element {
+  const { colors } = useTheme();
+  const day = new Date(`${date}T00:00:00Z`);
+  const ink = overdue ? colors.dangerDefault : colors.textPrimary;
+  return (
+    <View
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      style={[styles.leaf, { backgroundColor: colors.surfaceSecondary }]}
+    >
+      <NText variant="heading" color={ink}>
+        {String(day.getUTCDate())}
+      </NText>
+      <NText variant="caption" color={ink}>
+        {day.toLocaleDateString(undefined, { month: "short", timeZone: "UTC" })}
+      </NText>
+    </View>
+  );
+}
+
+/** One dated thing: the row opens it; Copilot and "add the document" are the
+ * small buttons beside it. */
 export function ComingRow({ item }: { item: ComingUpItem }): React.JSX.Element {
   const { colors } = useTheme();
   const router = useRouter();
@@ -40,70 +72,58 @@ export function ComingRow({ item }: { item: ComingUpItem }): React.JSX.Element {
   const kind = record && isRecordKind(record.kind) ? record.kind : null;
   return (
     <Card>
-      <View style={{ gap: 8 }}>
-        <View
-          style={{ flexDirection: "row", gap: 12, alignItems: "flex-start" }}
+      <View style={styles.row}>
+        <PressableScale
+          accessibilityRole={route ? "button" : undefined}
+          accessibilityLabel={route ? `Open: ${item.title}` : undefined}
+          disabled={!route}
+          onPress={() => router.push(route as never)}
+          style={styles.opens}
         >
-          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-            <NText variant="strong" color={colors.textPrimary}>
+          <DayTile date={item.date} overdue={item.overdue} />
+          <View style={styles.words}>
+            <NText
+              variant="strong"
+              color={colors.textPrimary}
+              numberOfLines={2}
+            >
               {item.title}
             </NText>
-            <NText variant="label" color={colors.textSecondary}>
-              {item.why}
-            </NText>
-          </View>
-          <View style={{ alignItems: "flex-end", gap: 4 }}>
-            {amount ? (
-              <NText variant="strong" color={colors.textPrimary}>
-                {amount}
+            <View style={styles.facts}>
+              {amount ? (
+                <NText variant="strong" color={colors.textPrimary}>
+                  {amount}
+                </NText>
+              ) : null}
+              {item.overdue ? <Badge tone="danger">Overdue</Badge> : null}
+              <NText variant="small" color={colors.textTertiary}>
+                {item.when_words}
               </NText>
-            ) : null}
-            {item.overdue ? <Badge tone="danger">Overdue</Badge> : null}
-            <NText variant="small" color={colors.textTertiary}>
-              {item.when_words}
-            </NText>
+            </View>
           </View>
-        </View>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-          {route ? (
-            <Button
-              variant="ghost"
-              hitSlop={4}
-              accessibilityLabel={`Open: ${item.title}`}
-              onPress={() => router.push(route as never)}
-            >
-              Open
-            </Button>
-          ) : null}
-          {record && kind ? (
-            <Button
-              variant="ghost"
-              hitSlop={4}
-              accessibilityLabel={`Ask Copilot: ${item.title}`}
-              onPress={() =>
-                router.push(
-                  askRoute({
-                    kind,
-                    id: record.id,
-                    label: recordLabel(item.title),
-                  }) as never,
-                )
-              }
-            >
-              Ask Copilot
-            </Button>
-          ) : null}
-          {item.offer === "hand_copilot_document" ? (
-            <Button
-              variant="ghost"
-              hitSlop={4}
-              accessibilityLabel={`Add the document: ${item.title}`}
-              onPress={() => router.push("/money/documents/new" as never)}
-            >
-              Add the document
-            </Button>
-          ) : null}
-        </View>
+        </PressableScale>
+        {item.offer === "hand_copilot_document" ? (
+          <IconButton
+            icon="upload"
+            accessibilityLabel={`Add the document: ${item.title}`}
+            onPress={() => router.push("/money/documents/new" as never)}
+          />
+        ) : null}
+        {record && kind ? (
+          <IconButton
+            icon="sparkles"
+            accessibilityLabel={`Ask Copilot: ${item.title}`}
+            onPress={() =>
+              router.push(
+                askRoute({
+                  kind,
+                  id: record.id,
+                  label: recordLabel(item.title),
+                }) as never,
+              )
+            }
+          />
+        ) : null}
       </View>
     </Card>
   );
@@ -116,13 +136,7 @@ export function ComingUp(): React.JSX.Element {
   const items = query.data?.items ?? [];
   return (
     <View style={{ gap: 10 }}>
-      <NText
-        variant="heading"
-        color={colors.textPrimary}
-        accessibilityRole="header"
-      >
-        Coming up
-      </NText>
+      <SectionTitle icon="calendar" title="Coming up" />
       {query.isError ? (
         <View style={{ gap: 8 }}>
           <Notice tone="danger">
@@ -176,3 +190,22 @@ export function ComingUp(): React.JSX.Element {
     </View>
   );
 }
+
+const styles = StyleSheet.create({
+  row: { flexDirection: "row", alignItems: "center", gap: 6 },
+  opens: { flex: 1, flexDirection: "row", alignItems: "center", gap: 12 },
+  leaf: {
+    width: 56,
+    height: 60,
+    borderRadius: 14,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  words: { flex: 1, minWidth: 0, gap: 4 },
+  facts: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 8,
+  },
+});

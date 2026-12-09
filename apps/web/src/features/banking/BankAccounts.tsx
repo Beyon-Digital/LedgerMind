@@ -4,7 +4,8 @@
 
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus } from "lucide-react";
+import { Plus } from "@finops/ui/icons";
+import { formatAmount } from "@finops/api-client";
 import {
   Badge,
   Button,
@@ -15,17 +16,21 @@ import {
   EmptyState,
   EntityPicker,
   Field,
+  IconChip,
   InlineError,
   Input,
+  SectionTitle,
   Select,
   Skeleton,
   type PickerItem,
 } from "@finops/ui/primitives";
 
 import { usePrimaryBook } from "../../lib/finance";
+import { Link } from "../../lib/router";
 import { getPreferences } from "../../lib/preferences";
 import { stale, workspaceKeys } from "../../lib/query";
 import { useActiveTenant } from "../../lib/ui-hooks";
+import { initialsOf } from "../money-in/shared";
 import {
   openBankAccount,
   searchAccounts,
@@ -33,6 +38,7 @@ import {
   type AccountOption,
   type BankAccount,
 } from "../suite/api";
+import type { AccountSummary } from "../lists/api";
 
 type Connector = "CSV" | "OFX" | "QFX" | "MANUAL";
 
@@ -281,7 +287,7 @@ function statusLabel(status: string): string {
   return lower.charAt(0).toUpperCase() + lower.slice(1);
 }
 
-function AccountRow({ account }: { account: BankAccount }) {
+function AccountRow({ account, summary }: { account: BankAccount; summary?: AccountSummary }) {
   const meta = [
     account.institution,
     account.external_ref_masked,
@@ -290,10 +296,26 @@ function AccountRow({ account }: { account: BankAccount }) {
   ].filter(Boolean);
   return (
     <li className="flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-border py-2 last:border-b-0">
-      <div className="flex min-w-0 flex-col">
+      <IconChip icon="bank" initials={initialsOf(account.institution)} />
+      <div className="flex min-w-0 flex-1 flex-col">
         <span className="truncate text-sm font-medium text-text">{account.display_name}</span>
         <span className="truncate text-xs text-text-3">{meta.join(" · ")}</span>
       </div>
+      {summary ? (
+        <div className="flex flex-col items-end">
+          <span className="text-sm font-medium whitespace-nowrap tabular-nums text-text">
+            {formatAmount(summary.book_balance, summary.currency)}
+          </span>
+          {summary.to_review_count > 0 ? (
+            <Link
+              href={`/app/money/bank/review?account=${encodeURIComponent(account.bank_account_id)}`}
+              className="text-sm font-medium text-accent"
+            >
+              {summary.to_review_count} to review
+            </Link>
+          ) : null}
+        </div>
+      ) : null}
       <Badge tone={account.status === "ACTIVE" ? "success" : "neutral"}>
         {statusLabel(account.status)}
       </Badge>
@@ -304,12 +326,19 @@ function AccountRow({ account }: { account: BankAccount }) {
 /** The registered accounts, with the one action that opens another. */
 export function BankAccountsSection({
   accounts,
+  summaries,
+  summaryError = null,
+  onRetrySummaries,
   loading,
   error,
   onRetry,
   onOpen,
 }: {
   accounts: readonly BankAccount[];
+  /** Book balance and lines to review, by account. */
+  summaries?: readonly AccountSummary[];
+  summaryError?: string | null;
+  onRetrySummaries?: () => void;
   loading: boolean;
   error: string | null;
   onRetry: () => void;
@@ -319,15 +348,19 @@ export function BankAccountsSection({
   return (
     <section aria-label="Bank accounts" className="flex flex-col gap-3">
       {loading || error || hasAccounts ? (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-xl font-semibold text-text">Bank accounts</h2>
-          {hasAccounts ? (
-            <Button variant="ghost" onClick={onOpen}>
-              <Plus aria-hidden="true" />
-              Open account
-            </Button>
-          ) : null}
-        </div>
+        <SectionTitle
+          icon="bank"
+          aside={
+            hasAccounts ? (
+              <Button variant="ghost" onClick={onOpen}>
+                <Plus aria-hidden="true" />
+                Open account
+              </Button>
+            ) : null
+          }
+        >
+          Bank accounts
+        </SectionTitle>
       ) : null}
       {loading ? (
         <div className="flex flex-col gap-2" role="status" aria-label="Loading bank accounts">
@@ -344,13 +377,30 @@ export function BankAccountsSection({
           }
         />
       ) : hasAccounts ? (
-        <ul className="flex flex-col">
-          {accounts.map((a) => (
-            <AccountRow key={a.bank_account_id} account={a} />
-          ))}
-        </ul>
+        <>
+          {summaryError ? (
+            <InlineError
+              message={`Couldn’t load balances. ${summaryError}`}
+              action={
+                <Button size="compact" onClick={onRetrySummaries}>
+                  Try again
+                </Button>
+              }
+            />
+          ) : null}
+          <ul className="flex flex-col">
+            {accounts.map((a) => (
+              <AccountRow
+                key={a.bank_account_id}
+                account={a}
+                summary={summaries?.find((s) => s.bank_account_id === a.bank_account_id)}
+              />
+            ))}
+          </ul>
+        </>
       ) : (
         <EmptyState
+          icon="bank"
           message="No bank accounts yet"
           action={
             <Button variant="primary" onClick={onOpen}>
