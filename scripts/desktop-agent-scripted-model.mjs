@@ -12,13 +12,21 @@ import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export function script(folder, site) {
+export function script(folder, site, command = 'wc -l *.csv > line-count.txt && cat line-count.txt') {
   return [
     ['machine_list_files', { path: folder }],
-    ['machine_run_command', { command: 'wc -l *.csv > line-count.txt && cat line-count.txt', cwd: folder, reason: 'Count the lines in your export files' }],
+    ['machine_run_command', { command, cwd: folder, reason: 'Count the lines in your export files' }],
     ['machine_browser_open', { url: site }],
     ['machine_preview_import', { path: join(folder, 'zoho-contacts.csv'), source: 'zoho', role: 'CUSTOMER' }],
   ];
+}
+
+/** The first folder the runtime says the person picked, if any. */
+export function pickedFolder(messages) {
+  const system = messages.find((m) => m.role === 'system');
+  const text = typeof system?.content === 'string' ? system.content : JSON.stringify(system?.content ?? '');
+  const quoted = /Folders they picked: ("(?:[^"\\]|\\.)*")/.exec(text)?.[1];
+  return quoted ? JSON.parse(quoted) : null;
 }
 
 /** The next turn, given how many tool results follow the last question. */
@@ -45,7 +53,7 @@ export function createModel(steps) {
         return;
       }
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      const next = turn(body.messages, steps);
+      const next = turn(body.messages, typeof steps === 'function' ? steps(body.messages) : steps);
       const message = next.tool
         ? { role: 'assistant', content: null, tool_calls: [{ id: next.tool.id, type: 'function', function: { name: next.tool.name, arguments: next.tool.arguments } }] }
         : { role: 'assistant', content: next.text };
@@ -78,7 +86,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     process.exit(2);
   }
   const port = Number(value('--port', '8499'));
-  createModel(script(resolve(folder), value('--site', 'https://example.com'))).listen(port, '127.0.0.1', () =>
+  // By hand, the script works in whatever folder was picked in the app, so it
+  // only reads there; --folder is used until one is picked.
+  const steps = (messages) => script(pickedFolder(messages) ?? resolve(folder), value('--site', 'https://example.com'), 'wc -l *.csv');
+  createModel(steps).listen(port, '127.0.0.1', () =>
     process.stdout.write(`scripted model on http://127.0.0.1:${port}/v1\n`),
   );
 }

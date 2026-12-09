@@ -1,8 +1,12 @@
-// The task so far, drawn with the same AI Elements as the web app's Copilot: the
-// person's message in a block, the reply as prose, tool calls as closed one-line
-// steps.
+// The task so far, drawn with the AI Elements: the person's message with the
+// folders it was sent with, the reply as prose, and each tool call as a card.
 
+import { useState } from "react";
 import {
+  Attachment,
+  AttachmentGroup,
+  AttachmentMedia,
+  AttachmentTitle,
   Bubble,
   BubbleContent,
   Markdown,
@@ -11,60 +15,93 @@ import {
   MarkerIcon,
   Message,
   MessageContent,
+  MessageFooter,
   MessageScroller,
   MessageScrollerButton,
   MessageScrollerContent,
   MessageScrollerItem,
   MessageScrollerProvider,
   MessageScrollerViewport,
-  Trace,
-  TraceCollapsible,
-  TraceCollapsibleContent,
-  TraceCollapsibleTrigger,
-  TraceDescription,
-  TraceIcon,
-  TraceTitle,
+  Tool,
+  ToolContent,
+  ToolHeader,
+  ToolSection,
+  ToolText,
   type TraceStatus,
 } from "@finops/ui/ai-elements";
-import { CircleAlert, Info, LoaderCircle } from "@finops/ui/icons";
+import { Check, CircleAlert, Copy, Files, Info, LoaderCircle } from "@finops/ui/icons";
+import { Button } from "@finops/ui/primitives";
 import type { Item, StepStatus } from "../../../packages/agent-host/src/host.ts";
+import { folderName, ToolTile } from "./tools";
 
 type Step = Extract<Item, { kind: "step" }>;
 
 /** Status is a shape and words, never a colour alone. */
 const STATUS: Record<StepStatus, [TraceStatus, string]> = {
   running: ["running", "Working"],
-  waiting: ["waiting", "Waiting for you"],
+  waiting: ["waiting", "Waiting"],
   done: ["done", "Done"],
   failed: ["error", "Failed"],
   denied: ["denied", "Not done"],
 };
 
-function StepRow({ step }: { step: Step }): React.JSX.Element {
+function StepCard({ step }: { step: Step }): React.JSX.Element {
   const [status, words] = STATUS[step.status];
+  const failed = step.status === "failed";
   return (
-    <TraceCollapsible defaultOpen={Boolean(step.image)}>
-      <TraceCollapsibleTrigger>
-        <TraceIcon status={status} />
-        <TraceTitle>{step.title}</TraceTitle>
-        <TraceDescription>{words}</TraceDescription>
-      </TraceCollapsibleTrigger>
-      <TraceCollapsibleContent>
-        {step.detail ? <span className="break-all font-mono text-xs">{step.detail}</span> : null}
+    // Why something failed, and a picture of what happened, are shown unasked.
+    <Tool defaultOpen={failed || Boolean(step.image)}>
+      <ToolHeader
+        icon={<ToolTile tool={step.tool} />}
+        title={step.title}
+        description={step.detail}
+        status={status}
+        statusWords={words}
+      />
+      <ToolContent>
+        {step.detail ? (
+          <ToolSection label="Input">
+            <ToolText className="font-mono">{step.detail}</ToolText>
+          </ToolSection>
+        ) : null}
         {step.output ? (
-          <pre className="max-h-list overflow-auto rounded-md bg-surface-2 p-3 font-mono text-xs break-all whitespace-pre-wrap">
-            {step.output}
-          </pre>
+          <ToolSection label={failed ? "Error" : "Result"}>
+            <ToolText className={failed ? "font-mono text-danger" : "font-mono"}>
+              {step.output}
+            </ToolText>
+          </ToolSection>
         ) : null}
         {step.image ? (
-          <img
-            className="w-full rounded-md border border-border"
-            src={step.image}
-            alt={`Picture after: ${step.title}`}
-          />
+          <ToolSection label="Picture">
+            <img
+              className="w-full rounded-lg border border-border"
+              src={step.image}
+              alt={`Picture after: ${step.title}`}
+            />
+          </ToolSection>
         ) : null}
-      </TraceCollapsibleContent>
-    </TraceCollapsible>
+      </ToolContent>
+    </Tool>
+  );
+}
+
+function CopyReply({ text }: { text: string }): React.JSX.Element {
+  const [copied, setCopied] = useState(false);
+  return (
+    <Button
+      variant="ghost"
+      size="icon"
+      aria-label={copied ? "Copied" : "Copy reply"}
+      title={copied ? "Copied" : "Copy reply"}
+      onClick={() => {
+        void navigator.clipboard.writeText(text).then(() => {
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1500);
+        });
+      }}
+    >
+      {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+    </Button>
   );
 }
 
@@ -109,11 +146,11 @@ export function Thread({
               <MessageScrollerItem key={entry.id} messageId={entry.id}>
                 <div data-slot="entry">
                   {"steps" in entry ? (
-                    <Trace>
+                    <div className="flex min-w-0 flex-col gap-2">
                       {entry.steps.map((step) => (
-                        <StepRow key={step.id} step={step} />
+                        <StepCard key={step.id} step={step} />
                       ))}
-                    </Trace>
+                    </div>
                   ) : entry.kind === "you" ? (
                     <Message align="end">
                       <MessageContent>
@@ -122,6 +159,18 @@ export function Thread({
                             {entry.text}
                           </BubbleContent>
                         </Bubble>
+                        {entry.context?.length ? (
+                          <AttachmentGroup aria-label="Sent with" className="justify-end">
+                            {entry.context.map((path) => (
+                              <Attachment key={path} className="min-h-8 rounded-full pr-3">
+                                <AttachmentMedia>
+                                  <Files />
+                                </AttachmentMedia>
+                                <AttachmentTitle title={path}>{folderName(path)}</AttachmentTitle>
+                              </Attachment>
+                            ))}
+                          </AttachmentGroup>
+                        ) : null}
                       </MessageContent>
                     </Message>
                   ) : entry.kind === "copilot" ? (
@@ -135,6 +184,11 @@ export function Thread({
                             ) : null}
                           </BubbleContent>
                         </Bubble>
+                        {entry.id === streaming ? null : (
+                          <MessageFooter>
+                            <CopyReply text={entry.text} />
+                          </MessageFooter>
+                        )}
                       </MessageContent>
                     </Message>
                   ) : (

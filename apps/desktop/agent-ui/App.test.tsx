@@ -98,7 +98,64 @@ describe("approval", () => {
   });
 });
 
+const listStep = {
+  kind: "step",
+  id: "1",
+  tool: "machine_list_files",
+  title: "List a folder",
+  detail: "/Users/sam/Books",
+  status: "done",
+  output: "bank.csv",
+} as const;
+
+describe("context", () => {
+  it("shows each picked folder in the composer, and can drop it", () => {
+    const { actions } = setup();
+    const chip = screen.getByRole("list", { name: "Folders in context" });
+    expect(chip.closest("form")).not.toBeNull();
+    expect(chip.textContent).toContain("Books");
+    fireEvent.click(button("Remove Books from context"));
+    expect(actions.request).toHaveBeenCalledWith("removeFolder", { path: "/Users/sam/Books" });
+  });
+
+  it("keeps the folders a message was sent with on that message", () => {
+    setup({
+      folders: [],
+      items: [{ kind: "you", id: "u", text: "Tidy it", context: ["/Users/sam/Books"] }],
+    });
+    expect(screen.getByRole("list", { name: "Sent with" }).textContent).toContain("Books");
+  });
+});
+
+describe("tool cards", () => {
+  it("opens to what the call was given and what came back", () => {
+    setup({ items: [listStep] });
+    const header = screen.getByRole("button", { name: /List a folder.*Done/ });
+    expect(screen.queryByText("bank.csv")).toBeNull();
+    fireEvent.click(header);
+    screen.getByText("Input");
+    screen.getByText("Result");
+    screen.getByText("bank.csv");
+  });
+
+  it("shows why a call failed without being opened", () => {
+    setup({
+      items: [{ ...listStep, status: "failed", output: "That is outside the folders you picked." }],
+    });
+    screen.getByText("Error");
+    screen.getByText("That is outside the folders you picked.");
+  });
+});
+
 describe("thread", () => {
+  it("copies a reply", () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.assign(navigator, { clipboard: { writeText } });
+    setup({ items: [{ kind: "copilot", id: "a", text: "Done." }] });
+    fireEvent.click(button("Copy reply"));
+    expect(writeText).toHaveBeenCalledWith("Done.");
+  });
+
   it("lists each step with its state in words", () => {
     setup({
       items: [
@@ -160,10 +217,8 @@ describe("thread", () => {
 
   it("puts a suggestion in the box without sending it", () => {
     const { actions } = setup();
-    fireEvent.click(button("List the files in my picked folder"));
-    expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe(
-      "List the files in my picked folder",
-    );
+    fireEvent.click(button("List the files in Books"));
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("List the files in Books");
     expect(actions.request).not.toHaveBeenCalled();
   });
 });

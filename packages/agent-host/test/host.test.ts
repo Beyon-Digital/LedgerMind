@@ -190,6 +190,17 @@ test("Deny does nothing and an out-of-scope path is refused without asking", asy
   assert.deepEqual(w.runtime.log[0], ["decide", "machine_write_file", false, null]);
   assert.match(String(w.runtime.log[1]![3]), /outside the folders/);
   assert.equal(w.runtime.log[2]![2], false);
+
+  const [you, , refused, unread] = w.host.snapshot().items;
+  // A message carries the folders it was sent with.
+  assert.deepEqual(you?.kind === "you" && you.context, [w.books]);
+  // A refused call still says what was asked for, and why it was refused.
+  assert.ok(refused?.kind === "step" && unread?.kind === "step");
+  assert.equal(refused.title, "Write a file");
+  assert.equal(refused.detail, join(w.books, "..", "evil.txt"));
+  assert.equal(refused.status, "failed");
+  assert.match(refused.output!, /outside the folders/);
+  assert.deepEqual([unread.title, unread.detail], ["Read a file", "/etc/passwd"]);
 });
 
 test("Stop cancels the run and drops the pending card", async (t) => {

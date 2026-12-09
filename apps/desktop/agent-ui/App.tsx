@@ -4,11 +4,20 @@
 // above the composer, where it cannot scroll away.
 
 import { useState, type MouseEvent } from "react";
-import { PromptInput, PromptInputFooter, PromptInputTextarea } from "@finops/ui/ai-elements";
+import {
+  Attachment,
+  AttachmentGroup,
+  AttachmentMedia,
+  AttachmentRemove,
+  AttachmentTitle,
+  PromptInput,
+  PromptInputFooter,
+  PromptInputHeader,
+  PromptInputTextarea,
+} from "@finops/ui/ai-elements";
 import {
   ArrowLeft,
   ArrowUp,
-  Calendar,
   Files,
   Plus,
   ShieldCheck,
@@ -27,6 +36,7 @@ import type { Snapshot } from "../../../packages/agent-host/src/host.ts";
 import { Access } from "./Access";
 import { Approval, ImportCard } from "./Decisions";
 import { Thread } from "./Thread";
+import { folderName, ToolTile } from "./tools";
 
 export { ARM_MS } from "./Decisions";
 
@@ -37,10 +47,11 @@ export interface Actions {
   native: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 }
 
-const SUGGESTIONS = [
-  { icon: Files, text: "List the files in my picked folder" },
-  { icon: Users, text: "Preview importing the contacts export in my folder" },
-  { icon: Calendar, text: "Every weekday morning, check my export folder for new files" },
+/** Places to start, naming the folder they would work in. */
+const suggestions = (folder: string) => [
+  { tool: "machine_list_files", text: `List the files in ${folder}` },
+  { tool: "machine_preview_import", text: `Preview importing the contacts export in ${folder}` },
+  { tool: "machine_draft_schedule", text: `Every weekday morning, check ${folder} for new files` },
 ];
 
 /** A reply's links are shown, never followed: this window can drive the agent. */
@@ -89,6 +100,25 @@ export function App({ state, actions }: { state: Snapshot; actions: Actions }): 
           send();
         }}
       >
+        {state.folders.length > 0 ? (
+          <PromptInputHeader>
+            <AttachmentGroup aria-label="Folders in context">
+              {state.folders.map((path) => (
+                <Attachment key={path} className="min-h-8 rounded-full">
+                  <AttachmentMedia>
+                    <Files />
+                  </AttachmentMedia>
+                  <AttachmentTitle title={path}>{folderName(path)}</AttachmentTitle>
+                  <AttachmentRemove
+                    label={`Remove ${folderName(path)} from context`}
+                    className="rounded-full"
+                    onClick={() => void request("removeFolder", { path })}
+                  />
+                </Attachment>
+              ))}
+            </AttachmentGroup>
+          </PromptInputHeader>
+        ) : null}
         <PromptInputTextarea
           aria-label="Task for Copilot"
           placeholder="Ask Copilot to do something…"
@@ -256,15 +286,17 @@ export function App({ state, actions }: { state: Snapshot; actions: Actions }): 
             <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
               {state.folders.length === 0 ? null : (
                 <div role="group" aria-label="Suggested prompts" className="grid gap-2">
-                  {SUGGESTIONS.map((suggestion) => (
-                    <Button
+                  {suggestions(folderName(state.folders[0]!)).map((suggestion) => (
+                    <button
                       key={suggestion.text}
-                      className="h-auto justify-start gap-3 border-border px-4 py-3 text-left whitespace-normal"
+                      type="button"
+                      data-slot="suggestion"
+                      className="flex w-full cursor-pointer items-center gap-3 rounded-card border border-border bg-surface p-3 text-left text-sm font-medium text-text hover:bg-surface-2"
                       onClick={() => setDraft(suggestion.text)}
                     >
-                      <suggestion.icon aria-hidden="true" className="text-accent" />
-                      {suggestion.text}
-                    </Button>
+                      <ToolTile tool={suggestion.tool} />
+                      <span className="min-w-0">{suggestion.text}</span>
+                    </button>
                   ))}
                 </div>
               )}

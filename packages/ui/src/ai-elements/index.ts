@@ -48,6 +48,7 @@ export {
   tableToCsv,
   type ReportTableData,
 } from "./report-table";
+export { Tool, ToolContent, ToolHeader, ToolSection, ToolText } from "./tool";
 export {
   Trace,
   TraceCollapsible,

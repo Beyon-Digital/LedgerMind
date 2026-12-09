@@ -12,43 +12,17 @@ import {
   MarkerContent,
   MarkerIcon,
 } from "@finops/ui/ai-elements";
-import {
-  Calendar,
-  CircleAlert,
-  FilePenLine,
-  FileText,
-  Files,
-  Image,
-  Info,
-  Link,
-  Users,
-  Wrench,
-  type LucideIcon,
-} from "@finops/ui/icons";
+import { CircleAlert, Clock, Info } from "@finops/ui/icons";
 import { Button } from "@finops/ui/primitives";
 import type { ImportOfferView, PendingApproval } from "../../../packages/agent-host/src/host.ts";
+import { ToolTile } from "./tools";
 
 /** Approve is disarmed this long, so a click meant for something else, landing
  * as the card appears, cannot approve it. */
 export const ARM_MS = 700;
 
-const TOOL_ICONS: Record<string, LucideIcon> = {
-  machine_list_files: Files,
-  machine_read_file: FileText,
-  machine_write_file: FilePenLine,
-  machine_run_command: Wrench,
-  machine_browser_open: Link,
-  machine_browser_snapshot: Link,
-  machine_browser_click: Link,
-  machine_browser_fill: Link,
-  machine_browser_press: Link,
-  machine_computer: Image,
-  machine_draft_schedule: Calendar,
-  machine_preview_import: Users,
-};
-
 const CODE =
-  "max-h-list shrink-0 overflow-auto rounded-md bg-surface-2 p-3 font-mono text-xs break-all whitespace-pre-wrap";
+  "max-h-list shrink-0 overflow-auto rounded-lg bg-surface-2 p-3 font-mono text-xs break-all whitespace-pre-wrap";
 
 function useArmed(): boolean {
   const [armed, setArmed] = useState(false);
@@ -94,10 +68,13 @@ export function Approval({
     void onDecide(method).then((sent) => setAnswered(sent));
   };
 
-  const Glyph = TOOL_ICONS[card.tool] ?? Wrench;
   const lines = card.code?.split("\n").length ?? card.diff?.length ?? 0;
   return (
-    <Confirmation aria-label="Needs your OK" className="min-h-0">
+    <Confirmation aria-label="Needs your OK" className="min-h-0 border-accent">
+      <p className="m-0 flex items-center gap-2 text-xs font-medium text-text-2">
+        <Clock aria-hidden="true" className="size-4 shrink-0" />
+        Needs your OK
+      </p>
       <div
         ref={body}
         tabIndex={0}
@@ -106,8 +83,8 @@ export function Approval({
         }}
         className="flex min-h-0 flex-col gap-3 overflow-y-auto"
       >
-        <ConfirmationTitle className="m-0 items-start text-base font-semibold">
-          <Glyph aria-hidden="true" className="mt-px size-5 shrink-0" />
+        <ConfirmationTitle className="m-0 gap-3 text-base font-semibold">
+          <ToolTile tool={card.tool} />
           <span className="min-w-0 break-words">{card.title}</span>
         </ConfirmationTitle>
         {/* What will run or be written comes first, whole, with its length. */}
@@ -151,7 +128,7 @@ export function Approval({
         {card.image ? (
           <div className="relative shrink-0">
             <img
-              className="w-full rounded-md border border-border"
+              className="w-full rounded-lg border border-border"
               src={card.image}
               alt="What this action will touch"
             />
@@ -215,8 +192,8 @@ export function ImportCard({
   return (
     <Confirmation aria-label="Contacts to import" className="min-h-0">
       <div className="flex min-h-0 flex-col gap-3 overflow-y-auto">
-        <ConfirmationTitle className="m-0 text-base font-semibold">
-          <Users aria-hidden="true" className="size-5 shrink-0" />
+        <ConfirmationTitle className="m-0 gap-3 text-base font-semibold">
+          <ToolTile tool="machine_preview_import" />
           <span className="min-w-0 break-all">{name}</span>
         </ConfirmationTitle>
         {/* Counts as figures: the number first, its name under it. */}

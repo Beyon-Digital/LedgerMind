@@ -76,6 +76,13 @@
   }
 }
 
+/* The composer and the person's own message are panels too, so they take the one
+ * card corner (ADR-0017). */
+[data-slot="input-group"],
+[data-slot="bubble"][data-variant="secondary"] {
+  @apply rounded-card;
+}
+
 /* Movement only, unlike the web app's fade: a card that can be clicked is never
  * invisible, even if the animation clock stalls. */
 [data-slot="entry"],

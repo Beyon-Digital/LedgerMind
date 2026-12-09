@@ -186,6 +186,32 @@ export function readable(card: Card): Card {
   return clean;
 }
 
+const ASKED: Record<string, string> = {
+  machine_list_files: "List a folder",
+  machine_read_file: "Read a file",
+  machine_write_file: "Write a file",
+  machine_run_command: "Run a command",
+  machine_browser_open: "Open a page",
+  machine_browser_snapshot: "Read the page",
+  machine_browser_click: "Click on the page",
+  machine_browser_fill: "Type into the page",
+  machine_browser_press: "Press a key in the page",
+  machine_computer: "Use the screen",
+  machine_draft_schedule: "Schedule a task",
+  machine_preview_import: "Preview an import",
+};
+
+/** What a call asked for, for a call that was refused before it was prepared. */
+export function asked(
+  tool: string,
+  args: Record<string, unknown>,
+): { title: string; detail: string } {
+  const target = [args.path, args.command, args.url, args.name, args.key, args.action].find(
+    (value) => typeof value === "string",
+  );
+  return { title: ASKED[tool] ?? "Use this computer", detail: visible(prose(target)) };
+}
+
 export async function prepare(
   env: Environment,
   tool: string,

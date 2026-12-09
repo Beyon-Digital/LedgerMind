@@ -78,7 +78,7 @@ TypeScript, bundled to one file with esbuild, run by a bundled Node binary (`ext
 
 ## Agent_Window
 
-React, built with Vite from the web app's own AI Elements (shadcn), primitives and tokens, and laid out like the web Copilot: a thread of messages and one-line tool steps, then the composer. What needs a decision (an approval, an import) sits just above the composer where it cannot scroll away. A settings view holds folders, sites, view-only sites, schedules, imports and MCP access. The window never follows a link and never leaves its bundled page.
+React, built with Vite from the web app's own AI Elements (shadcn), primitives and tokens, and laid out like the web Copilot: a thread of messages and a card for each tool call (what it was given and what came back), then the composer, which shows the picked folders as context. What needs a decision (an approval, an import) sits just above the composer where it cannot scroll away. A settings view holds folders, sites, view-only sites, schedules, imports and MCP access. The window never follows a link and never leaves its bundled page.
 
 ## Testing
 

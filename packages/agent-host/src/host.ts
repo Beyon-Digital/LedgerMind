@@ -8,6 +8,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { ApiError, type ClientCall, type CoreClient, type RunEvent, type Schedule } from "./api.ts";
 import {
+  asked,
   localSchedule,
   prepare,
   previewExport,
@@ -25,7 +26,8 @@ import type { ScreenDriver } from "./tools/computer.ts";
 export type StepStatus = "running" | "waiting" | "done" | "failed" | "denied";
 
 export type Item =
-  | { kind: "you"; id: string; text: string }
+  /** `context`: the folders Copilot could use when this was sent. */
+  | { kind: "you"; id: string; text: string; context?: string[] }
   | { kind: "copilot"; id: string; text: string }
   | {
       kind: "step";
@@ -264,7 +266,7 @@ export class Host {
     if (!task) return;
     if (this.active) throw new Error("Copilot is still working. Stop it first.");
     this.conversationId ??= await this.options.api.createConversation(task.slice(0, 80));
-    this.push({ kind: "you", id: randomUUID(), text: task });
+    this.push({ kind: "you", id: randomUUID(), text: task, context: [...this.folders] });
     const run = await this.options.api.startRun(this.conversationId, task);
     void this.follow(run.id);
   }
@@ -389,7 +391,9 @@ export class Host {
     try {
       prepared = await prepare(this.environment(), call.tool, call.arguments);
     } catch (error) {
-      step("Not allowed", message(error), "failed");
+      const { title, detail } = asked(call.tool, call.arguments);
+      step(title, detail, "failed");
+      this.patch(call.id, { output: message(error) });
       if (call.approval === "free") await api.result(call.id, false, { error: message(error) });
       else await api.decide(call, false, {}, message(error));
       return;
