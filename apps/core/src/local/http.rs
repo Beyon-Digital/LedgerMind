@@ -24,7 +24,7 @@
 
 use axum::{
     body::Body,
-    extract::State,
+    extract::{rejection::JsonRejection, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -175,7 +175,7 @@ struct McpAccessBody {
 async fn mcp_access(
     State(state): State<AppState>,
     headers: HeaderMap,
-    body: axum::body::Bytes,
+    body: Result<Json<McpAccessBody>, JsonRejection>,
 ) -> Response {
     let Some(local) = local_ctx(&state) else {
         return err(StatusCode::NOT_FOUND, "local mode is not active");
@@ -183,8 +183,10 @@ async fn mcp_access(
     if let Some(r) = require_local_auth(local, &headers) {
         return r;
     }
-    let body: McpAccessBody = match serde_json::from_slice(&body) {
-        Ok(b) => b,
+    // A body that is not the JSON this route takes is answered here, as it was
+    // when the bytes were read by hand, and only after the caller is known.
+    let Json(body) = match body {
+        Ok(body) => body,
         Err(_) => return err(StatusCode::BAD_REQUEST, "request body must be JSON"),
     };
     match local.auth.set_mcp_access(&local.data_dir, body.enabled) {
