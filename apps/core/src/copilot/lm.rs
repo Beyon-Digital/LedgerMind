@@ -594,16 +594,16 @@ pub fn classify_resolution(
     }
 }
 
-/// What a person reads when the local app has no provider. The only control
-/// that connects one is the Cloud AI card's "Connect cloud AI" button under
-/// Settings, Connections (`apps/web/src/features/settings/SettingsPage.tsx`);
+/// What a person reads when the local app has no provider. The control that
+/// connects one is the AI model card's "Connect AI model" button under
+/// Settings, Connections (`apps/web/src/features/settings/AiModelCard.tsx`);
 /// AI settings only lists models. The words name the computer running
 /// LedgerMind because a paired phone shows them too and has no such control.
-pub const NO_PROVIDER_DETAIL_LOCAL: &str = "No AI provider is configured. On the computer running LedgerMind, open Settings, then Connections, and choose Connect cloud AI.";
+pub const NO_PROVIDER_DETAIL_LOCAL: &str = "No AI provider is configured. On the computer running LedgerMind, open Settings, then Connections, and choose Connect AI model.";
 /// The labels [`NO_PROVIDER_DETAIL_LOCAL`] walks through, in order, as the web
 /// settings page renders them. `SettingsPage.test.tsx` checks the page against
 /// the same labels.
-pub const NO_PROVIDER_LOCAL_PATH: [&str; 3] = ["Settings", "Connections", "Connect cloud AI"];
+pub const NO_PROVIDER_LOCAL_PATH: [&str; 3] = ["Settings", "Connections", "Connect AI model"];
 /// What a person reads when a server has no provider: only a platform
 /// administrator can choose one, in the admin console.
 pub const NO_PROVIDER_DETAIL_SERVER: &str = "No AI provider is configured. A platform administrator sets one in the admin console under AI providers.";

@@ -36,13 +36,7 @@ import {
   putPreferences,
   type WorkspacePreferences,
 } from "../../lib/preferences";
-import {
-  authConfigured,
-  beginCloudConnect,
-  disconnectCloud,
-  localStatus,
-  signOut,
-} from "../../lib/auth";
+import { signOut } from "../../lib/auth";
 import { stale, workspaceKeys } from "../../lib/query";
 import { replace, useSearch } from "../../lib/router";
 import { isLocalRuntime } from "../../lib/runtime-config";
@@ -56,6 +50,7 @@ import { AuditLog } from "../audit/AuditPage";
 import { AutomationsPage } from "../automations/AutomationsPage";
 import { TaxSetupPanel } from "../tax/TaxSetupPanel";
 import "../tax/tax.css";
+import { AiModelCard } from "./AiModelCard";
 import { EmbeddedPage } from "./EmbeddedPage";
 import { InboundEmailPanel, useEmailInAvailable } from "./InboundEmailPanel";
 import { TeamPanel } from "./TeamPanel";
@@ -76,103 +71,6 @@ const MONTHS = [
   "November",
   "December",
 ] as const;
-
-function CloudAiCard(): React.JSX.Element | null {
-  const local = isLocalRuntime();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const status = useQuery({
-    queryKey: ["session", "local-status"],
-    staleTime: stale.feed,
-    queryFn: async () => {
-      const result = await localStatus();
-      if (!result) throw new Error("The device’s cloud connection could not be confirmed.");
-      return result;
-    },
-    enabled: local,
-  });
-  if (!local) return null;
-  const connected = !!status.data?.cloud?.connected;
-  const configured = authConfigured();
-  const changeConnection = async () => {
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      if (connected) {
-        await disconnectCloud();
-        const refreshed = await status.refetch();
-        if (refreshed.isError || !refreshed.data || refreshed.data.cloud?.connected)
-          throw new Error(
-            "Cloud AI could not be disconnected. Check the connection and try again.",
-          );
-      } else {
-        await beginCloudConnect();
-      }
-    } catch (cause) {
-      setError(queryError(cause));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="flex flex-col gap-3">
-      {status.isPending ? (
-        <Skeleton height={64} />
-      ) : status.isError ? (
-        <Notice
-          tone="warning"
-          title="Connection status unavailable"
-          action={
-            <Button variant="ghost" size="sm" onClick={() => void status.refetch()}>
-              Retry connection status
-            </Button>
-          }
-        >
-          {queryError(status.error)}
-        </Notice>
-      ) : (
-        <>
-          <div className="flex items-center gap-3">
-            <IconChip
-              icon={connected ? "sparkles" : "link"}
-              tone={connected ? "success" : "muted"}
-            />
-            <div className="flex min-w-0 flex-col gap-1">
-              <span className="text-base font-medium text-text">
-                {connected ? "Cloud connection active" : "No cloud connection"}
-              </span>
-              {connected ? (
-                <span className="break-words text-sm text-text-2">
-                  {status.data?.cloud?.model || "Connected provider"}
-                </span>
-              ) : null}
-            </div>
-          </div>
-          {connected || configured ? (
-            <div>
-              <Button
-                variant="secondary"
-                size="sm"
-                icon={connected ? "close" : "link"}
-                loading={busy}
-                disabled={busy}
-                onClick={() => void changeConnection()}
-              >
-                {connected ? "Disconnect cloud AI" : "Connect cloud AI"}
-              </Button>
-            </div>
-          ) : null}
-        </>
-      )}
-      {error ? (
-        <Notice tone="danger" title="Connection could not change" role="alert">
-          {error}
-        </Notice>
-      ) : null}
-    </div>
-  );
-}
 
 /** Company profile — the legal entity this workspace's books belong to: its
  * name up front, the rest of what is on file one tap away. */
@@ -493,7 +391,7 @@ function BusinessTab({ tenant }: { tenant: string }): React.JSX.Element {
           <SectionTitle id="settings-connections" icon="link">
             Connections
           </SectionTitle>
-          <CloudAiCard />
+          <AiModelCard />
         </section>
       ) : null}
     </div>

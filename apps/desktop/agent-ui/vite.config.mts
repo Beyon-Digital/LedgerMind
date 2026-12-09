@@ -33,6 +33,8 @@ export default defineConfig({
     // The window's policy allows no data: fonts, so every asset stays a file.
     assetsInlineLimit: 0,
     target: ["safari17", "chrome120"],
+    // The shell's two bundled windows.
+    rollupOptions: { input: [here("./index.html"), here("./connection.html")] },
   },
   test: {
     environment: "jsdom",

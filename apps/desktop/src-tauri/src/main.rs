@@ -11,9 +11,12 @@
 //! The agent host sidecar and the "Copilot on this computer" window, which can
 //! act on the machine with the person's approval, live in [`agent`].
 //!
-//! Only Copilot inference leaves the machine, and only after the user connects
-//! a cloud account inside the app (the agent's browser and approved commands
-//! also reach wherever the person lets them).
+//! The person may instead point the app at a LedgerMind server ([`connection`]):
+//! then no local runtime or agent starts, and the main window shows the server.
+//!
+//! Running on this computer, only Copilot inference leaves the machine, and only
+//! after the person connects a model inside the app (the agent's browser and
+//! approved commands also reach wherever the person lets them).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -32,10 +35,12 @@ use tauri::{
 };
 
 mod agent;
+mod connection;
 mod sidecar_path;
 mod splash;
 
 const OPEN_COPILOT: &str = "open-copilot";
+const OPEN_CONNECTION: &str = "open-connection";
 
 /// This launch's secret. It reaches the two sidecars over stdin and the main
 /// window through its initialization script, and nowhere else.
@@ -234,7 +239,8 @@ fn open_main(app: &tauri::AppHandle, origin: &str, secret: &str) -> Result<(), S
         .inner_size(1320.0, 860.0)
         .min_inner_size(960.0, 640.0)
         .center()
-        .initialization_script(session_script(origin, secret));
+        .initialization_script(session_script(origin, secret))
+        .on_navigation(connection::intercept(app.clone()));
     splash::hold(window, origin)
         .build()
         .map(|_| ())
@@ -411,15 +417,43 @@ fn data_directory(app: &tauri::AppHandle) -> PathBuf {
 
 fn build_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::default(app)?;
+    // Copilot on this computer works with the local runtime only.
+    let local = connection::load(&data_directory(app)).server.is_none();
     let open = MenuItem::with_id(
         app,
         OPEN_COPILOT,
         "Open Copilot on this computer",
-        true,
+        local,
         Some("CmdOrCtrl+Shift+K"),
     )?;
+    let runs = MenuItem::with_id(
+        app,
+        OPEN_CONNECTION,
+        "Where LedgerMind runs…",
+        true,
+        None::<&str>,
+    )?;
     menu.append(&Submenu::with_items(app, "Copilot", true, &[&open])?)?;
+    menu.append(&Submenu::with_items(app, "Connection", true, &[&runs])?)?;
     Ok(menu)
+}
+
+/// Show a server's web app in the main window. It gets no launch secret and,
+/// like the local one, no IPC.
+fn open_server(app: &tauri::AppHandle, origin: &str) -> Result<(), String> {
+    let url: tauri::Url = format!("{origin}/app/home")
+        .parse()
+        .map_err(|e| format!("bad address: {e}"))?;
+    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+        .title("LedgerMind")
+        .inner_size(1320.0, 860.0)
+        .min_inner_size(960.0, 640.0)
+        .center()
+        .on_navigation(connection::intercept(app.clone()));
+    splash::hold(window, origin)
+        .build()
+        .map(|_| ())
+        .map_err(|e| format!("open window: {e}"))
 }
 
 fn main() {
@@ -431,6 +465,8 @@ fn main() {
             agent::agent_state,
             agent::agent_pick_folder,
             agent::agent_pick_import,
+            connection::connection_get,
+            connection::connection_set,
         ])
         .on_window_event(|window, event| {
             // Closing the splash screen means "never mind": quit.
@@ -441,10 +477,10 @@ fn main() {
             }
         })
         .menu(build_menu)
-        .on_menu_event(|app, event| {
-            if event.id().as_ref() == OPEN_COPILOT {
-                agent::show(app);
-            }
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            OPEN_COPILOT => agent::show(app),
+            OPEN_CONNECTION => connection::show(app),
+            _ => {}
         })
         .setup(|app| {
             let handle = app.handle();
@@ -453,6 +489,38 @@ fn main() {
             }
             let data_dir = data_directory(handle);
             std::fs::create_dir_all(&data_dir).ok();
+            let chosen = connection::load(&data_dir);
+            let unreachable = chosen
+                .server
+                .as_deref()
+                .is_some_and(|origin| !connection::reachable(origin));
+            app.manage(connection::Started {
+                data_dir: data_dir.clone(),
+                connection: chosen.clone(),
+                unreachable,
+            });
+            if let Some(origin) = chosen.server {
+                // The connection window is the way back from a server that does
+                // not answer.
+                if unreachable {
+                    // Off the main thread, so the new window is up before the
+                    // splash goes: closing the last window would quit.
+                    let h = handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        connection::show(&h);
+                        let closing = h.clone();
+                        let _ = h.run_on_main_thread(move || splash::close(&closing));
+                    });
+                } else {
+                    let h = handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(error) = open_server(&h, &origin) {
+                            show_failure(&h, &error);
+                        }
+                    });
+                }
+                return Ok(());
+            }
             let secret = new_secret()?;
             app.manage(LaunchSecret(secret.clone()));
 

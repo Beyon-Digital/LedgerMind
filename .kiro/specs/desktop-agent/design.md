@@ -89,3 +89,7 @@ React, built with Vite from the web app's own AI Elements (shadcn), primitives a
 ## Not verified by this work
 
 Windows and Linux builds and screen drivers, signed installers, and behaviour with a hosted deployment.
+
+## Where LedgerMind runs
+
+Local (default) or a LedgerMind server, chosen in a bundled window that alone may change it, applied on restart. In server mode the shell starts neither the local runtime nor the Agent Host, and the main window shows the server with no IPC and no launch secret; an unreachable server opens the choice window. Machine tools in server mode are not built: the Agent Host needs a way to sign in to a server first. Inference for locally kept data comes from the person's own provider key; there is no server inference endpoint for local mode.

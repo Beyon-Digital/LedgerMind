@@ -7,6 +7,8 @@ fn main() {
             "agent_state",
             "agent_pick_folder",
             "agent_pick_import",
+            "connection_get",
+            "connection_set",
         ]),
     ))
     .expect("tauri build configuration");

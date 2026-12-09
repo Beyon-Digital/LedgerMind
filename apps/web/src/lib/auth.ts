@@ -296,6 +296,36 @@ export async function localStatus(): Promise<LocalStatus | null> {
   }
 }
 
+/** Connect the person's own model: an address that speaks the OpenAI API, or
+ * Anthropic's. The local runtime keeps the key; a model on this computer needs
+ * none. */
+export async function connectModel({
+  baseUrl,
+  model,
+  key,
+}: {
+  baseUrl: string;
+  model: string;
+  key: string;
+}): Promise<void> {
+  const url = baseUrl.trim();
+  const onThisComputer = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/.test(url);
+  const token = key.trim() || (onThisComputer ? "local" : "");
+  if (!token) throw new Error("Enter the API key.");
+  const response = await fetch("/api/v1/local/cloud/connect", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${readAccessToken() ?? ""}`,
+    },
+    body: JSON.stringify({ token, base_url: url, model: model.trim() }),
+  });
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as { error?: { message?: string } };
+    throw new Error(body.error?.message ?? `The model could not be connected (${response.status})`);
+  }
+}
+
 export async function disconnectCloud(): Promise<void> {
   await fetch("/api/v1/local/cloud/disconnect", {
     method: "POST",

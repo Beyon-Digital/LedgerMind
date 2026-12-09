@@ -1,0 +1,6 @@
+{
+  "identifier": "connection-window",
+  "description": "Only the bundled connection window may change where LedgerMind runs.",
+  "windows": ["connection"],
+  "permissions": ["allow-connection-get", "allow-connection-set"]
+}

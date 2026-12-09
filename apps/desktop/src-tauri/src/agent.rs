@@ -210,7 +210,7 @@ impl Agent {
 }
 
 /// Content that ships inside the app.
-fn bundled(url: &tauri::Url) -> bool {
+pub(crate) fn bundled(url: &tauri::Url) -> bool {
     url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost")
 }
 

@@ -280,29 +280,79 @@ describe("one control for each choice", () => {
   });
 });
 
-describe("cloud AI connection in the local app", () => {
+describe("AI model in the local app", () => {
   // A local run with no provider stops with these words
   // (`NO_PROVIDER_DETAIL_LOCAL` in apps/core/src/copilot/lm.rs). Every label
   // they name must be on this page, in that order, ending at the control that
   // connects a provider.
   const LOCAL_DETAIL =
-    "No AI provider is configured. On the computer running LedgerMind, open Settings, then Connections, and choose Connect cloud AI.";
+    "No AI provider is configured. On the computer running LedgerMind, open Settings, then Connections, and choose Connect AI model.";
+
+  const local = (cloud: { connected: boolean; model?: string }, desktop = false) => {
+    vi.spyOn(runtimeConfig, "isLocalRuntime").mockReturnValue(true);
+    vi.spyOn(runtimeConfig, "runtimeConfig").mockReturnValue({
+      apiBaseUrl: "",
+      authIssuerUrl: "",
+      authClientId: "",
+      authAudience: "",
+      local: true,
+      desktop,
+    });
+    return vi.spyOn(auth, "localStatus").mockResolvedValue({ cloud });
+  };
 
   it("has every place the no-provider words send a local user to", async () => {
-    vi.spyOn(runtimeConfig, "isLocalRuntime").mockReturnValue(true);
-    vi.spyOn(auth, "authConfigured").mockReturnValue(true);
-    vi.spyOn(auth, "localStatus").mockResolvedValue({ cloud: { connected: false } });
+    local({ connected: false });
     mount();
     expect(screen.getByRole("heading", { name: "Settings" })).toBeVisible();
     expect(screen.getByRole("heading", { name: "Connections" })).toBeVisible();
-    const connect = await screen.findByRole("button", { name: "Connect cloud AI" });
-    expect(connect).toBeEnabled();
-    const labels = ["Settings", "Connections", "Connect cloud AI"];
+    expect(await screen.findByRole("button", { name: "Connect AI model" })).toBeEnabled();
+    const labels = ["Settings", "Connections", "Connect AI model"];
     let from = 0;
     for (const label of labels) {
       const at = LOCAL_DETAIL.indexOf(label, from);
       expect(at, label).toBeGreaterThanOrEqual(from);
       from = at + label.length;
     }
+  });
+
+  it("connects the person's own key and forgets it", async () => {
+    local({ connected: false });
+    const connect = vi.spyOn(auth, "connectModel").mockResolvedValue();
+    mount();
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText("Address"), "https://api.example.com/v1");
+    await user.type(screen.getByLabelText("Model"), "some-model");
+    const key = screen.getByLabelText("API key");
+    expect(key).toHaveAttribute("type", "password");
+    await user.type(key, "sk-test-key");
+    await user.click(screen.getByRole("button", { name: "Connect AI model" }));
+    expect(connect).toHaveBeenCalledWith({
+      baseUrl: "https://api.example.com/v1",
+      model: "some-model",
+      key: "sk-test-key",
+    });
+    await waitFor(() => expect(screen.getByLabelText("API key")).toHaveValue(""));
+  });
+
+  it("names the connected model and can disconnect it", async () => {
+    local({ connected: true, model: "some-model" });
+    const disconnect = vi.spyOn(auth, "disconnectCloud").mockResolvedValue();
+    mount();
+    expect(await screen.findByText("some-model")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect AI model" }));
+    await waitFor(() => expect(disconnect).toHaveBeenCalled());
+  });
+
+  it("offers the server connection in the desktop app only", async () => {
+    local({ connected: false });
+    mount();
+    await screen.findByRole("button", { name: "Connect AI model" });
+    expect(screen.queryByRole("button", { name: "Use a LedgerMind server" })).toBeNull();
+    cleanup();
+    vi.restoreAllMocks();
+    local({ connected: false }, true);
+    mount();
+    expect(await screen.findByRole("button", { name: "Use a LedgerMind server" })).toBeVisible();
   });
 });

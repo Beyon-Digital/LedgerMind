@@ -6,6 +6,21 @@ OCR engine, and the MCP endpoints. Everything runs offline on `127.0.0.1`;
 the only network call is hosted LLM inference, and only after the user signs
 in via the Cloud AI card in Settings.
 
+## Where LedgerMind runs
+
+The **Connection** menu (or Settings, Connections, **Use a LedgerMind server**)
+chooses between two ways of running. The choice is kept in `connection.json` in
+the data directory and takes effect after a restart. Data is not moved between
+them.
+
+- **This computer** (default): the local runtime and embedded database. AI uses
+  the person's own key, added in Settings, Connections or in the Copilot window.
+- **LedgerMind server**: no local runtime or agent starts; the main window shows
+  the server's web app, where the person signs in. Data and AI are the server's.
+  The address must be `https`, or `http` on this computer. The window gets no
+  IPC and no launch secret. Copilot on this computer is not offered yet in this
+  mode: the agent has no way to sign in to a server.
+
 ## Layout
 
 ```
