@@ -266,8 +266,8 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    borderRadius: 10,
-    paddingHorizontal: 12,
+    borderRadius: radius.control,
+    paddingHorizontal: 16,
     height: 44,
   },
 });

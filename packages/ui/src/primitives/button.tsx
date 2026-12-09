@@ -16,7 +16,7 @@ import { SuccessMark } from "./success-mark";
 const buttonVariants = cva(
   [
     "relative inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap",
-    "rounded-md text-sm font-medium transition-colors duration-150 ease-out",
+    "rounded-control text-sm font-medium transition-colors duration-150 ease-out",
     "disabled:pointer-events-none disabled:opacity-50",
     "[&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:stroke-icon",
   ],

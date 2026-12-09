@@ -9,7 +9,7 @@ export function PromptInput({ className, ...props }: React.ComponentProps<"form"
     <form
       data-slot="input-group"
       className={cn(
-        "flex w-full min-w-0 flex-col rounded-lg border border-border-strong bg-surface",
+        "flex w-full min-w-0 flex-col rounded-control border border-border-strong bg-surface",
         className,
       )}
       {...props}

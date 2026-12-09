@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { Platform, Pressable, StyleSheet, View } from "react-native";
 import DateTimePicker from "@react-native-community/datetimepicker";
 import { Button, NIcon, NText, useTheme } from "@finops/ui-native";
+import { radius } from "@finops/design-tokens";
 
 import { Sheet } from "./sheet";
 
@@ -139,8 +140,8 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    borderRadius: 10,
-    paddingHorizontal: 12,
+    borderRadius: radius.control,
+    paddingHorizontal: 16,
     height: 44,
   },
   iosPicker: { alignSelf: "center", marginVertical: 8 },

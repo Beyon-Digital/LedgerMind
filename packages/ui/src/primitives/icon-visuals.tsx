@@ -114,7 +114,7 @@ export interface ChoiceOption<Value extends string> {
 }
 
 const BAR_ITEM =
-  "inline-flex h-11 cursor-pointer items-center gap-2 rounded-lg border border-border bg-surface px-3 text-sm font-medium text-text hover:border-border-strong";
+  "inline-flex h-11 cursor-pointer items-center gap-2 rounded-control border border-border bg-surface px-4 text-sm font-medium text-text hover:border-border-strong";
 
 /** Pick one of a few options by its picture: a radio group drawn as tiles, or as
  * a compact `bar` where it switches what the page below shows. */

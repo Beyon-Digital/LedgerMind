@@ -8,6 +8,8 @@
  * instead of hard-coded numbers.
  */
 export const radius = {
+  /** 24 — buttons and inputs: a pill at their usual height (ADR-0017). */
+  control: 24,
   /** 24 — every card, panel and card-like row on native (ADR-0017). */
   card: 24,
   /** 4 — chips, tight cells. */

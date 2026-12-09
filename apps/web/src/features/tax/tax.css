@@ -213,7 +213,7 @@
   min-height: 90px;
   padding: 12px;
   border: 1px solid var(--lm-border-default);
-  border-radius: 8px;
+  border-radius: var(--lm-radius-multiline);
   color: var(--lm-text-primary);
   background: var(--lm-surface-primary);
   font: inherit;
@@ -373,11 +373,26 @@
 .lm-tax-field input {
   border: 1px solid var(--lm-border-default);
   padding: 10px;
-  border-radius: 8px;
+  border-radius: var(--lm-radius-control);
   font: inherit;
   background: var(--lm-surface-primary);
   color: var(--lm-text-primary);
   min-width: 0;
+}
+.lm-gst-fields textarea {
+  border-radius: var(--lm-radius-multiline);
+}
+/* The browser's own chevron sits on the curve, so the select draws its own. */
+.lm-gst-fields select {
+  appearance: none;
+  padding: 10px 40px 10px 16px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--lm-text-secondary) 50%),
+    linear-gradient(135deg, var(--lm-text-secondary) 50%, transparent 50%);
+  background-position:
+    right 21px center,
+    right 16px center;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
 }
 .lm-gst-imports,
 .lm-gst-footer {

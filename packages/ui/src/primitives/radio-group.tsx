@@ -41,7 +41,7 @@ export const RadioOption = React.forwardRef<
       ref={ref}
       data-slot="radio-option"
       className={cn(
-        "flex w-full items-start justify-between gap-3 rounded-md border border-border-strong bg-surface p-3 text-left",
+        "flex w-full items-start justify-between gap-3 rounded-card border border-border-strong bg-surface p-3 text-left",
         "hover:bg-surface-2 data-[state=checked]:border-accent",
         "disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-surface",
         className,

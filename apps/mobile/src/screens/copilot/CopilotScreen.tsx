@@ -33,6 +33,7 @@ import {
   useTheme,
   type ApprovalDecision,
 } from "@finops/ui-native";
+import { radius } from "@finops/design-tokens";
 import {
   contextRefOf,
   recordKindWords,
@@ -910,8 +911,8 @@ export function CopilotScreen(): React.JSX.Element {
                   alignItems: "center",
                   gap: 5,
                   minHeight: 32,
-                  borderRadius: 8,
-                  paddingHorizontal: 10,
+                  borderRadius: radius.control,
+                  paddingHorizontal: 12,
                   paddingVertical: 4,
                   backgroundColor: colors.surfaceSecondary,
                   borderWidth: 1,

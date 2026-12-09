@@ -330,6 +330,7 @@ export function GstAdvanceEditor({
           <label>
             Advance review notes
             <textarea
+              className="lm-tax-textarea"
               disabled={disabled}
               value={a.notes}
               onChange={(e) => edit(i, { notes: e.target.value })}
