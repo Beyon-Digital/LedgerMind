@@ -162,7 +162,7 @@ export function Thread({
                         {entry.context?.length ? (
                           <AttachmentGroup aria-label="Sent with" className="justify-end">
                             {entry.context.map((path) => (
-                              <Attachment key={path} className="min-h-8 rounded-full pr-3">
+                              <Attachment key={path} className="min-h-8 pr-3">
                                 <AttachmentMedia>
                                   <Files />
                                 </AttachmentMedia>

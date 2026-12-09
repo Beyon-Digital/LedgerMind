@@ -104,14 +104,13 @@ export function App({ state, actions }: { state: Snapshot; actions: Actions }): 
           <PromptInputHeader>
             <AttachmentGroup aria-label="Folders in context">
               {state.folders.map((path) => (
-                <Attachment key={path} className="min-h-8 rounded-full">
+                <Attachment key={path} className="min-h-8">
                   <AttachmentMedia>
                     <Files />
                   </AttachmentMedia>
                   <AttachmentTitle title={path}>{folderName(path)}</AttachmentTitle>
                   <AttachmentRemove
                     label={`Remove ${folderName(path)} from context`}
-                    className="rounded-full"
                     onClick={() => void request("removeFolder", { path })}
                   />
                 </Attachment>
