@@ -141,9 +141,20 @@ describe("thread", () => {
     expect(followed).toBe(false);
   });
 
-  it("asks for a folder first", () => {
+  it("asks for a folder first, from inside the composer", () => {
     const { actions } = setup({ folders: [] });
+    expect(button("Pick a folder").closest("form")).not.toBeNull();
     fireEvent.click(button("Pick a folder"));
+    expect(actions.native).toHaveBeenCalledWith("agent_pick_folder");
+    expect(actions.request).not.toHaveBeenCalled();
+  });
+
+  it("adds from a + inside the composer once there is a folder", () => {
+    const { actions } = setup();
+    const add = button("Add");
+    expect(add.closest("form")).not.toBeNull();
+    fireEvent.keyDown(add, { key: "Enter" });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Pick a folder" }));
     expect(actions.native).toHaveBeenCalledWith("agent_pick_folder");
   });
 

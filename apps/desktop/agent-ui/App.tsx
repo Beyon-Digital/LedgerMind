@@ -10,12 +10,19 @@ import {
   ArrowUp,
   Calendar,
   Files,
+  Plus,
   ShieldCheck,
   Square,
   SquarePen,
   Users,
 } from "@finops/ui/icons";
-import { Button } from "@finops/ui/primitives";
+import {
+  Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@finops/ui/primitives";
 import type { Snapshot } from "../../../packages/agent-host/src/host.ts";
 import { Access } from "./Access";
 import { Approval, ImportCard } from "./Decisions";
@@ -95,9 +102,38 @@ export function App({ state, actions }: { state: Snapshot; actions: Actions }): 
             }
           }}
         />
-        <PromptInputFooter className="justify-end">
+        <PromptInputFooter className="justify-between">
+          {state.folders.length === 0 ? (
+            // Nothing can be done without a folder, so this one says what it is.
+            <Button type="button" variant="ghost" onClick={pickFolder}>
+              <Plus aria-hidden="true" />
+              Pick a folder
+            </Button>
+          ) : (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button type="button" variant="ghost" size="icon" aria-label="Add" title="Add">
+                  <Plus aria-hidden="true" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent aria-label="Add">
+                <DropdownMenuItem icon={<Files />} onSelect={pickFolder}>
+                  Pick a folder
+                </DropdownMenuItem>
+                <DropdownMenuItem icon={<Users />} onSelect={() => setScreen("access")}>
+                  Bring contacts over
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
           {state.working ? (
-            <Button size="icon" aria-label="Stop" title="Stop" onClick={() => void request("stop")}>
+            <Button
+              type="button"
+              size="icon"
+              aria-label="Stop"
+              title="Stop"
+              onClick={() => void request("stop")}
+            >
               <Square aria-hidden="true" />
             </Button>
           ) : (
@@ -218,14 +254,7 @@ export function App({ state, actions }: { state: Snapshot; actions: Actions }): 
           {composer}
           {empty ? (
             <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
-              {state.folders.length === 0 ? (
-                <div className="flex justify-center">
-                  <Button variant="primary" onClick={pickFolder}>
-                    <Files aria-hidden="true" />
-                    Pick a folder
-                  </Button>
-                </div>
-              ) : (
+              {state.folders.length === 0 ? null : (
                 <div role="group" aria-label="Suggested prompts" className="grid gap-2">
                   {SUGGESTIONS.map((suggestion) => (
                     <Button
