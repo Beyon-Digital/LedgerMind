@@ -5,6 +5,15 @@ import { formatMoney } from "./money-format";
 const NB = " ";
 
 describe("formatMoney", () => {
+  it("handles a very long run of zeros at once", () => {
+    const zeros = "0".repeat(200_000);
+    const started = performance.now();
+    expect(formatMoney(`${zeros}7.${zeros}`, "INR")).toBe("₹7.00");
+    expect(formatMoney(`${zeros}.${zeros}1`, "INR")).toBe(`₹0.${zeros}1`);
+    expect(formatMoney(zeros, "INR")).toBe("₹0.00");
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
   it.each([
     ["226000.0000", "INR", "₹2,26,000.00"],
     ["12345678.9000", "INR", "₹1,23,45,678.90"],

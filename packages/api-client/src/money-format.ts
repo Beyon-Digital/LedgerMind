@@ -76,6 +76,22 @@ function group(digits: string, indian: boolean): string {
   return parts.join(",");
 }
 
+// Plain loops, not `/0+$/`: that pattern backtracks over a long run of zeros
+// that is followed by another digit, and the amount is text from outside.
+function withoutTrailingZeros(digits: string): string {
+  let end = digits.length;
+  while (end > 0 && digits.charCodeAt(end - 1) === 48) end -= 1;
+  return digits.slice(0, end);
+}
+
+/** Leading zeros go, but the last digit always stays ("000" is "0"). */
+function withoutLeadingZeros(digits: string): string {
+  let start = 0;
+  while (start < digits.length - 1 && digits.charCodeAt(start) === 48)
+    start += 1;
+  return digits.slice(start);
+}
+
 /** A decimal string written for a person. The currency's usual decimals are
  * always shown; further digits are kept whenever they are not zero. Text that is
  * not a plain decimal comes back as it was received. Without a currency the
@@ -85,10 +101,11 @@ export function formatMoney(amount: string, currency?: string | null): string {
   if (!match) return amount;
   const [, minus = "", rawWhole = "", rawFraction = ""] = match;
   const code = (currency ?? "").trim().toUpperCase();
-  const whole = rawWhole.replace(/^0+(?=\d)/, "");
-  const fraction = rawFraction
-    .replace(/0+$/, "")
-    .padEnd(DECIMALS[code] ?? 2, "0");
+  const whole = withoutLeadingZeros(rawWhole);
+  const fraction = withoutTrailingZeros(rawFraction).padEnd(
+    DECIMALS[code] ?? 2,
+    "0",
+  );
   const symbol = SYMBOLS[code] ?? (code ? `${code}${NBSP}` : "");
   const negative = minus !== "" && /[1-9]/.test(whole + fraction);
   const digits = group(whole, code === "INR");
