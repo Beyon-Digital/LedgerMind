@@ -69,13 +69,24 @@ export class ApiError extends Error {
 
 export type Fetch = typeof fetch;
 
-export class CoreClient {
-  private token: string | null = null;
-  private tenant: string | null = null;
-  private deviceProof: string | null = null;
-  private readonly origin: string;
+/** How the client proves who it is, to the runtime it talks to. */
+export interface ClientAuth {
+  /** Where the API answers. */
+  readonly origin: string;
+  /** The runtime is on this computer. */
+  readonly local: boolean;
+  renew(): Promise<void>;
+  headers(): Record<string, string>;
+}
+
+/** The runtime on this computer: this launch's secret buys a session. */
+export class LocalAuth implements ClientAuth {
+  readonly local = true;
+  readonly origin: string;
   private readonly launchSecret: string;
   private readonly fetch: Fetch;
+  private token: string | null = null;
+  private tenant: string | null = null;
 
   constructor(origin: string, launchSecret: string, fetchImpl: Fetch = fetch) {
     const url = new URL(origin);
@@ -87,7 +98,7 @@ export class CoreClient {
     this.fetch = fetchImpl;
   }
 
-  async signIn(): Promise<void> {
+  async renew(): Promise<void> {
     const response = await this.fetch(`${this.origin}/api/v1/local/session`, {
       method: "POST",
       headers: { "x-ledgermind-launch": this.launchSecret },
@@ -101,6 +112,27 @@ export class CoreClient {
     this.tenant = body.tenant_id;
   }
 
+  headers(): Record<string, string> {
+    return this.token
+      ? { authorization: `Bearer ${this.token}`, "x-tenant-id": this.tenant ?? "" }
+      : {};
+  }
+}
+
+export class CoreClient {
+  private deviceProof: string | null = null;
+  private readonly auth: ClientAuth;
+  private readonly fetch: Fetch;
+
+  constructor(auth: ClientAuth, fetchImpl: Fetch = fetch) {
+    this.auth = auth;
+    this.fetch = fetchImpl;
+  }
+
+  async signIn(): Promise<void> {
+    await this.auth.renew();
+  }
+
   setDevice(id: string, token: string): void {
     this.deviceProof = `${id}.${token}`;
   }
@@ -110,13 +142,12 @@ export class CoreClient {
     path: string,
     options: { body?: unknown; device?: boolean } = {},
   ): Promise<T> {
-    if (!this.token) await this.signIn();
+    if (!this.auth.headers().authorization) await this.signIn();
     const send = () =>
-      this.fetch(`${this.origin}${path}`, {
+      this.fetch(`${this.auth.origin}${path}`, {
         method,
         headers: {
-          authorization: `Bearer ${this.token}`,
-          "x-tenant-id": this.tenant ?? "",
+          ...this.auth.headers(),
           ...(options.body === undefined ? {} : { "content-type": "application/json" }),
           ...(options.device && this.deviceProof
             ? { "x-ledgermind-device": this.deviceProof }
@@ -288,7 +319,8 @@ export class CoreClient {
     mcp_access?: boolean;
     cloud?: { connected?: boolean; model?: string | null };
   }> {
-    return this.request("GET", "/api/v1/local/status");
+    // A server's model and MCP access are the server's business.
+    return this.auth.local ? this.request("GET", "/api/v1/local/status") : {};
   }
 
   /** The person's own model: an OpenAI-compatible endpoint, kept by the runtime. */

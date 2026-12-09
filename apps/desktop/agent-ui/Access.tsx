@@ -199,6 +199,31 @@ function Model({ state, request }: Pick<AccessProps, "state" | "request">): Reac
   );
 }
 
+/** The server this computer works for, and which of its workspaces. */
+function Account({
+  server,
+  request,
+}: {
+  server: NonNullable<Snapshot["server"]>;
+  request: AccessProps["request"];
+}): React.JSX.Element {
+  return (
+    <Card icon="workspace" area="reports" title="Server" caption={server.url}>
+      {server.workspaces.length > 0 ? (
+        <Select
+          aria-label="Workspace"
+          value={server.workspace}
+          options={server.workspaces.map(({ id, name }) => ({ value: id, label: name }))}
+          onValueChange={(id) => void request("chooseWorkspace", { id })}
+        />
+      ) : null}
+      <Button variant="ghost" onClick={() => void request("signOut")}>
+        Sign out
+      </Button>
+    </Card>
+  );
+}
+
 const SOURCES = [
   { value: "tally", label: "Tally" },
   { value: "quickbooks", label: "QuickBooks" },
@@ -220,7 +245,11 @@ export function Access({
   const [role, setRole] = useState("CUSTOMER");
   return (
     <main className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 pb-6">
-      <Model state={state} request={request} />
+      {state.server ? (
+        <Account server={state.server} request={request} />
+      ) : (
+        <Model state={state} request={request} />
+      )}
 
       <Card icon="documents" area="reports" title="Folders" caption="Read freely, changes ask">
         <Rows
@@ -318,17 +347,19 @@ export function Access({
         )}
       </Card>
 
-      <Card icon="automation" area="accounting" title="Other AI tools (MCP)">
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            className="size-4 accent-accent"
-            checked={state.mcpAccess}
-            onChange={(event) => void request("setMcpAccess", { enabled: event.target.checked })}
-          />
-          Let tools on this computer use LedgerMind
-        </label>
-      </Card>
+      {state.server ? null : (
+        <Card icon="automation" area="accounting" title="Other AI tools (MCP)">
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              className="size-4 accent-accent"
+              checked={state.mcpAccess}
+              onChange={(event) => void request("setMcpAccess", { enabled: event.target.checked })}
+            />
+            Let tools on this computer use LedgerMind
+          </label>
+        </Card>
+      )}
     </main>
   );
 }

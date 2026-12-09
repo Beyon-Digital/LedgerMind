@@ -13,6 +13,7 @@ const base: Snapshot = {
   viewOnly: [],
   defaultViewOnlyCount: 25,
   mcpAccess: false,
+  server: null,
   model: { connected: true, name: "test-model" },
   schedules: [],
   working: false,
@@ -279,6 +280,48 @@ describe("model", () => {
     fireEvent.click(button("Settings"));
     fireEvent.click(button("Disconnect"));
     expect(actions.request).toHaveBeenCalledWith("disconnectModel");
+  });
+});
+
+describe("on a server", () => {
+  const server = {
+    url: "https://app.example.com",
+    signedIn: false,
+    signingIn: false,
+    workspace: null,
+    workspaces: [],
+  };
+  const signedIn = {
+    ...server,
+    signedIn: true,
+    workspace: "w1",
+    workspaces: [
+      { id: "w1", name: "Shop" },
+      { id: "w2", name: "Studio" },
+    ],
+  };
+
+  it("asks the person to sign in before anything else", () => {
+    const { actions, update } = setup({ ready: false, model: null, server });
+    expect(screen.getByRole("status").textContent).toBe("Signed out");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    screen.getByText("app.example.com");
+    fireEvent.click(button("Sign in"));
+    expect(actions.request).toHaveBeenCalledWith("signIn");
+    update({ ready: false, model: null, server: { ...server, signingIn: true } });
+    screen.getByText("Finish signing in in your browser.");
+    expect(button("Sign in").disabled).toBe(true);
+  });
+
+  it("shows the account and workspace in Settings, and no local model", () => {
+    const { actions } = setup({ model: null, server: signedIn });
+    fireEvent.click(button("Settings"));
+    expect(screen.queryByText("AI model")).toBeNull();
+    expect(screen.queryByText("Other AI tools (MCP)")).toBeNull();
+    screen.getByText("https://app.example.com");
+    expect(screen.getByRole("combobox", { name: "Workspace" }).textContent).toContain("Shop");
+    fireEvent.click(button("Sign out"));
+    expect(actions.request).toHaveBeenCalledWith("signOut");
   });
 });
 

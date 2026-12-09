@@ -2,20 +2,19 @@
 
 import type { Host } from "./host.ts";
 
-export interface Start {
-  origin: string;
-  launchSecret: string;
-  dataDir: string;
-  agentBrowser: string;
-}
+export type Start = { dataDir: string; agentBrowser: string } & (
+  | { origin: string; launchSecret: string; server?: undefined }
+  | { server: string }
+);
 
 export function parseStart(line: string): Start {
-  const value = JSON.parse(line) as Partial<Start> & { type?: string };
-  const { origin, launchSecret, dataDir, agentBrowser } = value;
-  if (value.type !== "start" || !origin || !launchSecret || !dataDir || !agentBrowser) {
+  const value = JSON.parse(line) as Record<string, string | undefined>;
+  const { origin, launchSecret, server, dataDir, agentBrowser } = value;
+  const target = server ? { server } : origin && launchSecret ? { origin, launchSecret } : null;
+  if (value.type !== "start" || !target || !dataDir || !agentBrowser) {
     throw new Error("The first line must start the agent.");
   }
-  return { origin, launchSecret, dataDir, agentBrowser };
+  return { ...target, dataDir, agentBrowser };
 }
 
 type Params = Record<string, unknown>;
@@ -46,6 +45,10 @@ export const METHODS: Record<string, (host: Host, params: Params) => unknown> = 
   addViewOnly: (host, p) => host.addViewOnly(str(p, "site")),
   removeViewOnly: (host, p) => host.removeViewOnly(str(p, "site")),
   setMcpAccess: (host, p) => host.setMcpAccess(bool(p, "enabled")),
+  // The browser can take minutes: the answer arrives with the state.
+  signIn: (host) => void host.signIn(),
+  signOut: (host) => host.signOut(),
+  chooseWorkspace: (host, p) => host.chooseWorkspace(str(p, "id")),
   connectModel: (host, p) =>
     host.connectModel(str(p, "baseUrl"), str(p, "model"), typeof p.key === "string" ? p.key : ""),
   disconnectModel: (host) => host.disconnectModel(),

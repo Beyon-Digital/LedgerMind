@@ -20,6 +20,9 @@ is `workspaces.json` in the data directory. Opening another restarts the app.
   server's web app, where the person signs in. Data and AI are the server's. The
   address must be `https`, or `http` on this computer. The window gets no IPC and
   no launch secret, and its page cannot switch workspaces or see the others.
+  Copilot on this computer signs in separately, in the person's browser; the
+  server's operator must register the desktop client first (see
+  `.kiro/specs/desktop-agent/design.md`).
 
 ## Layout
 

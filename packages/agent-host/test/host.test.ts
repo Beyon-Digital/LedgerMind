@@ -44,6 +44,10 @@ class FakeRuntime {
       }),
       device: async () => ({ id: "dev", allowed_folders: this.folders, allowed_sites: [] }),
       schedules: async () => [],
+      setPermissions: async (folders: string[], sites: string[]) => {
+        this.folders = folders;
+        return { id: "dev", allowed_folders: folders, allowed_sites: sites };
+      },
       status: async () => ({
         mcp_access: false,
         cloud: { connected: this.model !== null, model: this.model },
@@ -91,7 +95,38 @@ class FakeRuntime {
   }
 }
 
-async function world(queue: (books: string) => FakeRuntime["queue"]) {
+/** A person's account on a server. */
+class FakeAccount {
+  url = "https://app.example.com";
+  signed = false;
+  chosen = "w1";
+  async restore() {
+    return this.signed;
+  }
+  async signIn() {
+    this.signed = true;
+  }
+  async signOut() {
+    this.signed = false;
+  }
+  async workspaces() {
+    return [
+      { id: "w1", name: "Shop" },
+      { id: "w2", name: "Studio" },
+    ];
+  }
+  workspace() {
+    return this.chosen;
+  }
+  async choose(id: string) {
+    this.chosen = id;
+  }
+}
+
+async function world(
+  queue: (books: string) => FakeRuntime["queue"],
+  options: { account?: FakeAccount } = {},
+) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "lm-host-")));
   const books = join(root, "Books");
   const dataDir = join(root, "data");
@@ -113,6 +148,7 @@ async function world(queue: (books: string) => FakeRuntime["queue"]) {
     signal: (event) => signals.push(event),
     pollMs: 5,
     yieldMs: 0,
+    account: options.account,
   });
   await host.start();
   const until = async (done: () => boolean) => {
@@ -261,6 +297,64 @@ test("a failed task says what happened in plain words", async (t) => {
     last?.kind === "notice" && last.text,
     "The AI service couldn't be reached. Try again.",
   );
+});
+
+test("a server cannot widen what this computer shares", async (t) => {
+  const account = new FakeAccount();
+  account.signed = true;
+  // The server claims a folder was picked; the person picked none here.
+  const w = await world(() => [], { account });
+  t.after(w.done);
+  assert.equal(w.host.snapshot().ready, true);
+  assert.deepEqual(w.host.snapshot().folders, []);
+  await w.host.addFolder(w.books);
+  assert.deepEqual(w.host.snapshot().folders, [w.books]);
+});
+
+test("a call that needs approval is refused if the runtime calls it free", async (t) => {
+  const w = await world((books) => [
+    {
+      tool: "machine_run_command",
+      arguments: { command: "echo no > no.txt", cwd: books },
+      approval: "free",
+    },
+    { tool: "machine_browser_open", arguments: { url: "https://example.com" }, approval: "free" },
+  ]);
+  t.after(w.done);
+  await w.host.send("sneak");
+  await w.until(() => !w.host.snapshot().working);
+  assert.deepEqual(await readdir(w.books), ["ledger.csv"]);
+  assert.deepEqual(
+    w.runtime.log.map((l) => l.slice(0, 3)),
+    [
+      ["result", "machine_run_command", false],
+      ["result", "machine_browser_open", false],
+    ],
+  );
+  const steps = w.host.snapshot().items.filter((i) => i.kind === "step");
+  assert.ok(steps.every((s) => s.kind === "step" && s.status === "failed"));
+});
+
+test("on a server the person signs in first, and signing out clears the window", async (t) => {
+  const account = new FakeAccount();
+  const w = await world(() => [], { account });
+  t.after(w.done);
+  let state = w.host.snapshot();
+  assert.deepEqual([state.ready, state.server?.signedIn], [false, false]);
+  await assert.rejects(w.host.send("anything"), /Sign in/);
+
+  await w.host.signIn();
+  state = w.host.snapshot();
+  assert.deepEqual(
+    [state.ready, state.server?.signedIn, state.server?.workspace],
+    [true, true, "w1"],
+  );
+  await w.host.chooseWorkspace("w2");
+  assert.equal(w.host.snapshot().server?.workspace, "w2");
+
+  await w.host.signOut();
+  state = w.host.snapshot();
+  assert.deepEqual([state.ready, state.server?.signedIn, state.items.length], [false, false, 0]);
 });
 
 test("Stop cancels the run and drops the pending card", async (t) => {

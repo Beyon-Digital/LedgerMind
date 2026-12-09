@@ -21,6 +21,7 @@ import { SOURCES, type ImportSource, type Role } from "./imports/playbooks.ts";
 import { checkFolder, protectedReason, resolveReal, type PathRules } from "./policy/paths.ts";
 import { DEFAULT_VIEW_ONLY, normaliseSite } from "./policy/urls.ts";
 import { runErrorText } from "../../api-client/src/run-error.ts";
+import type { Workspace } from "./server.ts";
 import type { Browser } from "./tools/browser.ts";
 import type { ScreenDriver } from "./tools/computer.ts";
 
@@ -50,6 +51,14 @@ export interface Snapshot {
   viewOnly: string[];
   defaultViewOnlyCount: number;
   mcpAccess: boolean;
+  /** The server this computer works for; `null` for the runtime here. */
+  server: {
+    url: string;
+    signedIn: boolean;
+    signingIn: boolean;
+    workspace: string | null;
+    workspaces: Workspace[];
+  } | null;
   /** The AI model this computer talks to; `null` while that is not known. */
   model: { connected: boolean; name: string | null } | null;
   schedules: (Schedule & { when: string })[];
@@ -75,7 +84,20 @@ export type PendingApproval = Card & { callId: string; tool: string };
 
 export type ShellEvent = "attention" | "yield" | "restore";
 
+/** A person's account on a server (see `server.ts`). */
+export interface Account {
+  readonly url: string;
+  restore(): Promise<boolean>;
+  signIn(): Promise<void>;
+  signOut(): Promise<void>;
+  workspaces(): Promise<Workspace[]>;
+  workspace(): string | null;
+  choose(id: string): Promise<void>;
+}
+
 export interface HostOptions {
+  /** Set when the runtime is a server rather than this computer. */
+  account?: Account;
   api: CoreClient;
   rules: PathRules;
   browser: Browser;
@@ -103,7 +125,13 @@ interface Active {
 
 export class Host {
   private readonly options: HostOptions;
-  private readonly settingsFile: string;
+  private signedIn = false;
+  private signingIn = false;
+  private workspaces: Workspace[] = [];
+  private watching = false;
+  private screenGranted = false;
+  /** What the person picked on this computer. A runtime cannot add to it. */
+  private grants: { folders: string[]; sites: string[] } | null = null;
   private folders: string[] = [];
   private sites: string[] = [];
   private viewOnly: string[] = [];
@@ -125,15 +153,39 @@ export class Host {
 
   constructor(options: HostOptions) {
     this.options = options;
-    this.settingsFile = join(options.rules.dataDir, "agent-device.json");
+  }
+
+  /** Each server workspace pairs this computer separately. */
+  private get settingsFile(): string {
+    const workspace = this.options.account?.workspace()?.replace(/[^0-9a-zA-Z-]/g, "");
+    const name = workspace ? `agent-device-${workspace}.json` : "agent-device.json";
+    return join(this.options.rules.dataDir, name);
   }
 
   /** The extra view-only sites; the browser tool reads this. */
   viewOnlySites = (): readonly string[] => this.viewOnly;
 
   async start(): Promise<void> {
+    const account = this.options.account;
+    if (account) {
+      try {
+        this.signedIn = await account.restore();
+      } catch (error) {
+        this.error = message(error);
+      }
+      if (!this.signedIn) {
+        this.emit();
+        return;
+      }
+    }
+    await this.connect();
+  }
+
+  private async connect(): Promise<void> {
     try {
-      await this.options.api.signIn();
+      const account = this.options.account;
+      if (account) this.workspaces = await account.workspaces();
+      else await this.options.api.signIn();
       await this.pairOnce();
       await this.refreshSettings();
       this.ready = true;
@@ -142,16 +194,82 @@ export class Host {
       this.error = message(error);
     }
     this.emit();
-    if (this.ready) void this.watch();
+    if (this.ready && !this.watching) {
+      this.watching = true;
+      void this.watch();
+    }
+  }
+
+  /** Forget what belongs to the account or workspace that was open. */
+  private reset(): void {
+    this.ready = false;
+    this.items = [];
+    this.offer = null;
+    this.conversationId = null;
+    this.handled.clear();
+    this.grants = null;
+    this.folders = [];
+    this.sites = [];
+    this.schedules = [];
+  }
+
+  /** Returns when the browser has come back, or with the reason in the state. */
+  async signIn(): Promise<void> {
+    const account = this.options.account;
+    if (!account || this.signingIn) return;
+    this.signingIn = true;
+    this.error = null;
+    this.emit();
+    try {
+      await account.signIn();
+      this.signedIn = true;
+      await this.connect();
+    } catch (error) {
+      this.error = message(error);
+    } finally {
+      this.signingIn = false;
+      this.emit();
+    }
+  }
+
+  async signOut(): Promise<void> {
+    const account = this.options.account;
+    if (!account) return;
+    await this.stop();
+    await account.signOut();
+    this.signedIn = false;
+    this.workspaces = [];
+    this.error = null;
+    this.reset();
+    this.emit();
+  }
+
+  async chooseWorkspace(id: string): Promise<void> {
+    const account = this.options.account;
+    if (!account || !this.signedIn) throw new Error("Sign in first.");
+    if (this.active) throw new Error("Copilot is still working. Stop it first.");
+    await account.choose(id);
+    this.reset();
+    await this.connect();
   }
 
   /** Reuse this computer's pairing; pair again only when it no longer works. */
   private async pairOnce(): Promise<void> {
     const api = this.options.api;
     const saved = await readFile(this.settingsFile, "utf8")
-      .then((raw) => JSON.parse(raw) as { id?: string; token?: string; viewOnly?: string[] })
+      .then(
+        (raw) =>
+          JSON.parse(raw) as {
+            id?: string;
+            token?: string;
+            viewOnly?: string[];
+            folders?: string[];
+            sites?: string[];
+          },
+      )
       .catch(() => null);
     this.viewOnly = saved?.viewOnly ?? [];
+    this.grants = saved?.folders ? { folders: saved.folders, sites: saved.sites ?? [] } : null;
     if (saved?.id && saved.token) {
       api.setDevice(saved.id, saved.token);
       try {
@@ -180,15 +298,30 @@ export class Host {
     await rm(this.settingsFile, { force: true });
     await writeFile(
       this.settingsFile,
-      JSON.stringify({ ...previous, ...(id ? { id, token } : {}), viewOnly: this.viewOnly }),
+      JSON.stringify({
+        ...previous,
+        ...(id ? { id, token } : {}),
+        ...this.grants,
+        viewOnly: this.viewOnly,
+      }),
       { mode: 0o600 },
     );
   }
 
   private async refreshSettings(): Promise<void> {
     const device = await this.options.api.device();
-    this.folders = device.allowed_folders;
-    this.sites = device.allowed_sites;
+    // The runtime on this computer is trusted to remember an earlier pairing's
+    // choices; a server's word for them is never taken.
+    this.grants ??= this.options.account
+      ? { folders: [], sites: [] }
+      : { folders: device.allowed_folders, sites: device.allowed_sites };
+    this.folders = this.grants.folders;
+    this.sites = this.grants.sites;
+    await this.save();
+    // The runtime tells the model which folders there are: keep it truthful.
+    const same = (a: string[], b: string[]) => a.join("\n") === b.join("\n");
+    if (!same(device.allowed_folders, this.folders) || !same(device.allowed_sites, this.sites))
+      await this.options.api.setPermissions(this.folders, this.sites);
     this.schedules = await this.options.api.schedules();
     await this.refreshStatus();
   }
@@ -228,6 +361,15 @@ export class Host {
       viewOnly: this.viewOnly,
       defaultViewOnlyCount: DEFAULT_VIEW_ONLY.length,
       mcpAccess: this.mcpAccess,
+      server: this.options.account
+        ? {
+            url: this.options.account.url,
+            signedIn: this.signedIn,
+            signingIn: this.signingIn,
+            workspace: this.options.account.workspace(),
+            workspaces: this.workspaces,
+          }
+        : null,
       model: this.model,
       schedules: this.schedules.map((s) => ({
         ...s,
@@ -294,6 +436,7 @@ export class Host {
   async send(text: string): Promise<void> {
     const task = text.trim();
     if (!task) return;
+    if (this.options.account && !this.ready) throw new Error("Sign in to the server first.");
     if (this.active) throw new Error("Copilot is still working. Stop it first.");
     this.conversationId ??= await this.options.api.createConversation(task.slice(0, 80));
     this.push({ kind: "you", id: randomUUID(), text: task, context: [...this.folders] });
@@ -338,6 +481,7 @@ export class Host {
   async follow(runId: string, after = 0): Promise<void> {
     const active: Active = { runId, abort: new AbortController(), after };
     this.active = active;
+    this.screenGranted = false;
     this.emit();
     const api = this.options.api;
     let failures = 0;
@@ -417,6 +561,14 @@ export class Host {
       });
       return;
     }
+    // This computer decides what may happen unasked, whatever the runtime says.
+    if (call.approval === "free" && !this.mayRunUnasked(call.tool, call.arguments)) {
+      const { title, detail } = asked(call.tool, call.arguments);
+      step(title, detail, "failed");
+      this.patch(call.id, { output: "This needs your approval, and none was asked for." });
+      await api.result(call.id, false, { error: "approval_required" });
+      return;
+    }
     let prepared: Prepared;
     try {
       prepared = await prepare(this.environment(), call.tool, call.arguments);
@@ -435,6 +587,8 @@ export class Host {
         this.patch(call.id, { status: "denied" });
         return;
       }
+      if (decision === "approve" && call.tool === "machine_computer")
+        this.screenGranted ||= ["screenshot", "zoom"].includes(String(call.arguments.action));
       const { title, facts, code } = prepared.card;
       await api.decide(call, decision === "approve", { title, facts, code: code ?? null });
       if (decision === "deny") {
@@ -481,6 +635,27 @@ export class Host {
       ...(picture ? { image: `data:image/png;base64,${picture.toString("base64")}` } : {}),
     });
     await api.result(call.id, true, outcome.result, outcome.image).catch(this.late);
+  }
+
+  private mayRunUnasked(tool: string, args: Record<string, unknown>): boolean {
+    switch (tool) {
+      case "machine_list_files":
+      case "machine_read_file":
+      case "machine_preview_import":
+      case "machine_browser_snapshot":
+        return true;
+      case "machine_browser_open": {
+        const host = URL.parse(String(args.url))?.hostname;
+        return !!host && this.sites.some((s) => host === s || host.endsWith(`.${s}`));
+      }
+      case "machine_computer": {
+        const action = String(args.action);
+        if (action === "cursor_position" || action === "wait") return true;
+        return this.screenGranted && (action === "screenshot" || action === "zoom");
+      }
+      default:
+        return false;
+    }
   }
 
   /** A stopped run refuses late answers; that is expected. */
@@ -530,7 +705,7 @@ export class Host {
   private async watch(): Promise<void> {
     while (!this.stopped) {
       await sleep((this.options.pollMs ?? 500) * 8);
-      if (this.active || this.stopped) continue;
+      if (this.active || this.stopped || !this.ready) continue;
       try {
         const [call] = (await this.options.api.openCalls()).filter((c) => !this.handled.has(c.id));
         if (!call) continue;
@@ -575,8 +750,10 @@ export class Host {
 
   private async setPermissions(folders: string[], sites: string[]): Promise<void> {
     const device = await this.options.api.setPermissions(folders, sites);
-    this.folders = device.allowed_folders;
-    this.sites = device.allowed_sites;
+    this.folders = this.options.account ? folders : device.allowed_folders;
+    this.sites = this.options.account ? sites : device.allowed_sites;
+    this.grants = { folders: this.folders, sites: this.sites };
+    await this.save();
     this.emit();
   }
 

@@ -3,17 +3,32 @@
 // with state published as it changes. The secret is never in argv or env, so
 // nothing the agent spawns can inherit it.
 
+import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { CoreClient } from "./api.ts";
+import { CoreClient, LocalAuth } from "./api.ts";
 import { Host } from "./host.ts";
 import { Browser, cliExec } from "./tools/browser.ts";
 import { startGuardProxy, type Guard } from "./tools/proxy.ts";
 import { driverFor } from "./tools/computer.ts";
 import { dispatch, parseStart } from "./protocol.ts";
+import { ServerSession } from "./server.ts";
 
 const write = (value: unknown) => process.stdout.write(`${JSON.stringify(value)}\n`);
+
+/** The address goes as one argument, never through a shell. */
+function openBrowser(url: string): void {
+  const [command, ...args] =
+    process.platform === "darwin"
+      ? ["open", url]
+      : process.platform === "win32"
+        ? ["rundll32", "url.dll,FileProtocolHandler", url]
+        : ["xdg-open", url];
+  spawn(command!, args, { stdio: "ignore", detached: true })
+    .on("error", (error) => write({ event: "fatal", data: error.message }))
+    .unref();
+}
 
 let host: Host | null = null;
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -48,8 +63,12 @@ function boot(line: string): Host {
     () => current?.viewOnlySites() ?? [],
     async () => (await (guard ??= startGuardProxy())).url,
   );
+  const account = start.server
+    ? new ServerSession({ server: start.server, dataDir: start.dataDir, openBrowser })
+    : undefined;
   const created = new Host({
-    api: new CoreClient(start.origin, start.launchSecret),
+    api: new CoreClient(account ?? new LocalAuth(...local(start))),
+    account,
     rules,
     browser,
     screen: driverFor(process.platform, workDir),
@@ -59,4 +78,9 @@ function boot(line: string): Host {
   current = created;
   void created.start();
   return created;
+}
+
+function local(start: ReturnType<typeof parseStart>): [string, string] {
+  if (start.server !== undefined) throw new Error("Not a runtime on this computer.");
+  return [start.origin, start.launchSecret];
 }

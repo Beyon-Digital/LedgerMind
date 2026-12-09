@@ -93,3 +93,12 @@ Windows and Linux builds and screen drivers, signed installers, and behaviour wi
 ## Workspaces
 
 The Shell keeps a list of workspaces: local ones, each with its own data directory and so its own books, AI key and permissions, and LedgerMind servers. One is open at a time; changing it restarts the app. A bundled window alone edits the list. The local web app is told the list and may switch by a link the Shell intercepts; a server's page is told nothing and can only open the window. In server mode no local runtime starts, the main window has no IPC and no launch secret, and an unreachable server opens the window. Inference for locally kept data comes from the person's own provider key; there is no server inference endpoint for local workspaces.
+
+## Copilot on this computer for a server workspace
+
+The Agent Host signs in to the server as a native app (RFC 8252): the person's own browser, PKCE, a one-shot listener on `127.0.0.1:47615/callback`, and only the refresh token kept (0600) in that workspace's directory. The server already pairs devices, so it needs no new code. It does need two things from its operator:
+
+1. A public PKCE client at the auth service for the desktop app, with redirect `http://127.0.0.1:47615/callback`, the scopes the web app uses without `invoice:approve`, and the API audience.
+2. `/runtime-config.json` with `apiBaseUrl`, `authIssuerUrl`, `authAudience` and `desktopClientId`. A `server-auth.json` of the same shape in the workspace directory stands in where nothing is published.
+
+A server is trusted with less than the runtime on this computer, so the Agent Host decides two things itself, for every runtime: which calls may run unasked (reading inside picked folders, previewing an import, reading the open page, opening an allowed site, and the screen after an approval in that task; anything else the runtime calls free is refused), and which folders and sites are shared (what the person picked here; a server's list is never adopted).

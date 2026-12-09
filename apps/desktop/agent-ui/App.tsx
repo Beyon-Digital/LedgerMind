@@ -15,16 +15,9 @@ import {
   PromptInputHeader,
   PromptInputTextarea,
 } from "@finops/ui/ai-elements";
+import { ArrowLeft, ArrowUp, Files, Plus, Settings, Square, Users } from "@finops/ui/icons";
 import {
-  ArrowLeft,
-  ArrowUp,
-  Files,
-  Plus,
-  Settings,
-  Square,
-  Users,
-} from "@finops/ui/icons";
-import {
+  AreaTile,
   Button,
   DropdownMenu,
   DropdownMenuContent,
@@ -53,6 +46,28 @@ const suggestions = (folder: string) => [
   { tool: "machine_draft_schedule", text: `Every weekday morning, check ${folder} for new files` },
 ];
 
+/** A server workspace: the person signs in, in their own browser. */
+function SignIn({
+  server,
+  waiting,
+  onSignIn,
+}: {
+  server: string;
+  waiting: boolean;
+  onSignIn: () => void;
+}): React.JSX.Element {
+  return (
+    <main className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 p-6 text-center">
+      <AreaTile icon="workspace" area="reports" size="lg" />
+      <h2 className="text-xl font-semibold break-all">{server.replace(/^https?:\/\//, "")}</h2>
+      <Button variant="primary" disabled={waiting} onClick={onSignIn}>
+        Sign in
+      </Button>
+      {waiting ? <p className="text-sm text-text-2">Finish signing in in your browser.</p> : null}
+    </main>
+  );
+}
+
 /** A reply's links are shown, never followed: this window can drive the agent. */
 function stayHere(event: MouseEvent): void {
   if ((event.target as Element).closest("a")) event.preventDefault();
@@ -80,6 +95,7 @@ export function App({ state, actions }: { state: Snapshot; actions: Actions }): 
   const pickFolder = () => void native("agent_pick_folder");
 
   const settings = screen === "settings";
+  const signedOut = state.server !== null && !state.server.signedIn;
   const empty = state.items.length === 0 && !state.working;
   const canSend = state.ready && !state.working && draft.trim().length > 0;
   const send = () => {
@@ -199,15 +215,17 @@ export function App({ state, actions }: { state: Snapshot; actions: Actions }): 
         <div className="min-w-0 flex-1">
           <h1 className="text-base font-semibold">{settings ? "Settings" : "Copilot"}</h1>
           <p role="status" className="text-xs text-text-2">
-            {!state.ready
-              ? "Starting"
-              : state.approval
-                ? "Waiting for you"
-                : state.working
-                  ? "Working"
-                  : state.model?.name
-                    ? `Ready · ${state.model.name}`
-                    : "Ready"}
+            {signedOut
+              ? "Signed out"
+              : !state.ready
+                ? "Starting"
+                : state.approval
+                  ? "Waiting for you"
+                  : state.working
+                    ? "Working"
+                    : state.model?.name
+                      ? `Ready · ${state.model.name}`
+                      : "Ready"}
           </p>
         </div>
         {!settings && !state.working && state.items.length > 0 ? (
@@ -221,7 +239,7 @@ export function App({ state, actions }: { state: Snapshot; actions: Actions }): 
             <Plus aria-hidden="true" />
           </Button>
         ) : null}
-        {settings ? null : (
+        {settings || signedOut ? null : (
           <Button
             variant="ghost"
             size="icon"
@@ -240,7 +258,13 @@ export function App({ state, actions }: { state: Snapshot; actions: Actions }): 
         </p>
       ) : null}
 
-      {settings ? (
+      {signedOut ? (
+        <SignIn
+          server={state.server!.url}
+          waiting={state.server!.signingIn}
+          onSignIn={() => void request("signIn")}
+        />
+      ) : settings ? (
         <Access
           state={state}
           request={request}
