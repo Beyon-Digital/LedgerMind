@@ -187,9 +187,13 @@ describe("Streamed answer text", () => {
     expect(stopped.text).toContain("Response stopped");
     expect(stopped.text).not.toContain("Partial answer");
     const failed = answer(
-      toThread({ ...over, runStatus: "failed", runError: { message: "provider timed out" } }),
+      toThread({
+        ...over,
+        runStatus: "failed",
+        runError: { code: "provider_timeout", message: "provider timed out" },
+      }),
     );
-    expect(failed.text).toContain("provider timed out");
+    expect(failed.text).toContain("took too long to answer");
     expect(failed.text).not.toContain("Partial answer");
   });
 });

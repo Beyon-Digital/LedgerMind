@@ -301,3 +301,4 @@ export * from "./gmail";
 
 export * from "./gst-import";
 export * from "./statement-import";
+export { runErrorText } from "./run-error";

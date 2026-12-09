@@ -1,7 +1,7 @@
 //! The Copilot thread as plain data: stored messages plus the live run's events,
 //! turned into the entries the thread draws. Nothing here renders.
 
-import { triggerMessageText } from "@finops/api-client";
+import { triggerMessageText, runErrorText } from "@finops/api-client";
 import type { TraceStatus } from "@finops/ui/ai-elements";
 
 import type {
@@ -261,15 +261,6 @@ function storedReportStep(message: CopilotMessage): ThreadStep | null {
     note: "",
     view,
   };
-}
-
-function runErrorText(error: unknown): string {
-  if (error && typeof error === "object") {
-    const e = error as Record<string, unknown>;
-    if (typeof e.message === "string" && e.message) return e.message;
-    if (typeof e.code === "string" && e.code) return e.code;
-  }
-  return "The run failed before finishing.";
 }
 
 export const STOPPED_TEXT = "Response stopped. Check the recorded outcome.";

@@ -36,6 +36,7 @@ import {
   recordKindWords,
   triggerMessageText,
   type RecordRef,
+  runErrorText,
 } from "@finops/api-client";
 
 import {
@@ -63,7 +64,6 @@ import { queryError, shortDate } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
 import { Sheet } from "../../components/sheet";
 import { messageText, streamedText } from "./stream-text";
-import { runErrorText } from "./runError";
 import {
   RecoveryActions,
   ReplyActions,
@@ -798,7 +798,7 @@ export function CopilotScreen(): React.JSX.Element {
         ) : null}
         {failed ? (
           <CopilotMessage role="assistant">
-            {`Copilot couldn't finish this run — ${runErrorText(run.data?.run?.error)}`}
+            {`Copilot couldn't finish this response. ${runErrorText(run.data?.run?.error)}`}
           </CopilotMessage>
         ) : null}
         {(failed || cancelled) && retryableRunId ? (
