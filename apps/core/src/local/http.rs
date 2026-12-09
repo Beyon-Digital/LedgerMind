@@ -363,11 +363,12 @@ struct CloudConnectBody {
 }
 
 /// `POST /api/v1/local/cloud/connect` — persist + live-rebind the LM.
-/// Body is bytes so authentication is checked before JSON validation.
+/// The body arrives as a `Result` so authentication is checked before JSON
+/// validation: a caller who is not signed in is refused first.
 async fn cloud_connect(
     State(state): State<AppState>,
     headers: HeaderMap,
-    body: axum::body::Bytes,
+    body: Result<Json<CloudConnectBody>, JsonRejection>,
 ) -> Response {
     let Some(local) = local_ctx(&state) else {
         return err(StatusCode::NOT_FOUND, "local mode is not active");
@@ -375,8 +376,8 @@ async fn cloud_connect(
     if let Some(r) = require_local_auth(local, &headers) {
         return r;
     }
-    let body: CloudConnectBody = match serde_json::from_slice(&body) {
-        Ok(b) => b,
+    let Json(body) = match body {
+        Ok(body) => body,
         Err(_) => return err(StatusCode::BAD_REQUEST, "request body must be JSON"),
     };
     if body.token.trim().is_empty() {

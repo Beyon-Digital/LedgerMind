@@ -551,7 +551,10 @@ fn read_or_init_pg_credentials(data_dir: &Path) -> std::io::Result<(String, Stri
     if let Ok(raw) = std::fs::read_to_string(&path) {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
             let user = value.get("username").and_then(|v| v.as_str()).unwrap_or("");
-            let pass = value.get("password").and_then(|v| v.as_str()).unwrap_or("");
+            let pass = value
+                .get("password")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
             if !user.is_empty() && !pass.is_empty() {
                 return Ok((user.to_string(), pass.to_string()));
             }
