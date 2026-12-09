@@ -208,3 +208,18 @@ test('PostgreSQL fetch rejects unpinned versions and unsupported targets before 
     assert.match(result.stderr, expected);
   }
 });
+
+test('the shell forwards every request the Copilot window sends, and nothing the host does not know', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const shell = readFileSync(join(root, 'apps/desktop/src-tauri/src/agent.rs'), 'utf8');
+  const allowed = [...shell.match(/const FROM_WINDOW: &\[&str\] = &\[([^\]]*)\]/)[1].matchAll(/"(\w+)"/g)].map((m) => m[1]);
+  const ui = join(root, 'apps/desktop/agent-ui');
+  const sent = new Set();
+  for (const file of readdirSync(ui).filter((f) => /\.tsx$/.test(f) && !/\.test\./.test(f))) {
+    for (const m of readFileSync(join(ui, file), 'utf8').matchAll(/\brequest\("(\w+)"/g)) sent.add(m[1]);
+  }
+  assert.ok(sent.size > 10, 'the window sends its requests through request("name")');
+  assert.deepEqual([...sent].filter((name) => !allowed.includes(name)).sort(), [], 'sent by the window but refused by the shell');
+  const host = readFileSync(join(root, 'packages/agent-host/src/protocol.ts'), 'utf8');
+  assert.deepEqual(allowed.filter((name) => !new RegExp(`\\b${name}:`).test(host)).sort(), [], 'allowed by the shell but unknown to the host');
+});

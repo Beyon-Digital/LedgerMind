@@ -42,6 +42,11 @@ const FROM_WINDOW: &[&str] = &[
     "deleteSchedule",
     "commitImport",
     "dismissImport",
+    "signIn",
+    "signOut",
+    "chooseWorkspace",
+    "connectModel",
+    "disconnectModel",
 ];
 
 #[derive(Default)]
