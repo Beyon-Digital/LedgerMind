@@ -267,6 +267,7 @@ const OTHER_SCREENS: MobileNavItem[] = [
   item("history", "Chat history", "message", "/messages"),
   item("today", "Today", "success", "/today"),
   item("create", "New", "plus", "/create"),
+  item("chats", "Chats", "message", "/chats"),
   item("expense-new", "Expense", "expenses", "/purchases/expenses/new"),
   item("bill-new", "Bill", "money-out", "/purchases/bills/new"),
   item("turnaround", "Turnaround", "clock", "/inventory/turnaround"),

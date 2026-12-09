@@ -16,13 +16,11 @@ import {
   View,
 } from "react-native";
 import {
-  Button,
   CopilotApprovalCard,
   CopilotComposer,
   CopilotMessage,
   CopilotToolCard,
   EmptyState,
-  ListRow,
   NIcon,
   NText,
   Spinner,
@@ -60,9 +58,9 @@ import { workspaceKeys } from "../../lib/query";
 import { activeTenantId } from "../../lib/workspace";
 import { askRecordFromParams } from "../../lib/ask-context";
 import { pickDocument, uploadDocument } from "../../lib/documents";
-import { queryError, shortDate } from "../../lib/ui-hooks";
+import { queryError } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
-import { Sheet } from "../../components/sheet";
+import { chooseChat, useChatChoice } from "../../lib/chat-choice";
 import { messageText, streamedText } from "./stream-text";
 import {
   RecoveryActions,
@@ -328,8 +326,14 @@ export function CopilotScreen(): React.JSX.Element {
   const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useState("");
   const [pendingRunId, setPendingRunId] = useState<string | null>(null);
-  const [pickerOpen, setPickerOpen] = useState(false);
   const feedRef = useRef<ScrollView>(null);
+  const picked = useChatChoice();
+  useEffect(() => {
+    if (!picked) return;
+    setActiveId(picked);
+    setPendingRunId(null);
+    chooseChat(null);
+  }, [picked]);
   const [attachments, setAttachments] = useState<
     { id: string; name: string }[]
   >([]);
@@ -404,7 +408,6 @@ export function CopilotScreen(): React.JSX.Element {
       onSuccess: (result) => {
         setActiveId(result.conversation.id);
         setPendingRunId(null);
-        setPickerOpen(false);
       },
       onError: (error) => setSendError(queryError(error)),
     });
@@ -458,7 +461,6 @@ export function CopilotScreen(): React.JSX.Element {
       onSuccess: (result) => {
         setActiveId(result.conversation.id);
         setPendingRunId(null);
-        setPickerOpen(false);
         void deliver(result.conversation.id);
       },
       onError: (error) => setSendError(queryError(error)),
@@ -589,32 +591,25 @@ export function CopilotScreen(): React.JSX.Element {
       route="/ask"
       title="Copilot"
       scroll={false}
-      headerAction={{
-        icon: "sparkles",
-        label: "AI settings",
-        onPress: () => router.push("/ask/settings" as never),
-      }}
+      headerActions={[
+        {
+          icon: "history",
+          label: "Chat history",
+          onPress: () =>
+            router.push(
+              (selectedId
+                ? `/chats?current=${encodeURIComponent(selectedId)}`
+                : "/chats") as never,
+            ),
+        },
+        { icon: "plus", label: "New chat", onPress: newChat },
+        {
+          icon: "settings",
+          label: "AI settings",
+          onPress: () => router.push("/ask/settings" as never),
+        },
+      ]}
     >
-      <View style={{ flexDirection: "row", gap: 10 }}>
-        <Button
-          size="sm"
-          variant="secondary"
-          icon="message"
-          oneLine
-          onPress={() => setPickerOpen(true)}
-          style={{ flex: 1 }}
-        >
-          {activeTitle}
-        </Button>
-        <Button
-          size="sm"
-          icon="plus"
-          onPress={newChat}
-          loading={createConversation.isPending}
-        >
-          New
-        </Button>
-      </View>
       <ScrollView
         ref={feedRef}
         style={{ flex: 1 }}
@@ -637,15 +632,6 @@ export function CopilotScreen(): React.JSX.Element {
             illustration="ask"
             title="A clearer picture of your business"
             body="Ask a question about your money, explore a document, or prepare a next step. You review and approve every financial action."
-            action={
-              <Button
-                size="sm"
-                onPress={newChat}
-                loading={createConversation.isPending}
-              >
-                New conversation
-              </Button>
-            }
           />
         ) : null}
         {selectedId &&
@@ -984,52 +970,6 @@ export function CopilotScreen(): React.JSX.Element {
         }
         prompts={PROMPTS}
       />
-      <Sheet
-        open={pickerOpen}
-        title="Conversations"
-        onClose={() => setPickerOpen(false)}
-      >
-        <Button
-          size="sm"
-          icon="plus"
-          onPress={newChat}
-          loading={createConversation.isPending}
-        >
-          New conversation
-        </Button>
-        <View style={{ marginTop: 10 }}>
-          {items.map((item) => (
-            <ListRow
-              key={item.id}
-              icon="message"
-              title={item.title ?? "Conversation"}
-              subtitle={
-                item.updated_at ? shortDate(item.updated_at) : undefined
-              }
-              status={
-                item.id === selectedId
-                  ? { label: "Open", tone: "accent" }
-                  : undefined
-              }
-              onPress={() => {
-                setActiveId(item.id);
-                setPendingRunId(null);
-                setPickerOpen(false);
-              }}
-            />
-          ))}
-          {conversations.hasNextPage ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              onPress={() => void conversations.fetchNextPage()}
-              style={{ alignSelf: "center", marginTop: 6 }}
-            >
-              Load older
-            </Button>
-          ) : null}
-        </View>
-      </Sheet>
     </ScreenShell>
   );
 }

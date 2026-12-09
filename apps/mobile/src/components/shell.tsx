@@ -10,7 +10,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Stack, useRouter } from "expo-router";
 import { NIcon, Symbol, useTheme, NText } from "@finops/ui-native";
-import type { IconName } from "@finops/icons";
+import type { IconName, LedgerGlyphName } from "@finops/icons";
 
 import { DESTINATIONS } from "../lib/nav";
 import { KeyboardLift } from "./keyboard";
@@ -38,7 +38,8 @@ export function LogoMark({ size = 22 }: { size?: number }): React.JSX.Element {
 /** A page action in the header: an icon button, named for assistive
  * technology since it has no text. */
 export interface HeaderAction {
-  icon: IconName | "flame";
+  /** A shared icon, or one only our own set draws (flame, history). */
+  icon: IconName | LedgerGlyphName;
   label: string;
   onPress: () => void;
   /** A short count beside the icon, e.g. the streak. */
