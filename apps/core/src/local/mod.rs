@@ -329,7 +329,18 @@ impl CloudSession {
                 .ok()
                 .map(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
         });
+        use crate::copilot::lm::WireApi;
+        // Anthropic is spoken to in its own API, as the hosted service does;
+        // every other address is treated as OpenAI-compatible.
+        let anthropic = reqwest::Url::parse(&self.base_url())
+            .is_ok_and(|url| url.host_str() == Some("api.anthropic.com"));
+        let wire = if anthropic {
+            WireApi::AnthropicMessages
+        } else {
+            WireApi::ChatCompletions
+        };
         crate::copilot::lm::hosted_settings(self.base_url(), self.model(), self.token.clone())
+            .with_wire_api(wire)
             .with_limits(
                 None,
                 None,
@@ -367,6 +378,32 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use uuid::Uuid;
+
+    #[test]
+    fn anthropic_is_spoken_to_in_its_own_api() {
+        use crate::copilot::lm::WireApi;
+        let wire = |base_url: &str| {
+            let session = CloudSession {
+                token: "t".into(),
+                base_url: Some(base_url.into()),
+                model: Some("m".into()),
+                vision: None,
+            };
+            session.lm_settings().wire_api()
+        };
+        assert_eq!(
+            wire("https://api.anthropic.com/v1"),
+            WireApi::AnthropicMessages
+        );
+        for other in [
+            "https://api.openai.com/v1",
+            "https://openrouter.ai/api/v1",
+            "http://127.0.0.1:11434/v1",
+            "https://api.anthropic.com.example.net/v1",
+        ] {
+            assert_eq!(wire(other), WireApi::ChatCompletions, "{other}");
+        }
+    }
 
     #[test]
     fn local_scopes_cover_every_gate() {

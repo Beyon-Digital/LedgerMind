@@ -725,12 +725,7 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
     let lm_bound = if crate::copilot::lm::bind_from_env_lenient().await {
         true
     } else if let Some(session) = super::CloudSession::load(&data_dir) {
-        crate::copilot::lm::configure_lm(&crate::copilot::lm::hosted_settings(
-            session.base_url(),
-            session.model(),
-            session.token,
-        ))
-        .await
+        crate::copilot::lm::configure_lm(&session.lm_settings()).await
     } else {
         false
     };

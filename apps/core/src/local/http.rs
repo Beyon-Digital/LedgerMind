@@ -410,12 +410,7 @@ async fn cloud_connect(
             format!("could not persist cloud session: {e}"),
         );
     }
-    let settings = crate::copilot::lm::hosted_settings(
-        session.base_url(),
-        session.model(),
-        session.token.clone(),
-    );
-    let bound = crate::copilot::lm::configure_lm(&settings).await;
+    let bound = crate::copilot::lm::configure_lm(&session.lm_settings()).await;
     Json(json!({
         "connected": true,
         "lm_bound": bound,
