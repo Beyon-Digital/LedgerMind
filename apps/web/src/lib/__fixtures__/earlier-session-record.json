@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "pending": [],
+  "session": {
+    "id": "synthetic-earlier-session-id",
+    "issuer": "https://synthetic-issuer.example",
+    "client": "synthetic-web-client",
+    "resource": "synthetic-ledger-api",
+    "accessToken": "synthetic-earlier-access-token",
+    "refreshToken": "synthetic-earlier-refresh-token",
+    "expiresAt": 4102444800000,
+    "refreshAt": 4102444000000
+  }
+}

@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { openedForTest, sealedForTest } from "./session-vault.fake";
+
+// Encryption has its own tests; here the vault resolves in a fixed number of
+// microtasks so the tests that count them to see lock admission stay exact.
+vi.mock("./session-vault", () => import("./session-vault.fake"));
+
 type SessionModule = typeof import("./auth-session");
 type WorkspaceModule = typeof import("./active-workspace");
 type Tokens = import("./auth-session").OAuthTokenResponse;
@@ -78,7 +84,12 @@ async function signIn(tokens: Partial<Tokens> = {}): Promise<string> {
 }
 
 function saved(): SavedRecord {
-  return JSON.parse(localStorage.getItem(RECORD)!) as SavedRecord;
+  return JSON.parse(openedForTest(localStorage.getItem(RECORD)!, RECORD)) as SavedRecord;
+}
+
+/** Lets what a storage event started (opening the new record) finish. */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 40; i += 1) await Promise.resolve();
 }
 
 function due(): void {
@@ -105,7 +116,7 @@ function form(index = 0): URLSearchParams {
 
 async function requested(count = 1): Promise<void> {
   // Wait for async lock admission without advancing token-expiry timers.
-  for (let i = 0; i < 30 && fetcher.mock.calls.length < count; i += 1) await Promise.resolve();
+  for (let i = 0; i < 300 && fetcher.mock.calls.length < count; i += 1) await Promise.resolve();
   expect(fetcher).toHaveBeenCalledTimes(count);
 }
 
@@ -120,19 +131,20 @@ function selectWorkspace(): void {
   });
 }
 
-function otherTab(next: SavedSession | null): void {
+/** What another tab leaves behind: its session, and the id it fenced the others with. */
+async function otherTab(next: SavedSession | null, id?: string): Promise<void> {
   const record = saved();
   if (next) {
     record.session = next;
-    localStorage.setItem(FENCE, next.id);
-    localStorage.setItem(ACCESS, next.accessToken);
+    localStorage.setItem(FENCE, id!);
   } else {
     delete record.session;
     localStorage.setItem(FENCE, crypto.randomUUID());
-    localStorage.removeItem(ACCESS);
   }
-  localStorage.setItem(RECORD, JSON.stringify(record));
+  localStorage.removeItem(ACCESS);
+  localStorage.setItem(RECORD, sealedForTest(JSON.stringify(record), RECORD));
   window.dispatchEvent(new StorageEvent("storage", { key: RECORD, storageArea: localStorage }));
+  await settle();
 }
 
 beforeEach(() => {
@@ -191,7 +203,8 @@ describe("single-use browser refresh rotation", () => {
     expect(fetcher).toHaveBeenCalledOnce();
     expect(saved().session).toMatchObject({ id, accessToken: newAccess, refreshToken: newRefresh });
     expect(saved().rotating).toBeUndefined();
-    expect(localStorage.getItem(ACCESS)).toBe(newAccess);
+    // The token is no longer copied out of the sealed record.
+    expect(localStorage.getItem(ACCESS)).toBeNull();
     expect(workspace.activeTenantId()).toBe("synthetic-workspace-a");
     await expect(auth.recoverAccessTokenAfter401(oldAccess, id)).resolves.toBe(newAccess);
     expect(fetcher).toHaveBeenCalledOnce();
@@ -292,7 +305,7 @@ describe("single-use browser refresh rotation", () => {
     const id = await signIn();
     const record = saved();
     record.rotating = id;
-    localStorage.setItem(RECORD, JSON.stringify(record));
+    localStorage.setItem(RECORD, sealedForTest(JSON.stringify(record), RECORD));
     vi.resetModules();
     await load();
     await expect(auth.getValidAccessToken()).rejects.toThrow(/interrupted/i);
@@ -464,18 +477,19 @@ describe("session fences and scoped sign-out", () => {
     due();
     const rotation = auth.getValidAccessToken();
     await requested();
+    const replacementId = crypto.randomUUID();
     const replacementSession = {
       ...saved().session!,
-      id: crypto.randomUUID(),
+      id: replacementId,
       accessToken: "synthetic-other-tab-access",
       refreshToken: "synthetic-other-tab-refresh",
       expiresAt: Date.now() + 100_000,
       refreshAt: Date.now() + 90_000,
     };
-    otherTab(replacementSession);
+    await otherTab(replacementSession, replacementId);
     response.resolve(replacement());
     await expect(rotation).resolves.toBeNull();
-    expect(auth.authSessionId()).toBe(replacementSession.id);
+    expect(auth.authSessionId()).toBe(replacementId);
     expect(auth.readSessionAccessToken()).toBe(replacementSession.accessToken);
     expect(saved().pending.some((item) => item.token === newRefresh)).toBe(true);
   });
@@ -536,7 +550,7 @@ describe("session fences and scoped sign-out", () => {
     expect(auth.readSessionAccessToken()).toBeNull();
     writes.mockRestore();
     // Another tab's stale write arrives after storage becomes available.
-    otherTab(previous);
+    await otherTab(previous, previous.id);
     expect(auth.authSessionId()).toBeNull();
     expect(auth.readSessionAccessToken()).toBeNull();
     await expect(auth.getValidAccessToken()).resolves.toBeNull();
@@ -590,7 +604,7 @@ describe("tab notifications and local runtime separation", () => {
     disposers.push(workspace.onWorkspaceChange(changed));
     const notified = vi.fn();
     disposers.push(auth.subscribeSession(notified));
-    otherTab(null);
+    await otherTab(null);
     expect(auth.readSessionAccessToken()).toBeNull();
     expect(workspace.activeTenantId()).toBeNull();
     expect(localStorage.getItem(CHOICE)).toBeNull();
@@ -607,7 +621,7 @@ describe("tab notifications and local runtime separation", () => {
     workspace.registerRequestController(controller);
     const notified = vi.fn();
     disposers.push(auth.subscribeSession(notified));
-    otherTab({ ...saved().session!, accessToken: newAccess, refreshToken: newRefresh });
+    await otherTab({ ...saved().session!, accessToken: newAccess, refreshToken: newRefresh }, id);
     expect(auth.authSessionId()).toBe(id);
     expect(auth.readSessionAccessToken()).toBe(newAccess);
     expect(workspace.activeTenantId()).toBe("synthetic-workspace-a");

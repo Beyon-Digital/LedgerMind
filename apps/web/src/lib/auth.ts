@@ -1,6 +1,7 @@
 import { runtimeConfig } from "./runtime-config";
 import { navigate } from "./router";
 import { validateOAuthCallback } from "./oauth-token-contract";
+import { open, seal } from "./session-vault";
 import {
   acceptWebSession,
   consumeLogoutCallback,
@@ -92,7 +93,8 @@ async function startAuthorization(intent: "sign-in" | "cloud"): Promise<void> {
     await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)),
   );
   const state = crypto.randomUUID();
-  sessionStorage.setItem(verifierKey, verifier);
+  // Sealed: the verifier proves this page started the sign-in, so it is never kept readable.
+  sessionStorage.setItem(verifierKey, await seal(verifier, verifierKey));
   sessionStorage.setItem(stateKey, state);
   sessionStorage.setItem(startedKey, String(Date.now()));
   sessionStorage.setItem(epochKey, sessionEpoch());
@@ -140,11 +142,15 @@ export async function retrySignOut(): Promise<void> {
   finishSignOut(await revokePending());
 }
 
-export function consumeCallback(): { code: string; state: string; verifier: string } | null {
+export async function consumeCallback(): Promise<{
+  code: string;
+  state: string;
+  verifier: string;
+} | null> {
   const query = new URLSearchParams(window.location.search);
   const code = query.get("code");
   const state = query.get("state");
-  const verifier = sessionStorage.getItem(verifierKey);
+  const verifier = await savedVerifier();
   if (!state || !verifier || state !== sessionStorage.getItem(stateKey)) {
     clearAuthorization();
     return null;
@@ -170,6 +176,18 @@ export function consumeCallback(): { code: string; state: string; verifier: stri
     return null;
   }
   return { code, state, verifier };
+}
+
+/** The verifier this page saved when it started the sign-in, or null when it is
+ * missing or cannot be opened (for example, saved by an older version). */
+async function savedVerifier(): Promise<string | null> {
+  const sealed = sessionStorage.getItem(verifierKey);
+  if (!sealed) return null;
+  try {
+    return await open(sealed, verifierKey);
+  } catch {
+    return null;
+  }
 }
 
 /** Mark the in-flight sign-in as a Cloud AI connect so the callback knows
@@ -358,7 +376,7 @@ export function finishAuthCallback(): Promise<string> {
     try {
       const logoutReturn = consumeLogoutCallback();
       if (logoutReturn) return logoutReturn;
-      const callback = consumeCallback();
+      const callback = await consumeCallback();
       if (!callback) throw new Error("This sign-in link is incomplete or expired. Start again.");
       const intent = consumeAuthIntent();
       if (intent === "cloud") {

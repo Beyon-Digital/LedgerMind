@@ -9,7 +9,11 @@ vi.mock("../lib/router", async (original) => ({
   navigate: mocks.navigate,
 }));
 
+import { sealedForTest } from "../lib/session-vault.fake";
 import { AuthCallback, Marketing, Onboarding, SignInGate, SignInPage } from "./AuthScreens";
+
+// Encryption has its own tests; the callback tests only need a verifier that opens.
+vi.mock("../lib/session-vault", () => import("../lib/session-vault.fake"));
 
 function syntheticAccessToken(): string {
   const encode = (value: object) =>
@@ -42,7 +46,10 @@ beforeEach(() => {
 describe("authentication screens", () => {
   it("finishes the shared exchange after StrictMode cleans up its first effect", async () => {
     window.history.replaceState({}, "", "/auth/callback?code=strict-mode&state=expected");
-    sessionStorage.setItem("ledgermind.pkce_verifier", "verifier");
+    sessionStorage.setItem(
+      "ledgermind.pkce_verifier",
+      sealedForTest("verifier", "ledgermind.pkce_verifier"),
+    );
     sessionStorage.setItem("ledgermind.oauth_state", "expected");
     sessionStorage.setItem("ledgermind.after_sign_in", "/app/documents?filter=ready");
     let finish!: (response: Response) => void;
@@ -58,6 +65,8 @@ describe("authentication screens", () => {
         <AuthCallback />
       </StrictMode>,
     );
+    // The saved verifier is opened before the code is exchanged.
+    await waitFor(() => expect(fetcher).toHaveBeenCalled());
     await act(async () => {
       finish(
         Response.json({
@@ -74,7 +83,10 @@ describe("authentication screens", () => {
 
   it("provides recovery for every callback failure, including provider outages", async () => {
     window.history.replaceState({}, "", "/auth/callback?code=outage&state=expected");
-    sessionStorage.setItem("ledgermind.pkce_verifier", "verifier");
+    sessionStorage.setItem(
+      "ledgermind.pkce_verifier",
+      sealedForTest("verifier", "ledgermind.pkce_verifier"),
+    );
     sessionStorage.setItem("ledgermind.oauth_state", "expected");
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({}, { status: 503 })));
     render(<AuthCallback />);

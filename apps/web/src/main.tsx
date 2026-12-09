@@ -5,7 +5,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { App } from "./app";
 import { bindAdaptiveLearning } from "./lib/adaptive/observe";
 import { bootstrapLocalSession } from "./lib/auth";
-import { getValidAccessToken, startSessionSync } from "./lib/auth-session";
+import { getValidAccessToken, hydrateSession, startSessionSync } from "./lib/auth-session";
 import { bindWorkspaceCache, createAppQueryClient } from "./lib/query";
 import { isLocalRuntime, loadRuntimeConfig } from "./lib/runtime-config";
 import "@fontsource-variable/inter";
@@ -30,6 +30,7 @@ bindAdaptiveLearning(queryClient);
 
 async function boot(): Promise<void> {
   await loadRuntimeConfig();
+  await hydrateSession();
   startSessionSync();
   // Desktop/local runtime: mint the loopback session token up-front so the
   // SPA lands signed-in. Failure is non-fatal — the app surfaces a gate with
