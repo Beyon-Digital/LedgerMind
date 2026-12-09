@@ -1114,6 +1114,8 @@ export function CopilotComposer({
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
+          // A suggestion sends on the first tap, keyboard up or not.
+          keyboardShouldPersistTaps="handled"
           style={{ marginBottom: 8 }}
         >
           <View style={{ flexDirection: "row", gap: 6 }}>

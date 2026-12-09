@@ -237,7 +237,7 @@ it("brings the old answer back when its retry ends with nothing", async () => {
   statuses["run-2"] = "failed";
   mount();
   fireEvent.press(await screen.findByRole("button", { name: "Retry" }));
-  expect(await screen.findByText(/couldn't finish this run/)).toBeTruthy();
+  expect(await screen.findByText(/couldn't finish this response/)).toBeTruthy();
   expect(screen.getByText("Three bills are due.")).toBeTruthy();
   expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
 });
@@ -276,6 +276,6 @@ it("offers no retry while the run is going, or for a run the platform started", 
     },
   ];
   mount();
-  await screen.findByText(/couldn't finish this run/);
+  await screen.findByText(/couldn't finish this response/);
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 });
