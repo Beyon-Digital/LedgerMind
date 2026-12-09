@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { IconName } from "@finops/icons";
-import { BookOpen, ListPlus, Plus } from "lucide-react";
+import { BookOpen, ListPlus, Plus } from "@finops/ui/icons";
 
 import { Button, FormField, Modal, MoneyText, Surface, Text, TextField } from "@finops/ui";
 import {

@@ -260,7 +260,7 @@ button {
   gap: 2px;
   padding: 12px;
   border: 1px solid var(--lm-border-default);
-  border-radius: var(--lm-radius-lg);
+  border-radius: var(--lm-radius-card);
   cursor: pointer;
   background: var(--lm-surface-primary);
 }
@@ -385,7 +385,7 @@ button {
   margin: 0 -8px;
   background: var(--lm-surface-primary);
   border: 1px solid var(--lm-border-default);
-  border-radius: var(--lm-radius-lg);
+  border-radius: var(--lm-radius-card);
   box-shadow: var(--lm-shadow-md);
   z-index: 10;
 }

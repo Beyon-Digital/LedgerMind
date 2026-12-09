@@ -13,6 +13,7 @@
     "types": [],
     "paths": {
       "expo-haptics": ["../../apps/mobile/node_modules/expo-haptics"],
+      "expo-symbols": ["../../apps/mobile/node_modules/expo-symbols"],
       "react-native-gesture-handler": [
         "../../apps/mobile/node_modules/react-native-gesture-handler"
       ],

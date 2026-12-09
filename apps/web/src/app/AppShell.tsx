@@ -8,7 +8,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, MessageSquare, Plus } from "lucide-react";
+import { ArrowLeft, MessageSquare, Plus } from "@finops/ui/icons";
 import {
   Avatar,
   Badge,
@@ -71,6 +71,7 @@ import { NavLink, SectionNav } from "./SectionNav";
 import { NotificationsBell } from "./NotificationsBell";
 import { DrawerMenu } from "./MobileDrawer";
 import { MobileTabBar } from "./MobileTabBar";
+import { WorkspaceCard } from "./WorkspaceCard";
 import { useSections } from "./useSections";
 import { useViewport } from "./viewport";
 
@@ -325,6 +326,9 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
               onClick={() => setSidebarCollapsed(true)}
             />
           </div>
+          <div className="shrink-0 px-3 pb-3">
+            <WorkspaceCard label={workspaceLabel} onClick={switchWorkspace} />
+          </div>
           <div className="lm-sidebar-content">
             <div className="lm-sidebar-top">
               <NewMenu>
@@ -353,19 +357,6 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
               </div>
             </nav>
             <div className="lm-sidebar-foot">
-              <button
-                type="button"
-                className="lm-workspace-button"
-                onClick={switchWorkspace}
-                aria-label="Switch workspace"
-              >
-                <Avatar initials={workspaceLabel.slice(0, 2).toUpperCase()} size="sm" />
-                <span>
-                  <strong>{workspaceLabel}</strong>
-                  {isLocalRuntime() ? <small>On this device</small> : null}
-                </span>
-                <Icon name="down" size={14} />
-              </button>
               <NavLink section={SETTINGS} current={place?.section.id === SETTINGS.id} />
             </div>
           </div>

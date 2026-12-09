@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Loader2 } from "lucide-react";
+import { Check, ChevronDown, Loader2 } from "../icons";
 import { Command } from "cmdk";
 import { Popover as PopoverPrimitive } from "radix-ui";
 import * as React from "react";

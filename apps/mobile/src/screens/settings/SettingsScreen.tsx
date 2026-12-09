@@ -1,7 +1,7 @@
 //! UX v2.0.1 lifecycle lane — `screen.settings` ("Settings and access") on
 //! native: company profile (entity read), editable workspace preferences
-//! (GET/PUT /api/v1/preferences, version-gated), and the read-only access
-//! summary (role + granted capabilities — no membership-write API exists).
+//! (GET/PUT /api/v1/preferences, version-gated), and the person's own access
+//! summary (role + granted capabilities). Other people are on the Team screen.
 
 import React, { useState } from "react";
 import { View } from "react-native";
@@ -28,6 +28,7 @@ import {
   putPreferences,
   type WorkspacePreferences,
 } from "../../lib/preferences";
+import { roleLabel } from "../../lib/settings";
 import { stale, workspaceKeys } from "../../lib/query";
 import { useActiveTenant, queryError } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
@@ -69,7 +70,6 @@ function CompanyProfileCard(): React.JSX.Element {
     <CardShell
       icon="workspace"
       title="Company profile"
-      subtitle="The legal entity and book behind this workspace."
     >
       {profile.isPending ? (
         <Skeleton height={110} radius={12} />
@@ -137,7 +137,6 @@ function PreferencesCard(): React.JSX.Element {
     <CardShell
       icon="settings"
       title="Preferences"
-      subtitle="Currency, country, and how the financial year starts."
       aside={
         current && !draft ? (
           <Button
@@ -309,7 +308,6 @@ function AccessCard(): React.JSX.Element {
     <CardShell
       icon="shield"
       title="Access"
-      subtitle="Your membership and what this workspace lets you do."
     >
       {scope.isPending ? (
         <Skeleton height={90} radius={12} />
@@ -319,7 +317,7 @@ function AccessCard(): React.JSX.Element {
         </Notice>
       ) : scope.data ? (
         <View>
-          <Kv label="Your role" value={scope.data.role || "Member"} />
+          <Kv label="Your role" value={roleLabel(scope.data.role)} />
           <NText
             variant="small"
             color={colors.textTertiary}
@@ -340,14 +338,6 @@ function AccessCard(): React.JSX.Element {
               </NText>
             )}
           </View>
-          <NText
-            variant="caption"
-            color={colors.textTertiary}
-            style={{ marginTop: 14 }}
-          >
-            Roles and memberships are managed in the identity provider — this
-            view is read-only.
-          </NText>
         </View>
       ) : null}
     </CardShell>
@@ -365,7 +355,6 @@ export function SettingsScreen(): React.JSX.Element {
         <CardShell
           icon="image"
           title="Appearance"
-          subtitle="Light, dark, or match the system."
         >
           <Segmented<ThemeMode>
             value={mode}

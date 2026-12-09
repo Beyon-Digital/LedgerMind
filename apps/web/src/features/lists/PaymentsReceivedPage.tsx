@@ -1,6 +1,6 @@
 //! Sales → Payments received.
 
-import { Plus } from "lucide-react";
+import { Plus } from "@finops/ui/icons";
 import { buttonVariants } from "@finops/ui/primitives";
 
 import { HeaderAction } from "../../app/HeaderAction";

@@ -30,8 +30,9 @@ import {
   Spinner,
 } from "./atoms";
 import { EmptyState, ErrorState, IconChip, RowSkeleton } from "./molecules";
-import { useReducedMotion } from "./motion";
+import { PressableScale, useReducedMotion } from "./motion";
 import { SuccessMark } from "./success-mark";
+import { Symbol } from "./native/symbol";
 import { useTheme } from "./theme";
 
 export function PageHeader({
@@ -76,7 +77,13 @@ export function CardShell({
   icon,
   children,
   style,
+  onPress,
+  pressLabel,
 }: {
+  /** Opens what the card sums up: the heading becomes the button. */
+  onPress?: () => void;
+  /** Its spoken name, e.g. "View invoices". */
+  pressLabel?: string;
   /** The section's picture, beside its title. */
   icon?: IconName;
   title?: string;
@@ -86,36 +93,52 @@ export function CardShell({
   style?: StyleProp<ViewStyle>;
 }): React.JSX.Element {
   const { colors } = useTheme();
+  const heading = (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: icon && !subtitle ? "center" : "flex-start",
+        gap: icon ? 12 : 0,
+      }}
+    >
+      {icon ? <IconChip icon={icon} size="sm" /> : null}
+      <View style={{ flex: 1, minWidth: 0 }}>
+        {title ? (
+          <NText variant="headingSm" color={colors.textPrimary}>
+            {title}
+          </NText>
+        ) : null}
+        {subtitle ? (
+          <NText
+            variant="caption"
+            color={colors.textTertiary}
+            style={{ marginTop: 2 }}
+          >
+            {subtitle}
+          </NText>
+        ) : null}
+      </View>
+      {aside}
+      {onPress ? (
+        <Symbol name="chevron" size={18} color={colors.textTertiary} />
+      ) : null}
+    </View>
+  );
   return (
     <Card style={style}>
       {title || aside ? (
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: icon && !subtitle ? "center" : "flex-start",
-            gap: icon ? 12 : 0,
-            marginBottom: 10,
-          }}
-        >
-          {icon ? <IconChip icon={icon} size="sm" /> : null}
-          <View style={{ flex: 1, minWidth: 0 }}>
-            {title ? (
-              <NText variant="headingSm" color={colors.textPrimary}>
-                {title}
-              </NText>
-            ) : null}
-            {subtitle ? (
-              <NText
-                variant="caption"
-                color={colors.textTertiary}
-                style={{ marginTop: 2 }}
-              >
-                {subtitle}
-              </NText>
-            ) : null}
-          </View>
-          {aside}
-        </View>
+        onPress ? (
+          <PressableScale
+            accessibilityRole="button"
+            accessibilityLabel={pressLabel ?? title}
+            onPress={onPress}
+            style={{ marginBottom: 10, minHeight: 44 }}
+          >
+            {heading}
+          </PressableScale>
+        ) : (
+          <View style={{ marginBottom: 10 }}>{heading}</View>
+        )
       ) : null}
       {children}
     </Card>
@@ -1223,12 +1246,12 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   toolCard: {
-    borderRadius: radius.md,
+    borderRadius: radius.card,
     padding: 10,
     marginVertical: 4,
   },
   approval: {
-    borderRadius: radius.md,
+    borderRadius: radius.card,
     borderWidth: 1,
     padding: 14,
     marginVertical: 6,

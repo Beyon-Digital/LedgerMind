@@ -61,6 +61,10 @@ export function ApprovePaymentScreen(): React.JSX.Element {
         approvePayload(intentId!, decision, reason.trim() || null),
         {
           bookId: intent?.book_id ?? null,
+          recovery: {
+            back: `/payments/approve?intent=${intentId}`,
+            open: (route) => router.push(route as never),
+          },
         },
       ),
     onSuccess: async (_out, decision) => {

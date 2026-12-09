@@ -58,6 +58,7 @@ import {
 } from "../../lib/close";
 import { usePrimaryBook } from "../../lib/finance";
 import { workspaceKeys } from "../../lib/query";
+import { recoveryRoute } from "../../lib/settings";
 import { queryError } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
 
@@ -227,11 +228,13 @@ export function CloseScreen(): React.JSX.Element {
       }
       setEvaluation(result);
     } catch (e) {
-      setError(e instanceof Error ? e : new Error(String(e)));
+      const recovery = recoveryRoute(e, { back: "/close" });
+      if (recovery) router.push(recovery as never);
+      else setError(e instanceof Error ? e : new Error(String(e)));
     } finally {
       setBusy(null);
     }
-  }, [bookId, definition, period]);
+  }, [bookId, definition, period, router]);
 
   // The designed screen.close shows the blocker set on entry — evaluate once
   // per (definition, period) so the first render is the real state.
@@ -280,7 +283,11 @@ export function CloseScreen(): React.JSX.Element {
         queryKey: workspaceKeys.closePeriods(bookId),
       });
     } catch (e) {
-      if (
+      const recovery = recoveryRoute(e, { back: "/close" });
+      if (recovery) {
+        setView("overview");
+        router.push(recovery as never);
+      } else if (
         e instanceof ApiError &&
         (e.code === "FORBIDDEN" || e.code === "VERSION_CONFLICT")
       ) {
@@ -296,7 +303,7 @@ export function CloseScreen(): React.JSX.Element {
     } finally {
       setBusy(null);
     }
-  }, [bookId, run, period, queryClient, runEvaluation]);
+  }, [bookId, run, period, queryClient, runEvaluation, router]);
 
   const scopeLoading =
     book.isPending ||

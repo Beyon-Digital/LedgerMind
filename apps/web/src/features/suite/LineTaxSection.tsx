@@ -5,7 +5,7 @@
 //! lines, each with its own Change. Read-only once a bill is registered.
 
 import { type UseQueryResult } from "@tanstack/react-query";
-import { Check, CircleAlert, Minus, PencilLine, Undo2, UserCheck } from "lucide-react";
+import { Check, CircleAlert, Minus, PencilLine, Undo2, UserCheck } from "@finops/ui/icons";
 import { useEffect, useState } from "react";
 
 import { Button, EmptyState, InlineError, SectionTitle, Skeleton } from "@finops/ui/primitives";

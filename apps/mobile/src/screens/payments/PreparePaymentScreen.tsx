@@ -128,7 +128,13 @@ export function PreparePaymentScreen(): React.JSX.Element {
           value_date: valueDate,
           connector,
         }),
-        { bookId },
+        {
+          bookId,
+          recovery: {
+            back: "/payments/prepare",
+            open: (route) => router.push(route as never),
+          },
+        },
       ),
     onSuccess: (out) => {
       setSubmitError(null);

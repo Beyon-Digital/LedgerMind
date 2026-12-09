@@ -1,5 +1,5 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { Upload } from "lucide-react";
+import { Upload } from "@finops/ui/icons";
 
 import { Button, DataCard, EmptyState, PageHeader, RecordRow } from "@finops/ui";
 import { HeaderAction } from "../../app/HeaderAction";

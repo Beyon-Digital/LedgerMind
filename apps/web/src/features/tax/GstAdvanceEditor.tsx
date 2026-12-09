@@ -6,7 +6,7 @@ import {
   type GstRecord,
   formatMoney,
 } from "@finops/api-client";
-import { Plus } from "lucide-react";
+import { Plus } from "@finops/ui/icons";
 import { Button, FilePicker, IconChip, SectionTitle } from "@finops/ui/primitives";
 import { accountingApi } from "../../lib/accounting-api";
 import { queryError } from "../../lib/ui-hooks";

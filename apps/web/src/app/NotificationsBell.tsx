@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Bell } from "lucide-react";
+import { Bell } from "@finops/ui/icons";
 import { formatAmount, type NeedItem } from "@finops/api-client";
 import {
   Badge,

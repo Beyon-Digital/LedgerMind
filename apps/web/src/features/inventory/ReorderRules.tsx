@@ -5,7 +5,7 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { CircleAlert, CircleCheck, Plus } from "lucide-react";
+import { CircleAlert, CircleCheck, Plus } from "@finops/ui/icons";
 import { Button, EmptyState, InlineError, SectionTitle, Skeleton } from "@finops/ui/primitives";
 
 import { stale } from "../../lib/query";

@@ -16,6 +16,7 @@ import {
 } from "react-native";
 import Svg, { Path } from "react-native-svg";
 import { glyphFor, type IconName } from "@finops/icons";
+import { ledgerGlyphs, type LedgerGlyph } from "@finops/icons";
 import {
   radius as radiusTokens,
   sizing,
@@ -76,8 +77,35 @@ export function NIcon({
   style?: StyleProp<ViewStyle>;
 }): React.JSX.Element {
   const { colors } = useTheme();
-  const glyph = glyphFor(name);
   const resolved = color ?? colors.textSecondary;
+  // Our own two-tone drawing wins; a name not drawn keeps the shared glyph.
+  const own = (ledgerGlyphs as Partial<Record<string, LedgerGlyph>>)[name];
+  if (own)
+    return (
+      <Svg
+        width={size}
+        height={size}
+        viewBox="0 0 32 32"
+        style={style}
+        fill="none"
+      >
+        {own.soft ? (
+          <Path d={own.soft} fill={resolved} fillOpacity={filled ? 1 : 0.28} />
+        ) : null}
+        {own.line ? (
+          <Path
+            d={own.line}
+            stroke={resolved}
+            // Small icons need a heavier line to hold their shape.
+            strokeWidth={size < 20 ? 2.8 : 2.4}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        ) : null}
+        {own.solid ? <Path d={own.solid} fill={resolved} /> : null}
+      </Svg>
+    );
+  const glyph = glyphFor(name);
   return (
     <Svg
       width={size}
@@ -125,7 +153,15 @@ export function NText({
     color: color ?? colors.textPrimary,
     fontVariant: ["tabular-nums"],
   };
-  return <RNText style={[themed, style]} {...props} />;
+  // Text follows the system size up to double; headlines, already large, stop
+  // sooner so they cannot push the screen's actions out of sight.
+  return (
+    <RNText
+      maxFontSizeMultiplier={token.fontSize >= 20 ? 1.4 : 2}
+      style={[themed, style]}
+      {...props}
+    />
+  );
 }
 
 export function MoneyText({
@@ -168,6 +204,9 @@ export interface NButtonProps
   /** The action just finished: a drawn check replaces the label for a moment.
    * The caller clears it. */
   succeeded?: boolean;
+  /** For a label that is someone's own words (a chat's title): one line, cut
+   * short. Fixed labels wrap instead, so none loses words. */
+  oneLine?: boolean;
   style?: StyleProp<ViewStyle>;
   children: React.ReactNode;
 }
@@ -179,6 +218,7 @@ export function Button({
   block = false,
   loading = false,
   succeeded = false,
+  oneLine = false,
   disabled,
   style,
   children,
@@ -253,7 +293,9 @@ export function Button({
       style={({ pressed }) => [
         styles.button,
         {
-          height: heights[size],
+          // A floor, not a fixed height: a larger system text size grows it.
+          minHeight: heights[size],
+          paddingVertical: 4,
           paddingHorizontal: size === "sm" ? 12 : 16,
           minWidth: loading || succeeded ? idleWidth : undefined,
           backgroundColor: isDisabled
@@ -290,7 +332,12 @@ export function Button({
           <NText
             variant="label"
             color={isDisabled ? colors.textTertiary : p.fg}
-            style={{ includeFontPadding: false }}
+            numberOfLines={oneLine ? 1 : undefined}
+            style={{
+              includeFontPadding: false,
+              flexShrink: 1,
+              textAlign: "center",
+            }}
           >
             {children}
           </NText>
@@ -731,7 +778,7 @@ export interface SurfaceProps extends ViewProps {
 
 export function Surface({
   tone = "primary",
-  radius: r = "md",
+  radius: r = "card",
   bordered = false,
   style,
   children,
@@ -774,7 +821,6 @@ export function Card({
     <Surface
       tone="primary"
       bordered
-      radius="md"
       style={[
         {
           padding: 16,

@@ -4,29 +4,24 @@
 import {
   AlarmClock,
   BadgePercent,
-  Banknote,
-  BookOpen,
   CalendarCheck,
   ChartColumn,
   CheckCheck,
   ClipboardCheck,
   FilePlus,
-  FileMinus,
-  FileQuestion,
   FileText,
   FileUp,
   Landmark,
-  Package,
   ReceiptText,
   Send,
-  ShoppingCart,
-  Truck,
   Sparkles,
   Store,
   UserPlus,
   Wallet,
   type LucideIcon,
-} from "lucide-react";
+} from "@finops/ui/icons";
+import type { AreaName } from "@finops/design-tokens";
+import type { IconName } from "@finops/icons";
 
 import type { Facts, Visit } from "./store";
 
@@ -226,7 +221,9 @@ export type NewGroup = "customer" | "vendor" | "other";
 export interface NewItem {
   id: string;
   label: string;
-  icon: LucideIcon;
+  /** Our icon and the colour of its area, the same pair as on the phone. */
+  icon: IconName;
+  area: AreaName;
   group: NewGroup;
   href: string;
   /** The server operation it leads to; hidden when the person may not. */
@@ -246,23 +243,31 @@ const item = (
   group: NewGroup,
   id: string,
   label: string,
-  icon: LucideIcon,
+  [icon, area]: [IconName, AreaName],
   href: string,
   operation: string,
   form = false,
-): NewItem => ({ group, id, label, icon, href, operation, form });
+): NewItem => ({ group, id, label, icon, area, href, operation, form });
 
 const DRAFT = "commercial.document.draft";
 const PARTY = "commercial.party.create";
 
 export const NEW_ITEMS: NewItem[] = [
-  item("customer", "invoice", "Invoice", FileText, "/app/money/invoices/new", DRAFT, true),
-  item("customer", "quote", "Quote", FileQuestion, "/app/sales/quotes?new=1", DRAFT),
+  item(
+    "customer",
+    "invoice",
+    "Invoice",
+    ["money-in", "sales"],
+    "/app/money/invoices/new",
+    DRAFT,
+    true,
+  ),
+  item("customer", "quote", "Quote", ["document", "sales"], "/app/sales/quotes?new=1", DRAFT),
   item(
     "customer",
     "sales-order",
     "Sales order",
-    ShoppingCart,
+    ["tasks", "sales"],
     "/app/tools/sales?new=1",
     "sales.order.create",
   ),
@@ -270,19 +275,33 @@ export const NEW_ITEMS: NewItem[] = [
     "customer",
     "receive-payment",
     "Receive payment",
-    Banknote,
+    ["wallet", "sales"],
     "/app/money/receipts/new",
     "payments.receipt.record",
     true,
   ),
-  item("customer", "credit-note", "Credit note", FileMinus, "/app/sales/credit-notes?new=1", DRAFT),
-  item("customer", "customer", "Customer", UserPlus, "/app/tools/customers?new=1", PARTY),
-  item("vendor", "bill", "Bill", FilePlus, "/app/money/bills/new", DRAFT, true),
+  item(
+    "customer",
+    "credit-note",
+    "Credit note",
+    ["receipt", "sales"],
+    "/app/sales/credit-notes?new=1",
+    DRAFT,
+  ),
+  item(
+    "customer",
+    "customer",
+    "Customer",
+    ["customers", "contacts"],
+    "/app/tools/customers?new=1",
+    PARTY,
+  ),
+  item("vendor", "bill", "Bill", ["money-out", "purchases"], "/app/money/bills/new", DRAFT, true),
   item(
     "vendor",
     "expense",
     "Expense",
-    ReceiptText,
+    ["expenses", "purchases"],
     "/app/purchases/expenses/new",
     "purchases.expense.record",
     true,
@@ -291,26 +310,40 @@ export const NEW_ITEMS: NewItem[] = [
     "vendor",
     "purchase-order",
     "Purchase order",
-    Truck,
+    ["procurement", "purchases"],
     "/app/tools/purchases?new=1",
     "procurement.po.create",
   ),
-  item("vendor", "pay-bills", "Pay bills", Send, "/app/money/payments", "payments.prepare"),
-  item("vendor", "vendor", "Vendor", Store, "/app/tools/vendors?new=1", PARTY),
+  item(
+    "vendor",
+    "pay-bills",
+    "Pay bills",
+    ["payments", "purchases"],
+    "/app/money/payments",
+    "payments.prepare",
+  ),
+  item("vendor", "vendor", "Vendor", ["vendors", "contacts"], "/app/tools/vendors?new=1", PARTY),
   item(
     "other",
     "journal-entry",
     "Journal entry",
-    BookOpen,
+    ["accounting", "accounting"],
     "/app/tools/accounting?new=journal",
     "journal.post",
   ),
-  item("other", "item", "Item", Package, "/app/tools/items?new=1", "commercial.catalog.upsert"),
+  item(
+    "other",
+    "item",
+    "Item",
+    ["package", "items"],
+    "/app/tools/items?new=1",
+    "commercial.catalog.upsert",
+  ),
   item(
     "other",
     "upload-document",
     "Upload document",
-    FileUp,
+    ["upload", "reports"],
     "/app/money/documents/new",
     "evidence.register",
     true,

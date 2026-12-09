@@ -34,11 +34,18 @@ export function PaymentsScreen(): React.JSX.Element {
     <ScreenShell
       route="/payments"
       title="Pay bills"
-      headerAction={{
-        icon: "plus",
-        label: "Prepare a payment",
-        onPress: () => router.push("/payments/prepare" as never),
-      }}
+      headerActions={[
+        {
+          icon: "money-out",
+          label: "Payments made",
+          onPress: () => router.push("/purchases/payments" as never),
+        },
+        {
+          icon: "plus",
+          label: "Prepare a payment",
+          onPress: () => router.push("/payments/prepare" as never),
+        },
+      ]}
     >
       <View style={{ gap: 14 }}>
         <CardShell icon="clock" title="Waiting for approval">

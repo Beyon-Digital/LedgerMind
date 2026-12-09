@@ -4,7 +4,7 @@
 
 import { useState } from "react";
 import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
-import { FilterX } from "lucide-react";
+import { FilterX } from "@finops/ui/icons";
 import type { IconName } from "@finops/icons";
 
 import {

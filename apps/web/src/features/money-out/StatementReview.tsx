@@ -164,7 +164,7 @@ export function StatementReview({
                 key={index}
                 style={{
                   border: "1px solid var(--lm-border-default)",
-                  borderRadius: 12,
+                  borderRadius: "var(--lm-radius-card)",
                   padding: 12,
                 }}
               >

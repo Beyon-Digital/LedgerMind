@@ -502,7 +502,7 @@
   width: 100%;
   background: var(--lm-surface-primary);
   border: 1px solid var(--lm-border-default);
-  border-radius: var(--lm-radius-3xl, 12px);
+  border-radius: var(--lm-radius-card, 24px);
   box-shadow: var(--lm-shadow-xl);
   animation: fu-modal-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
   max-height: calc(100vh - 48px);
@@ -532,7 +532,7 @@
     align-items: flex-end;
   }
   .fu-modal-panel {
-    border-radius: 12px 12px 0 0;
+    border-radius: var(--lm-radius-card, 24px) var(--lm-radius-card, 24px) 0 0;
     max-height: 86vh;
     animation-name: fu-sheet-in;
   }

@@ -5,7 +5,7 @@
 //! from here. An accepted suggestion first shows what will happen.
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, MessageSquare } from "lucide-react";
+import { ArrowUpRight, MessageSquare } from "@finops/ui/icons";
 import { useEffect, useId, useRef, useState } from "react";
 import {
   decisionErrorText,
@@ -46,15 +46,7 @@ function isSuggestionAccept(item: NeedItem): boolean {
   return item.decide.kind === "inline" && item.decide.approve.via === "copilot.suggestion.accept";
 }
 
-export function NeedRow({
-  item,
-  compact = false,
-}: {
-  item: NeedItem;
-  /** Home lists several rows, so what a change does sits behind a disclosure;
-   * Tasks shows it open, where the decision is made. */
-  compact?: boolean;
-}): React.JSX.Element {
+export function NeedRow({ item }: { item: NeedItem }): React.JSX.Element {
   const tenant = useActiveTenant();
   const client = useQueryClient();
   const titleId = useId();
@@ -192,16 +184,7 @@ export function NeedRow({
           <ChatProposalChange proposalId={item.id} conversationId={chat} onHeadline={setHeadline} />
         ) : null}
 
-        {readable && compact ? (
-          <details className="text-sm text-text-2">
-            <summary className="cursor-pointer">What it changes</summary>
-            <div className="pt-3">
-              <ReadablePreview preview={readable} showHeadline={false} />
-            </div>
-          </details>
-        ) : readable ? (
-          <ReadablePreview preview={readable} showHeadline={false} />
-        ) : null}
+        {readable ? <ReadablePreview preview={readable} showHeadline={false} /> : null}
 
         {decide.kind === "reject_only" ? (
           <p className="m-0 text-sm font-medium text-text">{decide.why}</p>

@@ -10,7 +10,7 @@
 
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ClipboardList, Plus, X } from "lucide-react";
+import { ClipboardList, Plus, X } from "@finops/ui/icons";
 
 import { PageHeader } from "@finops/ui";
 import {

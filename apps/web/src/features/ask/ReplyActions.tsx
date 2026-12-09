@@ -4,7 +4,7 @@
 //! a check; a rating is pressed and filled, never colour alone.
 
 import { useEffect, useId, useRef, useState } from "react";
-import { Check, Copy, RotateCcw, Share2, ThumbsDown, ThumbsUp } from "lucide-react";
+import { Check, Copy, RotateCcw, Share2, ThumbsDown, ThumbsUp } from "@finops/ui/icons";
 import {
   Button,
   Label,

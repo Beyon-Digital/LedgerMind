@@ -3,6 +3,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 
+import { afterBook } from "./after-book";
 import { usePrimaryBook } from "./finance";
 import { getPreferences } from "./preferences";
 import { stale, workspaceKeys } from "./query";
@@ -13,12 +14,13 @@ export function useBankSummaries() {
   const tenant = useActiveTenant();
   const book = usePrimaryBook();
   const bookId = book.data ?? null;
-  return useQuery({
+  const summaries = useQuery({
     queryKey: [...workspaceKeys.banking(tenant), "summaries", bookId],
     staleTime: stale.overview,
     enabled: book.data !== undefined,
     queryFn: ({ signal }) => bankAccountSummaries(bookId, { signal }),
   });
+  return afterBook(book, summaries);
 }
 
 /** "GST" for an India workspace, "Tax" elsewhere or until the country is

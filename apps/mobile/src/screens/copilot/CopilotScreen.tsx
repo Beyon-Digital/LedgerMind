@@ -627,6 +627,7 @@ export function CopilotScreen(): React.JSX.Element {
           size="sm"
           variant="secondary"
           icon="message"
+          oneLine
           onPress={() => setPickerOpen(true)}
           style={{ flex: 1 }}
         >

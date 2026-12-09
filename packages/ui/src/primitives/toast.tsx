@@ -1,4 +1,4 @@
-import { CircleCheck, Info, X } from "lucide-react";
+import { CircleCheck, Info, X } from "../icons";
 import { Toast } from "radix-ui";
 import * as React from "react";
 

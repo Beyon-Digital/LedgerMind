@@ -423,7 +423,7 @@ describe("a paid expense", () => {
       "Someone else has to approve this bill. Enter it as a bill instead.",
     );
     fireEvent.press(screen.getByRole("button", { name: "Enter as a bill" }));
-    expect(mockPush).toHaveBeenLastCalledWith("/money/documents/new");
+    expect(mockPush).toHaveBeenLastCalledWith("/purchases/bills/new");
   });
 
   it("records the typed amount as text, from the only bank account", async () => {

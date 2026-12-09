@@ -1,4 +1,4 @@
-import { ChevronRight, CircleAlert, CircleCheck, CircleSlash, LoaderCircle } from "lucide-react";
+import { ChevronRight, CircleAlert, CircleCheck, CircleSlash, LoaderCircle } from "../icons";
 import { Collapsible } from "radix-ui";
 import * as React from "react";
 

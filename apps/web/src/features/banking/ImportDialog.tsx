@@ -4,7 +4,7 @@
 
 import { useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Upload } from "lucide-react";
+import { Upload } from "@finops/ui/icons";
 import type { IconName } from "@finops/icons";
 import {
   Button,

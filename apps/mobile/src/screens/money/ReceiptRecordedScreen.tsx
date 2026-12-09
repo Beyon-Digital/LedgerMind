@@ -16,6 +16,7 @@ import {
   Surface,
   useTheme,
 } from "@finops/ui-native";
+import { radius } from "@finops/design-tokens";
 
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
@@ -174,5 +175,5 @@ const styles = StyleSheet.create({
     alignItems: "center",
     paddingVertical: 8,
   },
-  note: { borderRadius: 10, padding: 12 },
+  note: { borderRadius: radius.card, padding: 12 },
 });

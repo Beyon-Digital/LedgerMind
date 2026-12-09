@@ -20,7 +20,7 @@
     },
     "android": {
       "edgeToEdgeEnabled": true,
-      "package": "com.anonymous.ledgermind"
+      "package": "app.ledgermind.mobile"
     },
     "plugins": [
       "expo-router",

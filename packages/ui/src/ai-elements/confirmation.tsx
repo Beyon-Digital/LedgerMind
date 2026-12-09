@@ -1,4 +1,4 @@
-import { CircleX } from "lucide-react";
+import { CircleX } from "../icons";
 import * as React from "react";
 
 import { cn } from "../lib/utils";
@@ -19,7 +19,7 @@ export function Confirmation({
       data-slot="confirmation"
       data-decided={decided}
       className={cn(
-        "flex w-full min-w-0 flex-col gap-3 rounded-lg border bg-surface p-4 transition-colors duration-150 ease-out",
+        "flex w-full min-w-0 flex-col gap-3 rounded-card border bg-surface p-4 transition-colors duration-150 ease-out",
         decided === "approved" ? "border-success" : "border-border-strong",
         className,
       )}

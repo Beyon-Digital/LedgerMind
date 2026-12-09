@@ -1,6 +1,6 @@
 //! A report the Copilot built: its chart above its table, in one quiet card.
 
-import { Download } from "lucide-react";
+import { Download } from "@finops/ui/icons";
 import { ReportChart, ReportTable, tableToCsv } from "@finops/ui/ai-elements";
 import { Button, Disclosure } from "@finops/ui/primitives";
 
@@ -37,7 +37,7 @@ export function ReportBlock({ view }: { view: ReportView }): React.JSX.Element {
     <section
       data-slot="report-block"
       aria-label={title}
-      className="mt-2 flex min-w-0 flex-col gap-3 rounded-md border border-border bg-surface p-4"
+      className="mt-2 flex min-w-0 flex-col gap-3 rounded-card border border-border bg-surface p-4"
     >
       <div className="flex min-w-0 items-center justify-between gap-2">
         <h3 className="m-0 min-w-0 truncate text-sm font-medium text-text">{title}</h3>

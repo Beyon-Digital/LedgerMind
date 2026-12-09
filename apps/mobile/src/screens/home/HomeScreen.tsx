@@ -1,21 +1,32 @@
 import React from "react";
+import { useRouter } from "expo-router";
 
 import { ScreenShell } from "../../components/shell";
+import { useToday } from "../../lib/today-hooks";
 import { ComingUp } from "./ComingUp";
-import { BankCard, CashFlow, OwedCards, ProfitCard } from "./MoneyCards";
-import { NeedsYou } from "./NeedsYou";
+import { CashFlow } from "./MoneyCards";
+import { MoneyTiles } from "./MoneyTiles";
 
-/** Home — a fixed dashboard, the same for everyone (requirements 2.1, 2.2):
- * what needs you, the bank accounts, what you are owed and what you owe, profit
- * and loss, cash in and out, and what is coming up. Done for you is the Inbox's
- * second tab. */
+/** Home — a fixed dashboard, the same for everyone (ADR-0017): four tiles (bank,
+ * profit, owed to you, to pay), cash in and out, and what is coming up. Today's
+ * checks and the streak sit behind the header's flame, and the rows that need
+ * you are the Inbox's. */
 export function HomeScreen(): React.JSX.Element {
+  const router = useRouter();
+  // Read here too, so a clear day counts when Home is opened.
+  const today = useToday();
   return (
-    <ScreenShell route="/home" title="Home">
-      <NeedsYou />
-      <BankCard />
-      <OwedCards />
-      <ProfitCard />
+    <ScreenShell
+      route="/home"
+      title="Home"
+      headerAction={{
+        icon: "flame",
+        count: String(today.streak),
+        label: `Today: ${today.done} of 4 done, ${today.streak} day streak`,
+        onPress: () => router.push("/today" as never),
+      }}
+    >
+      <MoneyTiles />
       <CashFlow />
       <ComingUp />
     </ScreenShell>

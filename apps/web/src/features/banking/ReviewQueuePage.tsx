@@ -5,7 +5,7 @@
 
 import { useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, MoreHorizontal } from "lucide-react";
+import { Check, MoreHorizontal } from "@finops/ui/icons";
 import { ApiError, commandIdempotencyKey, formatAmount, type JsonRecord } from "@finops/api-client";
 import { PageHeader } from "@finops/ui";
 import {
@@ -204,7 +204,7 @@ function Line({
   const incoming = line.direction === "IN";
   const name = lineName(line);
   return (
-    <li className="flex flex-col gap-2 rounded-lg border border-border bg-surface p-3 md:flex-row md:items-center md:gap-4">
+    <li className="flex flex-col gap-2 rounded-card border border-border bg-surface p-3 md:flex-row md:items-center md:gap-4">
       <div className="flex min-w-0 flex-1 items-center gap-3">
         <IconChip icon={incoming ? "money-in" : "money-out"} />
         <div className="flex min-w-0 flex-1 flex-col">

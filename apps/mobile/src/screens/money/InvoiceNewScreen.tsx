@@ -20,6 +20,7 @@ import {
   TextField,
   useTheme,
 } from "@finops/ui-native";
+import { radius } from "@finops/design-tokens";
 
 import { activeTenantId } from "../../lib/workspace";
 import { usePrimaryBook } from "../../lib/finance";
@@ -43,6 +44,7 @@ import {
   type DocumentLine,
 } from "./api";
 import {
+  documentWords,
   validateCustomerInput,
   validateInvoiceInput,
   type InvoiceLineInput,
@@ -53,9 +55,11 @@ import { DecisionBar, FieldPicker, LaneLoading, LaneNotice } from "./shared";
  * role; the new party_id is selected in the picker on success. */
 function NewCustomerSheet({
   open,
+  noun,
   onClose,
   onCreated,
 }: {
+  noun: string;
   open: boolean;
   onClose: () => void;
   onCreated: (partyId: string, name: string) => void;
@@ -108,7 +112,7 @@ function NewCustomerSheet({
     <Sheet
       open={open}
       title="New customer"
-      subtitle="Adds a customer to this workspace — available immediately on invoices."
+      subtitle={`Adds a customer to this workspace — available immediately on ${noun}s.`}
       onClose={onClose}
       footer={
         <>
@@ -159,7 +163,10 @@ const blankLine = (): EditableLine => ({
 
 export function InvoiceNewScreen({
   headerId: headerIdProp,
+  kind = "INVOICE",
 }: {
+  /** What a new document is; an edited draft keeps its own kind. */
+  kind?: "INVOICE" | "QUOTE";
   /** When set, this form edits the existing DRAFT instead of creating one
    * (`commercial.document.update` under the draft's row_version). */
   headerId?: string;
@@ -227,6 +234,9 @@ export function InvoiceNewScreen({
   const editing = headerId != null;
 
   const draft = draftQuery.data;
+  const docKind = editing ? (draft?.kind ?? kind) : kind;
+  const words = documentWords(docKind);
+  const quote = docKind === "QUOTE";
   const storedLines = draftLinesQuery.data;
   if (editing && draft && storedLines && !hydrated) {
     setHydrated(true);
@@ -274,6 +284,7 @@ export function InvoiceNewScreen({
             draft.book_id,
           )
         : draftInvoice(tenant, bookId ?? "", {
+            kind,
             party_id: partyId,
             currency: effectiveCurrency,
             due_date: dueDate.trim() || null,
@@ -323,8 +334,13 @@ export function InvoiceNewScreen({
         : documentResultId(result);
       if (!nextHeaderId) {
         setError(
-          "Draft saved but its id didn't come back — refresh the invoice list.",
+          `Draft saved but its id didn't come back — refresh the ${words.noun} list.`,
         );
+        return;
+      }
+      if (quote) {
+        // A quote is reviewed and issued on its own screen.
+        router.replace(`/sales/quotes/${nextHeaderId}` as never);
         return;
       }
       router.push(`/money/invoices/${nextHeaderId}/review` as never);
@@ -345,7 +361,7 @@ export function InvoiceNewScreen({
   return (
     <ScreenShell
       route="/money/incoming"
-      title={editing ? "Edit draft invoice" : "New invoice"}
+      title={editing ? `Edit draft ${words.noun}` : `New ${words.noun}`}
       scroll={false}
     >
       <View style={{ flex: 1 }}>
@@ -365,7 +381,7 @@ export function InvoiceNewScreen({
             <EmptyState
               icon="customers"
               title="No customers yet"
-              body="An invoice needs a customer — create the first one."
+              body={`${quote ? "A quote" : "An invoice"} needs a customer — create the first one.`}
               action={
                 <Button
                   variant="secondary"
@@ -426,7 +442,10 @@ export function InvoiceNewScreen({
                     onChange={setDueDate}
                   />
                 </FormField>
-                <FormField label="Memo" hint="Shown on the invoice — optional">
+                <FormField
+                  label="Memo"
+                  hint={`Shown on the ${words.noun} — optional`}
+                >
                   <TextField
                     value={memo}
                     onChangeText={setMemo}
@@ -535,16 +554,26 @@ export function InvoiceNewScreen({
           )}
         </ScrollView>
 
-        <DecisionBar note="Saves a draft — the customer can't see it and nothing posts until you review and issue.">
+        <DecisionBar
+          note={
+            quote
+              ? undefined
+              : "Saves a draft — the customer can't see it and nothing posts until you review and issue."
+          }
+        >
           <Button
             variant="ghost"
-            onPress={() =>
+            onPress={() => {
+              if (quote) {
+                router.back();
+                return;
+              }
               router.push(
                 (editing && draft
                   ? `/money/invoices/${draft.header_id}/review`
-                  : "/money/incoming") as never,
-              )
-            }
+                  : words.list) as never,
+              );
+            }}
           >
             Cancel
           </Button>
@@ -554,12 +583,13 @@ export function InvoiceNewScreen({
             onPress={() => void submit()}
             loading={save.isPending}
           >
-            {editing ? "Save & review" : "Review invoice"}
+            {editing ? "Save & review" : `Review ${words.noun}`}
           </Button>
         </DecisionBar>
       </View>
 
       <NewCustomerSheet
+        noun={words.noun}
         open={customerSheet}
         onClose={() => setCustomerSheet(false)}
         onCreated={(party) => setPartyId(party)}
@@ -570,5 +600,5 @@ export function InvoiceNewScreen({
 
 const styles = StyleSheet.create({
   body: { paddingBottom: 20, gap: 14 },
-  lineCard: { borderRadius: 12, padding: 12, marginBottom: 10 },
+  lineCard: { borderRadius: radius.card, padding: 12, marginBottom: 10 },
 });

@@ -50,6 +50,7 @@ export {
   type IconTileProps,
 } from "./icon-visuals";
 export { SuccessMark } from "./success-mark";
+export { AreaTile, areaClass } from "./area";
 export { Toaster, toast, type ToastAction, type ToastOptions, type ToastTone } from "./toast";
 export { useFlash } from "./use-flash";
 export {

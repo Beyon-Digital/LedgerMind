@@ -5,7 +5,7 @@
 //! that cannot scope the numbers is worse than none.
 
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { Download, Printer } from "lucide-react";
+import { Download, Printer } from "@finops/ui/icons";
 import { useState } from "react";
 
 import { ApiError } from "@finops/api-client";

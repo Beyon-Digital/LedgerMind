@@ -8,7 +8,7 @@
 
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, UserPlus } from "lucide-react";
+import { Copy, UserPlus } from "@finops/ui/icons";
 import type { IconName } from "@finops/icons";
 import { ApiError } from "@finops/api-client";
 import {

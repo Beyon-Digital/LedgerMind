@@ -6,7 +6,7 @@
 
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight } from "@finops/ui/icons";
 import { ApiError } from "@finops/api-client";
 import { Button, IconChip, InlineError } from "@finops/ui/primitives";
 

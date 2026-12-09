@@ -159,7 +159,7 @@ export function StandardList({
                   aria-pressed={on}
                   onClick={() => onStatus?.(on ? "" : tile.value)}
                   // A phone gets one row per total, so a figure is never broken in two.
-                  className={`flex w-full min-w-0 cursor-pointer flex-row flex-wrap items-center justify-between gap-1 rounded-lg border bg-surface p-3 text-left text-text sm:flex-col sm:items-start sm:justify-start ${
+                  className={`flex w-full min-w-0 cursor-pointer flex-row flex-wrap items-center justify-between gap-1 rounded-card border bg-surface p-3 text-left text-text sm:flex-col sm:items-start sm:justify-start ${
                     on ? "border-accent" : "border-border hover:border-border-strong"
                   }`}
                 >
@@ -266,7 +266,7 @@ export function ListRow({
   );
   const shape = "flex min-h-11 min-w-0 flex-1 items-center gap-3 py-2";
   return (
-    <li className="flex flex-col rounded-lg border border-border bg-surface px-3 sm:flex-row sm:items-center sm:gap-3 sm:rounded-none sm:border-0 sm:border-b sm:bg-transparent sm:px-0">
+    <li className="flex flex-col rounded-card border border-border bg-surface px-3 sm:flex-row sm:items-center sm:gap-3 sm:rounded-none sm:border-0 sm:border-b sm:bg-transparent sm:px-0">
       {href ? (
         <Link href={href} className={`${shape} text-text hover:bg-surface-2`}>
           {content}

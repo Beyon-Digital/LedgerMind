@@ -2,7 +2,7 @@
 //! corrects, so "New" asks which invoice and opens that invoice's own dialog.
 
 import { useState } from "react";
-import { Plus } from "lucide-react";
+import { Plus } from "@finops/ui/icons";
 import {
   Button,
   Dialog,

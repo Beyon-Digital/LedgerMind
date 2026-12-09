@@ -245,7 +245,7 @@ describe("Ask Copilot on the record screens (requirement 9.4)", () => {
     expect(screen.queryByText("Ask Copilot")).toBeNull();
   });
 
-  it("the contact editor asks about a customer or vendor by its party id", async () => {
+  it("a customer or vendor row opens the contact record, where Copilot is asked", async () => {
     const contact = {
       id: "c1",
       party_id: "party-1",
@@ -264,12 +264,7 @@ describe("Ask Copilot on the record screens (requirement 9.4)", () => {
       <ContactsScreen kind="CUSTOMER" title="Customers" plural="Customers" />,
     );
     fireEvent.press(await screen.findByText("Zed Traders"));
-    fireEvent.press(
-      await screen.findByLabelText("Ask Copilot about Zed Traders"),
-    );
-    expect(mockPush).toHaveBeenLastCalledWith(
-      "/ask?context=party%3Aparty-1&label=Zed+Traders",
-    );
+    expect(mockPush).toHaveBeenLastCalledWith("/contacts/party-1");
   });
 
   it("the contact editor offers nothing for a contact that was never made a party", async () => {

@@ -71,7 +71,7 @@ export function CopilotConnectionNotice({
     <p
       id={CONNECTION_NOTICE_ID}
       role="status"
-      className="rounded-md border border-border bg-surface px-4 py-3 text-sm text-text-2"
+      className="rounded-card border border-border bg-surface px-4 py-3 text-sm text-text-2"
     >
       {connection === "none" ? NO_MODEL_MESSAGE : DEMO_MODE_MESSAGE}
     </p>

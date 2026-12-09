@@ -1,4 +1,4 @@
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown } from "../icons";
 import { Select as SelectPrimitive } from "radix-ui";
 import * as React from "react";
 

@@ -266,7 +266,7 @@ export function TaskRow({
         gap: 12,
         minHeight: 80,
         padding: "12px 16px",
-        borderRadius: 12,
+        borderRadius: "var(--lm-radius-card)",
         background: selected ? "var(--lm-surface-selected)" : "var(--lm-surface-primary)",
         border: urgent
           ? "1px solid var(--lm-warning-default)"

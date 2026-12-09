@@ -6,7 +6,7 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, Plus, RefreshCw } from "lucide-react";
+import { Copy, Plus, RefreshCw } from "@finops/ui/icons";
 import { ApiError } from "@finops/api-client";
 import {
   Button,

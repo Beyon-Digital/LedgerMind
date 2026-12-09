@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, Plus, Upload } from "lucide-react";
+import { Download, Plus, Upload } from "@finops/ui/icons";
 import type { IconName } from "@finops/icons";
 import {
   blankGstDraft,

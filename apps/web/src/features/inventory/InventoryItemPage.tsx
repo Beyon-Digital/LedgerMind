@@ -3,7 +3,13 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeftRight, Calculator, ClipboardCheck, PackagePlus, PackageX } from "lucide-react";
+import {
+  ArrowLeftRight,
+  Calculator,
+  ClipboardCheck,
+  PackagePlus,
+  PackageX,
+} from "@finops/ui/icons";
 
 import { Badge, CardShell } from "@finops/ui";
 import { useCopilotRecord } from "../../app/copilot-context";

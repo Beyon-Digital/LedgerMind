@@ -26,7 +26,7 @@ import {
   listCommercialContacts,
   listDocumentLines,
 } from "./api";
-import { documentRef, invoiceScreenState } from "./model";
+import { documentRef, documentWords, invoiceScreenState } from "./model";
 import {
   Fact,
   LaneLoading,
@@ -75,10 +75,15 @@ export function InvoiceDetailScreen(): React.JSX.Element {
     enabled: headerQuery.data?.status === "ISSUED",
     queryFn: ({ signal }) => getSchedule(headerId, { signal }),
   });
+  const party = documentWords(headerQuery.data?.kind).party;
   const contactsQuery = useQuery({
-    queryKey: workspaceKeys.moneyCustomers(tenant),
+    queryKey:
+      party === "CUSTOMER"
+        ? workspaceKeys.moneyCustomers(tenant)
+        : [...workspaceKeys.contacts(tenant), "document-vendors"],
     staleTime: stale.accounts,
-    queryFn: ({ signal }) => listCommercialContacts("CUSTOMER", { signal }),
+    enabled: headerQuery.data != null,
+    queryFn: ({ signal }) => listCommercialContacts(party, { signal }),
   });
 
   if (headerQuery.isLoading) {
@@ -106,8 +111,17 @@ export function InvoiceDetailScreen(): React.JSX.Element {
   }
 
   const item = itemQuery.data?.item ?? null;
-  const state = invoiceScreenState(header, item);
-  const badge = STATE_TONE[state];
+  // The server's void status is "VOID"; the shared model knows "VOIDED".
+  const state = invoiceScreenState(
+    header.status === "VOID" ? { status: "VOIDED" } : header,
+    item,
+  );
+  const words = documentWords(header.kind);
+  const isInvoice = words.noun === "invoice";
+  const badge =
+    !isInvoice && header.status === "ISSUED"
+      ? { label: "Issued", tone: "neutral" as const }
+      : STATE_TONE[state];
   const allocations = (itemQuery.data?.allocations ?? []).filter(
     (a) => a.kind === "APPLY",
   );
@@ -150,20 +164,34 @@ export function InvoiceDetailScreen(): React.JSX.Element {
         </Button>
       ) : null}
 
-      <AskCopilotButton
-        record={{
-          kind: "invoice",
-          id: headerId,
-          label: documentRef(header),
-        }}
-      />
+      {isInvoice && header.status === "ISSUED" ? (
+        <Button
+          variant="secondary"
+          block
+          onPress={() =>
+            router.push(`/sales/credit-notes/new?invoice=${headerId}` as never)
+          }
+        >
+          Issue credit note
+        </Button>
+      ) : null}
 
-      <DataCard icon="document" title="Invoice">
+      {isInvoice ? (
+        <AskCopilotButton
+          record={{
+            kind: "invoice",
+            id: headerId,
+            label: documentRef(header),
+          }}
+        />
+      ) : null}
+
+      <DataCard icon="document" title={words.title}>
         <View style={styles.facts}>
-          <Fact label="Invoice number">
+          <Fact label={`${words.title} number`}>
             {header.document_number ?? header.temporary_ref}
           </Fact>
-          <Fact label="Customer">
+          <Fact label={words.party === "VENDOR" ? "Vendor" : "Customer"}>
             {partyName(contactsQuery.data, header.party_id)}
           </Fact>
           <Fact label="Issued">
@@ -218,7 +246,7 @@ export function InvoiceDetailScreen(): React.JSX.Element {
             ) : null}
           </View>
         </DataCard>
-      ) : header.status === "ISSUED" ? (
+      ) : header.status === "ISSUED" && isInvoice ? (
         <LaneNotice tone="warning">
           {itemQuery.isLoading
             ? "Loading payment status…"
@@ -283,9 +311,9 @@ export function InvoiceDetailScreen(): React.JSX.Element {
       <Button
         variant="ghost"
         block
-        onPress={() => router.push("/money/incoming" as never)}
+        onPress={() => router.push(words.list as never)}
       >
-        Back to money in
+        {isInvoice ? "Back to money in" : `Back to ${words.noun}s`}
       </Button>
     </ScreenShell>
   );

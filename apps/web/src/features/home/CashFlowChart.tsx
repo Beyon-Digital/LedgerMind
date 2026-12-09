@@ -5,14 +5,14 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChartColumn, Table2 } from "lucide-react";
+import { ChartColumn, Table2 } from "@finops/ui/icons";
 import { formatAmount, isMoneyString, scaledMoney } from "@finops/api-client";
 import { Button, EmptyState, InlineError, SectionTitle, Skeleton } from "@finops/ui/primitives";
 
 import { stale } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { cashFlowMonthly, listKeys, type CashMonth } from "../lists/api";
-import "./cash-chart.css";
+import "./home.css";
 
 export const CASH_MONTHS = 6;
 
@@ -160,7 +160,7 @@ export function CashFlowChart(): React.JSX.Element {
   return (
     <section
       aria-labelledby="cash-flow-title"
-      className="lm-cash flex min-w-0 flex-col gap-3 rounded-lg border border-border bg-surface p-4"
+      className="flex min-w-0 flex-col gap-3 rounded-card border border-border bg-surface p-4"
     >
       <SectionTitle
         icon="trend"
@@ -191,7 +191,7 @@ export function CashFlowChart(): React.JSX.Element {
             </Button>
           }
         />
-      ) : query.isLoading ? (
+      ) : query.isPending ? (
         <div role="status" aria-label="Loading cash in and out">
           <Skeleton className="h-16 w-full" />
         </div>
@@ -206,11 +206,11 @@ export function CashFlowChart(): React.JSX.Element {
           {table ? null : (
             <ul aria-label="Legend" className="m-0 flex list-none gap-4 p-0 text-sm text-text-2">
               <li className="flex items-center gap-2">
-                <span aria-hidden="true" className="lm-cash-swatch lm-cash-in" />
+                <span aria-hidden="true" className="lm-swatch lm-cash-in" />
                 Money in
               </li>
               <li className="flex items-center gap-2">
-                <span aria-hidden="true" className="lm-cash-swatch lm-cash-out" />
+                <span aria-hidden="true" className="lm-swatch lm-cash-out" />
                 Money out
               </li>
             </ul>

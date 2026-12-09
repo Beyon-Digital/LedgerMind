@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { AtSign } from "lucide-react";
+import { AtSign } from "@finops/ui/icons";
 import { Icon } from "@finops/ui";
 import type { IconName } from "@finops/icons";
 import {

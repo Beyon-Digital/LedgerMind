@@ -8,6 +8,8 @@
  * instead of hard-coded numbers.
  */
 export const radius = {
+  /** 24 — every card, panel and card-like row on native (ADR-0017). */
+  card: 24,
   /** 4 — chips, tight cells. */
   xs: 4,
   /** 8 — controls (buttons, inputs, switches) and cards. */

@@ -3,7 +3,7 @@
 //! the notice shown once a movement is done. Nothing here shows an id: a
 //! warehouse, a location and an account are picked and shown by name.
 
-import { X } from "lucide-react";
+import { X } from "@finops/ui/icons";
 import {
   Button,
   Dialog,
@@ -275,7 +275,7 @@ export function PreviewPanel({
     <div
       role="status"
       aria-live="polite"
-      className="flex flex-col gap-2 rounded-md border border-border bg-surface-2 p-3"
+      className="flex flex-col gap-2 rounded-card border border-border bg-surface-2 p-3"
     >
       <dl className="m-0 flex flex-col gap-1">
         {rows.map((row) => (
@@ -303,7 +303,7 @@ export function MovementNotice({
   return (
     <div
       role="status"
-      className="flex items-start justify-between gap-3 rounded-md border border-border bg-surface-2 p-3"
+      className="flex items-start justify-between gap-3 rounded-card border border-border bg-surface-2 p-3"
     >
       <p className="m-0 text-sm text-text">{message}</p>
       <Button size="compact" variant="ghost" aria-label="Dismiss this message" onClick={onDismiss}>

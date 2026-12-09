@@ -2,7 +2,7 @@
 //! rest behind it. Closed content stays mounted, so a half-filled form survives.
 
 import { useId } from "react";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight } from "@finops/ui/icons";
 import type { IconName } from "@finops/icons";
 import { IconChip } from "@finops/ui/primitives";
 
@@ -26,7 +26,7 @@ export function SetupGroup({
 }): React.JSX.Element {
   const id = useId();
   return (
-    <section className="min-w-0 rounded-lg border border-border bg-surface p-4">
+    <section className="min-w-0 rounded-card border border-border bg-surface p-4">
       <div className="relative flex flex-wrap items-center gap-3">
         <IconChip icon={icon} size="sm" />
         <div className="min-w-0 flex-1">

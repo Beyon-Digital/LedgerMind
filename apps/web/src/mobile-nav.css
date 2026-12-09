@@ -95,6 +95,13 @@
   fill: color-mix(in srgb, var(--accent) 24%, transparent);
   stroke-width: 2.25;
 }
+/* Our own drawings carry their weight on each path. */
+.lm-tabbar .lm-tab[aria-current="page"] .lm-tab-icon .lm-glyph-soft {
+  fill-opacity: 0.55;
+}
+.lm-tabbar .lm-tab[aria-current="page"] .lm-tab-icon path[stroke] {
+  stroke-width: 3;
+}
 .lm-tabbar .lm-tab:active .lm-tab-icon {
   scale: 0.88;
 }

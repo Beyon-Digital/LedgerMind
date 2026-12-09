@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { History, LoaderCircle, Settings2, ShieldCheck, SquarePen } from "lucide-react";
+import { History, LoaderCircle, Settings2, ShieldCheck, SquarePen } from "@finops/ui/icons";
 import { PageHeader } from "@finops/ui";
 import {
   Confirmation,

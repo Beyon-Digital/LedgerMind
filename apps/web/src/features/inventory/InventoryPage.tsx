@@ -6,7 +6,7 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeftRight, Gauge, PackagePlus, Warehouse } from "lucide-react";
+import { ArrowLeftRight, Gauge, PackagePlus, Warehouse } from "@finops/ui/icons";
 
 import { Badge, Select } from "@finops/ui";
 import {

@@ -3,7 +3,7 @@
 //! bill opens: duplicate, approved, or review.
 
 import { useQuery } from "@tanstack/react-query";
-import { FilePlus, Upload } from "lucide-react";
+import { FilePlus, Upload } from "@finops/ui/icons";
 import { buttonVariants } from "@finops/ui/primitives";
 
 import { HeaderAction } from "../../app/HeaderAction";

@@ -1,7 +1,7 @@
 //! The suggested actions above a screen: whatever the data and the person's
 //! habits make relevant now, with the rest under "More". Nothing relevant, no row.
 
-import { MoreHorizontal } from "lucide-react";
+import { MoreHorizontal } from "@finops/ui/icons";
 import {
   Button,
   DropdownMenu,

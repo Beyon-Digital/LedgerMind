@@ -4,7 +4,7 @@
 
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { CalendarPlus } from "lucide-react";
+import { CalendarPlus } from "@finops/ui/icons";
 import type { FiscalPeriodRead } from "@finops/api-client";
 
 import {

@@ -3,7 +3,7 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Plus } from "lucide-react";
+import { Plus } from "@finops/ui/icons";
 import { PageHeader } from "@finops/ui";
 import {
   Badge,

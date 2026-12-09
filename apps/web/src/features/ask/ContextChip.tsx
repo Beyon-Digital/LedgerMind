@@ -1,4 +1,4 @@
-import { X } from "lucide-react";
+import { X } from "@finops/ui/icons";
 import { Button } from "@finops/ui/primitives";
 
 import { recordKindWords, type RecordRef } from "../../app/copilot-record";

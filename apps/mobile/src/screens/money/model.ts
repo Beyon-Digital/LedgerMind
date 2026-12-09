@@ -101,6 +101,47 @@ export function documentRef(
   return header.document_number ?? header.temporary_ref;
 }
 
+/** What each kind of document is called and where its list is. Quotes and
+ * credits share the invoice screens; only the words differ (as on the web). */
+export interface DocumentWords {
+  title: string;
+  noun: string;
+  list: string;
+  party: "CUSTOMER" | "VENDOR";
+}
+
+const INVOICE_WORDS: DocumentWords = {
+  title: "Invoice",
+  noun: "invoice",
+  list: "/money/incoming",
+  party: "CUSTOMER",
+};
+
+const KIND_WORDS: Record<string, DocumentWords> = {
+  QUOTE: {
+    title: "Quote",
+    noun: "quote",
+    list: "/sales/quotes",
+    party: "CUSTOMER",
+  },
+  CREDIT_NOTE: {
+    title: "Credit note",
+    noun: "credit note",
+    list: "/sales/credit-notes",
+    party: "CUSTOMER",
+  },
+  DEBIT_NOTE: {
+    title: "Vendor credit",
+    noun: "vendor credit",
+    list: "/purchases/vendor-credits",
+    party: "VENDOR",
+  },
+};
+
+export function documentWords(kind: string | null | undefined): DocumentWords {
+  return KIND_WORDS[kind ?? ""] ?? INVOICE_WORDS;
+}
+
 /** Today's date as an ISO calendar date for `accounting_date` / `issue_date`. */
 export function todayIsoDate(now: Date = new Date()): string {
   return now.toISOString().slice(0, 10);

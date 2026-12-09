@@ -234,10 +234,11 @@ export interface World {
   /** v1 routes by `METHOD path`. */
   http: Record<string, () => Response>;
   calls: Array<{ method: string; path: string; body: unknown; headers: Record<string, string> }>;
-  /** Home's cards and chart. Their reads fail with `banks`, `snapshot`,
-   * `income` or `cash` in `fail`. */
+  /** Home's cards and chart. Their reads fail with `banks`, `invoices`,
+   * `bills`, `income` or `cash` in `fail`. */
   accounts: unknown[];
-  figures: unknown[];
+  invoices: unknown[];
+  bills: unknown[];
   income: unknown[];
   cash: unknown[];
 }
@@ -265,7 +266,8 @@ export function makeWorld(over: Partial<World> = {}): World {
     http: {},
     calls: [],
     accounts: [],
-    figures: [],
+    invoices: [],
+    bills: [],
     income: [],
     cash: [],
     ...over,
@@ -350,8 +352,10 @@ export function install(world: World): void {
       if (path.endsWith("/reads/banking/account_summaries")) {
         return card("banks", { items: world.accounts });
       }
-      if (path.endsWith("/reads/reporting/money_snapshot")) {
-        return card("snapshot", { as_of: "2026-11-20", figures: world.figures });
+      if (path.endsWith("/reads/commercial/status_totals")) {
+        return url.searchParams.get("kind") === "BILL"
+          ? card("bills", { items: world.bills })
+          : card("invoices", { items: world.invoices });
       }
       if (path.endsWith("/reads/reporting/income_statement_monthly")) {
         return card("income", { items: world.income });

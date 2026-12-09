@@ -26,6 +26,9 @@ export default defineConfig({
       "@finops/ui/tailwind.css": fileURLToPath(
         new URL("../../packages/ui/src/tailwind.css", import.meta.url),
       ),
+      "@finops/ui/icons": fileURLToPath(
+        new URL("../../packages/ui/src/icons.tsx", import.meta.url),
+      ),
       "@finops/ui/primitives": fileURLToPath(
         new URL("../../packages/ui/src/primitives/index.ts", import.meta.url),
       ),

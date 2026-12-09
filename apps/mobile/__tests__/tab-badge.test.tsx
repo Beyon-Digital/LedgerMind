@@ -1,7 +1,6 @@
 import React from "react";
 import { fireEvent, screen, waitFor } from "@testing-library/react-native";
 import { financeV2Api, type InboxState } from "@finops/api-client";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 
 import TabsLayout from "../src/app/(app)/(tabs)/_layout";
 import {
@@ -20,18 +19,6 @@ const mockPush = jest.fn();
 jest.mock("expo-router", () => ({
   useRouter: () => ({ push: mockPush, canGoBack: () => false }),
 }));
-jest.mock("@react-native-async-storage/async-storage", () => {
-  const store = new Map<string, string>();
-  return {
-    __esModule: true,
-    default: {
-      getItem: jest.fn(async (key: string) => store.get(key) ?? null),
-      setItem: jest.fn(async (key: string, value: string) => {
-        store.set(key, value);
-      }),
-    },
-  };
-});
 jest.mock("expo-router/unstable-native-tabs", () => {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const { Text, View } = require("react-native");
@@ -134,22 +121,11 @@ describe("the Inbox tab badge (requirement 9.3)", () => {
 });
 
 describe('the "+" tab', () => {
-  it("is held by the native bar and opens + New, which opens the screen and remembers the choice", async () => {
+  it("is held by the native bar and opens the + New sheet", async () => {
     jest.spyOn(financeV2Api.reads, "inboxState").mockResolvedValue(inbox({}));
     const view = mountScreen(<TabsLayout />);
-    expect(screen.queryByText("CUSTOMER")).toBeNull();
     fireEvent.press(screen.getByText("press new (held)"));
-    for (const group of ["CUSTOMER", "VENDOR", "OTHER"]) {
-      expect(await screen.findByText(group)).toBeTruthy();
-    }
-    expect(screen.queryByText("FREQUENT")).toBeNull();
-    fireEvent.press(screen.getByRole("button", { name: "Expense" }));
-    expect(mockPush).toHaveBeenLastCalledWith("/purchases/expenses/new");
-    await waitFor(() => expect(AsyncStorage.setItem).toHaveBeenCalled());
-
-    fireEvent.press(screen.getByText("press new (held)"));
-    expect(await screen.findByText("FREQUENT")).toBeTruthy();
-    expect(screen.getAllByRole("button", { name: "Expense" }).length).toBe(2);
+    expect(mockPush).toHaveBeenCalledWith("/create");
     await waitFor(() => expect(view.client.isFetching()).toBe(0));
   });
 });

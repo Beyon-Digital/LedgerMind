@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Eye } from "lucide-react";
+import { Eye } from "@finops/ui/icons";
 import { requestJson, suggestGstFields, type GstRecord } from "@finops/api-client";
 import { Button } from "@finops/ui";
 import { accountingApi } from "../../lib/accounting-api";

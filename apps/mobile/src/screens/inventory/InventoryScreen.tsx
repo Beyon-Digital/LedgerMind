@@ -82,7 +82,22 @@ export function InventoryScreen(): React.JSX.Element {
   const policy = costing.data ?? null;
 
   return (
-    <ScreenShell route="/inventory" title="Stock">
+    <ScreenShell
+      route="/inventory"
+      title="Stock"
+      headerActions={[
+        {
+          icon: "clock",
+          label: "Turnaround",
+          onPress: () => router.push("/inventory/turnaround" as never),
+        },
+        {
+          icon: "workspace",
+          label: "Warehouses",
+          onPress: () => router.push("/inventory/warehouses" as never),
+        },
+      ]}
+    >
       <View style={styles.tabs}>
         <Segmented<Tab>
           value={tab}

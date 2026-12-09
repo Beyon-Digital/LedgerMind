@@ -1,7 +1,7 @@
 //! Sales → Invoices: the standard list. A draft reopens in the editor and can
 //! be discarded; an invoice awaiting money offers "Receive payment".
 
-import { Plus, Receipt } from "lucide-react";
+import { Plus, Receipt } from "@finops/ui/icons";
 import { buttonVariants } from "@finops/ui/primitives";
 
 import { HeaderAction } from "../../app/HeaderAction";

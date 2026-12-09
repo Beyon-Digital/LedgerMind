@@ -3,7 +3,7 @@
 
 import { useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { Store, UserPlus } from "lucide-react";
+import { Store, UserPlus } from "@finops/ui/icons";
 import { formatAmount, isMoneyString, scaledMoney } from "@finops/api-client";
 import { buttonVariants } from "@finops/ui/primitives";
 

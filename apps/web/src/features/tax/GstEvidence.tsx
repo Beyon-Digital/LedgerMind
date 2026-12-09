@@ -10,7 +10,7 @@ import {
 import { Button, FilePicker, IconChip } from "@finops/ui/primitives";
 import { accountingApi } from "../../lib/accounting-api";
 import { useEffect, useRef, useState } from "react";
-import { Download } from "lucide-react";
+import { Download } from "@finops/ui/icons";
 import { queryError } from "../../lib/ui-hooks";
 export const OUTWARD_LABELS = {
   UNCLASSIFIED: "Choose the sales treatment",

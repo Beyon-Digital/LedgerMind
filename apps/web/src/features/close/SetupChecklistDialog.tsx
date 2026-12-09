@@ -4,7 +4,7 @@
 
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ListPlus } from "lucide-react";
+import { ListPlus } from "@finops/ui/icons";
 
 import {
   Badge,

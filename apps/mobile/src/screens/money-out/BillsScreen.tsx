@@ -20,9 +20,14 @@ export function BillsScreen(): React.JSX.Element {
           onPress: () => router.push("/payments/prepare" as never),
         },
         {
-          icon: "plus",
-          label: "Add a bill",
+          icon: "upload",
+          label: "Add a bill document",
           onPress: () => router.push("/money/documents/new" as never),
+        },
+        {
+          icon: "plus",
+          label: "New bill",
+          onPress: () => router.push("/purchases/bills/new" as never),
         },
       ]}
     >

@@ -23,6 +23,7 @@ import {
   type BadgeTone,
 } from "./atoms";
 import { PressableScale } from "./motion";
+import { Symbol } from "./native/symbol";
 import { SuccessMark } from "./success-mark";
 import { useTheme } from "./theme";
 
@@ -156,7 +157,13 @@ export function NavSection({
   );
 }
 
-const CHIP_SIZES = { sm: [32, 16], md: [40, 20], lg: [48, 24] } as const;
+// Pictures first: they are how a place is found, so they are drawn large.
+const CHIP_SIZES = {
+  sm: [40, 22],
+  md: [48, 26],
+  lg: [56, 30],
+  xl: [80, 42],
+} as const;
 
 export type ChipTone = "accent" | "solid" | "muted" | "success" | "danger";
 
@@ -203,7 +210,7 @@ export function IconChip({
           {initials.slice(0, 2).toUpperCase()}
         </NText>
       ) : icon ? (
-        <NIcon name={icon} size={glyph} color={color} />
+        <Symbol name={icon} size={glyph} color={color} />
       ) : null}
     </View>
   );
@@ -279,16 +286,9 @@ export function NavTile({
         accessibilityState={{ disabled }}
         disabled={disabled}
         onPress={onPress}
-        style={[
-          styles.tile,
-          {
-            backgroundColor: colors.surfacePrimary,
-            borderColor: colors.borderDefault,
-            opacity: disabled ? 0.5 : 1,
-          },
-        ]}
+        style={[styles.tile, { opacity: disabled ? 0.5 : 1 }]}
       >
-        <IconChip icon={icon} size="lg" tone={featured ? "solid" : "accent"} />
+        <IconChip icon={icon} size="xl" tone={featured ? "solid" : "accent"} />
         <NText
           variant="small"
           color={colors.textPrimary}
@@ -610,13 +610,8 @@ export function EmptyState({
       {illustration ? (
         <Illustration name={illustration} width={160} />
       ) : (
-        <View
-          style={[
-            styles.emptyIcon,
-            { backgroundColor: colors.surfaceSecondary },
-          ]}
-        >
-          <NIcon name={icon} size={20} color={colors.textTertiary} />
+        <View style={{ marginBottom: 14 }}>
+          <IconChip icon={icon} size="xl" tone="muted" />
         </View>
       )}
       <NText
@@ -1200,7 +1195,7 @@ const styles = StyleSheet.create({
     minHeight: 48,
     justifyContent: "center",
     gap: 2,
-    borderRadius: radius.md,
+    borderRadius: radius.card,
     paddingHorizontal: 12,
     paddingVertical: 8,
   },
@@ -1239,7 +1234,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
-    borderRadius: radius.md,
+    borderRadius: radius.card,
     borderWidth: 1,
     padding: 10,
     marginBottom: 6,
@@ -1247,7 +1242,7 @@ const styles = StyleSheet.create({
   metricCard: {
     flex: 1,
     minWidth: "46%",
-    borderRadius: radius.md,
+    borderRadius: radius.card,
     borderWidth: 1,
     padding: 14,
   },
@@ -1267,10 +1262,8 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: "center",
     gap: 8,
-    borderWidth: 1,
-    borderRadius: radius.md,
-    paddingVertical: 16,
-    paddingHorizontal: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 4,
   },
   iconChip: { alignItems: "center", justifyContent: "center" },
   sectionTitle: { flexDirection: "row", alignItems: "center", gap: 12 },
@@ -1302,7 +1295,7 @@ const styles = StyleSheet.create({
     minHeight: 80,
     paddingVertical: 12,
     paddingHorizontal: 16,
-    borderRadius: radius.md,
+    borderRadius: radius.card,
     borderWidth: 1,
   },
   taskTile: {
@@ -1325,7 +1318,7 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingVertical: 12,
     paddingHorizontal: 14,
-    borderRadius: radius.sm,
+    borderRadius: radius.card,
   },
   choice: {
     flexDirection: "row",
@@ -1334,7 +1327,7 @@ const styles = StyleSheet.create({
     minHeight: 64,
     paddingVertical: 12,
     paddingHorizontal: 16,
-    borderRadius: radius.md,
+    borderRadius: radius.card,
     borderWidth: 1,
   },
 });

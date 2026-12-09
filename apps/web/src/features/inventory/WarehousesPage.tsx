@@ -5,7 +5,7 @@
 
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { CircleCheck, CircleOff, Plus } from "lucide-react";
+import { CircleCheck, CircleOff, Plus } from "@finops/ui/icons";
 import { PageHeader } from "@finops/ui";
 import { Badge, Button, EmptyState, IconChip, InlineError, Skeleton } from "@finops/ui/primitives";
 
