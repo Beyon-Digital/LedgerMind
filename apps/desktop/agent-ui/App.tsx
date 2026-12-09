@@ -218,7 +218,9 @@ export function App({ state, actions }: { state: Snapshot; actions: Actions }): 
             {signedOut
               ? "Signed out"
               : !state.ready
-                ? "Starting"
+                ? state.error
+                  ? "Not connected"
+                  : "Starting"
                 : state.approval
                   ? "Waiting for you"
                   : state.working

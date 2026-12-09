@@ -13,6 +13,8 @@ import { dispatch } from "../src/protocol.ts";
 class FakeRuntime {
   log: unknown[][] = [];
   model: string | null = null;
+  /** A server from before desktop pairing has no such route. */
+  pairs = true;
   /** Events the next poll returns. */
   pending: RunEvent[] = [];
   queue: Omit<ClientCall, "id" | "run_id" | "args_digest" | "state">[];
@@ -38,10 +40,13 @@ class FakeRuntime {
     return {
       signIn: async () => undefined,
       setDevice: () => undefined,
-      pair: async () => ({
-        device: { id: "dev", allowed_folders: this.folders, allowed_sites: [] },
-        token: "tok",
-      }),
+      pair: async () => {
+        if (!this.pairs) throw new ApiError(404, "Request failed (404)");
+        return {
+          device: { id: "dev", allowed_folders: this.folders, allowed_sites: [] },
+          token: "tok",
+        };
+      },
       device: async () => ({ id: "dev", allowed_folders: this.folders, allowed_sites: [] }),
       schedules: async () => [],
       setPermissions: async (folders: string[], sites: string[]) => {
@@ -125,7 +130,7 @@ class FakeAccount {
 
 async function world(
   queue: (books: string) => FakeRuntime["queue"],
-  options: { account?: FakeAccount } = {},
+  options: { account?: FakeAccount; pairs?: boolean } = {},
 ) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "lm-host-")));
   const books = join(root, "Books");
@@ -133,6 +138,7 @@ async function world(
   await mkdir(books);
   await writeFile(join(books, "ledger.csv"), "a,b");
   const runtime = new FakeRuntime([books], queue(books));
+  runtime.pairs = options.pairs ?? true;
   const states: Snapshot[] = [];
   const signals: string[] = [];
   const host = new Host({
@@ -355,6 +361,17 @@ test("on a server the person signs in first, and signing out clears the window",
   await w.host.signOut();
   state = w.host.snapshot();
   assert.deepEqual([state.ready, state.server?.signedIn, state.items.length], [false, false, 0]);
+});
+
+test("a server without desktop pairing is named plainly", async (t) => {
+  const account = new FakeAccount();
+  account.signed = true;
+  const w = await world(() => [], { account, pairs: false });
+  t.after(w.done);
+  const state = w.host.snapshot();
+  assert.equal(state.ready, false);
+  assert.equal(state.error, "This server does not support Copilot on this computer yet.");
+  assert.equal(state.server?.signedIn, true);
 });
 
 test("Stop cancels the run and drops the pending card", async (t) => {

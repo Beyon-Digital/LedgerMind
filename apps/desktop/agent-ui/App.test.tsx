@@ -313,6 +313,17 @@ describe("on a server", () => {
     expect(button("Sign in").disabled).toBe(true);
   });
 
+  it("does not claim to be starting when it could not connect", () => {
+    setup({
+      ready: false,
+      model: null,
+      server: signedIn,
+      error: "This server does not support it.",
+    });
+    expect(screen.getByRole("status").textContent).toBe("Not connected");
+    expect(screen.getByRole("alert").textContent).toBe("This server does not support it.");
+  });
+
   it("shows the account and workspace in Settings, and no local model", () => {
     const { actions } = setup({ model: null, server: signedIn });
     fireEvent.click(button("Settings"));

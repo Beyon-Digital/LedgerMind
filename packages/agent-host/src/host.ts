@@ -285,7 +285,14 @@ export class Host {
         : this.options.rules.platform === "win32"
           ? "windows"
           : "linux";
-    const paired = await api.pair(hostname().slice(0, 80) || "This computer", platform);
+    const paired = await api
+      .pair(hostname().slice(0, 80) || "This computer", platform)
+      .catch((error: unknown) => {
+        // A server from before desktop pairing has no such route.
+        if (this.options.account && error instanceof ApiError && error.status === 404)
+          throw new Error("This server does not support Copilot on this computer yet.");
+        throw error;
+      });
     api.setDevice(paired.device.id, paired.token);
     await this.save(paired.device.id, paired.token);
   }
