@@ -1015,11 +1015,12 @@ async fn a_daily_trigger_is_dispatched_as_agent_run_and_event_triggers_never_are
     assert!(advanced > Utc::now());
     assert_eq!(chrono::Timelike::hour(&advanced), 3);
 
-    // The same due day again is the same job: nothing is spent.
+    // The same due day again is the same job: nothing is spent. Midnight, so the
+    // time is already past whatever the hour: 03:00 is not yet due before 03:00.
     exec(
         &fx,
         format!(
-            "UPDATE {} SET next_due_at = '{due_day} 03:00:00+00', \
+            "UPDATE {} SET next_due_at = '{due_day} 00:00:00+00', \
              row_version = row_version + 1 WHERE automation_id = '{id}'",
             fx.tenant.table("agent_automations")
         ),
