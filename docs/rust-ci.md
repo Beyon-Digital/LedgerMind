@@ -5,11 +5,17 @@ core. It runs on pushes and pull requests only when Rust-core inputs change,
 and it also supports an intentional `workflow_dispatch` run.
 
 The workflow builds `apps/core` for `x86_64-unknown-linux-gnu`, then a
-successful `main` run commits the stripped binary to:
+successful `main` run uploads the stripped binaries to the rolling
+`core-linux-latest` GitHub release:
 
-```text
-apps/core/bin/linux-amd64/core
+```bash
+gh release download core-linux-latest --pattern 'core*' --pattern SHA256SUMS
 ```
+
+`SOURCE_SHA` on the release names the commit they were built from, and
+`SHA256SUMS` verifies them. The files are not executable after download.
+The copies under `apps/core/bin/linux-amd64/` are the last ones committed to
+git (20 October 2026) and no longer update.
 
 The Cargo registry, Cargo git checkout, and repository-root `target/` are
 cached under a key containing the full repository name, core release purpose,

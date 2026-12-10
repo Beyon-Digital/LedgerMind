@@ -2,8 +2,8 @@
 
 Status: **proposal** — no versioned releases or tags exist yet (`git tag` is
 empty; the only release automation is `desktop-release.yml` on `desktop-v*`
-tags and the rolling Linux binary committed to `apps/core/bin/linux-amd64/` by
-`rust-release.yml`). This records the policy self-hosters and maintainers
+tags and the rolling `core-linux-latest` release that `rust-release.yml`
+uploads the Linux binaries to). This records the policy self-hosters and maintainers
 should follow once releases are cut; owner approval required via R03.
 
 ## Versioning scheme
@@ -15,7 +15,7 @@ them independently rather than pretending one version covers all:
 | Stream | Tag pattern (existing automation) | Versioned artifact |
 |---|---|---|
 | Desktop app | `desktop-vX.Y.Z` (workflow_dispatch or tag push) | Tauri installers (deb/rpm/AppImage/msi/nsis/dmg) → GitHub Release |
-| Core service | proposed `core-vX.Y.Z` | `apps/core` Docker image + `bin/linux-amd64/core` binary |
+| Core service | proposed `core-vX.Y.Z` | `apps/core` Docker image + Linux `core` and `core-worker` binaries |
 | Mobile app | proposed `mobile-vX.Y.Z` (Expo/EAS `app.json` version + buildNumber) | EAS builds |
 | npm workspace packages | not published (all `private`) | n/a — do not publish without an owner decision |
 

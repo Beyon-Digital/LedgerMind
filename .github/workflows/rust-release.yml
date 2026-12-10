@@ -232,8 +232,8 @@ jobs:
           -- cargo test --locked --manifest-path tests-container/Cargo.toml
 
   publish:
-    name: Publish Linux binary to main
-    # HC01: the committed Linux artifact publishes only when BOTH the default
+    name: Publish Linux binaries to the rolling release
+    # HC01: the Linux binaries publish only when BOTH the default
     # suite and the real-DB container suite accepted the same source SHA —
     # every publication workflow depends on the same accepted source.
     needs: [build, container-tests]
@@ -250,14 +250,12 @@ jobs:
     steps:
       - name: Check out the source commit
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Download Linux release artifact
         uses: actions/download-artifact@v4
         with:
           name: core-linux-amd64-${{ github.sha }}
-          path: apps/core/bin/linux-amd64
+          path: dist
 
       - name: Confirm main has not advanced during the build
         id: freshness
@@ -275,25 +273,32 @@ jobs:
             echo "main advanced to ${latest_sha}; this run will not publish a stale binary"
           fi
 
-      - name: Publish binary commit
+      # Release assets, not commits: `core` is past GitHub's 100 MB per-file
+      # limit for git, and every committed build grew the repository.
+      - name: Publish binaries to the rolling release
         if: steps.freshness.outputs.current == 'true'
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILT_SHA: ${{ github.sha }}
+          RELEASE_TAG: core-linux-latest
         run: |
           set -euo pipefail
+          cd dist
           for bin in core core-worker; do
-            test -f "apps/core/bin/linux-amd64/${bin}"
-            chmod 0755 "apps/core/bin/linux-amd64/${bin}"
-            test -x "apps/core/bin/linux-amd64/${bin}"
+            test -f "${bin}"
+            chmod 0755 "${bin}"
           done
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git config commit.gpgsign false
-          git add --force -- apps/core/bin/linux-amd64/core apps/core/bin/linux-amd64/core-worker
-          git status --short --untracked-files=all
-          git diff --cached --stat -- apps/core/bin/linux-amd64/
-          if git diff --cached --quiet -- apps/core/bin/linux-amd64/; then
-            echo 'Linux release binaries are already current'
-            exit 0
+          sha256sum core core-worker > SHA256SUMS
+          printf '%s\n' "${BUILT_SHA}" > SOURCE_SHA
+          notes="Rolling x86_64 Linux build of main at ${BUILT_SHA}."
+          # Never "latest": that marker belongs to the desktop releases.
+          if ! gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release create "${RELEASE_TAG}" --target "${BUILT_SHA}" \
+              --prerelease --latest=false \
+              --title 'Core Linux binaries (rolling)' --notes "${notes}"
           fi
-          git commit --no-verify -m 'chore(core): update Linux release binary [skip ci]'
-          git push origin 'HEAD:main'
+          gh release upload "${RELEASE_TAG}" core core-worker SHA256SUMS SOURCE_SHA --clobber
+          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${RELEASE_TAG}" \
+            -f sha="${BUILT_SHA}" -F force=true --silent
+          gh release edit "${RELEASE_TAG}" --notes "${notes}"

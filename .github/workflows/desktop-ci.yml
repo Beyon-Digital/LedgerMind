@@ -155,7 +155,9 @@ jobs:
     name: Bundle desktop (${{ matrix.platform }})
     needs: contracts
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    # A run with no build cache compiles from scratch: about 106 minutes on the
+    # Intel macOS runner, before the installers are built.
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
