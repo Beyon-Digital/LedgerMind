@@ -23,6 +23,7 @@ pub mod models;
 pub mod modules;
 pub mod prompts;
 pub mod read_registry;
+pub mod relay;
 pub mod reports;
 pub mod screens;
 pub mod store;

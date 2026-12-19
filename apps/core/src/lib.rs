@@ -435,7 +435,8 @@ fn app_router_inner(
         .merge(api::api_router(media_max_bytes))
         .merge(api::v2::v2_router())
         .merge(admin::router())
-        .merge(admin::billing_interface::router());
+        .merge(admin::billing_interface::router())
+        .merge(copilot::relay::relay_router());
     if local.is_some() {
         router = router
             .merge(local::http::router())
