@@ -94,6 +94,40 @@ describe("the AI credits indicator", () => {
     expect(within(popover).queryByText("Older 9")).not.toBeInTheDocument();
   });
 
+  it("offers Buy credits and opens the checkout link in a new window", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(copilotApi, "credits").mockResolvedValue(credits());
+    vi.spyOn(copilotApi, "checkoutLink").mockResolvedValue({
+      url: "https://checkout.example.test/session/1",
+    });
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    mount();
+    await user.click(await screen.findByRole("button", { name: "AI credits: 123.5" }));
+    await user.click(await screen.findByRole("button", { name: "Buy credits" }));
+    await waitFor(() =>
+      expect(open).toHaveBeenCalledWith(
+        "https://checkout.example.test/session/1",
+        "_blank",
+        "noopener,noreferrer",
+      ),
+    );
+    expect(copilotApi.checkoutLink).toHaveBeenCalledWith("credits", expect.anything());
+  });
+
+  it("says so in words when buying credits is not available", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(copilotApi, "credits").mockResolvedValue(credits());
+    vi.spyOn(copilotApi, "checkoutLink").mockRejectedValue(new Error("unavailable"));
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    mount();
+    await user.click(await screen.findByRole("button", { name: "AI credits: 123.5" }));
+    await user.click(await screen.findByRole("button", { name: "Buy credits" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Buying credits is not available right now.",
+    );
+    expect(open).not.toHaveBeenCalled();
+  });
+
   it("says there is no activity yet when the ledger is empty", async () => {
     const user = userEvent.setup();
     vi.spyOn(copilotApi, "credits").mockResolvedValue(credits({ recent: [] }));

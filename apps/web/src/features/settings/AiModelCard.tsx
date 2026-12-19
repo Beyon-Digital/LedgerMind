@@ -189,6 +189,12 @@ export function AiModelCard(): React.JSX.Element | null {
                   </Button>
                 ) : null}
               </div>
+              {authConfigured() ? (
+                <p className="text-sm text-text-2">
+                  Your books stay on this computer. When you sign in for LedgerMind AI, the text of
+                  what you ask Copilot is sent to our servers.
+                </p>
+              ) : null}
             </form>
           )}
         </>

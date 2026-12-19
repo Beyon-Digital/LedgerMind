@@ -247,6 +247,14 @@ export const copilotApi = {
       {},
       options,
     ),
+  /** The link to buy credits or a plan, from the hosted service's billing
+   * service. Not available on a local runtime. */
+  checkoutLink: (product: string, options: CallOptions = {}) =>
+    requestJson<{ url: string }>(
+      `/api/v2/billing/checkout-link?product=${encodeURIComponent(product)}`,
+      {},
+      options,
+    ),
   models: (options: CallOptions = {}) =>
     requestJson<CopilotModels>("/api/v1/copilot/models", {}, options),
   capabilities: (options: CallOptions = {}) =>

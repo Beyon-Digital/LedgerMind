@@ -114,7 +114,7 @@ function DesktopWorkspaces({ onChoose }: { onChoose: () => void }): React.JSX.El
             <Avatar initials={place.name.slice(0, 2).toUpperCase()} size="sm" />
             <strong>{place.name}</strong>
             <Badge tone="neutral" className="lm-workspace-current">
-              {place.server ? "Server" : "On this computer"}
+              {place.server ? "On a server" : "On this computer"}
             </Badge>
           </button>
         ))}
