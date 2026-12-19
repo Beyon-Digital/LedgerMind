@@ -45,12 +45,12 @@ class PublicHygieneCheck(unittest.TestCase):
         self.assertIn("payments/checkout.rs", result.stdout)
 
     def test_blocks_key_assignment(self):
-        result = run_guard({"config.txt": 'API_KEY = "abcd1234efgh5678ijkl"\n'})
+        result = run_guard({"config.txt": "API_" + "KEY = " + '"abcd1234efgh5678ijkl"\n'})
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("PUBLIC-REPO-BLOCKED", result.stdout)
 
     def test_blocks_private_key_block(self):
-        result = run_guard({"k.txt": "-----BEGIN RSA PRIVATE KEY-----\nabc\n"})
+        result = run_guard({"k.txt": "-----BEGIN RSA " + "PRIVATE KEY-----\nabc\n"})
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("PUBLIC-REPO-BLOCKED", result.stdout)
 
