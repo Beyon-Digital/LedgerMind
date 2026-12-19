@@ -35,7 +35,8 @@ type Seen = Arc<Mutex<Vec<Value>>>;
 /// (1000 prompt + 500 completion tokens), and is slow when `user` is "slow".
 async fn stub_upstream() -> (String, Seen) {
     async fn complete(State(seen): State<Seen>, Json(body): Json<Value>) -> Json<Value> {
-        if body.get("user").and_then(Value::as_str) == Some("slow") {
+        let slow = body["messages"][0]["content"].as_str() == Some("slow one");
+        if slow {
             tokio::time::sleep(std::time::Duration::from_millis(600)).await;
         }
         seen.lock().unwrap().push(body);
@@ -201,6 +202,36 @@ async fn relay_meters_limits_and_keeps_no_text() {
     let (status, body) = relay(&router, Some(&alice_token), chat("ledgermind-copilot", "seven")).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
 
+    // forwards_only_allowlisted_fields_and_one_choice: the upstream never sees
+    // `n`, provider extensions or unknown fields (a fresh person: no rate noise).
+    let dave = Uuid::new_v4();
+    let dave_token = token(dave);
+    let mut greedy = chat("ledgermind-copilot", "greedy");
+    greedy["n"] = json!(128);
+    greedy["data_sources"] = json!([{"type": "azure_search"}]);
+    greedy["user"] = json!("someone");
+    greedy["temperature"] = json!(0.2);
+    let (status, _) = relay(&router, Some(&dave_token), greedy).await;
+    assert_eq!(status, StatusCode::OK);
+    {
+        let seen = seen.lock().unwrap();
+        let last = seen.last().unwrap();
+        assert_eq!(last["n"], 1);
+        assert!(last.get("data_sources").is_none(), "{last}");
+        assert!(last.get("user").is_none(), "{last}");
+        assert_eq!(last["temperature"], 0.2);
+        assert_eq!(last["messages"][0]["content"], "greedy");
+    }
+
+    // refuses_when_the_provider_is_not_priced: an unpriced relay would be free.
+    std::env::set_var("RELAY_PROVIDER_CODE", "no-such-provider");
+    let before = seen.lock().unwrap().len();
+    let (status, body) = relay(&router, Some(&dave_token), chat("ledgermind-copilot", "free?")).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["error"]["code"], "relay_unconfigured");
+    assert_eq!(seen.lock().unwrap().len(), before);
+    std::env::set_var("RELAY_PROVIDER_CODE", "relay-test");
+
     // refuses_below_min_reserve: an out-of-credit account gets 402 and nothing is forwarded.
     let bob = Uuid::new_v4();
     metering::ensure_account(&registry, bob).await.unwrap();
@@ -219,11 +250,7 @@ async fn relay_meters_limits_and_keeps_no_text() {
     // parallel_calls_over_the_concurrency_limit_get_429: 3 slow calls at once, limit 2.
     let carol = Uuid::new_v4();
     let carol_token = token(carol);
-    let slow = || {
-        let mut request = chat("ledgermind-copilot", "slow one");
-        request["user"] = json!("slow");
-        request
-    };
+    let slow = || chat("ledgermind-copilot", "slow one");
     let (a, b, c) = tokio::join!(
         relay(&router, Some(&carol_token), slow()),
         relay(&router, Some(&carol_token), slow()),

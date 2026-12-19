@@ -4,13 +4,13 @@
 
 **Goal:** One LedgerMind app where each workspace is Local (on-device) or Cloud (ledgerminds.site), with AI always on our servers, sign-in at auth.beyondigital.in, and credits topped up through a private billing service; shipped as `desktop-v0.1.0`.
 
-**Architecture:** The client routes each workspace to the on-device runtime or the hosted API. The hosted core gains a metered AI relay, a generic credit-grant and entitlement interface (no payments code), and external-token sign-in. Payments code lives only in the private Py-mono repo.
+**Architecture:** The client routes each workspace to the on-device runtime or the hosted API. The hosted core gains a metered AI relay, a generic credit-grant and entitlement interface (no payments code), and external-token sign-in. Payments code lives only in the private infrastructure repo.
 
 **Tech Stack:** Rust (axum, SeaORM, `apps/core`), React + TanStack Query + Vitest (`apps/web`), Expo mobile untouched, Tauri desktop, GitHub Actions release.
 
 **Spec:** `docs/superpowers/specs/2026-12-19-unified-workspaces-design.md`
 
-**Scope:** this plan covers the **public** repo only. Two companion plans are written in the private Py-mono repo and are prerequisites for the hosted go-live: (a) the LedgerMind billing service (checkout, payments webhook, calls the credit-grant interface), (b) the Azure provisioning scripts and runbook for ledgerminds.site. Creating Azure resources, registering the auth client, merging PRs and pushing the tag each need the owner's explicit yes at that moment.
+**Scope:** this plan covers the **public** repo only. Two companion plans are written in the private infrastructure repo and are prerequisites for the hosted go-live: (a) the LedgerMind billing service (checkout, payments webhook, calls the credit-grant interface), (b) the Azure provisioning scripts and runbook for ledgerminds.site. Creating Azure resources, registering the auth client, merging PRs and pushing the tag each need the owner's explicit yes at that moment.
 
 ## Global Constraints
 
@@ -39,7 +39,7 @@
 - Modify: `CONTRIBUTING.md` (one paragraph: run the guard before every PR)
 
 **Interfaces:**
-- Produces: `scripts/public-hygiene-check.sh <base-ref>` exits 1 and names the file and rule when the diff against `<base-ref>` adds: a path containing `payments`/`billing-service`; a tracked `.env`; strings matching key/token/secret assignments, `BEGIN .* PRIVATE KEY`, `ipk_live_`, `*.beyondigital.in` hosts other than the auth issuer variable name; the owner's email domain.
+- Produces: `scripts/public-hygiene-check.sh <base-ref>` exits 1 and names the file and rule when the diff against `<base-ref>` adds: a path containing `payments`/`billing-service`; a tracked `.env`; strings matching key/token/secret assignments, `BEGIN .* PRIVATE KEY`, internal hosts other than the auth issuer; the owner's email domain.
 
 - [ ] **Step 1: Write failing tests** in `scripts/test_public_hygiene_check.py` (pytest, temp git repo): `test_blocks_payments_path`, `test_blocks_key_assignment`, `test_blocks_private_key_block`, `test_allows_clean_diff`.
 - [ ] **Step 2: Run** `python3 -m pytest scripts/test_public_hygiene_check.py -v`. Expected: FAIL (script missing).

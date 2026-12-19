@@ -269,6 +269,39 @@ fn token_count(usage: &Value, key: &str) -> i64 {
     usage.get(key).and_then(Value::as_i64).unwrap_or(0).max(0)
 }
 
+/// The only fields a person's call may send upstream. Anything else (`n`,
+/// provider extensions such as data sources, unknown fields) is dropped, and
+/// the answer is always a single choice, so one call cannot cost many.
+const FORWARDED_FIELDS: [&str; 13] = [
+    "model",
+    "messages",
+    "temperature",
+    "top_p",
+    "stop",
+    "max_tokens",
+    "max_completion_tokens",
+    "tools",
+    "tool_choice",
+    "parallel_tool_calls",
+    "response_format",
+    "seed",
+    "presence_penalty",
+];
+
+fn upstream_body(request: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    for field in FORWARDED_FIELDS {
+        if let Some(value) = request.get(field) {
+            out.insert(field.to_string(), value.clone());
+        }
+    }
+    if let Some(value) = request.get("frequency_penalty") {
+        out.insert("frequency_penalty".to_string(), value.clone());
+    }
+    out.insert("n".to_string(), json!(1));
+    Value::Object(out)
+}
+
 /// Clamp the token ceiling in place: over-large values come down, absent ones
 /// are filled in.
 fn clamp_max_tokens(body: &mut Value, ceiling: u64) {
@@ -296,7 +329,7 @@ async fn chat_completions(
     let _slot = admit(user, config.rate_per_min, config.concurrency)?;
     let registry = state.registry.as_ref().ok_or(RelayError::Internal)?;
 
-    let mut body: Value = serde_json::from_slice(&raw)
+    let body: Value = serde_json::from_slice(&raw)
         .ok()
         .filter(Value::is_object)
         .ok_or_else(|| RelayError::Invalid("the body must be a JSON object".to_string()))?;
@@ -312,6 +345,15 @@ async fn chat_completions(
         return Err(RelayError::Invalid("model is not available".to_string()));
     }
 
+    // An unpriced relay would forward every call for free and never refuse a
+    // person with no credits: refuse to run until the provider row has rates.
+    let rates = metering::rates_for_provider(registry, &config.provider_code)
+        .await
+        .map_err(|_| RelayError::Internal)?;
+    if !rates.priced() {
+        tracing::error!("relay provider has no credit rates; refusing calls");
+        return Err(RelayError::Unconfigured);
+    }
     metering::ensure_account(registry, user)
         .await
         .map_err(|_| RelayError::Internal)?;
@@ -319,6 +361,7 @@ async fn chat_completions(
         .await
         .map_err(|_| RelayError::InsufficientCredits)?;
 
+    let mut body = upstream_body(&body);
     clamp_max_tokens(&mut body, config.max_tokens);
     if let Some(upstream_model) = &config.upstream_model {
         body["model"] = json!(upstream_model);

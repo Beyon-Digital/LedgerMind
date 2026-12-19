@@ -155,6 +155,34 @@ async fn cloud_workspaces_need_the_entitlement_and_checkout_link_comes_from_the_
         .unwrap();
     let (status, body) = send(&router, "POST", "/auth/workspaces", &token, Some("gated-2"), Some(workspace("Paid"))).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    // The company-provisioning path the apps use is gated the same way.
+    let onboarding = Uuid::new_v4();
+    let onboarding_token = issuer.token(json!({"sub": onboarding}));
+    let company = json!({
+        "idempotency_key": "company-1",
+        "payload": {
+            "organization": {"kind": "new", "name": "Gated Group"},
+            "entity_display_name": "Gated Co",
+            "preferences": {"base_currency": "INR", "country": "IN",
+                            "fiscal_year_start_month": 4, "business_type": "service"},
+            "accounting_timezone": "UTC",
+        },
+    });
+    let (status, body) = send(&router, "POST", "/api/v2/finance/identity/provision-company", &onboarding_token, None, Some(company.clone())).await;
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{body}");
+    assert_eq!(body["error"]["code"], "ENTITLEMENT_REQUIRED");
+    registry
+        .catalog
+        .execute_unprepared(&format!(
+            "INSERT INTO global_catalog.account_entitlements (account_id, entitlement, granted_by) \
+             VALUES ('{onboarding}', 'cloud_workspace', '{}')",
+            Uuid::new_v4()
+        ))
+        .await
+        .unwrap();
+    let (status, body) = send(&router, "POST", "/api/v2/finance/identity/provision-company", &onboarding_token, None, Some(company)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     std::env::remove_var("CLOUD_WORKSPACES_REQUIRE_ENTITLEMENT");
 
     // checkout_link_503_when_unconfigured

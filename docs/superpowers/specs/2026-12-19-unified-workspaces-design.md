@@ -6,7 +6,7 @@ Status: approved by the owner on 19 December 2026 (design and build order). Buil
 
 LedgerMind has one codebase that runs two ways today: a hosted multi-tenant `core` and a fully local desktop runtime (`ledgermind-local`, embedded Postgres). People who want privacy and low friction want their books on their own computer. Enterprises want shared books, team roles and server-side backup. The owner does not want two products.
 
-So there is **one app**. Each workspace is created as **Local** (its data lives on this computer) or **Cloud** (its data lives on ledgerminds.site and can be shared with a team). Only where the data is stored differs. The screens, the Copilot and the features are identical. AI inference always runs on LedgerMind's servers, for both kinds. People sign in with one account at auth.beyondigital.in. Payments (AI credits and plans) use Beyond Digital's internal payments service, through code that lives in a private repository, not in this public one.
+So there is **one app**. Each workspace is created as **Local** (its data lives on this computer) or **Cloud** (its data lives on ledgerminds.site and can be shared with a team). Only where the data is stored differs. The screens, the Copilot and the features are identical. AI inference always runs on LedgerMind's servers, for both kinds. People sign in with one account at auth.beyondigital.in. Payments (AI credits and plans) use the company's internal payments service, through code that lives in a private repository, not in this public one.
 
 ## Goals
 
@@ -14,7 +14,7 @@ So there is **one app**. Each workspace is created as **Local** (its data lives 
 2. A Local workspace's ledger, documents and media never leave the computer. Only Copilot text and the metering of it go to our servers, and the app says so plainly where Local is chosen and in Copilot settings.
 3. A Cloud workspace works for teams: invitations, roles and scopes use the existing membership model. Several people use it from desktop or the web at ledgerminds.site.
 4. One sign-in (OAuth with PKCE) at auth.beyondigital.in for both kinds. The hosted core verifies its RS256 tokens through the existing `AUTH_SERVICE_*` path.
-5. AI credits are bought and topped up through Beyond Digital's internal payments service. All payments code, keys and service addresses live in a private repository; the public repo holds only a generic credit-grant interface. The credits ledger stays the metering truth.
+5. AI credits are bought and topped up through the company's internal payments service. All payments code, keys and service addresses live in a private repository; the public repo holds only a generic credit-grant interface. The credits ledger stays the metering truth.
 6. The existing UI refresh ships with it: Needs you first on Home, a more prominent Copilot entry, plain-language approve and undo text, within ADR-0017.
 7. The desktop installer ships through the existing `desktop-release.yml` as `desktop-v0.1.0`.
 
@@ -58,7 +58,7 @@ So there is **one app**. Each workspace is created as **Local** (its data lives 
 
 **Payments**
 
-- **A. A private billing service holds all payments code (chosen).** It lives in the private Py-mono repository next to the internal payments service and uses its SDK there. It creates checkouts, verifies the payments webhook, and grants credits to the hosted core through a generic, authenticated credit-grant call. The public repo contains no payments code at all.
+- **A. A private billing service holds all payments code (chosen).** It lives in the private infrastructure repository next to the internal payments service and uses its SDK there. It creates checkouts, verifies the payments webhook, and grants credits to the hosted core through a generic, authenticated credit-grant call. The public repo contains no payments code at all.
 - **B. Vendor the SDK into this public repo.** Rejected by the owner: no payments code in the public repo.
 - **C. Private fork of the hosted core.** Rejected: it splits the codebase for one feature.
 
@@ -86,7 +86,7 @@ So there is **one app**. Each workspace is created as **Local** (its data lives 
 
 ### 3. Sign-in
 
-- auth.beyondigital.in is the OAuth provider. A LedgerMind public client (PKCE) with its redirect URIs (web and loopback desktop) and an API audience is registered there. Registration is performed in Py-mono's auth admin and needs the owner's approval when it is done.
+- auth.beyondigital.in is the OAuth provider. A LedgerMind public client (PKCE) with its redirect URIs (web and loopback desktop) and an API audience is registered there. Registration is performed in the private infrastructure repository's auth admin and needs the owner's approval when it is done.
 - The app already implements PKCE and callback validation (`auth.ts`, `oauth-token-contract.ts`); this adds configuration (`authIssuerUrl`, `authClientId`, `authAudience`) for desktop, which today runs without an issuer.
 - Hosted core sets `AUTH_SERVICE_ISSUER_URL`, `AUTH_SERVICE_AUDIENCE` and `AUTH_SERVICE_JWKS_URL`. `JWT_SIGNING_SECRET` stays only for the local runtime.
 - The desktop's local session endpoint continues to guard on-device data; it is not exposed beyond loopback.
@@ -100,7 +100,7 @@ So there is **one app**. Each workspace is created as **Local** (its data lives 
 
 ### 5. Payments (private repository)
 
-- **Where the code lives:** a LedgerMind billing service in the private Py-mono repository, built on its payments SDK. It holds the payments API key and webhook secret as deploy-time secrets in the private deployment. None of this is in the public repo or its CI.
+- **Where the code lives:** a LedgerMind billing service in the private infrastructure repository, built on its payments SDK. It holds the payments API key and webhook secret as deploy-time secrets in the private deployment. None of this is in the public repo or its CI.
 - **What it does:** creates a checkout for a product key (credit pack or plan) for the signed-in account; receives and verifies the payments webhook; reads entitlements from the payments service; and tells the hosted core to grant credits, idempotently on the payments event id. Access is decided by entitlements, never by a checkout redirect.
 - **What the public repo contains:** only a generic, service-agnostic **credit-grant interface** on the hosted core: an authenticated call, allowed only to a registered service principal with a dedicated scope, that adds credits to an account's balance under an idempotency key. It follows the existing credits ledger rules (`NUMERIC(20,6)`, append-only, once-only by key). It names no payment provider. It cannot be called by users or by AI (it is excluded like other person-only or service-only commands).
 - **How the apps reach billing:** the app asks the hosted core for a "buy credits" link. The hosted core's deploy configuration (not committed) holds the address of the private billing service and returns its checkout URL. The desktop and web apps never hold a payments key and never call the payments service directly.
@@ -110,14 +110,14 @@ So there is **one app**. Each workspace is created as **Local** (its data lives 
 
 - Before any push to this repo: scan the diff for secrets and internal addresses (keys, tokens, `.env` contents, private hostnames, customer or tenant identifiers, the owner's email); confirm `.env`, `.local-data/` and `out/` stay ignored and untracked; confirm no file under a payments path exists.
 - The auth issuer address is a browser-facing public address and is set in deploy configuration, not hard-coded.
-- Deployment parameters (hosts, resource names, subscription and tenant ids, secrets) live in the private Py-mono infrastructure folder or the cloud secret store, never in this repo. Public docs describe variables by name only.
+- Deployment parameters (hosts, resource names, subscription and tenant ids, secrets) live in the private the private infrastructure repository infrastructure folder or the cloud secret store, never in this repo. Public docs describe variables by name only.
 - The Azure provisioning scripts and runbook for ledgerminds.site are written in the private repository for the same reason.
 
 ### 6. Hosted deployment on ledgerminds.site
 
 - Resources (Azure, to be confirmed with the owner before creation; their scripts live in the private repo): PostgreSQL (catalog and tenant pool), container apps for `core` and `core-worker` (the repo's Dockerfile already builds both binaries and `docker-compose.yml` has a worker service), Redis if live fan-out is needed, blob storage for the media vault, the web SPA hosting, a secret store, DNS for `ledgerminds.site` and the API host, TLS, and a health probe on `/health`.
 - Runtime posture: `CORE_DEV_AUTH` unset, `COPILOT_LM_PROVIDER=azure_openai`, `AUTH_SERVICE_*` set, `CORE_CORS_ORIGINS` set to the web and desktop origins, `FINANCE_SECRETS_KEY` set, backups per `backup-restore.md`.
-- Deploys use image-only updates after the first provisioning, so settings and secrets are never re-applied by accident (the same lesson as the beyondigital.in redeploy).
+- Deploys use image-only updates after the first provisioning, so settings and secrets are never re-applied by accident (settings and secrets are never re-applied by accident).
 - Host names (my call): web at `ledgerminds.site`, API at `api.ledgerminds.site`.
 
 ### 7. Product surface (within ADR-0017)
@@ -142,7 +142,7 @@ So there is **one app**. Each workspace is created as **Local** (its data lives 
 
 - Host names `ledgerminds.site` and `api.ledgerminds.site`.
 - The relay keeps no prompt or response text.
-- The payments integration is a separate private billing service in Py-mono (replaces the earlier vendored-SDK call).
+- The payments integration is a separate private billing service in the private infrastructure repository (replaces the earlier vendored-SDK call).
 - Names of the credit-grant interface and the buy-credits link.
 - First desktop version is `0.1.0`.
 - Signing out of the cloud does not lock Local books; it only disables Copilot and billing.
@@ -165,5 +165,5 @@ So there is **one app**. Each workspace is created as **Local** (its data lives 
 - Fixing storage at creation means a wrong choice needs an export and re-import until a conversion feature exists.
 - Local books have no server backup; the app must tell people where the data is and how to back it up.
 - The release gate takes hours and can fail on unrelated suites; budget for it.
-- The payments service contract (product keys, entitlements) is owned in Py-mono; product keys for credit packs must exist there before checkout works.
+- The payments service contract (product keys, entitlements) is owned in the private infrastructure repository; product keys for credit packs must exist there before checkout works.
 - Split repos mean a change to the credit-grant interface must be versioned and kept compatible between the public core and the private billing service.

@@ -28,11 +28,12 @@ function mount() {
 }
 
 describe("the AI model card on this computer", () => {
-  it("says the books stay here and only the Copilot text goes to LedgerMind's servers", async () => {
+  it("says what leaves the computer: the question and the parts of the books Copilot reads", async () => {
     mount();
     expect(await screen.findByRole("button", { name: "Sign in for LedgerMind AI" })).toBeVisible();
-    expect(screen.getByText(/books stay on this computer/i, { exact: false })).toHaveTextContent(
-      /text of what you ask Copilot is sent to our servers/i,
-    );
+    const notice = screen.getByText(/stay on this computer/i, { exact: false });
+    expect(notice).toHaveTextContent(/what you ask Copilot/i);
+    expect(notice).toHaveTextContent(/parts of your books it reads to answer you/i);
+    expect(notice).toHaveTextContent(/sent to our servers/i);
   });
 });

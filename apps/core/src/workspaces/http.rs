@@ -165,6 +165,34 @@ fn cloud_entitlement_required() -> bool {
     )
 }
 
+/// The gate every way of creating a hosted workspace goes through: where the
+/// deployment asks for the entitlement, a person without it is refused (402),
+/// and a storage failure is a 500. `None` lets the request go on.
+pub(crate) async fn require_cloud_entitlement(
+    registry: &crate::db::DbRegistry,
+    owner: Uuid,
+) -> Option<Response> {
+    if !cloud_entitlement_required() {
+        return None;
+    }
+    match crate::admin::billing_interface::has_entitlement(registry, owner, CLOUD_ENTITLEMENT).await
+    {
+        Ok(true) => None,
+        Ok(false) => Some(
+            (
+                StatusCode::PAYMENT_REQUIRED,
+                Json(serde_json::json!({ "error": {
+                    "code": "ENTITLEMENT_REQUIRED",
+                    "message": "Cloud workspaces need a team plan.",
+                    "entitlement": CLOUD_ENTITLEMENT,
+                } })),
+            )
+                .into_response(),
+        ),
+        Err(_) => Some(error(WorkspaceError::Storage)),
+    }
+}
+
 async fn create_workspace(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -194,24 +222,8 @@ async fn create_workspace(
             "Idempotency-Key header is required",
         ));
     };
-    if cloud_entitlement_required() {
-        match crate::admin::billing_interface::has_entitlement(registry, owner, CLOUD_ENTITLEMENT)
-            .await
-        {
-            Ok(true) => {}
-            Ok(false) => {
-                return (
-                    StatusCode::PAYMENT_REQUIRED,
-                    Json(serde_json::json!({ "error": {
-                        "code": "ENTITLEMENT_REQUIRED",
-                        "message": "Cloud workspaces need a team plan.",
-                        "entitlement": CLOUD_ENTITLEMENT,
-                    } })),
-                )
-                    .into_response()
-            }
-            Err(_) => return error(WorkspaceError::Storage),
-        }
+    if let Some(refusal) = require_cloud_entitlement(registry, owner).await {
+        return refusal;
     }
     match super::provision(registry, owner, &issuer, key, request).await {
         Ok(workspace) => (StatusCode::CREATED, Json(workspace)).into_response(),
