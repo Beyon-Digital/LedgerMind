@@ -24,6 +24,7 @@ pub mod books;
 pub mod gmail;
 pub mod http;
 pub mod launch;
+pub mod workspaces;
 
 #[cfg(feature = "local")]
 pub mod embedded;
@@ -231,17 +232,38 @@ pub fn mint_session_token(
     local: &LocalContext,
     secret: &str,
 ) -> Result<String, jsonwebtoken::errors::Error> {
+    mint_session_token_for(local, secret, &[workspaces::LocalWorkspace {
+        tenant_id: local.tenant_id.clone(),
+        schema_name: local.schema_name.clone(),
+        label: local.tenant_label.clone(),
+        scopes: local.scopes.clone(),
+    }])
+}
+
+/// A session token that reaches every one of `workspaces`; the boot workspace
+/// stays the active one.
+pub fn mint_session_token_for(
+    local: &LocalContext,
+    secret: &str,
+    workspaces: &[workspaces::LocalWorkspace],
+) -> Result<String, jsonwebtoken::errors::Error> {
     let now = chrono::Utc::now().timestamp();
+    let mappings: Vec<_> = workspaces
+        .iter()
+        .map(|w| {
+            json!({
+                "tenant_id": w.tenant_id,
+                "schema_name": w.schema_name,
+                "scopes": w.scopes,
+            })
+        })
+        .collect();
     let claims = json!({
         "sub": local.user_id,
         "iat": now,
         "exp": now + 12 * 3600,
         "active_tenant_context": local.tenant_id,
-        "tenant_mappings": [{
-            "tenant_id": local.tenant_id,
-            "schema_name": local.schema_name,
-            "scopes": local.scopes,
-        }],
+        "tenant_mappings": mappings,
     });
     jsonwebtoken::encode(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
@@ -263,7 +285,17 @@ pub fn resolve_local_context(
     token: &str,
     secret: &str,
 ) -> Result<crate::auth::TenantContext, crate::errors::AuthError> {
-    crate::auth::resolve_tenant_context(token, secret, None)
+    resolve_local_context_for(token, secret, None)
+}
+
+/// [`resolve_local_context`] for a chosen workspace (`x-tenant-id`); it must be
+/// one of the token's mappings, otherwise the request is refused.
+pub fn resolve_local_context_for(
+    token: &str,
+    secret: &str,
+    requested_tenant: Option<&str>,
+) -> Result<crate::auth::TenantContext, crate::errors::AuthError> {
+    crate::auth::resolve_tenant_context(token, secret, requested_tenant)
 }
 
 fn env_token() -> Option<String> {

@@ -45,6 +45,8 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .merge(super::gmail::router())
         .route("/api/v1/local/session", post(local_session))
+        .route("/api/v1/local/session/renew", post(renew_session))
+        .route("/api/v1/local/workspaces", get(list_workspaces))
         .route("/api/v1/local/mcp-session", post(mcp_session))
         .route("/api/v1/local/mcp-access", post(mcp_access))
         .route("/api/v1/local/status", get(local_status))
@@ -122,7 +124,44 @@ async fn local_session(State(state): State<AppState>, headers: HeaderMap) -> Res
             )
         }
     };
-    session_response(local, super::mint_session_token(local, &secret))
+    let workspaces = super::workspaces::list_or_boot(state.registry.as_deref(), local).await;
+    session_response(local, super::mint_session_token_for(local, &secret, &workspaces))
+}
+
+/// `POST /api/v1/local/session/renew` → a fresh token that reaches every
+/// workspace on this computer (call it after creating one). Needs a valid
+/// session token.
+async fn renew_session(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(local) = local_ctx(&state) else {
+        return err(StatusCode::NOT_FOUND, "local mode is not active");
+    };
+    if let Some(r) = require_local_auth(local, &headers) {
+        return r;
+    }
+    let secret = std::env::var(auth::JWT_SIGNING_SECRET_ENV).unwrap_or_default();
+    let workspaces = super::workspaces::list_or_boot(state.registry.as_deref(), local).await;
+    session_response(local, super::mint_session_token_for(local, &secret, &workspaces))
+}
+
+/// `GET /api/v1/local/workspaces` → the workspaces on this computer. Every one
+/// is `storage: "local"`.
+async fn list_workspaces(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(local) = local_ctx(&state) else {
+        return err(StatusCode::NOT_FOUND, "local mode is not active");
+    };
+    if let Some(r) = require_local_auth(local, &headers) {
+        return r;
+    }
+    let workspaces = super::workspaces::list_or_boot(state.registry.as_deref(), local).await;
+    Json(json!({
+        "workspaces": workspaces.iter().map(|w| json!({
+            "tenant_id": w.tenant_id,
+            "label": w.label,
+            "storage": "local",
+        })).collect::<Vec<_>>(),
+        "active_tenant_context": local.tenant_id,
+    }))
+    .into_response()
 }
 
 fn session_response(
@@ -257,20 +296,21 @@ fn ocr_models_available() -> bool {
     }
 }
 
-/// `/auth/tenants` in local mode — the fixed single-tenant mapping the
-/// canonical path would have produced from catalog membership.
-pub fn local_tenants(local: &LocalContext, headers: &HeaderMap) -> Response {
+/// `/auth/tenants` in local mode: every workspace on this computer, from the
+/// catalog, the boot workspace first.
+pub async fn local_tenants(state: &AppState, local: &LocalContext, headers: &HeaderMap) -> Response {
     // Still requires a valid bearer — the endpoint's contract stays honest
     // even though the loopback perimeter is trusted.
     if let Some(r) = require_local_auth(local, headers) {
         return r;
     }
+    let workspaces = super::workspaces::list_or_boot(state.registry.as_deref(), local).await;
     Json(json!({
-        "tenant_mappings": [{
-            "tenant_id": local.tenant_id,
-            "label": local.tenant_label,
-            "scopes": local.scopes,
-        }],
+        "tenant_mappings": workspaces.iter().map(|w| json!({
+            "tenant_id": w.tenant_id,
+            "label": w.label,
+            "scopes": w.scopes,
+        })).collect::<Vec<_>>(),
         "active_tenant_context": local.tenant_id,
     }))
     .into_response()

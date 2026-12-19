@@ -133,8 +133,11 @@ async fn tenant_context(
     // verifier or catalog membership lookup applies.
     if state.local.is_some() {
         let secret = std::env::var(auth::JWT_SIGNING_SECRET_ENV).unwrap_or_default();
-        return crate::local::resolve_local_context(&token, &secret)
-            .map_err(|_| auth_error(AuthError::Unauthorized("invalid or expired token")));
+        let requested = headers
+            .get(auth::TENANT_CONTEXT_HEADER)
+            .and_then(|value| value.to_str().ok());
+        return crate::local::resolve_local_context_for(&token, &secret, requested)
+            .map_err(auth_error);
     }
     // Dev-auth deployments have no external verifier — the canonical
     // resolver falls back to local HS256 verification there (the same

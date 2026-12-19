@@ -182,7 +182,7 @@ async fn canonical_tenants_handler(
     // Local mode: the single seeded tenant's mapping is resolved from the
     // verified local session token — no external verifier exists to consult.
     if let Some(local) = state.local.as_deref() {
-        return local::http::local_tenants(local, &headers);
+        return local::http::local_tenants(&state, local, &headers).await;
     }
     let Some(verifier) = state.auth_verifier.as_ref() else {
         // Dev/test mode: no canonical verifier — the HS256 claims path is the
