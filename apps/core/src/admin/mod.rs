@@ -19,6 +19,7 @@ use serde::de::DeserializeOwned;
 use crate::{db::DbRegistry, AppState};
 
 pub mod audit;
+pub mod billing_interface;
 pub mod auth;
 pub mod credits;
 pub mod crypto;

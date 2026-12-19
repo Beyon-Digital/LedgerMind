@@ -434,7 +434,8 @@ fn app_router_inner(
         .route("/graphql", get(graphql_handler).post(graphql_handler))
         .merge(api::api_router(media_max_bytes))
         .merge(api::v2::v2_router())
-        .merge(admin::router());
+        .merge(admin::router())
+        .merge(admin::billing_interface::router());
     if local.is_some() {
         router = router
             .merge(local::http::router())
