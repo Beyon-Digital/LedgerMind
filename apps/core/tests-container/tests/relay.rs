@@ -190,6 +190,12 @@ async fn relay_meters_limits_and_keeps_no_text() {
         assert_eq!(seen[2]["max_tokens"], 1000);
     }
 
+    // a body over the size cap is refused before anything is parsed or counted
+    let big = json!({"model": "ledgermind-copilot", "messages": [{"role": "user", "content": "x".repeat(1_100_000)}]});
+    let (status, body) = relay(&router, Some(&alice_token), big).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.to_string().contains("too large"), "{body}");
+
     // streaming is not offered (request 5)
     let mut streaming = chat("ledgermind-copilot", "z");
     streaming["stream"] = json!(true);
