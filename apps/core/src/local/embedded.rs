@@ -734,13 +734,20 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
 
     // Copilot LM: explicit provider env wins; else a persisted cloud session;
     // else stay unbound (copilot fields degrade to internal errors).
+    // A sign-in that lapsed while the app was closed is renewed first.
+    if let Some(config) = super::refresh::RefreshConfig::from_env() {
+        super::refresh::refresh_if_due(&data_dir, &config, super::unix_now(), 300).await;
+    }
     let lm_bound = if crate::copilot::lm::bind_from_env_lenient().await {
         true
-    } else if let Some(session) = super::CloudSession::load(&data_dir) {
+    } else if let Some(session) =
+        super::CloudSession::load(&data_dir).filter(|s| !s.expired(super::unix_now()))
+    {
         crate::copilot::lm::configure_lm(&session.lm_settings()).await
     } else {
         false
     };
+    super::refresh::spawn_refresh_loop(data_dir.clone());
     tracing::info!(lm_bound, "local copilot LM binding resolved");
 
     // HC05 — bind the embedded worker's authority BEFORE serving: the

@@ -262,7 +262,7 @@ async function exchangeToken(code: string, verifier: string): Promise<OAuthToken
  * (`POST /api/v1/local/cloud/connect`). The API bearer token is untouched —
  * it stays the local session token. */
 export async function completeCloudConnect(code: string, verifier: string): Promise<void> {
-  const { access_token: token } = await exchangeToken(code, verifier);
+  const { access_token: token, refresh_token, expires_in } = await exchangeToken(code, verifier);
   clearAuthorization();
   const response = await fetch("/api/v1/local/cloud/connect", {
     method: "POST",
@@ -270,7 +270,8 @@ export async function completeCloudConnect(code: string, verifier: string): Prom
       "content-type": "application/json",
       authorization: `Bearer ${readAccessToken() ?? ""}`,
     },
-    body: JSON.stringify({ token }),
+    // The local runtime renews the sign-in itself, so it needs both.
+    body: JSON.stringify({ token, refresh_token, expires_in }),
   });
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as { error?: { message?: string } };
@@ -308,7 +309,7 @@ export interface LocalStatus {
   port?: number;
   data_dir?: string;
   tenant?: { id?: string; label?: string };
-  cloud?: { connected?: boolean; model?: string };
+  cloud?: { connected?: boolean; expired?: boolean; model?: string };
   auth_configured?: boolean;
   ocr?: { models_bundled?: boolean };
   media_root?: string;

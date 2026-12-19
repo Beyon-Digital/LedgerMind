@@ -1,4 +1,5 @@
 import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -14,6 +15,7 @@ vi.mock("../../lib/auth", () => ({
   localStatus: vi.fn(async () => ({ cloud: { connected: false } })),
 }));
 
+import { beginCloudConnect, localStatus } from "../../lib/auth";
 import { AiModelCard } from "./AiModelCard";
 
 afterEach(cleanup);
@@ -35,5 +37,13 @@ describe("the AI model card on this computer", () => {
     expect(notice).toHaveTextContent(/what you ask Copilot/i);
     expect(notice).toHaveTextContent(/parts of your books it reads to answer you/i);
     expect(notice).toHaveTextContent(/sent to our servers/i);
+  });
+
+  it("asks the person to sign in again when the sign-in lapsed and could not be renewed", async () => {
+    vi.mocked(localStatus).mockResolvedValueOnce({ cloud: { connected: false, expired: true } });
+    mount();
+    expect(await screen.findByText(/your sign-in expired/i)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+    expect(beginCloudConnect).toHaveBeenCalled();
   });
 });

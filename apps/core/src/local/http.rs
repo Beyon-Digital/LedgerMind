@@ -258,6 +258,7 @@ async fn local_status(State(state): State<AppState>, headers: HeaderMap) -> Resp
         },
         "cloud": {
             "connected": local.cloud_connected(),
+            "expired": local.cloud_expired(),
             "provider": cloud_provider_label(local),
             "model": CloudSession::load(&local.data_dir).map(|s| s.model()),
             "auth_configured": auth_login_configured(),
@@ -320,7 +321,7 @@ pub async fn local_tenants(state: &AppState, local: &LocalContext, headers: &Hea
 /// call — confine it to https origins (plain http only for loopback, for local
 /// inference gateways) so a caller-supplied endpoint cannot redirect
 /// credentials to arbitrary/internal hosts.
-fn allowed_base_url(url: &str) -> bool {
+pub(super) fn allowed_base_url(url: &str) -> bool {
     let (scheme, rest) = match url.split_once("://") {
         Some(pair) => pair,
         None => return false,
@@ -400,6 +401,12 @@ struct CloudConnectBody {
     /// The model reads images.
     #[serde(default)]
     vision: Option<bool>,
+    /// From the sign-in token response: lets core renew the token itself.
+    #[serde(default)]
+    refresh_token: Option<String>,
+    /// Seconds the access token lives, from the sign-in token response.
+    #[serde(default)]
+    expires_in: Option<i64>,
 }
 
 /// `POST /api/v1/local/cloud/connect` — persist + live-rebind the LM.
@@ -438,6 +445,10 @@ async fn cloud_connect(
             );
         }
     }
+    let refresh_token = body
+        .refresh_token
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
     let session = CloudSession {
         token: body.token.trim().to_string(),
         base_url,
@@ -446,6 +457,12 @@ async fn cloud_connect(
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty()),
         vision: body.vision,
+        expires_at: super::refresh::expiry_for(
+            super::unix_now(),
+            body.expires_in,
+            refresh_token.is_some(),
+        ),
+        refresh_token,
     };
     if let Err(e) = session.save(&local.data_dir) {
         return err(
