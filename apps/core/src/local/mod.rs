@@ -60,6 +60,9 @@ pub const DEFAULT_PORT: u16 = 8480;
 /// Cloud-LM env overrides — the hosted provider reads these first, then the
 /// persisted `cloud-session.json` (see [`crate::copilot::lm`]).
 pub const CLOUD_BASE_URL_ENV: &str = "LEDGERMIND_CLOUD_LM_BASE_URL";
+/// Where a signed-in local workspace sends AI calls: the hosted, metered relay
+/// (`copilot::relay`). Override with [`CLOUD_BASE_URL_ENV`] for another host.
+pub const DEFAULT_CLOUD_BASE_URL: &str = "https://api.ledgerminds.site/api/v2/relay";
 pub const CLOUD_MODEL_ENV: &str = "LEDGERMIND_CLOUD_MODEL";
 pub const CLOUD_TOKEN_ENV: &str = "LEDGERMIND_CLOUD_TOKEN";
 
@@ -391,7 +394,7 @@ impl CloudSession {
             .or_else(|| std::env::var(CLOUD_BASE_URL_ENV).ok())
             .map(|v| v.trim().trim_end_matches('/').to_string())
             .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| "https://api.ledgermind.app/v1".to_string())
+            .unwrap_or_else(|| DEFAULT_CLOUD_BASE_URL.to_string())
     }
 
     /// Effective model slug — explicit value, env, or the cloud default.
@@ -474,6 +477,15 @@ mod tests {
         CloudSession::clear(&dir);
         assert!(CloudSession::load(&dir).is_none());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn default_cloud_endpoint_is_the_hosted_relay_over_https() {
+        // The hosted client appends `/chat/completions` to this base.
+        assert_eq!(
+            DEFAULT_CLOUD_BASE_URL,
+            "https://api.ledgerminds.site/api/v2/relay"
+        );
     }
 
     fn context(tenant_id: &str) -> LocalContext {
