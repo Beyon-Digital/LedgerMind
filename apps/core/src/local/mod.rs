@@ -244,12 +244,16 @@ pub fn mint_session_token(
     local: &LocalContext,
     secret: &str,
 ) -> Result<String, jsonwebtoken::errors::Error> {
-    mint_session_token_for(local, secret, &[workspaces::LocalWorkspace {
-        tenant_id: local.tenant_id.clone(),
-        schema_name: local.schema_name.clone(),
-        label: local.tenant_label.clone(),
-        scopes: local.scopes.clone(),
-    }])
+    mint_session_token_for(
+        local,
+        secret,
+        &[workspaces::LocalWorkspace {
+            tenant_id: local.tenant_id.clone(),
+            schema_name: local.schema_name.clone(),
+            label: local.tenant_label.clone(),
+            scopes: local.scopes.clone(),
+        }],
+    )
 }
 
 /// A session token that reaches every one of `workspaces`; the boot workspace
@@ -550,7 +554,10 @@ mod tests {
         save(Some(unix_now() - 1));
         assert!(!ctx.cloud_connected(), "must not say connected");
         assert!(ctx.cloud_expired());
-        assert!(run_lm_settings(&dir).is_none(), "an expired token serves no run");
+        assert!(
+            run_lm_settings(&dir).is_none(),
+            "an expired token serves no run"
+        );
 
         save(None);
         assert!(ctx.cloud_connected() && !ctx.cloud_expired());

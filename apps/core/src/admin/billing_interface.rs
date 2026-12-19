@@ -329,5 +329,8 @@ pub async fn has_entitlement(
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v2/billing/credit-grants", post(credit_grant))
-        .route("/api/v2/billing/entitlements/{account_id}", put(set_entitlement))
+        .route(
+            "/api/v2/billing/entitlements/{account_id}",
+            put(set_entitlement),
+        )
 }

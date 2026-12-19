@@ -71,7 +71,11 @@ pub fn expiry_for(now: i64, expires_in: Option<i64>, has_refresh_token: bool) ->
     if expires_in.is_none() && !has_refresh_token {
         return None;
     }
-    Some(now + expires_in.unwrap_or(DEFAULT_LIFETIME_SECS).clamp(60, MAX_LIFETIME_SECS))
+    Some(
+        now + expires_in
+            .unwrap_or(DEFAULT_LIFETIME_SECS)
+            .clamp(60, MAX_LIFETIME_SECS),
+    )
 }
 
 /// Renew the stored session when its token expires within `lead_secs`.
@@ -322,7 +326,10 @@ mod tests {
 
         assert_eq!(outcome, RefreshOutcome::SignedOut);
         let session = CloudSession::load(&dir).unwrap();
-        assert!(session.refresh_token.is_none(), "a dead refresh token is dropped");
+        assert!(
+            session.refresh_token.is_none(),
+            "a dead refresh token is dropped"
+        );
         assert!(session.expired(NOW + 31), "the app must not say connected");
         // Asking again does not hammer the issuer.
         assert_eq!(

@@ -33,7 +33,10 @@ impl LocalWorkspace {
 
 /// Every workspace on this computer: the boot workspace, then the person's
 /// others in the order they were created.
-pub async fn list(registry: &DbRegistry, local: &LocalContext) -> Result<Vec<LocalWorkspace>, DbErr> {
+pub async fn list(
+    registry: &DbRegistry,
+    local: &LocalContext,
+) -> Result<Vec<LocalWorkspace>, DbErr> {
     let mut all = vec![LocalWorkspace::boot(local)];
     let Ok(user) = Uuid::parse_str(&local.user_id) else {
         return Ok(all);
@@ -62,7 +65,10 @@ pub async fn list(registry: &DbRegistry, local: &LocalContext) -> Result<Vec<Loc
 }
 
 /// [`list`], or just the boot workspace when the catalog cannot answer.
-pub async fn list_or_boot(registry: Option<&DbRegistry>, local: &LocalContext) -> Vec<LocalWorkspace> {
+pub async fn list_or_boot(
+    registry: Option<&DbRegistry>,
+    local: &LocalContext,
+) -> Vec<LocalWorkspace> {
     let Some(registry) = registry else {
         return vec![LocalWorkspace::boot(local)];
     };

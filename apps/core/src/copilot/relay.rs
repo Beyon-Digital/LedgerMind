@@ -67,7 +67,9 @@ pub(crate) enum RelayError {
 impl IntoResponse for RelayError {
     fn into_response(self) -> Response {
         let (status, code, message) = match self {
-            RelayError::Unauthorized(m) => (StatusCode::UNAUTHORIZED, "unauthenticated", m.to_string()),
+            RelayError::Unauthorized(m) => {
+                (StatusCode::UNAUTHORIZED, "unauthenticated", m.to_string())
+            }
             RelayError::Forbidden(m) => (StatusCode::FORBIDDEN, "forbidden", m.to_string()),
             RelayError::Invalid(m) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_request", m),
             RelayError::InsufficientCredits => (
@@ -75,7 +77,9 @@ impl IntoResponse for RelayError {
                 "insufficient_credits",
                 metering::INSUFFICIENT_MESSAGE.to_string(),
             ),
-            RelayError::TooMany(m) => (StatusCode::TOO_MANY_REQUESTS, "rate_limited", m.to_string()),
+            RelayError::TooMany(m) => {
+                (StatusCode::TOO_MANY_REQUESTS, "rate_limited", m.to_string())
+            }
             RelayError::Unconfigured => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "relay_unconfigured",
@@ -233,7 +237,9 @@ pub(crate) async fn authenticate(
     headers: &HeaderMap,
 ) -> Result<Uuid, RelayError> {
     if state.local.is_some() {
-        return Err(RelayError::Forbidden("the relay runs on the hosted service"));
+        return Err(RelayError::Forbidden(
+            "the relay runs on the hosted service",
+        ));
     }
     let token = bearer(headers).ok_or(RelayError::Unauthorized("missing bearer token"))?;
     let registry = state.registry.as_ref().ok_or(RelayError::Internal)?;
@@ -250,7 +256,9 @@ pub(crate) async fn authenticate(
             .map_err(auth_error);
     }
     if std::env::var("CORE_DEV_AUTH").as_deref() != Ok("1") {
-        return Err(RelayError::Forbidden("the relay requires canonical authentication"));
+        return Err(RelayError::Forbidden(
+            "the relay requires canonical authentication",
+        ));
     }
     let secret = env_text(auth::JWT_SIGNING_SECRET_ENV).ok_or(RelayError::Internal)?;
     let claims = auth::resolve_claims_payload(&token, &secret).map_err(auth_error)?;
@@ -334,7 +342,9 @@ async fn chat_completions(
         .filter(Value::is_object)
         .ok_or_else(|| RelayError::Invalid("the body must be a JSON object".to_string()))?;
     if body.get("stream").and_then(Value::as_bool) == Some(true) {
-        return Err(RelayError::Invalid("streaming is not supported".to_string()));
+        return Err(RelayError::Invalid(
+            "streaming is not supported".to_string(),
+        ));
     }
     let model = body
         .get("model")

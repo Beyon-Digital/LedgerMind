@@ -482,7 +482,8 @@ pub async fn ensure_account(
     registry: &crate::db::DbRegistry,
     subject: &str,
 ) -> Result<Uuid, AuthError> {
-    let user_id = Uuid::parse_str(subject.trim()).map_err(|_| unauthorized("Malformed token claims"))?;
+    let user_id =
+        Uuid::parse_str(subject.trim()).map_err(|_| unauthorized("Malformed token claims"))?;
     registry
         .catalog
         .execute(Statement::from_sql_and_values(

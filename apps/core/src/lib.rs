@@ -5,9 +5,9 @@
 
 pub mod accounting;
 pub mod admin;
-mod billing_link;
 pub mod api;
 pub mod auth;
+mod billing_link;
 pub mod config;
 pub mod copilot;
 pub mod db;

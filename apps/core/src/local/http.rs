@@ -125,7 +125,10 @@ async fn local_session(State(state): State<AppState>, headers: HeaderMap) -> Res
         }
     };
     let workspaces = super::workspaces::list_or_boot(state.registry.as_deref(), local).await;
-    session_response(local, super::mint_session_token_for(local, &secret, &workspaces))
+    session_response(
+        local,
+        super::mint_session_token_for(local, &secret, &workspaces),
+    )
 }
 
 /// `POST /api/v1/local/session/renew` → a fresh token that reaches every
@@ -140,7 +143,10 @@ async fn renew_session(State(state): State<AppState>, headers: HeaderMap) -> Res
     }
     let secret = std::env::var(auth::JWT_SIGNING_SECRET_ENV).unwrap_or_default();
     let workspaces = super::workspaces::list_or_boot(state.registry.as_deref(), local).await;
-    session_response(local, super::mint_session_token_for(local, &secret, &workspaces))
+    session_response(
+        local,
+        super::mint_session_token_for(local, &secret, &workspaces),
+    )
 }
 
 /// `GET /api/v1/local/workspaces` → the workspaces on this computer. Every one
@@ -299,7 +305,11 @@ fn ocr_models_available() -> bool {
 
 /// `/auth/tenants` in local mode: every workspace on this computer, from the
 /// catalog, the boot workspace first.
-pub async fn local_tenants(state: &AppState, local: &LocalContext, headers: &HeaderMap) -> Response {
+pub async fn local_tenants(
+    state: &AppState,
+    local: &LocalContext,
+    headers: &HeaderMap,
+) -> Response {
     // Still requires a valid bearer — the endpoint's contract stays honest
     // even though the loopback perimeter is trusted.
     if let Some(r) = require_local_auth(local, headers) {
