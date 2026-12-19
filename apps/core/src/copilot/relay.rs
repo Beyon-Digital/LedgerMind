@@ -327,6 +327,50 @@ fn clamp_max_tokens(body: &mut Value, ceiling: u64) {
     }
 }
 
+/// The largest request the relay reads. A chat request carries text, not
+/// files; anything bigger is refused before it is parsed.
+const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+
+/// A request that passed the shape checks.
+struct ChatRequest {
+    model: String,
+    /// The whole request, `model` included, for `upstream_body`.
+    body: Value,
+}
+
+#[derive(serde::Deserialize)]
+struct RequestHead {
+    model: String,
+    #[serde(default)]
+    stream: Option<bool>,
+    #[serde(flatten)]
+    rest: serde_json::Map<String, Value>,
+}
+
+/// Check the size and shape of a request before anything else reads it.
+fn parse_request(raw: &[u8]) -> Result<ChatRequest, RelayError> {
+    if raw.len() > MAX_REQUEST_BYTES {
+        return Err(RelayError::Invalid("the request is too large".to_string()));
+    }
+    let value: Value = serde_json::from_slice(raw)
+        .ok()
+        .filter(Value::is_object)
+        .ok_or_else(|| RelayError::Invalid("the body must be a JSON object".to_string()))?;
+    let head: RequestHead = serde_json::from_value(value)
+        .map_err(|_| RelayError::Invalid("model is required".to_string()))?;
+    if head.stream == Some(true) {
+        return Err(RelayError::Invalid(
+            "streaming is not supported".to_string(),
+        ));
+    }
+    let mut body = head.rest;
+    body.insert("model".to_string(), Value::String(head.model.clone()));
+    Ok(ChatRequest {
+        model: head.model,
+        body: Value::Object(body),
+    })
+}
+
 async fn chat_completions(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -337,20 +381,9 @@ async fn chat_completions(
     let _slot = admit(user, config.rate_per_min, config.concurrency)?;
     let registry = state.registry.as_ref().ok_or(RelayError::Internal)?;
 
-    let body: Value = serde_json::from_slice(&raw)
-        .ok()
-        .filter(Value::is_object)
-        .ok_or_else(|| RelayError::Invalid("the body must be a JSON object".to_string()))?;
-    if body.get("stream").and_then(Value::as_bool) == Some(true) {
-        return Err(RelayError::Invalid(
-            "streaming is not supported".to_string(),
-        ));
-    }
-    let model = body
-        .get("model")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .ok_or_else(|| RelayError::Invalid("model is required".to_string()))?;
+    let request = parse_request(&raw)?;
+    let model = request.model;
+    let body = request.body;
     if !config.allowlist.contains(&model) {
         return Err(RelayError::Invalid("model is not available".to_string()));
     }
@@ -412,4 +445,41 @@ async fn chat_completions(
 
 pub fn relay_router() -> Router<AppState> {
     Router::new().route("/api/v2/relay/chat/completions", post(chat_completions))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn invalid(raw: &[u8]) -> String {
+        match parse_request(raw) {
+            Err(RelayError::Invalid(message)) => message,
+            Ok(_) => panic!("accepted a bad request"),
+            Err(_) => panic!("wrong error kind"),
+        }
+    }
+
+    #[test]
+    fn a_well_formed_request_keeps_its_fields() {
+        let request = parse_request(br#"{"model":"m","messages":[],"temperature":0.2}"#).unwrap();
+        assert_eq!(request.model, "m");
+        assert_eq!(request.body["messages"], json!([]));
+        assert_eq!(request.body["temperature"], json!(0.2));
+    }
+
+    #[test]
+    fn an_oversized_body_is_refused_before_it_is_parsed() {
+        let padding = "x".repeat(MAX_REQUEST_BYTES);
+        let raw = format!(r#"{{"model":"m","messages":[{{"content":"{padding}"}}]}}"#);
+        assert!(invalid(raw.as_bytes()).contains("too large"));
+    }
+
+    #[test]
+    fn bad_shapes_are_refused_with_a_reason() {
+        assert!(invalid(b"[1,2]").contains("JSON object"));
+        assert!(invalid(b"not json").contains("JSON object"));
+        assert!(invalid(br#"{"messages":[]}"#).contains("model is required"));
+        assert!(invalid(br#"{"model":7}"#).contains("model is required"));
+        assert!(invalid(br#"{"model":"m","stream":true}"#).contains("streaming"));
+    }
 }
