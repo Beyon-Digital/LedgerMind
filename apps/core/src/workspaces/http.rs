@@ -146,6 +146,22 @@ async fn tenant_context(
         .map_err(auth_error)
 }
 
+/// The entitlement a hosted (Cloud) workspace needs where the deployment asks
+/// for one. Off by default so self-hosted installs are never gated;
+/// `CLOUD_WORKSPACES_REQUIRE_ENTITLEMENT=on` turns it on.
+const CLOUD_ENTITLEMENT: &str = "cloud_workspace";
+
+fn cloud_entitlement_required() -> bool {
+    matches!(
+        std::env::var("CLOUD_WORKSPACES_REQUIRE_ENTITLEMENT")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
 async fn create_workspace(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -175,6 +191,25 @@ async fn create_workspace(
             "Idempotency-Key header is required",
         ));
     };
+    if cloud_entitlement_required() {
+        match crate::admin::billing_interface::has_entitlement(registry, owner, CLOUD_ENTITLEMENT)
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                return (
+                    StatusCode::PAYMENT_REQUIRED,
+                    Json(serde_json::json!({ "error": {
+                        "code": "ENTITLEMENT_REQUIRED",
+                        "message": "Cloud workspaces need a team plan.",
+                        "entitlement": CLOUD_ENTITLEMENT,
+                    } })),
+                )
+                    .into_response()
+            }
+            Err(_) => return error(WorkspaceError::Storage),
+        }
+    }
     match super::provision(registry, owner, &issuer, key, request).await {
         Ok(workspace) => (StatusCode::CREATED, Json(workspace)).into_response(),
         Err(error_value) => error(error_value),

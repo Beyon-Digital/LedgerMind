@@ -51,13 +51,15 @@ const DEFAULT_PROVIDER: &str = "relay";
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug)]
-enum RelayError {
+pub(crate) enum RelayError {
     Unauthorized(&'static str),
     Forbidden(&'static str),
     Invalid(String),
     InsufficientCredits,
     TooMany(&'static str),
     Unconfigured,
+    /// No billing service is configured (the buy-credits link).
+    BillingUnavailable,
     Upstream,
     Internal,
 }
@@ -78,6 +80,11 @@ impl IntoResponse for RelayError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "relay_unconfigured",
                 "The AI relay is not configured.".to_string(),
+            ),
+            RelayError::BillingUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "billing_unavailable",
+                "Buying credits is not available right now.".to_string(),
             ),
             RelayError::Upstream => (
                 StatusCode::BAD_GATEWAY,
@@ -221,7 +228,10 @@ fn auth_error(error: AuthError) -> RelayError {
 }
 
 /// The account (user id) behind the bearer token.
-async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Uuid, RelayError> {
+pub(crate) async fn authenticate(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Uuid, RelayError> {
     if state.local.is_some() {
         return Err(RelayError::Forbidden("the relay runs on the hosted service"));
     }

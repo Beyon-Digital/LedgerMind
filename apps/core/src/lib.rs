@@ -5,6 +5,7 @@
 
 pub mod accounting;
 pub mod admin;
+mod billing_link;
 pub mod api;
 pub mod auth;
 pub mod config;
@@ -447,7 +448,8 @@ fn app_router_inner(
         .merge(api::v2::v2_router())
         .merge(admin::router())
         .merge(admin::billing_interface::router())
-        .merge(copilot::relay::relay_router());
+        .merge(copilot::relay::relay_router())
+        .merge(billing_link::router());
     if local.is_some() {
         router = router
             .merge(local::http::router())
