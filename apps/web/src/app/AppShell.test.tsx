@@ -199,6 +199,16 @@ describe("the shell header", () => {
     expect(screen.getByRole("button", { name: /Search pages and chats/ })).toHaveFocus();
   });
 
+  it("shows the Copilot shortcut beside its label on a wide screen, not on a phone", () => {
+    shell(1280);
+    expect(copilotControl()).toHaveTextContent(/Copilot\s*Ctrl\+J/);
+    expect(copilotControl()).toHaveAccessibleName("Copilot");
+    cleanup();
+    shell(390);
+    const phone = within(header()).queryByRole("button", { name: "Copilot" });
+    if (phone) expect(phone).not.toHaveTextContent(/Ctrl\+J/);
+  });
+
   it("labels the first destination Home", () => {
     shell(1280);
     expect(screen.getByRole("link", { name: "Home" })).toHaveAttribute("href", "/app/home");

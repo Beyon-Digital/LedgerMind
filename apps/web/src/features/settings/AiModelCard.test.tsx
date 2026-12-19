@@ -31,8 +31,8 @@ describe("the AI model card on this computer", () => {
   it("says the books stay here and only the Copilot text goes to LedgerMind's servers", async () => {
     mount();
     expect(await screen.findByRole("button", { name: "Sign in for LedgerMind AI" })).toBeVisible();
-    expect(
-      screen.getByText(/books stay on this computer/i, { exact: false }),
-    ).toHaveTextContent(/text of what you ask Copilot is sent to our servers/i);
+    expect(screen.getByText(/books stay on this computer/i, { exact: false })).toHaveTextContent(
+      /text of what you ask Copilot is sent to our servers/i,
+    );
   });
 });

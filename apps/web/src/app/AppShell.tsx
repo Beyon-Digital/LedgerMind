@@ -131,6 +131,11 @@ function DesktopWorkspaces({ onChoose }: { onChoose: () => void }): React.JSX.El
   );
 }
 
+/** The Copilot shortcut as this computer writes it. */
+function shortcutHint(): string {
+  return /mac|iphone|ipad/i.test(globalThis.navigator?.platform ?? "") ? "⌘J" : "Ctrl+J";
+}
+
 export function AppShell({ children }: { children: React.ReactNode }): React.JSX.Element {
   return (
     <CopilotContextProvider>
@@ -475,6 +480,11 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
               >
                 <MessageSquare />
                 <span className={compact ? "lm-sr-only" : undefined}>Copilot</span>
+                {compact ? null : (
+                  <kbd aria-hidden="true" className="font-sans text-xs text-text-3">
+                    {shortcutHint()}
+                  </kbd>
+                )}
               </Button>
             ) : null}
             <NotificationsBell />
