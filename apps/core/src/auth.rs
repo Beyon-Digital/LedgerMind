@@ -474,6 +474,35 @@ pub fn external_verifier_from_env() -> Result<Option<Arc<ExternalVerifier>>, Str
 /// still owned by LedgerMind's catalog: the canonical subject must be a UUID,
 /// must have a catalog assignment, and effective scopes are the intersection of
 /// the assignment and the scopes granted by the canonical token.
+/// First sign-in: make sure the person behind a canonical token has a catalog
+/// account (a `users` row, as workspace provisioning also creates) and a credit
+/// account with the signup grant. Idempotent: later sign-ins change nothing and
+/// the grant is written once. Returns the account (user) id.
+pub async fn ensure_account(
+    registry: &crate::db::DbRegistry,
+    subject: &str,
+) -> Result<Uuid, AuthError> {
+    let user_id =
+        Uuid::parse_str(subject.trim()).map_err(|_| unauthorized("Malformed token claims"))?;
+    registry
+        .catalog
+        .execute(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "INSERT INTO global_catalog.users (id,email,password_hash,first_name,last_name) \
+             VALUES ($1::uuid,$2,'!external-auth','','') ON CONFLICT (id) DO NOTHING",
+            vec![
+                user_id.to_string().into(),
+                format!("{user_id}@external.invalid").into(),
+            ],
+        ))
+        .await
+        .map_err(|_| AuthError::ServerMisconfiguration("account lookup unavailable"))?;
+    crate::copilot::metering::ensure_account(registry, user_id)
+        .await
+        .map_err(|_| AuthError::ServerMisconfiguration("credit account unavailable"))?;
+    Ok(user_id)
+}
+
 pub async fn resolve_external_tenant_context(
     verifier: &ExternalVerifier,
     registry: &crate::db::DbRegistry,

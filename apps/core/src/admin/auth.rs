@@ -76,7 +76,7 @@ pub struct AdminPrincipal {
 
 /// Map a denylist outcome onto the admin envelope: revoked → 401, lookup
 /// failure → 500 (the request is rejected either way).
-fn revocation_error(error: AuthError) -> AdminError {
+pub(crate) fn revocation_error(error: AuthError) -> AdminError {
     match error {
         AuthError::Unauthorized(detail) => AdminError::Unauthenticated(detail),
         AuthError::Forbidden(detail) => AdminError::Forbidden(detail),
@@ -118,7 +118,7 @@ pub fn claim_scopes(claims: &Value) -> Vec<String> {
     scopes
 }
 
-fn bearer(parts: &Parts) -> Option<String> {
+pub(crate) fn bearer(parts: &Parts) -> Option<String> {
     parts
         .headers
         .get(axum::http::header::AUTHORIZATION)?
@@ -130,7 +130,7 @@ fn bearer(parts: &Parts) -> Option<String> {
         .map(str::to_string)
 }
 
-fn dev_auth_enabled() -> bool {
+pub(crate) fn dev_auth_enabled() -> bool {
     std::env::var("CORE_DEV_AUTH").as_deref() == Ok("1")
 }
 

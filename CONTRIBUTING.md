@@ -143,3 +143,12 @@ controller.
 - Architecture: `docs/prd.md`; UI rules: `docs/ui-spec.md`; CI: `docs/rust-ci.md`.
 - Security reports: see `SECURITY.md` (proposed: `oss/security-policy.md`) —
   do not open public issues for vulnerabilities.
+
+## Public repository hygiene
+
+This repository is public. Before opening a pull request, run
+`scripts/public-hygiene-check.sh origin/main`. It blocks payments or billing
+code, environment files, keys and tokens, private-key blocks, internal
+`beyondigital.in` hosts (the auth issuer is allowed) and personal addresses.
+Deployment parameters and secrets belong in the private infrastructure
+repository or the cloud secret store, never here.

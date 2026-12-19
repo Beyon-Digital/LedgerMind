@@ -57,6 +57,7 @@ export function AiModelCard(): React.JSX.Element | null {
   });
   if (!local) return null;
   const connected = !!status.data?.cloud?.connected;
+  const expired = !connected && !!status.data?.cloud?.expired;
 
   const change = async (work: () => Promise<void>) => {
     if (busy) return false;
@@ -124,8 +125,17 @@ export function AiModelCard(): React.JSX.Element | null {
             />
             <div className="flex min-w-0 flex-col gap-1">
               <span className="text-base font-medium text-text">
-                {connected ? "AI model connected" : "No AI model"}
+                {connected
+                  ? "AI model connected"
+                  : expired
+                    ? "Your sign-in expired"
+                    : "No AI model"}
               </span>
+              {expired ? (
+                <span className="text-sm text-text-2">
+                  Copilot is paused until you sign in again. Your books are untouched.
+                </span>
+              ) : null}
               {connected ? (
                 <span className="break-words text-sm text-text-2">
                   {status.data?.cloud?.model || "Connected provider"}
@@ -185,10 +195,17 @@ export function AiModelCard(): React.JSX.Element | null {
                 </Button>
                 {authConfigured() ? (
                   <Button disabled={busy} onClick={() => void change(beginCloudConnect)}>
-                    Sign in for LedgerMind AI
+                    {expired ? "Sign in again" : "Sign in for LedgerMind AI"}
                   </Button>
                 ) : null}
               </div>
+              {authConfigured() ? (
+                <p className="text-sm text-text-2">
+                  Your books stay on this computer. When you sign in for LedgerMind AI, what you ask
+                  Copilot, and the parts of your books it reads to answer you, are sent to our
+                  servers.
+                </p>
+              ) : null}
             </form>
           )}
         </>

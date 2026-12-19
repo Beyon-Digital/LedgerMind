@@ -2,6 +2,7 @@
 //! ledger rows. An empty balance that is enforced shows an alert icon and says
 //! so in words, never colour alone.
 
+import { useState } from "react";
 import { CircleAlert, Coins } from "@finops/ui/icons";
 import { formatAmount } from "@finops/ui/ai-elements";
 import {
@@ -13,12 +14,51 @@ import {
   Skeleton,
 } from "@finops/ui/primitives";
 
+import { copilotApi } from "../../lib/copilot-api";
 import { useAiCredits } from "../../lib/copilot-hooks";
+import { isLocalRuntime } from "../../lib/runtime-config";
 import { queryError, shortDate } from "../../lib/ui-hooks";
 import { ledgerLabel, OUT_OF_CREDITS_TEXT, shortCredits, signedCredits } from "./creditWords";
 
 /** Rows the popover lists. */
 const ROWS = 10;
+
+/** The product key the billing service sells credits under. */
+const CREDITS_PRODUCT = "credits";
+
+const BUY_UNAVAILABLE_TEXT = "Buying credits is not available right now.";
+
+/** Ask the hosted service for the checkout link and open it. Credits are bought
+ * on the hosted service, so this is not offered on a local runtime. */
+function BuyCredits(): React.JSX.Element | null {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  if (isLocalRuntime()) return null;
+  const buy = async () => {
+    setBusy(true);
+    setFailed(false);
+    try {
+      const { url } = await copilotApi.checkoutLink(CREDITS_PRODUCT, {});
+      window.open(url, "_blank", "noopener,noreferrer");
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex flex-col gap-2 px-4 pb-4">
+      <Button size="compact" disabled={busy} onClick={() => void buy()}>
+        Buy credits
+      </Button>
+      {failed ? (
+        <p role="alert" className="text-sm text-text-2">
+          {BUY_UNAVAILABLE_TEXT}
+        </p>
+      ) : null}
+    </div>
+  );
+}
 
 export function CreditsIndicator(): React.JSX.Element {
   const credits = useAiCredits();
@@ -69,6 +109,7 @@ export function CreditsIndicator(): React.JSX.Element {
                 </p>
               ) : null}
             </div>
+            <BuyCredits />
             <div className="max-h-list overflow-y-auto border-t border-border">
               {data.recent.length === 0 ? (
                 <p className="p-4 text-sm text-text-2">No activity yet.</p>

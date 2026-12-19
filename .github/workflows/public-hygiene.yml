@@ -1,0 +1,21 @@
+name: Public repository hygiene
+
+# This repository is public. Block payments code, keys, environment files and
+# internal addresses before they can merge. See CONTRIBUTING.md.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the pull request's diff
+        run: bash scripts/public-hygiene-check.sh "origin/${{ github.base_ref }}"

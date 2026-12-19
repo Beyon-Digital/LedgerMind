@@ -71,6 +71,8 @@ pub const PURPOSE_RECONCILE: &str = "reconcile";
 pub const PURPOSE_COPILOT_CHAT: &str = "copilot_chat";
 pub const PURPOSE_EVAL: &str = "eval";
 pub const PURPOSE_DOCUMENT: &str = "document";
+/// A call made through the hosted AI relay (`copilot::relay`).
+pub const PURPOSE_RELAY: &str = "relay";
 
 /// `AI_CREDITS_ENFORCE`: `off|0|false|no` disables the out-of-credits refusal.
 pub const ENFORCE_ENV: &str = "AI_CREDITS_ENFORCE";

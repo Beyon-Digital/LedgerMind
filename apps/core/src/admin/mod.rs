@@ -20,6 +20,7 @@ use crate::{db::DbRegistry, AppState};
 
 pub mod audit;
 pub mod auth;
+pub mod billing_interface;
 pub mod credits;
 pub mod crypto;
 pub mod discovery;

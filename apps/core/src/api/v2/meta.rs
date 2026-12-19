@@ -368,6 +368,15 @@ async fn provision_company(
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
+    // A hosted company is a Cloud workspace: same entitlement gate as
+    // `POST /auth/workspaces`. A local runtime is never gated.
+    if state.local.is_none() {
+        if let Some(refusal) =
+            crate::workspaces::http::require_cloud_entitlement(&registry, user_id).await
+        {
+            return refusal;
+        }
+    }
     let (key, payload) = match wire::envelope_body(&body) {
         Ok(v) => v,
         Err(e) => return e.into_response(),

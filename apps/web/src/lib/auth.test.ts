@@ -158,6 +158,28 @@ describe("secure sign-in completion", () => {
     );
   });
 
+  it("hands the refresh token and lifetime to the local runtime so it can renew the sign-in", async () => {
+    callback();
+    localStorage.setItem("ledgermind.access_token", "local-session");
+    sessionStorage.setItem("ledgermind.auth_intent", "cloud");
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({ access_token: "cloud-token", refresh_token: "r1", expires_in: 900 }),
+      )
+      .mockResolvedValueOnce(Response.json({ connected: true }));
+    vi.stubGlobal("fetch", fetcher);
+    const auth = await import("./auth");
+    await auth.finishAuthCallback();
+    expect(fetcher).toHaveBeenNthCalledWith(
+      2,
+      "/api/v1/local/cloud/connect",
+      expect.objectContaining({
+        body: JSON.stringify({ token: "cloud-token", refresh_token: "r1", expires_in: 900 }),
+      }),
+    );
+  });
+
   it("explains provider cancellation and clears authorization secrets", async () => {
     callback("error=access_denied&state=expected");
     const fetcher = vi.fn();

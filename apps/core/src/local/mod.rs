@@ -24,6 +24,8 @@ pub mod books;
 pub mod gmail;
 pub mod http;
 pub mod launch;
+pub mod refresh;
+pub mod workspaces;
 
 #[cfg(feature = "local")]
 pub mod embedded;
@@ -59,6 +61,9 @@ pub const DEFAULT_PORT: u16 = 8480;
 /// Cloud-LM env overrides — the hosted provider reads these first, then the
 /// persisted `cloud-session.json` (see [`crate::copilot::lm`]).
 pub const CLOUD_BASE_URL_ENV: &str = "LEDGERMIND_CLOUD_LM_BASE_URL";
+/// Where a signed-in local workspace sends AI calls: the hosted, metered relay
+/// (`copilot::relay`). Override with [`CLOUD_BASE_URL_ENV`] for another host.
+pub const DEFAULT_CLOUD_BASE_URL: &str = "https://api.ledgerminds.site/api/v2/relay";
 pub const CLOUD_MODEL_ENV: &str = "LEDGERMIND_CLOUD_MODEL";
 pub const CLOUD_TOKEN_ENV: &str = "LEDGERMIND_CLOUD_TOKEN";
 
@@ -144,7 +149,15 @@ impl LocalContext {
     /// `true` when a cloud session (file or env token) is present — status
     /// reporting only; the LM binding is established at boot/connect.
     pub fn cloud_connected(&self) -> bool {
-        env_token().is_some() || self.cloud_session_path().exists()
+        env_token().is_some()
+            || CloudSession::load(&self.data_dir).is_some_and(|s| !s.expired(unix_now()))
+    }
+
+    /// The person signed in once but the token lapsed and could not be
+    /// renewed: the app asks them to sign in again.
+    pub fn cloud_expired(&self) -> bool {
+        env_token().is_none()
+            && CloudSession::load(&self.data_dir).is_some_and(|s| s.expired(unix_now()))
     }
 
     pub fn cloud_session_path(&self) -> PathBuf {
@@ -231,17 +244,42 @@ pub fn mint_session_token(
     local: &LocalContext,
     secret: &str,
 ) -> Result<String, jsonwebtoken::errors::Error> {
+    mint_session_token_for(
+        local,
+        secret,
+        &[workspaces::LocalWorkspace {
+            tenant_id: local.tenant_id.clone(),
+            schema_name: local.schema_name.clone(),
+            label: local.tenant_label.clone(),
+            scopes: local.scopes.clone(),
+        }],
+    )
+}
+
+/// A session token that reaches every one of `workspaces`; the boot workspace
+/// stays the active one.
+pub fn mint_session_token_for(
+    local: &LocalContext,
+    secret: &str,
+    workspaces: &[workspaces::LocalWorkspace],
+) -> Result<String, jsonwebtoken::errors::Error> {
     let now = chrono::Utc::now().timestamp();
+    let mappings: Vec<_> = workspaces
+        .iter()
+        .map(|w| {
+            json!({
+                "tenant_id": w.tenant_id,
+                "schema_name": w.schema_name,
+                "scopes": w.scopes,
+            })
+        })
+        .collect();
     let claims = json!({
         "sub": local.user_id,
         "iat": now,
         "exp": now + 12 * 3600,
         "active_tenant_context": local.tenant_id,
-        "tenant_mappings": [{
-            "tenant_id": local.tenant_id,
-            "schema_name": local.schema_name,
-            "scopes": local.scopes,
-        }],
+        "tenant_mappings": mappings,
     });
     jsonwebtoken::encode(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
@@ -263,7 +301,17 @@ pub fn resolve_local_context(
     token: &str,
     secret: &str,
 ) -> Result<crate::auth::TenantContext, crate::errors::AuthError> {
-    crate::auth::resolve_tenant_context(token, secret, None)
+    resolve_local_context_for(token, secret, None)
+}
+
+/// [`resolve_local_context`] for a chosen workspace (`x-tenant-id`); it must be
+/// one of the token's mappings, otherwise the request is refused.
+pub fn resolve_local_context_for(
+    token: &str,
+    secret: &str,
+    requested_tenant: Option<&str>,
+) -> Result<crate::auth::TenantContext, crate::errors::AuthError> {
+    crate::auth::resolve_tenant_context(token, secret, requested_tenant)
 }
 
 fn env_token() -> Option<String> {
@@ -286,7 +334,18 @@ fn env_token() -> Option<String> {
 pub fn run_lm_settings(data_dir: &Path) -> Option<crate::copilot::lm::LMSettings> {
     crate::copilot::lm::effective_lm_settings()
         .ok()
-        .or_else(|| CloudSession::load(data_dir).map(|session| session.lm_settings()))
+        .or_else(|| {
+            CloudSession::load(data_dir)
+                .filter(|session| !session.expired(unix_now()))
+                .map(|session| session.lm_settings())
+        })
+}
+
+/// Seconds since the Unix epoch.
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// Persisted cloud session (written by `/api/v1/local/cloud/connect`).
@@ -302,9 +361,21 @@ pub struct CloudSession {
     /// (ADR-0016); `LEDGERMIND_CLOUD_VISION=1` says the same.
     #[serde(default)]
     pub vision: Option<bool>,
+    /// Lets core renew `token` without the person signing in again.
+    #[serde(default)]
+    pub refresh_token: Option<String>,
+    /// When `token` stops working (unix seconds). `None` for a key that does
+    /// not expire.
+    #[serde(default)]
+    pub expires_at: Option<i64>,
 }
 
 impl CloudSession {
+    /// The access token has run out and nothing renewed it.
+    pub fn expired(&self, now: i64) -> bool {
+        self.expires_at.is_some_and(|at| at <= now)
+    }
+
     pub fn load(data_dir: &Path) -> Option<CloudSession> {
         let raw = std::fs::read_to_string(data_dir.join("cloud-session.json")).ok()?;
         serde_json::from_str(&raw).ok()
@@ -359,7 +430,7 @@ impl CloudSession {
             .or_else(|| std::env::var(CLOUD_BASE_URL_ENV).ok())
             .map(|v| v.trim().trim_end_matches('/').to_string())
             .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| "https://api.ledgermind.app/v1".to_string())
+            .unwrap_or_else(|| DEFAULT_CLOUD_BASE_URL.to_string())
     }
 
     /// Effective model slug — explicit value, env, or the cloud default.
@@ -388,6 +459,8 @@ mod tests {
                 base_url: Some(base_url.into()),
                 model: Some("m".into()),
                 vision: None,
+                refresh_token: None,
+                expires_at: None,
             };
             session.lm_settings().wire_api()
         };
@@ -432,6 +505,8 @@ mod tests {
             base_url: Some("https://llm.example/v1".into()),
             model: None,
             vision: None,
+            refresh_token: None,
+            expires_at: None,
         };
         session.save(&dir).unwrap();
         let loaded = CloudSession::load(&dir).unwrap();
@@ -441,6 +516,51 @@ mod tests {
         assert!(run_lm_settings(&dir).is_some());
         CloudSession::clear(&dir);
         assert!(CloudSession::load(&dir).is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn default_cloud_endpoint_is_the_hosted_relay_over_https() {
+        // The hosted client appends `/chat/completions` to this base.
+        assert_eq!(
+            DEFAULT_CLOUD_BASE_URL,
+            "https://api.ledgerminds.site/api/v2/relay"
+        );
+    }
+
+    #[test]
+    fn a_lapsed_cloud_sign_in_is_not_connected_and_serves_no_model() {
+        let dir = std::env::temp_dir().join(format!("lm-lapsed-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ctx = context("7d444840-9dc0-11d1-b245-5ffdce74fad2");
+        ctx.data_dir = dir.clone();
+        let save = |expires_at: Option<i64>| {
+            CloudSession {
+                token: "tok".into(),
+                base_url: None,
+                model: None,
+                vision: None,
+                refresh_token: None,
+                expires_at,
+            }
+            .save(&dir)
+            .unwrap();
+        };
+
+        save(Some(unix_now() + 3600));
+        assert!(ctx.cloud_connected() && !ctx.cloud_expired());
+        assert!(run_lm_settings(&dir).is_some());
+
+        save(Some(unix_now() - 1));
+        assert!(!ctx.cloud_connected(), "must not say connected");
+        assert!(ctx.cloud_expired());
+        assert!(
+            run_lm_settings(&dir).is_none(),
+            "an expired token serves no run"
+        );
+
+        save(None);
+        assert!(ctx.cloud_connected() && !ctx.cloud_expired());
         std::fs::remove_dir_all(&dir).ok();
     }
 

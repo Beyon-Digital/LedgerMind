@@ -1,6 +1,6 @@
 //! Self-service provisioning. Catalog row locks serialize retries across processes;
 //! activation follows committed schema migrations and tenant seeds.
-mod http;
+pub(crate) mod http;
 pub mod members;
 pub use http::router;
 

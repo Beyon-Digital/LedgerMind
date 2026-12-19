@@ -133,8 +133,11 @@ async fn tenant_context(
     // verifier or catalog membership lookup applies.
     if state.local.is_some() {
         let secret = std::env::var(auth::JWT_SIGNING_SECRET_ENV).unwrap_or_default();
-        return crate::local::resolve_local_context(&token, &secret)
-            .map_err(|_| auth_error(AuthError::Unauthorized("invalid or expired token")));
+        let requested = headers
+            .get(auth::TENANT_CONTEXT_HEADER)
+            .and_then(|value| value.to_str().ok());
+        return crate::local::resolve_local_context_for(&token, &secret, requested)
+            .map_err(auth_error);
     }
     // Dev-auth deployments have no external verifier — the canonical
     // resolver falls back to local HS256 verification there (the same
@@ -144,6 +147,50 @@ async fn tenant_context(
     crate::api::tenant_context(state, headers)
         .await
         .map_err(auth_error)
+}
+
+/// The entitlement a hosted (Cloud) workspace needs where the deployment asks
+/// for one. Off by default so self-hosted installs are never gated;
+/// `CLOUD_WORKSPACES_REQUIRE_ENTITLEMENT=on` turns it on.
+const CLOUD_ENTITLEMENT: &str = "cloud_workspace";
+
+fn cloud_entitlement_required() -> bool {
+    matches!(
+        std::env::var("CLOUD_WORKSPACES_REQUIRE_ENTITLEMENT")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
+/// The gate every way of creating a hosted workspace goes through: where the
+/// deployment asks for the entitlement, a person without it is refused (402),
+/// and a storage failure is a 500. `None` lets the request go on.
+pub(crate) async fn require_cloud_entitlement(
+    registry: &crate::db::DbRegistry,
+    owner: Uuid,
+) -> Option<Response> {
+    if !cloud_entitlement_required() {
+        return None;
+    }
+    match crate::admin::billing_interface::has_entitlement(registry, owner, CLOUD_ENTITLEMENT).await
+    {
+        Ok(true) => None,
+        Ok(false) => Some(
+            (
+                StatusCode::PAYMENT_REQUIRED,
+                Json(serde_json::json!({ "error": {
+                    "code": "ENTITLEMENT_REQUIRED",
+                    "message": "Cloud workspaces need a team plan.",
+                    "entitlement": CLOUD_ENTITLEMENT,
+                } })),
+            )
+                .into_response(),
+        ),
+        Err(_) => Some(error(WorkspaceError::Storage)),
+    }
 }
 
 async fn create_workspace(
@@ -175,6 +222,9 @@ async fn create_workspace(
             "Idempotency-Key header is required",
         ));
     };
+    if let Some(refusal) = require_cloud_entitlement(registry, owner).await {
+        return refusal;
+    }
     match super::provision(registry, owner, &issuer, key, request).await {
         Ok(workspace) => (StatusCode::CREATED, Json(workspace)).into_response(),
         Err(error_value) => error(error_value),

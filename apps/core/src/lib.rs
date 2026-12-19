@@ -7,6 +7,7 @@ pub mod accounting;
 pub mod admin;
 pub mod api;
 pub mod auth;
+mod billing_link;
 pub mod config;
 pub mod copilot;
 pub mod db;
@@ -181,7 +182,7 @@ async fn canonical_tenants_handler(
     // Local mode: the single seeded tenant's mapping is resolved from the
     // verified local session token — no external verifier exists to consult.
     if let Some(local) = state.local.as_deref() {
-        return local::http::local_tenants(local, &headers);
+        return local::http::local_tenants(&state, local, &headers).await;
     }
     let Some(verifier) = state.auth_verifier.as_ref() else {
         // Dev/test mode: no canonical verifier — the HS256 claims path is the
@@ -298,6 +299,17 @@ async fn canonical_tenants_handler(
                 .into_response()
         }
     };
+    // First sign-in: the account and its signup credits exist from here on.
+    if auth::ensure_account(registry, user.central_identity_id())
+        .await
+        .is_err()
+    {
+        return (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "account setup unavailable",
+        )
+            .into_response();
+    }
     let rows = match registry
         .catalog
         .query_all(Statement::from_sql_and_values(
@@ -434,7 +446,10 @@ fn app_router_inner(
         .route("/graphql", get(graphql_handler).post(graphql_handler))
         .merge(api::api_router(media_max_bytes))
         .merge(api::v2::v2_router())
-        .merge(admin::router());
+        .merge(admin::router())
+        .merge(admin::billing_interface::router())
+        .merge(copilot::relay::relay_router())
+        .merge(billing_link::router());
     if local.is_some() {
         router = router
             .merge(local::http::router())
