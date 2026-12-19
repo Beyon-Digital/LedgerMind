@@ -235,8 +235,9 @@ async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Uuid, Rel
         auth::ensure_not_revoked(registry, &user)
             .await
             .map_err(auth_error)?;
-        return Uuid::parse_str(user.central_identity_id().trim())
-            .map_err(|_| RelayError::Forbidden("this account is not linked yet"));
+        return auth::ensure_account(registry, user.central_identity_id())
+            .await
+            .map_err(auth_error);
     }
     if std::env::var("CORE_DEV_AUTH").as_deref() != Ok("1") {
         return Err(RelayError::Forbidden("the relay requires canonical authentication"));

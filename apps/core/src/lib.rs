@@ -298,6 +298,17 @@ async fn canonical_tenants_handler(
                 .into_response()
         }
     };
+    // First sign-in: the account and its signup credits exist from here on.
+    if auth::ensure_account(registry, user.central_identity_id())
+        .await
+        .is_err()
+    {
+        return (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "account setup unavailable",
+        )
+            .into_response();
+    }
     let rows = match registry
         .catalog
         .query_all(Statement::from_sql_and_values(
