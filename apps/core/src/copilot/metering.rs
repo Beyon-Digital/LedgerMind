@@ -1299,6 +1299,34 @@ pub async fn grant_in(
     Ok(entry)
 }
 
+/// Removes up to `requested` credits (a positive amount) from the account in
+/// the caller's transaction, never taking the balance below zero. Returns what
+/// was actually removed and the balance after; an empty balance removes
+/// nothing and writes no ledger row. The account must exist.
+pub async fn reverse_in(
+    tx: &DatabaseTransaction,
+    user_id: Uuid,
+    requested: Decimal,
+    memo: Option<&str>,
+    admin: &str,
+) -> Result<(Decimal, Decimal), MeteringError> {
+    if requested <= Decimal::ZERO {
+        return Err(MeteringError::Invalid(
+            "amount must be greater than zero".to_string(),
+        ));
+    }
+    if requested > max_credits() {
+        return Err(MeteringError::Invalid("amount is too large".to_string()));
+    }
+    let balance = lock_balance(tx, user_id).await?;
+    let removed = requested.min(balance.max(Decimal::ZERO));
+    if removed.is_zero() {
+        return Ok((Decimal::ZERO, balance));
+    }
+    let entry = grant_in(tx, user_id, -removed, memo, admin).await?;
+    Ok((removed, entry.balance_after))
+}
+
 /// [`grant_in`] in its own transaction (creates the account first).
 pub async fn grant(
     registry: &DbRegistry,
