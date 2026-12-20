@@ -9,6 +9,11 @@
 //! * `PUT /api/v2/billing/entitlements/{account_id}`
 //!   `{"entitlement","expires_at"?}` — sets or renews one entitlement.
 //!
+//! * `POST /api/v2/billing/credit-reversals`
+//!   `{"account_id","amount","idempotency_key","reason"}` — removes up to
+//!   `amount` credits, never more than the balance held (credits already spent
+//!   stay spent), once per key. Answers what was actually removed.
+//!
 //! Callers are registered billing principals only: a verified token carrying
 //! `billing:write` whose subject is listed (and not revoked) in
 //! `global_catalog.billing_principals`. People and AI calls are refused.
@@ -230,6 +235,105 @@ async fn credit_grant(
     Ok(Json(outcome("granted", &entry.balance_after)))
 }
 
+/// `POST /api/v2/billing/credit-reversals`
+async fn credit_reversal(
+    State(state): State<AppState>,
+    principal: BillingPrincipal,
+    AdminJson(body): AdminJson<GrantBody>,
+) -> Result<Json<JsonValue>, AdminError> {
+    let registry = registry(&state)?;
+    let account = sql::parse_uuid(&body.account_id, "account id")?;
+    let requested = metering::parse_adjustment(&body.amount).map_err(AdminError::invalid)?;
+    if requested <= Decimal::ZERO {
+        return Err(AdminError::invalid("amount must be greater than zero"));
+    }
+    let key = validate::clean_text("idempotency_key", &body.idempotency_key, 200, false)?;
+    let reason = validate::clean_text("reason", &body.reason, 500, true)?;
+    require_user(&registry.catalog, account).await?;
+    metering::ensure_account(registry, account)
+        .await
+        .map_err(map_metering)?;
+
+    let tx = registry.catalog.begin().await?;
+    let inserted = tx
+        .query_one(sql::stmt(
+            "INSERT INTO global_catalog.credit_reversal_keys \
+             (idempotency_key, account_id, requested, reversed_by) \
+             VALUES ($1, $2::uuid, $3::numeric, $4::uuid) \
+             ON CONFLICT (idempotency_key) DO NOTHING RETURNING idempotency_key",
+            vec![
+                Value::from(key.clone()),
+                Value::from(account.to_string()),
+                Value::from(requested.to_string()),
+                Value::from(principal.subject.to_string()),
+            ],
+        ))
+        .await?;
+    if inserted.is_none() {
+        let existing = tx
+            .query_one(sql::stmt(
+                "SELECT account_id::text AS account_id, requested::text AS requested, \
+                 removed::text AS removed \
+                 FROM global_catalog.credit_reversal_keys WHERE idempotency_key = $1",
+                vec![Value::from(key)],
+            ))
+            .await?
+            .ok_or_else(|| AdminError::Internal("reversal key vanished".to_string()))?;
+        let same_account = sql::get::<String>(&existing, "account_id")? == account.to_string();
+        let same_amount = Decimal::from_str(&sql::get::<String>(&existing, "requested")?)
+            .map(|stored| stored == requested)
+            .unwrap_or(false);
+        let removed = Decimal::from_str(&sql::get::<String>(&existing, "removed")?)
+            .map_err(|_| AdminError::Internal("stored reversal amount is invalid".to_string()))?;
+        tx.rollback().await?;
+        if !(same_account && same_amount) {
+            return Err(AdminError::Conflict(
+                "the idempotency key was already used for a different reversal".to_string(),
+            ));
+        }
+        let balance = metering::balance(registry, account)
+            .await
+            .map_err(map_metering)?;
+        return Ok(Json(reversal_outcome("replayed", &removed, &balance)));
+    }
+    let memo = if reason.is_empty() {
+        None
+    } else {
+        Some(reason.as_str())
+    };
+    let (removed, balance) = metering::reverse_in(
+        &tx,
+        account,
+        requested,
+        memo,
+        &principal.subject.to_string(),
+    )
+    .await
+    .map_err(map_metering)?;
+    tx.execute(sql::stmt(
+        "UPDATE global_catalog.credit_reversal_keys SET removed = $2::numeric \
+         WHERE idempotency_key = $1",
+        vec![Value::from(key), Value::from(removed.to_string())],
+    ))
+    .await?;
+    tx.commit().await?;
+    let kind = if removed.is_zero() {
+        "nothing_to_reverse"
+    } else {
+        "reversed"
+    };
+    Ok(Json(reversal_outcome(kind, &removed, &balance)))
+}
+
+fn reversal_outcome(kind: &str, removed: &Decimal, balance: &Decimal) -> JsonValue {
+    json!({
+        "outcome": kind,
+        "removed": metering::format_credits(removed),
+        "balance": metering::format_credits(balance),
+        "unit": metering::UNIT,
+    })
+}
+
 fn outcome(kind: &str, balance: &Decimal) -> JsonValue {
     json!({
         "outcome": kind,
@@ -329,6 +433,7 @@ pub async fn has_entitlement(
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v2/billing/credit-grants", post(credit_grant))
+        .route("/api/v2/billing/credit-reversals", post(credit_reversal))
         .route(
             "/api/v2/billing/entitlements/{account_id}",
             put(set_entitlement),
