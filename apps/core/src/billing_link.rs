@@ -19,7 +19,7 @@ use axum::{
 };
 use serde_json::{json, Value};
 
-use crate::admin::settings;
+use crate::admin::{providers::validate_endpoint, settings};
 use crate::copilot::relay::{authenticate, RelayError};
 use crate::AppState;
 
@@ -31,9 +31,16 @@ fn valid_product(key: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
+/// Where to ask for a link. The bearer token goes with the request, so plain
+/// HTTP is only accepted on this machine.
+fn checkout_url(base: &str) -> Result<String, RelayError> {
+    validate_endpoint(&format!("{base}/v1/checkout-links"))
+        .map_err(|_| RelayError::BillingUnavailable)
+}
+
 /// The billing service's address and token: the stored setting, else the
 /// environment. A stored address never receives the environment's token.
-async fn billing_service(state: &AppState) -> Result<(String, Option<String>), RelayError> {
+async fn service_endpoint(state: &AppState) -> Result<(String, Option<String>), RelayError> {
     let stored = match state.registry.as_ref() {
         Some(registry) => settings::load(registry, settings::BILLING_SERVICE)
             .await
@@ -78,9 +85,9 @@ async fn checkout_link(
             "product must be 1-64 characters: lowercase letters, digits, - and _".to_string(),
         ));
     }
-    let (base, token) = billing_service(&state).await?;
+    let (base, token) = service_endpoint(&state).await?;
     let mut request = reqwest::Client::new()
-        .post(format!("{base}/v1/checkout-links"))
+        .post(checkout_url(&base)?)
         .timeout(Duration::from_secs(15))
         .json(&json!({"account_id": account.to_string(), "product": product}));
     if let Some(token) = token {
@@ -101,4 +108,16 @@ async fn checkout_link(
 
 pub fn router() -> Router<AppState> {
     Router::new().route("/api/v2/billing/checkout-link", get(checkout_link))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_token_never_travels_in_clear_to_another_host() {
+        assert!(checkout_url("https://billing.example.test").is_ok());
+        assert!(checkout_url("http://127.0.0.1:9000").is_ok());
+        assert!(checkout_url("http://billing.example.test").is_err());
+    }
 }

@@ -23,6 +23,7 @@ use uuid::Uuid;
 use super::document_delivery::adapter::DeliveryAdapter;
 use super::document_delivery::types::{OutboundMessage, SendReceipt};
 use super::document_delivery::worker;
+use crate::admin::providers::validate_endpoint;
 use crate::admin::settings;
 use crate::db::DbRegistry;
 use crate::finance::authorization::{resolve_worker, RequestSelection};
@@ -57,10 +58,14 @@ pub fn configured() -> Option<Endpoint> {
             present(std::env::var(TOKEN_ENV).ok()?)?,
         ),
     };
-    Some(Endpoint {
-        url: url.trim_end_matches('/').to_string(),
-        token,
-    })
+    endpoint(url, token)
+}
+
+/// The token goes with every request, so plain HTTP is only accepted on this
+/// machine.
+fn endpoint(url: String, token: String) -> Option<Endpoint> {
+    let url = validate_endpoint(url.trim_end_matches('/')).ok()?;
+    Some(Endpoint { url, token })
 }
 
 type Lookup = Box<dyn Fn() -> Option<Endpoint> + Send + Sync>;
@@ -432,6 +437,14 @@ mod tests {
             content_hash: "h".into(),
             attempt_no: 1,
         }
+    }
+
+    #[test]
+    fn a_plain_http_address_is_not_used_unless_it_is_local() {
+        let at = |url: &str| endpoint(url.to_string(), "token".to_string());
+        assert!(at("https://mail.example.test/gateway/").is_some());
+        assert!(at("http://127.0.0.1:9000").is_some());
+        assert!(at("http://mail.example.test").is_none());
     }
 
     #[tokio::test]
