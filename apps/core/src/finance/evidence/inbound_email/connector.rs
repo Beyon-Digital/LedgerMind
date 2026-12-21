@@ -72,7 +72,7 @@ use crate::media::backend::{sha256_hex, MediaBackend};
 // The mail source seam
 // ---------------------------------------------------------------------------
 
-/// The mailbox's own identity for one message (IMAP: `uidvalidity:uid`).
+/// The source's own identity for one message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailHandle(pub String);
 
@@ -111,7 +111,7 @@ pub struct FetchRequest<'a> {
     pub skip: &'a [MailHandle],
 }
 
-/// Where mail comes from: IMAP in production, a scripted mailbox in tests.
+/// Where mail comes from: the mail gateway, or a scripted mailbox in tests.
 pub trait MailSource: Send + Sync {
     /// Unread messages, oldest first, within the request's bounds. Reading
     /// marks nothing.

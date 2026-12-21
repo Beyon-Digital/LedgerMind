@@ -23,10 +23,10 @@
 //!     registers the `dev-worker` service principal and prints its UUID for
 //!     `FINANCE_WORKER_PRINCIPAL_ID`. Needs none of the `FINANCE_WORKER_*` envs.
 //!
-//! Email-in: with `INBOUND_EMAIL_IMAP_HOST` set (and the rest of the
-//! `INBOUND_EMAIL_*` block valid), every pass first pulls the shared mailbox
-//! (at most once per `INBOUND_EMAIL_POLL_SECS`) and registers verified
-//! senders' attachments; unset, no mailbox is read.
+//! Email: queued documents go out through the mail gateway on each pass. With
+//! `INBOUND_EMAIL_AUTHSERV_ID` set, each pass also first reads waiting mail (at
+//! most once per `INBOUND_EMAIL_POLL_SECS`) and registers verified senders'
+//! attachments.
 //!
 //! Fleet topology (deployment contract — `hc05-worker-host.md`):
 //! one or more `core-worker` replicas share one fleet
@@ -69,21 +69,22 @@ fn compose(
     jobs::standard_host_with_agent_runs(registry, cfg, &ws.disabled_connectors, agent_runs)
 }
 
-/// Email-in (`INBOUND_EMAIL_*`): the IMAP pass source, or `None` when the
-/// mailbox is not configured. It needs the media backend (attachments are
+/// Email-in (`INBOUND_EMAIL_*`): the pass source reading the mail gateway, or
+/// `None` when email-in is off. It needs the media backend (attachments are
 /// stored there) and a fleet that serves every tenant: one shared mailbox
 /// cannot be split by a tenant allowlist, so the two together refuse to start.
 fn inbound_email(
     settings: Option<InboundEmailSettings>,
     ws: &WorkerSettings,
 ) -> Result<Option<Arc<dyn host::PassSource>>, String> {
-    use core_lib::finance::evidence::inbound_email::{connector, imap};
+    use core_lib::finance::evidence::inbound_email::connector;
+    use core_lib::finance::integrations::mail_gateway::Gateway;
     let Some(settings) = settings else {
         return Ok(None);
     };
     if ws.tenant_allowlist.is_some() {
         return Err(
-            "INBOUND_EMAIL_IMAP_HOST cannot be combined with FINANCE_WORKER_TENANTS: \
+            "INBOUND_EMAIL_AUTHSERV_ID cannot be combined with FINANCE_WORKER_TENANTS: \
              one shared mailbox must be read by a fleet that serves every tenant"
                 .into(),
         );
@@ -91,7 +92,6 @@ fn inbound_email(
     let backend = core_lib::media::MediaBackend::from_env()
         .map_err(|e| format!("email-in needs the media backend: {e}"))?;
     let media_cap = core_lib::media::backend::max_bytes().map_err(|e| e.to_string())?;
-    let source = imap::ImapSource::new(settings.imap).map_err(|e| e.to_string())?;
     let policy = connector::IntakePolicy::new(
         settings.address,
         settings.authserv_id,
@@ -99,7 +99,7 @@ fn inbound_email(
         media_cap,
     );
     Ok(Some(Arc::new(connector::InboundMail::new(
-        Arc::new(source),
+        Arc::new(Gateway::new()),
         Arc::new(backend),
         policy,
     ))))
@@ -397,6 +397,17 @@ async fn run() {
     if let Some(source) = email_in {
         host = host.with_source(source);
     }
+    // Queued documents go out through the mail gateway, when one is configured.
+    host = host.with_source(Arc::new(
+        core_lib::finance::integrations::mail_gateway::DeliveryPass::new(
+            core_lib::finance::jobs::types::ClaimSpec {
+                worker: worker_settings.worker_id.clone(),
+                limit: worker_settings.claim_limit,
+                lease_ms: worker_settings.lease_ms,
+                max_inflight: worker_settings.max_inflight,
+            },
+        ),
+    ));
     if let Err(e) = host.validate() {
         eprintln!("core-worker config: {e}");
         std::process::exit(2);

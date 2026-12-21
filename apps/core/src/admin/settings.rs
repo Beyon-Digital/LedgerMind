@@ -30,9 +30,15 @@ use crate::{db::DbRegistry, AppState};
 pub const RELAY: &str = "relay";
 pub const BILLING_SERVICE: &str = "billing_service";
 pub const WEB_SEARCH: &str = "web_search";
+pub const MAIL_GATEWAY: &str = "mail_gateway";
 
 /// Every setting there is, and whether it takes a secret.
-const KNOWN: [(&str, bool); 3] = [(RELAY, false), (BILLING_SERVICE, true), (WEB_SEARCH, true)];
+const KNOWN: [(&str, bool); 4] = [
+    (RELAY, false),
+    (BILLING_SERVICE, true),
+    (WEB_SEARCH, true),
+    (MAIL_GATEWAY, true),
+];
 
 /// A stored setting, its secret opened.
 pub struct Setting {
@@ -86,7 +92,7 @@ fn check(key: &str, value: &Map<String, JsonValue>) -> Result<(), AdminError> {
                     ));
                 }
             }
-            (BILLING_SERVICE, "url") => {
+            (BILLING_SERVICE | MAIL_GATEWAY, "url") => {
                 providers::validate_endpoint(content.as_str().unwrap_or_default())?;
             }
             (WEB_SEARCH, "provider") => {
@@ -97,7 +103,7 @@ fn check(key: &str, value: &Map<String, JsonValue>) -> Result<(), AdminError> {
             _ => return Err(AdminError::invalid(format!("unknown field {field}"))),
         }
     }
-    if key == BILLING_SERVICE && !value.contains_key("url") {
+    if matches!(key, BILLING_SERVICE | MAIL_GATEWAY) && !value.contains_key("url") {
         return Err(AdminError::invalid("url is required"));
     }
     Ok(())

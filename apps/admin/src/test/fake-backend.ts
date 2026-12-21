@@ -1114,7 +1114,7 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
   };
 
   // ---- router ----------------------------------------------------------------
-  const settingKeys = ["relay", "billing_service", "web_search"] as const;
+  const settingKeys = ["relay", "billing_service", "web_search", "mail_gateway"] as const;
   const settings = new Map<string, { value: Json; hint: string | null }>();
   const settingView = (key: string) => {
     const held = settings.get(key);

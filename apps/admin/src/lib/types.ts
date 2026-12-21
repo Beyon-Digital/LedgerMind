@@ -409,7 +409,7 @@ export interface ListParams {
   cursor?: string;
 }
 
-export type SettingKey = "relay" | "billing_service" | "web_search";
+export type SettingKey = "relay" | "billing_service" | "web_search" | "mail_gateway";
 
 /** A run-time setting. `value` is null while the server's environment applies. */
 export interface PlatformSetting {

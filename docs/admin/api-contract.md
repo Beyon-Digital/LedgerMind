@@ -109,7 +109,7 @@ Single source of truth shared by `apps/core` (`src/admin/`) and `apps/admin` (SP
 
 ## Run-time settings
 
-`GET /settings` lists `relay`, `billing_service` and `web_search`; `value` is null while the environment applies.
+`GET /settings` lists `relay`, `billing_service`, `web_search` and `mail_gateway`; `value` is null while the environment applies.
 `PUT /settings/{key}` takes `{"value": {…}, "secret"?: "…", "clear_secret"?: bool}`; omit `secret` to keep the stored one.
 `DELETE /settings/{key}` returns to the environment. Secrets are stored sealed with `ADMIN_SECRETS_KEY`, answered only
 as `has_secret` and `secret_hint`, and never audited. Changes apply to the next request (web search within one sync
@@ -119,6 +119,7 @@ interval on other processes). A stored billing address never receives `BILLING_S
 |---|---|---|
 | `relay` | `rate_per_min`, `concurrency`, `max_tokens`, `provider_code`, `model_allowlist` | none |
 | `billing_service` | `url` (https, or http on localhost) | access token |
+| `mail_gateway` | `url` (https, or http on localhost) | access token |
 | `web_search` | `provider` (`brave` or `duckduckgo`) | Brave API key |
 
 **Rotating `ADMIN_SECRETS_KEY`:** set the new key there and the old one in `ADMIN_SECRETS_KEY_PREVIOUS` (comma-separated),

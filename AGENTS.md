@@ -77,16 +77,16 @@ toolchain:
   `MEDIA_MAX_UPLOAD_BYTES` (default 25MiB).
   Optional: `FINANCE_SECRETS_KEY` (32-byte base64) enables the bank-detail
   vault (`commercial.bank_detail.store`); unset, storing fails closed.
-  Optional email-in (2c-9, worker IMAP pull, off unless
-  `INBOUND_EMAIL_IMAP_HOST` is set): `INBOUND_EMAIL_ADDRESS` (the mailbox;
-  each workspace's address is `<local>+<token>@<domain>`, also read by the
-  API to show it), `INBOUND_EMAIL_IMAP_{HOST,PORT,USER,PASSWORD,MAILBOX}`
-  (implicit TLS, port default 993, mailbox default `INBOX`),
-  `INBOUND_EMAIL_AUTHSERV_ID` (the receiving provider's authserv-id, the only
-  `Authentication-Results` writer trusted), `INBOUND_EMAIL_POLL_SECS`
-  (10-3600, default 60). With the host set, a missing or bad variable stops
-  `core-worker` at boot, as does combining it with `FINANCE_WORKER_TENANTS`;
-  it also needs the media backend.
+  Optional email (2c-9): the app holds no mailbox login. `core-worker` reads and
+  sends through a mail gateway (`finance/integrations/mail_gateway.rs` documents
+  the HTTP contract), set in admin Settings (`mail_gateway`) or with
+  `MAIL_GATEWAY_URL` and `MAIL_GATEWAY_TOKEN`; unset, queued documents wait.
+  Email-in is off unless `INBOUND_EMAIL_AUTHSERV_ID` is set (the only
+  `Authentication-Results` writer trusted): then `INBOUND_EMAIL_ADDRESS` (each
+  workspace's address is `<local>+<token>@<domain>`, also read by the API to
+  show it) is required, `INBOUND_EMAIL_POLL_SECS` is 10-3600 (default 60), a
+  bad value stops `core-worker` at boot, as does combining it with
+  `FINANCE_WORKER_TENANTS`; it also needs the media backend.
   Optional live model evals (2e-6, `core-worker` only, off by default):
   `LEDGERMIND_EVAL_LIVE` (`1`/`true`/`yes`/`on` binds the live adapter to the
   platform provider; anything else ends every eval run FAILED

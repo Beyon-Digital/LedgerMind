@@ -35,6 +35,13 @@ export const SETTINGS: Record<
     fields: [{ name: "url", label: "Address", hint: "An https address.", kind: "text" }],
     secret: "Access token",
   },
+  mail_gateway: {
+    title: "Mail gateway",
+    noun: "mail gateway",
+    about: "The service that receives emailed bills and sends documents.",
+    fields: [{ name: "url", label: "Address", hint: "An https address.", kind: "text" }],
+    secret: "Access token",
+  },
   web_search: {
     title: "Web search",
     noun: "web search",

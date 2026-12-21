@@ -1,7 +1,7 @@
 //! Sender authentication for email-in: the receiving mailbox provider's
 //! `Authentication-Results` header (RFC 8601), read and judged here.
 //!
-//! The worker pulls mail over IMAP, long after the SMTP session, so it cannot
+//! The worker pulls mail, long after the SMTP session, so it cannot
 //! check SPF itself (that needs the connecting address) and does not fetch
 //! DKIM keys. It trusts exactly one thing: the topmost `Authentication-Results`
 //! header, and only when its authserv-id is the one the operator configured

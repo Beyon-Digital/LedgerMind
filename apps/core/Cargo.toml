@@ -84,14 +84,8 @@ tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
 pdf-extract = "=0.12.1"
 # Admin console: AES-256-GCM encryption of AI provider API keys at rest.
 aes-gcm = "=0.10.3"
-# Email-in (2c-9): the worker pulls a mailbox over IMAP with implicit TLS
-# (rustls with the ring provider and the webpki root set) and parses each
-# message with a pure-Rust MIME parser. Off unless INBOUND_EMAIL_IMAP_HOST is set.
-async-imap = { version = "=0.11.1", default-features = false, features = ["runtime-tokio"] }
+# Email-in (2c-9): parses each message the mail gateway hands over.
 mail-parser = "=0.11.5"
-tokio-rustls = { version = "=0.26.4", default-features = false, features = ["ring", "tls12", "logging"] }
-rustls = { version = "=0.23.43", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-webpki-roots = "=1.0.9"
 
 # --- local desktop runtime (optional) -------------------------------------
 postgresql_embedded = { version = "0.21.0", optional = true, default-features = false, features = ["tokio", "theseus"] }

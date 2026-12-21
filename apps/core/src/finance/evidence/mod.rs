@@ -25,7 +25,7 @@
 //!   own usable extraction to the workspace's document trigger in the same
 //!   transaction (never from the member-callable `extraction.record`).
 //! - **`inbound_email`** — email-in: verified senders and per-entity routes
-//!   (human-only settings commands) and the worker's IMAP pass source that
+//!   (human-only settings commands) and the worker's mail pass source that
 //!   registers a verified sender's attachments as documents.
 //! - **`service`** — the public entrypoints: writes execute inside
 //!   `uow::execute` as `evidence.*`/`extraction.*` commands (receipts,

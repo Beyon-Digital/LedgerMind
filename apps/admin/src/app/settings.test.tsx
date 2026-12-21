@@ -16,7 +16,7 @@ async function open() {
 describe("settings", () => {
   it("says which settings still come from the server's environment", async () => {
     await open();
-    expect(screen.getAllByText("From the server environment")).toHaveLength(3);
+    expect(screen.getAllByText("From the server environment")).toHaveLength(4);
   });
 
   it("saves an address and a write-only key, and never shows the key back", async () => {
@@ -55,7 +55,7 @@ describe("settings", () => {
     await userEvent.type(within(dialog).getByLabelText(/Requests a minute/), "30");
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     await userEvent.click(await screen.findByRole("button", { name: "Reset relay limits" }));
-    await waitFor(() => expect(screen.getAllByText("From the server environment")).toHaveLength(3));
+    await waitFor(() => expect(screen.getAllByText("From the server environment")).toHaveLength(4));
     expect(backend.calls.some((call) => call.method === "DELETE")).toBe(true);
   });
 });
