@@ -34,6 +34,7 @@ use crate::{
         lm::{self, LMSettings},
         metering::{self, Rates},
     },
+    db::DbRegistry,
     AppState,
 };
 use rust_decimal::Decimal;
@@ -627,6 +628,99 @@ pub(super) fn settings_from_row(
         row.code.clone(),
     );
     Ok((settings, secret))
+}
+
+/// The Copilot relay's upstream as the provider registry has it.
+pub enum Upstream {
+    /// No such row, or it holds no key: the caller may use its environment.
+    NotConfigured,
+    /// The row is disabled or its key cannot be read: refuse, never fall back
+    /// (the environment may hold the very key that was just withdrawn).
+    Refused,
+    Row {
+        base_url: String,
+        api_key: SecretString,
+        model: Option<String>,
+    },
+}
+
+/// Read per call, so a replaced or disabled key takes effect at once.
+pub async fn relay_upstream(registry: &DbRegistry, code: &str) -> Result<Upstream, AdminError> {
+    let row = registry
+        .catalog
+        .query_one(sql::stmt(
+            format!("SELECT {PROVIDER_COLUMNS} FROM global_catalog.ai_providers WHERE code = $1"),
+            vec![Value::from(code.to_string())],
+        ))
+        .await?;
+    let Some(row) = row else {
+        return Ok(Upstream::NotConfigured);
+    };
+    let row = ProviderRow::from_row(&row)?;
+    if !row.enabled {
+        return Ok(Upstream::Refused);
+    }
+    let api_key = match open_secret(&row) {
+        Ok(Some(key)) => key,
+        Ok(None) => return Ok(Upstream::NotConfigured),
+        Err(_) => {
+            tracing::error!(provider = %row.code, "the stored provider key cannot be opened");
+            return Ok(Upstream::Refused);
+        }
+    };
+    let base_url = row.endpoint.as_deref().unwrap_or(DEFAULT_OPENAI_BASE);
+    Ok(Upstream::Row {
+        base_url: base_url.trim_end_matches('/').to_string(),
+        api_key,
+        model: row.deployment.or_else(|| row.model_ids.first().cloned()),
+    })
+}
+
+/// After a master key rotation: re-seal every stored provider key that only a
+/// retired key can open. Returns how many were re-sealed.
+pub async fn reseal_with_current_key(registry: &DbRegistry) -> Result<usize, AdminError> {
+    let secrets = SecretBox::from_env()?;
+    let rows = registry
+        .catalog
+        .query_all(sql::stmt(
+            format!(
+                "SELECT {PROVIDER_COLUMNS} FROM global_catalog.ai_providers \
+                 WHERE secret_ciphertext IS NOT NULL"
+            ),
+            vec![],
+        ))
+        .await?;
+    let mut resealed = 0;
+    for row in &rows {
+        let row = ProviderRow::from_row(row)?;
+        let (Some(ciphertext), Some(nonce)) = (&row.ciphertext, &row.nonce) else {
+            continue;
+        };
+        if secrets.sealed_with_current(row.id.as_bytes(), ciphertext, nonce) {
+            continue;
+        }
+        let Ok(plain) = secrets.open(row.id.as_bytes(), ciphertext, nonce) else {
+            tracing::error!(provider = %row.code, "no configured key opens this provider key");
+            continue;
+        };
+        let sealed = secrets.seal(row.id.as_bytes(), plain.expose())?;
+        // Only if nobody replaced the key meanwhile.
+        let done = registry
+            .catalog
+            .execute(sql::stmt(
+                "UPDATE global_catalog.ai_providers SET secret_ciphertext = $2, secret_nonce = $3 \
+                 WHERE id = $1::uuid AND secret_ciphertext = $4",
+                vec![
+                    Value::from(row.id.to_string()),
+                    Value::from(sealed.ciphertext),
+                    Value::from(sealed.nonce),
+                    Value::from(ciphertext.clone()),
+                ],
+            ))
+            .await?;
+        resealed += usize::try_from(done.rows_affected()).unwrap_or(0);
+    }
+    Ok(resealed)
 }
 
 /// Make `settings` the process-wide default. Returns whether the LM bound.

@@ -17,7 +17,9 @@
 //! stored or logged**; only the account, token counts and credits reach the
 //! ledger.
 //!
-//! Environment (read per request): `RELAY_UPSTREAM_BASE_URL`,
+//! The upstream address, key and model come from the `ai_providers` row named by
+//! `RELAY_PROVIDER_CODE`, read per request, so a key is replaced without a
+//! restart. Environment (read per request): `RELAY_UPSTREAM_BASE_URL`,
 //! `RELAY_UPSTREAM_API_KEY`, `RELAY_UPSTREAM_MODEL` (optional rename),
 //! `RELAY_MODEL_ALLOWLIST` (CSV, default `ledgermind-copilot`),
 //! `RELAY_MAX_TOKENS` (default 8192), `RELAY_RATE_PER_MIN` (default 60),
@@ -38,6 +40,8 @@ use axum::{
 };
 use serde_json::{json, Value};
 use uuid::Uuid;
+
+use crate::admin::providers::{self, Upstream};
 
 use super::metering::{self, RunUsage, PURPOSE_RELAY};
 use crate::{auth, errors::AuthError, AppState};
@@ -109,8 +113,8 @@ impl IntoResponse for RelayError {
 }
 
 struct Config {
-    base_url: String,
-    api_key: String,
+    base_url: Option<String>,
+    api_key: Option<String>,
     upstream_model: Option<String>,
     allowlist: Vec<String>,
     max_tokens: u64,
@@ -134,8 +138,9 @@ fn env_number<T: std::str::FromStr>(name: &str, default: T) -> T {
 
 impl Config {
     fn from_env() -> Result<Config, RelayError> {
-        let base_url = env_text("RELAY_UPSTREAM_BASE_URL").ok_or(RelayError::Unconfigured)?;
-        let api_key = env_text("RELAY_UPSTREAM_API_KEY").ok_or(RelayError::Unconfigured)?;
+        // Only used when the provider row holds no key (see `relay_upstream`).
+        let base_url = env_text("RELAY_UPSTREAM_BASE_URL");
+        let api_key = env_text("RELAY_UPSTREAM_API_KEY");
         let allowlist = env_text("RELAY_MODEL_ALLOWLIST")
             .unwrap_or_else(|| DEFAULT_MODEL.to_string())
             .split(',')
@@ -143,7 +148,7 @@ impl Config {
             .filter(|m| !m.is_empty())
             .collect();
         Ok(Config {
-            base_url: base_url.trim_end_matches('/').to_string(),
+            base_url: base_url.map(|url| url.trim_end_matches('/').to_string()),
             api_key,
             upstream_model: env_text("RELAY_UPSTREAM_MODEL"),
             allowlist,
@@ -405,15 +410,35 @@ async fn chat_completions(
         .await
         .map_err(|_| RelayError::InsufficientCredits)?;
 
+    let (base_url, api_key, upstream_model) =
+        match providers::relay_upstream(registry, &config.provider_code).await {
+            Ok(Upstream::Row {
+                base_url,
+                api_key,
+                model,
+            }) => (
+                base_url,
+                api_key.expose().to_string(),
+                model.or(config.upstream_model),
+            ),
+            Ok(Upstream::NotConfigured) => (
+                config.base_url.ok_or(RelayError::Unconfigured)?,
+                config.api_key.ok_or(RelayError::Unconfigured)?,
+                config.upstream_model,
+            ),
+            Ok(Upstream::Refused) => return Err(RelayError::Unconfigured),
+            Err(_) => return Err(RelayError::Internal),
+        };
+
     let mut body = upstream_body(&body);
     clamp_max_tokens(&mut body, config.max_tokens);
-    if let Some(upstream_model) = &config.upstream_model {
+    if let Some(upstream_model) = &upstream_model {
         body["model"] = json!(upstream_model);
     }
 
     let response = reqwest::Client::new()
-        .post(format!("{}/chat/completions", config.base_url))
-        .bearer_auth(&config.api_key)
+        .post(format!("{base_url}/chat/completions"))
+        .bearer_auth(&api_key)
         .timeout(UPSTREAM_TIMEOUT)
         .json(&body)
         .send()
