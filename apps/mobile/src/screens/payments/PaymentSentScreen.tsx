@@ -15,9 +15,7 @@ import {
   Kv,
   ListRow,
   MoneyText,
-  NText,
   RowSkeleton,
-  useTheme,
   SectionTitle,
 } from "@finops/ui-native";
 
