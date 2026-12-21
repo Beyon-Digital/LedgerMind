@@ -1749,84 +1749,6 @@ mod integrations {
             r.cursor()?,
         ))
     }
-    // integrations.get_connection_by_key
-    pub(super) async fn read_integrations_get_connection_by_key<'c>(
-        r: &'c ReadCtx<'c>,
-        tx: &'c DatabaseTransaction,
-    ) -> Result<impl Into<Value>, ApiErr> {
-        let provider_v = r.q_string_req("provider")?;
-        let connection_key_v = r.q_string_req("connection_key")?;
-        let v = crate::finance::integrations::payments::rows::get_connection_by_key(
-            tx,
-            r.ctx.entity_id(),
-            &provider_v,
-            &connection_key_v,
-        )
-        .await?;
-        wire::found(v.map(RowJson::into_json))
-    }
-    // integrations.get_dispatch_by_intent
-    pub(super) async fn read_integrations_get_dispatch_by_intent<'c>(
-        r: &'c ReadCtx<'c>,
-        tx: &'c DatabaseTransaction,
-    ) -> Result<impl Into<Value>, ApiErr> {
-        let intent_id_v = r.q_uuid_req("intent_id")?;
-        let v = crate::finance::integrations::payments::rows::get_dispatch_by_intent(
-            tx,
-            r.ctx.entity_id(),
-            intent_id_v,
-        )
-        .await?;
-        wire::found(v.map(RowJson::into_json))
-    }
-    // integrations.get_dispatch_by_provider_ref
-    pub(super) async fn read_integrations_get_dispatch_by_provider_ref<'c>(
-        r: &'c ReadCtx<'c>,
-        tx: &'c DatabaseTransaction,
-    ) -> Result<impl Into<Value>, ApiErr> {
-        let connection_id_v = r.q_uuid_req("connection_id")?;
-        let provider_ref_v = r.q_string_req("provider_ref")?;
-        let v = crate::finance::integrations::payments::rows::get_dispatch_by_provider_ref(
-            tx,
-            r.ctx.entity_id(),
-            connection_id_v,
-            &provider_ref_v,
-        )
-        .await?;
-        wire::found(v.map(RowJson::into_json))
-    }
-    // integrations.get_report
-    pub(super) async fn read_integrations_get_report<'c>(
-        r: &'c ReadCtx<'c>,
-        tx: &'c DatabaseTransaction,
-    ) -> Result<impl Into<Value>, ApiErr> {
-        let connection_id_v = r.q_uuid_req("connection_id")?;
-        let provider_report_id_v = r.q_string_req("provider_report_id")?;
-        let v = crate::finance::integrations::payments::rows::get_report(
-            tx,
-            r.ctx.entity_id(),
-            connection_id_v,
-            &provider_report_id_v,
-        )
-        .await?;
-        wire::found(v.map(RowJson::into_json))
-    }
-    // integrations.get_line_by_ref
-    pub(super) async fn read_integrations_get_line_by_ref<'c>(
-        r: &'c ReadCtx<'c>,
-        tx: &'c DatabaseTransaction,
-    ) -> Result<impl Into<Value>, ApiErr> {
-        let connection_id_v = r.q_uuid_req("connection_id")?;
-        let provider_ref_v = r.q_string_req("provider_ref")?;
-        let v = crate::finance::integrations::payments::rows::get_line_by_ref(
-            tx,
-            r.ctx.entity_id(),
-            connection_id_v,
-            &provider_ref_v,
-        )
-        .await?;
-        wire::found(v.map(RowJson::into_json))
-    }
 }
 
 mod intercompany {
@@ -9004,44 +8926,6 @@ pub static READS: &[ReadSpec] = &[
         ],
     },
     ReadSpec {
-        name: "integrations.get_connection_by_key",
-        params: &[
-            ReadParam {
-                name: "provider",
-                kind: "string",
-                required: true,
-            },
-            ReadParam {
-                name: "connection_key",
-                kind: "string",
-                required: true,
-            },
-        ],
-    },
-    ReadSpec {
-        name: "integrations.get_dispatch_by_intent",
-        params: &[ReadParam {
-            name: "intent_id",
-            kind: "uuid",
-            required: true,
-        }],
-    },
-    ReadSpec {
-        name: "integrations.get_dispatch_by_provider_ref",
-        params: &[
-            ReadParam {
-                name: "connection_id",
-                kind: "uuid",
-                required: true,
-            },
-            ReadParam {
-                name: "provider_ref",
-                kind: "string",
-                required: true,
-            },
-        ],
-    },
-    ReadSpec {
         name: "integrations.get_intent",
         params: &[ReadParam {
             name: "intent_id",
@@ -9056,36 +8940,6 @@ pub static READS: &[ReadSpec] = &[
             kind: "string",
             required: true,
         }],
-    },
-    ReadSpec {
-        name: "integrations.get_line_by_ref",
-        params: &[
-            ReadParam {
-                name: "connection_id",
-                kind: "uuid",
-                required: true,
-            },
-            ReadParam {
-                name: "provider_ref",
-                kind: "string",
-                required: true,
-            },
-        ],
-    },
-    ReadSpec {
-        name: "integrations.get_report",
-        params: &[
-            ReadParam {
-                name: "connection_id",
-                kind: "uuid",
-                required: true,
-            },
-            ReadParam {
-                name: "provider_report_id",
-                kind: "string",
-                required: true,
-            },
-        ],
     },
     ReadSpec {
         name: "integrations.get_snapshot",
@@ -12380,13 +12234,8 @@ pub static TX_READS: &[&str] = &[
     "fx.list_run_lines",
     "integrations.get_artifact",
     "integrations.get_artifact_by_identity",
-    "integrations.get_connection_by_key",
-    "integrations.get_dispatch_by_intent",
-    "integrations.get_dispatch_by_provider_ref",
     "integrations.get_intent",
     "integrations.get_intent_by_dedupe",
-    "integrations.get_line_by_ref",
-    "integrations.get_report",
     "integrations.get_snapshot",
     "integrations.list_attempts",
     "integrations.load_verified_snapshot",
@@ -13469,21 +13318,6 @@ pub fn in_tx<'c>(
                 .await
                 .map(into_value)
         }),
-        "integrations.get_connection_by_key" => boxed(async move {
-            integrations::read_integrations_get_connection_by_key(r, tx)
-                .await
-                .map(into_value)
-        }),
-        "integrations.get_dispatch_by_intent" => boxed(async move {
-            integrations::read_integrations_get_dispatch_by_intent(r, tx)
-                .await
-                .map(into_value)
-        }),
-        "integrations.get_dispatch_by_provider_ref" => boxed(async move {
-            integrations::read_integrations_get_dispatch_by_provider_ref(r, tx)
-                .await
-                .map(into_value)
-        }),
         "integrations.get_intent" => boxed(async move {
             integrations::read_integrations_get_intent(r, tx)
                 .await
@@ -13491,16 +13325,6 @@ pub fn in_tx<'c>(
         }),
         "integrations.get_intent_by_dedupe" => boxed(async move {
             integrations::read_integrations_get_intent_by_dedupe(r, tx)
-                .await
-                .map(into_value)
-        }),
-        "integrations.get_line_by_ref" => boxed(async move {
-            integrations::read_integrations_get_line_by_ref(r, tx)
-                .await
-                .map(into_value)
-        }),
-        "integrations.get_report" => boxed(async move {
-            integrations::read_integrations_get_report(r, tx)
                 .await
                 .map(into_value)
         }),

@@ -13,7 +13,6 @@ import { stale, workspaceKeys } from "../../lib/query";
 import { CompletionSkeleton } from "../common/CompletionSkeleton";
 import { Card, ErrorState } from "../common/States";
 import {
-  getDispatchByIntent,
   getPaymentIntent,
   getPaymentRecord,
   listSettlementAllocations,
@@ -40,12 +39,6 @@ export function PaymentSettledPage(): React.JSX.Element {
     queryKey: workspaceKeys.paymentRecord(paymentId ?? ""),
     queryFn: ({ signal }) => getPaymentRecord(paymentId!, { signal }),
     enabled: !!paymentId,
-    staleTime: stale.feed,
-  });
-  const dispatchQ = useQuery({
-    queryKey: workspaceKeys.paymentDispatch(intentId ?? ""),
-    queryFn: ({ signal }) => getDispatchByIntent(intentId!, null, { signal }),
-    enabled: !!intentId,
     staleTime: stale.feed,
   });
   const settlementId = paymentQ.data?.settlement_id ?? null;
@@ -76,7 +69,7 @@ export function PaymentSettledPage(): React.JSX.Element {
   }
 
   const payment = paymentQ.data;
-  const error = intentQ.error ?? paymentQ.error ?? dispatchQ.error ?? allocationsQ.error;
+  const error = intentQ.error ?? paymentQ.error ?? allocationsQ.error;
   if (error) {
     return (
       <div className="lm-page">
@@ -86,7 +79,6 @@ export function PaymentSettledPage(): React.JSX.Element {
           onRetry={() => {
             intentQ.refetch();
             paymentQ.refetch();
-            dispatchQ.refetch();
             allocationsQ.refetch();
           }}
         />
@@ -142,7 +134,7 @@ export function PaymentSettledPage(): React.JSX.Element {
         <Kv label="Settlement" value={payment.settlement_id ?? "—"} />
         <Kv
           label="Provider reference"
-          value={dispatchQ.data?.provider_ref ?? payment.provider_ref ?? "—"}
+          value={payment.provider_ref ?? "—"}
         />
         <Kv label="Channel" value={payment.channel} />
         <Kv label="Accounting date" value={payment.accounting_date} />

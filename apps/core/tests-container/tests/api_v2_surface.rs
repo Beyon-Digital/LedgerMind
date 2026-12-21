@@ -257,7 +257,6 @@ async fn fixture(label: &str) -> Option<Fx> {
         ),
         (
             "payments",
-            core_lib::finance::integrations::payments::ddl::TENANT_DDL,
         ),
     ] {
         ht.exec(ddl)

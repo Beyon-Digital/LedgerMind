@@ -215,10 +215,6 @@ pub const KNOWN_KINDS: &[&str] = &[
 /// a read, review it here (the tests fail if an entry goes stale).
 const DENIED: &[(&str, &str)] = &[
     (
-        "integrations.get_connection_by_key",
-        "ConnectionRow carries webhook_secret and webhook_verifier",
-    ),
-    (
         "commercial.get_by_label",
         "BeneficiaryDetail carries secret_ref (the bank-detail vault reference) and account_display",
     ),

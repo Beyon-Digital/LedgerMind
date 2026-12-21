@@ -23,7 +23,6 @@ domain_err!(
     crate::finance::extensions::ExtensionError,
     crate::finance::fx::error::FxError,
     crate::finance::integrations::document_delivery::error::DeliveryError,
-    crate::finance::integrations::payments::error::ProviderError,
     crate::finance::intercompany::error::IcError,
     crate::finance::inventory::error::InventoryError,
     crate::finance::jobs::error::JobsError,

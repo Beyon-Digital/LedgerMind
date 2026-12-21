@@ -41,3 +41,14 @@ pub fn v2_router() -> Router<AppState> {
         .merge(inbox::router())
         .merge(suite::router())
 }
+
+#[cfg(test)]
+mod no_provider_connections {
+    /// The app never links a bank or payment provider with keys or sign-in.
+    #[test]
+    fn the_surface_has_no_provider_connector() {
+        for op in super::ops::OPS.iter().chain(super::ops::INTERNAL) {
+            assert!(!op.starts_with("psp."), "{op} is still listed");
+        }
+    }
+}

@@ -178,12 +178,11 @@ Routes `/app/money/payments/*` and `/app/tools/payments`: prepare, approve, rele
 | **PAY-2** Prepare a payment | `/app/money/payments/prepare` (web + mobile) | Picks a vendor, bills, payee bank account, funding account, value date and connector; submits for approval | POST `payments.prepare`; GET `reads/payables/list_open_items`; GET `reads/commercial/list_contacts`; GET `reads/commercial/list_beneficiaries`; GET `reads/treasury/list_cash_accounts` | none: `payments.prepare` ALWAYS; `app_read` `payables.list_open_items`, `commercial.list_contacts`, `commercial.list_beneficiaries`‡, `treasury.list_cash_accounts` | Moves no money; a good next tool, but the payee list read is denied to the agent (‡). `payments.prepare`: Moves no money and posts nothing, but pins a payee and funding account and puts an approval... |
 | **PAY-3** Add payee bank details | Prepare payment > Add bank details (web) | Registers a beneficiary and seals bank details in the vault | POST `commercial.bank_detail.store`; POST `commercial.beneficiary.register` | none: `commercial.bank_detail.store` EXCLUDE, `commercial.beneficiary.register` EXCLUDE | Secrets are never an AI surface. PERSON-ONLY by design (`commercial.bank_detail.store`, `commercial.beneficiary.register`) |
 | **PAY-4** Approve a payment | `/app/money/payments/approve` (web + mobile) | An approver reviews payee, amount and expiry and approves or rejects | POST `payments.approve`; GET `reads/workflow/get_approval`; GET `reads/settlements/get_intent` | none: `payments.approve` EXCLUDE; `app_read` `workflow.get_approval`, `settlements.get_intent` | PERSON-ONLY by design (`payments.approve`) |
-| **PAY-5** Release a payment | `/app/money/payments/release` (web + mobile) | Releases an approved payment to the bank connector | POST `payments.release`; GET `reads/integrations/get_dispatch_by_intent` | none: `payments.release` FLOOR; `app_read` `integrations.get_dispatch_by_intent` | FLOOR (ADR-0011): a person always releases. PERSON-ONLY by design (`payments.release`) |
-| **PAY-6** Track a sent payment | `/app/money/payments/sent` (web + mobile) | Sees provider reference, submissions and the effect | GET `reads/settlements/get_intent`; GET `reads/integrations/get_dispatch_by_intent`; GET `reads/payables/list_allocations_for_settlement` | `app_read` `settlements.get_intent`, `integrations.get_dispatch_by_intent`, `payables.list_allocations_for_settlement` |  |
+| **PAY-5** Release a payment | `/app/money/payments/release` (web + mobile) | Releases an approved payment to the bank connector | POST `payments.release` | none: `payments.release` FLOOR | FLOOR (ADR-0011): a person always releases. PERSON-ONLY by design (`payments.release`) |
+| **PAY-6** Track a sent payment | `/app/money/payments/sent` (web + mobile) | Sees the released payment and its effect | GET `reads/settlements/get_intent`; GET `reads/payables/list_allocations_for_settlement` | `app_read` `settlements.get_intent`, `payables.list_allocations_for_settlement` |  |
 | **PAY-7** Settled payment | `/app/money/payments/settled` (web + mobile) | Sees the bank-confirmed payment, settlement and journal | GET `reads/settlements/get_payment`; GET `reads/payables/list_allocations_for_settlement` | `app_read` `settlements.get_payment`, `payables.list_allocations_for_settlement` |  |
 | **PAY-8** Record a payment made outside the app | No screen (agent preview and API) | Records a vendor payment against bills | POST `payments.payment.record` | `sme.preview_record_payment` (preview) |  |
 | **PAY-9** Refunds, chargebacks, allocations, unapplied cash | No screen | Not available in the UI | POST `payments.refund.record`; POST `payments.chargeback.record`; POST `payments.allocation.reverse`; POST `payments.unapplied.apply`; POST `payables.allocation.apply`; POST `receivables.allocation.apply` | none: `payments.refund.record` ALWAYS, `payments.chargeback.record` ALWAYS, `payments.allocation.reverse` ALWAYS, `payments.unapplied.apply` ALWAYS, `payables.allocation.apply` ALWAYS, `receivables.allocation.apply` EXCLUDE | `payments.refund.record`: Books cash out, gated by the original settlement's residual... `payments.chargeback.record`: Money-out record against a customer receipt... +4 more op reasons in Appendix A |
-| **PAY-10** Payment-connector (PSP) setup and settlement | No screen (operator and worker) | Not available in the UI | POST `psp.connection.open`; POST `psp.connection.request_activation`; POST `psp.connection.activate`; POST `psp.dispatch.submit`; +5 more ops (Appendix A) | none: 9 ops (ALWAYS 2, EXCLUDE 6, PLANNED 1; Appendix A) | Connectors and settlement landing; releasing money stays FLOOR. `psp.connection.open`: Payment-rail configuration whose payload carries a webhook secret, so a secret would travel... `psp.connection.request_activation`: No model use case. It belongs to the payment-rail setup flow that a person drives end to end. +7 more op reasons in Appendix A |
 
 ### Expenses
 
@@ -875,15 +874,6 @@ One row per mounted op: its decision, the agent tool (if any) and the features t
 | `projects.wip.recognize.request` | PLANNED |  | PROJ-4 | Creates an approval request for a person (approver capability journal:adjust, quorum 1)... |
 | `projects.wip_policy.create` | EXCLUDE |  | PROJ-4 | Declares the valuation method WIP evaluations resolve against: accounting policy, left to a... |
 | `projects.wip_policy.retire` | EXCLUDE |  | PROJ-4 | Accounting-policy change, terminal. |
-| `psp.connection.activate` | EXCLUDE |  | PAY-10 | Opens the money-out rail and is an approver decision. Same... |
-| `psp.connection.open` | EXCLUDE |  | PAY-10 | Payment-rail configuration whose payload carries a webhook secret, so a secret would travel... |
-| `psp.connection.request_activation` | EXCLUDE |  | PAY-10 | No model use case. It belongs to the payment-rail setup flow that a person drives end to end. |
-| `psp.dispatch.attest` | EXCLUDE |  | PAY-10 | Asserts an external bank fact and books a payment record from it using the dispatch's own... |
-| `psp.dispatch.reconcile` | ALWAYS |  | PAY-10 | Resolves exactly once and books a payment record, which is money-out accounting... |
-| `psp.dispatch.submit` | EXCLUDE |  | PAY-10 | floor candidate or config/approval op; excluded until ADR-0011 is amended |
-| `psp.settlement.land` | ALWAYS |  | PAY-10 | Nothing posts directly; lines become reconciliation-visible bank lines deduped on provider:{ref}... |
-| `psp.settlement.pull` | PLANNED |  | PAY-10 | Staging only, deduped on report id and provider_ref. Same caveat: the connector is the sandbox... |
-| `psp.webhook.receive` | EXCLUDE |  | PAY-10 | Machine ingestion path. The signature uses the connection's webhook secret, which a model must... |
 | `receivables.allocation.apply` | EXCLUDE |  | PAY-9 | floor candidate or config/approval op; excluded until ADR-0011 is amended |
 | `receivables.allocation.reverse` | ALWAYS |  | SALE-13 | This is the compensating command the rest of the lane relies on, and it can post a journal... |
 | `receivables.open_item.close` | PLANNED |  | SALE-13 | Lifecycle housekeeping with no journal. Live documents can only close at zero residual with no... |
@@ -1089,13 +1079,8 @@ One row per mounted op: its decision, the agent tool (if any) and the features t
 | `fx/list_run_lines` | `fx.list_run_lines` | no screen |
 | `integrations/get_artifact` | `integrations.get_artifact` ‡ (denied: RenderArtifact carries body, the rendered document bytes) | no screen |
 | `integrations/get_artifact_by_identity` | `integrations.get_artifact_by_identity` ‡ (denied: RenderArtifact carries body, the rendered document bytes) | no screen |
-| `integrations/get_connection_by_key` | `integrations.get_connection_by_key` ‡ (denied: ConnectionRow carries webhook_secret and webhook_verifier) | no screen |
-| `integrations/get_dispatch_by_intent` | `integrations.get_dispatch_by_intent` | PAY-5, PAY-6 |
-| `integrations/get_dispatch_by_provider_ref` | `integrations.get_dispatch_by_provider_ref` | no screen |
 | `integrations/get_intent` | `integrations.get_intent` | no screen |
 | `integrations/get_intent_by_dedupe` | `integrations.get_intent_by_dedupe` | no screen |
-| `integrations/get_line_by_ref` | `integrations.get_line_by_ref` | no screen |
-| `integrations/get_report` | `integrations.get_report` | no screen |
 | `integrations/get_snapshot` | `integrations.get_snapshot` | no screen |
 | `integrations/list_attempts` | `integrations.list_attempts` | no screen |
 | `integrations/load_verified_snapshot` | `integrations.load_verified_snapshot` | no screen |

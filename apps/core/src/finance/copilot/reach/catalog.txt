@@ -279,16 +279,6 @@ projects.wip.recognize	ALWAYS
 projects.wip.recognize.request	PLANNED
 projects.wip_policy.create	EXCLUDE
 projects.wip_policy.retire	EXCLUDE
-psp.connection.activate	EXCLUDE
-psp.connection.open	EXCLUDE
-psp.connection.request_activation	EXCLUDE
-psp.dispatch.attest	EXCLUDE
-psp.dispatch.reconcile	ALWAYS
-psp.dispatch.submit	EXCLUDE
-psp.settlement.land	ALWAYS
-psp.settlement.pull	PLANNED
-psp.webhook	NOT_FOR_MODEL
-psp.webhook.receive	EXCLUDE
 purchases.expense.record	OFFER
 receivables.allocation.apply	EXCLUDE
 receivables.allocation.reverse	ALWAYS

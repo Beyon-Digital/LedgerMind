@@ -871,33 +871,6 @@ export interface ProjectsProjectsWipPolicyRetireInput {
   policy_id: UuidString;
   expected_version: number;
 }
-export interface IntegrationsPspConnectionActivateInput {
-  spec: TypesActivateSpec;
-}
-export interface IntegrationsPspConnectionOpenInput {
-  spec: OpenConnectionSpec;
-}
-export interface IntegrationsPspConnectionRequestActivationInput {
-  spec: RequestActivationSpec;
-}
-export interface IntegrationsPspDispatchAttestInput {
-  spec: AttestSpec;
-}
-export interface IntegrationsPspDispatchReconcileInput {
-  spec: ReconcileSpec;
-}
-export interface IntegrationsPspDispatchSubmitInput {
-  spec: DocumentDeliveryDispatchSpec;
-}
-export interface IntegrationsPspSettlementLandInput {
-  spec: SettlementLandSpec;
-}
-export interface IntegrationsPspSettlementPullInput {
-  spec: SettlementPullSpec;
-}
-export interface IntegrationsPspWebhookReceiveInput {
-  spec: WebhookSpec;
-}
 export interface ReceivablesReceivablesAllocationApplyInput {
   spec: TypesApplySpec;
 }
@@ -1748,30 +1721,6 @@ export interface IntegrationsGetIntentByDedupeParams {
 export interface IntegrationsListAttemptsParams {
   entity_id?: UuidString;
   intent_id?: UuidString;
-}
-export interface IntegrationsGetConnectionByKeyParams {
-  entity_id?: UuidString;
-  provider?: string;
-  connection_key?: string;
-}
-export interface IntegrationsGetDispatchByIntentParams {
-  entity_id?: UuidString;
-  intent_id?: UuidString;
-}
-export interface IntegrationsGetDispatchByProviderRefParams {
-  entity_id?: UuidString;
-  connection_id?: UuidString;
-  provider_ref?: string;
-}
-export interface IntegrationsGetReportParams {
-  entity_id?: UuidString;
-  connection_id?: UuidString;
-  provider_report_id?: string;
-}
-export interface IntegrationsGetLineByRefParams {
-  entity_id?: UuidString;
-  connection_id?: UuidString;
-  provider_ref?: string;
 }
 export interface InventoryGetWarehouseParams {
   entity_id?: UuidString;
@@ -2996,42 +2945,6 @@ export const financeV2 = {
     projectsProjectsWipPolicyRetire: (input: ProjectsProjectsWipPolicyRetireInput, idempotencyKey: string, options: CallOptions = {}) =>
       requestJson<ExecutionResult>("/api/v2/finance/commands/projects.wip_policy.retire",
         { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
-    /** POST /api/v2/finance/commands/psp.connection.activate */
-    integrationsPspConnectionActivate: (input: IntegrationsPspConnectionActivateInput, idempotencyKey: string, options: CallOptions = {}) =>
-      requestJson<ExecutionResult>("/api/v2/finance/commands/psp.connection.activate",
-        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
-    /** POST /api/v2/finance/commands/psp.connection.open */
-    integrationsPspConnectionOpen: (input: IntegrationsPspConnectionOpenInput, idempotencyKey: string, options: CallOptions = {}) =>
-      requestJson<ExecutionResult>("/api/v2/finance/commands/psp.connection.open",
-        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
-    /** POST /api/v2/finance/commands/psp.connection.request_activation */
-    integrationsPspConnectionRequestActivation: (input: IntegrationsPspConnectionRequestActivationInput, idempotencyKey: string, options: CallOptions = {}) =>
-      requestJson<ExecutionResult>("/api/v2/finance/commands/psp.connection.request_activation",
-        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
-    /** POST /api/v2/finance/commands/psp.dispatch.attest */
-    integrationsPspDispatchAttest: (input: IntegrationsPspDispatchAttestInput, idempotencyKey: string, options: CallOptions = {}) =>
-      requestJson<ExecutionResult>("/api/v2/finance/commands/psp.dispatch.attest",
-        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
-    /** POST /api/v2/finance/commands/psp.dispatch.reconcile */
-    integrationsPspDispatchReconcile: (input: IntegrationsPspDispatchReconcileInput, idempotencyKey: string, options: CallOptions = {}) =>
-      requestJson<ExecutionResult>("/api/v2/finance/commands/psp.dispatch.reconcile",
-        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
-    /** POST /api/v2/finance/commands/psp.dispatch.submit */
-    integrationsPspDispatchSubmit: (input: IntegrationsPspDispatchSubmitInput, idempotencyKey: string, options: CallOptions = {}) =>
-      requestJson<ExecutionResult>("/api/v2/finance/commands/psp.dispatch.submit",
-        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
-    /** POST /api/v2/finance/commands/psp.settlement.land */
-    integrationsPspSettlementLand: (input: IntegrationsPspSettlementLandInput, idempotencyKey: string, options: CallOptions = {}) =>
-      requestJson<ExecutionResult>("/api/v2/finance/commands/psp.settlement.land",
-        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
-    /** POST /api/v2/finance/commands/psp.settlement.pull */
-    integrationsPspSettlementPull: (input: IntegrationsPspSettlementPullInput, idempotencyKey: string, options: CallOptions = {}) =>
-      requestJson<ExecutionResult>("/api/v2/finance/commands/psp.settlement.pull",
-        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
-    /** POST /api/v2/finance/commands/psp.webhook.receive */
-    integrationsPspWebhookReceive: (input: IntegrationsPspWebhookReceiveInput, idempotencyKey: string, options: CallOptions = {}) =>
-      requestJson<ExecutionResult>("/api/v2/finance/commands/psp.webhook.receive",
-        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
     /** POST /api/v2/finance/commands/receivables.allocation.apply */
     receivablesReceivablesAllocationApply: (input: ReceivablesReceivablesAllocationApplyInput, idempotencyKey: string, options: CallOptions = {}) =>
       requestJson<ExecutionResult>("/api/v2/finance/commands/receivables.allocation.apply",
@@ -3801,21 +3714,6 @@ export const financeV2 = {
     /** GET /api/v2/finance/reads/integrations/list_attempts */
     readIntegrationsListAttempts: (params: IntegrationsListAttemptsParams = {}, options: CallOptions = {}) =>
       requestJson<Paged<JsonRecord>>("/api/v2/finance/reads/integrations/list_attempts" + qs(params as unknown as JsonRecord), {}, options),
-    /** GET /api/v2/finance/reads/integrations/get_connection_by_key */
-    readIntegrationsGetConnectionByKey: (params: IntegrationsGetConnectionByKeyParams = {}, options: CallOptions = {}) =>
-      requestJson<JsonRecord | null>("/api/v2/finance/reads/integrations/get_connection_by_key" + qs(params as unknown as JsonRecord), {}, options),
-    /** GET /api/v2/finance/reads/integrations/get_dispatch_by_intent */
-    readIntegrationsGetDispatchByIntent: (params: IntegrationsGetDispatchByIntentParams = {}, options: CallOptions = {}) =>
-      requestJson<JsonRecord | null>("/api/v2/finance/reads/integrations/get_dispatch_by_intent" + qs(params as unknown as JsonRecord), {}, options),
-    /** GET /api/v2/finance/reads/integrations/get_dispatch_by_provider_ref */
-    readIntegrationsGetDispatchByProviderRef: (params: IntegrationsGetDispatchByProviderRefParams = {}, options: CallOptions = {}) =>
-      requestJson<JsonRecord | null>("/api/v2/finance/reads/integrations/get_dispatch_by_provider_ref" + qs(params as unknown as JsonRecord), {}, options),
-    /** GET /api/v2/finance/reads/integrations/get_report */
-    readIntegrationsGetReport: (params: IntegrationsGetReportParams = {}, options: CallOptions = {}) =>
-      requestJson<JsonRecord | null>("/api/v2/finance/reads/integrations/get_report" + qs(params as unknown as JsonRecord), {}, options),
-    /** GET /api/v2/finance/reads/integrations/get_line_by_ref */
-    readIntegrationsGetLineByRef: (params: IntegrationsGetLineByRefParams = {}, options: CallOptions = {}) =>
-      requestJson<JsonRecord | null>("/api/v2/finance/reads/integrations/get_line_by_ref" + qs(params as unknown as JsonRecord), {}, options),
     /** GET /api/v2/finance/reads/inventory/get_warehouse */
     readInventoryGetWarehouse: (params: InventoryGetWarehouseParams = {}, options: CallOptions = {}) =>
       requestJson<JsonRecord | null>("/api/v2/finance/reads/inventory/get_warehouse" + qs(params as unknown as JsonRecord), {}, options),
