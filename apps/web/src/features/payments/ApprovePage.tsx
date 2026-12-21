@@ -31,9 +31,7 @@ import { DecisionKv, DecisionScaffold } from "../common/DecisionScaffold";
 import {
   approvePayload,
   commandErrorText,
-  dispatchStage,
   getApproval,
-  getDispatchByIntent,
   getPaymentIntent,
   intentStage,
   isPaymentApproval,
@@ -128,12 +126,6 @@ export function ApprovePaymentPage(): React.JSX.Element {
     enabled: !!approvalId,
     staleTime: stale.feed,
   });
-  const dispatchQ = useQuery({
-    queryKey: workspaceKeys.paymentDispatch(intentId ?? ""),
-    queryFn: ({ signal }) => getDispatchByIntent(intentId!, null, { signal }),
-    enabled: !!intentId,
-    staleTime: stale.feed,
-  });
 
   const decide = useMutation({
     mutationFn: async (decision: "APPROVE" | "REJECT") =>
@@ -196,11 +188,6 @@ export function ApprovePaymentPage(): React.JSX.Element {
 
   const targets = parseTargets(intent.targets);
   const canDecide = stage === "prepared" && !decide.isPending && !decided;
-  const dispatch = dispatchQ.data;
-  const dispatchNote =
-    dispatch && dispatchStage(dispatch.state) === "settled"
-      ? `Provider ref ${dispatch.provider_ref ?? dispatch.dispatch_id}`
-      : null;
 
   return (
     <div className="lm-page">
@@ -227,9 +214,7 @@ export function ApprovePaymentPage(): React.JSX.Element {
         notice={
           submitError
             ? { tone: "danger", title: "Decision not recorded", body: submitError }
-            : dispatchNote
-              ? { tone: "info", title: "Already settled", body: dispatchNote }
-              : null
+            : null
         }
         actions={[
           {

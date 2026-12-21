@@ -1,3 +1,4 @@
+import { withBase } from "./base";
 import { useSyncExternalStore } from "react";
 
 import { adminConfig, devToken } from "./config";
@@ -411,7 +412,7 @@ export function base64Url(bytes: ArrayBuffer | Uint8Array): string {
 }
 
 export function redirectUri(): string {
-  return `${window.location.origin}/auth/callback`;
+  return `${window.location.origin}${withBase("/auth/callback")}`;
 }
 
 export async function buildAuthorizationUrl(): Promise<string> {

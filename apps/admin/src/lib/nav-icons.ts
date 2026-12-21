@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   type LucideIcon,
   ScrollText,
+  SlidersHorizontal,
   Sparkles,
   User,
   Users,
@@ -23,4 +24,5 @@ export const ROUTE_ICONS: Record<string, LucideIcon> = {
   ai: Sparkles,
   "ai-usage": ChartColumn,
   audit: ScrollText,
+  settings: SlidersHorizontal,
 };

@@ -408,3 +408,21 @@ export interface ListParams {
   limit?: number;
   cursor?: string;
 }
+
+export type SettingKey = "relay" | "billing_service" | "web_search" | "mail_gateway";
+
+/** A run-time setting. `value` is null while the server's environment applies. */
+export interface PlatformSetting {
+  key: SettingKey;
+  value: Record<string, unknown> | null;
+  takes_secret: boolean;
+  has_secret: boolean;
+  secret_hint: string | null;
+  updated_at: string | null;
+}
+
+export interface SettingChange {
+  value: Record<string, unknown>;
+  secret?: string;
+  clear_secret?: boolean;
+}

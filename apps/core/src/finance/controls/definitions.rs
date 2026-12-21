@@ -32,19 +32,8 @@ pub struct BuiltinControl {
     pub params: &'static str,
 }
 
-/// The eight named §15.1 controls, with sane default thresholds.
+/// The seven built-in §15.1 controls, with sane default thresholds.
 pub const BUILTIN: &[BuiltinControl] = &[
-    BuiltinControl {
-        control_key: "connector-freshness",
-        name: "Connector freshness",
-        source_kind: ControlSource::ConnectorFreshness,
-        severity: Severity::Warn,
-        owner: "finance-ops",
-        queue: "controls",
-        required: true,
-        description: "ACTIVE provider connections silent beyond threshold",
-        params: r#"{  "max_silence_secs": 86400  }"#,
-    },
     BuiltinControl {
         control_key: "unmatched-residual",
         name: "Unmatched settlement residual",

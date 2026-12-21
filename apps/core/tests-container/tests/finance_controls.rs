@@ -174,7 +174,6 @@ async fn fixture(label: &str) -> Option<Fx> {
         core_lib::finance::commercial::documents::ddl::TENANT_DDL,
         core_lib::finance::settlements::ddl::TENANT_DDL,
         core_lib::finance::banking::TENANT_DDL,
-        core_lib::finance::integrations::payments::ddl::TENANT_DDL,
         controls::ddl::TENANT_DDL,
     ] {
         ht.exec(ddl).await.expect("tenant ddl");
@@ -461,39 +460,6 @@ async fn seed_ambiguous_pair(fx: &Fx) -> (Uuid, String) {
     }
     ht.commit().await.expect("seed commit");
     (account, fingerprint)
-}
-
-/// An ACTIVE provider connection with no heartbeat event — the
-/// connector-freshness source fact when `created_at` is old.
-async fn seed_connection(fx: &Fx, created_at: &str) -> Uuid {
-    let account = Uuid::new_v4();
-    let conn = Uuid::new_v4();
-    let ht = fx.harness.begin_tx(&fx.tenant).await;
-    ht.exec(&format!(
-        "INSERT INTO bank_accounts (bank_account_id, entity_id, account_key, \
-         display_name, institution, currency, external_ref_masked, connector, \
-         posting_role, opened_command_id, opened_by_kind, opened_by_id) \
-         VALUES ('{account}', '{}', 'PSP-1', 'PSP clearing', 'Test PSP', 'USD', \
-         '****9876', 'MANUAL', 'LEDGER', '{}', 'USER', '{}')",
-        fx.entity_id,
-        Uuid::new_v4(),
-        fx.owner
-    ))
-    .await
-    .expect("bank account");
-    ht.exec(&format!(
-        "INSERT INTO provider_connections (connection_id, entity_id, provider, \
-         connection_key, connector_impl, mode, status, webhook_secret, \
-         bank_account_id, created_command_id, created_at) \
-         VALUES ('{conn}', '{}', 'testpsp', 'conn-1', 'testimpl', 'SANDBOX', \
-         'ACTIVE', 'whsec-test', '{account}', '{}', '{created_at}')",
-        fx.entity_id,
-        Uuid::new_v4()
-    ))
-    .await
-    .expect("connection");
-    ht.commit().await.expect("seed commit");
-    conn
 }
 
 /// An overdue OPEN work item through the real P10 writer.
@@ -1165,7 +1131,6 @@ async fn x01_evaluation_writes_no_domain_state() {
     seed_dead_letter(&fx, "2026-09-20T00:00:00Z", false).await;
     seed_payment(&fx, "10.0000", "10.0000", false, "2026-08-01T00:00:00Z").await;
     seed_ambiguous_pair(&fx).await;
-    seed_connection(&fx, "2026-08-01T00:00:00Z").await;
 
     let conn = fx.harness.pool_conn().await;
     let before = [
@@ -1176,9 +1141,6 @@ async fn x01_evaluation_writes_no_domain_state() {
             .await
             .unwrap(),
         snapshot_table(&conn, &fx.tenant.schema, "bank_statement_lines")
-            .await
-            .unwrap(),
-        snapshot_table(&conn, &fx.tenant.schema, "provider_connections")
             .await
             .unwrap(),
         snapshot_table(&conn, &fx.tenant.schema, "fiscal_periods")
@@ -1214,9 +1176,6 @@ async fn x01_evaluation_writes_no_domain_state() {
         snapshot_table(&conn, &fx.tenant.schema, "bank_statement_lines")
             .await
             .unwrap(),
-        snapshot_table(&conn, &fx.tenant.schema, "provider_connections")
-            .await
-            .unwrap(),
         snapshot_table(&conn, &fx.tenant.schema, "fiscal_periods")
             .await
             .unwrap(),
@@ -1232,7 +1191,7 @@ async fn x01_evaluation_writes_no_domain_state() {
     }
 }
 
-/// §15.1 — the eight named controls evaluate end-to-end and the health
+/// §15.1 — the seven named controls evaluate end-to-end and the health
 /// surface reports typed verdicts with source freshness metadata.
 #[tokio::test]
 async fn x01_full_control_set_and_health() {
@@ -1251,7 +1210,6 @@ async fn x01_full_control_set_and_health() {
     seed_dead_letter(&fx, "2026-09-20T00:00:00Z", false).await;
     seed_payment(&fx, "20.0000", "20.0000", false, "2026-08-01T00:00:00Z").await;
     seed_ambiguous_pair(&fx).await;
-    seed_connection(&fx, "2026-08-01T00:00:00Z").await;
     seed_overdue_item(&fx, "2026-09-01T00:00:00Z").await;
     let (_journal, _event) = seed_unprojected_journal(&fx).await;
     // period-blocker: the June period (ends 2026-07-01, OPEN) is > 5 days
@@ -1270,7 +1228,7 @@ async fn x01_full_control_set_and_health() {
     .expect("evaluate all");
     let result = committed_result(&exec);
     let evals = result["evaluations"].as_array().expect("evaluations array");
-    assert_eq!(evals.len(), 8, "the §15.1 set evaluates");
+    assert_eq!(evals.len(), 7, "the §15.1 set evaluates");
 
     let verdict = |key: &str| {
         evals
@@ -1279,7 +1237,6 @@ async fn x01_full_control_set_and_health() {
             .map(|e| e["verdict"].as_str().unwrap().to_string())
             .unwrap_or_else(|| format!("missing:{key}"))
     };
-    assert_eq!(verdict("connector-freshness"), "FIRING");
     assert_eq!(verdict("unmatched-residual"), "FIRING");
     assert_eq!(verdict("overdue-work"), "FIRING");
     assert_eq!(verdict("missing-evidence"), "FIRING");
@@ -1292,11 +1249,11 @@ async fn x01_full_control_set_and_health() {
     let health = service::health(&fx.harness.registry, &fx.reader_ctx)
         .await
         .expect("health");
-    assert_eq!(health.controls.len(), 8);
+    assert_eq!(health.controls.len(), 7);
     let fresh = health
         .controls
         .iter()
-        .find(|c| c.control_key == "connector-freshness")
+        .find(|c| c.control_key == "overdue-work")
         .expect("freshness row");
     assert_eq!(fresh.last_verdict.as_deref(), Some("FIRING"));
     assert!(fresh.open_findings >= 1);
@@ -1313,7 +1270,7 @@ async fn x01_full_control_set_and_health() {
     )
     .await
     .expect("findings");
-    assert!(findings.len() >= 7, "findings per firing control");
+    assert!(findings.len() >= 6, "findings per firing control");
 }
 
 /// Capability gate: mutations need `policy:manage`; reads need
@@ -1562,7 +1519,7 @@ async fn x01_registry_versioning() {
     let defs = service::list_definitions(&fx.harness.registry, &fx.reader_ctx)
         .await
         .expect("list definitions");
-    assert_eq!(defs.len(), 8);
+    assert_eq!(defs.len(), 7);
     let fe = defs
         .iter()
         .find(|d| d.control_key == "failed-execution")

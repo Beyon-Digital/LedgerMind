@@ -237,6 +237,17 @@ pub fn spawn_platform_lm_sync_from(
 ) -> JoinHandle<()> {
     let period = refresh_interval(std::env::var(REFRESH_SECS_ENV).ok().as_deref());
     tokio::spawn(async move {
+        // A rotated master key: move stored keys onto it so the old one can be removed.
+        if std::env::var(super::crypto::PREVIOUS_SECRETS_KEY_ENV).is_ok() {
+            match super::providers::reseal_with_current_key(&registry).await {
+                Ok(count) => tracing::info!(count, "re-sealed provider keys with the current key"),
+                Err(error) => tracing::error!(%error, "could not re-seal provider keys"),
+            }
+            match super::settings::reseal_with_current_key(&registry).await {
+                Ok(count) => tracing::info!(count, "re-sealed settings with the current key"),
+                Err(error) => tracing::error!(%error, "could not re-seal settings"),
+            }
+        }
         let mut last_applied = initial;
         let mut ticker = tokio::time::interval(period);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -244,6 +255,7 @@ pub fn spawn_platform_lm_sync_from(
             // The first tick completes immediately.
             ticker.tick().await;
             sync_once(&registry, &mut last_applied).await;
+            super::settings::refresh_cache(&registry).await;
         }
     })
 }

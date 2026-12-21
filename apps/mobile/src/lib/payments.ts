@@ -218,21 +218,6 @@ export function getPaymentRecord(paymentId: string, options: CallOptions = {}) {
   );
 }
 
-export function getDispatchByIntent(
-  intentId: string,
-  entityId: string | null | undefined,
-  options: CallOptions = {},
-) {
-  return readFound<DispatchRow>(
-    "/api/v2/finance/reads/integrations/get_dispatch_by_intent",
-    {
-      entity_id: entityId ?? null,
-      intent_id: intentId,
-    },
-    options,
-  );
-}
-
 export function getApproval(approvalId: string, options: CallOptions = {}) {
   return readFound<ApprovalRow>(
     "/api/v2/finance/reads/workflow/get_approval",
@@ -446,24 +431,6 @@ export function intentStage(lifecycle: string | null | undefined) {
       return "closed";
     default:
       return "unknown";
-  }
-}
-
-export function dispatchStage(state: string | null | undefined) {
-  switch (state) {
-    case "ACCEPTED":
-      return "accepted";
-    case "SUBMITTED":
-      return "submitted";
-    case "SETTLED":
-      return "settled";
-    case "FAILED":
-      return "failed";
-    case "REFUNDED":
-    case "CHARGEBACK":
-      return "returned";
-    default:
-      return "none";
   }
 }
 

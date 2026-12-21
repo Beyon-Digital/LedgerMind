@@ -1,8 +1,8 @@
 //! Email-in: supplier bills arrive as email attachments and become documents
 //! (roadmap phase 2c-9, requirement 4.5).
 //!
-//! Ingress is a worker IMAP pull (owner decision, recommended default): the
-//! worker reads one shared mailbox, so `GET /health` stays the only
+//! Ingress is a worker pull from the mail gateway: the worker reads one shared
+//! address, so `GET /health` stays the only
 //! unauthenticated route. A workspace's address is the mailbox address with
 //! its route token as a sub-address (`bills+<token>@in.example.com`).
 //!
@@ -19,12 +19,12 @@
 //!   `assist_with_ai=false`) as the worker principal. The extraction is what
 //!   the document trigger (2c-5) listens to; inbound mail never reaches a
 //!   model except through that trigger's quoted document block.
-//! - [`imap`] is the IMAP mail source.
+//! - `integrations::mail_gateway` is the mail source. The connector id keeps
+//!   its first name, `email.imap`, because it keys the dedupe inbox.
 
 pub mod auth;
 pub mod connector;
 pub mod decide;
-pub mod imap;
 pub mod message;
 
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement};

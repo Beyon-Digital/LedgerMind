@@ -30,6 +30,7 @@ import {
   type LucideIcon,
   RefreshCw,
   ScrollText,
+  SlidersHorizontal,
   Sparkles,
   Users,
 } from "lucide-react";
@@ -48,6 +49,7 @@ import { UserDetailPage } from "@/features/users/UserDetailPage";
 import { UsersPage } from "@/features/users/UsersPage";
 import { useBreakpoint } from "@/lib/breakpoint";
 import { keys } from "@/lib/queries";
+import { SettingsPage } from "@/features/settings/SettingsPage";
 import { matchRoute, navigate, useLocation } from "@/lib/router";
 import type { ThemeMode } from "@/lib/theme-mode";
 
@@ -67,6 +69,7 @@ const NAV: NavEntry[] = [
   { name: "ai", href: "/ai-providers", label: "AI providers", icon: Sparkles },
   { name: "ai-usage", href: "/ai-usage", label: "AI usage", icon: ChartColumn },
   { name: "audit", href: "/audit", label: "Audit log", icon: ScrollText },
+  { name: "settings", href: "/settings", label: "Settings", icon: SlidersHorizontal },
 ];
 
 /** Which nav entry owns a route; detail routes belong to their list. */
@@ -82,6 +85,7 @@ const TAB_FOR_NAV: Record<string, string> = {
   ai: "more",
   "ai-usage": "more",
   audit: "more",
+  settings: "more",
 };
 
 const TAB_ORDER = ["overview", "tenants", "users", "billing", "more"];
@@ -447,6 +451,8 @@ function Routes({
       return <AiUsagePage />;
     case "audit":
       return <AuditPage />;
+    case "settings":
+      return <SettingsPage />;
     default:
       return (
         <>

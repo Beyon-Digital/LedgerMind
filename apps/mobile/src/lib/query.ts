@@ -136,8 +136,6 @@ export const workspaceKeys = {
     [...workspaceKeys.payments(t), "intent", intentId] as const,
   paymentRecord: (paymentId: string, t: string = tenant()) =>
     [...workspaceKeys.payments(t), "record", paymentId] as const,
-  paymentDispatch: (intentId: string, t: string = tenant()) =>
-    [...workspaceKeys.payments(t), "dispatch", intentId] as const,
   approvals: (state: string, t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "approvals", state] as const,
   approval: (approvalId: string, t: string = tenant()) =>

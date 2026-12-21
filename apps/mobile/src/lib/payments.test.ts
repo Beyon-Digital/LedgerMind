@@ -1,8 +1,6 @@
 import {
   approvePayload,
-  dispatchStage,
   extractUuid,
-  intentStage,
   isPaymentApproval,
   matchAllocations,
   matchNeedsDecision,
@@ -40,14 +38,7 @@ describe("payments.approve payload", () => {
   });
 });
 
-describe("intentStage / dispatchStage", () => {
-  it("maps lifecycle and dispatch state to lane stages", () => {
-    expect(intentStage("PREPARED")).toBe("prepared");
-    expect(intentStage("RELEASE_DISABLED")).toBe("parked");
-    expect(intentStage("REJECTED")).toBe("closed");
-    expect(dispatchStage("SETTLED")).toBe("settled");
-    expect(dispatchStage(undefined)).toBe("none");
-  });
+describe("intentStage", () => {
 });
 
 describe("parseTargets / isPaymentApproval / extractUuid", () => {

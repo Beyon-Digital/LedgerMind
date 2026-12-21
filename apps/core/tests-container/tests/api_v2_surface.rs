@@ -255,10 +255,6 @@ async fn fixture(label: &str) -> Option<Fx> {
             "reconciliation",
             core_lib::finance::reconciliation::service::ddl::TENANT_DDL,
         ),
-        (
-            "payments",
-            core_lib::finance::integrations::payments::ddl::TENANT_DDL,
-        ),
     ] {
         ht.exec(ddl)
             .await
@@ -759,34 +755,35 @@ async fn v2_ai_activity_is_mounted_typed_and_filterable() {
     )
     .await
     .expect("routine preset installs");
-    let write = |amount: &'static str, debit: &'static str, origin: Origin, verdict: Option<ActVerdict>| {
-        let registry = fx.harness.registry.clone();
-        let tctx = tctx.clone();
-        async move {
-            let out = act_gate::submit_journal(
-                &registry,
-                &tctx,
-                "submit_journal_entry",
-                &json!({
-                    "description": format!("copilot gate journal {amount} {debit}"),
-                    "value_date": "2026-06-15",
-                    "lines": [
-                        {"account_number": debit, "debit": amount, "credit": "0.0000"},
-                        {"account_number": "4000", "debit": "0.0000", "credit": amount}
-                    ]
-                }),
-                None,
-                origin,
-            )
-            .await
-            .expect("the gate runs");
-            match verdict {
-                Some(verdict) => assert_eq!(out.verdict, verdict, "{out:?}"),
-                None => assert_ne!(out.verdict, ActVerdict::Committed, "{out:?}"),
+    let write =
+        |amount: &'static str, debit: &'static str, origin: Origin, verdict: Option<ActVerdict>| {
+            let registry = fx.harness.registry.clone();
+            let tctx = tctx.clone();
+            async move {
+                let out = act_gate::submit_journal(
+                    &registry,
+                    &tctx,
+                    "submit_journal_entry",
+                    &json!({
+                        "description": format!("copilot gate journal {amount} {debit}"),
+                        "value_date": "2026-06-15",
+                        "lines": [
+                            {"account_number": debit, "debit": amount, "credit": "0.0000"},
+                            {"account_number": "4000", "debit": "0.0000", "credit": amount}
+                        ]
+                    }),
+                    None,
+                    origin,
+                )
+                .await
+                .expect("the gate runs");
+                match verdict {
+                    Some(verdict) => assert_eq!(out.verdict, verdict, "{out:?}"),
+                    None => assert_ne!(out.verdict, ActVerdict::Committed, "{out:?}"),
+                }
+                out
             }
-            out
-        }
-    };
+        };
     let done = write("25.0000", "1000", Origin::Rest, Some(ActVerdict::Committed))
         .await
         .approval_id
@@ -848,7 +845,10 @@ async fn v2_ai_activity_is_mounted_typed_and_filterable() {
     };
     let entry = by_key(failed_key);
     assert!(
-        matches!(entry["outcome"].as_str(), Some("failed" | "stopped_before_review")),
+        matches!(
+            entry["outcome"].as_str(),
+            Some("failed" | "stopped_before_review")
+        ),
         "{entry}"
     );
 
@@ -885,10 +885,21 @@ async fn v2_ai_activity_is_mounted_typed_and_filterable() {
 
     // Paging by cursor.
     let (_, first) = get(&fx, &format!("{base}?limit=1")).await;
-    assert_eq!(first["data"]["items"].as_array().unwrap().len(), 1, "{first}");
-    let cursor = first["data"]["next_cursor"].as_str().expect("more").to_string();
+    assert_eq!(
+        first["data"]["items"].as_array().unwrap().len(),
+        1,
+        "{first}"
+    );
+    let cursor = first["data"]["next_cursor"]
+        .as_str()
+        .expect("more")
+        .to_string();
     let (_, second) = get(&fx, &format!("{base}?limit=1&cursor={cursor}")).await;
-    assert_eq!(second["data"]["items"].as_array().unwrap().len(), 1, "{second}");
+    assert_eq!(
+        second["data"]["items"].as_array().unwrap().len(),
+        1,
+        "{second}"
+    );
     assert_ne!(
         first["data"]["items"][0]["key"], second["data"]["items"][0]["key"],
         "{first} {second}"
@@ -1260,7 +1271,18 @@ async fn v2_autonomy_and_coming_up_are_mounted_typed_and_person_only() {
     let as_token = |token: String, method: &'static str, uri: String, body: Option<Value>| {
         let router = fx.router.clone();
         let (entity, book) = (fx.entity_id, fx.book_id);
-        async move { request(&router, method, &uri, Some(&token), Some(entity), Some(book), body).await }
+        async move {
+            request(
+                &router,
+                method,
+                &uri,
+                Some(&token),
+                Some(entity),
+                Some(book),
+                body,
+            )
+            .await
+        }
     };
 
     // Advertised and typed.
@@ -1334,13 +1356,25 @@ async fn v2_autonomy_and_coming_up_are_mounted_typed_and_person_only() {
         "currency": "USD",
         "expected_policy_revision": 0
     });
-    let (status, body) = cmd(&fx, "workflow.policy.apply_preset", "preset-1", routine.clone()).await;
+    let (status, body) = cmd(
+        &fx,
+        "workflow.policy.apply_preset",
+        "preset-1",
+        routine.clone(),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["receipt"]["operation"], "workflow.policy.apply_preset");
     assert_eq!(body["receipt"]["result"]["cap"], "2500.0000", "{body}");
     assert_eq!(body["receipt"]["result"]["revision"], 1, "{body}");
     assert_eq!(body["receipt"]["result"]["preset"], "routine_on_its_own");
-    let (status, replay) = cmd(&fx, "workflow.policy.apply_preset", "preset-1", routine.clone()).await;
+    let (status, replay) = cmd(
+        &fx,
+        "workflow.policy.apply_preset",
+        "preset-1",
+        routine.clone(),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{replay}");
     assert_eq!(replay["replayed"], true, "{replay}");
     let (_, read) = get(&fx, "/api/v2/finance/reads/workflow/autonomy").await;
@@ -1363,7 +1397,8 @@ async fn v2_autonomy_and_coming_up_are_mounted_typed_and_person_only() {
         assert_eq!(body["error"]["reason"], reason, "{body}");
         assert!(status.is_client_error(), "{status}");
     };
-    let attempt = |key: &'static str, payload: Value| cmd(&fx, "workflow.policy.apply_preset", key, payload);
+    let attempt =
+        |key: &'static str, payload: Value| cmd(&fx, "workflow.policy.apply_preset", key, payload);
     let (status, body) = attempt(
         "preset-stale",
         json!({"preset": "review_everything", "expected_policy_revision": 0}),
@@ -1373,7 +1408,12 @@ async fn v2_autonomy_and_coming_up_are_mounted_typed_and_person_only() {
     refused(status, &body, "VERSION_CONFLICT", "stale_policy_revision");
     let (status, body) = attempt("preset-missing", json!({"preset": "review_everything"})).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    refused(status, &body, "VERSION_CONFLICT", "policy_revision_required");
+    refused(
+        status,
+        &body,
+        "VERSION_CONFLICT",
+        "policy_revision_required",
+    );
     for (key, cap, reason) in [
         ("preset-zero", "0", "cap_not_positive"),
         ("preset-long", "1.23456", "cap_too_precise"),
@@ -1420,7 +1460,10 @@ async fn v2_autonomy_and_coming_up_are_mounted_typed_and_person_only() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     let (_, read) = get(&fx, "/api/v2/finance/reads/workflow/autonomy").await;
-    assert_eq!(read["data"]["preset"], "routine_on_its_own", "nothing changed: {read}");
+    assert_eq!(
+        read["data"]["preset"], "routine_on_its_own",
+        "nothing changed: {read}"
+    );
     assert_eq!(read["data"]["revision"], 1);
 
     // Review everything again, at the current revision.
@@ -1462,7 +1505,10 @@ async fn v2_autonomy_and_coming_up_are_mounted_typed_and_person_only() {
     assert_eq!(status, StatusCode::OK, "{page}");
     let data = &page["data"];
     assert_eq!(data["days"], 14, "{page}");
-    assert!(data["timezone"].is_string() && data["today"].is_string(), "{page}");
+    assert!(
+        data["timezone"].is_string() && data["today"].is_string(),
+        "{page}"
+    );
     let items = data["items"].as_array().expect("items");
     assert_eq!(data["count"], items.len(), "{page}");
     let invoice = items
@@ -1471,12 +1517,24 @@ async fn v2_autonomy_and_coming_up_are_mounted_typed_and_person_only() {
         .unwrap_or_else(|| panic!("the overdue invoice is listed: {page}"));
     assert_eq!(invoice["kind"], "receivable_due");
     assert_eq!(invoice["overdue"], true, "{invoice}");
-    assert!(invoice["when_words"].as_str().unwrap().starts_with("Overdue by "), "{invoice}");
+    assert!(
+        invoice["when_words"]
+            .as_str()
+            .unwrap()
+            .starts_with("Overdue by "),
+        "{invoice}"
+    );
     assert_eq!(invoice["amount"], "1250.0000");
     assert_eq!(invoice["currency"], "USD");
     assert_eq!(invoice["title"], "Invoice INV-77 to Acme Traders");
-    assert_eq!(invoice["open"], json!({"href_kind": "invoice", "id": header.to_string()}));
-    assert_eq!(invoice["record"], json!({"kind": "invoice", "id": header.to_string()}));
+    assert_eq!(
+        invoice["open"],
+        json!({"href_kind": "invoice", "id": header.to_string()})
+    );
+    assert_eq!(
+        invoice["record"],
+        json!({"kind": "invoice", "id": header.to_string()})
+    );
     let dates: Vec<&str> = items.iter().map(|i| i["date"].as_str().unwrap()).collect();
     let mut sorted = dates.clone();
     sorted.sort_unstable();
@@ -1487,8 +1545,11 @@ async fn v2_autonomy_and_coming_up_are_mounted_typed_and_person_only() {
     assert_eq!(status, StatusCode::OK, "{page}");
     assert_eq!(page["data"]["days"], 30);
     for bad in ["0", "91", "-3"] {
-        let (status, body) =
-            get(&fx, &format!("/api/v2/finance/reads/reporting/coming_up?days={bad}")).await;
+        let (status, body) = get(
+            &fx,
+            &format!("/api/v2/finance/reads/reporting/coming_up?days={bad}"),
+        )
+        .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
         assert_eq!(body["error"]["field"], "days", "{body}");
     }

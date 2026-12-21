@@ -200,7 +200,6 @@ async fn fixture() -> Option<Fx> {
         core_lib::finance::payables::ddl::TENANT_DDL,
         core_lib::finance::settlements::ddl::TENANT_DDL,
         core_lib::finance::banking::TENANT_DDL,
-        core_lib::finance::integrations::payments::ddl::TENANT_DDL,
         core_lib::finance::fx::ddl::TENANT_DDL,
         treasury::ddl::TENANT_DDL,
     ] {

@@ -57,6 +57,8 @@ const ACTIONS: Record<string, [LucideIcon, ChipTone]> = {
   "ai_provider.set_default": [Star, "accent"],
   "ai_provider.update": [SlidersHorizontal, "accent"],
   "plan.archive": [Archive, "muted"],
+  "setting.delete": [Trash2, "error"],
+  "setting.update": [SlidersHorizontal, "accent"],
   "plan.create": [LayersPlus, "success"],
   "plan.update": [Pencil, "accent"],
   "price.archive": [TagX, "muted"],

@@ -195,10 +195,6 @@ async fn fixture(label: &str) -> Option<Jx> {
             "reconciliation",
             core_lib::finance::reconciliation::service::ddl::TENANT_DDL,
         ),
-        (
-            "payments",
-            core_lib::finance::integrations::payments::ddl::TENANT_DDL,
-        ),
     ] {
         ht.exec(ddl)
             .await
