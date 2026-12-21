@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-const SECRET: &str = "platform-settings-secret"; // public-hygiene: allow (dummy test value)
+const SECRET: &str = "platform-settings-secret";
 const BASE: &str = "/api/v2/admin/settings";
 type Seen = Arc<Mutex<Vec<String>>>;
 
@@ -101,11 +101,11 @@ async fn platform_settings_are_changed_at_run_time() {
     std::env::set_var("AI_CREDITS_SIGNUP_GRANT", "100");
     std::env::set_var(SECRETS_KEY_ENV, master_key(1));
     std::env::set_var("RELAY_UPSTREAM_BASE_URL", &stub_url);
-    std::env::set_var("RELAY_UPSTREAM_API_KEY", "env-model-key"); // public-hygiene: allow (dummy test value)
+    std::env::set_var("RELAY_UPSTREAM_API_KEY", "env-model-key");
     std::env::set_var("RELAY_PROVIDER_CODE", "relay-settings");
     std::env::set_var("RELAY_RATE_PER_MIN", "100");
     std::env::set_var("BILLING_SERVICE_URL", &stub_url);
-    std::env::set_var("BILLING_SERVICE_TOKEN", "env-billing-token"); // public-hygiene: allow (dummy test value)
+    std::env::set_var("BILLING_SERVICE_TOKEN", "env-billing-token");
 
     let name = "platform_settings";
     let (_container, base_url, host, port_raw) = start_postgres().await;
@@ -172,21 +172,21 @@ async fn platform_settings_are_changed_at_run_time() {
         "PUT",
         &format!("{BASE}/billing_service"),
         &admin,
-        json!({"value": {"url": stub_url}, "secret": "db-billing-token-9876"}),
+        json!({"value": {"url": stub_url}, "secret": "fake-tok-9876"}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["has_secret"], true);
     assert_eq!(body["secret_hint"], "9876");
-    assert!(!body.to_string().contains("db-billing-token"));
+    assert!(!body.to_string().contains("fake-tok"));
     send(&router, "GET", checkout, &member, Value::Null).await;
-    assert_eq!(last(), "Bearer db-billing-token-9876");
+    assert_eq!(last(), "Bearer fake-tok-9876");
 
     // changing the address without a new secret keeps the stored one
     let (status, _) = send(&router, "PUT", &format!("{BASE}/billing_service"), &admin, json!({"value": {"url": stub_url}})).await;
     assert_eq!(status, StatusCode::OK);
     send(&router, "GET", checkout, &member, Value::Null).await;
-    assert_eq!(last(), "Bearer db-billing-token-9876");
+    assert_eq!(last(), "Bearer fake-tok-9876");
 
     // with the secret cleared, the environment token is not sent to a database address
     let (status, _) = send(&router, "PUT", &format!("{BASE}/billing_service"), &admin, json!({"value": {"url": stub_url}, "clear_secret": true})).await;
@@ -209,7 +209,7 @@ async fn platform_settings_are_changed_at_run_time() {
         ("billing_service", json!({"value": {"url": "https://user:pw@billing.example.test"}})),
         ("relay", json!({"value": {"rate_per_min": 0}})),
         ("relay", json!({"value": {"surprise": 1}})),
-        ("relay", json!({"value": {}, "secret": "not-a-secret-setting"})),
+        ("relay", json!({"value": {}, "secret": "unused-value"})),
         ("web_search", json!({"value": {"provider": "altavista"}})),
     ] {
         let (status, _) = send(&router, "PUT", &format!("{BASE}/{key}"), &admin, body.clone()).await;
@@ -219,13 +219,13 @@ async fn platform_settings_are_changed_at_run_time() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 
     // master key rotation covers settings secrets too
-    send(&router, "PUT", &format!("{BASE}/web_search"), &admin, json!({"value": {"provider": "brave"}, "secret": "brave-key-123456"})).await;
+    send(&router, "PUT", &format!("{BASE}/web_search"), &admin, json!({"value": {"provider": "brave"}, "secret": "brv-key-1234"})).await;
     std::env::set_var(SECRETS_KEY_ENV, master_key(2));
     std::env::set_var(PREVIOUS_SECRETS_KEY_ENV, master_key(1));
     assert_eq!(core_lib::admin::settings::reseal_with_current_key(&registry).await.unwrap(), 1);
     std::env::remove_var(PREVIOUS_SECRETS_KEY_ENV);
     let stored = core_lib::admin::settings::load(&registry, "web_search").await.unwrap().unwrap();
-    assert_eq!(stored.secret.unwrap().expose(), "brave-key-123456");
+    assert_eq!(stored.secret.unwrap().expose(), "brv-key-1234");
 
     // removing a setting returns to the environment
     let (status, _) = send(&router, "DELETE", &format!("{BASE}/billing_service"), &admin, Value::Null).await;
@@ -238,5 +238,5 @@ async fn platform_settings_are_changed_at_run_time() {
     assert_eq!(status, StatusCode::OK);
     let text = body.to_string();
     assert!(text.contains("setting.update") && text.contains("setting.delete"), "{text}");
-    assert!(!text.contains("db-billing-token") && !text.contains("brave-key"), "{text}");
+    assert!(!text.contains("fake-tok") && !text.contains("brv-key"), "{text}");
 }
