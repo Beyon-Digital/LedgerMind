@@ -1,0 +1,3 @@
+# Made-up credentials in tests
+afdc6c257a99e278eac18b1a24653b23ec8ee545:apps/admin/src/app/settings.test.tsx:generic-api-key:34
+d4d8532061af459c151e98acf834618d6cf8963f:apps/core/tests-container/tests/platform_settings.rs:generic-api-key:222
