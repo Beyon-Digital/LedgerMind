@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-const SECRET: &str = "platform-settings-secret";
+const SECRET: &str = "platform-settings-secret"; // public-hygiene: allow (dummy test value)
 const BASE: &str = "/api/v2/admin/settings";
 type Seen = Arc<Mutex<Vec<String>>>;
 
@@ -101,11 +101,11 @@ async fn platform_settings_are_changed_at_run_time() {
     std::env::set_var("AI_CREDITS_SIGNUP_GRANT", "100");
     std::env::set_var(SECRETS_KEY_ENV, master_key(1));
     std::env::set_var("RELAY_UPSTREAM_BASE_URL", &stub_url);
-    std::env::set_var("RELAY_UPSTREAM_API_KEY", "env-model-key");
+    std::env::set_var("RELAY_UPSTREAM_API_KEY", "env-model-key"); // public-hygiene: allow (dummy test value)
     std::env::set_var("RELAY_PROVIDER_CODE", "relay-settings");
     std::env::set_var("RELAY_RATE_PER_MIN", "100");
     std::env::set_var("BILLING_SERVICE_URL", &stub_url);
-    std::env::set_var("BILLING_SERVICE_TOKEN", "env-billing-token");
+    std::env::set_var("BILLING_SERVICE_TOKEN", "env-billing-token"); // public-hygiene: allow (dummy test value)
 
     let name = "platform_settings";
     let (_container, base_url, host, port_raw) = start_postgres().await;
