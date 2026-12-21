@@ -18,7 +18,7 @@ import {
   type UserFilters,
   adminApi,
 } from "./admin-api";
-import type { CreditAdjustInput, DiscoverModelsInput, ProviderInput } from "./types";
+import type { CreditAdjustInput, DiscoverModelsInput, ProviderInput, SettingChange } from "./types";
 
 /**
  * Toast copy for a mutation. `success` may depend on the result and variables; `failure`
@@ -62,6 +62,7 @@ export const keys = {
     ["admin", "subscriptions", "list", filters] as const,
   providers: () => ["admin", "ai-providers"] as const,
   presets: () => ["admin", "ai-presets"] as const,
+  settings: () => ["admin", "settings"] as const,
   audit: () => ["admin", "audit"] as const,
   auditList: (filters: AuditFilters) => ["admin", "audit", "list", filters] as const,
 };
@@ -319,6 +320,32 @@ export function useDiscoverModels() {
     // Discovery is audited server-side, so the audit list is stale afterwards.
     onSuccess: () => invalidate(client, keys.audit()),
   });
+}
+
+export function useSettings() {
+  return useQuery({
+    queryKey: keys.settings(),
+    queryFn: ({ signal }) => adminApi.settings({ signal }),
+  });
+}
+
+export function useSettingMutations() {
+  const client = useQueryClient();
+  const done = () => invalidate(client, keys.settings(), keys.audit());
+  return {
+    save: useMutation({
+      mutationFn: ({ key, ...input }: SettingChange & { key: string }) =>
+        adminApi.putSetting(key, input),
+      gcTime: 0, // variables may hold a typed secret
+      meta: { toast: { success: "Setting saved", failure: "Could not save the setting" } },
+      onSuccess: done,
+    }),
+    reset: useMutation({
+      mutationFn: (key: string) => adminApi.deleteSetting(key),
+      meta: { toast: { success: "Setting reset", failure: "Could not reset the setting" } },
+      onSuccess: done,
+    }),
+  };
 }
 
 export function useProviderMutations() {

@@ -107,6 +107,24 @@ Single source of truth shared by `apps/core` (`src/admin/`) and `apps/admin` (SP
 ### Audit
 - `GET /audit?actor=&action=&limit=&cursor=` → items `{ "id", "actor_id", "action", "target_type", "target_id", "payload": object, "created_at" }`
 
+## Run-time settings
+
+`GET /settings` lists `relay`, `billing_service` and `web_search`; `value` is null while the environment applies.
+`PUT /settings/{key}` takes `{"value": {…}, "secret"?: "…", "clear_secret"?: bool}`; omit `secret` to keep the stored one.
+`DELETE /settings/{key}` returns to the environment. Secrets are stored sealed with `ADMIN_SECRETS_KEY`, answered only
+as `has_secret` and `secret_hint`, and never audited. Changes apply to the next request (web search within one sync
+interval on other processes). A stored billing address never receives `BILLING_SERVICE_TOKEN` from the environment.
+
+| key | value fields | secret |
+|---|---|---|
+| `relay` | `rate_per_min`, `concurrency`, `max_tokens`, `provider_code`, `model_allowlist` | none |
+| `billing_service` | `url` (https, or http on localhost) | access token |
+| `web_search` | `provider` (`brave` or `duckduckgo`) | Brave API key |
+
+**Rotating `ADMIN_SECRETS_KEY`:** set the new key there and the old one in `ADMIN_SECRETS_KEY_PREVIOUS` (comma-separated),
+restart, and once start-up has re-sealed the stored secrets remove the old one. `ADMIN_BASE_PATH` (build time) serves the
+admin SPA under a sub-path.
+
 ## Local sign-in for the admin SPA
 
 OAuth public PKCE client `ledgermind-admin-local`, redirect `http://localhost:5200/auth/callback`, audience `http://127.0.0.1:8001/control-plane/v1`, scopes `openid profile email platform:admin`. The SPA treats a 403 from `GET /me` as "not a platform administrator".

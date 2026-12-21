@@ -10,6 +10,8 @@ import { defineConfig } from "vite";
 const packageRequire = createRequire(import.meta.url);
 
 export default defineConfig({
+  // Set ADMIN_BASE_PATH=/platform/ to serve the console under a sub-path.
+  base: process.env.ADMIN_BASE_PATH ?? "/",
   cacheDir: fileURLToPath(new URL("../../out/vite-cache-admin", import.meta.url)),
   plugins: [react()],
   resolve: {

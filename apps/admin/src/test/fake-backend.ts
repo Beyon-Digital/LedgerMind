@@ -1114,6 +1114,20 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
   };
 
   // ---- router ----------------------------------------------------------------
+  const settingKeys = ["relay", "billing_service", "web_search"] as const;
+  const settings = new Map<string, { value: Json; hint: string | null }>();
+  const settingView = (key: string) => {
+    const held = settings.get(key);
+    return {
+      key,
+      value: held?.value ?? null,
+      takes_secret: key !== "relay",
+      has_secret: Boolean(held?.hint),
+      secret_hint: held?.hint ?? null,
+      updated_at: held ? clock().toISOString() : null,
+    };
+  };
+
   function route(
     method: string,
     path: string,
@@ -1124,6 +1138,22 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
     const [a, b, c, d] = segments;
 
     if (method === "GET" && a === "me") return { status: 200, body: { subject, scopes } };
+
+    if (a === "settings") {
+      if (method === "GET") return { status: 200, body: { items: settingKeys.map(settingView) } };
+      const key = settingKeys.find((known) => known === b);
+      if (!key) return notFound("Setting");
+      if (method === "DELETE") settings.delete(key);
+      if (method === "PUT") {
+        const secret = typeof body.secret === "string" ? body.secret : null;
+        const held = settings.get(key);
+        settings.set(key, {
+          value: body.value as Json,
+          hint: secret ? secret.slice(-4) : body.clear_secret ? null : (held?.hint ?? null),
+        });
+      }
+      return { status: 200, body: settingView(key) };
+    }
     if (method === "GET" && a === "metrics" && b === "overview")
       return overview(Number(query.days ?? 30));
 

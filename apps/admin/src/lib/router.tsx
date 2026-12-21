@@ -2,6 +2,8 @@ import { type AnchorHTMLAttributes, type MouseEvent, type Ref, useSyncExternalSt
 
 import { withViewTransition } from "./motion";
 
+import { stripBase, withBase } from "./base";
+
 /** A deliberately small history router: enough for flat paths and one `:id` segment. */
 
 const NAVIGATE_EVENT = "admin:navigate";
@@ -16,7 +18,7 @@ function subscribe(listener: () => void): () => void {
 }
 
 function snapshot(): string {
-  return `${window.location.pathname}${window.location.search}`;
+  return `${stripBase(window.location.pathname)}${window.location.search}`;
 }
 
 export interface LocationState {
@@ -45,8 +47,8 @@ export function navigate(
   pendingTo = to;
   const apply = () => {
     pendingTo = null;
-    if (options.replace) window.history.replaceState(null, "", to);
-    else window.history.pushState(null, "", to);
+    if (options.replace) window.history.replaceState(null, "", withBase(to));
+    else window.history.pushState(null, "", withBase(to));
     window.dispatchEvent(new Event(NAVIGATE_EVENT));
   };
   // Link clicks cross-fade the page; redirects such as the sign-in return do not.
@@ -70,6 +72,7 @@ const routes: { name: string; pattern: RegExp; keys: string[] }[] = [
   { name: "ai", pattern: /^\/ai-providers$/, keys: [] },
   { name: "ai-usage", pattern: /^\/ai-usage$/, keys: [] },
   { name: "audit", pattern: /^\/audit$/, keys: [] },
+  { name: "settings", pattern: /^\/settings$/, keys: [] },
 ];
 
 export function matchRoute(pathname: string): RouteMatch | null {
@@ -116,5 +119,6 @@ export function RouterLink({ href: hrefProp, to, onClick, target, ref, ...rest }
     event.preventDefault();
     navigate(href);
   };
-  return <a ref={ref} href={href} target={target} onClick={handleClick} {...rest} />;
+  const shown = href?.startsWith("/") ? withBase(href) : href;
+  return <a ref={ref} href={shown} target={target} onClick={handleClick} {...rest} />;
 }
