@@ -32,7 +32,7 @@ pub struct BuiltinControl {
     pub params: &'static str,
 }
 
-/// The eight named §15.1 controls, with sane default thresholds.
+/// The seven built-in §15.1 controls, with sane default thresholds.
 pub const BUILTIN: &[BuiltinControl] = &[
     BuiltinControl {
         control_key: "unmatched-residual",

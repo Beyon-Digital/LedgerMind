@@ -193,7 +193,7 @@ fn definition_json(d: &DefinitionView) -> Value {
 // controls.seed
 // ---------------------------------------------------------------------------
 
-/// `controls.seed` — upsert the eight §15.1 built-in controls for the
+/// `controls.seed` — upsert the built-in §15.1 controls for the
 /// entity. `policy:manage`.
 pub async fn seed_defaults(
     registry: &DbRegistry,
