@@ -16,6 +16,7 @@ mod m20261123_000011_ai_provider_limits;
 mod m20261202_000012_ai_credits;
 mod m20261219_000013_billing_interface;
 mod m20261220_000014_credit_reversals;
+mod m20261221_000015_platform_settings;
 
 use m20260824_000001_create_global_catalog::Migration as M20260824_000001;
 
@@ -39,6 +40,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261202_000012_ai_credits::Migration),
             Box::new(m20261219_000013_billing_interface::Migration),
             Box::new(m20261220_000014_credit_reversals::Migration),
+            Box::new(m20261221_000015_platform_settings::Migration),
         ]
     }
 }

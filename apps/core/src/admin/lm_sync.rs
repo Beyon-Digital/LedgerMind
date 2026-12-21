@@ -243,6 +243,10 @@ pub fn spawn_platform_lm_sync_from(
                 Ok(count) => tracing::info!(count, "re-sealed provider keys with the current key"),
                 Err(error) => tracing::error!(%error, "could not re-seal provider keys"),
             }
+            match super::settings::reseal_with_current_key(&registry).await {
+                Ok(count) => tracing::info!(count, "re-sealed settings with the current key"),
+                Err(error) => tracing::error!(%error, "could not re-seal settings"),
+            }
         }
         let mut last_applied = initial;
         let mut ticker = tokio::time::interval(period);
@@ -251,6 +255,7 @@ pub fn spawn_platform_lm_sync_from(
             // The first tick completes immediately.
             ticker.tick().await;
             sync_once(&registry, &mut last_applied).await;
+            super::settings::refresh_cache(&registry).await;
         }
     })
 }

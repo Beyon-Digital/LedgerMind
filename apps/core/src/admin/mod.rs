@@ -33,6 +33,7 @@ pub mod plans;
 pub mod presets;
 pub mod providers;
 pub mod session;
+pub mod settings;
 pub mod sql;
 pub mod subscriptions;
 pub mod tenants;
@@ -168,6 +169,11 @@ pub fn router() -> Router<AppState> {
             post(providers::set_default),
         )
         .route(&path("/ai/providers/{id}/test"), post(providers::test))
+        .route(&path("/settings"), get(settings::list))
+        .route(
+            &path("/settings/{key}"),
+            axum::routing::put(settings::put).delete(settings::remove),
+        )
         .route(&path("/ai/presets"), get(presets::list))
         .route(&path("/ai/models/discover"), post(discovery::discover))
         // Session

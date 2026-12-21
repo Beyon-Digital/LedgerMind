@@ -41,7 +41,10 @@ use axum::{
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::admin::providers::{self, Upstream};
+use crate::admin::{
+    providers::{self, Upstream},
+    settings,
+};
 
 use super::metering::{self, RunUsage, PURPOSE_RELAY};
 use crate::{auth, errors::AuthError, AppState};
@@ -137,6 +140,29 @@ fn env_number<T: std::str::FromStr>(name: &str, default: T) -> T {
 }
 
 impl Config {
+    /// Values a platform admin set override the environment's.
+    fn apply(&mut self, value: &Value) {
+        let number = |name: &str| value.get(name).and_then(Value::as_u64);
+        if let Some(n) = number("max_tokens") {
+            self.max_tokens = n;
+        }
+        if let Some(n) = number("rate_per_min").and_then(|n| n.try_into().ok()) {
+            self.rate_per_min = n;
+        }
+        if let Some(n) = number("concurrency").and_then(|n| n.try_into().ok()) {
+            self.concurrency = n;
+        }
+        if let Some(code) = value.get("provider_code").and_then(Value::as_str) {
+            self.provider_code = code.to_string();
+        }
+        if let Some(names) = value.get("model_allowlist").and_then(Value::as_array) {
+            self.allowlist = names
+                .iter()
+                .filter_map(|n| n.as_str().map(|n| n.trim().to_string()))
+                .collect();
+        }
+    }
+
     fn from_env() -> Result<Config, RelayError> {
         // Only used when the provider row holds no key (see `relay_upstream`).
         let base_url = env_text("RELAY_UPSTREAM_BASE_URL");
@@ -383,9 +409,15 @@ async fn chat_completions(
 ) -> Result<Json<Value>, RelayError> {
     let user = authenticate(&state, &headers).await?;
     let Json(value) = payload.map_err(|rejection| rejection_error(&rejection))?;
-    let config = Config::from_env()?;
-    let _slot = admit(user, config.rate_per_min, config.concurrency)?;
     let registry = state.registry.as_ref().ok_or(RelayError::Internal)?;
+    let mut config = Config::from_env()?;
+    if let Some(setting) = settings::load(registry, settings::RELAY)
+        .await
+        .map_err(|_| RelayError::Internal)?
+    {
+        config.apply(&setting.value);
+    }
+    let _slot = admit(user, config.rate_per_min, config.concurrency)?;
 
     let request = parse_request(value)?;
     let model = request.model;

@@ -568,11 +568,25 @@ pub async fn search(query: &str, count: usize) -> Result<Value, WebError> {
         return Err(invalid("the query must not contain control characters"));
     }
     let count = count.clamp(1, MAX_RESULTS);
-    let key = brave_key();
-    let provider = provider_from(
-        std::env::var(ENV_SEARCH_PROVIDER).ok().as_deref(),
-        key.is_some(),
-    );
+    // A stored setting wins over the environment; an unreadable stored key
+    // does not fall back to the environment's.
+    let stored = crate::admin::settings::cached(crate::admin::settings::WEB_SEARCH);
+    let key = match stored.as_deref() {
+        Some(setting) if setting.unreadable => None,
+        Some(setting) => setting
+            .secret
+            .as_ref()
+            .map(|s| s.expose().to_string())
+            .or_else(brave_key),
+        None => brave_key(),
+    };
+    let choice = stored
+        .as_deref()
+        .and_then(|s| s.value.get("provider"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| std::env::var(ENV_SEARCH_PROVIDER).ok());
+    let provider = provider_from(choice.as_deref(), key.is_some());
     let hits = match provider {
         Provider::Brave => brave(query, count, key.as_deref().unwrap_or_default()).await?,
         Provider::DuckDuckGo => duckduckgo(query, count).await?,
