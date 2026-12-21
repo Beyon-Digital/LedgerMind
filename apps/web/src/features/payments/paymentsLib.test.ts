@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   approvePayload,
-  dispatchStage,
   extractUuid,
   intentStage,
   isPaymentApproval,
@@ -42,7 +41,7 @@ describe("payments.approve payload", () => {
   });
 });
 
-describe("intentStage / dispatchStage", () => {
+describe("intentStage", () => {
   it("maps lifecycle to the lane stage", () => {
     expect(intentStage("PREPARED")).toBe("prepared");
     expect(intentStage("APPROVED")).toBe("approved");
@@ -52,13 +51,6 @@ describe("intentStage / dispatchStage", () => {
     expect(intentStage(undefined)).toBe("closed");
   });
 
-  it("maps dispatch state to progress stages", () => {
-    expect(dispatchStage("ACCEPTED")).toBe("accepted");
-    expect(dispatchStage("SUBMITTED")).toBe("submitted");
-    expect(dispatchStage("SETTLED")).toBe("settled");
-    expect(dispatchStage("FAILED")).toBe("failed");
-    expect(dispatchStage(null)).toBe("none");
-  });
 });
 
 describe("parseTargets", () => {

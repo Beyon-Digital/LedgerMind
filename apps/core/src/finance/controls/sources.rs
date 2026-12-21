@@ -21,7 +21,8 @@ use super::types::*;
 /// missing source reports `UNAVAILABLE(source_missing)`, never CLEAN.
 fn required_tables(source: ControlSource) -> &'static [&'static str] {
     match source {
-        ControlSource::ConnectorFreshness => &["provider_connections", "provider_events"],
+        // Retired with the provider connector; stored rows of this kind stay readable.
+        ControlSource::ConnectorFreshness => &[],
         ControlSource::UnmatchedResidual => &["payment_records", "bank_statement_lines"],
         ControlSource::OverdueWork => &["work_items"],
         ControlSource::MissingEvidence => &["payment_records"],
@@ -85,9 +86,7 @@ pub async fn observe(
     params: &Value,
 ) -> Result<SourceObservation, ControlError> {
     let (subjects, watermark, stats) = match source {
-        ControlSource::ConnectorFreshness => {
-            connector_freshness(tx, control_key, entity_id, cutoff, params).await?
-        }
+        ControlSource::ConnectorFreshness => (Vec::new(), None, json!({})),
         ControlSource::UnmatchedResidual => {
             unmatched_residual(tx, control_key, entity_id, cutoff, params).await?
         }
@@ -124,84 +123,6 @@ async fn max_ts(
     let row = tx.query_one(stmt(sql, vec![])).await?;
     let Some(row) = row else { return Ok(None) };
     opt_ts(&row, "wm")
-}
-
-// ---------------------------------------------------------------------------
-// connector-freshness — ACTIVE provider_connections silent beyond
-// max_silence_secs (last heartbeat = latest provider_events.received_at,
-// falling back to the connection's own created_at when it never heard).
-// ---------------------------------------------------------------------------
-
-async fn connector_freshness(
-    tx: &DatabaseTransaction,
-    control_key: &str,
-    entity_id: Uuid,
-    cutoff: DateTime<Utc>,
-    params: &Value,
-) -> Result<(Vec<AnomalySubject>, Option<DateTime<Utc>>, Value), ControlError> {
-    let max_silence = param_i64(params, "max_silence_secs", 86_400);
-    let rows = tx
-        .query_all(stmt(
-            "SELECT c.connection_id::text AS id, c.provider, c.connection_key, \
-             GREATEST(MAX(e.received_at), c.created_at) AS last_activity, \
-             c.updated_at, \
-             EXTRACT(EPOCH FROM ($2::timestamptz - GREATEST(MAX(e.received_at), c.created_at)))::bigint AS silence_secs \
-             FROM provider_connections c \
-             LEFT JOIN provider_events e ON e.connection_id = c.connection_id \
-             WHERE c.entity_id = $1::uuid AND c.status = 'ACTIVE'::psp_connection_status \
-             GROUP BY c.connection_id, c.provider, c.connection_key, c.created_at, c.updated_at",
-            vec![
-                entity_id.to_string().into(),
-                cutoff.to_rfc3339().into(),
-            ],
-        ))
-        .await?;
-    let mut subjects = Vec::new();
-    let mut observed: Vec<String> = Vec::new();
-    for row in &rows {
-        let id = req_str(row, "id")?;
-        let provider = req_str(row, "provider")?;
-        let conn_key = req_str(row, "connection_key")?;
-        let last_activity = opt_ts(row, "last_activity")?;
-        let silence = opt_i64(row, "silence_secs")?.unwrap_or(0);
-        observed.push(format!("{provider}/{conn_key}:{silence}s"));
-        if silence > max_silence {
-            subjects.push(AnomalySubject {
-                dedupe_key: ctrl_key(control_key, &id),
-                subject_kind: "provider_connections".into(),
-                subject_id: id.clone(),
-                work_item_version: None,
-                metric: json!({
-                    "signature": { "connection": id.clone() },
-                    "provider": provider,
-                    "connection_key": conn_key,
-                    "last_activity": last_activity.map(|t| t.to_rfc3339()),
-                    "silence_secs": silence,
-                    "threshold_secs": max_silence,
-                }),
-                reason_code: "CONNECTOR_STALE",
-                title_key: subject_title(control_key),
-                due_at: None,
-            });
-        }
-    }
-    let watermark = max_ts(
-        tx,
-        &format!(
-            "SELECT MAX(wm) AS wm FROM ( \
-             SELECT GREATEST(MAX(e.received_at), c.updated_at) AS wm \
-             FROM provider_connections c \
-             LEFT JOIN provider_events e ON e.connection_id = c.connection_id \
-             WHERE c.entity_id = '{entity_id}'::uuid \
-             GROUP BY c.connection_id, c.updated_at) q"
-        ),
-    )
-    .await?;
-    Ok((
-        subjects,
-        watermark,
-        json!({ "connections_seen": rows.len(), "observed": observed }),
-    ))
 }
 
 // ---------------------------------------------------------------------------

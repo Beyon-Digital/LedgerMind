@@ -831,37 +831,6 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["policy:manage"], false, &[]),
     ),
     (
-        "psp.connection.activate",
-        p(&["payment:release"], false, &[]),
-    ),
-    ("psp.connection.open", p(&["payment:release"], false, &[])),
-    (
-        "psp.connection.request_activation",
-        p(&["payment:release"], false, &["WORK_ITEM"]),
-    ),
-    (
-        "psp.dispatch.attest",
-        p(&["payment:reconcile"], false, &["WORK_ITEM"]),
-    ),
-    (
-        "psp.dispatch.reconcile",
-        p(&["payment:reconcile"], false, &["WORK_ITEM"]),
-    ),
-    (
-        "psp.dispatch.submit",
-        p(&["payment:release"], false, &["WORK_ITEM"]),
-    ),
-    ("psp.settlement.land", p(&["bank:import"], false, &[])),
-    (
-        "psp.settlement.pull",
-        p(&["bank:import"], false, &["WORK_ITEM"]),
-    ),
-    ("psp.webhook", p(&[], false, &[])),
-    (
-        "psp.webhook.receive",
-        p(&["payment:reconcile"], false, &["WORK_ITEM"]),
-    ),
-    (
         "purchases.expense.record",
         p(
             &["payment:record"],

@@ -174,7 +174,6 @@ async fn fixture(label: &str) -> Option<Fx> {
         core_lib::finance::commercial::documents::ddl::TENANT_DDL,
         core_lib::finance::settlements::ddl::TENANT_DDL,
         core_lib::finance::banking::TENANT_DDL,
-        core_lib::finance::integrations::payments::ddl::TENANT_DDL,
         controls::ddl::TENANT_DDL,
     ] {
         ht.exec(ddl).await.expect("tenant ddl");

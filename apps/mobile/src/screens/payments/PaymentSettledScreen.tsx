@@ -23,7 +23,6 @@ import {
 import { stale, workspaceKeys } from "../../lib/query";
 import { useActiveTenant } from "../../lib/ui-hooks";
 import {
-  getDispatchByIntent,
   getPaymentIntent,
   getPaymentRecord,
   listSettlementAllocations,
@@ -45,14 +44,7 @@ export function PaymentSettledScreen(): React.JSX.Element {
     enabled: !!intentId,
     staleTime: stale.feed,
   });
-  const dispatchQ = useQuery({
-    queryKey: workspaceKeys.paymentDispatch(intentId ?? "none", tenant),
-    queryFn: ({ signal }) =>
-      getDispatchByIntent(intentId!, intentQ.data?.entity_id, { signal }),
-    enabled: !!intentId && !!intentQ.data,
-    staleTime: stale.feed,
-  });
-  const resolvedPaymentId = paymentId ?? dispatchQ.data?.payment_id ?? null;
+  const resolvedPaymentId = paymentId ?? (intentQ.data?.payment_id as string | null | undefined) ?? null;
   const paymentQ = useQuery({
     queryKey: workspaceKeys.paymentRecord(resolvedPaymentId ?? "none", tenant),
     queryFn: ({ signal }) => getPaymentRecord(resolvedPaymentId!, { signal }),
@@ -80,7 +72,7 @@ export function PaymentSettledScreen(): React.JSX.Element {
           <EmptyState
             icon="payments"
             title="No payment selected"
-            body="Settled payments open here from the queue or dispatch."
+            body="Settled payments open here from the queue."
           />
         </CardShell>
       </ScreenShell>
@@ -94,7 +86,7 @@ export function PaymentSettledScreen(): React.JSX.Element {
         <View style={{ gap: 14 }}>
           <CompletionHero
             title="Payment settled"
-            detail="The provider settled it and the books are updated."
+            detail="The books are updated."
             primaryAction={
               <Button block onPress={() => router.push("/payments" as never)}>
                 Back to payments
