@@ -658,7 +658,8 @@ pub async fn list_events(
              match_id::text AS match_id, seq::text AS seq, kind, \
              detail::text AS detail, command_id::text AS command_id, \
              created_at AS created_at \
-             FROM proc_match_events WHERE match_id = $1::uuid ORDER BY seq",
+             FROM proc_match_events WHERE match_id = $1::uuid \
+             ORDER BY proc_match_events.seq",
             vec![match_id.to_string().into()],
         ))
         .await?;
@@ -717,7 +718,8 @@ pub async fn list_bill_lines(
              extended::text AS extended, account_id::text AS account_id, \
              source_line_ref, description \
              FROM commercial_lines_v2 \
-             WHERE entity_id = $1::uuid AND header_id = $2::uuid ORDER BY ordinal",
+             WHERE entity_id = $1::uuid AND header_id = $2::uuid \
+             ORDER BY commercial_lines_v2.ordinal",
             vec![entity_id.to_string().into(), header_id.to_string().into()],
         ))
         .await?;

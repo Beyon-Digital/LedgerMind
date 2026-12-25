@@ -152,16 +152,25 @@ tokio::task_local! {
 
 /// Run `work` with every model call in it attributed to `caller`. A task that
 /// `work` spawns is not covered.
-pub async fn attributed<F: Future>(caller: Caller, work: F) -> F::Output {
-    CALLER.scope(caller, work).await
+///
+/// `work` goes to the heap first: an agent run is a very large future, and
+/// each `async fn` it passed through by value kept a copy of its own.
+pub fn attributed<F: Future>(caller: Caller, work: F) -> impl Future<Output = F::Output> {
+    CALLER.scope(caller, Box::pin(work))
 }
 
 /// [`attributed`] where the caller may be unknown; the calls then count as
 /// unattributed.
-pub async fn attributed_opt<F: Future>(caller: Option<Caller>, work: F) -> F::Output {
-    match caller {
-        Some(caller) => attributed(caller, work).await,
-        None => work.await,
+pub fn attributed_opt<F: Future>(
+    caller: Option<Caller>,
+    work: F,
+) -> impl Future<Output = F::Output> {
+    let work = Box::pin(work);
+    async move {
+        match caller {
+            Some(caller) => CALLER.scope(caller, work).await,
+            None => work.await,
+        }
     }
 }
 

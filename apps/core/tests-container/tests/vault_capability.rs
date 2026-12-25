@@ -187,7 +187,7 @@ async fn the_capability_report_separates_a_missing_key_from_an_invalid_one() {
     assert_eq!(reason, Value::Null);
     assert_eq!(inv, Value::Null);
 
-    // Every other operation is unaffected by the key.
+    // Only the operations that open or seal bank details depend on the key.
     std::env::remove_var(KEY_ENV);
     let caps = capabilities(&router, &token, mapped.entity_id).await;
     let other = caps["operations"]
@@ -195,7 +195,9 @@ async fn the_capability_report_separates_a_missing_key_from_an_invalid_one() {
         .unwrap()
         .iter()
         .filter(|o| {
-            o["operation"] != STORE && o["unavailable_reason"] == json!("vault_not_configured")
+            let operation = o["operation"].as_str().unwrap();
+            !core_lib::finance::vault::needs_key(operation)
+                && o["unavailable_reason"] == json!("vault_not_configured")
         })
         .count();
     assert_eq!(other, 0, "the vault reason leaked onto another operation");

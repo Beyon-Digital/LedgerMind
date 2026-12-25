@@ -482,7 +482,7 @@ pub async fn latest_report(
                source_high_water::text AS source_high_water, source_digest, schema_head, \
                evidence_id::text AS evidence_id, command_id::text AS command_id \
              FROM migration_preflight_reports WHERE operation_id = $1::uuid \
-             ORDER BY seq DESC LIMIT 1",
+             ORDER BY migration_preflight_reports.seq DESC LIMIT 1",
             vec![op.to_string().into()],
         ))
         .await

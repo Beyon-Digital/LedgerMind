@@ -388,7 +388,7 @@ pub async fn history(
                     created_at \
              FROM catalog_item_classifications \
              WHERE entity_id = $1::uuid AND catalog_item_id = $2::uuid \
-             ORDER BY seq DESC LIMIT 200",
+             ORDER BY catalog_item_classifications.seq DESC LIMIT 200",
             vec![
                 entity_id.to_string().into(),
                 catalog_item_id.to_string().into(),

@@ -1332,7 +1332,7 @@ pub async fn lock_sales_lines_held(
                  FROM sales_order_lines \
                  WHERE entity_id = $1::uuid AND sales_order_id = $2::uuid \
                    AND sales_line_id = ANY($3::uuid[]) \
-                 ORDER BY seq FOR UPDATE",
+                 ORDER BY sales_order_lines.seq FOR UPDATE",
                 vec![
                     entity_id.to_string().into(),
                     order_id.to_string().into(),
