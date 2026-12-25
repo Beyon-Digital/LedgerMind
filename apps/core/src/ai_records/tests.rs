@@ -22,40 +22,111 @@ fn place(kind: bool, owner: u128) -> Place {
     }
 }
 
-/// JSON of the kind a request holds, with files among the text.
-fn request() -> impl Strategy<Value = Value> {
-    let leaf = prop_oneof![
-        "[ -~]{0,40}".prop_map(Value::String),
-        any::<i32>().prop_map(|n| json!(n)),
-        "[A-Za-z0-9]{8,60}".prop_map(|data| json!({ "type": "base64", "value": data })),
-        "[A-Za-z0-9]{8,60}".prop_map(|data| json!(format!("data:image/png;base64,{data}"))),
+/// Text a person can send, some of which only looks like a file.
+fn words() -> impl Strategy<Value = String> {
+    prop_oneof![
+        "[ -~]{0,40}",
+        "[a-z ]{1,20}".prop_map(|t| format!("data:text/plain;base64,{t}")),
+        "[A-Za-z0-9]{8,40}".prop_map(|t| format!("data:image/png;base64,{t}")),
+    ]
+}
+
+/// JSON, the texts in it, and the files in it.
+type Sent = (Value, Vec<String>, Vec<String>);
+
+fn sent(json: Value, texts: Vec<String>, files: Vec<String>) -> Sent {
+    (json, texts, files)
+}
+
+/// Pieces under each other in one list.
+fn joined(all: Vec<Sent>) -> Sent {
+    let (mut list, mut texts, mut files) = (Vec::new(), Vec::new(), Vec::new());
+    for (json, text, file) in all {
+        list.push(json);
+        texts.extend(text);
+        files.extend(file);
+    }
+    sent(Value::Array(list), texts, files)
+}
+
+/// One part of a message.
+fn part() -> impl Strategy<Value = Sent> {
+    let data = || "[A-Za-z0-9]{8,60}";
+    let phrase = || "[a-z]{1,8} [a-z ]{1,20}";
+    let kinds = vec!["image", "audio", "video", "document", ""];
+    prop_oneof![
+        words().prop_map(|t| sent(json!({ "type": "text", "text": t }), vec![t], vec![])),
+        // Something else in the place of a file is not one.
+        phrase().prop_map(|t| {
+            let url = format!("data:image/png;base64,{t}");
+            let part = json!({ "type": "image_url", "image_url": { "url": url } });
+            sent(part, vec![url], vec![])
+        }),
+        phrase().prop_map(|t| {
+            let part = json!({ "type": "document", "data": { "type": "base64", "value": t } });
+            sent(part, vec![t], vec![])
+        }),
+        // Text shaped like the client's own files, in a tool's arguments.
+        data().prop_map(|t| {
+            let value = json!({ "type": "base64", "value": t });
+            sent(
+                json!({ "function": { "arguments": value } }),
+                vec![t],
+                vec![],
+            )
+        }),
+        (data(), prop::sample::select(kinds)).prop_map(|(file, kind)| {
+            let mut part = json!({ "data": { "type": "base64", "value": file } });
+            if !kind.is_empty() {
+                part["type"] = json!(kind);
+            }
+            sent(part, vec![], vec![file])
+        }),
+        data().prop_map(|file| {
+            let url = format!("data:image/png;base64,{file}");
+            let part = json!({ "type": "image_url", "image_url": { "url": url } });
+            sent(part, vec![], vec![file])
+        }),
+        data().prop_map(|file| {
+            let data = format!("data:application/pdf;base64,{file}");
+            let part = json!({ "type": "file", "file": { "filename": "a b", "file_data": data } });
+            sent(part, vec!["a b".to_string()], vec![file])
+        }),
+        data().prop_map(|file| {
+            let part = json!({ "type": "input_audio", "input_audio": { "data": file } });
+            sent(part, vec![], vec![file])
+        }),
+        (words(), data()).prop_map(|(t, file)| {
+            let image = json!({ "type": "image", "data": { "type": "base64", "value": file } });
+            let part = json!({ "type": "toolresult", "id": "1",
+                               "content": [{ "type": "text", "text": t }, image] });
+            sent(part, vec![t], vec![file])
+        }),
+    ]
+}
+
+/// A request with its texts and its files.
+fn request() -> impl Strategy<Value = Sent> {
+    let content = prop_oneof![
+        words().prop_map(|t| sent(json!(t), vec![t], vec![])),
+        prop::collection::vec(part(), 0..4).prop_map(joined),
     ];
-    leaf.prop_recursive(4, 40, 6, |inner| {
-        prop_oneof![
-            prop::collection::vec(inner.clone(), 0..5).prop_map(Value::Array),
-            prop::collection::btree_map("[a-z]{1,6}", inner, 0..5)
-                .prop_map(|map| Value::Object(map.into_iter().collect())),
-        ]
+    let role = prop::sample::select(vec!["system", "user", "assistant", "tool", "developer"]);
+    let message = (role, content).prop_map(|(role, (content, texts, files))| {
+        sent(json!({ "role": role, "content": content }), texts, files)
+    });
+    prop::collection::vec(message, 0..5).prop_map(|all| {
+        let (messages, texts, files) = joined(all);
+        sent(json!({ "messages": messages }), texts, files)
     })
 }
 
-/// Every string of `value` that is not a file, and every file's contents.
-fn texts(value: &Value, plain: &mut Vec<String>, files: &mut Vec<String>) {
+/// Every string in `value`.
+fn strings(value: &Value, out: &mut Vec<String>) {
     match value {
-        Value::Object(map) => {
-            if map.get("type") == Some(&json!("base64")) {
-                if let Some(Value::String(data)) = map.get("value") {
-                    files.push(data.clone());
-                    return;
-                }
-            }
-            map.values().for_each(|v| texts(v, plain, files));
-        }
-        Value::Array(items) => items.iter().for_each(|v| texts(v, plain, files)),
-        Value::String(text) => match text.strip_prefix("data:image/png;base64,") {
-            Some(data) => files.push(data.to_string()),
-            None => plain.push(text.clone()),
-        },
+        Value::Object(map) => map.values().for_each(|v| strings(v, out)),
+        Value::Array(items) => items.iter().for_each(|v| strings(v, out)),
+        Value::String(text) => out.push(text.clone()),
         _ => {}
     }
 }
@@ -136,27 +207,40 @@ proptest! {
     }
 
     /// Property 18: after files are taken out, no file content remains and every
-    /// other text is unchanged.
+    /// other text is unchanged, text that only looks like a file included.
     /// Validates: Requirements 14.1, 14.3
     #[test]
-    fn property_18_files_leave_and_text_stays(request in request()) {
-        let (mut plain, mut files) = (Vec::new(), Vec::new());
-        texts(&request, &mut plain, &mut files);
-        let mut recorded = request.clone();
+    fn property_18_files_leave_and_text_stays((request, texts, files) in request()) {
+        let mut recorded = request;
         without_files(&mut recorded);
 
-        let (mut kept, mut left) = (Vec::new(), Vec::new());
-        texts(&recorded, &mut kept, &mut left);
-        prop_assert!(left.is_empty());
-        for text in &plain {
+        let mut kept = Vec::new();
+        strings(&recorded, &mut kept);
+        for text in &texts {
             prop_assert!(kept.contains(text), "lost {:?}", text);
         }
-        let marks = recorded.to_string().matches("sha256_of_encoded").count();
+        for file in files.iter().filter(|file| !texts.iter().any(|t| t.contains(*file))) {
+            prop_assert!(!kept.iter().any(|k| k.contains(file)), "kept {:?}", file);
+        }
+        let marks = recorded.to_string().matches("\"sha256_of_encoded\":").count();
         prop_assert_eq!(marks, files.len());
         // Doing it twice changes nothing more.
         let mut again = recorded.clone();
         without_files(&mut again);
         prop_assert_eq!(again, recorded);
+    }
+
+    /// Property 22: a check of a relayed request reads every text of every
+    /// message, whatever role the message claims.
+    /// Validates: Requirements 17.5
+    #[test]
+    fn property_22_a_relayed_request_is_checked_whole((request, texts, _files) in request()) {
+        let mut recorded = request;
+        without_files(&mut recorded);
+        let read = checked_text(Place::Account(Uuid::nil()), &recorded);
+        for text in &texts {
+            prop_assert!(read.contains(text.as_str()), "not read: {:?}", text);
+        }
     }
 
     /// Property 19: the period used is never below the platform's minimum, and
@@ -257,6 +341,36 @@ fn the_last_words_are_the_persons_own() {
         json!([{"role": "system", "content": "rules"}, {"role": "user", "content": "hi"}]);
     assert_eq!(last_words(&messages), "hi");
     assert_eq!(last_words(&Value::Null), "");
+}
+
+/// A message that begins like a file is what the person said, not one of the
+/// messages before it.
+#[test]
+fn text_that_looks_like_a_file_is_recorded_and_checked() {
+    let said = "data:text/plain;base64,and then some words";
+    let mut request = json!({ "messages": [
+        {"role": "user", "content": "before"},
+        {"role": "user", "content": [{"type": "text", "text": said}]},
+    ]});
+    let sent = request.clone();
+    without_files(&mut request);
+    assert_eq!(request, sent);
+    assert_eq!(checked_text(Place::Workspace(Uuid::nil()), &request), said);
+}
+
+#[test]
+fn a_relayed_answer_loses_its_files_only() {
+    let mut answer = json!({ "choices": [{ "message": {
+        "content": "data:image/png;base64,AAAA",
+        "images": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}],
+    }}]});
+    without_files(&mut answer);
+    let message = &answer["choices"][0]["message"];
+    assert_eq!(message["content"], "data:image/png;base64,AAAA");
+    assert_eq!(
+        message["images"][0]["image_url"]["url"]["type"],
+        "data:image/png"
+    );
 }
 
 #[test]
