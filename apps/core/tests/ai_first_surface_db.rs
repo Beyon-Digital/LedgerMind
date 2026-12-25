@@ -285,7 +285,7 @@ fn drive_renewing<T: std::fmt::Debug>(
         return;
     };
     let world: RefCell<Option<World>> = RefCell::new(None);
-    let ran = Cell::new(0);
+    let ran = Cell::new(0_u32);
     let mut runner = TestRunner::new(Config {
         cases,
         max_shrink_iters: 8,
@@ -444,7 +444,7 @@ fn p6_needs_you_isolation() {
     };
     // Two workspaces, and what each of their members must be shown.
     let worlds: RefCell<Option<([World; 2], Expected)>> = RefCell::new(None);
-    let ran = Cell::new(0);
+    let ran = Cell::new(0_u32);
     let step = (0usize..2, who(), proposal()).prop_map(|(workspace, owner, shape)| ProposalStep {
         workspace,
         owner,
