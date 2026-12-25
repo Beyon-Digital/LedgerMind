@@ -120,6 +120,7 @@ mod m20261225_000471_gstr2b_statements;
 mod m20261225_000472_tax_return_filings;
 mod m20261225_000473_tax_return_settlements;
 mod m20261225_000474_several_registrations;
+mod m20261225_000475_claim_line_purchase;
 
 use m20260824_000101_create_tenant_template_tables::Migration as M20260824_000101;
 use m20260824_000102_enforce_events_append_only::Migration as M20260824_000102;
@@ -245,6 +246,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_000473_tax_return_settlements::Migration),
             Box::new(m20261225_000474_several_registrations::Migration),
             Box::new(m20261225_000414_bank_rule_purchase::Migration),
+            Box::new(m20261225_000475_claim_line_purchase::Migration),
         ]
     }
 }

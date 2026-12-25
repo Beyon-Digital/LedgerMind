@@ -2772,6 +2772,7 @@ pub fn decode_claimlinespec_v(
         rate_kind: opt_enum_field::<crate::finance::expenses::types::RateKind>(v, "rate_kind")?,
         account_id: opt_uuid_field(v, "account_id")?,
         tax_code: opt_string_field(v, "tax_code")?,
+        purchase: crate::api::v2::suite::purchase_credit::facts(v)?,
     })
 }
 

@@ -3,8 +3,9 @@
 //! saved, what an issued bill claimed, and the tax a vendor advance would
 //! withhold. Money is a decimal string with four digits, never a number.
 //!
-//! `purchases.expense.record` and `banking.line.categorize` take the fields of
-//! {@link PurchaseFacts} beside their own. A bank rule takes `catalog_item_id` or
+//! `purchases.expense.record`, `banking.line.categorize` and each line of
+//! `expenses.claim.register` take the fields of {@link PurchaseFacts} beside
+//! their own. A bank rule takes `catalog_item_id` or
 //! `hsn_sac`, never `itc_override`: whoever files a line decides that line.
 
 import { unwrapV2Read } from "./finance-v2";
@@ -216,6 +217,22 @@ export const purchaseCredit = {
     options: CallOptions = {},
   ): Promise<LinePreview> =>
     ask<LinePreview>("banking/preview_line", { ...input }, options),
+
+  /** What a line of `expenses.claim.register` would claim. */
+  previewClaimLine: (
+    input: PurchaseFacts & {
+      /** Who is owed the money: the employee, or the card provider. */
+      party_id: UuidString;
+      /** The claim's report date. */
+      report_date: string;
+      currency: string;
+      /** The amount on the receipt, tax included. */
+      amount: MoneyString;
+      tax_code?: string | null;
+    },
+    options: CallOptions = {},
+  ): Promise<PurchasePreview> =>
+    ask<PurchasePreview>("expenses/preview_claim_line", { ...input }, options),
 
   /** What became of the tax on an issued bill or debit note, line by line. */
   issued: (

@@ -8,6 +8,7 @@ use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use crate::finance::context::AccountingDate;
+use crate::finance::quick_entry::PurchaseFacts;
 
 // ---------------------------------------------------------------------------
 // Enums (VARCHAR vocabularies — CHECK constraints carry the same lists)
@@ -347,6 +348,9 @@ pub struct ClaimLine {
     pub account_id: Option<Uuid>,
     /// Optional tax code passed through to the issued document line.
     pub tax_code: Option<String>,
+    /// What was bought and a person's answer on its credit, as a bill line
+    /// states them.
+    pub purchase: PurchaseFacts,
     pub row_version: i64,
 }
 
@@ -451,6 +455,21 @@ pub struct ClaimLineSpec {
     pub rate_kind: Option<RateKind>,
     pub account_id: Option<Uuid>,
     pub tax_code: Option<String>,
+    pub purchase: PurchaseFacts,
+}
+
+/// One line of a claim that is being filled in.
+#[derive(Debug, Clone)]
+pub struct LinePreviewSpec {
+    /// Who is owed the money: the employee, or the card provider.
+    pub party_id: Uuid,
+    /// The claim's report date, on which its bill issues.
+    pub report_date: AccountingDate,
+    pub currency: String,
+    /// The gross on the receipt.
+    pub amount: Decimal,
+    pub tax_code: Option<String>,
+    pub purchase: PurchaseFacts,
 }
 
 /// A receipt attached at registration — the media link plus the
