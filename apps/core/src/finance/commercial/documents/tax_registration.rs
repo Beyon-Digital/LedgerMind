@@ -235,12 +235,6 @@ pub async fn choose_for(
             others: HashMap::new(),
         });
     }
-    let owner = |code: &str| {
-        resolver
-            .active_codes()
-            .get(code)
-            .and_then(|o| o.registration_id.clone())
-    };
     let original = match &doc.original_header_id {
         Some(original) => of_document(tx, original).await?,
         None => None,
@@ -251,6 +245,12 @@ pub async fn choose_for(
             .and_then(|s| s.tax_registration_id)
             .map(|id| id.to_string()),
         None => None,
+    };
+    let owner = |code: &str| {
+        resolver
+            .active_codes()
+            .get(code)
+            .and_then(|o| o.registration_id.clone())
     };
     let named = Named {
         original,
