@@ -728,7 +728,8 @@ pub fn materialize(
             effective_to: t.effective_to.clone(),
         });
     }
-    if out.is_empty() {
+    // A withholding pack holds sections and never a tax code.
+    if out.is_empty() && pack.pack_type == PackType::Tax {
         return Err(PackError(format!(
             "pack {}: no codes effective for jurisdiction '{jurisdiction}'{date}",
             pack.pack_id,

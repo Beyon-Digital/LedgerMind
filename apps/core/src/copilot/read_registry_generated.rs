@@ -7414,7 +7414,6 @@ mod tax {
     use crate::finance::authorization::ResolvedExecutionContext;
     use crate::finance::commercial::documents;
     use crate::finance::commercial::master_data::classification;
-    use crate::finance::commercial::master_data::types::CatalogItemKind;
     use crate::tax::commands::{self as reg_cmd, RegistrationRef};
     use crate::tax::export;
     use crate::tax::gst_details;
@@ -7626,7 +7625,8 @@ mod tax {
     ) -> Result<impl Into<Value>, ApiErr> {
         reg_cmd::require_read(r.ctx)?;
         let q = r.q_string_req("q")?;
-        let kind = r.q_enum::<CatalogItemKind>("kind")?;
+        let kind =
+            r.q_enum::<crate::finance::commercial::master_data::types::CatalogItemKind>("kind")?;
         let limit = limit_of(r.q_i64("limit")?, 20, hsn::SEARCH_LIMIT)?;
         let dictionary = hsn::dictionary();
         Ok(json!({
@@ -13160,6 +13160,7 @@ pub static ENUM_VALUES: &[(&str, &str, &[&str])] = &[
             "WITHHOLDING",
         ],
     ),
+    ("tax.hsn-search", "kind", &["GOOD", "SERVICE"]),
     (
         "workflow.list_approvals",
         "state",

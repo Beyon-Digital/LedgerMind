@@ -1910,7 +1910,7 @@ pub async fn p15_editing_an_item_never_rewrites_a_document_line(reg: &DbRegistry
                 "LINE-1",
                 "Renamed completely",
                 CatalogItemKind::Good,
-                Some("998314"),
+                Some("9403"),
                 Some("services"),
             ),
         )
