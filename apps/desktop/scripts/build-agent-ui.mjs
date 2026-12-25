@@ -1,5 +1,5 @@
-// The shell's own pages (the approval window and the splash screen), bundled
-// with the app and never served by the runtime.
+// The shell's own pages (its two windows and the splash screen) and its backup
+// tool, bundled with the app and never served by the runtime.
 import { build } from 'esbuild';
 import { appendFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +15,19 @@ await build({
   outfile: `${root}/src-tauri/ui/splash.css`,
   bundle: true,
   target: ['safari17', 'chrome120'],
+  logLevel: 'warning',
+});
+
+// The backup tool (`books/`), run by the bundled Node. It uses nothing but
+// Node itself, so the bundle is the whole of it.
+await build({
+  entryPoints: [`${root}/books/main.ts`],
+  outfile: `${root}/src-tauri/books/books.mjs`,
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node24',
+  packages: 'external',
   logLevel: 'warning',
 });
 

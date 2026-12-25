@@ -8,10 +8,18 @@ fn main() {
             "agent_pick_folder",
             "agent_pick_import",
             "places_get",
+            "places_begin",
             "places_switch",
             "places_add_local",
             "places_add_server",
             "places_remove",
+            "books_backup",
+            "books_pick_backup",
+            "books_restore",
+            "books_put_back",
+            "books_forget_earlier",
+            "books_export",
+            "books_remove",
         ]),
     ))
     .expect("tauri build configuration");
