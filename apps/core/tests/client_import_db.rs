@@ -165,6 +165,14 @@ impl Client {
         self.work().await;
     }
 
+    /// Every balance that is not zero: an undone import leaves its journals and
+    /// their reversals, which come to nothing.
+    async fn balances(&self) -> std::collections::BTreeMap<String, String> {
+        let mut held = self.world.balances().await;
+        held.retain(|_, net| !net.parse::<Decimal>().expect("money").is_zero());
+        held
+    }
+
     async fn review(&self, import: &str) -> Value {
         self.ok("GET", &format!("{import}/review"), Value::Null)
             .await
@@ -235,7 +243,7 @@ async fn a_tally_client_comes_over_and_goes_back() {
         return;
     };
     let (balances, by_date) = (
-        client.world.balances().await,
+        client.balances().await,
         client.world.balances_by_date().await,
     );
     let import = client.new_import("tally").await;
@@ -261,11 +269,7 @@ async fn a_tally_client_comes_over_and_goes_back() {
         (&json!(2), &json!(1))
     );
     assert_eq!(review["advances"][0]["contact"], "Binod Stores");
-    assert_eq!(
-        client.world.balances().await,
-        balances,
-        "a review writes nothing"
-    );
+    assert_eq!(client.balances().await, balances, "a review writes nothing");
 
     // An old digest posts nothing.
     let (status, _) = client
@@ -278,7 +282,7 @@ async fn a_tally_client_comes_over_and_goes_back() {
     assert_eq!(status, 409);
     let posted = client.post(&import).await;
     assert_eq!(posted["state"], "posted", "{posted}");
-    let held = client.world.balances().await;
+    let held = client.balances().await;
     let on = |number: &str| held.get(number).map(String::as_str);
     assert_eq!(on("1000"), Some("13500.2500"));
     assert_eq!(on("1100"), Some("3000.0000"));
@@ -313,14 +317,14 @@ async fn a_tally_client_comes_over_and_goes_back() {
     // Undone, every balance on every date is what it was.
     let undone = client.undo(&import).await;
     assert_eq!(undone["state"], "reversed", "{undone}");
-    assert_eq!(client.world.balances().await, balances);
+    assert_eq!(client.balances().await, balances);
     assert_eq!(client.world.balances_by_date().await, by_date);
     assert!(client.world.open_items().await.is_empty());
 
     // Posted once more, it uses the accounts and contacts that are there.
     assert_eq!(client.post(&again).await["state"], "posted");
     assert_eq!(client.counts().await, after);
-    assert_eq!(client.world.balances().await, held);
+    assert_eq!(client.balances().await, held);
     client.finish().await;
 }
 
@@ -446,7 +450,8 @@ async fn tables_are_mapped_by_a_person_and_a_failure_is_explained() {
             Value::Null,
         )
         .await;
-    assert_eq!(listed["total"], 3);
+    // Petty cash is in the starter chart already, so it is used, not created.
+    assert_eq!(listed["total"], 2);
 
     // Approved, and then the person loses the access it takes.
     client
@@ -540,7 +545,7 @@ async fn property_3_undoing_restores_the_books() {
     };
     client.world.journal("1000", "3000", "42.0000").await;
     let (balances, by_date) = (
-        client.world.balances().await,
+        client.balances().await,
         client.world.balances_by_date().await,
     );
     let handle = tokio::runtime::Handle::current();
@@ -590,7 +595,7 @@ async fn property_3_undoing_restores_the_books() {
                     prop_assert_eq!(&client.post(&import).await["state"], "posted");
                     let after = client.counts().await;
                     prop_assert_eq!(&client.undo(&import).await["state"], "reversed");
-                    prop_assert_eq!(client.world.balances().await, balances.clone());
+                    prop_assert_eq!(client.balances().await, balances.clone());
                     prop_assert_eq!(client.world.balances_by_date().await, by_date.clone());
                     prop_assert!(client.world.open_items().await.is_empty());
                     let again = client.review(&import).await;

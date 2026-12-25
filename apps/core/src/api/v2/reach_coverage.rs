@@ -571,6 +571,18 @@ fn offered_services_never_spawn_tasks() {
             "commercial.catalog.classify",
             include_str!("../../finance/commercial/master_data/classification.rs"),
         ),
+        (
+            "tax.return.prepare",
+            include_str!("../../tax/returns/prepare.rs"),
+        ),
+        (
+            "tax.return.prepare",
+            include_str!("../../tax/returns/books.rs"),
+        ),
+        (
+            "tax.return.prepare",
+            include_str!("../../tax/returns/statement.rs"),
+        ),
     ];
     for r in DECISIONS.iter().filter(|r| r.decision == Decision::Offer) {
         // One op may name several source files (a service and the module it calls).

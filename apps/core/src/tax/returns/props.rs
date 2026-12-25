@@ -227,7 +227,9 @@ fn manual(output: bool, amount: Decimal) -> TaxLine {
 #[test]
 fn tax_posted_outside_documents_is_named() {
     let list = [doc(1, &sale(vec![line(1_000_000, 2)]))];
-    let good = inputs(ReturnForm::Gstr3b, october(), &list);
+    let mut good = inputs(ReturnForm::Gstr3b, october(), &list);
+    // The month before was settled, so its closing credit is known.
+    good.carried = Some(Heads::default());
     let payload = build(&good).expect("payload");
     assert!(
         payload.tie_out.holds && payload.exceptions.is_empty(),
