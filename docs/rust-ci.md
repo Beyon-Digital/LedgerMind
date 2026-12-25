@@ -13,6 +13,7 @@ only a full run on `main` can publish.
 | `clippy` | format check for `apps/core`, and clippy for it and `tests-container` side by side |
 | `core` | format check, clippy and tests for `apps/core` (no release build) |
 | `container` | clippy and tests for `tests-container` |
+| `binaries` | the Linux release build only: no format check, lint or test, and it can never publish |
 | `all` | everything |
 
 `tests` narrows further with plain `cargo test` arguments:
@@ -20,6 +21,17 @@ only a full run on `main` can publish.
 ```bash
 gh workflow run rust-release.yml --ref <branch> -f suite=core -f tests='--test accounting_firms_db'
 ```
+
+`binaries` is for trying a branch on a real server without compiling Rust on
+your own machine. Its artifact is named `core-linux-amd64-untested-<sha>`, holds
+`core` and `core-worker`, and is kept for 14 days:
+
+```bash
+gh workflow run rust-release.yml --ref <branch> -f suite=binaries
+gh run download <run-id> --dir out/live-stack/download
+```
+
+Then see `docs/finance-os/operations/live-walkthrough.md`.
 
 The core job starts a Postgres and sets `LEDGERMIND_TEST_PG_*`: without a named
 host the `tests/*_db.rs` files print a notice and pass without testing anything.

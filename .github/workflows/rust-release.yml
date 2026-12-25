@@ -39,9 +39,9 @@ on:
   workflow_dispatch:
     inputs:
       suite:
-        description: 'all, or one part: clippy (format and lints, both crates), core, container'
+        description: 'all, or one part: clippy (format and lints, both crates), core, container, binaries (Linux build only, untested)'
         type: choice
-        options: [all, clippy, core, container]
+        options: [all, clippy, core, container, binaries]
         default: all
       tests:
         description: 'Optional cargo test arguments, e.g. "--test accounting_firms_db" (empty: every test)'
@@ -82,6 +82,7 @@ jobs:
           fetch-depth: 0
 
       - name: Check counted test gate and process cleanup
+        if: inputs.suite != 'binaries'
         run: python3 -m unittest discover -s scripts -p 'test_run_suite_counted.py' -v
 
       - name: Install native build dependencies
@@ -110,6 +111,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'pull_request' }}
 
       - name: Check formatting
+        if: inputs.suite != 'binaries'
         working-directory: apps/core
         run: cargo fmt --check
 
@@ -117,6 +119,7 @@ jobs:
         run: scripts/fetch-ocr-models.sh
 
       - name: Run clippy
+        if: inputs.suite != 'binaries'
         working-directory: apps/core
         run: cargo clippy --locked --keep-going --all-targets --features ocr -- -D warnings
 
@@ -125,7 +128,7 @@ jobs:
       # template takes more locks in one transaction than the default allows,
       # and a `services:` container cannot be given server settings.
       - name: Start Postgres for the database tests
-        if: inputs.suite != 'clippy'
+        if: inputs.suite != 'clippy' && inputs.suite != 'binaries'
         run: |
           set -euo pipefail
           docker run -d --name core-tests-pg -p 127.0.0.1:5432:5432 \
@@ -141,7 +144,7 @@ jobs:
       # tests is BLOCKED, never PASS. The wrapper parses `test result:`
       # totals and fails on executed=0 / failures / ignored on evidence runs.
       - name: Run core tests (counted)
-        if: inputs.suite != 'clippy'
+        if: inputs.suite != 'clippy' && inputs.suite != 'binaries'
         working-directory: apps/core
         env:
           TESTS: ${{ inputs.tests }}
@@ -170,7 +173,7 @@ jobs:
           cargo test --locked --no-default-features --lib extraction_routes_are_mounted
 
       - name: Build Linux release binaries
-        if: inputs.suite == '' || inputs.suite == 'all'
+        if: inputs.suite == '' || inputs.suite == 'all' || inputs.suite == 'binaries'
         working-directory: apps/core
         run: >-
           cargo build --release --locked
@@ -178,7 +181,7 @@ jobs:
           --target "${LINUX_TARGET}"
 
       - name: Stage Linux release artifacts
-        if: inputs.suite == '' || inputs.suite == 'all'
+        if: inputs.suite == '' || inputs.suite == 'all' || inputs.suite == 'binaries'
         shell: bash
         run: |
           set -euo pipefail
@@ -192,11 +195,13 @@ jobs:
           done
           sha256sum dist/core dist/core-worker
 
+      # Another name for a `binaries` run: these passed no test here, and the
+      # publish job only ever downloads the first name.
       - name: Upload Linux release artifacts
-        if: inputs.suite == '' || inputs.suite == 'all'
+        if: inputs.suite == '' || inputs.suite == 'all' || inputs.suite == 'binaries'
         uses: actions/upload-artifact@v4
         with:
-          name: core-linux-amd64-${{ github.sha }}
+          name: core-linux-amd64-${{ inputs.suite == 'binaries' && 'untested-' || '' }}${{ github.sha }}
           path: |
             dist/core
             dist/core-worker
@@ -211,7 +216,7 @@ jobs:
   # that relationship inside the suite itself).
   container-tests:
     name: Real-PostgreSQL integration suite
-    if: inputs.suite != 'core'
+    if: inputs.suite != 'core' && inputs.suite != 'binaries'
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     permissions:
@@ -301,6 +306,7 @@ jobs:
     if: >-
       needs.build.result == 'success' &&
       needs.container-tests.result == 'success' &&
+      (inputs.suite == '' || inputs.suite == 'all') &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04

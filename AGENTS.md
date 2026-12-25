@@ -202,6 +202,9 @@ toolchain:
   CARGO_INCREMENTAL=0 cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings
   ```
 
+- To try the product against a real server without compiling Rust: `scripts/live-stack/`
+  (servers built by `rust-release.yml -f suite=binaries`; own project, data and ports).
+  Runbook: `docs/finance-os/operations/live-walkthrough.md`.
 - The container suite uses testcontainers-rs. Since HC01 the docker probe is
   **fail-closed**: `SKIP_DOCKER_TESTS=1/true/yes/on` opts out, anything else
   (incl. `=0`) runs the real-DB tests and hard-fails without Docker. A bare
