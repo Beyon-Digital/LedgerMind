@@ -402,6 +402,7 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "sales_order_lines",
             "sales_orders",
             "settlement_corrections",
+            "setup_choices",
             "simulation_baseline_lines",
             "simulation_diff_reports",
             "simulation_journal_batches",

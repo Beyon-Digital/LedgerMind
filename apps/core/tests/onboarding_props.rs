@@ -17,6 +17,7 @@ use core_lib::finance::accounts::chart_plan::{
     self, after, Action, ChartRow, ExistingAccount, Policy,
 };
 use core_lib::finance::accounts::import::parse_csv;
+use core_lib::finance::setup::checklist::{self, Facts, State};
 use core_lib::finance::setup::opening::{
     self, BalanceLine, Books, ChartAccount, OpenItem, OpeningInput,
 };
@@ -687,5 +688,137 @@ proptest! {
             problems.iter().any(|p| p.contains(wanted) || p.contains("enter an amount")),
             "{:?}", problems
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Property 17
+// ---------------------------------------------------------------------------
+
+fn maybe_text() -> impl Strategy<Value = Option<String>> {
+    prop_oneof![
+        Just(None),
+        Just(Some(String::new())),
+        Just(Some("  ".to_string())),
+        "[A-Za-z]{1,6}".prop_map(Some),
+    ]
+}
+
+fn facts() -> impl Strategy<Value = Facts> {
+    (
+        (maybe_text(), maybe_text(), maybe_text()),
+        0i64..3,
+        0i64..3,
+        proptest::option::of(Just("2026-04-01".to_string())),
+        any::<bool>(),
+        0i64..3,
+        0i64..3,
+    )
+        .prop_map(
+            |(
+                (legal_name, country, base_currency),
+                accounts,
+                tax_registrations,
+                opening_as_of,
+                has_own_entries,
+                bank_accounts,
+                documents,
+            )| Facts {
+                legal_name,
+                country,
+                base_currency,
+                accounts,
+                tax_registrations,
+                opening_as_of,
+                has_own_entries,
+                bank_accounts,
+                documents,
+            },
+        )
+}
+
+proptest! {
+    #![proptest_config(config(512))]
+
+    /// Property 17: the setup checklist is a function of the books. For any
+    /// facts and any choice of steps not needed: the six items come in their
+    /// fixed order; each is done exactly when its rule holds (company details
+    /// all present; a chart; a registration or a waiver; a posted batch, or
+    /// entries of the books' own, or a waiver; a bank account or a waiver; a
+    /// document); a reason is given only on an item done without its record,
+    /// `skipped` only for opening balances; a waiver never touches the three
+    /// items that cannot be waived; the same facts and choices always give
+    /// the same list; and the Needs you rows are exactly the open items.
+    /// Validates: Requirements 6.1, 6.2, 6.3, 6.4.
+    #[test]
+    fn p17_the_setup_checklist_is_a_function_of_the_books(
+        facts in facts(),
+        waived in prop::collection::btree_set(
+            prop::sample::select(checklist::OPTIONAL.to_vec()), 0..=3),
+    ) {
+        let not_needed: BTreeSet<String> = waived.iter().map(|s| s.to_string()).collect();
+        let items = checklist::derive(&facts, &not_needed);
+        prop_assert_eq!(&items, &checklist::derive(&facts, &not_needed));
+        let keys: Vec<&str> = items.iter().map(|i| i.key).collect();
+        prop_assert_eq!(keys, checklist::KEYS.to_vec());
+
+        let filled = |v: &Option<String>| v.as_deref().is_some_and(|t| !t.trim().is_empty());
+        let waived = |key: &str| not_needed.contains(key);
+        let posted = facts.opening_as_of.is_some();
+        let expected: [(bool, Option<&str>); 6] = [
+            (
+                filled(&facts.legal_name) && filled(&facts.country) && filled(&facts.base_currency),
+                None,
+            ),
+            (facts.accounts > 0, None),
+            (
+                facts.tax_registrations > 0 || waived(checklist::TAX_REGISTRATION),
+                (facts.tax_registrations == 0).then_some("not_needed"),
+            ),
+            (
+                posted || facts.has_own_entries || waived(checklist::OPENING_BALANCES),
+                if posted {
+                    None
+                } else if facts.has_own_entries {
+                    Some("skipped")
+                } else {
+                    Some("not_needed")
+                },
+            ),
+            (
+                facts.bank_accounts > 0 || waived(checklist::BANK_ACCOUNT),
+                (facts.bank_accounts == 0).then_some("not_needed"),
+            ),
+            (facts.documents > 0, None),
+        ];
+        for (item, (done, reason)) in items.iter().zip(expected) {
+            prop_assert_eq!(item.state == State::Done, done, "{}", item.key);
+            prop_assert_eq!(item.reason, if done { reason } else { None }, "{}", item.key);
+            prop_assert!(!item.title.is_empty() && !item.detail.is_empty() && !item.href_kind.is_empty());
+        }
+
+        // Waiving everything never completes the three that cannot be waived.
+        let all: BTreeSet<String> = checklist::OPTIONAL.iter().map(|s| s.to_string()).collect();
+        let waived_all = checklist::derive(&facts, &all);
+        for index in [0, 1, 5] {
+            prop_assert_eq!(waived_all[index].state, checklist::derive(&facts, &BTreeSet::new())[index].state);
+        }
+
+        let needs: Vec<String> = items
+            .iter()
+            .filter(|i| i.state == State::Open)
+            .map(|i| i.to_need(None)["key"].as_str().unwrap().to_string())
+            .collect();
+        let open: Vec<String> = items
+            .iter()
+            .filter(|i| i.state == State::Open)
+            .map(|i| format!("setup:{}", i.key))
+            .collect();
+        prop_assert_eq!(needs, open);
+        for item in &items {
+            let json = item.to_json();
+            prop_assert_eq!(json["state"].as_str(), Some(item.state.as_str()));
+            prop_assert_eq!(json["open"]["href_kind"].as_str(), Some(item.href_kind));
+        }
     }
 }

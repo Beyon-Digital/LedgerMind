@@ -364,6 +364,14 @@ impl World {
             .collect()
     }
 
+    pub async fn account_id(&self, number: &str) -> Uuid {
+        id(&self
+            .sql(&format!(
+                "SELECT id FROM chart_of_accounts WHERE account_number = '{number}'"
+            ))
+            .await[0]["id"])
+    }
+
     /// Draft and issue an invoice dated today; its header id.
     pub async fn invoice(&self, party: Uuid, amount: &str) -> Uuid {
         let currency = self

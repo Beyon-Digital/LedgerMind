@@ -24,7 +24,7 @@ use serde_json::{Map, Value};
 use crate::api::v2::wire::{self, ApiErr, ReadCtx};
 use crate::finance::accounts::import;
 use crate::finance::authorization::capability as cap;
-use crate::finance::setup::{opening, starter_chart};
+use crate::finance::setup::{choices, opening, starter_chart};
 use crate::AppState;
 
 pub static READS: &[(&str, &str, &str)] = &[
@@ -44,6 +44,11 @@ pub static READS: &[(&str, &str, &str)] = &[
         "/api/v2/finance/reads/setup/preview_opening",
     ),
     ("setup", "opening", "/api/v2/finance/reads/setup/opening"),
+    (
+        "setup",
+        "checklist",
+        "/api/v2/finance/reads/setup/checklist",
+    ),
 ];
 
 /// Who may look at how the books are set up: anyone who keeps or reads them.
@@ -284,6 +289,43 @@ async fn reverse_opening(
     .await
 }
 
+/// `setup/checklist` — what this workspace still needs before its books are
+/// ready: six items, each `done` or `open`, worked out from the books. The
+/// open ones also come as Needs you rows (`needs_you`).
+async fn read_checklist(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, SETUP_READ)?;
+            Ok(
+                crate::finance::setup::checklist::read(tx, r.ctx.entity_id(), r.ctx.book_id())
+                    .await?,
+            )
+        })
+    })
+    .await
+}
+
+/// `setup.checklist.choose` — `{not_needed: [step]}`: the whole list of
+/// optional setup steps this company does not need.
+async fn choose_checklist(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, choices::OP_CHOOSE, |c| {
+        Box::pin(async move {
+            let steps =
+                wire::opt_list_field(c.payload, "not_needed", wire::str_v)?.unwrap_or_default();
+            Ok(choices::choose(c.registry, c.ctx, c.key(), steps).await?)
+        })
+    })
+    .await
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(
@@ -314,5 +356,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/commands/setup.opening.reverse",
             post(reverse_opening),
+        )
+        .route("/api/v2/finance/reads/setup/checklist", get(read_checklist))
+        .route(
+            "/api/v2/finance/commands/setup.checklist.choose",
+            post(choose_checklist),
         )
 }

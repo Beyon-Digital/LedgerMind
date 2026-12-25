@@ -6,6 +6,8 @@
 //! and an audit row in the transaction that makes the change. Reads are plain
 //! functions over the caller's read transaction.
 
+pub mod checklist;
+pub mod choices;
 pub mod opening;
 pub mod starter_chart;
 

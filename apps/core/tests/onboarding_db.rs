@@ -886,3 +886,189 @@ async fn an_opening_batch_must_balance_and_reconcile_before_it_posts() {
     );
     world.finish().await;
 }
+
+// ---------------------------------------------------------------------------
+// S9: setup checklist
+// ---------------------------------------------------------------------------
+
+/// The checklist as (key, state, reason).
+async fn checklist(world: &World) -> Vec<(String, String, Option<String>)> {
+    world.read("setup/checklist").await["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["key"].as_str().unwrap().to_string(),
+                i["state"].as_str().unwrap().to_string(),
+                i["reason"].as_str().map(str::to_string),
+            )
+        })
+        .collect()
+}
+
+fn state_of(items: &[(String, String, Option<String>)], key: &str) -> (String, Option<String>) {
+    items
+        .iter()
+        .find(|i| i.0 == key)
+        .map(|i| (i.1.clone(), i.2.clone()))
+        .unwrap_or_else(|| panic!("{key} is not on the checklist"))
+}
+
+fn done(reason: Option<&str>) -> (String, Option<String>) {
+    ("done".to_string(), reason.map(str::to_string))
+}
+
+fn open() -> (String, Option<String>) {
+    ("open".to_string(), None)
+}
+
+#[tokio::test]
+async fn the_setup_checklist_follows_the_books() {
+    let Some(world) = world("IN", "service").await else {
+        return;
+    };
+    // A new workspace: provisioning gave it its details and its chart.
+    let read = world.read("setup/checklist").await;
+    let items = checklist(&world).await;
+    assert_eq!(
+        items.iter().map(|i| i.0.as_str()).collect::<Vec<_>>(),
+        vec![
+            "company_details",
+            "chart_of_accounts",
+            "tax_registration",
+            "opening_balances",
+            "bank_account",
+            "first_document"
+        ]
+    );
+    assert_eq!(state_of(&items, "company_details"), done(None));
+    assert_eq!(state_of(&items, "chart_of_accounts"), done(None));
+    for key in [
+        "tax_registration",
+        "opening_balances",
+        "bank_account",
+        "first_document",
+    ] {
+        assert_eq!(state_of(&items, key), open(), "{key}");
+    }
+    assert_eq!(read["open_count"], 4);
+    assert_eq!(read["complete"], false);
+    // The open items are Needs you rows that open their own screen.
+    let needs = read["needs_you"].as_array().unwrap();
+    assert_eq!(needs.len(), 4);
+    assert_eq!(needs[0]["key"], "setup:tax_registration");
+    assert_eq!(needs[0]["kind"], "setup");
+    assert_eq!(needs[0]["decide"]["kind"], "open_record");
+    assert_eq!(needs[0]["open"]["href_kind"], "settings.tax");
+    assert!(needs[0]["created_at"].is_string(), "{}", needs[0]);
+    assert_eq!(read["items"][3]["open"]["href_kind"], "setup.opening");
+
+    // Opening balances with an open invoice: posted, and the opening invoice
+    // is not a first invoice.
+    let customer = world.party("Lumen Tea", "CUSTOMER").await;
+    let posted = world
+        .command(
+            "setup.opening.post",
+            json!({
+                "as_of_date": today(),
+                "lines": [
+                    {"account_number": "1100", "debit": "400.0000"},
+                    {"account_number": "3000", "credit": "400.0000"},
+                ],
+                "receivables": [{"party_id": customer, "reference": "INV-1",
+                                 "document_date": days_ago(20).to_string(),
+                                 "due_date": today(), "amount": "400.0000"}],
+            }),
+        )
+        .await;
+    let items = checklist(&world).await;
+    assert_eq!(state_of(&items, "opening_balances"), done(None));
+    assert_eq!(state_of(&items, "first_document"), open());
+    let detail = world.read("setup/checklist").await["items"][3]["detail"].clone();
+    assert_eq!(detail, format!("Posted as of {}", today()));
+
+    // Reversed: the books hold only what the batch posted and took back, so
+    // the step is open again, not skipped.
+    world
+        .command(
+            "setup.opening.reverse",
+            json!({"batch_id": posted["batch_id"], "reason": "Wrong year"}),
+        )
+        .await;
+    assert_eq!(
+        state_of(&checklist(&world).await, "opening_balances"),
+        open()
+    );
+
+    // The books get entries of their own: opening balances were skipped.
+    world.journal("1200", "3000", "1000.0000").await;
+    assert_eq!(
+        state_of(&checklist(&world).await, "opening_balances"),
+        done(Some("skipped"))
+    );
+
+    // A person says two steps do not apply to this company; one cannot be
+    // waived at all.
+    let before = world.read("setup/checklist").await;
+    world
+        .command(
+            "setup.checklist.choose",
+            json!({"not_needed": ["tax_registration", "bank_account"]}),
+        )
+        .await;
+    let items = checklist(&world).await;
+    assert_eq!(
+        state_of(&items, "tax_registration"),
+        done(Some("not_needed"))
+    );
+    assert_eq!(state_of(&items, "bank_account"), done(Some("not_needed")));
+    let reason = world
+        .refused(
+            "setup.checklist.choose",
+            json!({"not_needed": ["first_document"]}),
+        )
+        .await;
+    assert_eq!(reason, "step_cannot_be_skipped:first_document");
+    // Choosing again with an empty list makes them needed again.
+    world
+        .command("setup.checklist.choose", json!({"not_needed": []}))
+        .await;
+    assert_eq!(world.read("setup/checklist").await, before);
+
+    // The records themselves complete the rest.
+    world
+        .exec(
+            "INSERT INTO tenant_tax_registrations (pack_id, pack_version, jurisdiction) \
+             VALUES ('in-gst', '2026.1.0', 'IN-MH')",
+        )
+        .await;
+    world
+        .command(
+            "banking.account.open",
+            json!({"account_key": "current", "display_name": "Current account",
+                   "institution": "Sample Bank", "currency": "INR",
+                   "external_ref_masked": "****0000", "connector": "CSV",
+                   "posting_role": "LEDGER",
+                   "ledger_account_id": world.account_id("1200").await}),
+        )
+        .await;
+    world.invoice(customer, "250.0000").await;
+    let read = world.read("setup/checklist").await;
+    let items = checklist(&world).await;
+    assert_eq!(state_of(&items, "tax_registration"), done(None));
+    assert_eq!(state_of(&items, "bank_account"), done(None));
+    assert_eq!(state_of(&items, "first_document"), done(None));
+    assert_eq!(read["complete"], true, "{read}");
+    assert_eq!(read["needs_you"], json!([]));
+
+    // Nothing was stored about the list itself: the only table is the choice.
+    let choices = world
+        .sql("SELECT step, not_needed, source FROM setup_choices ORDER BY step")
+        .await;
+    assert_eq!(choices.len(), 3);
+    assert!(choices
+        .iter()
+        .all(|c| c["not_needed"] == false && c["source"] == "PERSON"));
+    world.finish().await;
+}
