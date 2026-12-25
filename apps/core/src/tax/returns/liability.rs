@@ -69,10 +69,46 @@ pub fn set_off(tax: Heads, credit: Heads) -> SetOff {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum OpeningSource {
+    /// What the settlement of the period before carried forward.
+    Carried,
     /// A person entered the balance of the credit ledger.
     Recorded,
-    /// Nobody did, so it is taken as nothing.
+    /// The two differ, and the smaller is taken for each head.
+    Smaller,
+    /// Neither is known, so it is taken as nothing.
     Unknown,
+}
+
+/// The credit a period starts with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Opening {
+    pub balance: Heads,
+    pub source: OpeningSource,
+}
+
+/// The opening credit (requirement 6.1): `carried` from the live settlement of
+/// the period before, `recorded` by a person. Every doubt takes less.
+pub fn opening(carried: Option<Heads>, recorded: Option<Heads>) -> (Opening, Option<Exception>) {
+    let of = |balance, source| Opening { balance, source };
+    match (carried, recorded) {
+        (Some(c), Some(r)) if c != r => (
+            of(c.smaller(&r), OpeningSource::Smaller),
+            Some(Exception::warning(
+                "opening_credit_differs",
+                "The credit carried from the last settlement is not the balance you recorded. \
+                 The smaller of the two is used for each head.",
+            )),
+        ),
+        (Some(c), _) => (of(c, OpeningSource::Carried), None),
+        (None, Some(r)) => (of(r, OpeningSource::Recorded), None),
+        (None, None) => (
+            of(Heads::default(), OpeningSource::Unknown),
+            Some(Exception::warning(
+                "opening_credit_unknown",
+                "The credit ledger's opening balance is not recorded, so it is taken as zero.",
+            )),
+        ),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -145,11 +181,11 @@ fn tax_of(table: &[SectionTotal], codes: &[&str]) -> Heads {
 }
 
 /// The liability of a return: `table` is its table 3.1, `net_credit` its table
-/// 4(C) and `opening` the credit ledger's balance a person recorded.
+/// 4(C) and `opening` the credit it starts with.
 pub fn compute(
     table: &[SectionTotal],
     net_credit: Heads,
-    opening: Option<Heads>,
+    opening: Opening,
 ) -> (Liability, Vec<Exception>) {
     let mut exceptions = Vec::new();
     let output = tax_of(table, &["3.1(a)", "3.1(b)"]);
@@ -161,17 +197,7 @@ pub fn compute(
              head, and what is left over is not carried anywhere.",
         ));
     }
-    let (opening_credit, opening_source) = match opening {
-        Some(balance) => (balance, OpeningSource::Recorded),
-        None => {
-            exceptions.push(Exception::warning(
-                "opening_credit_unknown",
-                "The credit ledger's opening balance is not recorded, so it is taken as zero.",
-            ));
-            (Heads::default(), OpeningSource::Unknown)
-        }
-    };
-    let available = opening_credit + net_credit;
+    let available = opening.balance + net_credit;
     if available.has_negative() {
         exceptions.push(Exception::warning(
             "negative_credit",
@@ -187,8 +213,8 @@ pub fn compute(
         Liability {
             output_tax,
             reverse_charge,
-            opening_credit,
-            opening_source,
+            opening_credit: opening.balance,
+            opening_source: opening.source,
             net_credit,
             credit_available,
             set_off: used,
@@ -211,6 +237,38 @@ mod tests {
             cgst: Decimal::new(cgst, 2),
             sgst: Decimal::new(sgst, 2),
         }
+    }
+
+    fn recorded(balance: Heads) -> Opening {
+        opening(None, Some(balance)).0
+    }
+
+    #[test]
+    fn the_opening_credit_is_the_smaller_of_what_is_known() {
+        let (a, b) = (heads(10, 5, 0), heads(7, 9, 0));
+        let of = |carried, recorded| {
+            let (o, warning) = opening(carried, recorded);
+            (o.balance, o.source, warning.map(|w| w.code))
+        };
+        assert_eq!(of(Some(a), None), (a, OpeningSource::Carried, None));
+        assert_eq!(of(Some(a), Some(a)), (a, OpeningSource::Carried, None));
+        assert_eq!(of(None, Some(b)), (b, OpeningSource::Recorded, None));
+        assert_eq!(
+            of(Some(a), Some(b)),
+            (
+                heads(7, 5, 0),
+                OpeningSource::Smaller,
+                Some("opening_credit_differs".to_string())
+            )
+        );
+        assert_eq!(
+            of(None, None),
+            (
+                Heads::default(),
+                OpeningSource::Unknown,
+                Some("opening_credit_unknown".to_string())
+            )
+        );
     }
 
     fn cash(tax: Heads, used: &SetOff) -> Heads {
@@ -251,19 +309,19 @@ mod tests {
             row("3.1(a)", heads(0, 90, 90)),
             row("3.1(d)", heads(0, 9, 9)),
         ];
-        let (l, warnings) = compute(&table, heads(0, 500, 500), Some(Heads::default()));
+        let (l, warnings) = compute(&table, heads(0, 500, 500), recorded(Heads::default()));
         assert_eq!(l.cash, heads(0, 9, 9));
         assert_eq!(l.closing_credit, heads(0, 410, 410));
         assert!(warnings.is_empty());
-        let (l, warnings) = compute(&table, heads(0, -10, 0), None);
+        let (l, warnings) = compute(&table, heads(0, -10, 0), opening(None, None).0);
         assert_eq!(l.credit_available, Heads::default());
         assert_eq!(l.opening_source, OpeningSource::Unknown);
         let codes: Vec<&str> = warnings.iter().map(|w| w.code.as_str()).collect();
-        assert_eq!(codes, ["opening_credit_unknown", "negative_credit"]);
+        assert_eq!(codes, ["negative_credit"]);
         let (l, warnings) = compute(
             &[row("3.1(a)", heads(-5, 7, 7))],
             Heads::default(),
-            Some(heads(1, 0, 0)),
+            recorded(heads(1, 0, 0)),
         );
         assert_eq!(l.output_tax, heads(0, 7, 7));
         assert_eq!(l.cash, heads(0, 6, 7));
@@ -333,7 +391,7 @@ mod tests {
             prop_assert_eq!(left.total(), heads(least_cash(tax, credit) * scale, 0, 0).total());
 
             let table = [row("3.1(a)", t), row("3.1(d)", heads(owed[0], owed[1], owed[2]))];
-            let (l, _) = compute(&table, c, Some(Heads::default()));
+            let (l, _) = compute(&table, c, recorded(Heads::default()));
             prop_assert_eq!(l.cash, left + heads(owed[0], owed[1], owed[2]));
             prop_assert_eq!(l.closing_credit, c - used.used());
             prop_assert!(!l.cash.has_negative() && !l.closing_credit.has_negative());

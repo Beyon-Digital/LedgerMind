@@ -23,6 +23,7 @@ pub mod reads;
 pub mod reconcile;
 pub mod review;
 pub mod rules;
+pub mod settle;
 pub mod statement;
 #[cfg(test)]
 mod testkit;
@@ -47,6 +48,7 @@ pub const APPEND_ONLY_TABLES: &[&str] = &[
     "tax_return_reviews",
     "gstr2b_statements",
     "tax_return_filings",
+    "tax_return_settlements",
 ];
 
 /// A return form.

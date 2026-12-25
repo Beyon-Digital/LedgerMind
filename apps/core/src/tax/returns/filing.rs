@@ -413,7 +413,7 @@ pub(super) fn check_current(now: &reads::Current) -> Result<(), CommandError> {
 }
 
 /// A list of ids as a parameter for `$n::text[]::uuid[]`.
-fn id_list<'i>(ids: impl Iterator<Item = &'i Uuid>) -> sea_orm::Value {
+pub(super) fn id_list<'i>(ids: impl Iterator<Item = &'i Uuid>) -> sea_orm::Value {
     ids.map(Uuid::to_string).collect::<Vec<String>>().into()
 }
 

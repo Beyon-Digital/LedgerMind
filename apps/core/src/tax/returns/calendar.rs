@@ -263,6 +263,30 @@ async fn standings(
             "recorded_at": crate::render::format_utc_isoformat(col(&row, "created_at")?),
         });
     }
+    for row in tx
+        .query_all(stmt(
+            "SELECT s.form, s.period_start, s.period_months::int AS period_months, \
+                    s.settlement_id::text AS settlement_id, s.payment_date \
+             FROM tax_return_settlements s \
+             WHERE s.entity_id = $1::uuid AND s.registration_id = $2::uuid \
+               AND s.kind = 'SETTLEMENT' \
+               AND NOT EXISTS (SELECT 1 FROM tax_return_settlements r \
+                               WHERE r.reverses_settlement_id = s.settlement_id)",
+            vec![
+                entity_id.to_string().into(),
+                registration_id.to_string().into(),
+            ],
+        ))
+        .await
+        .map_err(CommandError::storage)?
+    {
+        let (standing, detail) = out.entry(return_key(&row)?).or_default();
+        standing.settled = true;
+        detail["settlement"] = json!({
+            "settlement_id": col::<String>(&row, "settlement_id")?,
+            "payment_date": col::<NaiveDate>(&row, "payment_date")?.to_string(),
+        });
+    }
     Ok(out)
 }
 

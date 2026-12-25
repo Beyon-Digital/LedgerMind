@@ -366,6 +366,8 @@ fn changed(i: &Inputs, which: usize) -> Inputs {
             voided_on: day("2026-10-02"),
             credit: Heads::default(),
         }),
+        10 => c.carried = Some(Heads::default()),
+        11 => c.credit_in_books = Some(Heads::default()),
         9 => {
             c.late.insert(Uuid::from_u128(1001));
         }
@@ -414,7 +416,7 @@ proptest! {
     fn p14_preparation_is_idempotent_on_its_inputs(
         list in prop::collection::vec(doc_gen(), 0..8),
         one in any::<bool>(),
-        which in 0usize..11,
+        which in 0usize..13,
     ) {
         let form = if one { ReturnForm::Gstr1 } else { ReturnForm::Gstr3b };
         let i = inputs(form, october(), &docs(&list));

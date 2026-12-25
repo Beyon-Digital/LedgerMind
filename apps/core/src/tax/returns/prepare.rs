@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use chrono::Months;
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -18,10 +19,11 @@ use super::books::{self, Doc, Which};
 use super::calendar::{load_preferences, period_of, Preference};
 use super::classify::{classify, nothing_is_missing, HsnRow, Reported, SectionTotal, SeriesRow};
 use super::filing::{self, LaterVoid};
-use super::liability::{self, InterstateRow, Liability};
+use super::liability::{self, InterstateRow, Liability, Opening};
 use super::reads::kinds_of;
 use super::reconcile::{reconcile, Compared, Credit, MonthStatement};
 use super::review::{self, digest_of, Decisions, Review};
+use super::settle;
 use super::statement;
 use super::tieout::{self, TaxLine, TieOut};
 use super::values::{DocKind, Exception, Heads, Severity};
@@ -30,6 +32,7 @@ use crate::db::DbRegistry;
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::commands::uow::{self, Invocation};
 use crate::finance::commands::{CommandError, Execution};
+use crate::render::format_money;
 use crate::tax::commands::{envelope, recorded, require_write_scope};
 use crate::tax::scheme;
 
@@ -37,7 +40,7 @@ pub const PREPARE_OPERATION: &str = "tax.return.prepare";
 
 /// Raised whenever [`build`] would give something else for the same inputs, so
 /// a version prepared by an older build shows as out of date.
-pub const BUILDER_VERSION: i32 = 4;
+pub const BUILDER_VERSION: i32 = 5;
 
 /// The shape of a stored payload: `gst-return/<builder version>`.
 pub fn payload_schema() -> String {
@@ -63,6 +66,13 @@ pub struct Inputs {
     pub decisions: Decisions,
     /// GSTR-2B of every month of the period; empty for a GSTR-1.
     pub statements: Vec<MonthStatement>,
+    /// The credit the live settlement of the period before carried forward.
+    pub carried: Option<Heads>,
+    /// The input credit the books held after that settlement, when they can
+    /// tell.
+    pub credit_in_books: Option<Heads>,
+    /// For a filed return, the opening credit it was filed with.
+    pub filed_opening: Option<Opening>,
     pub preferences_version: i32,
 }
 
@@ -146,6 +156,9 @@ pub fn fingerprint(i: &Inputs) -> Result<String, CommandError> {
         "voids": serde_json::to_value(&i.voids).map_err(bad)?,
         "decisions": serde_json::to_value(i.decisions.for_fingerprint(i.form)).map_err(bad)?,
         "statements": serde_json::to_value(&i.statements).map_err(bad)?,
+        "carried": i.carried,
+        "credit_in_books": i.credit_in_books,
+        "filed_opening": i.filed_opening,
         "preferences_version": i.preferences_version,
     })))
 }
@@ -193,6 +206,22 @@ fn later_events(i: &Inputs) -> Vec<Exception> {
     late.chain(voided).collect()
 }
 
+/// The credit tie-out of the last settlement (requirement 8.7).
+fn credit_tie_out(i: &Inputs) -> Option<Exception> {
+    let (carried, books) = (i.carried?, i.credit_in_books?);
+    (carried != books).then(|| {
+        Exception::warning(
+            "credit_ledger_differs",
+            format!(
+                "The books hold {} of input credit after the last return and it carried {}. \
+                 Credit that no return has claimed is one reason.",
+                format_money(&books.total()),
+                format_money(&carried.total())
+            ),
+        )
+    })
+}
+
 /// The credit to reverse for bills cancelled after their credit was claimed.
 /// A note's credit is never given back this way.
 fn credit_reversed(i: &Inputs) -> Heads {
@@ -237,8 +266,13 @@ pub fn build(i: &Inputs) -> Result<Payload, CommandError> {
     };
     exceptions.extend(later_events(i));
     let liability = credit.as_ref().map(|c| {
-        let (worked_out, problems) =
-            liability::compute(&found.table_3b, c.net(), i.decisions.opening_credit);
+        let (opening, doubt) = match i.filed_opening {
+            Some(opening) => (opening, None),
+            None => liability::opening(i.carried, i.decisions.opening_credit),
+        };
+        exceptions.extend(doubt);
+        exceptions.extend(credit_tie_out(i));
+        let (worked_out, problems) = liability::compute(&found.table_3b, c.net(), opening);
         exceptions.extend(problems);
         worked_out
     });
@@ -282,6 +316,8 @@ struct Documents {
     docs: Vec<Doc>,
     late: BTreeSet<Uuid>,
     voids: Vec<LaterVoid>,
+    /// For a filed return, the opening credit it was filed with.
+    filed_opening: Option<Opening>,
 }
 
 /// The documents of a return. For a filed return these are the ones it was filed with:
@@ -297,17 +333,22 @@ async fn load_documents(
     let kinds = kinds_of(form);
     let mut docs = books::load(tx, entity_id, own, &kinds, &Which::In(period)).await?;
     let filed = filing::of(tx, entity_id, &own.id, form, &period).await?;
+    let mut filed_opening = None;
     let (others, voids) = match &filed {
         Some(f) => {
             docs.retain(|d| d.void || f.document_ids.contains(&d.header_id));
             let here: BTreeSet<Uuid> = docs.iter().map(|d| d.header_id).collect();
             let others = f.document_ids.difference(&here).copied().collect();
             let version = Some(f.version);
-            let voids = stored(tx, entity_id, &own.id, form, &period, version)
+            let payload = stored(tx, entity_id, &own.id, form, &period, version)
                 .await?
-                .map(|v| v.payload.corrections)
-                .unwrap_or_default();
-            (others, voids)
+                .ok_or_else(|| CommandError::dependency("filed_version_missing"))?
+                .payload;
+            filed_opening = payload.liability.map(|l| Opening {
+                balance: l.opening_credit,
+                source: l.opening_source,
+            });
+            (others, payload.corrections)
         }
         None => {
             let found = filing::corrections(tx, entity_id, own, form, &period, preferences).await?;
@@ -325,7 +366,12 @@ async fn load_documents(
             d.void = false;
         }
     }
-    Ok(Documents { docs, late, voids })
+    Ok(Documents {
+        docs,
+        late,
+        voids,
+        filed_opening,
+    })
 }
 
 /// Read what a return depends on, as the books are now.
@@ -338,11 +384,23 @@ pub async fn load_inputs(
     review: &Review,
 ) -> Result<Inputs, CommandError> {
     let preferences = load_preferences(tx, entity_id, &own.id).await?;
-    let Documents { docs, late, voids } =
-        load_documents(tx, entity_id, own, form, period, &preferences).await?;
+    let Documents {
+        docs,
+        late,
+        voids,
+        filed_opening,
+    } = load_documents(tx, entity_id, own, form, period, &preferences).await?;
     let ledger = tieout::load(tx, entity_id, own, &period, &docs).await?;
     let mut statements = Vec::new();
+    let (mut carried, mut credit_in_books) = (None, None);
     if form == ReturnForm::Gstr3b {
+        if let Some(month) = period.start().checked_sub_months(Months::new(1)) {
+            let before = period_of(&preferences, month)?;
+            if let Some(s) = settle::live(tx, entity_id, &own.id, &before).await? {
+                carried = Some(s.amounts.closing_carry);
+                credit_in_books = settle::credit_in_books(tx, entity_id, own, &before).await?;
+            }
+        }
         for month in period.month_list() {
             let first = super::parse_month("period", &month)?;
             let found = statement::stored(tx, entity_id, &own.id, first, None).await?;
@@ -364,6 +422,9 @@ pub async fn load_inputs(
         ledger,
         decisions: review.decisions.clone(),
         statements,
+        carried,
+        credit_in_books,
+        filed_opening,
         preferences_version: preferences.last().map_or(0, |p| p.version),
     })
 }

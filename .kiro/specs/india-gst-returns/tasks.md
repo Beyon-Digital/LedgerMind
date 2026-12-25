@@ -189,3 +189,14 @@ Written differently from the design, or left to the portal, for an accountant to
 - **7.6** Web: not done here.
 
 Not covered by the specification and left as it is: a bill that is in the books of one month and in GSTR-2B of a later one claims no credit in either, because a bill is compared only in the month it is booked.
+
+### 25 December 2026: slice 8, written, awaiting CI
+
+- **8.1** `m20261225_000473_tax_return_settlements`. `cash_account_id` and `journal_id` may be empty: when credit covers all of the tax nothing is paid, and when there is no tax at all there is nothing to post, but the credit still has to be carried.
+- **8.2** `settle.rs`, `tax.return.settle` and `tax.return.settlement.reverse`. Tax on reverse charge is debited to its own payable account, before the ordinary one. The bank account is an active asset account that is neither a tax account nor a sub-ledger's control account. A payment can be recorded in the caller's book only when that is the book the returns are compared with.
+- **8.3** The next GSTR-3B opens with the live settlement's carry, or with the smaller per head when a person recorded another balance. A filed return keeps the opening credit it was filed with, so recording an earlier payment late does not put it out of date. `BUILDER_VERSION = 5`.
+- **8.4** `credit_ledger_differs`, a warning on the next GSTR-3B. It is given only when the registration has its own input-credit accounts and is the only one that could use them.
+- **8.5** Property 9 (unit); the refusals (either capability missing, an AI's channel, no open period, a second settlement, another amount without a reason), the replay, the carry and the mirror (DB); Properties 13 and 15 cover settlements.
+- **8.6** Web: not done here.
+
+The portal takes payment in whole rupees and the computation keeps four decimals, so the two usually differ and a reason is then needed (requirement 8.4 as written). A screen can fill it in.

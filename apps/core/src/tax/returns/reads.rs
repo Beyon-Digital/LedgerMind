@@ -17,6 +17,7 @@ use super::prepare::{build, fingerprint, load_inputs, stored, Version};
 use super::reconcile::counts;
 use super::review::{self, Review};
 use super::rules::due_date;
+use super::settle::{self, Settlement};
 use super::statement;
 use super::values::{DocKind, Severity};
 use super::{registration, Frequency, Registration, ReturnForm, TaxPeriod};
@@ -336,6 +337,12 @@ pub async fn detail(
     out["review"] = review_json(&now.review);
     out["rounding"] = rounding_json(&now.sheet, form, &now.review, page);
     out["file_refusals"] = json!(page.of(&now.sheet.refused));
+    if form == ReturnForm::Gstr3b {
+        let settlements = settle::history(tx, entity_id, &own.id, &period).await?;
+        let live = settlements.iter().find(|s| s.is_live());
+        out["settlement"] = json!(live.map(Settlement::to_json));
+        out["settlements"] = settlements.iter().map(Settlement::to_json).collect();
+    }
     out["ready_to_export"] = json!(blocked_by.is_empty());
     out["not_ready"] = json!(blocked_by);
     Ok(out)

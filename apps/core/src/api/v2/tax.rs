@@ -40,6 +40,8 @@ pub static OPS: &[&str] = &[
     returns::review::REVIEW_OPERATION,
     returns::statement::IMPORT_OPERATION,
     returns::filing::MARK_FILED_OPERATION,
+    returns::settle::SETTLE_OPERATION,
+    returns::settle::REVERSE_OPERATION,
 ];
 /// The commands of this file that the capabilities inventory lists as
 /// implemented (the working-paper commands have a state of their own).
@@ -56,6 +58,8 @@ pub static CONFIGURATION_OPS: &[&str] = &[
     returns::review::REVIEW_OPERATION,
     returns::statement::IMPORT_OPERATION,
     returns::filing::MARK_FILED_OPERATION,
+    returns::settle::SETTLE_OPERATION,
+    returns::settle::REVERSE_OPERATION,
 ];
 pub static READS: &[(&str, &str, &str)] = &[
     ("tax", "gst-draft", "/api/v2/finance/reads/tax/gst-draft"),
@@ -876,6 +880,50 @@ async fn mark_return_filed(
     .await
 }
 
+/// `tax.return.settle`: a person says the tax of a filed GSTR-3B was paid; one
+/// journal clears it.
+async fn settle_return(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(
+        state,
+        headers,
+        body,
+        returns::settle::SETTLE_OPERATION,
+        |c| {
+            Box::pin(async move {
+                let input: returns::settle::Settle = serde_json::from_value(c.payload.clone())
+                    .map_err(|e| ApiErr::invalid(format!("invalid settlement: {e}")))?;
+                let today = returns::calendar::today_ist();
+                Ok(returns::settle::settle(c.registry, c.ctx, c.key(), input, today).await?)
+            })
+        },
+    )
+    .await
+}
+
+/// `tax.return.settlement.reverse`: take a settlement back with its mirror
+/// journal.
+async fn reverse_settlement(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(
+        state,
+        headers,
+        body,
+        returns::settle::REVERSE_OPERATION,
+        |c| {
+            Box::pin(async move {
+                let input: returns::settle::Reverse = serde_json::from_value(c.payload.clone())
+                    .map_err(|e| ApiErr::invalid(format!("invalid reversal: {e}")))?;
+                let today = returns::calendar::today_ist();
+                Ok(returns::settle::reverse(c.registry, c.ctx, c.key(), input, today).await?)
+            })
+        },
+    )
+    .await
+}
+
 async fn prepare_return(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1208,6 +1256,14 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/commands/tax.return.mark_filed",
             post(mark_return_filed),
+        )
+        .route(
+            "/api/v2/finance/commands/tax.return.settle",
+            post(settle_return),
+        )
+        .route(
+            "/api/v2/finance/commands/tax.return.settlement.reverse",
+            post(reverse_settlement),
         )
         .route(
             "/api/v2/finance/commands/tax.profile.save",

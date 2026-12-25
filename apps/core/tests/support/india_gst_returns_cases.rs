@@ -24,6 +24,7 @@ use core_lib::tax::returns::filing::{self, MarkFiled};
 use core_lib::tax::returns::prepare::{self, Payload, Prepare};
 use core_lib::tax::returns::reads::{self, Page};
 use core_lib::tax::returns::review::{self, SaveReview};
+use core_lib::tax::returns::settle::{self, Challan, Reverse, Settle};
 use core_lib::tax::returns::statement;
 use core_lib::tax::returns::tieout::Side;
 use core_lib::tax::returns::values::Heads;
@@ -1120,6 +1121,29 @@ pub async fn p15_tenant_isolation(reg: &DbRegistry, a: &Tenant, b: &Tenant) {
                 },
             )
             .await,
+            settled(
+                reg,
+                &b.ctx,
+                payment(id, "2026-06", Uuid::nil(), Uuid::nil(), (0, 0)),
+            )
+            .await,
+            ended(
+                settle::reverse(
+                    reg,
+                    &b.ctx,
+                    &key("undo"),
+                    Reverse {
+                        registration_id: id,
+                        period_start: "2026-06".into(),
+                        period_months: 1,
+                        settlement_id: Uuid::nil(),
+                        reversal_date: day(LATER),
+                        reason: "No".into(),
+                    },
+                    day(LATER),
+                )
+                .await,
+            ),
         ];
         if let Some(other) = answers.iter().find(|x| **x != absent) {
             return Err(format!("tenant B reached {id}: {other:?}"));
@@ -2094,6 +2118,285 @@ pub async fn p21_corrections_flow_forward(reg: &DbRegistry, t: &Tenant) {
 }
 
 // ---------------------------------------------------------------------------
+// Settlement (slice 8)
+// ---------------------------------------------------------------------------
+
+/// The id of a chart account, made first when the chart has none.
+async fn chart(reg: &DbRegistry, t: &Tenant, number: &str, kind: &str) -> Uuid {
+    base::exec(
+        reg,
+        &t.schema,
+        &format!(
+            "INSERT INTO chart_of_accounts (account_number, account_name, account_type) \
+             VALUES ('{number}', 'Account {number}', '{kind}') \
+             ON CONFLICT (account_number) DO NOTHING"
+        ),
+    )
+    .await;
+    let id =
+        format!("SELECT id::text AS v FROM chart_of_accounts WHERE account_number = '{number}'");
+    uuid(&base::scalar(reg, &t.schema, &id).await)
+}
+
+/// The payment of a return whose tax was `cgst` and `sgst`, in cash.
+fn payment(
+    registration: Uuid,
+    month: &str,
+    bank: Uuid,
+    proof: Uuid,
+    (cgst, sgst): (i64, i64),
+) -> Settle {
+    Settle {
+        registration_id: registration,
+        period_start: month.into(),
+        period_months: 1,
+        payment_date: day("2026-07-20"),
+        cash_account_id: Some(bank),
+        challans: vec![Challan {
+            cpin: "26070700000001".into(),
+            ..Challan::default()
+        }],
+        evidence_ids: vec![proof],
+        cash_paid: Heads {
+            igst: Decimal::ZERO,
+            cgst: Decimal::from(cgst),
+            sgst: Decimal::from(sgst),
+        },
+        interest: Heads::default(),
+        interest_account_id: None,
+        late_fee: Heads::default(),
+        late_fee_account_id: None,
+        cess: Decimal::ZERO,
+        difference_reason: String::new(),
+    }
+}
+
+async fn settled(
+    reg: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    input: Settle,
+) -> Result<Json, String> {
+    ended(settle::settle(reg, ctx, &key("settle"), input, day(LATER)).await)
+}
+
+/// The lines of a journal, `account debit credit`.
+async fn journal(reg: &DbRegistry, t: &Tenant, id: &Json) -> Vec<String> {
+    base::column(
+        reg,
+        &t.schema,
+        &format!(
+            "SELECT account_number || ' ' || debit_amount || ' ' || credit_amount AS v \
+             FROM book_journal_lines WHERE journal_id = '{}' ORDER BY account_number, ordinal",
+            id.as_str().expect("a journal")
+        ),
+    )
+    .await
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// Requirements 6.1 and 8.1 to 8.7 on real journals: nothing is settled before
+/// it is filed, by someone holding one of the two capabilities, by an AI, into
+/// a day no open period covers, twice, or for another amount without a reason;
+/// a replay posts nothing new; the credit left over opens the next period; and
+/// a settlement is taken back only by its mirror.
+pub async fn a_settlement_clears_the_tax_and_carries_the_credit(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    let own = uuid(&enable_determining_india(reg, t).await);
+    let c = base::cast(reg, t).await;
+    let form = ReturnForm::Gstr3b;
+    let (june, july) = ("2026-06", "2026-07");
+    let media = vault();
+    let proof = evidence_of(reg, t, &media, "GST_CHALLAN", b"challan").await;
+    let bank = chart(reg, t, "1010", "ASSET").await;
+    issued(
+        reg,
+        t,
+        DocumentKind::Invoice,
+        c.same_state,
+        &[(c.service_18, "1000.00000000")],
+        "2026-06-15",
+    )
+    .await;
+    // CGST 90 and SGST 90 of tax; credit of CGST 100 leaves 10 of it over.
+    let mut decided = closing();
+    decided["opening_credit"] = json!({"igst": "0", "cgst": "100", "sgst": "0"});
+    reviewed(reg, t, own, june, 0, decided)
+        .await
+        .expect("review");
+    prepared(reg, t, own, form, june, 0)
+        .await
+        .expect("prepared");
+    let due = payment(own, june, bank, proof, (0, 90));
+    assert_eq!(
+        settled(reg, &t.ctx, due.clone()).await,
+        Err("not_filed".to_string())
+    );
+    let input = filing_of(reg, t, own, form, june, proof).await;
+    file(reg, &t.ctx, input).await.expect("filed");
+
+    for (without, reason) in [
+        ("workspace:write", "capability:entity:manage"),
+        ("ledger:write", "capability:journal:post"),
+        ("tax:write", "scope:tax:write"),
+    ] {
+        let mut narrow = t.tctx.clone();
+        narrow.scopes.retain(|s| s != without);
+        let ctx = authorization::resolve_rest(
+            reg,
+            &narrow,
+            &authorization::RequestSelection {
+                entity_id: Some(t.ctx.entity_id()),
+                book_id: Some(t.book_id),
+                correlation_id: None,
+                causation_id: None,
+            },
+        )
+        .await
+        .expect("context");
+        assert_eq!(
+            settled(reg, &ctx, due.clone()).await,
+            Err(reason.to_string())
+        );
+    }
+    let mcp = mcp_context(reg, t).await;
+    assert_eq!(
+        settled(reg, &mcp, due.clone()).await,
+        Err("person_required".to_string())
+    );
+    let mut wrong = due.clone();
+    wrong.cash_paid.sgst = Decimal::from(80);
+    assert_eq!(
+        settled(reg, &t.ctx, wrong).await,
+        Err("difference_reason_required".to_string())
+    );
+    let mut wrong = due.clone();
+    wrong.payment_date = day("2027-01-10");
+    assert!(settled(reg, &t.ctx, wrong).await.is_err(), "no open period");
+    let mut wrong = due.clone();
+    wrong.cash_account_id = Some(chart(reg, t, "5000", "EXPENSE").await);
+    assert!(settled(reg, &t.ctx, wrong).await.is_err(), "not a bank");
+    let rows = "SELECT count(*)::text AS v FROM tax_return_settlements";
+    assert_eq!(count(reg, &t.schema, rows).await, 0);
+
+    let journals = "SELECT count(*)::text AS v FROM book_journals";
+    let before = count(reg, &t.schema, journals).await;
+    let once = key("once");
+    let mut receipts = Vec::new();
+    for _ in 0..2 {
+        let done = settle::settle(reg, &t.ctx, &once, due.clone(), day(LATER)).await;
+        receipts.push(ended(done).expect("settled"));
+    }
+    assert_eq!(receipts[0], receipts[1]);
+    assert_eq!(count(reg, &t.schema, journals).await, before + 1);
+    let done = &receipts[0];
+    let map: std::collections::HashMap<String, String> = serde_json::from_str(
+        &base::scalar(
+            reg,
+            &t.schema,
+            &format!(
+                "SELECT account_map::text AS v FROM tenant_tax_registrations WHERE id = '{own}'"
+            ),
+        )
+        .await,
+    )
+    .expect("map");
+    let mut want = vec![
+        format!("{} 90.0000 0.0000", map["CGST_PAYABLE"]),
+        format!("{} 90.0000 0.0000", map["SGST_PAYABLE"]),
+        format!("{} 0.0000 90.0000", map["CGST_INPUT"]),
+        "1010 0.0000 90.0000".to_string(),
+    ];
+    want.sort();
+    assert_eq!(journal(reg, t, &done["journal_id"]).await, want);
+    assert_eq!(done["amounts"]["closing_carry"]["cgst"], "10.0000");
+    assert_eq!(done["input_role_fallback"], false);
+    assert_eq!(
+        settled(reg, &t.ctx, due.clone()).await,
+        Err("already_settled".to_string())
+    );
+
+    // The next period opens with what was left, and with the smaller of the
+    // two when a person says otherwise.
+    let opens = |payload: Payload| {
+        let l = payload.liability.expect("table 6");
+        (l.opening_credit.cgst, format!("{:?}", l.opening_source))
+    };
+    let payload = built(reg, t, own, form, july).await;
+    assert!(payload
+        .exceptions
+        .iter()
+        .any(|e| e.code == "credit_ledger_differs"));
+    assert!(payload.tie_out.holds, "a settlement is no part of a return");
+    assert_eq!(opens(payload), (Decimal::from(10), "Carried".to_string()));
+    let recorded = json!({"opening_credit": {"igst": "0", "cgst": "25", "sgst": "0"}});
+    reviewed(reg, t, own, july, 0, recorded)
+        .await
+        .expect("review");
+    let payload = built(reg, t, own, form, july).await;
+    assert_eq!(opens(payload), (Decimal::from(10), "Smaller".to_string()));
+    let read = calendar(reg, t, "2026-06-01", "2026-06-01", LATER).await;
+    assert_eq!(read["registrations"][0]["returns"][1]["status"], "SETTLED");
+
+    // Take it back and record it again, with less paid and a reason.
+    let settlement_id = uuid(done["settlement_id"].as_str().expect("id"));
+    let back = |settlement_id: Uuid| Reverse {
+        registration_id: own,
+        period_start: june.into(),
+        period_months: 1,
+        settlement_id,
+        reversal_date: day("2026-07-21"),
+        reason: "Wrong amount".into(),
+    };
+    let undo = |id: Uuid| async move {
+        ended(settle::reverse(reg, &t.ctx, &key("undo"), back(id), day(LATER)).await)
+    };
+    let undone = undo(settlement_id).await.expect("reversed");
+    let mut mirror: Vec<String> = want
+        .iter()
+        .map(|line| {
+            let parts: Vec<&str> = line.split(' ').collect();
+            format!("{} {} {}", parts[0], parts[2], parts[1])
+        })
+        .collect();
+    mirror.sort();
+    assert_eq!(journal(reg, t, &undone["journal_id"]).await, mirror);
+    assert_eq!(
+        undo(settlement_id).await,
+        Err("already_reversed".to_string())
+    );
+    let payload = built(reg, t, own, form, july).await;
+    assert_eq!(opens(payload), (Decimal::from(25), "Recorded".to_string()));
+    let mut less = due;
+    less.cash_paid.sgst = Decimal::from(80);
+    less.difference_reason = "Ten rupees are still owed".into();
+    less.interest = Heads {
+        sgst: Decimal::ONE,
+        ..Heads::default()
+    };
+    less.interest_account_id = Some(chart(reg, t, "5900", "EXPENSE").await);
+    let done = settled(reg, &t.ctx, less).await.expect("settled again");
+    assert_eq!(done["difference"]["sgst"], "-10.0000");
+    let lines = journal(reg, t, &done["journal_id"]).await;
+    assert!(
+        lines.contains(&"1010 0.0000 81.0000".to_string()),
+        "{lines:?}"
+    );
+    assert!(
+        lines.contains(&"5900 1.0000 0.0000".to_string()),
+        "{lines:?}"
+    );
+    let read = detail(reg, t, own, form, june, LATER).await;
+    assert_eq!(read["settlements"].as_array().map(Vec::len), Some(3));
+    assert_eq!(
+        read["settlement"]["amounts"]["cash_paid"]["sgst"],
+        "80.0000"
+    );
+    assert_eq!(read["conditions"]["stale"], false);
+}
+
+// ---------------------------------------------------------------------------
 // Append-only history
 // ---------------------------------------------------------------------------
 
@@ -2159,6 +2462,16 @@ pub async fn p13_history_is_append_only(reg: &DbRegistry, t: &Tenant) {
     let form = ReturnForm::Gstr1;
     let input = filing_of(reg, t, registration, form, "2026-06", proof).await;
     file(reg, &t.ctx, input).await.expect("filed");
+    let form = ReturnForm::Gstr3b;
+    prepared(reg, t, registration, form, "2026-06", 0)
+        .await
+        .expect("prepared");
+    let input = filing_of(reg, t, registration, form, "2026-06", proof).await;
+    file(reg, &t.ctx, input).await.expect("filed");
+    let mut nothing = payment(registration, "2026-06", proof, proof, (0, 0));
+    nothing.cash_account_id = None;
+    let done = settled(reg, &t.ctx, nothing).await.expect("settled");
+    assert!(done["journal_id"].is_null(), "there was nothing to post");
     history_is_append_only(reg, t).await;
 }
 

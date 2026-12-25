@@ -1135,6 +1135,22 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["entity:manage"], false, &["TAX_RETURN_REVIEW"]),
     ),
     (
+        "tax.return.settle",
+        p(
+            &["journal:post"],
+            false,
+            &["TAX_SETTLEMENT", "BOOK_JOURNAL"],
+        ),
+    ),
+    (
+        "tax.return.settlement.reverse",
+        p(
+            &["journal:post"],
+            false,
+            &["TAX_SETTLEMENT", "BOOK_JOURNAL"],
+        ),
+    ),
+    (
         "tax.withholding.party_profile.save",
         p(&["party:write"], false, &["PARTY_WITHHOLDING_PROFILE"]),
     ),
