@@ -1,0 +1,12 @@
+---
+/** A plain "not shipped yet" label: an icon and a word, never colour alone. */
+import Icon from "./Icon.astro";
+
+interface Props {
+  label?: string;
+}
+
+const { label = "Coming" } = Astro.props;
+---
+
+<span class="tag"><Icon name="clock" size={12} />{label}</span>

@@ -1,0 +1,28 @@
+---
+import Icon from "../components/Icon.astro";
+import type { PageMeta } from "../data/pages";
+import Base from "../layouts/Base.astro";
+
+const page: PageMeta = {
+  slug: "home",
+  path: "/404.html",
+  title: "Page not found",
+  description: "This page does not exist.",
+  ogLine: "",
+  indexable: false,
+};
+---
+
+<Base page={page}>
+  <section class="page-head">
+    <div class="wrap">
+      <p class="eyebrow">404</p>
+      <h1 class="display page-title" style="margin-top:1.25rem">This page does not exist.</h1>
+      <div class="actions" style="margin-top:2.25rem">
+        <a class="btn btn--primary" href="/">
+          Go to the home page<Icon name="arrow" nudge />
+        </a>
+      </div>
+    </div>
+  </section>
+</Base>

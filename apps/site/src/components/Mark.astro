@@ -1,0 +1,16 @@
+---
+// The brand mark is the app's own file; the site never keeps a second copy.
+import mark from "../../../web/public/brand/ledger-mark.svg?raw";
+
+interface Props {
+  size?: number;
+}
+
+const { size = 28 } = Astro.props;
+const svg = mark.replace(
+  'width="64" height="64"',
+  `width="${size}" height="${size}" aria-hidden="true" focusable="false"`,
+);
+---
+
+<Fragment set:html={svg} />

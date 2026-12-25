@@ -1,0 +1,90 @@
+---
+import ClientSwitcher from "../components/ClientSwitcher.astro";
+import ComingList from "../components/ComingList.astro";
+import CtaBand from "../components/CtaBand.astro";
+import { coming } from "../data/coming";
+import { pages } from "../data/pages";
+import Base from "../layouts/Base.astro";
+
+const page = pages.firms;
+const points = [
+  {
+    title: "A workspace for every client",
+    text: "Each client company’s books sit in their own workspace, with their own data, policy and audit trail.",
+  },
+  {
+    title: "Your staff and theirs",
+    text: "Invite your firm’s staff and the client’s own people into the same workspace. Each person has a role: Owner, Finance manager, Data entry, Auditor or Accountant (CA).",
+  },
+  {
+    title: "Move between clients",
+    text: "One sign-in reaches every workspace you belong to. Search by name; pinned clients come first, then the ones you opened last.",
+  },
+  {
+    title: "A policy per client",
+    text: "Decide, client by client, how much the Copilot may do without asking. Every workspace starts on Review everything, where a person approves each entry.",
+  },
+];
+---
+
+<Base page={page}>
+  <section class="page-head">
+    <div class="wrap split">
+      <div>
+        <p class="eyebrow">For accounting firms</p>
+        <h1 class="display page-title" style="margin-top:1.25rem">
+          Built for firms that keep many sets of books.
+        </h1>
+        <p class="lede">
+          One workspace per client. Your staff and the client’s own people work in the same books,
+          each with their own role.
+        </p>
+      </div>
+      <ClientSwitcher />
+    </div>
+  </section>
+
+  <section class="section section--ruled">
+    <div class="wrap">
+      <dl class="rows">
+        {
+          points.map((point) => (
+            <div>
+              <dt class="h3">{point.title}</dt>
+              <dd>{point.text}</dd>
+            </div>
+          ))
+        }
+      </dl>
+    </div>
+  </section>
+
+  <section class="section section--tinted">
+    <div class="wrap next">
+      <h2 class="h2">Next for firms</h2>
+      <div class="next-list">
+        <ComingList items={coming.firms} />
+      </div>
+    </div>
+  </section>
+
+  <CtaBand title="Start with one client. Add the rest when you are ready." />
+</Base>
+
+<style>
+  .next {
+    display: grid;
+    gap: 1rem;
+  }
+
+  .next-list :global(.coming) {
+    margin-top: 0;
+  }
+
+  @media (min-width: 1024px) {
+    .next {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+      gap: 4rem;
+    }
+  }
+</style>

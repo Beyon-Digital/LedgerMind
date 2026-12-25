@@ -1,0 +1,40 @@
+---
+import Icon from "../components/Icon.astro";
+import { CONTACT_EMAIL, GITHUB_URL, SECURITY_POLICY_URL } from "../config";
+import { pages } from "../data/pages";
+import Base from "../layouts/Base.astro";
+
+const page = pages.contact;
+---
+
+<Base page={page}>
+  <section class="page-head">
+    <div class="wrap">
+      <p class="eyebrow">Contact</p>
+      <h1 class="display page-title" style="margin-top:1.25rem">Talk to us.</h1>
+      <p class="lede">Tell us about your firm and how many clients you keep books for.</p>
+      <div class="actions" style="margin-top:2.25rem">
+        <a class="btn btn--primary" href={`mailto:${CONTACT_EMAIL}`}>
+          {CONTACT_EMAIL}<Icon name="arrow" nudge />
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <section class="section section--ruled">
+    <div class="wrap">
+      <dl class="rows">
+        <div>
+          <dt class="h3">Security reports</dt>
+          <dd>
+            <a href={SECURITY_POLICY_URL}>How to report a vulnerability</a>
+          </dd>
+        </div>
+        <div>
+          <dt class="h3">Code and issues</dt>
+          <dd><a href={GITHUB_URL}>GitHub</a></dd>
+        </div>
+      </dl>
+    </div>
+  </section>
+</Base>
