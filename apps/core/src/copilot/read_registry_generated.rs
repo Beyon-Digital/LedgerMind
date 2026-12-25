@@ -7155,6 +7155,7 @@ mod tax {
     use crate::finance::commercial::master_data::classification;
     use crate::finance::commercial::master_data::types::CatalogItemKind;
     use crate::tax::commands::{self as reg_cmd, RegistrationRef};
+    use crate::tax::export;
     use crate::tax::gst_details;
     use crate::tax::hsn;
     use crate::tax::profile::{self, service, EntityKind, SaveTaxProfile};
@@ -7492,6 +7493,15 @@ mod tax {
         let header_id = r.q_uuid_req("header_id")?;
         let row = documents::withholding::read(tx, &r.ctx.entity_id(), &header_id).await?;
         Ok(json!({"header_id": header_id.to_string(), "withholding": row}))
+    }
+    // tax.einvoice
+    pub(super) async fn read_tax_einvoice<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let header_id = r.q_uuid_req("header_id")?;
+        Ok(export::load::einvoice(tx, &r.ctx.entity_id(), &header_id).await?)
     }
 }
 
@@ -11394,6 +11404,14 @@ pub static READS: &[ReadSpec] = &[
         }],
     },
     ReadSpec {
+        name: "tax.einvoice",
+        params: &[ReadParam {
+            name: "header_id",
+            kind: "uuid",
+            required: true,
+        }],
+    },
+    ReadSpec {
         name: "tax.gst-draft",
         params: &[
             ReadParam {
@@ -12981,6 +12999,7 @@ pub static TX_READS: &[&str] = &[
     "tax.composition-liability",
     "tax.document-facts",
     "tax.document-withholding",
+    "tax.einvoice",
     "tax.gst-draft",
     "tax.hsn-search",
     "tax.item-classifications",
@@ -14513,6 +14532,7 @@ pub fn in_tx<'c>(
                 .await
                 .map(into_value)
         }),
+        "tax.einvoice" => boxed(async move { tax::read_tax_einvoice(r, tx).await.map(into_value) }),
         "tax.gst-draft" => {
             boxed(async move { tax::read_tax_gst_draft(r, tx).await.map(into_value) })
         }

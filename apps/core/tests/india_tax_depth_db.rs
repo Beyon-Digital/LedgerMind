@@ -152,6 +152,8 @@ db_case!(p17_customer_tds_on_receipts_balances);
 db_case!(p18_no_base_is_withheld_twice);
 db_case!(an_advances_tax_moves_to_the_bill);
 db_case!(p19_tcs_raises_what_the_customer_owes);
+db_case!(p27_exports_are_deterministic);
+db_case!(exports_say_what_is_missing);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p24_tenant_isolation() {

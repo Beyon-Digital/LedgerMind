@@ -281,3 +281,13 @@ Nothing in this entry has been compiled or run: Rust runs on GitHub CI only. The
 - **Not changed**: the customer's PDF and page (`documents_out`) print the invoice's own gross and say nothing of the collection. They are another session's files; until they show it, a customer sees less than the due schedule asks for.
 - **Tests**: Property 19 in `india_tax_depth_cases.rs`.
 - **Open**: 11.3 (web).
+
+### 2026-12-25: slices 12 and 13, e-invoice and e-way bill files, server part (12.1 to 12.3, 12.5, 13.1, 13.2, 13.4), written, awaiting CI
+
+- **Schemas are not verified.** Neither official schema is in this repository, so the field names, enumerations, order and version constants (`einvoice::SCHEMA_VERSION` 1.1, `ewaybill::SCHEMA_VERSION` 1.0.0621) are written from the spec and general knowledge of the formats. The two golden files pin this builder's own output, not a portal's acceptance. The owner must supply both schemas before anyone uploads a file.
+- **Reads** `tax/einvoice?header_id=`, `POST tax/einvoice-batch {header_ids}` and `POST tax/ewaybill {header_ids, transport}`, up to 100 documents. The file comes back as text in `payload` with its SHA-256 `digest`, so its numbers are never parsed on the way; a document that cannot be exported has `payload: null` and its problems in words. Nothing is stored, sent or changed.
+- **E-way bill**: one refused document refuses the file, so a person chooses what to leave out. A bill is exported under the supplier's own number.
+- **Deviations**: documents issued before the facts existed are refused with a sentence instead of being exported from current records with a warning (11.4). A debit note is refused as an e-invoice (12.1): here it is a note to a supplier, which the supplier reports, not us. A foreign-currency document is refused.
+- **Not done**: the threshold flag of 13.3. No pack states a threshold, so `below_threshold` is `null`; the consignment value is returned.
+- **Tests**: Properties 21, 22 and 23 in `tax/export/`, Property 27 (both exports before and after edits) and a refusal case in `india_tax_depth_cases.rs`; Property 24 covers the export. One golden file each, not one per supply type.
+- **Open**: 12.4, 13.3 (web).

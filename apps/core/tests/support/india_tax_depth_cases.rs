@@ -29,6 +29,7 @@ use core_lib::finance::settlements::service as money;
 use core_lib::finance::settlements::types::{PaymentChannel, PaymentTarget, RecordSpec};
 use core_lib::finance::settlements::withholding::WithholdingInput;
 use core_lib::tax::commands as tax_cmd;
+use core_lib::tax::export;
 use core_lib::tax::gst::ItcEligibility;
 use core_lib::tax::gst_details::{self, SaveDetails};
 use core_lib::tax::scheme::{self, CompositionCategory, SetScheme};
@@ -2650,6 +2651,189 @@ pub async fn p19_tcs_raises_what_the_customer_owes(reg: &DbRegistry, t: &Tenant)
 }
 
 // ---------------------------------------------------------------------------
+// E-invoice and e-way bill exports (slices 12 and 13)
+// ---------------------------------------------------------------------------
+
+async fn einvoice_of(reg: &DbRegistry, t: &Tenant, header: Uuid) -> Json {
+    let (_conn, tx) = begin(reg, t).await;
+    let out = export::load::einvoice(&tx, &t.ctx.entity_id(), &header)
+        .await
+        .expect("export");
+    tx.rollback().await.ok();
+    out
+}
+
+async fn ewaybill_of(reg: &DbRegistry, t: &Tenant, header: Uuid) -> Json {
+    let transport = serde_json::from_value(json!({
+        "mode": "ROAD",
+        "distance_km": 90,
+        "vehicle_no": "MH01AB1234",
+    }))
+    .expect("transport");
+    let (_conn, tx) = begin(reg, t).await;
+    let out = export::load::ewaybill(&tx, &t.ctx.entity_id(), &[header], &transport)
+        .await
+        .expect("export");
+    tx.rollback().await.ok();
+    out
+}
+
+/// Property 27: E-invoice export is deterministic. Exporting an issued document
+/// twice, before and after its party, items, units and the seller details are
+/// edited, gives the same bytes and digest, and the e-way bill of the same
+/// document does too. The payload's total is the ledger gross.
+/// Validates: Requirements 12.4.
+pub async fn p27_exports_are_deterministic(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    let registration = enable_determining_india(reg, t).await;
+    let buyer = base::make_party(
+        reg,
+        t,
+        "Mumbai Traders",
+        Some("REGISTERED"),
+        Some(base::HOME_GSTIN),
+        &[("BILLING", "IN", "Maharashtra")],
+    )
+    .await;
+    let good = stocked_good(reg, t, "P27-GOOD", "8471").await;
+    set_uqc(reg, t, "EA", 1, Some("NOS"))
+        .await
+        .expect("unit code");
+    let service = t.item_a;
+    let registration = &registration;
+    let revision = std::sync::atomic::AtomicI32::new(0);
+    let revision = &revision;
+    check(
+        100,
+        (
+            proptest::collection::vec((any::<bool>(), 1u32..50, 1i64..50_000_000), 0..=3),
+            1i64..50_000_000,
+        ),
+        |(more, first)| async move {
+            // The masters as they stand before the document issues.
+            let next = revision.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            save_seller(reg, t, seller(registration, next, &format!("Asha {next}"))).await?;
+            base::exec(
+                reg,
+                &t.schema,
+                &format!(
+                    "UPDATE party_addresses SET line1 = '5 Fort Street', city = 'Mumbai', \
+                            postal_code = '400001', row_version = row_version + 1 \
+                     WHERE party_id = '{buyer}'; \
+                     UPDATE units_of_measure SET gst_uqc = 'NOS', row_version = row_version + 1 \
+                     WHERE uom_code = 'EA'; \
+                     UPDATE catalog_items SET hsn_sac = '8471', row_version = row_version + 1 \
+                     WHERE catalog_item_id = '{good}'"
+                ),
+            )
+            .await;
+            let mut rows = vec![(true, 1, first)];
+            rows.extend(more);
+            let lines = rows
+                .iter()
+                .map(|(is_good, quantity, price)| {
+                    let mut line = base::tline(Some(if *is_good { good } else { service }), None);
+                    line.quantity = format!("{quantity}.00000000");
+                    line.unit_price = format!("{}.{:04}0000", price / 10_000, price % 10_000);
+                    line.uom_code = is_good.then(|| "EA".to_string());
+                    line
+                })
+                .collect();
+            let (invoice, version) =
+                base::draft(reg, t, base::tdraft(t, DocumentKind::Invoice, buyer, lines)).await;
+            base::issue(reg, t, invoice, version, None).await;
+            let before = (
+                einvoice_of(reg, t, invoice).await,
+                ewaybill_of(reg, t, invoice).await,
+            );
+            let payload = before.0["payload"]
+                .as_str()
+                .ok_or_else(|| format!("no e-invoice: {}", before.0))?;
+            if before.1["payload"].as_str().is_none() {
+                return Err(format!("no e-way bill: {}", before.1));
+            }
+            let gross: Decimal = base::header_journal(reg, t, invoice, "gross_total")
+                .await
+                .parse()
+                .map_err(|_| "gross")?;
+            let total = format!("\"TotInvVal\":{:.2}}}", export::round2(gross));
+            if !payload.contains(&total) {
+                return Err(format!("{total} is not in {payload}"));
+            }
+
+            base::exec(
+                reg,
+                &t.schema,
+                &format!(
+                    "UPDATE parties SET display_name = display_name || '.', \
+                            row_version = row_version + 1 WHERE party_id = '{buyer}'; \
+                     UPDATE party_addresses SET line1 = 'Moved', postal_code = '400099', \
+                            row_version = row_version + 1 WHERE party_id = '{buyer}'; \
+                     UPDATE units_of_measure SET gst_uqc = 'BOX', row_version = row_version + 1 \
+                     WHERE uom_code = 'EA'; \
+                     UPDATE catalog_items SET hsn_sac = '8517', label = label || '.', \
+                            row_version = row_version + 1 WHERE catalog_item_id = '{good}'"
+                ),
+            )
+            .await;
+            let after = (
+                einvoice_of(reg, t, invoice).await,
+                ewaybill_of(reg, t, invoice).await,
+            );
+            if after != before {
+                return Err(format!(
+                    "an edit changed the export: {before:?} to {after:?}"
+                ));
+            }
+            Ok(())
+        },
+    );
+}
+
+/// Requirements 12.3 and 13.2 on real documents: a document that lacks
+/// something says what in words and gives no file, a draft, a voided document
+/// and a services-only e-way bill are refused, and exporting writes nothing.
+pub async fn exports_say_what_is_missing(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    enable_determining_india(reg, t).await;
+    let c = base::cast(reg, t).await;
+    let (invoice, version) = base::draft(
+        reg,
+        t,
+        base::tdraft(
+            t,
+            DocumentKind::Invoice,
+            c.same_state,
+            vec![base::tline(Some(c.service_18), None)],
+        ),
+    )
+    .await;
+    let codes = |out: &Json| -> Vec<String> {
+        out["issues"]
+            .as_array()
+            .expect("issues")
+            .iter()
+            .map(|i| i["code"].as_str().expect("code").to_string())
+            .collect()
+    };
+    assert_eq!(codes(&einvoice_of(reg, t, invoice).await), ["not_issued"]);
+    base::issue(reg, t, invoice, version, None).await;
+    // No seller details were saved and the customer has no address.
+    let out = einvoice_of(reg, t, invoice).await;
+    assert!(out["payload"].is_null());
+    let missing = codes(&out);
+    assert!(missing.contains(&"seller_details".to_string()), "{out}");
+    assert!(missing.contains(&"buyer_details".to_string()), "{out}");
+    assert!(!missing.contains(&"buyer_gstin".to_string()), "{out}");
+    let bill = ewaybill_of(reg, t, invoice).await;
+    assert!(bill["payload"].is_null());
+    assert_eq!(bill["refused"][0]["issues"][0]["code"], "no_goods");
+    assert!(bill["consignments"][0]["below_threshold"].is_null());
+    base::void(reg, t, invoice).await;
+    assert_eq!(codes(&einvoice_of(reg, t, invoice).await), ["not_issued"]);
+}
+
+// ---------------------------------------------------------------------------
 // Tenant isolation, one table for the whole spec
 // ---------------------------------------------------------------------------
 
@@ -2724,6 +2908,22 @@ pub async fn p24_tenant_isolation(reg: &DbRegistry, a: &Tenant, b: &Tenant) {
         match save_profile(reg, b, a_party, 0, None, None, vec![]).await {
             Err(reason) if reason == party => {}
             other => return Err(format!("tenant B saved a profile for A: {other:?}")),
+        }
+        // Slices 9 to 13: A's documents are not found by any read or export.
+        let (_conn, tx) = begin(reg, b).await;
+        let entity = b.ctx.entity_id();
+        let foreign = format!("document:{a_bill}");
+        let exported = export::load::einvoice(&tx, &entity, &a_bill)
+            .await
+            .map_err(|e| e.reason().to_string());
+        let withheld = doc_withholding::read(&tx, &entity, &a_bill)
+            .await
+            .map_err(|e| e.reason().to_string())?;
+        tx.rollback().await.ok();
+        if exported != Err(foreign) || !withheld.is_null() {
+            return Err(format!(
+                "tenant B read a document of A: {exported:?} {withheld}"
+            ));
         }
         if facts_of(reg, b, a_bill).await.is_some() {
             return Err("tenant B read the facts of a document of A".to_string());

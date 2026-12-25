@@ -3,7 +3,7 @@
 use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use serde_json::{json, Map, Value};
@@ -14,6 +14,7 @@ use crate::finance::commercial::documents;
 use crate::finance::commercial::master_data::classification;
 use crate::finance::commercial::master_data::types::CatalogItemKind;
 use crate::tax::commands::{self as reg_cmd, RegistrationRef};
+use crate::tax::export;
 use crate::tax::gst_details;
 use crate::tax::hsn;
 use crate::tax::profile::{self, service, EntityKind, SaveTaxProfile};
@@ -110,6 +111,13 @@ pub static READS: &[(&str, &str, &str)] = &[
         "document-withholding",
         "/api/v2/finance/reads/tax/document-withholding",
     ),
+    ("tax", "einvoice", "/api/v2/finance/reads/tax/einvoice"),
+    (
+        "tax",
+        "einvoice-batch",
+        "/api/v2/finance/reads/tax/einvoice-batch",
+    ),
+    ("tax", "ewaybill", "/api/v2/finance/reads/tax/ewaybill"),
 ];
 
 pub fn can_configure(ctx: &ResolvedExecutionContext) -> bool {
@@ -502,6 +510,78 @@ async fn document_withholding(
     .await
 }
 
+/// The e-invoice file of one issued document, or what stops it.
+async fn einvoice(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let header_id = r.q_uuid_req("header_id")?;
+            Ok(export::load::einvoice(tx, &r.ctx.entity_id(), &header_id).await?)
+        })
+    })
+    .await
+}
+
+fn export_body(body: &Bytes, known: &[&str]) -> Result<Value, ApiErr> {
+    let v: Value =
+        serde_json::from_slice(body).map_err(|_| ApiErr::invalid("body_must_be_json"))?;
+    match v.as_object() {
+        Some(o) if o.keys().all(|k| known.contains(&k.as_str())) => Ok(v),
+        Some(_) => Err(ApiErr::invalid("unknown_field")),
+        None => Err(ApiErr::invalid("body_must_be_an_object")),
+    }
+}
+
+/// `POST tax/einvoice-batch` — `{header_ids}`: the e-invoice files of up to a
+/// hundred documents. A read: it writes nothing.
+async fn einvoice_batch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let ids = match export_body(&body, &["header_ids"])
+        .and_then(|v| export::load::header_ids(&v).map_err(ApiErr::from))
+    {
+        Ok(ids) => ids,
+        Err(e) => return e.into_response(),
+    };
+    wire::read_tx(state, headers, Map::new(), move |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            Ok(export::load::einvoice_batch(tx, &r.ctx.entity_id(), &ids).await?)
+        })
+    })
+    .await
+}
+
+/// `POST tax/ewaybill` — `{header_ids, transport}`: one e-way bill file for the
+/// chosen documents. A read: neither the file nor the transport details are
+/// kept.
+async fn ewaybill(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    let decode = || -> Result<(Vec<uuid::Uuid>, export::ewaybill::Transport), ApiErr> {
+        let v = export_body(&body, &["header_ids", "transport"])?;
+        let ids = export::load::header_ids(&v).map_err(ApiErr::from)?;
+        let transport = serde_json::from_value(v["transport"].clone())
+            .map_err(|e| ApiErr::invalid_field("transport", e.to_string()))?;
+        Ok((ids, transport))
+    };
+    let (ids, transport) = match decode() {
+        Ok(decoded) => decoded,
+        Err(e) => return e.into_response(),
+    };
+    wire::read_tx(state, headers, Map::new(), move |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            Ok(export::load::ewaybill(tx, &r.ctx.entity_id(), &ids, &transport).await?)
+        })
+    })
+    .await
+}
+
 async fn save_party_withholding(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -753,6 +833,12 @@ pub fn router() -> Router<AppState> {
             "/api/v2/finance/reads/tax/document-withholding",
             get(document_withholding),
         )
+        .route("/api/v2/finance/reads/tax/einvoice", get(einvoice))
+        .route(
+            "/api/v2/finance/reads/tax/einvoice-batch",
+            post(einvoice_batch),
+        )
+        .route("/api/v2/finance/reads/tax/ewaybill", post(ewaybill))
         .route(
             "/api/v2/finance/commands/tax.withholding.party_profile.save",
             post(save_party_withholding),
