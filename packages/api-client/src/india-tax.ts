@@ -459,6 +459,13 @@ export type EInvoiceExport =
       issues: ExportIssue[];
     };
 
+/** Several e-invoices: one file of all that can be exported, and what each
+ * document gives or lacks. */
+export type EInvoiceBatch = {
+  schema_version: string;
+  documents: EInvoiceExport[];
+} & ({ payload: string; digest: string } | { payload: null });
+
 export interface EWayBillTransport {
   mode: "ROAD" | "RAIL" | "AIR" | "SHIP";
   distance_km: number;
@@ -696,17 +703,12 @@ export const indiaTaxApi = {
 
   eInvoice: (headerId: UuidString, options: CallOptions = {}) =>
     read<EInvoiceExport>("einvoice", { header_id: headerId }, options),
-  eInvoices: async (
-    headerIds: readonly UuidString[],
-    options: CallOptions = {},
-  ) =>
-    (
-      await readWithBody<{ documents: EInvoiceExport[] }>(
-        "einvoice-batch",
-        { header_ids: headerIds },
-        options,
-      )
-    ).documents,
+  eInvoices: (headerIds: readonly UuidString[], options: CallOptions = {}) =>
+    readWithBody<EInvoiceBatch>(
+      "einvoice-batch",
+      { header_ids: headerIds },
+      options,
+    ),
   /** The transport details are used for the file and not kept. */
   eWayBill: (
     headerIds: readonly UuidString[],

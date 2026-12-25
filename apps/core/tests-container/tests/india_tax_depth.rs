@@ -55,33 +55,37 @@ container_case!(
     "taxdepth-01"
 );
 container_case!(unclassified_items_and_history_read_back, "taxdepth-02");
-container_case!(tax_that_is_not_a_credit_becomes_cost, "taxdepth-03");
-container_case!(an_older_pack_decides_no_input_credit, "taxdepth-04");
-container_case!(p20_gst_facts_are_frozen, "taxdepth-05");
-container_case!(seller_details_and_unit_codes_are_checked, "taxdepth-06");
-container_case!(p11_composition_holds_on_every_date, "taxdepth-07");
-container_case!(a_scheme_change_and_an_issue_never_both_win, "taxdepth-08");
+container_case!(p6_ai_classification_never_runs_on_its_own, "taxdepth-03");
+container_case!(tax_that_is_not_a_credit_becomes_cost, "taxdepth-04");
+container_case!(an_older_pack_decides_no_input_credit, "taxdepth-05");
+container_case!(p20_gst_facts_are_frozen, "taxdepth-06");
+container_case!(seller_details_and_unit_codes_are_checked, "taxdepth-07");
+container_case!(p11_composition_holds_on_every_date, "taxdepth-08");
+container_case!(a_scheme_change_and_an_issue_never_both_win, "taxdepth-09");
 container_case!(
     composition_needs_the_depth_pack_and_its_category,
-    "taxdepth-09"
-);
-container_case!(
-    p13_withholding_registrations_create_no_tax_codes,
     "taxdepth-10"
 );
 container_case!(
-    a_party_withholding_profile_is_kept_by_revision,
+    p13_withholding_registrations_create_no_tax_codes,
     "taxdepth-11"
 );
-container_case!(p15_bill_withholding_keeps_the_ledgers_equal, "taxdepth-12");
-container_case!(p16_replay_withholds_once, "taxdepth-13");
-container_case!(thresholds_catch_up_and_certificates, "taxdepth-14");
-container_case!(p17_customer_tds_on_receipts_balances, "taxdepth-15");
-container_case!(p18_no_base_is_withheld_twice, "taxdepth-16");
-container_case!(an_advances_tax_moves_to_the_bill, "taxdepth-17");
-container_case!(p19_tcs_raises_what_the_customer_owes, "taxdepth-18");
-container_case!(p27_exports_are_deterministic, "taxdepth-19");
-container_case!(exports_say_what_is_missing, "taxdepth-20");
+container_case!(
+    a_party_withholding_profile_is_kept_by_revision,
+    "taxdepth-12"
+);
+container_case!(p15_bill_withholding_keeps_the_ledgers_equal, "taxdepth-13");
+container_case!(p16_replay_withholds_once, "taxdepth-14");
+container_case!(thresholds_catch_up_and_certificates, "taxdepth-15");
+container_case!(an_assistant_names_a_bills_section, "taxdepth-16");
+container_case!(p17_customer_tds_on_receipts_balances, "taxdepth-17");
+container_case!(p18_no_base_is_withheld_twice, "taxdepth-18");
+container_case!(an_advances_tax_moves_to_the_bill, "taxdepth-19");
+container_case!(p19_tcs_raises_what_the_customer_owes, "taxdepth-20");
+container_case!(p28_the_customer_is_asked_for_what_is_due, "taxdepth-21");
+container_case!(p27_exports_are_deterministic, "taxdepth-22");
+container_case!(exports_say_what_is_missing, "taxdepth-23");
+container_case!(a_cancelled_document_is_not_exported, "taxdepth-24");
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p24_tenant_isolation() {

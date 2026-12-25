@@ -18,6 +18,7 @@ use core_lib::finance::commercial::master_data::{
     self as md, classification, CatalogClassifySpec, CatalogItemKind, CatalogItemSpec,
     MasterDataError,
 };
+use core_lib::finance::copilot::{act_gate, presets, reach};
 use core_lib::finance::extensions::manifest::parse_manifest;
 use core_lib::finance::extensions::service as ext;
 use core_lib::finance::extensions::types::{
@@ -28,6 +29,8 @@ use core_lib::finance::payables::PayableError;
 use core_lib::finance::settlements::service as money;
 use core_lib::finance::settlements::types::{PaymentChannel, PaymentTarget, RecordSpec};
 use core_lib::finance::settlements::withholding::WithholdingInput;
+use core_lib::finance::workflow::service as workflow;
+use core_lib::finance::workflow::types::{NewPolicyRule, NewPolicySet, PolicyEffect};
 use core_lib::tax::commands as tax_cmd;
 use core_lib::tax::export;
 use core_lib::tax::gst::ItcEligibility;
@@ -2649,6 +2652,128 @@ pub async fn p19_tcs_raises_what_the_customer_owes(reg: &DbRegistry, t: &Tenant)
     );
 }
 
+/// Property 28: The customer is asked for what is due. For any invoice, with or
+/// without income tax collected, the total a customer sees in the document and
+/// its email, the amount the payment page asks for and the open item are the
+/// same to two decimals, and the statement closes on what every invoice is owed.
+/// Validates: Requirements 10.4, ADR-0019.
+pub async fn p28_the_customer_is_asked_for_what_is_due(reg: &DbRegistry, t: &Tenant) {
+    use core_lib::finance::documents_out::{load, message, pay, statement, view::StatementView};
+    use core_lib::render::format_money_printed;
+    base::activate_canonical_lane(reg, t).await;
+    enable_determining_india(reg, t).await;
+    enable_withholding(reg, t).await;
+    let c = base::cast(reg, t).await;
+    let party = c.same_state;
+    let item = c.service_18;
+    check(
+        100,
+        (
+            proptest::collection::vec((1i64..90_000_000, 1u32..40), 1..=4),
+            any::<bool>(),
+        ),
+        |(rows, collects)| async move {
+            let lines = rows
+                .iter()
+                .map(|(price, quantity)| {
+                    let mut line = base::tline(Some(item), None);
+                    line.quantity = format!("{quantity}.00000000");
+                    line.unit_price = format!("{}.{:04}0000", price / 10_000, price % 10_000);
+                    line
+                })
+                .collect();
+            let mut spec = base::tdraft(t, DocumentKind::Invoice, party, lines);
+            if collects {
+                spec.tax.inputs.collection = Some(Some("C1".into()));
+            }
+            let (invoice, version) = base::draft(reg, t, spec).await;
+            base::issue(reg, t, invoice, version, None).await;
+            let owed: Decimal = scalar(
+                reg,
+                &t.schema,
+                &format!(
+                    "SELECT open_amount::text AS v FROM ar_open_items \
+                     WHERE origin_header_id = '{invoice}'"
+                ),
+            )
+            .await
+            .parse()
+            .map_err(|_| "open amount")?;
+            let due = format_money_printed(&owed, "INR");
+            let (_conn, tx) = begin(reg, t).await;
+            let entity = t.ctx.entity_id();
+            let seen = load::document(&tx, &entity, &invoice)
+                .await
+                .map_err(|e| e.reason().to_string())?;
+            let asked = pay::request(&tx, &entity, &invoice, &seen)
+                .await
+                .map_err(|e| e.to_string())?;
+            tx.rollback().await.ok();
+            if seen.total != due {
+                return Err(format!("{} is shown and {due} is due", seen.total));
+            }
+            if !message::document(&seen)
+                .html
+                .contains(&format!("INR {due}"))
+            {
+                return Err(format!("the email does not ask for {due}"));
+            }
+            if asked["state"] == "OPEN" && asked["amount_due"] != json!(due) {
+                return Err(format!("the page asks for {}", asked["amount_due"]));
+            }
+            let named = seen.taxes.iter().any(|n| n.label.starts_with("TCS "));
+            let collected = withheld_row(reg, t, invoice).await["amount"]
+                .as_str()
+                .is_some_and(|a| a != "0.0000");
+            if named != collected {
+                return Err(format!("collected {collected}, shown {named}"));
+            }
+            Ok(())
+        },
+    );
+    let prepared = base::ended(
+        statement::prepare(
+            reg,
+            &t.ctx,
+            &key("statement"),
+            statement::PrepareSpec {
+                party_id: party,
+                from: base::date(base::POST_DATE),
+                to: base::date(base::POST_DATE),
+            },
+        )
+        .await,
+        |e| e.reason().to_string(),
+    )
+    .expect("statement");
+    let id: Uuid = prepared["statement_id"]
+        .as_str()
+        .expect("id")
+        .parse()
+        .expect("statement id");
+    let (_conn, tx) = begin(reg, t).await;
+    let stored = load::statement_payload(&tx, &t.ctx.entity_id(), &id)
+        .await
+        .expect("stored");
+    tx.rollback().await.ok();
+    let owed: Decimal = scalar(
+        reg,
+        &t.schema,
+        &format!(
+            "SELECT SUM(open_amount)::text AS v FROM ar_open_items WHERE party_id = '{party}'"
+        ),
+    )
+    .await
+    .parse()
+    .expect("owed");
+    let seen = StatementView::build(&stored["payload"]).expect("statement view");
+    assert_eq!(seen.sections[0].closing, format_money_printed(&owed, "INR"));
+    assert!(seen.sections[0]
+        .lines
+        .iter()
+        .any(|l| l.detail.starts_with("Tax collected at source")));
+}
+
 // ---------------------------------------------------------------------------
 // E-invoice and e-way bill exports (slices 12 and 13)
 // ---------------------------------------------------------------------------
@@ -2756,6 +2881,9 @@ pub async fn p27_exports_are_deterministic(reg: &DbRegistry, t: &Tenant) {
                 .parse()
                 .map_err(|_| "gross")?;
             let total = format!("\"TotInvVal\":{:.2}}}", export::round2(gross));
+            if !payload.starts_with("[{") {
+                return Err("the file is not a list".to_string());
+            }
             if !payload.contains(&total) {
                 return Err(format!("{total} is not in {payload}"));
             }
@@ -2828,8 +2956,312 @@ pub async fn exports_say_what_is_missing(reg: &DbRegistry, t: &Tenant) {
     assert!(bill["payload"].is_null());
     assert_eq!(bill["refused"][0]["issues"][0]["code"], "no_goods");
     assert!(bill["consignments"][0]["below_threshold"].is_null());
+    // Cancelled, it says so and nothing else, and has no file of either kind.
     base::void(reg, t, invoice).await;
-    assert_eq!(codes(&einvoice_of(reg, t, invoice).await), ["not_issued"]);
+    let cancelled = einvoice_of(reg, t, invoice).await;
+    assert_eq!(codes(&cancelled), ["cancelled"]);
+    assert!(cancelled["payload"].is_null() && cancelled.get("digest").is_none());
+    let bill = ewaybill_of(reg, t, invoice).await;
+    assert!(bill["payload"].is_null());
+    assert_eq!(bill["refused"][0]["issues"][0]["code"], "cancelled");
+}
+
+/// A document whose e-invoice was exported and that is then voided has no file
+/// any more, alone or in a batch with one that still stands.
+pub async fn a_cancelled_document_is_not_exported(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    let registration = enable_determining_india(reg, t).await;
+    save_seller(reg, t, seller(&registration, 0, "Asha Traders"))
+        .await
+        .expect("details");
+    let buyer = base::make_party(
+        reg,
+        t,
+        "Mumbai Traders",
+        Some("REGISTERED"),
+        Some(base::HOME_GSTIN),
+        &[("BILLING", "IN", "Maharashtra")],
+    )
+    .await;
+    base::exec(
+        reg,
+        &t.schema,
+        &format!(
+            "UPDATE party_addresses SET city = 'Mumbai', postal_code = '400001', \
+                    row_version = row_version + 1 WHERE party_id = '{buyer}'"
+        ),
+    )
+    .await;
+    let mut issued = Vec::new();
+    for _ in 0..2 {
+        let line = base::tline(Some(t.item_a), None);
+        let (id, version) = base::draft(
+            reg,
+            t,
+            base::tdraft(t, DocumentKind::Invoice, buyer, vec![line]),
+        )
+        .await;
+        base::issue(reg, t, id, version, None).await;
+        assert!(einvoice_of(reg, t, id).await["payload"].is_string());
+        issued.push(id);
+    }
+    base::void(reg, t, issued[0]).await;
+    let (_conn, tx) = begin(reg, t).await;
+    let batch = export::load::einvoice_batch(&tx, &t.ctx.entity_id(), &issued)
+        .await
+        .expect("batch");
+    tx.rollback().await.ok();
+    assert!(batch["documents"][0]["payload"].is_null());
+    assert_eq!(batch["documents"][0]["issues"][0]["code"], "cancelled");
+    assert!(batch["documents"][1]["payload"].is_string());
+    // The one that stands is alone in the file.
+    assert_eq!(batch["payload"], batch["documents"][1]["payload"]);
+}
+
+// ---------------------------------------------------------------------------
+// What a model may propose (slices 3 and 9)
+// ---------------------------------------------------------------------------
+
+fn act_binding(profile_id: &'static str) -> reach::ReachBinding {
+    reach::ReachBinding {
+        profile_id,
+        mode: core_lib::copilot::conversations::types::RunMode::Act,
+    }
+}
+
+/// The policy sets Property 6 runs under, and whether each refuses a
+/// classification: both shipped presets, one that allows everything, one that
+/// allows exactly this command, one that denies everything and one that denies
+/// exactly this command.
+fn policy_sets() -> Vec<(NewPolicySet, bool)> {
+    let set = |default_effect, effect: Option<PolicyEffect>| NewPolicySet {
+        name: "default".into(),
+        description: None,
+        default_effect,
+        rules: effect
+            .map(|effect| NewPolicyRule {
+                rule_key: "classify".into(),
+                name: "Item codes".into(),
+                ordinal: 1,
+                effect,
+                condition: json!([
+                    {"op": "command_in", "values": ["commercial.catalog.classify"]},
+                    {"op": "fact_eq", "path": "item_known", "value": true}
+                ]),
+                approval_spec: None,
+            })
+            .into_iter()
+            .collect(),
+        activate: true,
+    };
+    vec![
+        (presets::review_everything(), false),
+        (
+            presets::routine_on_its_own("1000", "INR").expect("preset"),
+            false,
+        ),
+        (set(PolicyEffect::Allow, None), false),
+        (
+            set(PolicyEffect::RequireApproval, Some(PolicyEffect::Allow)),
+            false,
+        ),
+        (set(PolicyEffect::Deny, None), true),
+        (set(PolicyEffect::Allow, Some(PolicyEffect::Deny)), true),
+    ]
+}
+
+/// Property 6: AI classification never runs on its own. Under any policy set, a
+/// proposal changes no item by itself: it is held for a person, or refused with
+/// no approval when the policy denies it. Only a person's approval runs it, once,
+/// and the history then says a model proposed it and names that person, the
+/// approval and the policy decision. A direct caller cannot state a model's
+/// confidence.
+/// Validates: Requirements 3.3, 3.4, 14.3.
+pub async fn p6_ai_classification_never_runs_on_its_own(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    enable_determining_india(reg, t).await;
+    let tool = reach::registry::find("items.classify").expect("registered");
+    let binding = act_binding("agent.copilot");
+    let binding = &binding;
+    let item = t.item_b;
+    check(
+        100,
+        (
+            0usize..6,
+            prop::sample::select(vec!["998311", "998312", "998313", "998314"]),
+            0u32..=10_000,
+            any::<bool>(),
+        ),
+        |(set, code, confidence, clicks)| async move {
+            let (policy, denies) = policy_sets().swap_remove(set);
+            let installed = base::ended(
+                workflow::upsert_policy_set(reg, &t.ctx, &key("policy"), policy).await,
+                |e| e.reason().to_string(),
+            );
+            installed?;
+            let confidence = Decimal::new(i64::from(confidence), 4)
+                .normalize()
+                .to_string();
+            let args = json!({
+                "catalog_item_id": item.to_string(),
+                "hsn_sac": code,
+                "tax_category": "gst-18",
+                "confidence": confidence,
+                "rationale": "The item is design work.",
+            });
+            let codes = format!(
+                "SELECT CONCAT(hsn_sac, '|', tax_category, '|', row_version) AS v \
+                 FROM catalog_items WHERE catalog_item_id = '{item}'"
+            );
+            let before = scalar(reg, &t.schema, &codes).await;
+            let past = history(reg, t, item).await;
+            let unchanged = || async {
+                scalar(reg, &t.schema, &codes).await == before
+                    && history(reg, t, item).await.len() == past.len()
+            };
+            let staged = match reach::stage::stage(reg, &t.tctx, binding, tool, &args).await {
+                Ok(staged) => staged,
+                Err(e) if before.starts_with(&format!("{code}|gst-18|")) => {
+                    return match e.to_string().contains("already has") {
+                        true => Ok(()),
+                        false => Err(format!("refused with {e}")),
+                    }
+                }
+                Err(e) => return Err(format!("not staged: {e}")),
+            };
+            let shown = staged.readable().to_string();
+            if !shown.contains(code) || !shown.contains("design work") {
+                return Err(format!("the person is not told what changes: {shown}"));
+            }
+            let submit = |origin| {
+                let staged = &staged;
+                async move {
+                    act_gate::submit_command(
+                        reg,
+                        &t.tctx,
+                        staged,
+                        binding,
+                        Some(Uuid::new_v4()),
+                        origin,
+                    )
+                    .await
+                    .map_err(|e| e.to_string())
+                }
+            };
+            let alone = submit(act_gate::Origin::Trigger).await?;
+            let held = alone.verdict == act_gate::ActVerdict::Held && alone.approval_id.is_some();
+            let refused =
+                alone.verdict == act_gate::ActVerdict::Denied && alone.approval_id.is_none();
+            if (denies && !refused) || (!denies && !held) || !unchanged().await {
+                return Err(format!("with nobody asked it ended {alone:?}"));
+            }
+            if !clicks {
+                return Ok(());
+            }
+            let clicked = submit(act_gate::Origin::Human).await?;
+            if denies {
+                return match clicked.verdict == act_gate::ActVerdict::Denied && unchanged().await {
+                    true => Ok(()),
+                    false => Err(format!("a click overrode the policy: {clicked:?}")),
+                };
+            }
+            if clicked.verdict != act_gate::ActVerdict::Committed {
+                return Err(format!("the approved proposal ended {clicked:?}"));
+            }
+            let after = history(reg, t, item).await;
+            if after.len() != past.len() + 1 {
+                return Err(format!("{} rows after {}", after.len(), past.len()));
+            }
+            let row = &after[0];
+            let want = [
+                ("hsn_sac", json!(code)),
+                ("origin", json!("MODEL")),
+                ("approved_by_kind", json!("USER")),
+                ("approved_by_id", json!(t.tctx.user_id)),
+                (
+                    "approval_id",
+                    json!(clicked.approval_id.map(|v| v.to_string())),
+                ),
+                (
+                    "policy_decision_id",
+                    json!(clicked.policy_decision_id.map(|v| v.to_string())),
+                ),
+            ];
+            for (name, value) in want {
+                if row[name] != value {
+                    return Err(format!("{name} is {}, expected {value}", row[name]));
+                }
+            }
+            Ok(())
+        },
+    );
+    let mut direct = classify_spec(item, item_version(reg, t, item).await, "9983", "gst-18");
+    direct.confidence = Some("0.9".into());
+    assert_eq!(
+        classify(reg, t, direct).await,
+        Err("model_fields_without_grant".to_string())
+    );
+}
+
+/// Requirement 8.7: the assistant may name a bill's section and nothing more. A
+/// section that is not in force is refused in words, the person reads the name,
+/// and the draft holds it with no catch-up.
+pub async fn an_assistant_names_a_bills_section(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    enable_determining_india(reg, t).await;
+    let c = base::cast(reg, t).await;
+    let tool = reach::registry::find("ap.draft_bill").expect("registered");
+    let binding = act_binding("agent.ap_specialist");
+    let args = |section: &str| {
+        json!({
+            "party_id": c.same_state.to_string(),
+            "currency": "INR",
+            "withholding_section": section,
+            "lines": [{
+                "description": "Design work", "quantity": "1", "unit_price": "1000",
+                "catalog_item_id": c.service_18.to_string(),
+            }],
+        })
+    };
+    let refused = reach::stage::stage(reg, &t.tctx, &binding, tool, &args("S2"))
+        .await
+        .expect_err("no withholding registration");
+    assert!(
+        refused.to_string().contains("does not withhold"),
+        "{refused}"
+    );
+    enable_withholding(reg, t).await;
+    let refused = reach::stage::stage(reg, &t.tctx, &binding, tool, &args("S9"))
+        .await
+        .expect_err("no such section");
+    assert!(refused.to_string().contains("Section S9"), "{refused}");
+
+    let staged = reach::stage::stage(reg, &t.tctx, &binding, tool, &args("S2"))
+        .await
+        .expect("staged");
+    assert_eq!(staged.facts().extra["withholding_chosen"], json!(true));
+    assert!(staged.readable().to_string().contains("Section S2"));
+    let out = act_gate::submit_command(
+        reg,
+        &t.tctx,
+        &staged,
+        &binding,
+        Some(Uuid::new_v4()),
+        act_gate::Origin::Human,
+    )
+    .await
+    .expect("submit");
+    assert_eq!(out.verdict, act_gate::ActVerdict::Committed, "{out:?}");
+    let stored = scalar(
+        reg,
+        &t.schema,
+        "SELECT (detail->'tax'->'withholding')::text AS v FROM commercial_headers_v2 \
+         WHERE document_kind = 'BILL' ORDER BY created_at DESC LIMIT 1",
+    )
+    .await;
+    let stored: Json = serde_json::from_str(&stored).expect("stored section");
+    assert_eq!(stored["section"], "S2");
+    assert_eq!(stored["catch_up_base"], "0.0000");
 }
 
 // ---------------------------------------------------------------------------

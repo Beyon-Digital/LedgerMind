@@ -944,6 +944,27 @@ proptest! {
                         },
                     )
                 }
+                "items.classify" => {
+                    let mut display = serde_json::Map::new();
+                    display.insert("name".into(), json!(party));
+                    display.insert("sku".into(), json!(number));
+                    display.insert("code_after".into(), json!("998314 Design services"));
+                    display.insert("tax_today".into(), json!(party));
+                    if taxed {
+                        display.insert("code_before".into(), json!("9983"));
+                        display.insert("category_before".into(), json!("gst-5"));
+                    }
+                    (
+                        json!({
+                            "catalog_item_id": party_id, "hsn_sac": "998314",
+                            "tax_category": "gst-18", "confidence": "0.8", "rationale": memo,
+                        }),
+                        ToolFacts {
+                            display,
+                            ..ToolFacts::default()
+                        },
+                    )
+                }
                 "bank.open_account" => {
                     let mut display = serde_json::Map::new();
                     display.insert("ledger_account_number".into(), json!(number));

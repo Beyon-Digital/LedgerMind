@@ -6,11 +6,11 @@
 //! document always gives the same bytes: every value comes from the issued
 //! snapshot, its tax rows and its GST facts, never from today's records.
 //!
-//! The official schemas are not in this repository. The field names and shapes
-//! follow the portals' published formats as this spec describes them, and each
-//! version is a constant the owner must check against the official file before
-//! relying on an upload ([`einvoice::SCHEMA_VERSION`],
-//! [`ewaybill::SCHEMA_VERSION`]).
+//! The e-invoice is checked in tests against the rules of the portal's own
+//! schema workbook, kept as `tests/fixtures/einvoice-inv01-rules.json` with where
+//! and when it was read. The bulk e-way bill schema could not be read, so that
+//! file follows this spec only: its names, codes and version
+//! ([`ewaybill::SCHEMA_VERSION`]) are to be checked before anybody uploads one.
 
 pub mod einvoice;
 pub mod ewaybill;
@@ -116,6 +116,9 @@ pub struct Document {
     pub in_rupees: bool,
     /// The number and date of the document a note corrects.
     pub original: Option<(String, String)>,
+    /// The consignment value the registration's pack says must be exceeded for
+    /// an e-way bill to be needed; `None` when it states none.
+    pub ewaybill_threshold: Option<Decimal>,
 }
 
 /// Two places, half away from zero: how the portals round money.
@@ -258,6 +261,7 @@ pub(crate) mod tests {
             gross_total: Decimal::from(2360),
             in_rupees: true,
             original: None,
+            ewaybill_threshold: None,
         }
     }
 

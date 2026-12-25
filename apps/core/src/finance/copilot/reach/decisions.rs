@@ -77,7 +77,7 @@ pub static DECISIONS: &[Row] = &[
     Row { op: "commercial.bank_detail.store", decision: Decision::Exclude, reason: "seals bank details into the vault; secrets are never an AI surface" },
     Row { op: "commercial.beneficiary.register", decision: Decision::Exclude, reason: "Creates a payment destination that later payments.prepare / payments.payment.record can pin. A model-introduced payee..." },
     Row { op: "commercial.beneficiary.revise", decision: Decision::Exclude, reason: "Changes where money goes and cascades into approvals (APPROVAL_STALE beneficiary_moved). Retire is one-way: reactivat..." },
-    Row { op: "commercial.catalog.classify", decision: Decision::Planned, reason: "sets an item HSN/SAC and tax category with history; the held-for-a-person tool is a later slice" },
+    Row { op: "commercial.catalog.classify", decision: Decision::Offer, reason: "tool items.classify: an item HSN/SAC code and tax category, always held for a person" },
     Row { op: "commercial.catalog.link_stock", decision: Decision::Always, reason: "Links a sellable item to its stock item, which decides what documents and stock movements refer to; a person decides." },
     Row { op: "commercial.catalog.upsert", decision: Decision::Offer, reason: "tool catalog.update_item: name, description and base price of an existing item, always held for a person" },
     Row { op: "commercial.contact.map", decision: Decision::Exclude, reason: "Legacy-migration plumbing. The binding never changes once claimed (INSERT ON CONFLICT DO NOTHING; a different party i..." },

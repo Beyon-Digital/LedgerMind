@@ -400,6 +400,10 @@ const REACH_COVERED: &[(&str, &str)] = &[
     ("payments.apply_to_open_items", "agent.copilot"),
     ("party.update_details", "agent.copilot"),
     ("catalog.update_item", "agent.copilot"),
+    // Held under each preset, under an allow-everything set and approved, and
+    // refused under a deny set: Property 6 in
+    // `tests/support/india_tax_depth_cases.rs`, which has a GST registration.
+    ("items.classify", "agent.copilot"),
 ];
 
 /// What a reach tool would write once a person approves it, so a case can
@@ -2882,6 +2886,48 @@ fn cases() -> Vec<Case> {
                 )
             }
         ),
+        // ── India tax depth, requirement 3.6: a classification with a code
+        // that cannot be one, or with an argument the tool does not have, is
+        // refused before anything is staged.
+        case!("items_classify_refuses_bad_arguments", |fx| {
+            install_policy(&fx, policy_with_default(PolicyEffect::Allow)).await?;
+            let good = json!({
+                "catalog_item_id": uuid::Uuid::new_v4().to_string(),
+                "hsn_sac": "998314",
+                "tax_category": "gst-18",
+                "confidence": "0.9",
+                "rationale": "Software design work.",
+            });
+            for (key, value) in [("hsn_sac", json!("99")), ("expected_version", json!(1))] {
+                let mut args = good.clone();
+                args[key] = value;
+                let (run, _engine, _model, ctx) =
+                    reach_run(&fx, Some("agent.copilot"), "items.classify", args).await;
+                ensure(
+                    run.status == RunStatus::Completed,
+                    format!("{key}: run ended {:?}", run.status),
+                )?;
+                ensure(
+                    store::pending_proposal_for_run(&fx.reach.harness.registry, &ctx, run.id)
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .is_none(),
+                    format!("{key}: a proposal was parked"),
+                )?;
+            }
+            ensure(
+                wrote(
+                    &fx,
+                    &Wrote::Rows {
+                        table: "catalog_item_classifications",
+                        cond: "origin = 'MODEL'".into(),
+                    },
+                )
+                .await
+                    == 0,
+                "a model's classification was written",
+            )
+        }),
         // ── Phase 2e-9, requirements 1.2 to 1.4: one case per policy outcome.
         // ALLOW: a write the policy allows executes once under an approval the
         // POLICY decided (no person's click, no principal self-approval), and a

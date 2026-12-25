@@ -5,6 +5,7 @@
 
 pub mod apply;
 pub mod bank;
+pub mod classify;
 pub mod common;
 pub mod dispute;
 pub mod draft;
@@ -23,6 +24,7 @@ pub mod submissions;
 
 pub use apply::PAYMENTS_APPLY;
 pub use bank::BANK_OPEN_ACCOUNT;
+pub use classify::ITEMS_CLASSIFY;
 pub use dispute::AR_DISPUTE_ITEM;
 pub use draft::{AP_DRAFT_BILL, AR_DRAFT_INVOICE};
 pub use edits::{CATALOG_UPDATE_ITEM, PARTY_UPDATE};
@@ -305,6 +307,16 @@ mod tests {
             for tool in [&AR_DRAFT_INVOICE, &AP_DRAFT_BILL] {
                 prop_assert!(tool.normalise(&args).is_err(), "{} took {key}", tool.name());
             }
+            // The one tax input a model may name is a bill's section, and only
+            // its name survives.
+            let mut named = invoice_args("1", "100");
+            named["withholding_section"] = json!(" S1 ");
+            prop_assert!(AR_DRAFT_INVOICE.normalise(&named).is_err());
+            let bill = AP_DRAFT_BILL.normalise(&named).unwrap();
+            prop_assert_eq!(&bill["withholding_section"], &json!("S1"));
+            prop_assert_eq!(&AP_DRAFT_BILL.normalise(&bill).unwrap(), &bill);
+            named["withholding_section"] = json!({"section": "S1", "catch_up_base": "5"});
+            prop_assert!(AP_DRAFT_BILL.normalise(&named).is_err());
         }
     }
 

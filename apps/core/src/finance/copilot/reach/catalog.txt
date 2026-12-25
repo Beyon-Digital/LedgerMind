@@ -67,7 +67,7 @@ commercial.account_role.map	EXCLUDE
 commercial.bank_detail.store	EXCLUDE
 commercial.beneficiary.register	EXCLUDE
 commercial.beneficiary.revise	EXCLUDE
-commercial.catalog.classify	PLANNED
+commercial.catalog.classify	OFFER
 commercial.catalog.link_stock	ALWAYS
 commercial.catalog.upsert	OFFER
 commercial.contact.map	EXCLUDE

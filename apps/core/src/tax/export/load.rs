@@ -19,6 +19,7 @@ use crate::finance::commercial::documents::{gst_facts, rows, withholding, Docume
 use crate::finance::commercial::master_data::validate::{gstin_parts, state_code_for_region};
 use crate::render::format_money;
 use crate::tax::gst_details;
+use crate::tax::store;
 
 use super::json_writer::J;
 use super::{einvoice, ewaybill, Document, Issue, Line, Party};
@@ -239,6 +240,41 @@ async fn supplier_number(
         .map_err(DocumentError::storage)
 }
 
+/// The e-way bill threshold of the pack version a registration is pinned to.
+async fn threshold_of(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    registration_id: &Uuid,
+) -> Result<Option<Decimal>, DocumentError> {
+    let row = tx
+        .query_one(stmt(
+            "SELECT pack_id, pack_version, jurisdiction FROM tenant_tax_registrations \
+             WHERE id = $1::uuid",
+            vec![registration_id.to_string().into()],
+        ))
+        .await
+        .map_err(DocumentError::storage)?
+        .ok_or_else(|| DocumentError::dependency("registration_missing"))?;
+    let column = |col: &str| {
+        row.try_get::<String>("", col)
+            .map_err(DocumentError::storage)
+    };
+    let pack = store::load_pinned_tx(
+        tx,
+        Some(*entity_id),
+        &column("pack_id")?,
+        &column("jurisdiction")?,
+        &column("pack_version")?,
+    )
+    .await
+    .map_err(CommandError::from)?
+    .ok_or_else(|| DocumentError::dependency("pinned_pack_missing"))?;
+    pack.ewaybill_threshold
+        .map(|t| Decimal::from_str(t.amount.trim()))
+        .transpose()
+        .map_err(|_| DocumentError::dependency("ewaybill_threshold_decode"))
+}
+
 /// One issued document, or why it cannot be exported at all.
 async fn document(
     tx: &DatabaseTransaction,
@@ -250,11 +286,15 @@ async fn document(
         .ok_or_else(|| DocumentError::not_found("document", header_id))?;
     let mut number = header.document_number.clone().unwrap_or_default();
     if header.status != DocumentStatus::Issued {
-        let message = match header.status {
-            DocumentStatus::Void => "The document was voided.",
-            _ => "The document has not been issued.",
+        let issue = match header.status {
+            DocumentStatus::Void => Issue::new(
+                "cancelled",
+                "The document was cancelled, so there is nothing to export. If its file was \
+                 uploaded before, cancel it on the portal too.",
+            ),
+            _ => Issue::new("not_issued", "The document has not been issued."),
         };
-        return Ok(Err((number, Issue::new("not_issued", message))));
+        return Ok(Err((number, issue)));
     }
     let Some(facts) = gst_facts::read(tx, entity_id, header_id).await? else {
         return Ok(Err((
@@ -283,6 +323,7 @@ async fn document(
     } else {
         Decimal::ZERO
     };
+    let ewaybill_threshold = threshold_of(tx, entity_id, &registration_id).await?;
     let original = match header.original_header_id {
         Some(id) => rows::get_header(tx, entity_id, &id).await?.and_then(|o| {
             let on = o.issue_date.or(o.accounting_date)?;
@@ -316,6 +357,7 @@ async fn document(
         gross_total: header.gross_total,
         in_rupees: header.currency == "INR",
         original,
+        ewaybill_threshold,
     }))
 }
 
@@ -330,23 +372,23 @@ fn file(version: &str, payload: &J) -> Value {
     })
 }
 
-/// The e-invoice payload of one document, or the problems that stop it
-/// (requirement 12).
-pub async fn einvoice(
+/// The e-invoice of one document, or its number and what stops it.
+async fn built_einvoice(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
     header_id: &Uuid,
-) -> Result<Value, DocumentError> {
-    let built = match document(tx, entity_id, header_id).await? {
-        Ok(doc) => {
-            let number = doc.number.clone();
-            einvoice::build(&doc).map_err(|issues| (number, issues))
-        }
+) -> Result<Result<J, (String, Vec<Issue>)>, DocumentError> {
+    Ok(match document(tx, entity_id, header_id).await? {
+        Ok(doc) => einvoice::build(&doc).map_err(|issues| (doc.number.clone(), issues)),
         Err((number, issue)) => Err((number, vec![issue])),
-    };
-    Ok(match built {
+    })
+}
+
+/// The answer for one document. The portal's file is a list, also of one.
+fn einvoice_answer(header_id: &Uuid, built: Result<J, (String, Vec<Issue>)>) -> Value {
+    match built {
         Ok(payload) => {
-            let mut out = file(einvoice::SCHEMA_VERSION, &payload);
+            let mut out = file(einvoice::SCHEMA_VERSION, &J::Arr(vec![payload]));
             out["header_id"] = json!(header_id.to_string());
             out["issues"] = json!([]);
             out
@@ -358,7 +400,18 @@ pub async fn einvoice(
             "payload": null,
             "issues": issues,
         }),
-    })
+    }
+}
+
+/// The e-invoice file of one document, or the problems that stop it
+/// (requirement 12).
+pub async fn einvoice(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    header_id: &Uuid,
+) -> Result<Value, DocumentError> {
+    let built = built_einvoice(tx, entity_id, header_id).await?;
+    Ok(einvoice_answer(header_id, built))
 }
 
 fn check_batch(header_ids: &[Uuid]) -> Result<(), DocumentError> {
@@ -370,7 +423,8 @@ fn check_batch(header_ids: &[Uuid]) -> Result<(), DocumentError> {
     Ok(())
 }
 
-/// The e-invoice payloads of several documents, each on its own.
+/// The e-invoices of several documents: what each gives or lacks, and one file
+/// of all that can be exported, which is what the portal's bulk upload takes.
 pub async fn einvoice_batch(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
@@ -378,10 +432,19 @@ pub async fn einvoice_batch(
 ) -> Result<Value, DocumentError> {
     check_batch(header_ids)?;
     let mut documents = Vec::with_capacity(header_ids.len());
+    let mut payloads = Vec::new();
     for id in header_ids {
-        documents.push(einvoice(tx, entity_id, id).await?);
+        let built = built_einvoice(tx, entity_id, id).await?;
+        payloads.extend(built.as_ref().ok().cloned());
+        documents.push(einvoice_answer(id, built));
     }
-    Ok(json!({ "documents": documents }))
+    let mut out = if payloads.is_empty() {
+        json!({ "schema_version": einvoice::SCHEMA_VERSION, "payload": null })
+    } else {
+        file(einvoice::SCHEMA_VERSION, &J::Arr(payloads))
+    };
+    out["documents"] = json!(documents);
+    Ok(out)
 }
 
 /// One e-way bill file for the chosen documents, or what stops it
@@ -410,9 +473,8 @@ pub async fn ewaybill(
             json!({
                 "number": d.number,
                 "value": format_money(&ewaybill::consignment_value(d)),
-                // Requirement 13.3 compares this with a threshold from the
-                // pinned pack. No pack states one yet, so nothing is claimed.
-                "below_threshold": null,
+                // Null while the pinned pack states no threshold.
+                "below_threshold": ewaybill::below_threshold(d),
             })
         })
         .collect();

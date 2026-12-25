@@ -20,7 +20,8 @@
 //!   `itc-rule.<key>` (input-credit rules) and `composition-rate.<category>`
 //!   (composition rates, one row per window), each with its own order and the
 //!   source it restates. Row keys are registry slugs, so the separator is a
-//!   dot.
+//!   dot. One `REPORTING_MAP` row `ewb-threshold` holds the e-way bill
+//!   threshold when the pack states one.
 //!
 //! Rates stay decimal strings end to end.
 
@@ -37,7 +38,7 @@ use crate::finance::extensions::types::{ConfigRow, ConfigRowKind, ExtensionManif
 use crate::tax::itc::{ItcRule, ItcWhen};
 use crate::tax::pack::{
     builtin_packs, validate_pack, AccountRole, AppliesWhen, CodeTemplate, ComponentTemplate,
-    CompositionRate, JurisdictionSpec, PackDescriptor, PackError, PackType,
+    CompositionRate, EwaybillThreshold, JurisdictionSpec, PackDescriptor, PackError, PackType,
 };
 use crate::tax::provider::{provider_for, TaxProvider};
 use crate::tax::rcm::RcmRule;
@@ -60,6 +61,7 @@ const META_SCHEMA: &str = "tax-pack/1";
 const RCM_ROW_PREFIX: &str = "rcm-rule.";
 const ITC_ROW_PREFIX: &str = "itc-rule.";
 const COMPOSITION_ROW_PREFIX: &str = "composition-rate.";
+const EWAYBILL_ROW_KEY: &str = "ewb-threshold";
 
 /// Extension pack id for a (family, jurisdiction).
 pub fn ext_pack_id(family: &str, jurisdiction: &str) -> String {
@@ -444,6 +446,15 @@ pub fn export_manifest(
             serde_json::to_value(&payload).map_err(|e| err(e.to_string()))?,
         ));
     }
+    if let Some(threshold) = &pack.ewaybill_threshold {
+        config_rows.push(row(
+            EWAYBILL_ROW_KEY,
+            "REPORTING_MAP",
+            OPEN_FROM,
+            None,
+            serde_json::to_value(threshold).map_err(|e| err(e.to_string()))?,
+        ));
+    }
     let display = {
         let full = format!("{} ({})", pack.display_name, spec.name);
         if full.chars().count() <= 128 {
@@ -585,6 +596,7 @@ pub fn assemble(stored: &StoredPack) -> Result<PackDescriptor, PackError> {
     let mut rcm_rules: Vec<(u32, RcmRule)> = Vec::new();
     let mut itc_rules: Vec<(u32, ItcRule)> = Vec::new();
     let mut composition_rates: Vec<(u32, CompositionRate)> = Vec::new();
+    let mut ewaybill_threshold: Option<EwaybillThreshold> = None;
     for r in stored
         .rows
         .iter()
@@ -630,6 +642,8 @@ pub fn assemble(stored: &StoredPack) -> Result<PackDescriptor, PackError> {
                     source_ref: p.source_ref,
                 },
             ));
+        } else if r.row_key == EWAYBILL_ROW_KEY {
+            ewaybill_threshold = Some(serde_json::from_value(r.payload.clone()).map_err(bad)?);
         }
     }
     rcm_rules.sort_by_key(|(order, _)| *order);
@@ -648,6 +662,7 @@ pub fn assemble(stored: &StoredPack) -> Result<PackDescriptor, PackError> {
         rcm_rules: rcm_rules.into_iter().map(|(_, r)| r).collect(),
         itc_rules: itc_rules.into_iter().map(|(_, r)| r).collect(),
         composition_rates: composition_rates.into_iter().map(|(_, r)| r).collect(),
+        ewaybill_threshold,
         pack_type: meta.pack_type,
         withholding_sections: sections.into_iter().map(|(_, s)| s).collect(),
         jurisdictions: vec![JurisdictionSpec {
@@ -1238,6 +1253,7 @@ mod tests {
                 rcm_rules: Vec::new(),
                 itc_rules: Vec::new(),
                 composition_rates: Vec::new(),
+                ewaybill_threshold: None,
                 jurisdictions: vec![JurisdictionSpec {
                     id: "XX".into(),
                     name: "Testland".into(),
@@ -1608,6 +1624,7 @@ mod tests {
             rcm in arb_rcm_rules(),
             itc in arb_itc_rules(),
             rates in arb_composition_rates(),
+            threshold in prop::option::of(1u32..10_000_000),
             sections in arb_sections(),
         ) {
             let mut withholding = pack.clone();
@@ -1624,6 +1641,10 @@ mod tests {
             pack.rcm_rules = rcm;
             pack.itc_rules = itc;
             pack.composition_rates = rates;
+            pack.ewaybill_threshold = threshold.map(|n| EwaybillThreshold {
+                amount: n.to_string(),
+                source_ref: "test".into(),
+            });
             prop_assume!(validate_pack(&pack).is_ok());
             let manifest = bundled_manifest(&pack, "XX").expect("export");
             let parsed = parse_manifest(&manifest).expect("the registry accepts the depth rows");

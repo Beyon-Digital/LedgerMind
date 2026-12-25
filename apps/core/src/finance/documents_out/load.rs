@@ -1,5 +1,6 @@
 //! Reading a frozen document or statement for display.
 
+use rust_decimal::Decimal;
 use sea_orm::DatabaseTransaction;
 use serde_json::Value;
 use uuid::Uuid;
@@ -9,6 +10,7 @@ use super::view::{DocumentView, StatementView};
 use super::{pdf, presentation, profile, statement};
 use crate::finance::commands::error::CommandError;
 use crate::finance::integrations::document_delivery::intents::load_verified_snapshot;
+use crate::render::format_money_printed;
 
 /// A PDF and the name to save it under.
 #[derive(Debug)]
@@ -59,6 +61,23 @@ pub async fn document(
         .ok_or_else(|| CommandError::feature_unavailable("presentation_not_captured"))?;
     let (_, snapshot) = load_verified_snapshot(tx, entity_id, header_id).await?;
     DocumentView::build(&snapshot, &facts["facts"])
+}
+
+/// Refuse a document that would show its customer another amount than the one
+/// it is owed for. Called as an invoice that collects income tax issues.
+pub async fn require_shown_due(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    header_id: &Uuid,
+    due: &Decimal,
+) -> Result<(), CommandError> {
+    let view = document(tx, entity_id, header_id).await?;
+    if view.total != format_money_printed(due, &view.currency) {
+        return Err(CommandError::forbidden(
+            "document_does_not_show_what_is_due",
+        ));
+    }
+    Ok(())
 }
 
 async fn logo(

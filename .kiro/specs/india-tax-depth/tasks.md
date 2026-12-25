@@ -296,3 +296,37 @@ Nothing in this entry has been compiled or run: Rust runs on GitHub CI only. The
 
 - `packages/api-client/src/india-tax.ts` holds the types and calls for every read and command of slices 2 and 5 to 13, and the shape of `tax_inputs`, `itc_override` and the two `withholding` inputs for the screens that will send them. Export files are typed as text so nobody rounds their numbers by parsing them.
 - Ran in this package: `tsc --noEmit`, ESLint and Vitest (190 passed). The shapes were read from the server's source, not from a running server.
+
+### 2026-12-25: TCS on what the customer sees (10.4), written, awaiting CI
+
+- The collected amount is frozen with the document's presentation facts (`collected: {section, rate, amount}`) and `DocumentView` prints it as the last entry of `taxes`, `TCS 1% (section ...)`, with `total` as what is due. The PDF, the public page and the email read that one view, so none needed a change of its own, nor did the web client. Reminders and the payment request already used the open item.
+- A statement splits an invoice's line in two, the invoice and the tax collected with it, and names a customer's own TDS as "Tax deducted by you".
+- ADR-0019 says how TCS is rounded: one more tax, `r(c)`, inside `subtotal + taxes + rounding = total`.
+- Issuing refuses `document_does_not_show_what_is_due` when the document would show another total than the open item. It checks only invoices that collect.
+- **Tests**: Property 28 (database) and two PDF and statement cases in `documents_out/pdf/tests.rs`.
+
+### 2026-12-25: a cancelled document is not exported, written, awaiting CI
+
+- A voided document was already refused, with the code of a draft. It now has its own, `cancelled`, and says to cancel an uploaded file on the portal too. The e-way bill answers the same.
+
+### 2026-12-25: slice 3 and 9.6, what the assistant may propose, written, awaiting CI
+
+- **`items.classify`** (`reach/tools/classify.rs`) runs `commercial.catalog.classify`, always held for a person. The person reads the item, the old and new codes with their descriptions, the category, the tax a sale would carry today, the confidence and the reason. The item's version is read by the tool and bound to the approval. A code of the wrong kind, a category no active GST registration can use and a change that changes nothing are refused in words.
+- **Granted to the general chat profile only** (deviation from 3.2, which names the receivables and payables desks). Both desks' capability ceilings lack `party:write`, which the command needs, and desks also run without a person present. Widening them is the owner's decision.
+- **`undo`** is a sentence, not "classify the item again": the registry refuses a tool whose undo is its own command.
+- **3.3** needs no new tool: the generated read `tax.hsn-search` is already offered.
+- **9.6**: `ap.draft_bill` takes `withholding_section`, a name only, checked against the sections in force when it is staged, with the policy fact `withholding_chosen`.
+- **Tests**: Property 6 (database: six policy sets, held, refused and approved), Property 25 (`api/v2/reach_coverage.rs`), Property 10 extended to the section, a database case for the section, the tool's own unit tests, and one eval case for bad arguments. The eval workspace has no GST registration, so the held, approved and denied evals of 3.6 are Property 6 instead of eval cases.
+
+### 2026-12-25: 13.3, the e-way bill threshold flag, server part, written, awaiting CI
+
+- A tax pack may state `ewaybill_threshold: {amount, source_ref}`, stored as the row `ewb-threshold`. The export compares each consignment with the threshold of the pack version the registration is pinned to and answers `below_threshold` true, false, or `null` when the pack states none. No bundled pack states one, so today it is always `null`; setting it needs a new `in-gst` version.
+- The value must be exceeded for an e-way bill to be needed, so a consignment of exactly the threshold is reported as below it.
+
+### 2026-12-25: the e-invoice against the official schema, written, awaiting CI
+
+- **Source**: `EINVOICE_SCHEMA.xlsx` from the "Bulk IRN Generation" section of `https://einvoice1.gst.gov.in/Others/BulkGenerationTools`, read on 25 December 2026 (SHA-256 `19a9faab...3b29`). Its types, lengths, ranges, patterns, enumerations and required lists for the six objects we write are in `apps/core/tests/fixtures/einvoice-inv01-rules.json`, and every payload of Property 21 and one document of each kind is checked against them.
+- **Changed to meet it**: the file is a list; document numbers are capitals and do not begin with `0`, `/` or `-`; names, addresses and places have at least 3 characters; an export needs the buyer's address and place; a buyer in a special economic zone has state and place of supply 96; a service code has at most 6 digits; at most 1,000 lines; reverse charge only on B2B; phone numbers are digits; a negative round-off becomes a document discount. The batch read also returns one file of everything that can be exported.
+- **Differences left**, for the owner to judge before anybody uploads: the workbook calls its version 1.01 in the attribute list and 1.1 in the sample (we write 1.1); its `RefDtls` requires period dates at a level where its own sample does not have them (we leave the period out); a unit price is cut to 3 decimals, so quantity times price can miss the line's amount by more than the rupee the portal allows; an export without payment of tax carries rate 0, where the portal asks for the IGST rate; the portal takes only documents dated today or yesterday, which we do not check; the PIN and state match and the GSTIN's status are the portal's to check.
+- **E-way bill**: `docs.ewaybillgst.gov.in` refused the request, so the bulk schema is still unverified. The transport rules follow the portal's "e-way bill by IRN" workbook (`EWAY_BILL_SCHEMA.xlsx`): document numbers in capitals, and by ship a vehicle number is enough.
+- **Withholding rates**: no `in-tds.json`. The pages that state the rates and thresholds of sections 393 and 394 of the Income-tax Act 2025 (`incometaxindia.gov.in`) refused the request, and the pages that opened state none that can be used. The 2025 Act applies when the earlier of credit and payment is on or after 1 April 2026; the 1961 Act before.

@@ -27,6 +27,10 @@ exact total `g` from the issue snapshot:
 3. the total prints `r(g)`;
 4. `Rounding` prints `r(g) - subtotal - taxes`. The row appears only when it is not zero.
 
+Income tax collected at source (TCS) is owed with an invoice but is not part of its
+total in the books. It is printed as one more tax, `r(c)`, and the total is `r(g + c)`:
+what the customer owes. On a statement it is a line of its own beside its invoice.
+
 So subtotal + taxes + rounding = total holds exactly on every page. A tax the customer
 must account for themselves (reverse charge) is printed but never added.
 
