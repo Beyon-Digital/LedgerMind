@@ -1186,6 +1186,11 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ),
 ];
 
+/// Every operation in the table.
+pub fn operations() -> impl Iterator<Item = &'static str> {
+    POLICIES.iter().map(|(operation, _)| *operation)
+}
+
 /// The policy for `operation`, or `None` when the operation is not
 /// mapped — unmapped commands are rejected at the boundary.
 pub fn policy_for(operation: &str) -> Option<&'static OperationPolicy> {
@@ -1230,6 +1235,11 @@ pub fn authorize(
         return Err(super::error::CommandError::forbidden(format!(
             "contract_version_unsupported:{operation}"
         )));
+    }
+    // A floor operation needs a person. The route refuses a key first; this
+    // holds for any path that reaches the unit of work.
+    if ctx.is_api_key() && crate::finance::copilot::act_gate::is_floor_operation(&operation) {
+        return Err(super::error::CommandError::forbidden("person_required"));
     }
     // A bound approval replaces the manual-invocation gates for the
     // operations that accept one (`approval_bound`): the UoW verifies the
