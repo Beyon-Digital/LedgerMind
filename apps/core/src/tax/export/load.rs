@@ -250,11 +250,15 @@ async fn document(
         .ok_or_else(|| DocumentError::not_found("document", header_id))?;
     let mut number = header.document_number.clone().unwrap_or_default();
     if header.status != DocumentStatus::Issued {
-        let message = match header.status {
-            DocumentStatus::Void => "The document was voided.",
-            _ => "The document has not been issued.",
+        let issue = match header.status {
+            DocumentStatus::Void => Issue::new(
+                "cancelled",
+                "The document was cancelled, so there is nothing to export. If its file was \
+                 uploaded before, cancel it on the portal too.",
+            ),
+            _ => Issue::new("not_issued", "The document has not been issued."),
         };
-        return Ok(Err((number, Issue::new("not_issued", message))));
+        return Ok(Err((number, issue)));
     }
     let Some(facts) = gst_facts::read(tx, entity_id, header_id).await? else {
         return Ok(Err((

@@ -304,3 +304,7 @@ Nothing in this entry has been compiled or run: Rust runs on GitHub CI only. The
 - ADR-0019 says how TCS is rounded: one more tax, `r(c)`, inside `subtotal + taxes + rounding = total`.
 - Issuing refuses `document_does_not_show_what_is_due` when the document would show another total than the open item. It checks only invoices that collect.
 - **Tests**: Property 28 (database) and two PDF and statement cases in `documents_out/pdf/tests.rs`.
+
+### 2026-12-25: a cancelled document is not exported, written, awaiting CI
+
+- A voided document was already refused, with the code of a draft. It now has its own, `cancelled`, and says to cancel an uploaded file on the portal too. The e-way bill answers the same.

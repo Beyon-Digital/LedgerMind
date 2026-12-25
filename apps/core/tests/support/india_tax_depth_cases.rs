@@ -2951,8 +2951,64 @@ pub async fn exports_say_what_is_missing(reg: &DbRegistry, t: &Tenant) {
     assert!(bill["payload"].is_null());
     assert_eq!(bill["refused"][0]["issues"][0]["code"], "no_goods");
     assert!(bill["consignments"][0]["below_threshold"].is_null());
+    // Cancelled, it says so and nothing else, and has no file of either kind.
     base::void(reg, t, invoice).await;
-    assert_eq!(codes(&einvoice_of(reg, t, invoice).await), ["not_issued"]);
+    let cancelled = einvoice_of(reg, t, invoice).await;
+    assert_eq!(codes(&cancelled), ["cancelled"]);
+    assert!(cancelled["payload"].is_null() && cancelled.get("digest").is_none());
+    let bill = ewaybill_of(reg, t, invoice).await;
+    assert!(bill["payload"].is_null());
+    assert_eq!(bill["refused"][0]["issues"][0]["code"], "cancelled");
+}
+
+/// A document whose e-invoice was exported and that is then voided has no file
+/// any more, alone or in a batch with one that still stands.
+pub async fn a_cancelled_document_is_not_exported(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    let registration = enable_determining_india(reg, t).await;
+    save_seller(reg, t, seller(&registration, 0, "Asha Traders"))
+        .await
+        .expect("details");
+    let buyer = base::make_party(
+        reg,
+        t,
+        "Mumbai Traders",
+        Some("REGISTERED"),
+        Some(base::HOME_GSTIN),
+        &[("BILLING", "IN", "Maharashtra")],
+    )
+    .await;
+    base::exec(
+        reg,
+        &t.schema,
+        &format!(
+            "UPDATE party_addresses SET city = 'Mumbai', postal_code = '400001', \
+                    row_version = row_version + 1 WHERE party_id = '{buyer}'"
+        ),
+    )
+    .await;
+    let mut issued = Vec::new();
+    for _ in 0..2 {
+        let line = base::tline(Some(t.item_a), None);
+        let (id, version) = base::draft(
+            reg,
+            t,
+            base::tdraft(t, DocumentKind::Invoice, buyer, vec![line]),
+        )
+        .await;
+        base::issue(reg, t, id, version, None).await;
+        assert!(einvoice_of(reg, t, id).await["payload"].is_string());
+        issued.push(id);
+    }
+    base::void(reg, t, issued[0]).await;
+    let (_conn, tx) = begin(reg, t).await;
+    let batch = export::load::einvoice_batch(&tx, &t.ctx.entity_id(), &issued)
+        .await
+        .expect("batch");
+    tx.rollback().await.ok();
+    assert!(batch["documents"][0]["payload"].is_null());
+    assert_eq!(batch["documents"][0]["issues"][0]["code"], "cancelled");
+    assert!(batch["documents"][1]["payload"].is_string());
 }
 
 // ---------------------------------------------------------------------------

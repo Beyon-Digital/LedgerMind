@@ -83,6 +83,7 @@ container_case!(p19_tcs_raises_what_the_customer_owes, "taxdepth-18");
 container_case!(p28_the_customer_is_asked_for_what_is_due, "taxdepth-19");
 container_case!(p27_exports_are_deterministic, "taxdepth-20");
 container_case!(exports_say_what_is_missing, "taxdepth-21");
+container_case!(a_cancelled_document_is_not_exported, "taxdepth-22");
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p24_tenant_isolation() {
