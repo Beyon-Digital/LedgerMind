@@ -31,7 +31,7 @@ use crate::finance::commands::types::{AuditPhase, OutcomeKind};
 use crate::finance::jobs::queue::{self, NewJob};
 
 use super::error::EnterpriseError;
-use super::profiles::{PROFILE_AP_SPECIALIST, PROFILE_CONTROLLER_REVIEWER};
+use super::profiles::{PROFILE_AP_SPECIALIST, PROFILE_CONTROLLER_REVIEWER, PROFILE_TAX_PREPARER};
 use super::rowutil::{opt_str, stmt};
 use super::schedules::{decode_automation, AUTOMATION_COLS};
 use super::types::*;
@@ -42,6 +42,14 @@ pub const DOCUMENT_TYPES: [&str; 2] = ["SUPPLIER_BILL", "RECEIPT"];
 /// An `agent.run` job from this module is retried at most this many times by
 /// the lease queue, the same bound the continuation jobs use.
 pub const RUN_MAX_ATTEMPTS: i32 = 3;
+
+/// The most returns one daily pass may submit for preparation.
+pub const MAX_RETURNS_PER_PASS: i64 = 10;
+/// How many days before its due date a return is brought up, unless the trigger
+/// names others.
+pub const DEFAULT_REMINDER_DAYS: [i64; 3] = [7, 3, 1];
+const MAX_REMINDER_DAY: i64 = 15;
+const MAX_REMINDERS: usize = 4;
 
 /// The channel recorded on the audit row of a refused admission.
 const AUDIT_CHANNEL: &str = "TRIGGER";
@@ -63,6 +71,9 @@ pub struct TriggerAction {
     /// There is deliberately no flag that asks for extraction assistance: the
     /// uploader's own choice is the only one.
     pub document_types: Option<Vec<String>>,
+    /// GST returns only: the days before a due date to bring a return up on,
+    /// most first. Empty for every other trigger.
+    pub reminder_days: Vec<i64>,
 }
 
 impl TriggerAction {
@@ -89,7 +100,10 @@ pub fn parse_action(action: &Value) -> Result<TriggerAction, EnterpriseError> {
         .as_object()
         .ok_or_else(|| EnterpriseError::forbidden("action_invalid:not_object"))?;
     for key in obj.keys() {
-        if !matches!(key.as_str(), "trigger" | "daily_cap" | "document_types") {
+        if !matches!(
+            key.as_str(),
+            "trigger" | "daily_cap" | "document_types" | "reminder_days"
+        ) {
             return Err(EnterpriseError::forbidden(format!(
                 "action_invalid:unknown_key:{}",
                 bounded(key)
@@ -109,7 +123,11 @@ pub fn parse_action(action: &Value) -> Result<TriggerAction, EnterpriseError> {
         .ok_or_else(|| EnterpriseError::forbidden("action_missing:daily_cap"))?
         .as_i64()
         .ok_or_else(|| EnterpriseError::forbidden("action_invalid:daily_cap_not_integer"))?;
-    if !(MIN_DAILY_CAP..=MAX_DAILY_CAP).contains(&cap) {
+    let most = match trigger {
+        Trigger::TaxReturnPrep => MAX_RETURNS_PER_PASS,
+        _ => MAX_DAILY_CAP,
+    };
+    if !(MIN_DAILY_CAP..=most).contains(&cap) {
         return Err(EnterpriseError::forbidden(format!(
             "action_invalid:daily_cap_bounds:{cap}"
         )));
@@ -159,16 +177,39 @@ pub fn parse_action(action: &Value) -> Result<TriggerAction, EnterpriseError> {
         trigger,
         daily_cap,
         document_types,
+        reminder_days: reminder_days(trigger, obj.get("reminder_days"))?,
     })
 }
 
-/// The profile a trigger's row records. Only the document trigger writes, so
-/// only it is the payables desk; the others are review-only and bind no tool
-/// profile at run time, the row just records the reviewer.
+fn reminder_days(trigger: Trigger, stated: Option<&Value>) -> Result<Vec<i64>, EnterpriseError> {
+    let refused = |why: &str| EnterpriseError::forbidden(format!("action_invalid:{why}"));
+    let mut days: Vec<i64> = match (trigger, stated) {
+        (Trigger::TaxReturnPrep, None) => DEFAULT_REMINDER_DAYS.to_vec(),
+        (_, None) => return Ok(Vec::new()),
+        (Trigger::TaxReturnPrep, Some(list)) => list
+            .as_array()
+            .and_then(|days| days.iter().map(Value::as_i64).collect())
+            .ok_or_else(|| refused("reminder_days"))?,
+        (_, Some(_)) => return Err(refused("reminder_days_not_for_trigger")),
+    };
+    let count = days.len();
+    days.sort_unstable_by(|a, b| b.cmp(a));
+    days.dedup();
+    let in_bounds = days.iter().all(|d| (1..=MAX_REMINDER_DAY).contains(d));
+    if days.len() != count || count > MAX_REMINDERS || !in_bounds {
+        return Err(refused("reminder_days"));
+    }
+    Ok(days)
+}
+
+/// The profile a trigger's row records. The document trigger is the payables
+/// desk and the GST return one its own preparer; the others are review-only and
+/// bind no tool profile at run time, the row just records the reviewer.
 pub fn trigger_profile(trigger: Trigger) -> &'static str {
     match trigger {
         Trigger::DocumentRegistered => PROFILE_AP_SPECIALIST,
         Trigger::BankImportCommitted | Trigger::DailySweep => PROFILE_CONTROLLER_REVIEWER,
+        Trigger::TaxReturnPrep => PROFILE_TAX_PREPARER,
     }
 }
 
@@ -221,7 +262,8 @@ pub fn next_daily_after(now: DateTime<Utc>, hour_utc: u32) -> DateTime<Utc> {
 
 /// Register-time gate for an `AGENT_RUN` row, on top of the command's own
 /// `policy:manage`: the document trigger also needs `bill:draft`, the
-/// capability its runs are bounded by.
+/// capability its runs are bounded by, and the GST return one `entity:manage`,
+/// which deciding about a return needs.
 pub fn register_gate(
     has_capability: impl Fn(&str) -> bool,
     trigger: Trigger,
@@ -238,6 +280,7 @@ fn required_capabilities(trigger: Trigger) -> &'static [&'static str] {
     match trigger {
         Trigger::DocumentRegistered => &[capability::POLICY_MANAGE, capability::BILL_DRAFT],
         Trigger::BankImportCommitted | Trigger::DailySweep => &[capability::POLICY_MANAGE],
+        Trigger::TaxReturnPrep => &[capability::POLICY_MANAGE, capability::ENTITY_MANAGE],
     }
 }
 
@@ -343,7 +386,7 @@ impl Budget {
 // The daily job
 // ---------------------------------------------------------------------------
 
-/// What a daily-sweep run is about: the UTC day its trigger was due for.
+/// What a daily job is about: the UTC day its trigger was due for.
 ///
 /// The one builder of the job's dedupe key and input, and the one reader of the
 /// stored subject, so the key depends only on the automation and the day and the
@@ -369,10 +412,10 @@ impl DailySubject {
     }
 
     /// The job input: the automation, the kind and the day, nothing else.
-    pub fn to_input(self, automation_id: Uuid) -> Value {
+    pub fn to_input(self, automation_id: Uuid, trigger: Trigger) -> Value {
         json!({
             "automation_id": automation_id.to_string(),
-            "kind": Trigger::DailySweep.as_str(),
+            "kind": trigger.as_str(),
             "date": self.date.to_string(),
         })
     }
@@ -398,11 +441,12 @@ pub(super) fn daily_job(row: &AutomationRow) -> Result<NewJob, EnterpriseError> 
         .next_due_at
         .ok_or_else(|| EnterpriseError::dependency("daily_trigger_without_due_time"))?;
     let subject = DailySubject::of(due);
+    let trigger = parse_action(&row.action)?.trigger;
     Ok(NewJob {
         handler: handler::AGENT_RUN.to_string(),
         handler_version: handler::VERSION_V1,
         dedupe_key: subject.dedupe_key(row.automation_id),
-        input: subject.to_input(row.automation_id),
+        input: subject.to_input(row.automation_id, trigger),
         entity_id: row.entity_id,
         book_id: row.book_id,
         command_id: None,
@@ -795,6 +839,49 @@ mod tests {
     }
 
     #[test]
+    fn the_return_operator_takes_reminder_days_and_a_smaller_cap() {
+        let action = |more: Value| {
+            let mut action = json!({"trigger": "TAX_RETURN_PREP", "daily_cap": 5});
+            if let (Some(to), Some(from)) = (action.as_object_mut(), more.as_object()) {
+                to.extend(from.clone());
+            }
+            action
+        };
+        let days = |more: Value| parse_action(&action(more)).map(|a| a.reminder_days);
+        assert_eq!(days(json!({})).unwrap(), vec![7, 3, 1]);
+        assert_eq!(
+            days(json!({"reminder_days": [2, 10]})).unwrap(),
+            vec![10, 2]
+        );
+        assert_eq!(
+            days(json!({"reminder_days": []})).unwrap(),
+            Vec::<i64>::new()
+        );
+        for bad in [
+            json!([0]),
+            json!([16]),
+            json!([3, 3]),
+            json!([1, 2, 3, 4, 5]),
+            json!(["3"]),
+            json!(3),
+        ] {
+            assert_eq!(
+                code(parse_action(&action(json!({"reminder_days": bad})))),
+                "action_invalid:reminder_days"
+            );
+        }
+        assert!(parse_action(&action(json!({"daily_cap": 10}))).is_ok());
+        assert!(parse_action(&action(json!({"daily_cap": 11}))).is_err());
+        assert!(parse_action(&action(json!({"document_types": ["RECEIPT"]}))).is_err());
+        assert_eq!(
+            code(parse_action(&json!({
+                "trigger": "DAILY_SWEEP", "daily_cap": 5, "reminder_days": [3]
+            }))),
+            "action_invalid:reminder_days_not_for_trigger"
+        );
+    }
+
+    #[test]
     fn the_trigger_must_be_a_known_one() {
         assert_eq!(
             code(parse_action(&json!({"daily_cap": 5}))),
@@ -876,7 +963,8 @@ mod tests {
     fn each_trigger_names_its_one_schedule_and_profile() {
         for trigger in Trigger::ALL {
             assert_eq!(Trigger::parse(trigger.as_str()), Some(trigger));
-            let expected = if trigger == Trigger::DailySweep {
+            let daily = matches!(trigger, Trigger::DailySweep | Trigger::TaxReturnPrep);
+            let expected = if daily {
                 ScheduleKind::Daily
             } else {
                 ScheduleKind::Event
@@ -894,6 +982,10 @@ mod tests {
         assert_eq!(
             trigger_profile(Trigger::DailySweep),
             PROFILE_CONTROLLER_REVIEWER
+        );
+        assert_eq!(
+            trigger_profile(Trigger::TaxReturnPrep),
+            PROFILE_TAX_PREPARER
         );
     }
 
@@ -973,7 +1065,7 @@ mod tests {
             "agent.run:daily:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:2026-11-19"
         );
         assert_eq!(
-            subject.to_input(automation),
+            subject.to_input(automation, Trigger::DailySweep),
             json!({
                 "automation_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
                 "kind": "DAILY_SWEEP",

@@ -595,6 +595,10 @@ pub struct Prepare {
     pub period_months: i64,
     /// The version the caller was looking at; 0 when there was none.
     pub expected_version: i32,
+    /// The automation it is prepared by. The gated write of the GST return
+    /// operator sets it; a request may not say it.
+    #[serde(skip)]
+    pub automation_id: Option<Uuid>,
 }
 
 /// Refuse a return this registration does not file: a disabled registration,
@@ -684,8 +688,11 @@ async fn record(
         payload_digest: digest_of(&value),
         payload,
         pack_version: own.pack_version.clone(),
-        preparer_kind: "PERSON".into(),
-        automation_id: None,
+        preparer_kind: match input.automation_id {
+            Some(_) => "AUTOMATION".into(),
+            None => "PERSON".into(),
+        },
+        automation_id: input.automation_id.map(|id| id.to_string()),
         created_by: inv.context.principal().id().to_string(),
         created_at: String::new(),
     };
@@ -693,9 +700,9 @@ async fn record(
         "INSERT INTO tax_return_versions \
          (entity_id, registration_id, form, period_start, period_months, version, \
           builder_version, books_fingerprint, payload, payload_digest, pack_id, pack_version, \
-          preparer_kind, created_by, command_id) \
+          preparer_kind, created_by, command_id, automation_id) \
          VALUES ($1::uuid, $2::uuid, $3, $4, $5::smallint, $6, $7, $8, $9::jsonb, $10, 'in-gst', \
-                 $11, $12, $13::uuid, $14::uuid)",
+                 $11, $12, $13::uuid, $14::uuid, $15::uuid)",
         vec![
             entity_id.to_string().into(),
             own.id.to_string().into(),
@@ -711,6 +718,7 @@ async fn record(
             made.preparer_kind.clone().into(),
             made.created_by.clone().into(),
             inv.command_id.to_string().into(),
+            made.automation_id.clone().into(),
         ],
     ))
     .await
@@ -732,8 +740,12 @@ pub async fn prepare(
         return Err(CommandError::forbidden("capability:report:export"));
     }
     let period = TaxPeriod::parse(&input.period_start, input.period_months)?;
-    let payload =
+    let mut payload =
         serde_json::to_value(&input).map_err(|_| CommandError::dependency("return_encode"))?;
+    // Said only when there is one, so every other request keeps its digest.
+    if let Some(id) = &input.automation_id {
+        payload["automation_id"] = json!(id.to_string());
+    }
     let id = super::calendar::return_ref(&input.registration_id, input.form, &period);
     let env = envelope(ctx, PREPARE_OPERATION, key, id.clone(), payload);
     uow::execute(registry, ctx, env, move |tx, inv| {

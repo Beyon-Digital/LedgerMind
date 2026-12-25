@@ -296,6 +296,7 @@ mod tests {
                 trigger: Trigger::DocumentRegistered,
                 daily_cap: 200,
                 document_types: filter,
+                reminder_days: Vec::new(),
             };
             let version = Uuid::new_v4();
             let mut queue: HashMap<String, Value> = HashMap::new();

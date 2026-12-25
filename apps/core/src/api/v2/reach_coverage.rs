@@ -133,6 +133,7 @@ fn only_the_reviewed_commands_are_offered() {
         "recon.candidates.generate",
         "sales.order.create",
         "sales.order.invoice",
+        "tax.return.prepare",
     ]
     .into_iter()
     .collect();
@@ -657,7 +658,7 @@ const GST_RETURN_COMMANDS: &[(&str, Decision, &str)] = &[
         Decision::Exclude,
         "entity:manage",
     ),
-    ("tax.return.prepare", Decision::Planned, "report:export"),
+    ("tax.return.prepare", Decision::Offer, "report:export"),
     ("tax.return.review", Decision::Exclude, "entity:manage"),
     ("tax.gst.gstr2b.import", Decision::Always, "entity:manage"),
     ("tax.return.mark_filed", Decision::Floor, "entity:manage"),
@@ -683,8 +684,9 @@ proptest::proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
 
     /// Property 19: Every new command is covered and gated. Each has one
-    /// authority row and one reach decision, no tool runs any of them, and only
-    /// marking a return filed is a floor operation. (That each refuses a caller
+    /// authority row and one reach decision; the only one a tool runs is the
+    /// preparation, whose tool only the return operator's profile holds; and
+    /// only marking a return filed is a floor operation. (That each refuses a caller
     /// without `tax:write`, and a settlement one who holds only one of its two
     /// capabilities, is proven on the database.)
     /// Validates: Requirements 7.2, 8.6, 12.1, 12.2.
@@ -702,7 +704,14 @@ proptest::proptest! {
         let policy = policy_for(op).expect("an authority row");
         proptest::prop_assert_eq!(policy.capabilities.to_vec(), vec![capability]);
         proptest::prop_assert!(super::tax::OPS.contains(&op), "{} is not mounted", op);
-        proptest::prop_assert!(all_tools().iter().all(|t| t.op() != op));
+        let tools: Vec<_> = all_tools().iter().filter(|t| t.op() == op).collect();
+        proptest::prop_assert_eq!(tools.len(), usize::from(decision == Decision::Offer));
+        for tool in tools {
+            for grant in crate::finance::copilot::reach::grants::GRANTS {
+                let holds = tool.groups().iter().any(|g| grant.groups.contains(g));
+                proptest::prop_assert_eq!(holds, grant.profile_id == "agent.tax_preparer");
+            }
+        }
         proptest::prop_assert_eq!(is_floor_operation(op), decision == Decision::Floor);
         for spec in crate::copilot::tools::tool_specs() {
             proptest::prop_assert!(spec.name != op);

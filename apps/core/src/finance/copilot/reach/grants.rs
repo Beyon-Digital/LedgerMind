@@ -50,6 +50,13 @@ pub static GRANTS: &[ReachGrant] = &[
         ],
         writes: true,
     },
+    // The GST return operator's own code stages the one tool of this group. No
+    // other profile holds it, and its model is offered no write at all.
+    ReachGrant {
+        profile_id: "agent.tax_preparer",
+        groups: &["tax_returns"],
+        writes: true,
+    },
 ];
 
 /// The grant for `profile_id`, if any.

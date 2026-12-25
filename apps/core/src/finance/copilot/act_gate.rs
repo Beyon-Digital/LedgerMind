@@ -998,20 +998,20 @@ pub async fn replay_for(
     .await)
 }
 
-/// Would the workspace policy refuse this staged write outright (DENY)? Used at
-/// stage time so a write the policy would refuse never spends a person's click.
-/// Records the policy decision like any evaluation (decisions dedupe on their
-/// input hash). `Ok(true)` = DENY.
-pub async fn staged_write_denied(
+/// What the workspace policy would say to this staged write now, before anyone
+/// decides: the recorded evaluation with the floors [`submit_command`] applies.
+/// `None` when it cannot be evaluated; the full chain re-judges at execution
+/// and fails closed.
+pub async fn staged_write_outcome(
     registry: &DbRegistry,
     ctx: &TenantContext,
     staged: &StagedWrite,
     binding: &ReachBinding,
     origin: Origin,
-) -> Result<bool, PersistenceError> {
+) -> Result<Option<PolicyEffect>, PersistenceError> {
     let fctx = match resolve_lane(registry, ctx).await? {
         Ok(fctx) => fctx,
-        Err(_) => return Ok(false),
+        Err(_) => return Ok(None),
     };
     let input = PolicyInput {
         command_type: staged.op().to_string(),
@@ -1021,12 +1021,28 @@ pub async fn staged_write_denied(
         payload_digest: staged.bound_digest().to_string(),
         facts: command_facts(staged.op(), origin, binding.profile_id, staged.facts()),
     };
-    match workflow_service::evaluate_agent_write(registry, &fctx, input).await {
-        Ok((_, verdict)) => Ok(verdict.outcome == PolicyEffect::Deny),
-        // An evaluation failure never blocks staging; the full chain re-judges
-        // at execution and fails closed.
-        Err(_) => Ok(false),
-    }
+    let Ok((_, verdict)) = workflow_service::evaluate_agent_write(registry, &fctx, input).await
+    else {
+        return Ok(None);
+    };
+    let (outcome, _) = apply_floor(staged.op(), verdict.outcome);
+    Ok(Some(match (staged.tool().review(), outcome) {
+        (Review::Always, PolicyEffect::Allow) => PolicyEffect::RequireApproval,
+        (_, outcome) => outcome,
+    }))
+}
+
+/// Would the workspace policy refuse this staged write? An evaluation that
+/// cannot be made never blocks staging.
+pub async fn staged_write_denied(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    staged: &StagedWrite,
+    binding: &ReachBinding,
+    origin: Origin,
+) -> Result<bool, PersistenceError> {
+    let outcome = staged_write_outcome(registry, ctx, staged, binding, origin).await?;
+    Ok(outcome == Some(PolicyEffect::Deny))
 }
 
 /// Submit one staged command through the governed chain (spec section 6).

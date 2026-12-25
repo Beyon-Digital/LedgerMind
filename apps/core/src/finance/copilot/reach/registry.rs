@@ -38,6 +38,7 @@ static TOOLS: &[&dyn ReachTool] = &[
     &super::tools::PARTY_UPDATE,
     &super::tools::CATALOG_UPDATE_ITEM,
     &super::tools::ITEMS_CLASSIFY,
+    &super::tools::TAX_PREPARE_RETURN,
 ];
 
 /// Every registered reach tool: draft invoice, draft bill, dispute an open
@@ -46,7 +47,8 @@ static TOOLS: &[&dyn ReachTool] = &[
 /// expense claim, register a drafted bill, and the everyday actions: issue an
 /// invoice, post an approved bill, record an expense, categorise a bank line,
 /// apply a payment, and edit a contact or an item, and propose an item's HSN or
-/// SAC code. None releases or sends money;
+/// SAC code; and have a GST return prepared, which only the return operator's
+/// own code stages. None releases or sends money;
 /// the everyday actions can post to the books, always on a person's click.
 pub fn all_tools() -> &'static [&'static dyn ReachTool] {
     TOOLS

@@ -17,6 +17,8 @@
 #[path = "support/india_gst_returns_cases.rs"]
 mod cases;
 
+use std::sync::Arc;
+
 use cases::{prepare_tenant, Tenant};
 use core_lib::config::{DbTarget, Settings};
 use core_lib::db::{provision_startup_pool_tenant, DbRegistry};
@@ -32,7 +34,7 @@ use uuid::Uuid;
 struct TestDb {
     admin: DatabaseConnection,
     name: String,
-    registry: DbRegistry,
+    registry: Arc<DbRegistry>,
 }
 
 impl TestDb {
@@ -82,7 +84,7 @@ impl TestDb {
         Some(TestDb {
             admin,
             name,
-            registry,
+            registry: Arc::new(registry),
         })
     }
 
@@ -147,6 +149,7 @@ db_case!(p21_corrections_flow_forward);
 db_case!(a_settlement_clears_the_tax_and_carries_the_credit);
 db_case!(several_gstins_stay_apart);
 db_case!(late_credit_is_claimed_once);
+db_case!(p22_the_operator_prepares_under_the_policy);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p15_tenant_isolation() {

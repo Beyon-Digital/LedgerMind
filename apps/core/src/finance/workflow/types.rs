@@ -527,7 +527,7 @@ pub struct NewApproval {
     pub book_id: Option<Uuid>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NewWorkItem {
     pub item_type: String,
     pub book_id: Option<Uuid>,

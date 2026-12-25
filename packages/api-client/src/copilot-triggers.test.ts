@@ -20,6 +20,9 @@ describe("automatic run words", () => {
     expect(triggerStartedText("DAILY_SWEEP")).toBe(
       "Started automatically: daily review",
     );
+    expect(triggerStartedText("TAX_RETURN_PREP")).toBe(
+      "Started automatically: GST return",
+    );
   });
 
   it("still reads as automatic for a kind it does not know, and never echoes it", () => {

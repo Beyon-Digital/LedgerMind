@@ -414,6 +414,8 @@ export interface GstPreparedReturn extends GstReturnTables {
     pack_version: string;
     preparer_kind: "PERSON" | "AUTOMATION";
     automation_id: UuidString | null;
+    /** The policy decision it was prepared under, when no person approved it. */
+    policy: { decision_id: UuidString; revision: string | null } | null;
     prepared_by: UuidString;
     prepared_at: string;
   };

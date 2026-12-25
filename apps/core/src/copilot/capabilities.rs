@@ -53,7 +53,7 @@ pub fn capabilities() -> Vec<Capability> {
         },
         Capability {
             domain: "tax",
-            version: "2",
+            version: "3",
             tools: vec![
                 "list_tax_codes",
                 "get_tax_code",
@@ -71,6 +71,9 @@ pub fn capabilities() -> Vec<Capability> {
                 "get_tax_profile",
                 "list_profile_tax_engines",
                 "preview_profile_tax",
+                "get_tax_calendar",
+                "get_tax_return",
+                "get_gstr2b_reconciliation",
             ],
         },
         Capability {
