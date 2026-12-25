@@ -163,7 +163,8 @@ pub(super) fn office_content_type(bytes: &[u8]) -> Result<Option<&'static str>, 
     }
 }
 
-pub(super) fn xlsx_text(bytes: &[u8]) -> Result<String, OcrError> {
+/// Every sheet's name and XML, and the strings they share.
+fn workbook(bytes: &[u8]) -> Result<(Vec<(String, String)>, Vec<String>), OcrError> {
     let mut archive = office_archive(bytes)?;
     let workbook = part(&mut archive, "xl/workbook.xml")?;
     let rels = part(&mut archive, "xl/_rels/workbook.xml.rels")?;
@@ -222,14 +223,75 @@ pub(super) fn xlsx_text(bytes: &[u8]) -> Result<String, OcrError> {
     } else {
         Vec::new()
     };
+    let mut read = Vec::with_capacity(sheets.len());
+    for (name, path) in sheets {
+        read.push((name, part(&mut archive, &path)?));
+    }
+    Ok((read, shared))
+}
+
+pub(super) fn xlsx_text(bytes: &[u8]) -> Result<String, OcrError> {
+    let (sheets, shared) = workbook(bytes)?;
     let mut output = String::from("[Workbook source values. Numeric values are exact source text; dates may be Excel serials. Formula caches are unverified and formulas are not evaluated.]\n");
     let mut cells = 0;
-    for (name, path) in sheets {
+    for (name, xml) in sheets {
         output.push_str(&format!("\n[Sheet: {name}]\n"));
-        let xml = part(&mut archive, &path)?;
         sheet_text(&xml, &shared, &mut output, &mut cells)?;
     }
     Ok(output)
+}
+
+/// A cell address such as `AB12` as a row and column, both from 0.
+fn position(address: &str) -> Option<(usize, usize)> {
+    let split = address.find(|c: char| c.is_ascii_digit())?;
+    let (letters, row) = address.split_at(split);
+    let mut column = 0usize;
+    for letter in letters.bytes() {
+        if !letter.is_ascii_uppercase() || column > 20_000 {
+            return None;
+        }
+        column = column * 26 + usize::from(letter - b'A') + 1;
+    }
+    Some((
+        row.parse::<usize>().ok()?.checked_sub(1)?,
+        column.checked_sub(1)?,
+    ))
+}
+
+/// The cells of the first sheet that has any, as text, row by row. A formula
+/// gives the value the workbook stored for it.
+pub(super) fn first_sheet(bytes: &[u8]) -> Result<Vec<Vec<String>>, OcrError> {
+    let (sheets, shared) = workbook(bytes)?;
+    let mut count = 0;
+    for (_, xml) in sheets {
+        let mut grid: Vec<Vec<String>> = Vec::new();
+        sheet_cells(&xml, &shared, &mut count, |address, formula, value| {
+            if value.is_empty() {
+                return match formula {
+                    Some(_) => Err(unsupported(
+                        "This workbook has formulas without their values.",
+                    )),
+                    None => Ok(()),
+                };
+            }
+            let (row, column) = position(address).ok_or_else(xml_error)?;
+            if row >= 100_000 || column >= 1_000 {
+                return Err(unsupported("This sheet is too large. Split it."));
+            }
+            if grid.len() <= row {
+                grid.resize_with(row + 1, Vec::new);
+            }
+            if grid[row].len() <= column {
+                grid[row].resize(column + 1, String::new());
+            }
+            grid[row][column] = value.to_string();
+            Ok(())
+        })?;
+        if !grid.is_empty() {
+            return Ok(grid);
+        }
+    }
+    Err(unsupported("This workbook has no readable sheets."))
 }
 
 /// Extract literal Word text parts. Relationships and embedded objects are
@@ -387,6 +449,28 @@ fn sheet_text(
     output: &mut String,
     count: &mut usize,
 ) -> Result<(), OcrError> {
+    sheet_cells(xml, shared, count, |address, formula, value| {
+        if let Some(formula) = formula {
+            output.push_str(&format!(
+                "{address}\t[formula: {formula}; unverified cached value]\t{value}\n"
+            ));
+        } else if !value.is_empty() {
+            output.push_str(&format!("{address}\t{value}\n"));
+        }
+        if output.len() > MAX_TEXT {
+            return Err(unsupported("Extracted text is too large. Split it."));
+        }
+        Ok(())
+    })
+}
+
+/// Walk a sheet's cells: address, formula if it has one, and stored value.
+fn sheet_cells(
+    xml: &str,
+    shared: &[String],
+    count: &mut usize,
+    mut cell: impl FnMut(&str, Option<&str>, &str) -> Result<(), OcrError>,
+) -> Result<(), OcrError> {
     let mut reader = Reader::from_str(xml);
     let mut address = String::new();
     let mut kind = String::new();
@@ -438,16 +522,7 @@ fn sheet_text(
                         .ok_or_else(xml_error)?
                         .clone();
                 }
-                if has_formula {
-                    output.push_str(&format!(
-                        "{address}\t[formula: {formula}; unverified cached value]\t{value}\n"
-                    ));
-                } else if !value.is_empty() {
-                    output.push_str(&format!("{address}\t{value}\n"));
-                }
-                if output.len() > MAX_TEXT {
-                    return Err(unsupported("Extracted text is too large. Split it."));
-                }
+                cell(&address, has_formula.then_some(formula.as_str()), &value)?;
             }
             Event::DocType(_) => return Err(xml_error()),
             Event::Eof => break,
