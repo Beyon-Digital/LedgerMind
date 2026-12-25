@@ -16,14 +16,17 @@ Words: a **firm** is an accounting practice. A **client** is a cloud workspace t
 2.1 A PARTNER or MANAGER SHALL be able to create a single-use client link for the firm.
 2.2 WHEN a workspace owner (a person who may manage that workspace) opens a client link THEN the system SHALL show the firm's name and let them attach the firm, choosing the highest workspace role the firm's people may hold. COMPANY_OWNER SHALL NOT be offered.
 2.3 A PARTNER or MANAGER SHALL be able to create a client workspace for the firm. The creator SHALL own it as today, the firm SHALL be attached with FINANCE_MANAGER as the highest role, and ownership SHALL pass to the client through the existing owner invite.
+2.3.1 WHEN somebody outside the firm becomes an owner of such a workspace THEN, in the same transaction and once, every membership the firm's people hold of their own there SHALL become the firm's, no higher than the highest role; people who have left the firm SHALL lose theirs; and invitations the firm's people had open SHALL be withdrawn.
+2.3.2 A workspace its own owner attached a firm to SHALL NOT be changed by this.
 2.4 A workspace owner SHALL be able to change the highest role or end the attachment at any time. A PARTNER SHALL be able to end it.
-2.5 WHEN an attachment ends THEN every workspace membership held through that firm in that workspace SHALL end in the same transaction, and memberships held any other way SHALL be untouched.
+2.5 WHEN an attachment ends THEN every workspace membership held through that firm in that workspace SHALL end in the same transaction, and memberships held any other way SHALL be untouched. API keys made by the people whose access ends SHALL be revoked with it.
+2.5.1 The owner SHALL be shown which of the firm's people hold a membership of their own and would remain, and in the member list which firm each person is there through.
 2.6 A workspace MAY be attached to more than one firm. A firm SHALL be attached to a workspace at most once at a time.
 
 ## 3. Putting staff on clients
 
 3.1 A PARTNER or MANAGER SHALL be able to assign a firm member to an attached client with a workspace role, and to change or remove that assignment.
-3.2 An assignment SHALL be refused when its workspace role can do anything the client's highest role cannot.
+3.2 An assignment SHALL be refused when its workspace role can do anything the client's highest role cannot. This includes the scopes a custom role adds, and any change of a firm person's access by the owner.
 3.3 An assignment SHALL be recorded as an ordinary workspace membership marked with the firm, with that role's default scopes. No other code path SHALL grant access to a client's books.
 3.4 WHEN a person already holds a membership in the workspace that does not come from this firm THEN the assignment SHALL be refused and the existing membership SHALL be unchanged.
 3.5 WHEN the client lowers the highest role THEN assignments above it SHALL be lowered to it in the same transaction.

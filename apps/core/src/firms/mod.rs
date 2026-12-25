@@ -736,12 +736,13 @@ pub async fn change_member_role(
 /// how many ended.
 async fn end_firm_memberships(
     tx: &DatabaseTransaction,
+    actor: Uuid,
     firm_id: Uuid,
     tenant_id: Option<Uuid>,
     user: Option<Uuid>,
 ) -> Result<u64, FirmError> {
     let ended = tx
-        .execute(sql(
+        .query_all(sql(
             "UPDATE global_catalog.entity_memberships m \
                 SET status = 'ENDED', authorization_version = authorization_version + 1, \
                     version = version + 1, updated_at = NOW() \
@@ -749,10 +750,19 @@ async fn end_firm_memberships(
                 AND ($2::uuid IS NULL OR m.entity_id IN ( \
                        SELECT entity_id FROM global_catalog.legal_entity_directory \
                         WHERE tenant_id = $2::uuid)) \
-                AND ($3::uuid IS NULL OR m.user_id = $3::uuid)",
+                AND ($3::uuid IS NULL OR m.user_id = $3::uuid) \
+              RETURNING m.user_id, \
+                        (SELECT e.tenant_id FROM global_catalog.legal_entity_directory e \
+                          WHERE e.entity_id = m.entity_id) AS tenant_id",
             vec![firm_id.into(), tenant_id.into(), user.into()],
         ))
         .await?;
+    for row in &ended {
+        // Keys from when they owned the workspace, before it passed to its client.
+        let (user, tenant): (Uuid, Uuid) =
+            (row.try_get("", "user_id")?, row.try_get("", "tenant_id")?);
+        crate::enterprise::api_keys::end_made_by(tx, tenant, user, actor).await?;
+    }
     tx.execute(sql(
         "DELETE FROM global_catalog.tenant_assignments \
           WHERE firm_id = $1 \
@@ -761,7 +771,7 @@ async fn end_firm_memberships(
         vec![firm_id.into(), tenant_id.into(), user.into()],
     ))
     .await?;
-    Ok(ended.rows_affected())
+    Ok(ended.len() as u64)
 }
 
 /// Remove a person from the firm. Every workspace membership they hold through
@@ -784,7 +794,7 @@ pub async fn remove_member(
         vec![firm_id.into(), user.into()],
     ))
     .await?;
-    let ended = end_firm_memberships(&tx, firm_id, None, Some(user)).await?;
+    let ended = end_firm_memberships(&tx, actor, firm_id, None, Some(user)).await?;
     audit(
         &tx,
         firm_id,
@@ -886,7 +896,8 @@ pub async fn attach_with_link(
 
 /// Attach the caller's own firm to a workspace the caller owns: a workspace a
 /// partner or manager created for a client. The highest role starts at
-/// FINANCE_MANAGER; ownership passes to the client through the owner invite.
+/// FINANCE_MANAGER; ownership passes to the client through the owner invite
+/// ([`pass_ownership`]).
 pub async fn attach_own(
     registry: &DbRegistry,
     actor: Uuid,
@@ -899,6 +910,19 @@ pub async fn attach_own(
         return Err(FirmError::Forbidden);
     }
     insert_attachment(&tx, firm_id, tenant_id, actor, "FINANCE_MANAGER").await?;
+    tx.execute(sql(
+        "UPDATE global_catalog.firm_clients c SET created_by_firm = TRUE \
+          WHERE c.firm_id = $1 AND c.tenant_id = $2 AND c.status = 'ACTIVE' \
+            AND EXISTS (SELECT 1 FROM global_catalog.tenants t \
+                         LEFT JOIN global_catalog.legal_entity_directory e ON e.tenant_id = t.id \
+                         LEFT JOIN global_catalog.provisioning_operations o \
+                                ON o.id = e.provisioning_operation_id \
+                        WHERE t.id = $2 AND $3 IN (t.provisioning_owner, o.requester_identity))",
+        vec![firm_id.into(), tenant_id.into(), actor.into()],
+    ))
+    .await?;
+    // The client may have been made an owner first.
+    pass_ownership(&tx, tenant_id).await?;
     tx.commit().await?;
     Ok(json!({
         "firm_id": firm_id.to_string(),
@@ -907,7 +931,157 @@ pub async fn attach_own(
     }))
 }
 
-/// The firms attached to a workspace, for its owner.
+/// Let the firm's people go from a workspace one of them created, once somebody
+/// outside the firm owns it (requirement 2.3). Whatever they held of their own
+/// becomes the firm's, under the client's ceiling, so ending the firm ends it;
+/// somebody who has left the firm keeps nothing, and the invitations they had
+/// open are withdrawn. Happens once for an attachment, in the transaction that
+/// makes the client an owner; anything else calls it to no effect.
+pub(crate) async fn pass_ownership(
+    tx: &DatabaseTransaction,
+    tenant_id: Uuid,
+) -> Result<(), FirmError> {
+    let waiting = tx
+        .query_all(sql(
+            "SELECT firm_id, highest_role FROM global_catalog.firm_clients \
+             WHERE tenant_id = $1 AND status = 'ACTIVE' AND created_by_firm \
+               AND handed_over_at IS NULL ORDER BY firm_id FOR UPDATE",
+            vec![tenant_id.into()],
+        ))
+        .await?;
+    for row in waiting {
+        let firm_id: Uuid = row.try_get("", "firm_id")?;
+        let highest: String = row.try_get("", "highest_role")?;
+        let client = tx
+            .query_one(sql(
+                "SELECT m.user_id FROM global_catalog.entity_memberships m \
+                 JOIN global_catalog.legal_entity_directory e ON e.entity_id = m.entity_id \
+                 WHERE e.tenant_id = $1 AND m.status = 'ACTIVE' AND m.firm_id IS NULL \
+                   AND m.user_id IS NOT NULL \
+                   AND m.role = 'COMPANY_OWNER'::global_catalog.user_role \
+                   AND NOT EXISTS (SELECT 1 FROM global_catalog.firm_members f \
+                                    WHERE f.firm_id = $2 AND f.user_id = m.user_id) \
+                 ORDER BY m.updated_at, m.id LIMIT 1",
+                vec![tenant_id.into(), firm_id.into()],
+            ))
+            .await?;
+        let Some(client) = client else {
+            continue;
+        };
+        let client: Uuid = client.try_get("", "user_id")?;
+        let held = tx
+            .query_all(sql(
+                "SELECT m.id, m.user_id, m.role::text AS role, m.custom_role_id, \
+                        m.granted_scopes, (f.status = 'ACTIVE') AS in_firm \
+                 FROM global_catalog.entity_memberships m \
+                 JOIN global_catalog.legal_entity_directory e ON e.entity_id = m.entity_id \
+                 JOIN global_catalog.firm_members f ON f.firm_id = $1 AND f.user_id = m.user_id \
+                 WHERE e.tenant_id = $2 AND m.status = 'ACTIVE' AND m.firm_id IS NULL \
+                 ORDER BY m.id FOR UPDATE OF m",
+                vec![firm_id.into(), tenant_id.into()],
+            ))
+            .await?;
+        for person in &held {
+            let user: Uuid = person.try_get("", "user_id")?;
+            let from: String = person.try_get("", "role")?;
+            let mut role = from.clone();
+            let mut custom: Option<Uuid> = person.try_get("", "custom_role_id")?;
+            let mut scopes: Vec<String> = person.try_get("", "granted_scopes")?;
+            if !fits(tx, tenant_id, &role, custom, &scopes, &highest).await? {
+                (role, custom, scopes) = (highest.clone(), None, default_scopes(&highest));
+            }
+            let stays = person.try_get::<bool>("", "in_firm")?;
+            tx.execute(sql(
+                "UPDATE global_catalog.entity_memberships \
+                    SET role = $2::global_catalog.user_role, granted_scopes = $3, \
+                        custom_role_id = $4, firm_id = $5, \
+                        status = CASE WHEN $6 THEN status \
+                                      ELSE 'ENDED'::global_catalog.membership_status END, \
+                        authorization_version = authorization_version + 1, \
+                        version = version + 1, updated_at = NOW() \
+                  WHERE id = $1",
+                vec![
+                    person.try_get::<Uuid>("", "id")?.into(),
+                    role.clone().into(),
+                    scopes.clone().into(),
+                    custom.into(),
+                    firm_id.into(),
+                    stays.into(),
+                ],
+            ))
+            .await?;
+            if stays {
+                tx.execute(sql(
+                    "UPDATE global_catalog.tenant_assignments \
+                        SET assigned_role = $3::global_catalog.user_role, granted_scopes = $4, \
+                            firm_id = $5 \
+                      WHERE user_id = $1 AND tenant_id = $2",
+                    vec![
+                        user.into(),
+                        tenant_id.into(),
+                        role.clone().into(),
+                        scopes.into(),
+                        firm_id.into(),
+                    ],
+                ))
+                .await?;
+            } else {
+                tx.execute(sql(
+                    "DELETE FROM global_catalog.tenant_assignments \
+                     WHERE user_id = $1 AND tenant_id = $2",
+                    vec![user.into(), tenant_id.into()],
+                ))
+                .await?;
+                crate::enterprise::api_keys::end_made_by(tx, tenant_id, user, client).await?;
+            }
+            // The workspace's own log says it too: its owner reads that one.
+            workspace_members::audit(
+                tx,
+                tenant_id,
+                Some(client),
+                Some(user),
+                if stays {
+                    "MEMBER_ROLE_CHANGED"
+                } else {
+                    "MEMBER_ENDED"
+                },
+                json!({ "from": from, "to": role, "firm_id": firm_id.to_string() }),
+            )
+            .await?;
+        }
+        let withdrawn = tx
+            .execute(sql(
+                "UPDATE global_catalog.workspace_invite_links l SET revoked_at = NOW() \
+                  WHERE l.tenant_id = $1 AND l.accepted_at IS NULL AND l.revoked_at IS NULL \
+                    AND EXISTS (SELECT 1 FROM global_catalog.firm_members f \
+                                 WHERE f.firm_id = $2 AND f.user_id = l.created_by)",
+                vec![tenant_id.into(), firm_id.into()],
+            ))
+            .await?
+            .rows_affected();
+        tx.execute(sql(
+            "UPDATE global_catalog.firm_clients SET handed_over_at = NOW() \
+             WHERE firm_id = $1 AND tenant_id = $2 AND status = 'ACTIVE'",
+            vec![firm_id.into(), tenant_id.into()],
+        ))
+        .await?;
+        audit(
+            tx,
+            firm_id,
+            Some(tenant_id),
+            client,
+            None,
+            "OWNERSHIP_PASSED",
+            json!({ "people": held.len(), "invitations_withdrawn": withdrawn }),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// The firms attached to a workspace, for its owner. `direct` lists the firm's
+/// people who hold a membership of their own, which ending the firm leaves as it
+/// is (requirement 2.5): the owner ends those in the member list.
 pub async fn firms_of_workspace(
     registry: &DbRegistry,
     owner: Uuid,
@@ -920,11 +1094,21 @@ pub async fn firms_of_workspace(
         &registry.catalog,
         "SELECT f.id::text AS firm_id, f.name, c.highest_role, c.attached_at, \
                 (SELECT count(*) FROM global_catalog.tenant_assignments ta \
-                  WHERE ta.firm_id = c.firm_id AND ta.tenant_id = c.tenant_id)::int AS people \
+                  WHERE ta.firm_id = c.firm_id AND ta.tenant_id = c.tenant_id)::int AS people, \
+                COALESCE((SELECT jsonb_agg(jsonb_build_object( \
+                                   'membership_id', m.id, 'user_id', m.user_id, \
+                                   'role', m.role::text) ORDER BY m.created_at, m.id) \
+                            FROM global_catalog.entity_memberships m \
+                            JOIN global_catalog.legal_entity_directory e \
+                              ON e.entity_id = m.entity_id \
+                            JOIN global_catalog.firm_members p \
+                              ON p.firm_id = c.firm_id AND p.user_id = m.user_id \
+                           WHERE e.tenant_id = c.tenant_id AND m.status = 'ACTIVE' \
+                             AND m.firm_id IS NULL AND m.user_id <> $2), '[]'::jsonb) AS direct \
          FROM global_catalog.firm_clients c \
          JOIN global_catalog.firms f ON f.id = c.firm_id \
          WHERE c.tenant_id = $1 AND c.status = 'ACTIVE' ORDER BY c.attached_at",
-        vec![tenant_id.into()],
+        vec![tenant_id.into(), owner.into()],
     )
     .await
 }
@@ -1061,6 +1245,8 @@ pub async fn end_client(
     attachment(&tx, firm_id, tenant_id)
         .await?
         .ok_or(FirmError::NotFound)?;
+    // A client who became an owner before ownership was recorded as passing.
+    pass_ownership(&tx, tenant_id).await?;
     tx.execute(sql(
         "UPDATE global_catalog.firm_clients \
             SET status = 'ENDED', ended_by = $3, ended_at = NOW() \
@@ -1068,7 +1254,7 @@ pub async fn end_client(
         vec![firm_id.into(), tenant_id.into(), actor.into()],
     ))
     .await?;
-    let ended = end_firm_memberships(&tx, firm_id, Some(tenant_id), None).await?;
+    let ended = end_firm_memberships(&tx, actor, firm_id, Some(tenant_id), None).await?;
     // With no firm left, the workspace's summary is nobody's to see.
     tx.execute(sql(
         "DELETE FROM global_catalog.firm_client_summary s \
@@ -1322,7 +1508,7 @@ pub async fn unassign(
 ) -> Result<(), FirmError> {
     let tx = registry.catalog.begin().await?;
     require_role(&tx, firm_id, actor, &["PARTNER", "MANAGER"]).await?;
-    let ended = end_firm_memberships(&tx, firm_id, Some(tenant_id), Some(user)).await?;
+    let ended = end_firm_memberships(&tx, actor, firm_id, Some(tenant_id), Some(user)).await?;
     if ended == 0 {
         return Err(FirmError::NotFound);
     }

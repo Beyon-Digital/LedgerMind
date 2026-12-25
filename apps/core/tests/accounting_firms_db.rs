@@ -20,6 +20,7 @@ use std::sync::Arc;
 use chrono::{Duration, NaiveDate};
 use core_lib::config::{DbTarget, Settings};
 use core_lib::db::DbRegistry;
+use core_lib::enterprise::{api_keys, roles::Owner};
 use core_lib::finance::authorization::{
     self, Principal, RequestChannel, ResolvedExecutionContext, Selection,
 };
@@ -27,7 +28,9 @@ use core_lib::finance::identity::{self, OrganizationTarget, ProvisionCompanyRequ
 use core_lib::firms::summary::{self, Refresh};
 use core_lib::firms::{self, refusal, LinkKind, CLIENT_ROLES};
 use core_lib::render::format_money;
-use core_lib::workspaces::{schema_name, Preferences, WorkspaceError};
+use core_lib::workspaces::{
+    accept_invitation, members, schema_name, Preferences, WorkspaceError, OWNER_SCOPES,
+};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestCaseError, TestRunner};
 use rust_decimal::Decimal;
@@ -629,6 +632,177 @@ async fn a_firm_reaches_a_client_only_as_the_client_allows() {
         .unwrap()
         .is_empty());
     assert!(firms::clients(reg, firm, partner).await.unwrap().is_empty());
+    world.finish().await;
+}
+
+/// Open an invitation the way its owner would send it: the person is in.
+async fn invited(world: &World, by: Uuid, tenant: Uuid, who: Uuid, role: &str) {
+    let link = invitation(world, by, tenant, role).await;
+    accept_invitation(&world.registry, who, ISSUER, &link)
+        .await
+        .expect("accept");
+}
+
+async fn invitation(world: &World, by: Uuid, tenant: Uuid, role: &str) -> String {
+    let scopes: Vec<String> = OWNER_SCOPES.iter().map(|s| s.to_string()).collect();
+    members::create_link(&world.registry, tenant, by, &scopes, role, None, None, None)
+        .await
+        .expect("invite")
+        .token
+}
+
+/// Requirement 2.3: when the client accepts ownership of a workspace a partner
+/// created, the firm's people hold it through the firm only, so ending the firm
+/// ends them all; only somebody the client let in directly remains, and is named.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ownership_passes_to_the_client_and_the_firm_can_be_let_go() {
+    let Some(world) = World::create().await else {
+        return;
+    };
+    let reg = &world.registry;
+    let (partner, client) = (Uuid::new_v4(), world.person().await);
+    let tenant = world.workspace(partner, "Aster Studio").await;
+    let firm = own_firm(&world, partner, tenant).await;
+    let colleague = world.firm_member(firm, "MANAGER").await;
+    invited(&world, partner, tenant, colleague, "DATA_ENTRY").await;
+    let gone = world.firm_member(firm, "STAFF").await;
+    invited(&world, partner, tenant, gone, "EXTERNAL_AUDITOR").await;
+    firms::remove_member(reg, firm, partner, gone)
+        .await
+        .expect("remove");
+    let spare = invitation(&world, partner, tenant, "COMPANY_OWNER").await;
+    // A second owner from the firm changes nothing: it is not the client.
+    let co_partner = world.firm_member(firm, "PARTNER").await;
+    invited(&world, partner, tenant, co_partner, "COMPANY_OWNER").await;
+    let owner = || "COMPANY_OWNER".to_string();
+    assert!(world
+        .access(tenant)
+        .await
+        .contains(&(partner, owner(), None)));
+    let capabilities: Vec<String> = vec!["party:read".into()];
+    let entity: Uuid = world
+        .in_catalog(&format!(
+            "SELECT entity_id FROM global_catalog.legal_entity_directory \
+             WHERE tenant_id = '{tenant}'"
+        ))
+        .await[0]["entity_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    api_keys::create(
+        reg,
+        tenant,
+        entity,
+        &Owner {
+            id: partner,
+            capabilities: &capabilities,
+        },
+        "Shop",
+        &capabilities,
+        None,
+    )
+    .await
+    .expect("key");
+    let live_keys = format!(
+        "SELECT id FROM global_catalog.api_keys \
+         WHERE tenant_id = '{tenant}' AND revoked_at IS NULL"
+    );
+    assert_eq!(world.in_catalog(&live_keys).await.len(), 1);
+
+    invited(&world, partner, tenant, client, "COMPANY_OWNER").await;
+    let manager = || "FINANCE_MANAGER".to_string();
+    assert_eq!(
+        world.access(tenant).await,
+        BTreeSet::from([
+            (client, owner(), None),
+            (partner, manager(), Some(firm)),
+            (co_partner, manager(), Some(firm)),
+            (colleague, "DATA_ENTRY".to_string(), Some(firm)),
+        ])
+    );
+    let context = world.context(partner, tenant).await;
+    assert!(!context.is_owner() && !context.has_capability("entity:manage"));
+    // An owner invitation the firm still held is no use to anybody.
+    let stranger = world.person().await;
+    assert!(matches!(
+        accept_invitation(reg, stranger, ISSUER, &spare).await,
+        Err(WorkspaceError::Forbidden)
+    ));
+
+    // The client lets one of the firm's people in directly, and sees that.
+    let helper = world.firm_member(firm, "STAFF").await;
+    invited(&world, client, tenant, helper, "DATA_ENTRY").await;
+    let attached = firms::firms_of_workspace(reg, client, tenant)
+        .await
+        .expect("firms");
+    let direct = attached[0]["direct"].as_array().expect("direct");
+    assert_eq!(direct.len(), 1, "{attached:?}");
+    assert_eq!(direct[0]["user_id"], json!(helper));
+
+    let ended = firms::end_client(reg, client, firm, tenant)
+        .await
+        .expect("end");
+    assert_eq!(ended, 3);
+    assert_eq!(
+        world.access(tenant).await,
+        BTreeSet::from([
+            (client, owner(), None),
+            (helper, "DATA_ENTRY".to_string(), None)
+        ])
+    );
+    assert!(world.in_catalog(&live_keys).await.is_empty());
+    world.finish().await;
+}
+
+/// The same when the client is made an owner before the firm is attached; and a
+/// workspace its owner attached a firm to is never handed anywhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ownership_passes_whichever_comes_first_and_only_from_the_firm() {
+    let Some(world) = World::create().await else {
+        return;
+    };
+    let reg = &world.registry;
+    let (partner, client) = (Uuid::new_v4(), world.person().await);
+    let tenant = world.workspace(partner, "Aster Studio").await;
+    invited(&world, partner, tenant, client, "COMPANY_OWNER").await;
+    let firm = own_firm(&world, partner, tenant).await;
+    assert_eq!(
+        world.access(tenant).await,
+        BTreeSet::from([
+            (client, "COMPANY_OWNER".to_string(), None),
+            (partner, "FINANCE_MANAGER".to_string(), Some(firm)),
+        ])
+    );
+
+    // The owner of this one is in the firm, and attached it with a link.
+    let owner = Uuid::new_v4();
+    let own = world.workspace(owner, "Birch Books").await;
+    let link = firms::create_link(
+        reg,
+        firm,
+        partner,
+        LinkKind::Member { firm_role: "STAFF" },
+        None,
+        None,
+    )
+    .await
+    .expect("member link");
+    firms::join_firm(reg, owner, ISSUER, &link.token)
+        .await
+        .expect("join");
+    let link = firms::create_link(reg, firm, partner, LinkKind::Client, None, None)
+        .await
+        .expect("client link");
+    firms::attach_with_link(reg, owner, own, &link.token, "DATA_ENTRY")
+        .await
+        .expect("attach");
+    invited(&world, owner, own, client, "COMPANY_OWNER").await;
+    let all = |who: Uuid| (who, "COMPANY_OWNER".to_string(), None);
+    assert_eq!(
+        world.access(own).await,
+        BTreeSet::from([all(owner), all(client)])
+    );
     world.finish().await;
 }
 
