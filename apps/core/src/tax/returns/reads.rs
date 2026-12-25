@@ -11,6 +11,7 @@ use uuid::Uuid;
 use super::books::{load, Which};
 use super::calendar;
 use super::classify::{classify, Classified};
+use super::export::{self, Sheet};
 use super::prepare::{build, fingerprint, load_inputs, stored, Version};
 use super::reconcile::counts;
 use super::review::{self, Review};
@@ -19,7 +20,10 @@ use super::statement;
 use super::values::{DocKind, Severity};
 use super::{registration, Frequency, Registration, ReturnForm, TaxPeriod};
 use crate::finance::commands::CommandError;
+use crate::media::backend::sha256_hex;
 use crate::tax::gst::valid_gstin;
+use crate::tax::profile::types::invalid;
+use crate::tax::store;
 
 /// The most documents one read returns.
 pub const PAGE_MAX: usize = 500;
@@ -130,7 +134,13 @@ impl Conditions {
 
 /// Why a version cannot be exported yet, in the order a person would deal with
 /// it; empty when it can (requirement 4.6).
-pub fn not_ready(version: &Version, review: &Review, now: &Conditions) -> Vec<&'static str> {
+pub fn not_ready(
+    version: &Version,
+    review: &Review,
+    now: &Conditions,
+    sheet: &Sheet,
+) -> Vec<&'static str> {
+    let form = version.payload.form;
     let checks = [
         (valid_gstin(&version.payload.gstin), "gstin_invalid"),
         (now.can_prepare, "return_rules_missing"),
@@ -143,6 +153,11 @@ pub fn not_ready(version: &Version, review: &Review, now: &Conditions) -> Vec<&'
             "purchases_not_confirmed",
         ),
         (!version.payload.is_blocked(), "blocking_exceptions"),
+        (sheet.refused.is_empty(), "file_not_possible"),
+        (
+            sheet.is_accepted(form, &review.decisions),
+            "rounding_not_accepted",
+        ),
     ];
     checks
         .into_iter()
@@ -157,11 +172,15 @@ pub struct Current {
     pub version: Version,
     pub review: Review,
     pub conditions: Conditions,
+    /// What its portal file rounds, and what stops it.
+    pub sheet: Sheet,
+    /// The portal file, when nothing does.
+    file: Option<String>,
 }
 
 impl Current {
     pub fn not_ready(&self) -> Vec<&'static str> {
-        not_ready(&self.version, &self.review, &self.conditions)
+        not_ready(&self.version, &self.review, &self.conditions, &self.sheet)
     }
 }
 
@@ -211,12 +230,26 @@ pub async fn current(
         latest,
         can_prepare: !rules.is_empty(),
     };
+    let (sheet, file) = export::portal_json(&found.payload)?;
     Ok(Some(Current {
         own,
         version: found,
         review,
         conditions,
+        sheet,
+        file,
     }))
+}
+
+/// What a file rounds, with the digest a person accepts it by.
+fn rounding_json(sheet: &Sheet, form: ReturnForm, review: &Review, page: Page) -> Value {
+    json!({
+        "count": sheet.rounding.len(),
+        "difference": sheet.difference.normalize().to_string(),
+        "digest": sheet.rounding_digest(),
+        "accepted": sheet.is_accepted(form, &review.decisions),
+        "rows": page.of(&sheet.rounding),
+    })
 }
 
 fn review_json(review: &Review) -> Value {
@@ -290,6 +323,8 @@ pub async fn detail(
     out["exception_counts"] = exception_counts(&p.exceptions);
     out["conditions"] = now.conditions.to_json();
     out["review"] = review_json(&now.review);
+    out["rounding"] = rounding_json(&now.sheet, form, &now.review, page);
+    out["file_refusals"] = json!(page.of(&now.sheet.refused));
     out["ready_to_export"] = json!(blocked_by.is_empty());
     out["not_ready"] = json!(blocked_by);
     Ok(out)
@@ -383,4 +418,248 @@ pub async fn liability(
         out["conditions"] = now.conditions.to_json();
     }
     Ok(out)
+}
+
+/// The files a return is given as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    /// The portal's own format.
+    Json,
+    /// The offline tool's CSV files, for a GSTR-1.
+    Csv,
+    /// The figures by portal table, for a GSTR-3B.
+    Worksheet,
+}
+
+impl Format {
+    pub fn parse(s: &str, form: ReturnForm) -> Result<Self, CommandError> {
+        match (s, form) {
+            ("json", _) => Ok(Format::Json),
+            ("csv", ReturnForm::Gstr1) => Ok(Format::Csv),
+            ("worksheet", ReturnForm::Gstr3b) => Ok(Format::Worksheet),
+            _ => Err(invalid(
+                "format",
+                "json, csv for a GSTR-1, or worksheet for a GSTR-3B",
+            )),
+        }
+    }
+}
+
+fn file_json(name: String, media_type: &str, text: &str) -> Value {
+    json!({
+        "filename": name,
+        "media_type": media_type,
+        "sha256": sha256_hex(text.as_bytes()),
+        "content": text,
+    })
+}
+
+/// The files of a version, or everything that stops them and no file at all
+/// (requirements 5.1 to 5.4). The files are for a person to upload: nothing is
+/// sent.
+#[allow(clippy::too_many_arguments)]
+pub async fn export(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    registration_id: &Uuid,
+    form: ReturnForm,
+    period: TaxPeriod,
+    version: Option<i32>,
+    format: Format,
+    today: NaiveDate,
+) -> Result<Value, CommandError> {
+    let own = registration(tx, registration_id).await?;
+    let now = current(tx, entity_id, own.clone(), form, period, version, today)
+        .await?
+        .ok_or_else(|| {
+            CommandError::not_found("tax_return_version", version.unwrap_or_default())
+        })?;
+    let p = &now.version.payload;
+    let mut stops = now.not_ready();
+    let (key, supported) = export::format_of(form);
+    let catalog = store::load_catalog_tx(tx, Some(*entity_id)).await?;
+    let published = catalog
+        .descriptor("in-gst", "IN")
+        .and_then(|d| d.return_file(key))
+        .cloned();
+    if format == Format::Json
+        && published.as_ref().map(|f| f.schema_version.as_str()) != Some(supported)
+    {
+        stops.push("format_not_supported");
+    }
+    let name = format!("{}_{}_{}", form.as_str(), own.gstin, period.portal_text());
+    let (sheet, files): (Sheet, Vec<Value>) = match format {
+        Format::Json => {
+            let file = now
+                .file
+                .as_deref()
+                .map(|t| file_json(format!("{name}.json"), "application/json", t));
+            (now.sheet.clone(), file.into_iter().collect())
+        }
+        Format::Worksheet => {
+            let (sheet, text) = export::gstr3b::worksheet(p)?;
+            let file = file_json(format!("{name}_worksheet.csv"), "text/csv", &text);
+            (sheet, vec![file])
+        }
+        Format::Csv => {
+            let (sheet, written) = export::offline::csv(p, now.review.decisions.sales_complete)?;
+            let files = written["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|f| {
+                    let text = |name: &str| f[name].as_str().unwrap_or_default();
+                    let name = format!("{name}_{}", text("filename"));
+                    file_json(name, "text/csv", text("csv"))
+                })
+                .collect();
+            (sheet, files)
+        }
+    };
+    if !sheet.refused.is_empty() && !stops.contains(&"file_not_possible") {
+        stops.push("file_not_possible");
+    }
+    let page = Page {
+        offset: 0,
+        limit: PAGE_MAX,
+    };
+    let given = stops.is_empty();
+    let files: Vec<Value> = if given { files } else { Vec::new() };
+    let blocking: Vec<_> = p.exceptions.iter().filter(|e| e.is_blocking()).collect();
+    Ok(json!({
+        "registration_id": own.id.to_string(),
+        "gstin": own.gstin,
+        "form": form.as_str(),
+        "period": period.label(),
+        "version": now.version.version,
+        "payload_digest": now.version.payload_digest,
+        "exported": given,
+        "files": files,
+        "not_ready": stops,
+        "exceptions": page.of(&blocking),
+        "file_refusals": page.of(&sheet.refused),
+        "rounding": rounding_json(&sheet, form, &now.review, page),
+        "format": published.filter(|_| format == Format::Json),
+        "nil": p.nil,
+        // Nothing here is ever sent to the portal.
+        "filing_available": false,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::prepare::{build, payload_schema, BUILDER_VERSION};
+    use super::super::testkit::{doc, inputs, DocGen, LineGen};
+    use super::*;
+
+    /// Requirements 4.6 and 5.3: each condition alone stops the export, and
+    /// accepting one rounding accepts no other.
+    #[test]
+    fn each_condition_alone_stops_the_export() {
+        let sale = DocGen {
+            kind: 0,
+            void: false,
+            issued: 40,
+            booked: 40,
+            registered: true,
+            interstate: true,
+            reverse_charge: false,
+            foreign: false,
+            linked: true,
+            lines: vec![LineGen {
+                net: 1_000_050,
+                slab: 2,
+                category: None,
+                credit: None,
+                coded: true,
+            }],
+        };
+        let october = TaxPeriod::parse("2026-10", 1).unwrap();
+        let payload = build(&inputs(ReturnForm::Gstr1, october, &[doc(1, &sale)])).unwrap();
+        assert_eq!(payload.schema, payload_schema());
+        let version = Version {
+            version: 1,
+            builder_version: BUILDER_VERSION,
+            books_fingerprint: String::new(),
+            payload,
+            payload_digest: String::new(),
+            pack_version: String::new(),
+            preparer_kind: "PERSON".into(),
+            automation_id: None,
+            created_by: String::new(),
+            created_at: String::new(),
+        };
+        let (sheet, _) = export::portal_json(&version.payload).unwrap();
+        assert!(!sheet.rounding.is_empty());
+        let mut review = Review::default();
+        review.decisions.sales_complete = true;
+        review.decisions.purchases_complete = true;
+        let good = Conditions {
+            period_ended: true,
+            due_on: None,
+            due_date_passed: true,
+            stale: false,
+            latest: true,
+            can_prepare: true,
+        };
+        assert_eq!(
+            not_ready(&version, &review, &good, &sheet),
+            ["rounding_not_accepted"]
+        );
+        let accepted = |digest: String| {
+            let mut r = review.clone();
+            r.decisions
+                .rounding_accepted
+                .insert(ReturnForm::Gstr1, digest);
+            r
+        };
+        let other = accepted("0".repeat(64));
+        assert_eq!(
+            not_ready(&version, &other, &good, &sheet),
+            ["rounding_not_accepted"]
+        );
+        let ready = accepted(sheet.rounding_digest());
+        assert!(not_ready(&version, &ready, &good, &sheet).is_empty());
+        for (change, reason) in [
+            (
+                Conditions {
+                    stale: true,
+                    ..good.clone()
+                },
+                "stale",
+            ),
+            (
+                Conditions {
+                    latest: false,
+                    ..good.clone()
+                },
+                "not_the_latest_version",
+            ),
+            (
+                Conditions {
+                    period_ended: false,
+                    ..good.clone()
+                },
+                "period_not_ended",
+            ),
+            (
+                Conditions {
+                    can_prepare: false,
+                    ..good.clone()
+                },
+                "return_rules_missing",
+            ),
+        ] {
+            assert_eq!(not_ready(&version, &ready, &change, &sheet), [reason]);
+        }
+        let mut blocked = version.clone();
+        blocked
+            .payload
+            .exceptions
+            .push(super::super::values::Exception::blocking("x", "y"));
+        assert_eq!(
+            not_ready(&blocked, &ready, &good, &sheet),
+            ["blocking_exceptions"]
+        );
+    }
 }

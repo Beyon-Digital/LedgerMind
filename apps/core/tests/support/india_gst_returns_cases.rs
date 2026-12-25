@@ -1469,6 +1469,130 @@ pub async fn liability_uses_the_recorded_balance(reg: &DbRegistry, t: &Tenant) {
 }
 
 // ---------------------------------------------------------------------------
+// Export (slice 6)
+// ---------------------------------------------------------------------------
+
+async fn exported(
+    reg: &DbRegistry,
+    t: &Tenant,
+    registration: Uuid,
+    form: ReturnForm,
+    month: &str,
+    format: reads::Format,
+) -> Json {
+    let (_conn, tx) = begin(reg, t).await;
+    let read = reads::export(
+        &tx,
+        &t.ctx.entity_id(),
+        &registration,
+        form,
+        period(month),
+        None,
+        format,
+        day("2026-07-05"),
+    )
+    .await
+    .expect("export");
+    tx.rollback().await.ok();
+    read
+}
+
+/// Requirements 5.1 to 5.5: a file is given only for a current, reviewed
+/// version whose rounding a person accepted; accepting it changes no version;
+/// the bytes are the same every time; and a change in the books takes the file
+/// away again.
+pub async fn files_follow_an_accepted_version(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    let own = uuid(&enable_determining_india(reg, t).await);
+    let c = base::cast(reg, t).await;
+    let form = ReturnForm::Gstr1;
+    let month = "2026-06";
+    let work = [(c.service_18, "1000.00500000")];
+    issued(
+        reg,
+        t,
+        DocumentKind::Invoice,
+        c.other_state,
+        &work,
+        "2026-06-15",
+    )
+    .await;
+    let complete = json!({"sales_complete": true, "purchases_complete": true});
+    reviewed(reg, t, own, month, 0, complete)
+        .await
+        .expect("review");
+    prepared(reg, t, own, form, month, 0)
+        .await
+        .expect("prepared");
+    let json = reads::Format::Json;
+    let read = exported(reg, t, own, form, month, json).await;
+    assert_eq!(
+        read["not_ready"],
+        json!(["rounding_not_accepted"]),
+        "{read}"
+    );
+    assert_eq!(
+        (&read["exported"], &read["files"]),
+        (&json!(false), &json!([]))
+    );
+    let digest = read["rounding"]["digest"].as_str().expect("digest");
+    reviewed(
+        reg,
+        t,
+        own,
+        month,
+        1,
+        json!({"rounding_accepted": {"GSTR1": digest}}),
+    )
+    .await
+    .expect("accepted");
+
+    let read = exported(reg, t, own, form, month, json).await;
+    assert_eq!(read["not_ready"], json!([]), "accepting is not a change");
+    assert_eq!(read["format"]["schema_version"], "v4.1");
+    let file = &read["files"][0];
+    let content = file["content"].as_str().expect("content");
+    assert!(content.starts_with(&format!(
+        "{{\"gstin\":\"{}\",\"fp\":\"062026\"",
+        base::HOME_GSTIN
+    )));
+    assert!(
+        content.contains("\"txval\":1000.01,\"iamt\":180.00"),
+        "{content}"
+    );
+    let again = exported(reg, t, own, form, month, json).await;
+    assert_eq!(again["files"][0]["sha256"], file["sha256"]);
+    let table = exported(
+        reg,
+        t,
+        own,
+        ReturnForm::Gstr1,
+        month,
+        reads::Format::parse("csv", ReturnForm::Gstr1).expect("csv"),
+    )
+    .await;
+    // The offline tool works the tax out again and does not agree with
+    // rounded values, or it does and gets the file; never part of one.
+    assert_eq!(
+        table["exported"] == true,
+        !table["files"].as_array().expect("files").is_empty()
+    );
+
+    issued(
+        reg,
+        t,
+        DocumentKind::Invoice,
+        c.other_state,
+        &work,
+        "2026-06-16",
+    )
+    .await;
+    let read = exported(reg, t, own, form, month, json).await;
+    assert_eq!(read["not_ready"], json!(["stale"]));
+    assert_eq!(read["files"], json!([]));
+}
+
+// ---------------------------------------------------------------------------
 // Append-only history
 // ---------------------------------------------------------------------------
 

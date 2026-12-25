@@ -21,7 +21,7 @@ use std::str::FromStr;
 mod advance;
 mod review;
 pub use advance::{AdvanceDisposition, GstAdvance, RegistrationStatus, SupplyKind};
-pub(in crate::tax) use review::{label as section_label, section_of, SectionFacts};
+pub(in crate::tax) use review::{label as section_label, offline_export, section_of, SectionFacts};
 pub use review::{
     Gstr2b, Gstr2bRecord, InrValuation, ItcConditions, ItcEligibility, OutwardTreatment,
     PurchaseCategory,

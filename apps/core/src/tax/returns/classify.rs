@@ -120,8 +120,9 @@ pub struct Classified {
     pub excluded: BTreeSet<Uuid>,
 }
 
-fn treatment(doc: &Doc, nature: Nature) -> OutwardTreatment {
-    match (doc.supply_type.as_str(), nature) {
+/// The working papers' name for what a sale is.
+pub fn treatment(supply_type: &str, nature: Nature) -> OutwardTreatment {
+    match (supply_type, nature) {
         ("EXPWP", _) => OutwardTreatment::ExportWithTax,
         ("EXPWOP", _) => OutwardTreatment::ExportWithoutTax,
         ("SEZWP", _) => OutwardTreatment::SezWithTax,
@@ -144,7 +145,7 @@ fn place(
     let gstin = doc.gstin.as_deref().unwrap_or_default();
     let gross = format_money(&doc.gross);
     let month = month_text(doc.issue_date);
-    let what = treatment(doc, record.nature);
+    let what = treatment(&doc.supply_type, record.nature);
     let domestic = matches!(doc.supply_type.as_str(), "B2B" | "B2C");
     if domestic && place.is_empty() {
         return Err("The place of supply is not known.".into());

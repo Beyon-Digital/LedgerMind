@@ -1111,7 +1111,7 @@ fn offline_row(
     };
     Ok((file.into(), header, row))
 }
-pub(super) fn offline_export(input: &SaveDraft) -> Result<Value, CommandError> {
+pub(in crate::tax) fn offline_export(input: &SaveDraft) -> Result<Value, CommandError> {
     let mut blocked = Vec::new();
     let mut grouped: BTreeMap<String, (&str, Vec<Vec<String>>)> = BTreeMap::new();
     if !input.sales_complete {

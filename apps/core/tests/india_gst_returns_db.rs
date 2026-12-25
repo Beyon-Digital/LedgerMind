@@ -140,6 +140,7 @@ db_case!(p4_the_ledger_tie_out_is_exact);
 db_case!(versions_follow_the_books);
 db_case!(purchases_meet_the_portals_statement);
 db_case!(liability_uses_the_recorded_balance);
+db_case!(files_follow_an_accepted_version);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p15_tenant_isolation() {

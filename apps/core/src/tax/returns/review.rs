@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::books::SupplierRef;
 use super::classify::Reported;
 use super::values::{Heads, Nature};
-use super::{col, lock_entity, registration, require_person, stmt, TaxPeriod};
+use super::{col, lock_entity, registration, require_person, stmt, ReturnForm, TaxPeriod};
 use crate::db::DbRegistry;
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::commands::digest::{canonical_json, sha256_hex};
@@ -74,6 +74,8 @@ pub struct Decisions {
     /// The credit ledger's balance when the period began.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opening_credit: Option<Heads>,
+    /// The digest of the rounding a person accepted, by form.
+    pub rounding_accepted: BTreeMap<ReturnForm, String>,
 }
 
 impl Decisions {
@@ -125,6 +127,13 @@ impl Decisions {
                 "a balance is not negative and has at most four decimal places",
             ));
         }
+        let is_digest = |s: &String| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+        if !self.rounding_accepted.values().all(is_digest) {
+            return Err(invalid(
+                "rounding_accepted",
+                "name the digest of the rounding you accept",
+            ));
+        }
         let bad = |s: &str| s.trim().is_empty() || s.len() > 100;
         if self.supplier_refs.values().any(|r| bad(&r.number)) {
             return Err(invalid(
@@ -158,9 +167,13 @@ impl Decisions {
             .collect()
     }
 
-    /// The decisions a prepared return is worked out from.
+    /// The decisions a prepared return is worked out from. Accepting its
+    /// rounding changes no figure, so it does not make the return out of date.
     pub fn for_fingerprint(&self) -> Self {
-        self.clone()
+        Decisions {
+            rounding_accepted: BTreeMap::new(),
+            ..self.clone()
+        }
     }
 }
 

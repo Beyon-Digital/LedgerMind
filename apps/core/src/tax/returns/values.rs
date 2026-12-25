@@ -40,7 +40,13 @@ pub mod plain_text {
 
 /// Two places, half away from zero: how a return states money.
 pub fn paise(v: Decimal) -> Decimal {
-    v.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero)
+    let rounded = v.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero);
+    // A zero keeps no sign.
+    if rounded.is_zero() {
+        Decimal::ZERO
+    } else {
+        rounded
+    }
 }
 
 /// A head of tax. Cess is not one: the pack has no cess component.

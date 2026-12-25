@@ -136,6 +136,11 @@ pub static READS: &[(&str, &str, &str)] = &[
     ("tax", "return", "/api/v2/finance/reads/tax/return"),
     ("tax", "gstr2b", "/api/v2/finance/reads/tax/gstr2b"),
     ("tax", "liability", "/api/v2/finance/reads/tax/liability"),
+    (
+        "tax",
+        "return-export",
+        "/api/v2/finance/reads/tax/return-export",
+    ),
 ];
 
 pub fn can_configure(ctx: &ResolvedExecutionContext) -> bool {
@@ -692,6 +697,39 @@ async fn return_liability(
     .await
 }
 
+/// The files of a prepared return, or everything that stops them. `format` is
+/// `json` (the portal's own), `csv` (GSTR-1, for the offline tool) or
+/// `worksheet` (GSTR-3B). Nothing is sent anywhere.
+async fn return_export(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx_prepared(state, headers, query, seed, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let (registration, form, period) = return_of(r)?;
+            let wanted = version(r, "version")?;
+            let format = r.q_string("format")?.unwrap_or_else(|| "json".into());
+            let format = returns::reads::Format::parse(&format, form)?;
+            let entity_id = r.ctx.entity_id();
+            let today = returns::calendar::today_ist();
+            Ok(returns::reads::export(
+                tx,
+                &entity_id,
+                &registration,
+                form,
+                period,
+                wanted,
+                format,
+                today,
+            )
+            .await?)
+        })
+    })
+    .await
+}
+
 fn export_body(body: &Bytes, known: &[&str]) -> Result<Value, ApiErr> {
     let v: Value =
         serde_json::from_slice(body).map_err(|_| ApiErr::invalid("body_must_be_json"))?;
@@ -1092,6 +1130,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/v2/finance/reads/tax/return", get(return_detail))
         .route("/api/v2/finance/reads/tax/gstr2b", get(gstr2b))
         .route("/api/v2/finance/reads/tax/liability", get(return_liability))
+        .route(
+            "/api/v2/finance/reads/tax/return-export",
+            get(return_export),
+        )
         .route(
             "/api/v2/finance/commands/tax.withholding.party_profile.save",
             post(save_party_withholding),

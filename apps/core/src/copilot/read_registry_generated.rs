@@ -7689,6 +7689,36 @@ mod tax {
     ) -> super::PrepFut<'c> {
         seed(registry, ctx)
     }
+    // tax.return-export
+    pub(super) async fn read_tax_return_export<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let (registration, form, period) = return_of(r)?;
+        let wanted = version(r, "version")?;
+        let format = r.q_string("format")?.unwrap_or_else(|| "json".into());
+        let format = returns::reads::Format::parse(&format, form)?;
+        let entity_id = r.ctx.entity_id();
+        let today = returns::calendar::today_ist();
+        Ok(returns::reads::export(
+            tx,
+            &entity_id,
+            &registration,
+            form,
+            period,
+            wanted,
+            format,
+            today,
+        )
+        .await?)
+    }
+    pub(super) fn prep_read_tax_return_export<'c>(
+        registry: &'c crate::db::DbRegistry,
+        ctx: &'c crate::finance::authorization::ResolvedExecutionContext,
+    ) -> super::PrepFut<'c> {
+        seed(registry, ctx)
+    }
 }
 
 mod suite_onboarding {
@@ -11924,6 +11954,41 @@ pub static READS: &[ReadSpec] = &[
         ],
     },
     ReadSpec {
+        name: "tax.return-export",
+        params: &[
+            ReadParam {
+                name: "format",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "registration_id",
+                kind: "uuid",
+                required: true,
+            },
+            ReadParam {
+                name: "form",
+                kind: "string",
+                required: true,
+            },
+            ReadParam {
+                name: "period_start",
+                kind: "string",
+                required: true,
+            },
+            ReadParam {
+                name: "period_months",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "version",
+                kind: "int",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
         name: "tax.return-preview",
         params: &[
             ReadParam {
@@ -13369,6 +13434,7 @@ pub static TX_READS: &[&str] = &[
     "tax.report",
     "tax.resolve",
     "tax.return",
+    "tax.return-export",
     "tax.return-preview",
     "tax.unclassified-items",
     "tax.units",
@@ -14942,6 +15008,9 @@ pub fn in_tx<'c>(
         "tax.report" => boxed(async move { tax::read_tax_report(r, tx).await.map(into_value) }),
         "tax.resolve" => boxed(async move { tax::read_tax_resolve(r, tx).await.map(into_value) }),
         "tax.return" => boxed(async move { tax::read_tax_return(r, tx).await.map(into_value) }),
+        "tax.return-export" => {
+            boxed(async move { tax::read_tax_return_export(r, tx).await.map(into_value) })
+        }
         "tax.return-preview" => {
             boxed(async move { tax::read_tax_return_preview(r, tx).await.map(into_value) })
         }
@@ -15028,6 +15097,7 @@ pub fn prepare<'c>(
         "tax.registrations" => tax::prep_read_tax_registrations(registry, ctx),
         "tax.resolve" => tax::prep_read_tax_resolve(registry, ctx),
         "tax.return" => tax::prep_read_tax_return(registry, ctx),
+        "tax.return-export" => tax::prep_read_tax_return_export(registry, ctx),
         _ => return None,
     })
 }

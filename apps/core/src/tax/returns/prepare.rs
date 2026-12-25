@@ -80,11 +80,13 @@ pub struct Payload {
     pub series: Vec<SeriesRow>,
     pub tie_out: TieOut,
     /// Purchases against GSTR-2B.
+    #[serde(default)]
     pub reconciliation: Vec<Compared>,
     /// Table 4 of a GSTR-3B.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credit: Option<Credit>,
     /// Table 3.2 of a GSTR-3B.
+    #[serde(default)]
     pub interstate: Vec<InterstateRow>,
     /// Table 6 of a GSTR-3B.
     #[serde(default, skip_serializing_if = "Option::is_none")]

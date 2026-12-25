@@ -161,3 +161,20 @@ Nothing below has been compiled or run by CI yet: Rust is only built there. A ta
 - **5.2** `GET reads/tax/liability?registration_id&period_start&period_months`.
 - **5.3** Property 8 with the brute-force minimum (unit) and a recorded balance (DB). The algorithm was also checked outside Rust against 6,000 random cases on a 0 to 6 grid with a Python brute force.
 - **5.4** Web: not done here.
+
+### 25 December 2026: slice 6, written, awaiting CI
+
+- **6.1** Both formats are pinned in the pack since slice 1. The exporters write GSTR-1 v4.1 and GSTR-3B v7.0, and refuse (`format_not_supported`) when the active pack pins another version. v5.0 (GSTR-1) and v7.1 (GSTR-3B) are listed by the portal but could not be opened.
+- **6.2** The e-invoice work's `J` writer is reused; formula prefixes are refused in every text field.
+- **6.3** `returns/export/{gstr1,gstr3b,offline}.rs`, `GET reads/tax/return-export?registration_id&form&period_start&period_months&version&format=json|csv|worksheet`. A refused file answers with every reason (`not_ready`, `exceptions`, `file_refusals`) and no content. Rounding is accepted by its digest (`rounding_accepted`).
+- **6.4** Property 11 with the source scan, exact GSTR-3B text, the gate condition by condition (unit); acceptance and staleness on real documents (DB).
+- **6.5** Web: not done here.
+
+Written differently from the design, or left to the portal, for an accountant to look at:
+
+- A GSTR-3B row whose credit notes exceed its sales is not written: the file is refused and the row is entered on the portal.
+- 4(C) is the sum of the rounded rows above it, so the table adds up; a difference from the exact net is listed with the rounding.
+- Services without a unit code are reported under `OTH` in the HSN summary. No official page was found that names another code for them.
+- Table 5 of GSTR-3B (inward supplies without tax), interest and late fee are not in the file.
+- Exports carry no shipping bill; the return warns about it.
+- The offline tool's CSV files cover one month and only the tables the working papers' exporter supports.

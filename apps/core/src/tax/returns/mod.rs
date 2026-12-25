@@ -11,6 +11,7 @@
 pub mod books;
 pub mod calendar;
 pub mod classify;
+pub mod export;
 pub mod gstr2b;
 pub mod liability;
 pub mod preferences;
