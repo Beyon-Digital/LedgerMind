@@ -6,6 +6,7 @@
 import { apiFetch, requestJson } from "./http";
 import type { CallOptions } from "./http";
 import type { MoneyString } from "./finance-v2";
+import type { NeedItem } from "./needs-you";
 
 export type FirmRole = "PARTNER" | "MANAGER" | "STAFF";
 
@@ -31,7 +32,8 @@ export interface Firm {
   id: string;
   name: string;
   firm_role: FirmRole;
-  /** How many workspaces the firm is attached to. */
+  /** How many of the firm's clients the caller can see: every attached
+   * workspace for a partner or manager, the assigned ones for staff. */
   clients: number;
 }
 
@@ -42,17 +44,46 @@ export interface FirmMembership {
   firm_role: FirmRole;
 }
 
-/** What the firm sees of a client without opening its books: counts, states
- * and totals only. Totals are exact four-decimal text. */
-export interface FirmClientSummary {
-  needs_you: number;
-  bank_lines_to_review: number;
+/** Overdue receivables and payables in one currency. Totals are exact
+ * four-decimal text and are never converted to another currency. */
+export interface FirmClientCurrencyTotals {
+  currency: string;
   receivables_overdue_count: number;
   receivables_overdue_total: MoneyString;
   payables_overdue_count: number;
   payables_overdue_total: MoneyString;
+}
+
+/** How far a client's books are closed: `OPEN` when no period is closed, or
+ * `CLOSED_TO:<YYYY-MM-DD>` with the last closed day. */
+export type FirmCloseState = "OPEN" | `CLOSED_TO:${string}`;
+
+/** What the firm sees of a client without opening its books: counts, states
+ * and totals only. Totals are exact four-decimal text. */
+export interface FirmClientSummary {
+  /** What waits for a person in the workspace, whoever that is. */
+  needs_you: number;
+  bank_lines_to_review: number;
+  /** Overdue receivables in every currency. */
+  receivables_overdue_count: number;
+  /** What is still owed on them in `currency` only; see `by_currency`. */
+  receivables_overdue_total: MoneyString;
+  /** Overdue payables in every currency. */
+  payables_overdue_count: number;
+  /** What is still to pay on them in `currency` only; see `by_currency`. */
+  payables_overdue_total: MoneyString;
+  /** The workspace's functional currency. */
   currency: string | null;
+  /** Overdue totals per currency that has any, the functional currency first.
+   * The server always sends it; optional for summaries built before it did. */
+  by_currency?: FirmClientCurrencyTotals[];
+  /** `OPEN` or `CLOSED_TO:<YYYY-MM-DD>` (`FirmCloseState`). */
   close_state: string | null;
+  /** When the next return is due, `YYYY-MM-DD`. `null` until the workspace has
+   * a filing calendar. */
+  next_filing_date?: string | null;
+  /** When a person last changed the books. */
+  last_activity_at?: string | null;
   refreshed_at: string;
 }
 
@@ -126,6 +157,34 @@ export interface WorkspaceFirm {
   people: number;
 }
 
+/** One thing that waits for the caller in a client workspace: the workspace's
+ * own Needs you item, with the workspace it belongs to. Open it by switching
+ * to `workspace.tenant_id` and following the item as Needs you does. */
+export interface FirmInboxItem extends NeedItem {
+  workspace: { tenant_id: string; name: string };
+}
+
+/** One page of the inbox across a firm's clients, newest first. */
+export interface FirmInboxPage {
+  items: FirmInboxItem[];
+  /** Pass it back as `cursor` for the next page; `null` on the last one. */
+  next_cursor: string | null;
+  /** Everything that waits in the clients that were read, not only this page. */
+  count: number;
+}
+
+/** Why a link route refused (`ApiError.code`, always with status 403), so a
+ * screen can say which thing went wrong. */
+export const FIRM_REFUSALS = {
+  /** The link is unknown, already used, expired or withdrawn. */
+  linkNotUsable: "FIRM_LINK_NOT_USABLE",
+  /** The link works but is the other kind: a client link opened where a
+   * person joins a firm, or a member link where a workspace attaches one. */
+  linkWrongKind: "FIRM_LINK_WRONG_KIND",
+  /** The caller does not own the workspace they chose. */
+  notWorkspaceOwner: "NOT_WORKSPACE_OWNER",
+} as const;
+
 const ROOT = "/api/v2/firm";
 const seg = encodeURIComponent;
 const firmPath = (firm: string): string => `${ROOT}/firms/${seg(firm)}`;
@@ -191,6 +250,26 @@ export const firmApi = {
   /** The workspace's owner, or a partner of the firm. */
   endClient: (firm: string, tenant: string, options: CallOptions = {}) =>
     send(clientPath(firm, tenant), json("DELETE"), options),
+
+  /** What waits for the caller across the firm's clients they can open: every
+   * client they hold a membership in for a partner or manager, the assigned
+   * ones for staff. A client the caller cannot open contributes nothing.
+   * `limit` is 1 to 100 (50 when left out). */
+  inbox: (
+    firm: string,
+    page: { limit?: number; cursor?: string | null } = {},
+    options: CallOptions = {},
+  ) => {
+    const query = new URLSearchParams();
+    if (page.limit !== undefined) query.set("limit", String(page.limit));
+    if (page.cursor) query.set("cursor", page.cursor);
+    const suffix = query.toString();
+    return requestJson<FirmInboxPage>(
+      `${firmPath(firm)}/inbox${suffix ? `?${suffix}` : ""}`,
+      {},
+      options,
+    );
+  },
 
   /** Who from the firm is on a client. Partners and managers only. */
   assignments: async (
@@ -265,10 +344,22 @@ export const firmApi = {
       json("POST", input),
       options,
     ),
+  /** The links that can still be used, newest first: not used, not withdrawn,
+   * not expired. Partners and managers only. A link's token is never listed;
+   * it is given once, by `createLink`. */
+  links: async (firm: string, options: CallOptions = {}): Promise<FirmLink[]> =>
+    (
+      await requestJson<{ links: FirmLink[] }>(
+        `${firmPath(firm)}/links`,
+        {},
+        options,
+      )
+    ).links,
   revokeLink: (firm: string, link: string, options: CallOptions = {}) =>
     send(`${firmPath(firm)}/links/${seg(link)}`, json("DELETE"), options),
 
-  /** Join the firm behind a MEMBER link. */
+  /** Join the firm behind a MEMBER link. Refused with
+   * `FIRM_REFUSALS.linkNotUsable` or `.linkWrongKind`. */
   acceptMemberLink: (token: string, options: CallOptions = {}) =>
     requestJson<FirmMembership>(
       `${ROOT}/member-links/${seg(token)}/accept`,
@@ -282,7 +373,9 @@ export const firmApi = {
       {},
       options,
     ),
-  /** Attach the firm behind a CLIENT link to a workspace the caller owns. */
+  /** Attach the firm behind a CLIENT link to a workspace the caller owns.
+   * Refused with `FIRM_REFUSALS.notWorkspaceOwner`, `.linkNotUsable` or
+   * `.linkWrongKind`. */
   acceptClientLink: (
     token: string,
     input: { tenant_id: string; highest_role: string },

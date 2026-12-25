@@ -3,7 +3,7 @@
 //! two routes a workspace's owner uses name the workspace in the path.
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
@@ -11,6 +11,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -40,12 +41,16 @@ pub fn router() -> Router<AppState> {
             "/api/v2/firm/firms/{firm}/clients/{tenant}/assignments/{user}",
             put(assign).delete(unassign),
         )
+        .route("/api/v2/firm/firms/{firm}/inbox", get(inbox))
         .route("/api/v2/firm/firms/{firm}/members", get(list_members))
         .route(
             "/api/v2/firm/firms/{firm}/members/{user}",
             delete(remove_member).patch(change_member_role),
         )
-        .route("/api/v2/firm/firms/{firm}/links", post(create_link))
+        .route(
+            "/api/v2/firm/firms/{firm}/links",
+            get(list_links).post(create_link),
+        )
         .route(
             "/api/v2/firm/firms/{firm}/links/{link}",
             delete(revoke_link),
@@ -143,6 +148,36 @@ async fn list_clients(
         super::clients(&registry, firm, me)
             .await
             .map(|clients| json!({ "clients": clients })),
+    )
+}
+
+/// `GET /api/v2/firm/firms/{firm}/inbox?limit=&cursor=`: what waits for the
+/// caller across the firm's clients they can open, newest first. Answers
+/// `{items, next_cursor, count}`; each item is a `workflow/needs_you` item
+/// with the `workspace` it belongs to.
+async fn inbox(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(firm): Path<Uuid>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let (me, _, registry) = caller!(state, headers);
+    let limit = match query.get("limit").map(|raw| raw.parse::<usize>()) {
+        None => super::inbox::DEFAULT_PAGE,
+        Some(Ok(limit)) if (1..=super::inbox::MAX_PAGE).contains(&limit) => limit,
+        Some(_) => return error(WorkspaceError::Invalid("limit must be 1 to 100")),
+    };
+    let cursor = match query
+        .get("cursor")
+        .map(|raw| super::inbox::Cursor::parse(raw.as_str()))
+    {
+        None => None,
+        Some(Some(cursor)) => Some(cursor),
+        Some(None) => return error(WorkspaceError::Invalid("cursor is malformed")),
+    };
+    answer(
+        StatusCode::OK,
+        super::inbox::inbox(&registry, firm, me, limit, cursor.as_ref()).await,
     )
 }
 
@@ -303,6 +338,22 @@ async fn create_link(
             .await
             // The token is returned once, here, and never again.
             .map(|created| json!({ "link": created.link, "token": created.token })),
+    )
+}
+
+/// The links that can still be used. The token of a link is given once, when
+/// it is created, and is not in this list.
+async fn list_links(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(firm): Path<Uuid>,
+) -> Response {
+    let (me, _, registry) = caller!(state, headers);
+    answer(
+        StatusCode::OK,
+        super::links(&registry, firm, me)
+            .await
+            .map(|links| json!({ "links": links })),
     )
 }
 

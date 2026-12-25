@@ -17,6 +17,8 @@
 //! model.
 
 pub mod http;
+pub mod inbox;
+pub mod summary;
 
 use aes_gcm::aead::{rand_core::RngCore, OsRng};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -43,6 +45,40 @@ pub const CLIENT_ROLES: &[&str] = &[
     "CA_PARTNER",
 ];
 const TOKEN_PREFIX: &str = "lmf_";
+
+/// Refusal codes of the link routes (403, `error.code`), so a screen can say
+/// which thing went wrong. Documented in the spec's design.md.
+pub mod refusal {
+    use super::FirmError;
+
+    /// The link cannot be used: it is unknown, already used, expired or
+    /// withdrawn, or its firm is closed. One code for all of them.
+    pub const LINK_NOT_USABLE: &str = "FIRM_LINK_NOT_USABLE";
+    /// The link works, but it is the other kind: a client link where a person
+    /// joins a firm, or a member link where a workspace attaches one.
+    pub const LINK_WRONG_KIND: &str = "FIRM_LINK_WRONG_KIND";
+    /// The caller does not own the workspace they named (or it does not exist).
+    pub const NOT_WORKSPACE_OWNER: &str = "NOT_WORKSPACE_OWNER";
+
+    pub(super) fn link_not_usable() -> FirmError {
+        FirmError::Refused {
+            code: LINK_NOT_USABLE,
+            message: "This link can no longer be used",
+        }
+    }
+    pub(super) fn link_wrong_kind() -> FirmError {
+        FirmError::Refused {
+            code: LINK_WRONG_KIND,
+            message: "This link is for something else",
+        }
+    }
+    pub(super) fn not_workspace_owner() -> FirmError {
+        FirmError::Refused {
+            code: NOT_WORKSPACE_OWNER,
+            message: "Only the workspace's owner can do this",
+        }
+    }
+}
 const DEFAULT_TTL_HOURS: i64 = 72;
 const MAX_TTL_HOURS: i64 = 168;
 const MAX_OPEN_LINKS: i64 = 50;
@@ -243,13 +279,20 @@ pub async fn create_firm(
     Ok(json!({ "id": id.to_string(), "name": name, "firm_role": "PARTNER" }))
 }
 
-/// The firms a person is in, with their role and how many clients each has.
+/// The firms a person is in, with their role and how many clients of each
+/// they can see: every attached client for a PARTNER or MANAGER, the ones
+/// they are assigned to for STAFF (the rows [`clients`] lists for them).
 pub async fn firms_for(registry: &DbRegistry, user: Uuid) -> Result<Vec<Value>, FirmError> {
     rows_json(
         &registry.catalog,
         "SELECT f.id::text AS id, f.name, m.firm_role, \
                 (SELECT count(*) FROM global_catalog.firm_clients c \
-                  WHERE c.firm_id = f.id AND c.status = 'ACTIVE')::int AS clients \
+                  WHERE c.firm_id = f.id AND c.status = 'ACTIVE' \
+                    AND (m.firm_role <> 'STAFF' \
+                         OR EXISTS (SELECT 1 FROM global_catalog.tenant_assignments ta \
+                                     WHERE ta.tenant_id = c.tenant_id \
+                                       AND ta.user_id = m.user_id \
+                                       AND ta.firm_id = c.firm_id)))::int AS clients \
          FROM global_catalog.firm_members m \
          JOIN global_catalog.firms f ON f.id = m.firm_id \
          WHERE m.user_id = $1 AND m.status = 'ACTIVE' AND f.status = 'ACTIVE' \
@@ -352,6 +395,26 @@ pub async fn create_link(
     Ok(CreatedLink { link, token })
 }
 
+/// The firm's links that can still be used (not used, not withdrawn, not
+/// expired), newest first, for a PARTNER or MANAGER. Never the token: only
+/// its hash was ever stored.
+pub async fn links(
+    registry: &DbRegistry,
+    firm_id: Uuid,
+    viewer: Uuid,
+) -> Result<Vec<Value>, FirmError> {
+    require_role(&registry.catalog, firm_id, viewer, &["PARTNER", "MANAGER"]).await?;
+    rows_json(
+        &registry.catalog,
+        "SELECT id::text AS id, kind, firm_role, note, created_at, expires_at \
+         FROM global_catalog.firm_links \
+         WHERE firm_id = $1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > NOW() \
+         ORDER BY created_at DESC, id",
+        vec![firm_id.into()],
+    )
+    .await
+}
+
 /// Withdraw a link that has not been used.
 pub async fn revoke_link(
     registry: &DbRegistry,
@@ -385,8 +448,11 @@ pub async fn revoke_link(
     Ok(())
 }
 
-/// A link that can still be used: its id, firm and stored role. A spent,
-/// revoked, expired or unknown token is `Forbidden`, all alike to the caller.
+/// A link of `kind` that can still be used: its id, firm and stored role.
+///
+/// A token that is unknown, spent, withdrawn or expired, or whose firm is
+/// closed, is refused as [`refusal::LINK_NOT_USABLE`], all alike. A link that
+/// would work but is of the other kind is [`refusal::LINK_WRONG_KIND`].
 async fn usable_link(
     tx: &DatabaseTransaction,
     raw_token: &str,
@@ -394,18 +460,21 @@ async fn usable_link(
 ) -> Result<(Uuid, Uuid, Option<String>, Option<String>), FirmError> {
     let row = tx
         .query_one(sql(
-            "SELECT l.id, l.firm_id, l.firm_role, l.note, \
+            "SELECT l.id, l.firm_id, l.kind, l.firm_role, l.note, \
                     (l.expires_at <= NOW() OR l.used_at IS NOT NULL OR l.revoked_at IS NOT NULL \
                      OR f.status <> 'ACTIVE') AS dead \
              FROM global_catalog.firm_links l \
              JOIN global_catalog.firms f ON f.id = l.firm_id \
-             WHERE l.token_hash = $1 AND l.kind = $2 FOR UPDATE OF l",
-            vec![token_hash(raw_token).into(), kind.into()],
+             WHERE l.token_hash = $1 FOR UPDATE OF l",
+            vec![token_hash(raw_token).into()],
         ))
         .await?
-        .ok_or(FirmError::Forbidden)?;
+        .ok_or_else(refusal::link_not_usable)?;
     if row.try_get::<bool>("", "dead")? {
-        return Err(FirmError::Forbidden);
+        return Err(refusal::link_not_usable());
+    }
+    if row.try_get::<String>("", "kind")? != kind {
+        return Err(refusal::link_wrong_kind());
     }
     Ok((
         row.try_get("", "id")?,
@@ -693,7 +762,9 @@ async fn insert_attachment(
 }
 
 /// Attach the firm behind a CLIENT link to a workspace the caller owns,
-/// choosing the highest role the firm's people may hold there.
+/// choosing the highest role the firm's people may hold there. A caller who
+/// does not own the workspace is refused as [`refusal::NOT_WORKSPACE_OWNER`],
+/// and a link that cannot be used with one of the link codes in [`refusal`].
 pub async fn attach_with_link(
     registry: &DbRegistry,
     owner: Uuid,
@@ -704,7 +775,7 @@ pub async fn attach_with_link(
     check_client_role(highest_role)?;
     let tx = registry.catalog.begin().await?;
     if !owns_workspace(&tx, tenant_id, owner).await? {
-        return Err(FirmError::Forbidden);
+        return Err(refusal::not_workspace_owner());
     }
     let (link_id, firm_id, _, _) = usable_link(&tx, raw_token, "CLIENT").await?;
     insert_attachment(&tx, firm_id, tenant_id, owner, highest_role).await?;
@@ -1070,7 +1141,8 @@ pub async fn unassign(
 /// The firm's clients as the caller may see them: every attached client for a
 /// PARTNER or MANAGER, the clients they are assigned to for STAFF. Each row
 /// has the caller's own workspace role there (if any), who from the firm is on
-/// it, and the worker's summary: counts, dates, states and totals only.
+/// it, and the worker's summary ([`summary`]): counts, dates, states and
+/// totals only, `null` until the worker has read the workspace once.
 pub async fn clients(
     registry: &DbRegistry,
     firm_id: Uuid,
@@ -1078,24 +1150,13 @@ pub async fn clients(
 ) -> Result<Vec<Value>, FirmError> {
     let role = firm_role(&registry.catalog, firm_id, viewer).await?;
     let all = role != "STAFF";
-    rows_json(
+    let mut clients = rows_json(
         &registry.catalog,
         "SELECT c.tenant_id::text AS tenant_id, t.name, c.highest_role, c.attached_at, \
                 (SELECT ta.assigned_role::text FROM global_catalog.tenant_assignments ta \
                   WHERE ta.tenant_id = c.tenant_id AND ta.user_id = $2) AS your_role, \
                 (SELECT count(*) FROM global_catalog.tenant_assignments ta \
-                  WHERE ta.tenant_id = c.tenant_id AND ta.firm_id = c.firm_id)::int AS people, \
-                (SELECT to_jsonb(s) - 'tenant_id' FROM ( \
-                    SELECT s.tenant_id, s.needs_you, s.bank_lines_to_review, \
-                           s.receivables_overdue_count, \
-                           to_char(s.receivables_overdue_total, 'FM999999999999999999999990.0000') \
-                             AS receivables_overdue_total, \
-                           s.payables_overdue_count, \
-                           to_char(s.payables_overdue_total, 'FM999999999999999999999990.0000') \
-                             AS payables_overdue_total, \
-                           s.currency, s.close_state, s.refreshed_at \
-                    FROM global_catalog.firm_client_summary s \
-                    WHERE s.tenant_id = c.tenant_id) s) AS summary \
+                  WHERE ta.tenant_id = c.tenant_id AND ta.firm_id = c.firm_id)::int AS people \
          FROM global_catalog.firm_clients c \
          JOIN global_catalog.tenants t ON t.id = c.tenant_id \
          WHERE c.firm_id = $1 AND c.status = 'ACTIVE' \
@@ -1105,7 +1166,17 @@ pub async fn clients(
          ORDER BY t.name, c.tenant_id",
         vec![firm_id.into(), viewer.into(), all.into()],
     )
-    .await
+    .await?;
+    // Only the rows the caller may see are given a summary.
+    let mut summaries = summary::for_firm(&registry.catalog, firm_id).await?;
+    for client in &mut clients {
+        let found = client["tenant_id"]
+            .as_str()
+            .and_then(|tenant| summaries.remove(tenant))
+            .unwrap_or(Value::Null);
+        client["summary"] = found;
+    }
+    Ok(clients)
 }
 
 /// Who from the firm is on one client, for a PARTNER or MANAGER.
@@ -1151,6 +1222,36 @@ mod tests {
         assert!(!role_within("DATA_ENTRY", "EXTERNAL_AUDITOR"));
         assert!(!role_within("CA_PARTNER", "EXTERNAL_AUDITOR"));
         assert!(!role_within("FINANCE_MANAGER", "DATA_ENTRY"));
+    }
+
+    /// The whole table, written out: a row is the highest role a client set,
+    /// a column the role being assigned. `packages/api-client/src/firm.ts`
+    /// (`WITHIN`) offers exactly these, so a change here must change it too.
+    #[test]
+    fn the_ceiling_table_is_what_the_clients_offer() {
+        // Columns: FINANCE_MANAGER, DATA_ENTRY, EXTERNAL_AUDITOR, CA_PARTNER.
+        let table: [(&str, [bool; 4]); 4] = [
+            ("FINANCE_MANAGER", [true, true, true, true]),
+            ("DATA_ENTRY", [false, true, false, false]),
+            ("EXTERNAL_AUDITOR", [false, false, true, false]),
+            ("CA_PARTNER", [false, false, true, true]),
+        ];
+        let columns = [
+            "FINANCE_MANAGER",
+            "DATA_ENTRY",
+            "EXTERNAL_AUDITOR",
+            "CA_PARTNER",
+        ];
+        assert_eq!(CLIENT_ROLES, &columns[..]);
+        for (highest, row) in table {
+            for (role, allowed) in columns.iter().zip(row) {
+                assert_eq!(
+                    role_within(role, highest),
+                    allowed,
+                    "{role} under a {highest} ceiling"
+                );
+            }
+        }
     }
 
     proptest! {

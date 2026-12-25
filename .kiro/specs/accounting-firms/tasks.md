@@ -9,8 +9,8 @@
 - [x] 3. Firms and people: create, member links, roles, removal (1.x)
 - [x] 4. Clients: client links, attach, create for a firm, ceiling change, end (2.x)
 - [x] 5. Assignments with the ceiling rule (3.x); Property 1, Property 2
-- [ ] 6. Client list (done, with Property 3) and summary lane (open) (4.1 to 4.4, 4.6)
-- [ ] 7. Cross-client inbox (4.5); Property 4
+- [x] 6. Client list (Property 3) and summary lane (Property 5) (4.1 to 4.4, 4.6)
+- [ ] 7. Cross-client inbox (4.5); Property 4 (written; not yet compiled or run, see the log)
 - [ ] 8. Web: Clients, team, attach page, join page, Settings card and switcher search are done; the cross-client inbox waits on task 7 (6.x)
 - [ ] 9. Mobile: Clients, Join a firm and switcher search are done; the cross-client inbox waits on task 7 (6.x)
 - [ ] 10. Verification: core and container suites, clippy, web and mobile checks, walkthrough at 375 and 1280 px in both themes
@@ -36,3 +36,25 @@
   (`GET /firms/{firm}/links`), separate refusal codes for a dead client link and
   a workspace the caller does not own, defined `close_state` values, and a
   summary that carries more than one currency.
+- 2026-12-25: task 6, the summary lane: `firms::summary`, the `firms.client_summary` lane in
+  `finance/jobs/compose.rs`, catalog revision `m20261225_000027` (two columns, a check on
+  `close_state`, `firm_client_summary_currencies`), `by_currency` on the client list, and the
+  `close_state` values (`OPEN`, `CLOSED_TO:<YYYY-MM-DD>`) in design.md. Property 5 was added
+  to requirements.md for it. Run on the summary commit's code against Postgres 16
+  (`max_locks_per_transaction=2048`): `cargo test --test accounting_firms_db`, 5 passed
+  (the worked example, the summary example, Properties 2, 3 and 5); and
+  `cargo clippy --all-targets -- -D warnings`, clean. Not run: `cargo test --lib firms` (the
+  unit tests of `close_state`), the container suite.
+- 2026-12-25: task 7 and the gaps the screens reported are written and committed but NOT
+  verified: the owner moved Rust builds to CI while the first full clippy run was still going.
+  Written: `firms::inbox` and `GET /api/v2/firm/firms/{firm}/inbox` (Property 4 in
+  `tests/support/accounting_firms_inbox_cases.rs`), `GET …/links`, the refusal codes
+  `FIRM_LINK_NOT_USABLE`, `FIRM_LINK_WRONG_KIND` and `NOT_WORKSPACE_OWNER`, the visible
+  `clients` count, the written-out `role_within` table, and the HTTP tests
+  (`tests/support/accounting_firms_http_cases.rs`). What is known: one clippy pass over the
+  library with all of it reported a single error (the inbox read was not `Send`), which was
+  then rewritten; nothing after that rewrite has been compiled, and none of the new tests has
+  been compiled or run. `cargo fmt --check` and `scripts/gen-copilot-reads.py --check` pass.
+  The `packages/api-client` changes (`firmApi.inbox`, `firmApi.links`, `FIRM_REFUSALS`, the
+  summary types) pass Prettier; `tsc`, vitest and ESLint were not run in this worktree.
+  Tasks 7 and 10 stay open until CI has run them.

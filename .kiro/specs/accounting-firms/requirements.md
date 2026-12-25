@@ -32,7 +32,7 @@ Words: a **firm** is an accounting practice. A **client** is a cloud workspace t
 ## 4. Seeing clients
 
 4.1 A firm member SHALL be able to list the firm's clients: PARTNER and MANAGER see every attached client, STAFF see the clients they are assigned to.
-4.2 For each client the list SHALL show its name, the caller's workspace role if any, and a summary: items needing a person, bank lines awaiting review, overdue receivables and payables (count and total with currency), close state, and when the summary was taken.
+4.2 For each client the list SHALL show its name, the caller's workspace role if any, and a summary: items needing a person, bank lines awaiting review, overdue receivables and payables (count and total with currency, and the total of each currency when there are several, never converted), close state, the next filing date when the workspace has one, the last activity, and when the summary was taken.
 4.3 The summary SHALL hold counts, dates, states and totals only: no names, document numbers or contents of the client's records.
 4.4 The summary SHALL be refreshed by the worker for attached workspaces and SHALL be removed when no firm is attached.
 4.5 A firm member SHALL be able to read one inbox of items needing a person across the clients they hold a membership in. Each item SHALL name its client, and opening it SHALL switch to that workspace.
@@ -60,4 +60,5 @@ Firm credit pools and billing (platform-operations spec); firm templates for new
 - **Property 1 (ceiling):** for any workspace role and any highest role, an assignment succeeds exactly when the role's capability set is contained in the highest role's. Validates 3.2, 3.5.
 - **Property 2 (ending is exact):** for any mix of direct and firm memberships in a workspace, after the attachment ends the memberships left are exactly the direct ones and those of other firms. Validates 1.4, 2.5.
 - **Property 3 (visibility):** for any firm, members, attachments and assignments, a caller's client list is every attached client for a PARTNER or MANAGER, the assigned clients for STAFF, and nothing for anyone else. Validates 4.1, 4.6.
-- **Property 4 (inbox scope):** for any set of memberships, the cross-client inbox returns items only from workspaces where the caller holds an active membership at read time. Validates 3.6, 4.5.
+- **Property 4 (inbox scope):** for any set of memberships, the cross-client inbox returns items only from workspaces where the caller holds an active membership at read time (and the firm is attached and the caller may see the client), each item once and naming its workspace, whatever the page size. Validates 3.6, 4.5.
+- **Property 5 (summary is exact):** for any open items in any currencies, things waiting, bank lines and period states in a workspace, the stored summary's counts equal the rows that qualify, each currency's total is the exact sum of what is still open on its overdue items, the single-currency totals are the functional currency's own, and the summary carries no other field. Validates 4.2, 4.3, 4.4.

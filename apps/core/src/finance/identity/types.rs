@@ -125,6 +125,7 @@ impl From<crate::workspaces::WorkspaceError> for IdentityError {
             W::Invalid(d) => Self::new(IdentityErrorCode::InvalidRequest, d),
             W::Conflict(d) => Self::new(IdentityErrorCode::RetryableConflict, d),
             W::Forbidden => Self::forbidden("identity binding rejected"),
+            W::Refused { message, .. } => Self::forbidden(message),
             W::NotFound => Self::not_found("workspace identity not found"),
             W::Storage => Self::dependency("workspace storage unavailable"),
         }

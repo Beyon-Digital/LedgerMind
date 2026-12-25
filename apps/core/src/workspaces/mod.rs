@@ -27,6 +27,13 @@ pub enum WorkspaceError {
     Conflict(&'static str),
     #[error("Workspace access denied")]
     Forbidden,
+    /// A refusal the caller must be able to tell from the others: answered
+    /// 403 with its own stable code and words.
+    #[error("{message}")]
+    Refused {
+        code: &'static str,
+        message: &'static str,
+    },
     #[error("Workspace not found")]
     NotFound,
     #[error("Workspace storage is temporarily unavailable")]

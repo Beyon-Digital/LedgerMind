@@ -4,6 +4,7 @@ import { configureClientEnvironment, resetClientEnvironment } from "./env";
 import { ApiError } from "./errors";
 import {
   FIRM_CLIENT_ROLES,
+  FIRM_REFUSALS,
   CLIENT_STATUS_LABELS,
   assignableRoles,
   clientStatuses,
@@ -20,6 +21,8 @@ interface Sent {
 }
 
 let sent: Sent[];
+/** The query string of each call, in order (`sent` keeps the path only). */
+let queries: string[];
 let answers: Response[];
 
 function reply(data: unknown, status = 200): Response {
@@ -33,6 +36,7 @@ const empty = (): Response => new Response(null, { status: 204 });
 
 beforeEach(() => {
   sent = [];
+  queries = [];
   answers = [];
   configureClientEnvironment({
     apiBaseUrl: "https://ledger.example",
@@ -45,6 +49,7 @@ beforeEach(() => {
           path: new URL(String(input)).pathname,
           body: typeof init.body === "string" ? JSON.parse(init.body) : null,
         });
+        queries.push(new URL(String(input)).search);
         return answers.shift() ?? reply({});
       },
     ) as typeof fetch,
@@ -267,6 +272,54 @@ describe("firmApi", () => {
     ]);
   });
 
+  it("lists the links that can still be used, without a token", async () => {
+    const link = {
+      id: "l1",
+      kind: "CLIENT",
+      firm_role: null,
+      note: null,
+      created_at: "2026-12-25T00:00:00Z",
+      expires_at: "2026-12-28T00:00:00Z",
+    };
+    answers = [reply({ links: [link] })];
+    expect(await firmApi.links("f1")).toEqual([link]);
+    expect(sent[0]).toEqual({
+      method: "GET",
+      path: "/api/v2/firm/firms/f1/links",
+      body: null,
+    });
+  });
+
+  it("tells a dead link, a link of the other kind and a workspace that is not the caller's apart", async () => {
+    const refused = (code: string, message: string): Response =>
+      reply({ error: { code, message } }, 403);
+    answers = [
+      refused(FIRM_REFUSALS.linkNotUsable, "This link can no longer be used"),
+      refused(FIRM_REFUSALS.linkWrongKind, "This link is for something else"),
+      refused(
+        FIRM_REFUSALS.notWorkspaceOwner,
+        "Only the workspace's owner can do this",
+      ),
+    ];
+    const attach = { tenant_id: "t1", highest_role: "CA_PARTNER" };
+    const codes: (string | undefined)[] = [];
+    for (const call of [
+      () => firmApi.acceptMemberLink("lmf_used"),
+      () => firmApi.acceptMemberLink("lmf_client"),
+      () => firmApi.acceptClientLink("lmf_c", attach),
+    ]) {
+      const error = await call().catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(403);
+      codes.push((error as ApiError).code);
+    }
+    expect(codes).toEqual([
+      "FIRM_LINK_NOT_USABLE",
+      "FIRM_LINK_WRONG_KIND",
+      "NOT_WORKSPACE_OWNER",
+    ]);
+  });
+
   it("accepts links and keeps the token in the path, encoded", async () => {
     answers = [
       reply({ id: "f1", name: "Rao & Co", firm_role: "STAFF" }),
@@ -295,6 +348,49 @@ describe("firmApi", () => {
         body: { tenant_id: "t1", highest_role: "CA_PARTNER" },
       },
     ]);
+  });
+
+  it("reads the inbox across clients a page at a time", async () => {
+    const item = {
+      key: "work_item:w1",
+      kind: "work_item",
+      id: "w1",
+      title: "Look at this",
+      detail: null,
+      who: "Raised automatically",
+      created_at: "2026-12-25T06:00:00+00:00",
+      expires_at: null,
+      amount: null,
+      currency: null,
+      readable: null,
+      rule: null,
+      waiting_reason: { code: "work_item", words: "A person needs to look" },
+      decide: { kind: "open_record", href_kind: "work_item", id: "w1" },
+      open: { href_kind: "work_item", id: "w1" },
+      record: null,
+      workspace: { tenant_id: "t1", name: "Acme" },
+    };
+    answers = [
+      reply({ items: [item], next_cursor: "next page", count: 2 }),
+      reply({ items: [], next_cursor: null, count: 2 }),
+    ];
+    const first = await firmApi.inbox("f1");
+    expect(first.items[0]?.workspace).toEqual({
+      tenant_id: "t1",
+      name: "Acme",
+    });
+    expect(first.count).toBe(2);
+    const second = await firmApi.inbox("f1", {
+      limit: 25,
+      cursor: first.next_cursor,
+    });
+    expect(second.next_cursor).toBeNull();
+    expect(sent).toEqual([
+      { method: "GET", path: "/api/v2/firm/firms/f1/inbox", body: null },
+      { method: "GET", path: "/api/v2/firm/firms/f1/inbox", body: null },
+    ]);
+    // No query when nothing is asked for; the cursor is sent encoded.
+    expect(queries).toEqual(["", "?limit=25&cursor=next+page"]);
   });
 
   it("reads the firms attached to a workspace", async () => {
