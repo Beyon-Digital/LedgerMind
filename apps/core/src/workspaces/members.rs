@@ -135,8 +135,9 @@ pub(crate) struct Grant {
     pub scopes: Vec<String>,
     pub custom_role_id: Option<Uuid>,
     pub name: String,
-    /// What a custom role gives; empty for a built-in one.
+    /// What a custom role gives and the scopes it adds; empty for a built-in one.
     pub capabilities: Vec<String>,
+    pub extra_scopes: Vec<String>,
 }
 
 impl Access {
@@ -157,6 +158,7 @@ impl Access {
                     custom_role_id: None,
                     name: role.clone(),
                     capabilities: Vec::new(),
+                    extra_scopes: Vec::new(),
                 })
             }
             Access::Custom(id) => {
@@ -168,6 +170,7 @@ impl Access {
                     custom_role_id: Some(role.id),
                     name: role.name,
                     capabilities: role.capabilities,
+                    extra_scopes: role.extra_scopes,
                 })
             }
         }
@@ -673,10 +676,7 @@ pub async fn change_access(
     let grant = access.grant(&tx, tenant_id, actor_scopes).await?;
     let (user, current_role) =
         locked_member(&tx, entity_id, membership_id, expected_version).await?;
-    if grant.custom_role_id.is_some() {
-        crate::firms::ensure_within_ceiling(&tx, tenant_id, membership_id, &grant.capabilities)
-            .await?;
-    }
+    crate::firms::ensure_within_ceiling(&tx, tenant_id, membership_id, &grant).await?;
     if current_role == "COMPANY_OWNER" && grant.role != "COMPANY_OWNER" {
         ensure_other_owner(&tx, entity_id, membership_id).await?;
     }

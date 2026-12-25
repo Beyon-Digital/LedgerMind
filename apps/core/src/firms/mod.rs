@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 use crate::db::DbRegistry;
 use crate::finance::authorization::roles::{capabilities_for, BASE_OF_CHOSEN};
-use crate::workspaces::members::default_scopes;
+use crate::workspaces::members::{self as workspace_members, default_scopes, Grant};
 use crate::workspaces::{bind_profile, sql, token_hash, WorkspaceError};
 
 /// Firm errors are workspace errors: the same five outcomes, the same HTTP
@@ -98,26 +98,38 @@ pub fn role_within(role: &str, highest: &str) -> bool {
         .all(|capability| allowed.contains(capability))
 }
 
-/// [`role_within`] for a role the workspace defined: every capability it gives
-/// is among those of the firm's highest role.
-pub fn capabilities_within(capabilities: &[String], highest: &str) -> bool {
+/// [`role_within`] for a role the workspace defined: every capability it gives,
+/// and every scope it adds by name (tax work and Copilot have no capability), is
+/// among those of the firm's highest role.
+pub fn custom_within(capabilities: &[String], extra_scopes: &[String], highest: &str) -> bool {
     if !CLIENT_ROLES.contains(&highest) {
         return false;
     }
-    let allowed = capabilities_for(highest, &default_scopes(highest));
+    let scopes = default_scopes(highest);
+    let allowed = capabilities_for(highest, &scopes);
     capabilities.iter().all(|c| allowed.contains(c))
+        && extra_scopes.iter().all(|s| scopes.contains(s))
+}
+
+/// Whether what a member is given fits under a firm's highest role.
+fn grant_within(grant: &Grant, highest: &str) -> bool {
+    if grant.custom_role_id.is_some() {
+        return custom_within(&grant.capabilities, &grant.extra_scopes, highest);
+    }
+    let allowed = default_scopes(highest);
+    role_within(&grant.role, highest) && grant.scopes.iter().all(|s| allowed.contains(s))
 }
 
 const ABOVE_CEILING: FirmError =
     FirmError::Conflict("this role can do more than the firm's highest role allows");
 
-/// Refuse a custom role for a member who is here through a firm, when it can do
-/// more than that firm may. Anybody else passes.
+/// Refuse access for a member who is here through a firm, when it can do more
+/// than that firm may. Anybody else passes.
 pub(crate) async fn ensure_within_ceiling(
     tx: &DatabaseTransaction,
     tenant_id: Uuid,
     membership_id: Uuid,
-    capabilities: &[String],
+    grant: &Grant,
 ) -> Result<(), FirmError> {
     let highest = tx
         .query_one(sql(
@@ -132,7 +144,7 @@ pub(crate) async fn ensure_within_ceiling(
         return Ok(());
     };
     let highest: String = row.try_get("", "highest_role")?;
-    if capabilities_within(capabilities, &highest) {
+    if grant_within(grant, &highest) {
         Ok(())
     } else {
         Err(ABOVE_CEILING)
@@ -161,6 +173,7 @@ pub(crate) async fn ensure_role_fits_ceilings(
     tenant_id: Uuid,
     role_id: Uuid,
     capabilities: &[String],
+    extra_scopes: &[String],
 ) -> Result<(), FirmError> {
     let ceilings = tx
         .query_all(sql(
@@ -173,7 +186,8 @@ pub(crate) async fn ensure_role_fits_ceilings(
         ))
         .await?;
     for row in ceilings {
-        if !capabilities_within(capabilities, &row.try_get::<String>("", "highest_role")?) {
+        let highest: String = row.try_get("", "highest_role")?;
+        if !custom_within(capabilities, extra_scopes, &highest) {
             return Err(ABOVE_CEILING);
         }
     }
@@ -915,6 +929,29 @@ pub async fn firms_of_workspace(
     .await
 }
 
+/// Whether what a member holds, a built-in role or the workspace's own, and
+/// the scopes granted with it, is within `highest`.
+async fn fits(
+    tx: &DatabaseTransaction,
+    tenant_id: Uuid,
+    role: &str,
+    custom: Option<Uuid>,
+    scopes: &[String],
+    highest: &str,
+) -> Result<bool, FirmError> {
+    let allowed = default_scopes(highest);
+    if !scopes.iter().all(|s| allowed.contains(s)) {
+        return Ok(false);
+    }
+    Ok(match custom {
+        Some(id) => {
+            let role = crate::enterprise::roles::shared(tx, tenant_id, id).await?;
+            custom_within(&role.capabilities, &role.extra_scopes, highest)
+        }
+        None => role_within(role, highest),
+    })
+}
+
 /// Change the highest role, by the workspace's owner. Assignments above the
 /// new ceiling are lowered to it in the same transaction.
 pub async fn set_highest_role(
@@ -942,7 +979,7 @@ pub async fn set_highest_role(
     // rule is `role_within` and nothing else.
     let held = tx
         .query_all(sql(
-            "SELECT m.id, m.user_id, m.role::text AS role, m.custom_role_id \
+            "SELECT m.id, m.user_id, m.role::text AS role, m.custom_role_id, m.granted_scopes \
              FROM global_catalog.entity_memberships m \
              JOIN global_catalog.legal_entity_directory e ON e.entity_id = m.entity_id \
              WHERE m.firm_id = $1 AND e.tenant_id = $2 AND m.status = 'ACTIVE' FOR UPDATE OF m",
@@ -954,14 +991,8 @@ pub async fn set_highest_role(
     for row in held {
         let role: String = row.try_get("", "role")?;
         let custom: Option<Uuid> = row.try_get("", "custom_role_id")?;
-        let fits = match custom {
-            Some(id) => {
-                let role = crate::enterprise::roles::shared(&tx, tenant_id, id).await?;
-                capabilities_within(&role.capabilities, highest_role)
-            }
-            None => role_within(&role, highest_role),
-        };
-        if fits {
+        let granted: Vec<String> = row.try_get("", "granted_scopes")?;
+        if fits(&tx, tenant_id, &role, custom, &granted, highest_role).await? {
             continue;
         }
         let membership: Uuid = row.try_get("", "id")?;
@@ -1118,7 +1149,7 @@ pub async fn custom_roles(
     let roles = crate::enterprise::roles::active(&tx, tenant_id).await?;
     Ok(roles
         .iter()
-        .filter(|role| capabilities_within(&role.capabilities, &highest))
+        .filter(|role| custom_within(&role.capabilities, &role.extra_scopes, &highest))
         .map(|role| {
             json!({
                 "id": role.id.to_string(),
@@ -1148,10 +1179,15 @@ async fn place(
     }
     let tx = registry.catalog.begin().await?;
     require_role(&tx, firm_id, actor, &["PARTNER", "MANAGER"]).await?;
-    // The person must be in the firm.
-    firm_role(&tx, firm_id, user)
-        .await
-        .map_err(|_| FirmError::Invalid("that person is not in the firm"))?;
+    // The person must be in the firm, and stay in it until this is done: taking
+    // them out of the firm ends the memberships it finds.
+    tx.query_one(sql(
+        "SELECT 1 AS one FROM global_catalog.firm_members \
+         WHERE firm_id = $1 AND user_id = $2 AND status = 'ACTIVE' FOR SHARE",
+        vec![firm_id.into(), user.into()],
+    ))
+    .await?
+    .ok_or(FirmError::Invalid("that person is not in the firm"))?;
     let highest = attachment(&tx, firm_id, tenant_id)
         .await?
         .ok_or(FirmError::NotFound)?;
@@ -1164,7 +1200,7 @@ async fn place(
         }
         Place::Custom(id) => {
             let custom = crate::enterprise::roles::shared(&tx, tenant_id, id).await?;
-            if !capabilities_within(&custom.capabilities, &highest) {
+            if !custom_within(&custom.capabilities, &custom.extra_scopes, &highest) {
                 return Err(FirmError::Forbidden);
             }
             (BASE_OF_CHOSEN, custom.scopes(), Some(id))

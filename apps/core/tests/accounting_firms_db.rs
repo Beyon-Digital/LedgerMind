@@ -632,6 +632,39 @@ async fn a_firm_reaches_a_client_only_as_the_client_allows() {
     world.finish().await;
 }
 
+/// Putting a person on a client waits for a removal from the firm under way at
+/// the same moment, and is then refused: nobody is left on a client by a race.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_person_leaving_the_firm_is_not_put_on_a_client() {
+    let Some(world) = World::create().await else {
+        return;
+    };
+    let reg = &world.registry;
+    let partner = Uuid::new_v4();
+    let tenant = world.workspace(partner, "Aster Studio").await;
+    let firm = own_firm(&world, partner, tenant).await;
+    let staff = world.firm_member(firm, "STAFF").await;
+
+    let leaving = reg.catalog.begin().await.expect("begin");
+    leaving
+        .execute_unprepared(&format!(
+            "UPDATE global_catalog.firm_members SET status = 'ENDED' \
+             WHERE firm_id = '{firm}' AND user_id = '{staff}'"
+        ))
+        .await
+        .expect("leaving");
+    let put = firms::assign(reg, partner, firm, tenant, staff, "DATA_ENTRY");
+    let left = async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        leaving.commit().await.expect("left");
+    };
+    let (put, ()) = tokio::join!(put, left);
+    assert!(put.is_err(), "they had left the firm");
+    let access = world.access(tenant).await;
+    assert!(!access.iter().any(|(who, _, _)| *who == staff));
+    world.finish().await;
+}
+
 /// Property 2 (ending is exact): for any mix of direct and firm memberships in
 /// a workspace, after the attachment ends the memberships left are exactly the
 /// direct ones and those of other firms.

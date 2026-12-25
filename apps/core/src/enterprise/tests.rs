@@ -10,12 +10,12 @@ use proptest::sample::subsequence;
 use super::zip::{crc32, csv_line, Zip};
 use super::{api_keys, choose_capabilities, duties, exports, webhooks};
 use crate::finance::authorization::roles::{
-    capabilities_for, scopes_allow, scopes_for, Source, ALL_CAPABILITIES, NEVER_FOR_KEYS,
-    OWNER_ONLY,
+    capabilities_for, scopes_allow, scopes_for, Source, ALL_CAPABILITIES, EXTRA_SCOPES,
+    NEVER_FOR_KEYS, OWNER_ONLY,
 };
 use crate::finance::commands::authority;
 use crate::finance::copilot::act_gate::{excluded_reason, is_floor_operation};
-use crate::firms::{capabilities_within, CLIENT_ROLES};
+use crate::firms::{custom_within, CLIENT_ROLES};
 use crate::workspaces::members::default_scopes;
 use crate::workspaces::OWNER_SCOPES;
 
@@ -162,19 +162,22 @@ proptest! {
     }
 
     /// Property 3: a custom role is within a firm's ceiling exactly when its
-    /// capabilities are a subset of the ceiling role's.
+    /// capabilities, and the scopes it adds, are among the ceiling role's.
     /// Validates: Requirements 1.7
     #[test]
     fn property_3_the_ceiling_is_containment(
         chosen in some_capabilities(),
+        extra in subsequence(EXTRA_SCOPES.to_vec(), 0..=EXTRA_SCOPES.len()),
         highest in prop::sample::select(CLIENT_ROLES.to_vec()),
     ) {
-        let ceiling = capabilities_for(highest, &default_scopes(highest));
+        let scopes = default_scopes(highest);
+        let ceiling = capabilities_for(highest, &scopes);
+        let extra = text(&extra);
         prop_assert_eq!(
-            capabilities_within(&chosen, highest),
-            chosen.iter().all(|c| ceiling.contains(c))
+            custom_within(&chosen, &extra, highest),
+            chosen.iter().all(|c| ceiling.contains(c)) && extra.iter().all(|s| scopes.contains(s))
         );
-        prop_assert!(!capabilities_within(&chosen, "COMPANY_OWNER"));
+        prop_assert!(!custom_within(&chosen, &extra, "COMPANY_OWNER"));
     }
 
     /// Property 5: the duty report names exactly the rules whose capabilities
