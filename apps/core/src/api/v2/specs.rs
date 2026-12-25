@@ -5868,7 +5868,10 @@ pub fn decode_simulation_types_applyspec_v(
 ) -> Result<crate::finance::simulation::types::ApplySpec, ApiErr> {
     Ok(crate::finance::simulation::types::ApplySpec {
         scenario_id: uuid_field(v, "scenario_id")?,
-        approver_spec: value_field(v, "approver_spec")?,
+        approver_spec: crate::finance::workflow::approval::caller_spec(value_field(
+            v,
+            "approver_spec",
+        )?),
         ttl_secs: opt_i64_field(v, "ttl_secs")?,
         request_nonce: i64_field(v, "request_nonce")?,
     })
