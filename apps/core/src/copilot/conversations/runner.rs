@@ -514,9 +514,23 @@ impl RunnerEngine {
                 .iter()
                 .any(|m| m == model_id)
             {
-                return Err(StartError::Invalid(
-                    "model_id is not in the configured model catalog".into(),
-                ));
+                // Say why: a model the catalogue hides or the vendor retired is
+                // a different answer from one nobody has heard of.
+                let why = crate::admin::models::why_not_offered(
+                    &self.registry,
+                    &lm::provider_label(&settings),
+                    model_id,
+                )
+                .await;
+                return Err(match why {
+                    crate::admin::models::NotOffered::Unknown => {
+                        StartError::Invalid(why.message().into())
+                    }
+                    _ => StartError::ModelNotOffered {
+                        code: why.code(),
+                        message: why.message(),
+                    },
+                });
             }
         }
 
@@ -525,8 +539,13 @@ impl RunnerEngine {
         // Credits: a priced run is refused before anything is created when the
         // person is out of AI credits. A replay of a start whose idempotency key
         // already holds a run creates nothing, so it is not checked again.
-        self.preflight_credits(ctx, conversation_id, request.idempotency_key.as_deref())
-            .await?;
+        self.preflight_credits(
+            ctx,
+            conversation_id,
+            request.idempotency_key.as_deref(),
+            request.model_id.as_deref(),
+        )
+        .await?;
 
         // Run + initiating message share one commit point: the message only
         // lands when the run insert wins its idempotency key, so a retry can
@@ -623,6 +642,7 @@ impl RunnerEngine {
         ctx: &TenantContext,
         conversation_id: Uuid,
         idempotency_key: Option<&str>,
+        model_id: Option<&str>,
     ) -> Result<(), StartError> {
         if self.lm_override.is_some() {
             return Ok(());
@@ -630,10 +650,17 @@ impl RunnerEngine {
         let Ok(user_id) = Uuid::parse_str(&ctx.user_id) else {
             return Ok(());
         };
-        let Some(provider) = (self.lm_settings)().map(|settings| lm::provider_label(&settings))
-        else {
+        let Some(settings) = (self.lm_settings)() else {
             return Ok(());
         };
+        let provider = lm::provider_label(&settings);
+        // The model the run will be charged for: the one it names, else the
+        // provider's default (a model may carry its own price).
+        let model = model_id
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(str::to_string)
+            .or_else(|| lm::default_model_id(&settings));
         if let Some(key) = idempotency_key {
             if matches!(
                 store::run_id_for_idempotency_key(&self.registry, ctx, conversation_id, key).await,
@@ -642,7 +669,8 @@ impl RunnerEngine {
                 return Ok(());
             }
         }
-        match metering::preflight(&self.registry, user_id, Some(&provider)).await {
+        match metering::preflight(&self.registry, user_id, Some(&provider), model.as_deref()).await
+        {
             Ok(()) => Ok(()),
             Err(_) => Err(StartError::InsufficientCredits),
         }
@@ -2424,7 +2452,7 @@ async fn settle_run_credits(registry: &DbRegistry, ctx: &TenantContext, run: &Ru
     } else {
         metering::PURPOSE_CHAT
     };
-    metering::settle_run_logged(
+    metering::settle_run_priced_logged(
         registry,
         &metering::RunUsage {
             run_id: run.id,
@@ -2436,6 +2464,12 @@ async fn settle_run_credits(registry: &DbRegistry, ctx: &TenantContext, run: &Ru
             model: run.effective_model_id.clone(),
             prompt_tokens,
             completion_tokens,
+        },
+        // The price in force when the run started. The model client reports no
+        // cached-token count, so cached input is charged as input here.
+        &metering::Pricing {
+            at: Some(run.started_at),
+            ..metering::Pricing::default()
         },
     )
     .await;
@@ -3356,12 +3390,17 @@ impl Spawned {
                 .as_ref()
                 .filter(|r| r.origin == RunOrigin::Trigger && r.status == RunStatus::Queued)
             {
-                if let Some(provider) =
-                    (self.lm_settings)().map(|settings| lm::provider_label(&settings))
-                {
-                    if metering::preflight(&self.registry, run.proposed_by_user_id, Some(&provider))
-                        .await
-                        .is_err()
+                if let Some(settings) = (self.lm_settings)() {
+                    let provider = lm::provider_label(&settings);
+                    let model = model_id.clone().or_else(|| lm::default_model_id(&settings));
+                    if metering::preflight(
+                        &self.registry,
+                        run.proposed_by_user_id,
+                        Some(&provider),
+                        model.as_deref(),
+                    )
+                    .await
+                    .is_err()
                     {
                         let _ = fail_run(
                             &self.registry,
@@ -3377,8 +3416,12 @@ impl Spawned {
                 }
             }
         }
+        // The run's model may carry its own capability flags in the catalogue.
         let provider_caps = (self.lm_settings)()
-            .map(|settings| settings.capabilities())
+            .map(|settings| {
+                let model = model_id.clone().or_else(|| lm::default_model_id(&settings));
+                settings.for_model(model.as_deref()).capabilities()
+            })
             .unwrap_or_default();
         let result = RunnerEngine::execute_inner(
             &self.registry,
@@ -3492,6 +3535,12 @@ pub enum StartError {
     /// The person is out of AI credits and the provider is priced: HTTP 402
     /// `INSUFFICIENT_CREDITS` (see [`metering::INSUFFICIENT_MESSAGE`]).
     InsufficientCredits,
+    /// The run names a model the catalogue hides or the vendor retired: HTTP
+    /// 400 with the code (`MODEL_NOT_PUBLISHED`, `MODEL_RETIRED`).
+    ModelNotOffered {
+        code: &'static str,
+        message: &'static str,
+    },
     Store(CopilotStoreError),
 }
 

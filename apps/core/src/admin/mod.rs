@@ -27,6 +27,8 @@ pub mod discovery;
 pub mod error;
 pub mod lm_sync;
 pub mod metrics;
+pub mod model_prices;
+pub mod models;
 pub mod net;
 pub mod page;
 pub mod plans;
@@ -176,6 +178,24 @@ pub fn router() -> Router<AppState> {
         )
         .route(&path("/ai/presets"), get(presets::list))
         .route(&path("/ai/models/discover"), post(discovery::discover))
+        // AI model catalogue and per-model prices
+        .route(
+            &path("/ai/providers/{id}/models"),
+            get(models::list).post(models::create),
+        )
+        .route(
+            &path("/ai/providers/{id}/models/refresh"),
+            post(models::refresh),
+        )
+        .route(&path("/ai/models/{id}"), patch(models::update))
+        .route(&path("/ai/models/{id}/publish"), post(models::publish))
+        .route(&path("/ai/models/{id}/hide"), post(models::hide))
+        .route(&path("/ai/models/{id}/restore"), post(models::restore))
+        .route(&path("/ai/models/{id}/price"), get(model_prices::current))
+        .route(
+            &path("/ai/models/{id}/prices"),
+            get(model_prices::list).post(model_prices::set),
+        )
         // Session
         .route(&path("/session/revoke"), post(session::revoke))
         // Audit

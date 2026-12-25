@@ -55,7 +55,16 @@ pub(super) const PROVIDER_COLUMNS: &str =
      context_window, capabilities::text AS capabilities, \
      input_credits_per_1k::text AS input_credits_per_1k, \
      output_credits_per_1k::text AS output_credits_per_1k, \
-     credit_multiplier::text AS credit_multiplier";
+     credit_multiplier::text AS credit_multiplier, \
+     (SELECT COALESCE(jsonb_object_agg(m.model_id, jsonb_strip_nulls(jsonb_build_object( \
+          'label', NULLIF(m.label, m.model_id), \
+          'max_output_tokens', m.max_output_tokens, \
+          'context_window', m.context_window, \
+          'capabilities', NULLIF(m.capabilities, '{}'::jsonb)))), '{}'::jsonb)::text \
+        FROM global_catalog.ai_models m \
+       WHERE m.provider_id = ai_providers.id AND m.published \
+         AND (m.label <> m.model_id OR m.max_output_tokens IS NOT NULL \
+              OR m.context_window IS NOT NULL OR m.capabilities <> '{}'::jsonb)) AS model_meta";
 
 /// One `ai_providers` row. Deliberately has no derived `Debug`: it carries
 /// ciphertext.
@@ -82,6 +91,9 @@ pub struct ProviderRow {
     pub(super) capabilities: lm::ProviderCapabilities,
     /// What a call costs in AI credits (see `copilot::metering`).
     pub(super) rates: Rates,
+    /// The published models that carry their own label, limits or capability
+    /// flags (the model catalogue, `admin::models`), by model id.
+    pub(super) model_meta: BTreeMap<String, lm::ModelMeta>,
 }
 
 impl std::fmt::Debug for ProviderRow {
@@ -129,6 +141,10 @@ impl ProviderRow {
                 input_per_1k: decimal_opt(row, "input_credits_per_1k")?,
                 output_per_1k: decimal_opt(row, "output_credits_per_1k")?,
                 multiplier: decimal_opt(row, "credit_multiplier")?.unwrap_or(Decimal::ONE),
+            },
+            model_meta: {
+                let raw: String = sql::get(row, "model_meta")?;
+                serde_json::from_str(&raw).unwrap_or_default()
             },
         })
     }
@@ -179,6 +195,15 @@ async fn fetch<C: ConnectionTrait>(
         .await?
         .ok_or_else(|| AdminError::not_found("AI provider not found"))?;
     ProviderRow::from_row(&row)
+}
+
+/// One provider row by id, locked for the transaction (the model catalogue
+/// changes what a provider serves under this lock).
+pub(super) async fn fetch_locked<C: ConnectionTrait>(
+    conn: &C,
+    id: Uuid,
+) -> Result<ProviderRow, AdminError> {
+    fetch(conn, id, true).await
 }
 
 /// One provider row by id (shared with model discovery's `provider_id` mode).
@@ -617,11 +642,13 @@ pub(super) fn settings_from_row(
         secret.as_ref().map(SecretString::expose),
         lm::WireApi::parse(&row.wire_api).unwrap_or_default(),
     )?;
-    settings = settings.with_limits(
-        row.max_output_tokens.and_then(|n| u32::try_from(n).ok()),
-        row.context_window.and_then(|n| u32::try_from(n).ok()),
-        row.capabilities,
-    );
+    settings = settings
+        .with_limits(
+            row.max_output_tokens.and_then(|n| u32::try_from(n).ok()),
+            row.context_window.and_then(|n| u32::try_from(n).ok()),
+            row.capabilities,
+        )
+        .with_model_meta(&row.model_meta);
     // Accounting only: runs record the registry code as their provider.
     settings.params.insert(
         lm::PLATFORM_PROVIDER_CODE_PARAM.to_string(),
@@ -640,7 +667,10 @@ pub enum Upstream {
     Row {
         base_url: String,
         api_key: SecretString,
+        /// The provider's default model.
         model: Option<String>,
+        /// The wire API the row is set to (the relay speaks one of them).
+        wire: lm::WireApi,
     },
 }
 
@@ -672,6 +702,7 @@ pub async fn relay_upstream(registry: &DbRegistry, code: &str) -> Result<Upstrea
     Ok(Upstream::Row {
         base_url: base_url.trim_end_matches('/').to_string(),
         api_key,
+        wire: lm::WireApi::parse(&row.wire_api).unwrap_or_default(),
         model: row.deployment.or_else(|| row.model_ids.first().cloned()),
     })
 }
@@ -721,6 +752,86 @@ pub async fn reseal_with_current_key(registry: &DbRegistry) -> Result<usize, Adm
         resealed += usize::try_from(done.rows_affected()).unwrap_or(0);
     }
     Ok(resealed)
+}
+
+/// Change what `provider` publishes: its `model_ids`, in order, and (Azure)
+/// its deployment. Called by the model catalogue under the provider's row
+/// lock; the catalogue's `published` flags follow by trigger. The same checks
+/// as a provider edit apply, and a default provider that could no longer be
+/// built is refused before anything is written.
+pub(super) async fn write_served<C: ConnectionTrait>(
+    conn: &C,
+    provider: &ProviderRow,
+    model_ids: Vec<String>,
+    deployment: Option<String>,
+) -> Result<(), AdminError> {
+    let fields = normalize(
+        &provider.kind,
+        provider.endpoint.as_deref(),
+        deployment.as_deref(),
+        provider.api_version.as_deref(),
+        &model_ids,
+    )?;
+    if provider.is_default {
+        let key = if provider.kind == "mock" {
+            None
+        } else {
+            open_secret(provider)?
+        };
+        let settings = lm_settings_for(
+            &provider.kind,
+            fields.endpoint.as_deref(),
+            fields.deployment.as_deref(),
+            fields.api_version.as_deref(),
+            &fields.model_ids,
+            key.as_ref().map(SecretString::expose),
+            lm::WireApi::parse(&provider.wire_api).unwrap_or_default(),
+        )?;
+        lm::build_lm(&settings).await.map_err(|_| {
+            AdminError::invalid("the resulting provider configuration cannot be built")
+        })?;
+    }
+    conn.execute(sql::stmt(
+        "UPDATE global_catalog.ai_providers SET model_ids = $2::text[], deployment = $3, \
+         updated_at = NOW() WHERE id = $1::uuid",
+        vec![
+            Value::from(provider.id.to_string()),
+            Value::from(fields.model_ids),
+            Value::from(fields.deployment),
+        ],
+    ))
+    .await?;
+    Ok(())
+}
+
+/// Mark the provider changed so every process re-reads it (`lm_sync` compares
+/// `updated_at`): used when a published model's own limits change.
+pub(super) async fn touch<C: ConnectionTrait>(conn: &C, id: Uuid) -> Result<(), AdminError> {
+    conn.execute(sql::stmt(
+        "UPDATE global_catalog.ai_providers SET updated_at = NOW() WHERE id = $1::uuid",
+        vec![Value::from(id.to_string())],
+    ))
+    .await?;
+    Ok(())
+}
+
+/// After a committed change to what `row` serves: bind it in this process when
+/// it is the default. Never fails the request; other processes follow through
+/// `lm_sync`.
+pub(super) async fn rebind_if_default(row: &ProviderRow) {
+    if !row.is_default || !row.enabled {
+        return;
+    }
+    match settings_from_row(row) {
+        Ok((settings, _)) => {
+            if !apply_default(settings).await {
+                tracing::warn!(code = %row.code, "the default provider did not bind after a model change");
+            }
+        }
+        Err(error) => {
+            tracing::warn!(code = %row.code, %error, "the default provider could not be rebuilt after a model change");
+        }
+    }
 }
 
 /// Make `settings` the process-wide default. Returns whether the LM bound.
@@ -1053,6 +1164,17 @@ pub async fn update(
         api_version.as_deref(),
         &model_ids,
     )?;
+    super::models::refuse_retired(
+        &tx,
+        provider_id,
+        fields
+            .model_ids
+            .iter()
+            .filter(|id| !current.model_ids.contains(id))
+            .cloned()
+            .collect(),
+    )
+    .await?;
     let preset = match &body.preset {
         Some(value) => validate_preset(value.as_deref())?,
         None => current.preset.clone(),
@@ -1560,6 +1682,7 @@ mod tests {
             max_output_tokens: None,
             context_window: None,
             rates: Rates::UNPRICED,
+            model_meta: BTreeMap::new(),
             capabilities: lm::ProviderCapabilities::default(),
         };
         let (settings, secret) = settings_from_row(&row).unwrap();
@@ -1606,6 +1729,7 @@ mod tests {
             max_output_tokens: Some(8192),
             context_window: Some(128_000),
             rates: Rates::UNPRICED,
+            model_meta: BTreeMap::new(),
             capabilities: lm::ProviderCapabilities {
                 vision: Some(true),
                 ..Default::default()
@@ -1661,6 +1785,7 @@ mod tests {
             max_output_tokens: Some(16_000),
             context_window: Some(200_000),
             rates: Rates::UNPRICED,
+            model_meta: BTreeMap::new(),
             capabilities: lm::ProviderCapabilities {
                 vision: Some(true),
                 documents: Some(true),

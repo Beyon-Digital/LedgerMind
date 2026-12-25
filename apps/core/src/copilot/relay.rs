@@ -10,7 +10,18 @@
 //! 2. refuses non-allowlisted models and streaming, and an account below the
 //!    minimum credit reserve (HTTP 402);
 //! 3. clamps `max_tokens` to the ceiling and forwards to the configured upstream;
-//! 4. settles the credits once from the upstream's reported usage.
+//! 4. settles the credits once from the upstream's reported usage, at the price
+//!    of the upstream model (its own, else the provider row's rates), cached
+//!    input tokens at their own rate when the upstream reports them.
+//!
+//! Each allowed name runs on one upstream model ([`upstream_model_for`]): the
+//! one the `relay` setting's `model_map` names for it, else the provider's
+//! catalogue model of the same name, else the provider's default model. A
+//! catalogue model that is hidden or retired is refused by name.
+//!
+//! The relay passes the chat-completions request and answer through unchanged,
+//! so it speaks that wire API only: a provider row set to another one is
+//! refused (`relay_wire_unsupported`) instead of being called the wrong way.
 //!
 //! Nothing held in flight (see `ai-credits.md`): overspend from parallel calls is
 //! bounded by the per-account concurrency limit. **No prompt or response text is
@@ -42,11 +53,13 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::admin::{
+    models::{self, NotOffered},
     providers::{self, Upstream},
     settings,
 };
 
-use super::metering::{self, RunUsage, PURPOSE_RELAY};
+use super::lm::WireApi;
+use super::metering::{self, Pricing, RunUsage, PURPOSE_RELAY};
 use crate::{auth, errors::AuthError, AppState};
 
 const DEFAULT_MODEL: &str = "ledgermind-copilot";
@@ -64,6 +77,10 @@ pub(crate) enum RelayError {
     InsufficientCredits,
     TooMany(&'static str),
     Unconfigured,
+    /// The name maps to a catalogue model that is hidden or retired.
+    ModelNotOffered(NotOffered),
+    /// The provider row is set to a wire API the relay does not speak.
+    WireUnsupported(&'static str),
     /// No billing service is configured (the buy-credits link).
     BillingUnavailable,
     Upstream,
@@ -90,6 +107,21 @@ impl IntoResponse for RelayError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "relay_unconfigured",
                 "The AI relay is not configured.".to_string(),
+            ),
+            RelayError::ModelNotOffered(why) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                match why {
+                    NotOffered::Retired => "model_retired",
+                    _ => "model_not_published",
+                },
+                why.message().to_string(),
+            ),
+            RelayError::WireUnsupported(wire) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "relay_wire_unsupported",
+                format!(
+                    "The AI relay speaks chat_completions only; its provider is set to {wire}."
+                ),
             ),
             RelayError::BillingUnavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -124,6 +156,8 @@ struct Config {
     rate_per_min: usize,
     concurrency: usize,
     provider_code: String,
+    /// Allowed name to upstream model id (the `relay` setting only).
+    model_map: HashMap<String, String>,
 }
 
 fn env_text(name: &str) -> Option<String> {
@@ -161,6 +195,12 @@ impl Config {
                 .filter_map(|n| n.as_str().map(|n| n.trim().to_string()))
                 .collect();
         }
+        if let Some(map) = value.get("model_map").and_then(Value::as_object) {
+            self.model_map = map
+                .iter()
+                .filter_map(|(name, model)| Some((name.clone(), model.as_str()?.to_string())))
+                .collect();
+        }
     }
 
     fn from_env() -> Result<Config, RelayError> {
@@ -183,6 +223,7 @@ impl Config {
             concurrency: env_number("RELAY_CONCURRENCY", DEFAULT_CONCURRENCY).max(1),
             provider_code: env_text("RELAY_PROVIDER_CODE")
                 .unwrap_or_else(|| DEFAULT_PROVIDER.to_string()),
+            model_map: HashMap::new(),
         })
     }
 }
@@ -315,6 +356,33 @@ fn token_count(usage: &Value, key: &str) -> i64 {
     usage.get(key).and_then(Value::as_i64).unwrap_or(0).max(0)
 }
 
+/// The cached part of the prompt tokens, as OpenAI-compatible vendors report
+/// it (`prompt_tokens_details.cached_tokens`, or `prompt_cache_hit_tokens`).
+fn cached_token_count(usage: &Value) -> i64 {
+    match usage.get("prompt_tokens_details") {
+        Some(details) if details.get("cached_tokens").is_some() => {
+            token_count(details, "cached_tokens")
+        }
+        _ => token_count(usage, "prompt_cache_hit_tokens"),
+    }
+}
+
+/// The upstream model an allowed name runs on: the one mapped for it, else the
+/// catalogue model of that name, else the provider's default, else the name
+/// itself.
+fn upstream_model_for(
+    name: &str,
+    map: &HashMap<String, String>,
+    in_catalogue: bool,
+    default: Option<&str>,
+) -> String {
+    match map.get(name) {
+        Some(model) => model.clone(),
+        None if in_catalogue => name.to_string(),
+        None => default.unwrap_or(name).to_string(),
+    }
+}
+
 /// The only fields a person's call may send upstream. Anything else (`n`,
 /// provider extensions such as data sources, unknown fields) is dropped, and
 /// the answer is always a single choice, so one call cannot cost many.
@@ -434,47 +502,94 @@ async fn chat_completions(
         return Err(RelayError::Invalid("model is not available".to_string()));
     }
 
-    // An unpriced relay would forward every call for free and never refuse a
-    // person with no credits: refuse to run until the provider row has rates.
-    let rates = metering::rates_for_provider(registry, &config.provider_code)
+    // Which upstream model the name runs on, and that it is offered.
+    let upstream = providers::relay_upstream(registry, &config.provider_code)
         .await
         .map_err(|_| RelayError::Internal)?;
-    if !rates.priced() {
-        tracing::error!("relay provider has no credit rates; refusing calls");
+    let row_default = match &upstream {
+        Upstream::Row { model, wire, .. } => {
+            if *wire != WireApi::ChatCompletions {
+                tracing::error!(
+                    wire = wire.as_str(),
+                    "relay provider is set to a wire API the relay does not speak"
+                );
+                return Err(RelayError::WireUnsupported(wire.as_str()));
+            }
+            model.clone()
+        }
+        Upstream::NotConfigured | Upstream::Refused => None,
+    };
+    let code = config.provider_code.as_str();
+    let state_of = |model: String| async move {
+        models::catalogue_state(registry, code, &model)
+            .await
+            .map_err(|_| RelayError::Internal)
+    };
+    let named = if config.model_map.contains_key(&model) {
+        None
+    } else {
+        state_of(model.clone()).await?
+    };
+    let upstream_model = upstream_model_for(
+        &model,
+        &config.model_map,
+        named.is_some(),
+        row_default.as_deref().or(config.upstream_model.as_deref()),
+    );
+    let state = if upstream_model == model && named.is_some() {
+        named
+    } else {
+        state_of(upstream_model.clone()).await?
+    };
+    if let Some((published, retired)) = state {
+        if !published || retired {
+            return Err(RelayError::ModelNotOffered(models::classify_not_offered(
+                state,
+            )));
+        }
+    }
+
+    // An unpriced relay would forward every call for free and never refuse a
+    // person with no credits: refuse to run until the model or the provider
+    // row has rates.
+    let tariff = metering::tariff_for(
+        registry,
+        &config.provider_code,
+        Some(&upstream_model),
+        chrono::Utc::now(),
+    )
+    .await
+    .map_err(|_| RelayError::Internal)?;
+    if !tariff.priced() {
+        tracing::error!("relay model has no credit rates; refusing calls");
         return Err(RelayError::Unconfigured);
     }
     metering::ensure_account(registry, user)
         .await
         .map_err(|_| RelayError::Internal)?;
-    metering::preflight(registry, user, Some(&config.provider_code))
-        .await
-        .map_err(|_| RelayError::InsufficientCredits)?;
+    metering::preflight(
+        registry,
+        user,
+        Some(&config.provider_code),
+        Some(&upstream_model),
+    )
+    .await
+    .map_err(|_| RelayError::InsufficientCredits)?;
 
-    let (base_url, api_key, upstream_model) =
-        match providers::relay_upstream(registry, &config.provider_code).await {
-            Ok(Upstream::Row {
-                base_url,
-                api_key,
-                model,
-            }) => (
-                base_url,
-                api_key.expose().to_string(),
-                model.or(config.upstream_model),
-            ),
-            Ok(Upstream::NotConfigured) => (
-                config.base_url.ok_or(RelayError::Unconfigured)?,
-                config.api_key.ok_or(RelayError::Unconfigured)?,
-                config.upstream_model,
-            ),
-            Ok(Upstream::Refused) => return Err(RelayError::Unconfigured),
-            Err(_) => return Err(RelayError::Internal),
-        };
+    let (base_url, api_key) = match upstream {
+        Upstream::Row {
+            base_url, api_key, ..
+        } => (base_url, api_key.expose().to_string()),
+        Upstream::NotConfigured => (
+            config.base_url.clone().ok_or(RelayError::Unconfigured)?,
+            config.api_key.clone().ok_or(RelayError::Unconfigured)?,
+        ),
+        Upstream::Refused => return Err(RelayError::Unconfigured),
+    };
 
     let mut body = upstream_body(&body);
     clamp_max_tokens(&mut body, config.max_tokens);
-    if let Some(upstream_model) = &upstream_model {
-        body["model"] = json!(upstream_model);
-    }
+    body["model"] = json!(upstream_model);
 
     let response = reqwest::Client::new()
         .post(format!("{base_url}/chat/completions"))
@@ -491,7 +606,7 @@ async fn chat_completions(
     let answer: Value = response.json().await.map_err(|_| RelayError::Upstream)?;
 
     let usage = answer.get("usage").cloned().unwrap_or(Value::Null);
-    metering::settle_call_logged(
+    metering::settle_call_priced_logged(
         registry,
         &RunUsage {
             run_id: Uuid::new_v4(),
@@ -503,6 +618,13 @@ async fn chat_completions(
             model: Some(model),
             prompt_tokens: token_count(&usage, "prompt_tokens"),
             completion_tokens: token_count(&usage, "completion_tokens"),
+        },
+        &Pricing {
+            cached_prompt_tokens: cached_token_count(&usage),
+            at: None,
+            // The ledger keeps the name the person asked for; the price is the
+            // upstream model's.
+            price_model: Some(upstream_model),
         },
     )
     .await;
@@ -543,5 +665,50 @@ mod tests {
         assert!(invalid(json!({"messages": []})).contains("model is required"));
         assert!(invalid(json!({"model": 7})).contains("model is required"));
         assert!(invalid(json!({"model": "m", "stream": true})).contains("streaming"));
+    }
+
+    #[test]
+    fn cached_tokens_are_read_in_either_vendor_shape() {
+        let usage = json!({"prompt_tokens": 10, "prompt_tokens_details": {"cached_tokens": 4}});
+        assert_eq!(cached_token_count(&usage), 4);
+        assert_eq!(
+            cached_token_count(&json!({"prompt_cache_hit_tokens": 3})),
+            3
+        );
+        assert_eq!(cached_token_count(&json!({"prompt_tokens": 10})), 0);
+        assert_eq!(cached_token_count(&Value::Null), 0);
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig {
+            cases: 256,
+            ..proptest::prelude::ProptestConfig::default()
+        })]
+
+        /// Property 9: an allowed name maps to the setting's model, else the
+        /// catalogue model of that name, else the provider's default; the same
+        /// inputs always give the same model.
+        /// Validates: Requirements 5.1
+        #[test]
+        fn property_9_each_name_has_one_upstream_model(
+            name in "[a-d]",
+            map in proptest::collection::hash_map("[a-d]", "[m-p]{1,3}", 0..4),
+            in_catalogue in proptest::bool::ANY,
+            default in proptest::option::of("[x-z]{1,3}"),
+        ) {
+            let got = upstream_model_for(&name, &map, in_catalogue, default.as_deref());
+            let expected = if let Some(mapped) = map.get(&name) {
+                mapped.clone()
+            } else if in_catalogue {
+                name.clone()
+            } else {
+                default.clone().unwrap_or_else(|| name.clone())
+            };
+            proptest::prop_assert_eq!(&got, &expected);
+            proptest::prop_assert_eq!(
+                got,
+                upstream_model_for(&name, &map, in_catalogue, default.as_deref())
+            );
+        }
     }
 }

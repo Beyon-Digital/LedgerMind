@@ -407,12 +407,29 @@ pub async fn discover(
     )
     .await?;
 
-    let request = build_request(
+    let (models, truncated) = fetch_models(
         &kind,
         &endpoint_url,
         api_version.as_deref(),
         api_key.as_deref(),
-    );
+    )
+    .await?;
+    Ok(Json(json!({
+        "models": models.iter().map(Model::json).collect::<Vec<_>>(),
+        "host": host,
+        "truncated": truncated,
+    })))
+}
+
+/// Ask the provider for its model list and normalise it. The key travels only
+/// in the request header; a failure is a sanitised reason, never the body.
+async fn fetch_models(
+    kind: &str,
+    endpoint: &reqwest::Url,
+    api_version: Option<&str>,
+    api_key: Option<&str>,
+) -> Result<(Vec<Model>, bool), AdminError> {
+    let request = build_request(kind, endpoint, api_version, api_key);
     let target = net::resolve_target(&request.url)
         .await
         .map_err(map_net_error)?;
@@ -425,13 +442,53 @@ pub async fn discover(
     let parsed: JsonValue = serde_json::from_slice(&fetched.body).map_err(|_| {
         AdminError::Upstream("the provider answered with a response that is not JSON".into())
     })?;
-    let (models, truncated) =
-        normalize_models(&parsed).map_err(|reason| AdminError::Upstream(reason.to_string()))?;
-    Ok(Json(json!({
-        "models": models.iter().map(Model::json).collect::<Vec<_>>(),
-        "host": host,
-        "truncated": truncated,
-    })))
+    normalize_models(&parsed).map_err(|reason| AdminError::Upstream(reason.to_string()))
+}
+
+/// A stored provider's model list, as the vendor answers now.
+pub struct Listing {
+    pub models: Vec<Model>,
+    /// The list was cut short (or the vendor says there is more).
+    pub truncated: bool,
+    pub host: String,
+}
+
+/// List the models of a stored provider with its own endpoint and key (the
+/// model catalogue's refresh). The key only ever goes to the host it was
+/// saved for: nothing here takes an address from the request.
+pub(super) async fn list_for_provider(row: &providers::ProviderRow) -> Result<Listing, AdminError> {
+    let endpoint = match (row.endpoint.as_deref(), row.kind.as_str()) {
+        (_, "mock") => {
+            return Err(AdminError::invalid(
+                "mock providers have no models to discover",
+            ))
+        }
+        (Some(endpoint), _) => endpoint.to_string(),
+        (None, "openai") => DEFAULT_OPENAI_BASE.to_string(),
+        (None, _) => return Err(AdminError::invalid("azure_openai requires an endpoint")),
+    };
+    let endpoint = validate_endpoint(&endpoint)?;
+    let endpoint_url = reqwest::Url::parse(&endpoint)
+        .map_err(|_| AdminError::invalid("endpoint must be an absolute URL"))?;
+    let host = endpoint_host(&endpoint).unwrap_or_default();
+    let api_key = providers::open_secret(row)?.map(|secret| secret.expose().to_string());
+    if api_key.is_none() && !net::is_local_host(&host) {
+        return Err(AdminError::invalid(
+            "the provider has no stored API key to list its models with",
+        ));
+    }
+    let (models, truncated) = fetch_models(
+        &row.kind,
+        &endpoint_url,
+        row.api_version.as_deref(),
+        api_key.as_deref(),
+    )
+    .await?;
+    Ok(Listing {
+        models,
+        truncated,
+        host,
+    })
 }
 
 #[cfg(test)]

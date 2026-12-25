@@ -21,13 +21,43 @@ credits = ( prompt_tokens / 1000  * input_credits_per_1k
 ```
 
 Rounded once, half-even, to six places, per run (the tokens of all the run's
-model calls, including the rolling-summary fold it triggered). The rates and
-the multiplier are columns of the AI provider row in the admin console
-(`input_credits_per_1k`, `output_credits_per_1k` as decimal strings, `credit_multiplier`
-in (0, 1000], default `"1"`). A provider is priced when either rate is set. A
-provider with no rates costs 0 and its ledger rows carry `priced = false`.
-Pricing is per provider row; a provider that lists several models prices them all
-the same, so give a model with a different price its own provider row.
+model calls, including the rolling-summary fold it triggered).
+
+**Which rates.** A model's own price in force, when it has one, and otherwise the
+provider row's rates and multiplier (`input_credits_per_1k`,
+`output_credits_per_1k` as decimal strings, `credit_multiplier` in (0, 1000],
+default `"1"`). A provider is priced when either rate is set. With neither, a
+call costs 0 and its ledger row carries `priced = false`. An installation that
+sets no model price is charged exactly as before model prices existed.
+
+## Model prices
+
+Set a price per model with `POST /api/v2/admin/ai/models/{id}/prices` (shapes and
+refusal codes: `docs/admin/api-contract.md`). A model price is the whole price:
+the provider's multiplier does not apply to it.
+
+* Prices are effective-dated and append-only (`global_catalog.ai_model_prices`).
+  A change adds a row; correct a mistake by setting another price. The price in
+  force is the latest one whose `effective_at` has passed. There is no way to
+  remove a model price and go back to the provider's rates: set a price equal to
+  them.
+* A zero or negative rate is refused, a price cannot take effect in the past, and
+  a rate that moves by more than 50% is refused until the request confirms it.
+* A run is charged the price in force when it started, a call without a run the
+  price in force when it is settled. Late usage is charged the rates its debit
+  recorded.
+* `cached_input_credits_per_1k` prices the input tokens a provider served from
+  its cache; without it they cost the input rate. **Only relay calls are charged
+  at it today**: the relay reads `usage.prompt_tokens_details.cached_tokens` (or
+  `prompt_cache_hit_tokens`) from the upstream. The model client behind chat and
+  automation runs reports no cached count, so their cached input is charged as
+  input tokens.
+* `cost` records what the model costs the platform in a named currency, for
+  margin reports. It is never charged.
+
+The AI relay prices each call by the upstream model the requested name runs on:
+the one the `relay` setting's `model_map` names, else the relay provider's
+catalogue model of that name, else that provider's default model.
 
 ## Settling
 
@@ -53,20 +83,27 @@ the same, so give a model with a different price its own provider row.
 
 ## Enforcement
 
-With `AI_CREDITS_ENFORCE` on (the default), starting a chat run, a retry, a
+With enforcement on (the default), starting a chat run, a retry, a
 suggestion, a bank-match proposal or a document suggestion for a **priced**
-provider is refused when the balance is at or below zero, or below
-`AI_CREDITS_MIN_RESERVE`. The refusal is HTTP 402, code `INSUFFICIENT_CREDITS`,
+model or provider is refused when the balance is at or below zero, or below
+the minimum reserve. The refusal is HTTP 402, code `INSUFFICIENT_CREDITS`,
 message "You are out of AI credits." A triggered run is refused the same way
 before its first model call and fails `insufficient_credits`. Unpriced providers
 are never refused. Nothing is held back while a run is in flight: a run that
 overshoots takes the balance negative and the next one is refused. A billing
 database that cannot answer does not block work (fail open, logged).
 
+The enforcement switch, the signup grant and the minimum reserve are the
+`credits` platform setting (`PUT /api/v2/admin/settings/credits`), read from the
+database when they are needed, so a change needs no restart. A field not set
+there takes its environment variable (`AI_CREDITS_ENFORCE`,
+`AI_CREDITS_SIGNUP_GRANT`, `AI_CREDITS_MIN_RESERVE`), then its default (on, 100,
+0).
+
 ## Accounts, grants and adjustments
 
-An account is created on first use with a `SIGNUP` ledger row of
-`AI_CREDITS_SIGNUP_GRANT` (default 100). A platform administrator grants or
+An account is created on first use with a `SIGNUP` ledger row of the signup grant
+(default 100). Changing the grant affects accounts created afterwards. A platform administrator grants or
 removes credits with `POST /api/v2/admin/users/{id}/credits`
 `{"amount":"50.0","memo":"..."}` (signed decimal string, at most six places):
 `GRANT` for a positive amount, `ADJUST` for a negative one, audit-logged in the
@@ -97,6 +134,8 @@ A person sees their own balance with `GET /api/v1/copilot/credits`.
 `purpose` (`chat`, `trigger`, `suggest`, `reconcile`, `copilot_chat`,
 `document`, `eval`), `provider_id` (the admin console's provider code),
 `model_id`, `prompt_tokens`, `completion_tokens`, `rate_input`, `rate_output`,
-`multiplier` (the rates in force when it was charged), `priced`, `memo`,
+`multiplier` (the rates used), `rate_cached_input` and `cached_prompt_tokens`
+(the part of `prompt_tokens` charged at the cached rate), `price_id` (the
+`ai_model_prices` row used; null for the provider's rates), `priced`, `memo`,
 `created_by` (the admin for a grant), `created_at`. The table rejects updates
 and deletes.
