@@ -9,6 +9,10 @@
 //! release money, mark a return filed, decide an approval, or do anything an AI
 //! call may never do. A person does those.
 
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
+
 use aes_gcm::aead::{rand_core::RngCore, OsRng};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, Utc};
@@ -34,6 +38,69 @@ pub const MAX_DAYS: i64 = 365;
 const MAX_KEYS: i64 = 50;
 /// `PREFIX` and enough of the rest to tell two keys apart.
 const SHOWN: usize = 10;
+
+/// Requests a key may make in any minute, on one server process.
+pub const RATE_ENV: &str = "API_KEY_RATE_PER_MIN";
+const DEFAULT_RATE: usize = 120;
+const MINUTE: Duration = Duration::from_secs(60);
+/// Past this many keys, ones that have been quiet are forgotten.
+const REMEMBERED: usize = 10_000;
+
+/// The configured rate: 1 to 6000, else the default.
+pub fn rate_from(raw: Option<&str>) -> usize {
+    raw.and_then(|raw| raw.trim().parse().ok())
+        .filter(|rate| (1..=6000).contains(rate))
+        .unwrap_or(DEFAULT_RATE)
+}
+
+/// The requests of one key in the last minute.
+#[derive(Debug, Default)]
+pub struct Window(VecDeque<Instant>);
+
+impl Window {
+    /// Count a request at `now`, or say how long until one is allowed. A
+    /// refused request is not counted, so asking too early costs nothing.
+    pub fn admit(&mut self, now: Instant, rate: usize) -> Result<(), Duration> {
+        while self
+            .0
+            .front()
+            .is_some_and(|at| now.duration_since(*at) >= MINUTE)
+        {
+            self.0.pop_front();
+        }
+        // Free once enough of the oldest are a minute old.
+        match self.0.len().checked_sub(rate).and_then(|n| self.0.get(n)) {
+            Some(at) => Err(MINUTE - now.duration_since(*at)),
+            None => {
+                self.0.push_back(now);
+                Ok(())
+            }
+        }
+    }
+}
+
+/// [`Window::admit`] for a key now; an error is whole seconds to wait.
+pub fn admit(key: Uuid) -> Result<(), u64> {
+    static WINDOWS: OnceLock<Mutex<HashMap<Uuid, Window>>> = OnceLock::new();
+    static RATE: OnceLock<usize> = OnceLock::new();
+    let rate = *RATE.get_or_init(|| rate_from(std::env::var(RATE_ENV).ok().as_deref()));
+    let now = Instant::now();
+    let mut windows = WINDOWS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if windows.len() > REMEMBERED {
+        windows.retain(|_, w| {
+            w.0.back()
+                .is_some_and(|at| now.duration_since(*at) < MINUTE)
+        });
+    }
+    windows
+        .entry(key)
+        .or_default()
+        .admit(now, rate)
+        .map_err(|wait| wait.as_secs() + 1)
+}
 
 /// Why no API key may run `operation`, whatever it holds; `None` when its
 /// capabilities decide.

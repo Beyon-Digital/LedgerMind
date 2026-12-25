@@ -70,6 +70,8 @@ pub struct ApiErr {
     pub reason: String,
     pub next_action: String,
     pub field: Option<String>,
+    /// Seconds to wait before asking again; sent as `Retry-After` too.
+    pub retry_after: Option<u64>,
 }
 
 impl ApiErr {
@@ -85,6 +87,7 @@ impl ApiErr {
             reason: reason.into(),
             next_action: next.into(),
             field: None,
+            retry_after: None,
         }
     }
 
@@ -115,6 +118,7 @@ impl ApiErr {
 pub fn status_for_code(code: &str) -> StatusCode {
     match code {
         "UNAUTHENTICATED" => StatusCode::UNAUTHORIZED,
+        "RATE_LIMITED" => StatusCode::TOO_MANY_REQUESTS,
         "FORBIDDEN" => StatusCode::FORBIDDEN,
         "RESOURCE_NOT_FOUND" => StatusCode::NOT_FOUND,
         "VERSION_CONFLICT"
@@ -145,7 +149,17 @@ impl IntoResponse for ApiErr {
         if let Some(f) = self.field {
             err.insert("field".into(), Value::String(f));
         }
-        (self.status, Json(json!({ "error": Value::Object(err) }))).into_response()
+        if let Some(seconds) = self.retry_after {
+            err.insert("retry_after_seconds".into(), json!(seconds));
+        }
+        let mut response =
+            (self.status, Json(json!({ "error": Value::Object(err) }))).into_response();
+        if let Some(seconds) = self.retry_after {
+            response
+                .headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, seconds.into());
+        }
+        response
     }
 }
 
@@ -611,6 +625,15 @@ async fn resolve_caller(
                 "use a key that is not revoked or expired",
             )
         })?;
+    if let Err(seconds) = api_keys::admit(key_id) {
+        let mut refused = ApiErr::new(
+            "RATE_LIMITED",
+            "api_key_rate",
+            format!("wait {seconds} seconds and retry"),
+        );
+        refused.retry_after = Some(seconds);
+        return Err(refused);
+    }
     let named = header_uuid(headers, crate::auth::TENANT_CONTEXT_HEADER, "x-tenant-id")?;
     if named.is_some_and(|named| named != tenant_id) {
         return Err(ApiErr::new(
