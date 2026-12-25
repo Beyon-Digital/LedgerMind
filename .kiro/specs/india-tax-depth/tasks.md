@@ -248,3 +248,16 @@ Nothing in this entry has been compiled or run: Rust runs on GitHub CI only. The
 - **Reads** `tax/withholding-sections`, `tax/withholding-party`. `tax/withholding-ytd` comes with slice 9, whose table it sums.
 - **Tests**: Property 14 in `tax/withholding/mod.rs`; Property 1 extended; Property 13 and the profile case in `india_tax_depth_cases.rs`; Property 24 extended.
 - **Open**: 8.3 (rates), 8.6 (web).
+
+### 2026-12-25: slice 9, TDS on bills, server part (9.1 to 9.5, 9.8), written, awaiting CI
+
+- **Draft input** `tax_inputs.withholding`: `{section, catch_up_base?}` or `{none_reason}`. A program or a model may name a section; a catch-up and "none applies" are a person's (`tax_input_person_only:catch_up_base`, `...:withholding_none`). A draft is refused for another kind of document (`withholding_on_bills_only`), without a registration (`withholding_not_enabled`) and for a section that is not one for bills on its date (`withholding_section_not_in_force:<section>:<date>`).
+- **Kernel** `documents/withholding.rs`: `assess` runs for the preview and the issue alike. The row is written after the leg and the settlement, because it is insert-only and names both. The party's row is locked, so two bills of one supplier cannot both miss the other in the year's total.
+- **Payables** `payables/withholding.rs`: `apply` at issue, `release` at void; both generic reverses refuse a `WITHHOLDING` allocation (`payments.allocation.reverse` refuses it before it reaches the lane). A bill whose payable was already closed by hand cannot be voided while it withholds (`payable_already_closed`).
+- **Certificates** are chosen by the server: the one that runs out first among those with room for the whole base. The optional `certificate_number` input of the design is not there.
+- **Foreign currency**: a bill in another currency than the books refuses a section (`withholding_foreign_currency`); the spec was silent and a rate would have had to be chosen.
+- **Cancel and replace** carries the original's section onto the replacement.
+- **Migration** `m20261225_000441_document_withholdings` adds `party_id`, `accounting_date`, `financial_year` and `rate_source` to the design's columns, so the year is one indexed read.
+- **Reads** `tax/withholding-ytd`, `tax/document-withholding`; the bill preview gains `tax.withholding`.
+- **Tests**: Properties 15 and 16 and the threshold, catch-up and certificate case in `india_tax_depth_cases.rs`.
+- **Open**: 9.6 (`withholding_section` on `ap.draft_bill` and its eval case), 9.7 (web). `advance_offset` stays 0 until slice 10.

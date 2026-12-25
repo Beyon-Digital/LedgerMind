@@ -679,6 +679,23 @@ pub struct ReverseChargeSpec {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TaxInputsSpec {
     pub reverse_charge: Option<Option<ReverseChargeSpec>>,
+    /// Income tax to withhold on a bill.
+    pub withholding: Option<Option<WithholdingSpec>>,
+}
+
+/// The income tax a bill withholds: under one section, or none with the reason
+/// (`india-tax-depth` requirement 8.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WithholdingSpec {
+    Section {
+        section: String,
+        /// Earlier base of the year to withhold on now, as decimal text: what a
+        /// person confirmed after the bill took the year over its threshold.
+        catch_up_base: Option<String>,
+    },
+    None {
+        reason: Option<String>,
+    },
 }
 
 impl TaxInputsSpec {
@@ -686,6 +703,7 @@ impl TaxInputsSpec {
     pub fn cleared() -> Self {
         TaxInputsSpec {
             reverse_charge: Some(None),
+            withholding: Some(None),
         }
     }
 

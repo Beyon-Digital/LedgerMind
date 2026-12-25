@@ -225,6 +225,7 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "commercial_document_schedules",
             "commercial_document_series",
             "commercial_document_snapshots",
+            "commercial_document_withholdings",
             "commercial_documents",
             "commercial_headers_v2",
             "commercial_line_taxes",

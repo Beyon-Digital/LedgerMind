@@ -29,6 +29,7 @@ use super::posting;
 use super::rows;
 use super::stamp::{self, LineTaxStamp};
 use super::types::*;
+use super::withholding;
 use crate::tax::types::TaxCode;
 
 /// Everything the issue transition committed, for the receipt result.
@@ -779,6 +780,10 @@ pub async fn issue_document(
             spec,
         )
         .await?;
+        // 13a. The income tax the bill withholds settles part of that item.
+        if header.kind == DocumentKind::Bill {
+            withholding::on_bill_issued(tx, ctx, inv, &refreshed).await?;
+        }
     }
 
     // 13b. What a GST return or export will need to know about it.

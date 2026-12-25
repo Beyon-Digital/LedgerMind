@@ -10,7 +10,7 @@ use super::specs::{
 };
 use super::wire::ApiErr;
 use crate::finance::commercial::documents::types::{
-    ReverseChargeSpec, TaxChoiceSpec, TaxInputsSpec,
+    ReverseChargeSpec, TaxChoiceSpec, TaxInputsSpec, WithholdingSpec,
 };
 use crate::tax::gst::ItcEligibility;
 
@@ -165,6 +165,21 @@ fn tax_inputs_say_set_remove_or_nothing_and_refuse_an_unknown_key() {
         }))
     );
 
+    assert_eq!(
+        inputs(json!({"tax_inputs": {"withholding": {"section": "S1", "catch_up_base": "9"}}}))
+            .withholding,
+        Some(Some(WithholdingSpec::Section {
+            section: "S1".into(),
+            catch_up_base: Some("9".into()),
+        }))
+    );
+    assert_eq!(
+        inputs(json!({"tax_inputs": {"withholding": {"none_reason": "why"}}})).withholding,
+        Some(Some(WithholdingSpec::None {
+            reason: Some("why".into()),
+        }))
+    );
+
     for bad in [
         json!([]),
         json!("yes"),
@@ -173,6 +188,10 @@ fn tax_inputs_say_set_remove_or_nothing_and_refuse_an_unknown_key() {
         json!({"reverse_charge": {"reason": "no value"}}),
         json!({"reverse_charge": {"value": "true"}}),
         json!({"reverse_charge": {"value": true, "rate": "5"}}),
+        json!({"withholding": {"section": "S1", "rate": "0"}}),
+        json!({"withholding": {"section": "S1", "none_reason": "both"}}),
+        json!({"withholding": {"section": "S1", "catch_up_base": 100}}),
+        json!({"withholding": {}}),
     ] {
         let (_, field) = refused(decode(json!({"tax_inputs": bad})));
         assert_eq!(field.as_deref(), Some("tax_inputs"));

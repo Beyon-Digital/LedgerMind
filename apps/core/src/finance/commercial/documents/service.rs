@@ -293,6 +293,18 @@ fn tax_inputs_payload(inputs: &TaxInputsSpec) -> serde_json::Value {
             None => serde_json::Value::Null,
         };
     }
+    if let Some(stated) = &inputs.withholding {
+        out["withholding"] = match stated {
+            Some(WithholdingSpec::Section {
+                section,
+                catch_up_base,
+            }) => serde_json::json!({ "section": section, "catch_up_base": catch_up_base }),
+            Some(WithholdingSpec::None { reason }) => {
+                serde_json::json!({ "none_reason": reason })
+            }
+            None => serde_json::Value::Null,
+        };
+    }
     out
 }
 

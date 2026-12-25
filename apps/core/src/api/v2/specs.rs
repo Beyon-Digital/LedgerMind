@@ -1594,20 +1594,23 @@ fn closed_object(v: &Value, field: &str, known: &[&str]) -> Result<(), ApiErr> {
     }
 }
 
-/// A draft's optional `tax_inputs`: `{reverse_charge: {value, reason} | null}`.
+/// A draft's optional `tax_inputs`: `reverse_charge` (`{value, reason}`) and
+/// `withholding` (`{section, catch_up_base}`, or `{none_reason}`).
 /// An absent key keeps what is stored, `null` removes it, and `tax_inputs:
 /// null` removes them all.
 fn decode_tax_inputs(
     v: &Value,
 ) -> Result<crate::finance::commercial::documents::types::TaxInputsSpec, ApiErr> {
-    use crate::finance::commercial::documents::types::{ReverseChargeSpec, TaxInputsSpec};
+    use crate::finance::commercial::documents::types::{
+        ReverseChargeSpec, TaxInputsSpec, WithholdingSpec,
+    };
     let Some(inputs) = v.get("tax_inputs") else {
         return Ok(TaxInputsSpec::default());
     };
     if inputs.is_null() {
         return Ok(TaxInputsSpec::cleared());
     }
-    closed_object(inputs, "tax_inputs", &["reverse_charge"])?;
+    closed_object(inputs, "tax_inputs", &["reverse_charge", "withholding"])?;
     let reverse_charge = inputs
         .get("reverse_charge")
         .map(|stated| {
@@ -1622,7 +1625,30 @@ fn decode_tax_inputs(
         })
         .transpose()
         .map_err(|e| e.field("tax_inputs"))?;
-    Ok(TaxInputsSpec { reverse_charge })
+    let withholding = inputs
+        .get("withholding")
+        .map(|stated| {
+            if stated.is_null() {
+                return Ok(None);
+            }
+            if stated.get("none_reason").is_some() {
+                closed_object(stated, "withholding", &["none_reason"])?;
+                return Ok(Some(WithholdingSpec::None {
+                    reason: opt_string_field(stated, "none_reason")?,
+                }));
+            }
+            closed_object(stated, "withholding", &["section", "catch_up_base"])?;
+            Ok::<_, ApiErr>(Some(WithholdingSpec::Section {
+                section: string_field(stated, "section")?,
+                catch_up_base: opt_string_field(stated, "catch_up_base")?,
+            }))
+        })
+        .transpose()
+        .map_err(|e| e.field("tax_inputs"))?;
+    Ok(TaxInputsSpec {
+        reverse_charge,
+        withholding,
+    })
 }
 
 pub fn decode_draftlinespec_v(

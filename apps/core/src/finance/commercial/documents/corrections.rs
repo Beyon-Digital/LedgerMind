@@ -19,6 +19,7 @@ use super::error::DocumentError;
 use super::posting;
 use super::rows;
 use super::types::*;
+use super::withholding;
 
 pub struct VoidOutcome {
     pub header_id: Uuid,
@@ -138,6 +139,8 @@ pub async fn void_document(
             .await
             .map_err(DocumentError::from)?;
     }
+    // Income tax the document withheld is no longer owed.
+    withholding::on_voided(tx, ctx, inv, &header, &spec.accounting_date).await?;
 
     Ok(VoidOutcome {
         header_id: header.header_id,
@@ -452,8 +455,12 @@ pub async fn cancel_replace(
         lines: Vec::new(),
         tax: HeaderTaxIntent::default(),
     };
-    // The replacement issues in this one command, on the accounting date.
-    let header_tax = HeaderTax::on(&spec.accounting_date);
+    // The replacement issues in this one command, on the accounting date, and
+    // withholds under the section the original named.
+    let header_tax = HeaderTax {
+        withholding: HeaderTax::from_detail(&original_pre.detail).withholding,
+        ..HeaderTax::on(&spec.accounting_date)
+    };
     rows::insert_header_draft(
         tx,
         &entity_id,

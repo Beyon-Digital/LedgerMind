@@ -93,7 +93,7 @@ pub async fn control_account_number(
     role_account_number(tx, book_id, role, currency).await
 }
 
-fn journal_line(account_number: &str, debit: &Decimal, credit: &Decimal) -> Value {
+pub(super) fn journal_line(account_number: &str, debit: &Decimal, credit: &Decimal) -> Value {
     serde_json::json!({
         "account_number": account_number,
         "debit": format_money(debit),

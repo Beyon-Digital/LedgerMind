@@ -21,6 +21,7 @@ use super::error::DocumentError;
 use super::input_credit;
 use super::rows;
 use super::types::*;
+use super::withholding;
 
 /// Settle and write the lines of a draft (requirements 1.1, 3.2 to 3.5): the
 /// tax of every line is settled in this transaction before the line is
@@ -161,6 +162,7 @@ pub async fn create_draft(
         return Ok(existing);
     }
     let header_tax = HeaderTax::default().apply(&spec.tax, ctx.principal().kind_str())?;
+    withholding::check_draft(tx, &entity_id, spec.kind, &header_tax).await?;
     rows::insert_header_draft(
         tx,
         &entity_id,
@@ -254,6 +256,9 @@ pub async fn update_draft(
     }
     let tax_before = HeaderTax::from_detail(&header.detail);
     let tax_after = tax_before.apply(&spec.tax, ctx.principal().kind_str())?;
+    if tax_after != tax_before {
+        withholding::check_draft(tx, &entity_id, header.kind, &tax_after).await?;
+    }
     rows::update_draft_header(
         tx,
         &entity_id,
@@ -494,6 +499,8 @@ pub async fn preview_with_tax(
                 .map_or(serde_json::Value::Null, |c| c.to_json());
         }
     }
+    view.header["withholding"] =
+        withholding::preview(tx, &entity_id, &header, calc.net_total, calc.gross_total).await?;
     Ok((calc, view))
 }
 

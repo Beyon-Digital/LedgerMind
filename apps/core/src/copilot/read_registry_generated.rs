@@ -7471,6 +7471,28 @@ mod tax {
         let party_id = r.q_uuid_req("party_id")?;
         Ok(withholding::party::profile(tx, &r.ctx.entity_id(), &party_id).await?)
     }
+    // tax.withholding-ytd
+    pub(super) async fn read_tax_withholding_ytd<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let party_id = r.q_uuid_req("party_id")?;
+        let section = r.q_string_req("section")?;
+        let fy = r.q_string_req("fy")?;
+        let entity_id = r.ctx.entity_id();
+        Ok(documents::withholding::year_read(tx, &entity_id, &party_id, &section, &fy).await?)
+    }
+    // tax.document-withholding
+    pub(super) async fn read_tax_document_withholding<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let header_id = r.q_uuid_req("header_id")?;
+        let row = documents::withholding::read(tx, &r.ctx.entity_id(), &header_id).await?;
+        Ok(json!({"header_id": header_id.to_string(), "withholding": row}))
+    }
 }
 
 mod suite_onboarding {
@@ -11364,6 +11386,14 @@ pub static READS: &[ReadSpec] = &[
         }],
     },
     ReadSpec {
+        name: "tax.document-withholding",
+        params: &[ReadParam {
+            name: "header_id",
+            kind: "uuid",
+            required: true,
+        }],
+    },
+    ReadSpec {
         name: "tax.gst-draft",
         params: &[
             ReadParam {
@@ -11586,6 +11616,26 @@ pub static READS: &[ReadSpec] = &[
             kind: "date",
             required: true,
         }],
+    },
+    ReadSpec {
+        name: "tax.withholding-ytd",
+        params: &[
+            ReadParam {
+                name: "party_id",
+                kind: "uuid",
+                required: true,
+            },
+            ReadParam {
+                name: "section",
+                kind: "string",
+                required: true,
+            },
+            ReadParam {
+                name: "fy",
+                kind: "string",
+                required: true,
+            },
+        ],
     },
     ReadSpec {
         name: "temporal.account_activity",
@@ -12924,6 +12974,7 @@ pub static TX_READS: &[&str] = &[
     "tax.catalog",
     "tax.composition-liability",
     "tax.document-facts",
+    "tax.document-withholding",
     "tax.gst-draft",
     "tax.hsn-search",
     "tax.item-classifications",
@@ -12939,6 +12990,7 @@ pub static TX_READS: &[&str] = &[
     "tax.units",
     "tax.withholding-party",
     "tax.withholding-sections",
+    "tax.withholding-ytd",
     "treasury.get_assumption",
     "treasury.get_forecast_run",
     "treasury.list_forecast_lines",
@@ -14450,6 +14502,11 @@ pub fn in_tx<'c>(
         "tax.document-facts" => {
             boxed(async move { tax::read_tax_document_facts(r, tx).await.map(into_value) })
         }
+        "tax.document-withholding" => boxed(async move {
+            tax::read_tax_document_withholding(r, tx)
+                .await
+                .map(into_value)
+        }),
         "tax.gst-draft" => {
             boxed(async move { tax::read_tax_gst_draft(r, tx).await.map(into_value) })
         }
@@ -14493,6 +14550,9 @@ pub fn in_tx<'c>(
                 .await
                 .map(into_value)
         }),
+        "tax.withholding-ytd" => {
+            boxed(async move { tax::read_tax_withholding_ytd(r, tx).await.map(into_value) })
+        }
         "treasury.get_assumption" => boxed(async move {
             treasury::read_treasury_get_assumption(r, tx)
                 .await

@@ -32,6 +32,7 @@ pub mod service;
 pub mod stamp;
 pub mod tax;
 pub mod types;
+pub mod withholding;
 
 pub use calc::{
     calculate, CalcInput, CalcLineInput, CalculatedDocument, CalculatedLine, DocDiscount,

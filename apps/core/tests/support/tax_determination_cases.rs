@@ -8527,6 +8527,7 @@ pub async fn a_person_overrides_reverse_charge_with_a_reason(reg: &DbRegistry, t
             value,
             reason: reason.map(str::to_string),
         })),
+        ..TaxInputsSpec::default()
     };
     let bill_with = |inputs: TaxInputsSpec, party: Uuid, item: Uuid| {
         let mut spec = tdraft(t, DocumentKind::Bill, party, vec![tline(Some(item), None)]);

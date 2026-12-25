@@ -97,6 +97,94 @@ pub(super) fn ensure_stated_by_person(
     Ok(())
 }
 
+/// The income tax a bill withholds, as stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredWithholding {
+    Section {
+        section: String,
+        /// Decimal text with four places, `0.0000` when nothing was confirmed.
+        catch_up_base: String,
+        set_by: String,
+    },
+    None {
+        reason: String,
+        set_by: String,
+    },
+}
+
+impl StoredWithholding {
+    fn from_json(v: &Value) -> Option<Self> {
+        let text = |key: &str| v.get(key).and_then(Value::as_str).map(str::to_string);
+        let set_by = text("set_by").unwrap_or_default();
+        match (text("section"), text("none_reason")) {
+            (Some(section), _) => Some(StoredWithholding::Section {
+                section,
+                catch_up_base: text("catch_up_base").unwrap_or_else(|| "0.0000".into()),
+                set_by,
+            }),
+            (None, Some(reason)) => Some(StoredWithholding::None { reason, set_by }),
+            (None, None) => None,
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        match self {
+            StoredWithholding::Section {
+                section,
+                catch_up_base,
+                set_by,
+            } => json!({
+                "section": section,
+                "catch_up_base": catch_up_base,
+                "set_by": set_by,
+            }),
+            StoredWithholding::None { reason, set_by } => json!({
+                "none_reason": reason,
+                "set_by": set_by,
+            }),
+        }
+    }
+
+    /// What a caller states, checked. Naming a section is a draft's ordinary
+    /// input; taking on earlier base, and saying that no section applies, are a
+    /// person's decisions (requirements 8.1, 8.3 and 8.7).
+    fn stated(spec: &WithholdingSpec, principal_kind: &str) -> Result<Self, DocumentError> {
+        let set_by = principal_kind.to_string();
+        match spec {
+            WithholdingSpec::Section {
+                section,
+                catch_up_base,
+            } => {
+                let catch_up = match catch_up_base {
+                    Some(text) => {
+                        ensure_stated_by_person("catch_up_base", principal_kind)?;
+                        text.parse::<rust_decimal::Decimal>()
+                            .ok()
+                            .filter(|v| {
+                                *v >= rust_decimal::Decimal::ZERO && v.normalize().scale() <= 4
+                            })
+                            .ok_or_else(|| DocumentError::forbidden("catch_up_base_invalid"))?
+                    }
+                    None => rust_decimal::Decimal::ZERO,
+                };
+                Ok(StoredWithholding::Section {
+                    section: section.clone(),
+                    catch_up_base: crate::render::format_money(&catch_up),
+                    set_by,
+                })
+            }
+            WithholdingSpec::None { reason } => {
+                ensure_stated_by_person("withholding_none", principal_kind)?;
+                Ok(StoredWithholding::None {
+                    reason: stated_reason(reason.as_deref())
+                        .ok_or_else(|| DocumentError::forbidden("withholding_reason_required"))?,
+                    set_by,
+                })
+            }
+        }
+    }
+}
+
 /// The tax state of a draft header, kept in `detail.tax`:
 /// `{"date": "2025-08-14", "place_of_supply": {"value": "27", "reason": "…",
 /// "set_by": "USER"}, "reverse_charge": {"value": true, "reason": "…",
@@ -108,6 +196,7 @@ pub struct HeaderTax {
     pub place: Option<StoredPlace>,
     /// Whether the recipient pays the tax, when a person said so.
     pub reverse_charge: Option<StoredReverseCharge>,
+    pub withholding: Option<StoredWithholding>,
 }
 
 impl HeaderTax {
@@ -137,6 +226,9 @@ impl HeaderTax {
             date: text(tax, "date"),
             place,
             reverse_charge,
+            withholding: tax
+                .and_then(|t| t.get("withholding"))
+                .and_then(StoredWithholding::from_json),
         }
     }
 
@@ -178,6 +270,9 @@ impl HeaderTax {
                     "set_by": stated.set_by,
                 }),
             );
+        }
+        if let Some(stated) = &self.withholding {
+            map.insert("withholding".into(), stated.to_json());
         }
         Value::Object(map)
     }
@@ -248,6 +343,12 @@ impl HeaderTax {
                         set_by: principal_kind.to_string(),
                     })
                 })
+                .transpose()?;
+        }
+        if let Some(stated) = &intent.inputs.withholding {
+            next.withholding = stated
+                .as_ref()
+                .map(|s| StoredWithholding::stated(s, principal_kind))
                 .transpose()?;
         }
         Ok(next)
@@ -823,6 +924,11 @@ pub fn record_audit(doc: &TaxDoc<'_>, lines: &[(i32, &LineSettlement)], principa
             "principal_kind": stated.set_by,
         }));
     }
+    if let Some(stated) = &doc.tax.withholding {
+        let mut entry = stated.to_json();
+        entry["header"] = json!("withholding");
+        entries.push(entry);
+    }
     if !entries.is_empty() {
         uow::record_audit_note(
             &format!("tax_determination:{}", doc.header_id),
@@ -1160,6 +1266,7 @@ mod tests {
                     value,
                     reason: reason.map(str::to_string),
                 })),
+                ..TaxInputsSpec::default()
             },
             ..HeaderTaxIntent::default()
         }
@@ -1213,6 +1320,62 @@ mod tests {
             state.apply(&HeaderTaxIntent::default(), "SERVICE_PRINCIPAL"),
             Ok(state.clone())
         );
+    }
+
+    #[test]
+    fn a_model_may_name_a_section_and_nothing_else_about_withholding() {
+        let apply = |spec: WithholdingSpec, who: &str| {
+            HeaderTax::default()
+                .apply(
+                    &HeaderTaxIntent {
+                        inputs: TaxInputsSpec {
+                            withholding: Some(Some(spec)),
+                            ..TaxInputsSpec::default()
+                        },
+                        ..HeaderTaxIntent::default()
+                    },
+                    who,
+                )
+                .map_err(|e| e.reason().to_string())
+        };
+        let section = |catch_up: Option<&str>| WithholdingSpec::Section {
+            section: "S1".into(),
+            catch_up_base: catch_up.map(str::to_string),
+        };
+        let none = |reason: &str| WithholdingSpec::None {
+            reason: Some(reason.into()),
+        };
+        let state = apply(section(None), "SERVICE_PRINCIPAL").expect("a section");
+        assert_eq!(HeaderTax::from_detail(&state.detail()), state);
+        assert_eq!(
+            apply(section(Some("100")), "SERVICE_PRINCIPAL"),
+            Err("tax_input_person_only:catch_up_base".to_string())
+        );
+        let state = apply(section(Some("100.5")), "USER").expect("a catch-up");
+        assert_eq!(
+            state.withholding,
+            Some(StoredWithholding::Section {
+                section: "S1".into(),
+                catch_up_base: "100.5000".into(),
+                set_by: "USER".into(),
+            })
+        );
+        for bad in ["-1", "ten", "1.00001"] {
+            assert_eq!(
+                apply(section(Some(bad)), "USER"),
+                Err("catch_up_base_invalid".to_string())
+            );
+        }
+        assert_eq!(
+            apply(none("Purchase of goods"), "SERVICE_PRINCIPAL"),
+            Err("tax_input_person_only:withholding_none".to_string())
+        );
+        assert_eq!(
+            apply(none("goods"), "USER"),
+            Err("withholding_reason_required".to_string())
+        );
+        let state = apply(none("Purchase of goods only"), "USER").expect("none");
+        assert_eq!(HeaderTax::from_detail(&state.detail()), state);
     }
 
     #[test]

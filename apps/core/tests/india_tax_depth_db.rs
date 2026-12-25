@@ -145,6 +145,9 @@ db_case!(a_scheme_change_and_an_issue_never_both_win);
 db_case!(composition_needs_the_depth_pack_and_its_category);
 db_case!(p13_withholding_registrations_create_no_tax_codes);
 db_case!(a_party_withholding_profile_is_kept_by_revision);
+db_case!(p15_bill_withholding_keeps_the_ledgers_equal);
+db_case!(p16_replay_withholds_once);
+db_case!(thresholds_catch_up_and_certificates);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p24_tenant_isolation() {

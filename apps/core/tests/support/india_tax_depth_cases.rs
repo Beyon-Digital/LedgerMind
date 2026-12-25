@@ -10,8 +10,10 @@ use core_lib::db::DbRegistry;
 use core_lib::finance::commands::uow::Execution;
 use core_lib::finance::commercial::documents::gst_facts;
 use core_lib::finance::commercial::documents::types::{
-    DocumentKind, DraftLineSpec, IssueSpec, ItcOverrideSpec,
+    CancelReplaceSpec, DocumentKind, DraftLineSpec, DraftSpec, IssueSpec, ItcOverrideSpec,
+    TaxInputsSpec, WithholdingSpec,
 };
+use core_lib::finance::commercial::documents::withholding as doc_withholding;
 use core_lib::finance::commercial::master_data::{
     self as md, classification, CatalogClassifySpec, CatalogItemKind, CatalogItemSpec,
     MasterDataError,
@@ -21,6 +23,8 @@ use core_lib::finance::extensions::service as ext;
 use core_lib::finance::extensions::types::{
     ActivateSpec, ActivationScope, ConfigRowRef, RegisterSpec, ReviewConfigSpec, SuspendSpec,
 };
+use core_lib::finance::payables::service as payables;
+use core_lib::finance::payables::PayableError;
 use core_lib::tax::commands as tax_cmd;
 use core_lib::tax::gst::ItcEligibility;
 use core_lib::tax::gst_details::{self, SaveDetails};
@@ -29,7 +33,7 @@ use core_lib::tax::store::{self, ExportOptions};
 use core_lib::tax::withholding::{self, Certificate, DeducteeKind};
 use core_lib::tax::EnableRequest;
 use proptest::prelude::*;
-use rust_decimal::Decimal;
+use rust_decimal::{Decimal, RoundingStrategy};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
 use serde_json::{json, Value as Json};
 use uuid::Uuid;
@@ -1561,6 +1565,485 @@ pub async fn a_party_withholding_profile_is_kept_by_revision(reg: &DbRegistry, t
         .await
         .is_err());
     tx.rollback().await.ok();
+}
+
+// ---------------------------------------------------------------------------
+// Withholding on bills (slice 9)
+// ---------------------------------------------------------------------------
+
+/// A bill draft that names `section`, for one untaxed-by-GST-credit service at
+/// `price` rupees.
+fn tds_bill(
+    t: &Tenant,
+    party: Uuid,
+    item: Uuid,
+    price: i64,
+    section: &str,
+    catch_up_base: Option<&str>,
+) -> DraftSpec {
+    let mut line = base::tline(Some(item), None);
+    line.unit_price = format!("{price}.00000000");
+    let mut spec = base::tdraft(t, DocumentKind::Bill, party, vec![line]);
+    spec.tax.inputs.withholding = Some(Some(WithholdingSpec::Section {
+        section: section.into(),
+        catch_up_base: catch_up_base.map(str::to_string),
+    }));
+    spec
+}
+
+/// `(outstanding, lifecycle)` of a bill's open item.
+async fn owed(reg: &DbRegistry, t: &Tenant, header: Uuid) -> (Decimal, String) {
+    let row = scalar(
+        reg,
+        &t.schema,
+        &format!(
+            "SELECT open_amount::text || ' ' || lifecycle AS v FROM ap_open_items \
+             WHERE origin_header_id = '{header}'"
+        ),
+    )
+    .await;
+    let (amount, lifecycle) = row.split_once(' ').expect("row");
+    (amount.parse().expect("money"), lifecycle.to_string())
+}
+
+/// Credits less debits posted to an account so far.
+async fn balance(reg: &DbRegistry, t: &Tenant, account: &str) -> Decimal {
+    scalar(
+        reg,
+        &t.schema,
+        &format!(
+            "SELECT COALESCE(SUM(credit_amount - debit_amount), 0)::text AS v \
+             FROM book_journal_lines WHERE account_number = '{account}'"
+        ),
+    )
+    .await
+    .parse()
+    .expect("balance")
+}
+
+async fn withheld_row(reg: &DbRegistry, t: &Tenant, header: Uuid) -> Json {
+    let (_conn, tx) = begin(reg, t).await;
+    let row = doc_withholding::read(&tx, &t.ctx.entity_id(), &header)
+        .await
+        .expect("read");
+    tx.rollback().await.ok();
+    row
+}
+
+fn payable(result: Result<Execution, PayableError>) -> Result<Json, String> {
+    base::ended(result, |e| e.reason().to_string())
+}
+
+/// Property 15: Bill withholding keeps subledger and ledger equal. For any bill
+/// that withholds, any number of generic attempts to reverse the allocation,
+/// then a void or a cancel-and-replace, then the close: what the supplier is
+/// owed is the gross less the tax and equals accounts payable; every generic
+/// reverse is refused and changes nothing; after the void both accounts net to
+/// zero for that bill and the item's residual is the gross; the close takes it
+/// to zero. A replacement withholds again on its own.
+/// Validates: Requirements 8.4, 8.5, 8.8.
+pub async fn p15_bill_withholding_keeps_the_ledgers_equal(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    enable_determining_india(reg, t).await;
+    enable_withholding(reg, t).await;
+    let c = base::cast(reg, t).await;
+    let c = &c;
+    check(
+        100,
+        (1i64..5_000_000, 0usize..3, any::<bool>(), any::<bool>()),
+        |(price, attempts, replace, has_pan)| async move {
+            let party = if has_pan { c.same_state } else { c.other_state };
+            let ap = balance(reg, t, "2100").await;
+            let tds = balance(reg, t, "2150").await;
+            let (bill, version) =
+                base::draft(reg, t, tds_bill(t, party, c.service_18, price, "S2", None)).await;
+            base::issue(reg, t, bill, version, None).await;
+            let money = |s: String| s.parse::<Decimal>().map_err(|e| format!("{s}: {e}"));
+            let net = money(base::header_journal(reg, t, bill, "net_total").await)?;
+            let gross = money(base::header_journal(reg, t, bill, "gross_total").await)?;
+            let rate = Decimal::from(if has_pan { 10 } else { 20 });
+            let withheld = (net * rate / Decimal::ONE_HUNDRED)
+                .round_dp_with_strategy(0, RoundingStrategy::MidpointAwayFromZero);
+            let row = withheld_row(reg, t, bill).await;
+            if row["amount"].as_str().map(str::parse::<Decimal>) != Some(Ok(withheld)) {
+                return Err(format!("withheld {row}, expected {withheld} on {net}"));
+            }
+            let steady =
+                |what: &str, owed: (Decimal, String), ap_now: Decimal, tds_now: Decimal| {
+                    if owed.0 != gross - withheld
+                        || ap_now - ap != gross - withheld
+                        || tds_now - tds != withheld
+                    {
+                        return Err(format!(
+                            "{what}: owed {owed:?}, payable {}, TDS {}, gross {gross}, \
+                         withheld {withheld}",
+                            ap_now - ap,
+                            tds_now - tds
+                        ));
+                    }
+                    Ok(())
+                };
+            steady(
+                "after issue",
+                owed(reg, t, bill).await,
+                balance(reg, t, "2100").await,
+                balance(reg, t, "2150").await,
+            )?;
+
+            let allocation = base::column(
+                reg,
+                &t.schema,
+                &format!(
+                    "SELECT a.allocation_id::text AS v FROM ap_allocation_events a \
+                     JOIN ap_open_items i ON i.open_item_id = a.open_item_id \
+                     WHERE i.origin_header_id = '{bill}'"
+                ),
+            )
+            .await;
+            if allocation.len() != usize::from(!withheld.is_zero()) {
+                return Err(format!("{} allocations", allocation.len()));
+            }
+            for id in allocation.into_iter().flatten() {
+                let allocation_id: Uuid = id.parse().map_err(|_| "allocation id")?;
+                for _ in 0..attempts {
+                    let ours = payable(
+                        payables::reverse_allocation(
+                            reg,
+                            &t.ctx,
+                            &key("reverse"),
+                            core_lib::finance::payables::types::ReverseSpec {
+                                allocation_id,
+                                book_id: t.book_id,
+                                accounting_date: base::date(base::POST_DATE),
+                            },
+                        )
+                        .await,
+                    );
+                    if ours != Err("withholding_irreversible".to_string()) {
+                        return Err(format!("the payables reverse: {ours:?}"));
+                    }
+                    let theirs = base::ended(
+                        core_lib::finance::settlements::service::reverse_allocation(
+                            reg,
+                            &t.ctx,
+                            &key("reverse"),
+                            core_lib::finance::settlements::types::ReverseSpec {
+                                allocation_id,
+                                book_id: t.book_id,
+                                accounting_date: base::date(base::POST_DATE),
+                            },
+                        )
+                        .await,
+                        |e| e.reason().to_string(),
+                    );
+                    if theirs.is_ok() {
+                        return Err("the payments reverse undid the withholding".to_string());
+                    }
+                }
+            }
+            steady(
+                "after the attempts",
+                owed(reg, t, bill).await,
+                balance(reg, t, "2100").await,
+                balance(reg, t, "2150").await,
+            )?;
+
+            let mut standing = (Decimal::ZERO, Decimal::ZERO);
+            if replace {
+                let version = base::header_version(reg, t, bill).await;
+                let out = base::ended(
+                    core_lib::finance::commercial::documents::service::cancel_replace(
+                        reg,
+                        &t.ctx,
+                        &key("replace"),
+                        CancelReplaceSpec {
+                            original_document_id: bill,
+                            expected_original_version: version,
+                            void_reason: "wrong date".into(),
+                            accounting_date: base::date(base::POST_DATE),
+                            book_id: Some(t.book_id),
+                            lines: None,
+                            memo: None,
+                            due_date: None,
+                            approval_id: None,
+                        },
+                    )
+                    .await,
+                    |e| e.reason().to_string(),
+                )?;
+                let replacement: Uuid = scalar(
+                    reg,
+                    &t.schema,
+                    &format!(
+                        "SELECT corrected_by_header_id::text AS v FROM commercial_headers_v2 \
+                         WHERE header_id = '{bill}'"
+                    ),
+                )
+                .await
+                .parse()
+                .map_err(|_| format!("no replacement: {out}"))?;
+                if owed(reg, t, replacement).await.0 != gross - withheld {
+                    return Err("the replacement did not withhold".to_string());
+                }
+                standing = (gross - withheld, withheld);
+            } else {
+                base::void(reg, t, bill).await;
+            }
+            if owed(reg, t, bill).await.0 != gross {
+                return Err(format!("the voided bill's residual is not {gross}"));
+            }
+            let left = (
+                balance(reg, t, "2100").await - ap,
+                balance(reg, t, "2150").await - tds,
+            );
+            if left != standing {
+                return Err(format!("after the void {left:?}, expected {standing:?}"));
+            }
+            let item: Uuid = scalar(
+                reg,
+                &t.schema,
+                &format!(
+                    "SELECT open_item_id::text AS v FROM ap_open_items \
+                     WHERE origin_header_id = '{bill}'"
+                ),
+            )
+            .await
+            .parse()
+            .map_err(|_| "open item id")?;
+            payable(
+                payables::close(
+                    reg,
+                    &t.ctx,
+                    &key("close"),
+                    core_lib::finance::payables::types::CloseSpec {
+                        open_item_id: item,
+                        reason: "voided".into(),
+                    },
+                )
+                .await,
+            )?;
+            if owed(reg, t, bill).await != (Decimal::ZERO, "CLOSED".to_string()) {
+                return Err("the close left a residual".to_string());
+            }
+            Ok(())
+        },
+    );
+}
+
+/// Property 16: Replay withholds once. Issuing again with the same idempotency
+/// key returns the first receipt and leaves one withholding row, one leg, one
+/// settlement and one allocation.
+/// Validates: Requirements 8.6.
+pub async fn p16_replay_withholds_once(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    enable_determining_india(reg, t).await;
+    enable_withholding(reg, t).await;
+    let c = base::cast(reg, t).await;
+    let c = &c;
+    let totals = || async move {
+        scalar(
+            reg,
+            &t.schema,
+            "SELECT concat_ws('/', \
+                (SELECT COUNT(*) FROM commercial_document_withholdings), \
+                (SELECT COUNT(*) FROM book_journals), \
+                (SELECT COUNT(*) FROM ap_settlement_sources), \
+                (SELECT COUNT(*) FROM ap_allocation_events)) AS v",
+        )
+        .await
+    };
+    check(
+        100,
+        (100i64..1_000_000, 1usize..=3),
+        |(price, again)| async move {
+            let (bill, version) = base::draft(
+                reg,
+                t,
+                tds_bill(t, c.same_state, c.service_18, price, "S2", None),
+            )
+            .await;
+            let spec = IssueSpec {
+                header_id: bill,
+                expected_version: version,
+                series_id: None,
+                book_id: Some(t.book_id),
+                accounting_date: base::date(base::POST_DATE),
+                issue_date: None,
+                approval_id: None,
+                rate_version_id: None,
+            };
+            let once = key("issue");
+            let run = |spec: IssueSpec| {
+                let once = once.clone();
+                async move {
+                    core_lib::finance::commercial::documents::service::issue_document(
+                        reg, &t.ctx, &once, spec,
+                    )
+                    .await
+                    .map_err(|e| e.reason().to_string())
+                }
+            };
+            let first = match run(spec.clone()).await? {
+                Execution::Committed { receipt, .. } => receipt,
+                other => return Err(format!("first issue: {other:?}")),
+            };
+            let before = totals().await;
+            for _ in 0..again {
+                match run(spec.clone()).await? {
+                    Execution::Replay { receipt, .. } if receipt.result == first.result => {}
+                    other => return Err(format!("not the first receipt: {other:?}")),
+                }
+            }
+            if totals().await != before {
+                return Err(format!(
+                    "a replay wrote: {before} became {}",
+                    totals().await
+                ));
+            }
+            Ok(())
+        },
+    );
+}
+
+/// Requirements 8.1 to 8.3 and 8.7 through a year of one supplier: small bills
+/// leave zero rows, the bill that crosses the year's threshold suggests the
+/// earlier base and withholds on it only once a person confirms it, a
+/// certificate lowers the rate, and the refusals of a draft.
+pub async fn thresholds_catch_up_and_certificates(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    enable_determining_india(reg, t).await;
+    let c = base::cast(reg, t).await;
+    let party = c.same_state; // a firm: 7% under S1
+    assert_eq!(
+        base::draft_refusal(reg, t, tds_bill(t, party, c.service_18, 100, "S1", None)).await,
+        "withholding_not_enabled"
+    );
+    enable_withholding(reg, t).await;
+    let on = base::TAX_DATE;
+    for (section, reason) in [
+        ("S9", format!("withholding_section_not_in_force:S9:{on}")),
+        ("C1", format!("withholding_section_not_in_force:C1:{on}")),
+    ] {
+        assert_eq!(
+            base::draft_refusal(reg, t, tds_bill(t, party, c.service_18, 100, section, None)).await,
+            reason
+        );
+    }
+    let mut sale = tds_bill(t, party, c.service_18, 100, "S1", None);
+    sale.kind = DocumentKind::Invoice;
+    assert_eq!(
+        base::draft_refusal(reg, t, sale).await,
+        "withholding_on_bills_only"
+    );
+
+    // 3 x 4,000: each below 5,000 and the year below 20,000.
+    for _ in 0..3 {
+        let (bill, version) =
+            base::draft(reg, t, tds_bill(t, party, c.service_18, 4000, "S1", None)).await;
+        base::issue(reg, t, bill, version, None).await;
+        let row = withheld_row(reg, t, bill).await;
+        assert_eq!(row["amount"], "0.0000");
+        assert_eq!(row["below_threshold"], true);
+        assert!(row["journal_id"].is_null());
+        assert_eq!(owed(reg, t, bill).await.0, Decimal::from(4720));
+    }
+    // A fourth of 9,000 takes the year to 21,000.
+    let (bill, version) =
+        base::draft(reg, t, tds_bill(t, party, c.service_18, 9000, "S1", None)).await;
+    let (_, view) = base::preview_of(reg, t, bill).await;
+    let preview = &view.header["withholding"];
+    assert_eq!(preview["amount"], "630.0000");
+    assert_eq!(preview["catch_up_suggestion"], "12000.0000");
+    assert_eq!(
+        preview["not_withheld_documents"].as_array().map(Vec::len),
+        Some(3)
+    );
+    assert_eq!(preview["net_payable"], "9990.0000");
+    // More than was left open is refused where the person sees it.
+    let mut update = base::header_update(bill, version);
+    update.tax.inputs.withholding = Some(Some(WithholdingSpec::Section {
+        section: "S1".into(),
+        catch_up_base: Some("12000.01".into()),
+    }));
+    base::update_draft(reg, t, update).await;
+    let (_, view) = base::preview_of(reg, t, bill).await;
+    assert_eq!(
+        view.header["withholding"]["problem"],
+        "catch_up_exceeds_not_withheld"
+    );
+    let version = base::header_version(reg, t, bill).await;
+    let mut update = base::header_update(bill, version);
+    update.tax.inputs.withholding = Some(Some(WithholdingSpec::Section {
+        section: "S1".into(),
+        catch_up_base: Some("12000".into()),
+    }));
+    base::update_draft(reg, t, update).await;
+    let version = base::header_version(reg, t, bill).await;
+    base::issue(reg, t, bill, version, None).await;
+    let row = withheld_row(reg, t, bill).await;
+    assert_eq!(row["amount"], "1470.0000", "7% of 21,000");
+    assert_eq!(row["catch_up_base"], "12000.0000");
+    assert_eq!(row["financial_year"], "2026-27");
+    let year = || async move {
+        let (_conn, tx) = begin(reg, t).await;
+        let read = doc_withholding::year_read(&tx, &t.ctx.entity_id(), &party, "S1", "2026-27")
+            .await
+            .expect("year");
+        tx.rollback().await.ok();
+        read
+    };
+    let so_far = year().await;
+    assert_eq!(so_far["base"], "21000.0000");
+    assert_eq!(so_far["not_withheld_base"], "0.0000");
+    assert_eq!(so_far["withheld"], "1470.0000");
+
+    // A certificate with room for the whole base sets the rate; the next bill
+    // no longer fits and pays the ordinary rate.
+    save_profile(
+        reg,
+        t,
+        party,
+        0,
+        None,
+        None,
+        vec![Certificate {
+            number: "LOW-1".into(),
+            section: "S1".into(),
+            rate: "1".into(),
+            valid_from: "2026-06-01".into(),
+            valid_to: "2026-06-30".into(),
+            amount_limit: "10000".into(),
+        }],
+    )
+    .await
+    .expect("profile");
+    for (price, amount, source) in [
+        (8000, "80.0000", "CERTIFICATE"),
+        (3000, "210.0000", "DEDUCTEE_KIND"),
+    ] {
+        let (bill, version) =
+            base::draft(reg, t, tds_bill(t, party, c.service_18, price, "S1", None)).await;
+        base::issue(reg, t, bill, version, None).await;
+        let row = withheld_row(reg, t, bill).await;
+        assert_eq!(row["amount"], amount, "{price}");
+        assert_eq!(row["rate_source"], source, "{price}");
+    }
+
+    // A bill that names no section is listed as not assessed; one that says
+    // none applies, with a reason, is not.
+    let mut plain = tds_bill(t, party, c.service_18, 700, "S1", None);
+    plain.tax.inputs = TaxInputsSpec::default();
+    let mut none = plain.clone();
+    none.tax.inputs.withholding = Some(Some(WithholdingSpec::None {
+        reason: Some("Reimbursement of travel cost".into()),
+    }));
+    for spec in [plain, none] {
+        let (bill, version) = base::draft(reg, t, spec).await;
+        base::issue(reg, t, bill, version, None).await;
+    }
+    let so_far = year().await;
+    assert_eq!(so_far["not_assessed"].as_array().map(Vec::len), Some(1));
+    assert_eq!(so_far["not_assessed"][0]["net_total"], "700.0000");
 }
 
 // ---------------------------------------------------------------------------

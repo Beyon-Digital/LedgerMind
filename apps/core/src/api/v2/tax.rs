@@ -100,6 +100,16 @@ pub static READS: &[(&str, &str, &str)] = &[
         "withholding-party",
         "/api/v2/finance/reads/tax/withholding-party",
     ),
+    (
+        "tax",
+        "withholding-ytd",
+        "/api/v2/finance/reads/tax/withholding-ytd",
+    ),
+    (
+        "tax",
+        "document-withholding",
+        "/api/v2/finance/reads/tax/document-withholding",
+    ),
 ];
 
 pub fn can_configure(ctx: &ResolvedExecutionContext) -> bool {
@@ -456,6 +466,42 @@ async fn withholding_party(
     .await
 }
 
+/// What a party's documents of a financial year add up to under one section.
+async fn withholding_ytd(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let party_id = r.q_uuid_req("party_id")?;
+            let section = r.q_string_req("section")?;
+            let fy = r.q_string_req("fy")?;
+            let entity_id = r.ctx.entity_id();
+            Ok(documents::withholding::year_read(tx, &entity_id, &party_id, &section, &fy).await?)
+        })
+    })
+    .await
+}
+
+/// The income tax an issued document withheld or collected.
+async fn document_withholding(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let header_id = r.q_uuid_req("header_id")?;
+            let row = documents::withholding::read(tx, &r.ctx.entity_id(), &header_id).await?;
+            Ok(json!({"header_id": header_id.to_string(), "withholding": row}))
+        })
+    })
+    .await
+}
+
 async fn save_party_withholding(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -698,6 +744,14 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/reads/tax/withholding-party",
             get(withholding_party),
+        )
+        .route(
+            "/api/v2/finance/reads/tax/withholding-ytd",
+            get(withholding_ytd),
+        )
+        .route(
+            "/api/v2/finance/reads/tax/document-withholding",
+            get(document_withholding),
         )
         .route(
             "/api/v2/finance/commands/tax.withholding.party_profile.save",

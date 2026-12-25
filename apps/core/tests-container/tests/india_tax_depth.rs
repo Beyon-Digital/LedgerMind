@@ -73,6 +73,9 @@ container_case!(
     a_party_withholding_profile_is_kept_by_revision,
     "taxdepth-11"
 );
+container_case!(p15_bill_withholding_keeps_the_ledgers_equal, "taxdepth-12");
+container_case!(p16_replay_withholds_once, "taxdepth-13");
+container_case!(thresholds_catch_up_and_certificates, "taxdepth-14");
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p24_tenant_isolation() {
