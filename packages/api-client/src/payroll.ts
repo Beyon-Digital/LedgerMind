@@ -257,6 +257,9 @@ export interface PayrollRunLine extends Pay {
   employee_id: UuidString;
   employee_code: string;
   employee_name: string;
+  components: PayslipComponent[];
+  /** A run with one that is `BLOCKING` cannot be sent for approval. */
+  exceptions: { code: string; severity: "BLOCKING" | "WARNING" }[];
 }
 
 export interface PayrollJournalLine {
@@ -358,6 +361,161 @@ export interface SalaryPayment {
     amount: MoneyString;
     journal_id: UuidString;
   }[];
+}
+
+/** One statutory figure with where it was read. */
+export interface PayrollRule {
+  /** `pf`, `esi`, `pt.<state>`, `salary.<regime>.<tax year>` or `due.<authority>`. */
+  key: string;
+  effective_from: string;
+  /** The first day it no longer applies. */
+  effective_to: string | null;
+  source: string;
+  /** What is left out or uncertain, to show beside it. */
+  note: string | null;
+  figures: JsonValue;
+}
+
+export interface PayrollRules {
+  version: string;
+  accessed_on: string;
+  /** Read from official pages, not confirmed by an adviser: say so. */
+  approximate: boolean;
+  /** `null`: nobody has checked any, and no month can be computed. */
+  reviewed: {
+    /** Another than `version` when newer figures wait for a review. */
+    version: string;
+    reviewed_by: string | null;
+    reviewed_at: string | null;
+  } | null;
+  rows: PayrollRule[];
+}
+
+export interface PayComponent {
+  code: string;
+  name: string;
+  kind: "EARNING" | "DEDUCTION";
+  pf_wage: boolean;
+  esi_wage: boolean;
+  pt_wage: boolean;
+  taxable: boolean;
+  /** Less for days not paid. */
+  prorate: boolean;
+  retired: boolean;
+}
+
+/** A fixed monthly amount, or `rate` (`"0.40"`) of another earning. */
+export interface StructureEntry {
+  code: string;
+  percent_of?: string;
+  rate?: string;
+}
+
+export interface PayStructure {
+  structure_id: UuidString;
+  revision: number;
+  name: string;
+  components: StructureEntry[];
+  created_at: string;
+}
+
+export interface PayAssignment {
+  revision: number;
+  effective_from: string;
+  structure_id: UuidString;
+  structure_revision: number;
+  structure_name: string;
+  amounts: Record<string, MoneyString>;
+  created_at: string;
+}
+
+export type TaxRegime = "NEW" | "OLD";
+
+export interface TaxDeclaration {
+  tax_year: string;
+  revision: number;
+  regime: TaxRegime;
+  /** Salary and tax of the year not in a run here. */
+  previous_taxable: MoneyString;
+  previous_tax: MoneyString;
+  other_income: MoneyString;
+  /** The old regime only. */
+  deductions: MoneyString;
+  created_at: string;
+}
+
+export interface EmployeeRecord extends Employee {
+  assignments: PayAssignment[];
+  declarations: TaxDeclaration[];
+}
+
+/** What a person gives for somebody's month. */
+export interface MonthInputs {
+  employee_id: UuidString;
+  /** Days not paid, in halves: `"1.5"`. */
+  lop_days?: string;
+  /** Component code to an amount added to the month. */
+  one_offs?: Record<string, MoneyString>;
+}
+
+export type PayAuthority = "PF" | "ESI" | "PT" | "TDS";
+
+export interface AuthorityOwed {
+  authority: PayAuthority;
+  period_month: string;
+  due: MoneyString;
+  paid: MoneyString;
+  /** Below zero: paid in excess. */
+  outstanding: MoneyString;
+  due_date: string | null;
+}
+
+export interface AuthorityPayment {
+  payment_id: UuidString;
+  authority: PayAuthority;
+  period_month: string;
+  amount: MoneyString;
+  paid_on: string;
+  bank_account_id: UuidString;
+  bank_account_name: string;
+  challan_reference: string;
+  journal_id: UuidString;
+  reversed_on: string | null;
+  reversal_reason: string | null;
+}
+
+export interface PayslipComponent {
+  code: string;
+  name: string;
+  earning: boolean;
+  /** A full month. */
+  monthly: MoneyString;
+  one_off: MoneyString;
+  amount: MoneyString;
+}
+
+export interface Payslip extends Pay {
+  employer_name: string;
+  employee_code: string;
+  employee_name: string;
+  period_month: string;
+  month_words: string;
+  state: PayrollRunState;
+  /** Say "Draft" in words. */
+  draft: boolean;
+  currency: string;
+  kind: "REGULAR" | "ADJUSTMENT";
+  source: "REGISTER" | "COMPUTED";
+  /** Empty for a register, which has totals only. */
+  components: PayslipComponent[];
+  uan: string | null;
+  esi_number: string | null;
+  bank_account: string | null;
+  /** All but the last four characters hidden. */
+  pan: string | null;
+  year_gross: MoneyString;
+  year_income_tax: MoneyString;
+  year_net: MoneyString;
 }
 
 export interface RegisterStep {
@@ -570,6 +728,144 @@ export const payroll = {
     options: CallOptions = {},
   ): Promise<PayrollRunStep> => run("payroll.run.discard", input, key, options),
 
+  /** The statutory figures, each with its source, for a person to check. */
+  rules: (options: CallOptions = {}): Promise<PayrollRules> =>
+    read("rules", {}, options),
+
+  /** The person says they have checked these figures; from then on months can be
+   * computed with them. */
+  reviewRules: (
+    version: string,
+    key: string,
+    options: CallOptions = {},
+  ): Promise<{ version: string }> =>
+    run("payroll.rules.review", { version }, key, options),
+
+  structures: (
+    options: CallOptions = {},
+  ): Promise<{
+    components: (PayComponent & { revision: number })[];
+    structures: PayStructure[];
+  }> => read("structures", {}, options),
+
+  saveComponent: (
+    input: Partial<PayComponent> &
+      Pick<PayComponent, "code" | "name" | "kind"> & {
+        expected_revision: number;
+      },
+    key: string,
+    options: CallOptions = {},
+  ): Promise<{ revision: number }> =>
+    run("payroll.component.upsert", input, key, options),
+
+  saveStructure: (
+    input: {
+      structure_id?: UuidString;
+      expected_revision: number;
+      name: string;
+      components: StructureEntry[];
+    },
+    key: string,
+    options: CallOptions = {},
+  ): Promise<{ structure_id: UuidString; revision: number }> =>
+    run("payroll.structure.revise", input, key, options),
+
+  employee: (
+    employeeId: UuidString,
+    options: CallOptions = {},
+  ): Promise<EmployeeRecord> =>
+    read("employee", { employee_id: employeeId }, options),
+
+  /** What somebody is paid from a date: an amount for each fixed component. */
+  assign: (
+    input: {
+      employee_id: UuidString;
+      expected_revision: number;
+      effective_from: string;
+      structure_id: UuidString;
+      amounts: Record<string, MoneyString>;
+    },
+    key: string,
+    options: CallOptions = {},
+  ): Promise<{ revision: number }> =>
+    run("payroll.assignment.revise", input, key, options),
+
+  declare: (
+    input: {
+      employee_id: UuidString;
+      tax_year: string;
+      expected_revision: number;
+      regime: TaxRegime;
+      previous_taxable?: MoneyString;
+      previous_tax?: MoneyString;
+      other_income?: MoneyString;
+      deductions?: MoneyString;
+    },
+    key: string,
+    options: CallOptions = {},
+  ): Promise<{ revision: number }> =>
+    run("payroll.declaration.revise", input, key, options),
+
+  /** Compute a month (`YYYY-MM`) for everybody employed in it. */
+  prepare: (
+    input: { month: string; inputs?: MonthInputs[] },
+    key: string,
+    options: CallOptions = {},
+  ): Promise<PayrollRunStep> => run("payroll.run.prepare", input, key, options),
+
+  /** Compute a draft again; `inputs` replaces those of the people it names. */
+  recompute: (
+    input: RunAtVersion & { inputs?: MonthInputs[] },
+    key: string,
+    options: CallOptions = {},
+  ): Promise<PayrollRunStep> =>
+    run("payroll.run.recompute", input, key, options),
+
+  /** A correction after posting: what to change each amount by, up or down. Net
+   * pay follows from the others. */
+  adjust: (
+    input: {
+      month: string;
+      lines: (Partial<Omit<Pay, "net">> & { employee_id: UuidString })[];
+    },
+    key: string,
+    options: CallOptions = {},
+  ): Promise<PayrollRunStep> => run("payroll.run.adjust", input, key, options),
+
+  payslip: (
+    runId: UuidString,
+    employeeId: UuidString,
+    options: CallOptions = {},
+  ): Promise<Payslip> =>
+    read("payslip", { run_id: runId, employee_id: employeeId }, options),
+
+  liabilities: (
+    options: CallOptions = {},
+  ): Promise<{ items: AuthorityOwed[]; payments: AuthorityPayment[] }> =>
+    read("liabilities", {}, options),
+
+  recordAuthorityPaid: (
+    input: {
+      authority: PayAuthority;
+      /** `YYYY-MM`, the month the wages were for. */
+      month: string;
+      amount: MoneyString;
+      paid_on: string;
+      bank_account_id: UuidString;
+      challan_reference?: string;
+    },
+    key: string,
+    options: CallOptions = {},
+  ): Promise<{ payment_id: UuidString }> =>
+    run("payroll.liability.record_payment", input, key, options),
+
+  reverseAuthorityPayment: (
+    input: { payment_id: UuidString; reversed_on: string; reason: string },
+    key: string,
+    options: CallOptions = {},
+  ): Promise<{ payment_id: UuidString; reversed: true }> =>
+    run("payroll.liability.reverse_payment", input, key, options),
+
   outstanding: (options: CallOptions = {}): Promise<SalariesOwed> =>
     read("outstanding", {}, options),
 
@@ -656,6 +952,14 @@ const REASONS: Readonly<Record<string, string>> = {
   nobody_to_pay: "Nobody can be paid now.",
   pay_date_passed: "Choose today or a later date.",
   salary_payable_shared: "Salaries to pay needs an account of its own.",
+  payroll_rules_not_reviewed:
+    "Somebody has to check the statutory figures first.",
+  run_basis_moved:
+    "Something changed since this was approved. Withdraw it, compute it again and send it again.",
+  statutory_already_paid:
+    "An authority was paid for this month. Reverse that payment first.",
+  amounts_do_not_match_structure:
+    "Give an amount for each fixed part of the salary.",
   account_number_taken: "That account number is in use. Choose another.",
   file_too_large: "The file is too large. Save the register alone as CSV.",
 };

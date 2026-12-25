@@ -62,6 +62,11 @@ describe("payroll client", () => {
       [() => payroll.salaryRuns(), "pay_runs"],
       [() => payroll.salaryRun("r"), "pay_run?run_id=r"],
       [() => payroll.salaryPayments(), "salary_payments"],
+      [() => payroll.rules(), "rules"],
+      [() => payroll.structures(), "structures"],
+      [() => payroll.employee("e"), "employee?employee_id=e"],
+      [() => payroll.liabilities(), "liabilities"],
+      [() => payroll.payslip("r", "e"), "payslip?run_id=r&employee_id=e"],
     ] as const) {
       await call();
       expect(last().url).toBe(`${BASE}/reads/payroll/${path}`);
@@ -101,6 +106,57 @@ describe("payroll client", () => {
         ),
       () => payroll.discardRegister(register, "k"),
       () => payroll.acceptRegister(register, "k"),
+      () => payroll.reviewRules("v", "k"),
+      () =>
+        payroll.saveComponent(
+          { code: "A", name: "a", kind: "EARNING", expected_revision: 0 },
+          "k",
+        ),
+      () =>
+        payroll.saveStructure(
+          { name: "a", expected_revision: 0, components: [{ code: "A" }] },
+          "k",
+        ),
+      () =>
+        payroll.assign(
+          {
+            employee_id: "e",
+            expected_revision: 0,
+            effective_from: "x",
+            structure_id: "s",
+            amounts: {},
+          },
+          "k",
+        ),
+      () =>
+        payroll.declare(
+          {
+            employee_id: "e",
+            tax_year: "2026-27",
+            expected_revision: 0,
+            regime: "NEW",
+          },
+          "k",
+        ),
+      () => payroll.prepare({ month: "2027-03" }, "k"),
+      () => payroll.recompute(at, "k"),
+      () => payroll.adjust({ month: "2027-03", lines: [] }, "k"),
+      () =>
+        payroll.recordAuthorityPaid(
+          {
+            authority: "PF",
+            month: "2027-03",
+            amount: "1.0000",
+            paid_on: "x",
+            bank_account_id: "b",
+          },
+          "k",
+        ),
+      () =>
+        payroll.reverseAuthorityPayment(
+          { payment_id: "p", reversed_on: "x", reason: "x" },
+          "k",
+        ),
       () => payroll.submit(at, "k"),
       () => payroll.withdraw(at, "k"),
       () => payroll.decide({ ...at, approve: true }, "k"),
@@ -124,15 +180,24 @@ describe("payroll client", () => {
       expect(body.idempotency_key).toBe("k");
       sent.add(url.replace(`${BASE}/commands/`, ""));
     }
-    const known = ["employees", "pay", "registers", "runs", "setup"].flatMap(
-      (file) =>
-        [
-          ...rust(`finance/payroll/${file}.rs`).matchAll(
-            /pub const OP_[A-Z_]+: &str = "(payroll\.[a-z_.]+)";/g,
-          ),
-        ].map((match) => match[1]),
+    const known = [
+      "employees",
+      "liabilities",
+      "pack",
+      "pay",
+      "prepare",
+      "registers",
+      "runs",
+      "setup",
+      "structure",
+    ].flatMap((file) =>
+      [
+        ...rust(`finance/payroll/${file}.rs`).matchAll(
+          /pub const OP_[A-Z_]+: &str = "(payroll\.[a-z_.]+)";/g,
+        ),
+      ].map((match) => match[1]),
     );
-    expect(known.length).toBe(16);
+    expect(known.length).toBe(26);
     expect([...sent].sort()).toEqual(known.sort());
   });
 
