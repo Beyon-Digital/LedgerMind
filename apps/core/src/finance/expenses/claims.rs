@@ -262,6 +262,7 @@ async fn bound_draft_get_or_create(
             kind: spec.kind,
             party_id: Some(spec.party_id),
             original_header_id: None,
+            series_id: spec.series_id,
             tax: &header_tax,
         },
         &spec.lines,

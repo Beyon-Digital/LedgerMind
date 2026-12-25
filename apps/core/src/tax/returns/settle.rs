@@ -371,6 +371,25 @@ pub async fn live(
         .find(Settlement::is_live))
 }
 
+/// Whether another registration posts to any of these accounts.
+async fn are_shared(
+    tx: &DatabaseTransaction,
+    own: &Registration,
+    accounts: &[String],
+) -> Result<bool, CommandError> {
+    let row = tx
+        .query_one(stmt(
+            "SELECT 1 AS present FROM tenant_tax_registrations r, \
+                    jsonb_each_text(r.account_map) AS m(role, account) \
+             WHERE r.id <> $1::uuid AND r.pack_id = 'in-gst' \
+               AND m.account = ANY($2::text[]) LIMIT 1",
+            vec![own.id.to_string().into(), accounts.to_vec().into()],
+        ))
+        .await
+        .map_err(CommandError::storage)?;
+    Ok(row.is_some())
+}
+
 /// What the books hold as input credit once a period is settled: the balance
 /// of the registration's input accounts at its end, and every settlement up to
 /// it whenever that was paid. `None` when the accounts cannot tell: another
@@ -384,9 +403,12 @@ pub async fn credit_in_books(
     let lane = canonical::scope(tx).await.map_err(CommandError::storage)?;
     let accounts = Accounts::of(&own.account_map);
     let accounts = match accounts {
-        Ok(a) if own.sole && !a.input_role_fallback && !matches!(lane, LaneScope::Legacy) => a,
+        Ok(a) if !a.input_role_fallback && !matches!(lane, LaneScope::Legacy) => a,
         _ => return Ok(None),
     };
+    if !own.sole && are_shared(tx, own, &accounts.input).await? {
+        return Ok(None);
+    }
     let distinct: BTreeSet<&String> = accounts.input.iter().collect();
     if distinct.len() != accounts.input.len() {
         return Ok(None);

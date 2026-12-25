@@ -168,7 +168,7 @@ pub async fn invoke(
                 }
                 "get_gst_draft" => {
                     let req: GstArgs = decode(args)?;
-                    let draft = crate::tax::gst::get(tx,&fctx,&req.period,req.version).await?;
+                    let draft = crate::tax::gst::get(tx,&fctx,&req.period,req.version,None).await?;
                     Ok(json!({"draft":draft,"filing_available":false}))
                 }
                 "get_tax_profile" => {

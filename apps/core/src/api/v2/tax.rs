@@ -20,6 +20,7 @@ use crate::tax::profile::{self, service, EntityKind, SaveTaxProfile};
 use crate::tax::registrations::{self, EnableRequest, ResolveRequest};
 use crate::tax::returns;
 use crate::tax::scheme;
+use crate::tax::several;
 use crate::tax::withholding;
 use crate::tax::{tax_report_tx, TaxReportFilters};
 use crate::AppState;
@@ -41,6 +42,8 @@ pub static OPS: &[&str] = &[
     returns::filing::MARK_FILED_OPERATION,
     returns::settle::SETTLE_OPERATION,
     returns::settle::REVERSE_OPERATION,
+    several::SET_DEFAULT_OPERATION,
+    several::ASSIGN_SERIES_OPERATION,
 ];
 /// The commands of this file that the capabilities inventory lists as
 /// implemented (the working-paper commands have a state of their own).
@@ -59,6 +62,8 @@ pub static CONFIGURATION_OPS: &[&str] = &[
     returns::filing::MARK_FILED_OPERATION,
     returns::settle::SETTLE_OPERATION,
     returns::settle::REVERSE_OPERATION,
+    several::SET_DEFAULT_OPERATION,
+    several::ASSIGN_SERIES_OPERATION,
 ];
 pub static READS: &[(&str, &str, &str)] = &[
     ("tax", "gst-draft", "/api/v2/finance/reads/tax/gst-draft"),
@@ -964,6 +969,41 @@ async fn review_return(State(state): State<AppState>, headers: HeaderMap, body: 
     .await
 }
 
+/// `tax.registration.set_default`: the GSTIN documents use when nothing on them
+/// says otherwise.
+async fn set_default_registration(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, several::SET_DEFAULT_OPERATION, |c| {
+        Box::pin(async move {
+            let input: reg_cmd::RegistrationRef = serde_json::from_value(c.payload.clone())
+                .map_err(|e| ApiErr::invalid(format!("invalid registration: {e}")))?;
+            Ok(several::set_default(c.registry, c.ctx, c.key(), input).await?)
+        })
+    })
+    .await
+}
+
+/// `tax.registration.assign_series`: which GSTIN a number series is for.
+async fn assign_series(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(
+        state,
+        headers,
+        body,
+        several::ASSIGN_SERIES_OPERATION,
+        |c| {
+            Box::pin(async move {
+                let input: several::AssignSeries = serde_json::from_value(c.payload.clone())
+                    .map_err(|e| ApiErr::invalid(format!("invalid series: {e}")))?;
+                Ok(several::assign_series(c.registry, c.ctx, c.key(), input).await?)
+            })
+        },
+    )
+    .await
+}
+
 async fn save_filing_preferences(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1117,7 +1157,7 @@ async fn gst_draft(
     Query(query): Query<Map<String, Value>>,
 ) -> Response {
     wire::read_tx(state,headers,query,|r,tx|Box::pin(async move {
-        Ok(json!({"draft": crate::tax::gst::get(tx,r.ctx,&r.q_string_req("period")?,version(r,"version")?).await?}))
+        Ok(json!({"draft": crate::tax::gst::get(tx,r.ctx,&r.q_string_req("period")?,version(r,"version")?,r.q_uuid("registration_id")?).await?}))
     })).await
 }
 async fn save_gst_draft(
@@ -1266,6 +1306,14 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/commands/tax.return.settlement.reverse",
             post(reverse_settlement),
+        )
+        .route(
+            "/api/v2/finance/commands/tax.registration.set_default",
+            post(set_default_registration),
+        )
+        .route(
+            "/api/v2/finance/commands/tax.registration.assign_series",
+            post(assign_series),
         )
         .route(
             "/api/v2/finance/commands/tax.profile.save",

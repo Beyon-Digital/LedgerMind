@@ -10,8 +10,14 @@ use super::books::{build_records, SupplierRef};
 use super::classify::{classify, nothing_is_missing, portal_number, Reported};
 use super::filing::LaterVoid;
 use super::gstr2b::{Row, RowKind, Statement};
-use super::prepare::{build, fingerprint, payload_schema, Inputs, Payload, BUILDER_VERSION};
-use super::reconcile::{reconcile, MonthStatement, Outcome, Reconciled};
+use super::late_credit::{can_claim, claim_by, is_lost_in, taken_by, OlderRow};
+use super::liability::{Opening, OpeningSource};
+use super::prepare::{
+    build, fingerprint, payload_schema, FiledCredit, Inputs, Payload, BUILDER_VERSION,
+};
+use super::reconcile::{
+    reconcile, Compared, Credit, Key, MonthStatement, Outcome, Purchases, Reconciled,
+};
 use super::review::{Attestation, Decisions, NoteLink};
 use super::testkit::{
     day, doc, doc_gen, docs, inputs, registration, DocGen, LineGen, OTHER_GSTIN, OWN_GSTIN,
@@ -368,6 +374,23 @@ fn changed(i: &Inputs, which: usize) -> Inputs {
         }),
         10 => c.carried = Some(Heads::default()),
         11 => c.credit_in_books = Some(Heads::default()),
+        12 => {
+            c.filed = Some(FiledCredit {
+                opening: Opening {
+                    balance: Heads::default(),
+                    source: OpeningSource::Unknown,
+                },
+                credit: Credit::default(),
+                reconciliation: Vec::new(),
+                document_credits: BTreeMap::new(),
+                claim_by: None,
+            })
+        }
+        13 => c.earlier.waiting.push(doc(98, &sale(vec![line(1, 2)]))),
+        14 => {
+            let gone = ("g".into(), "n".into(), day("2026-06-15"), false);
+            c.earlier.taken.insert(gone);
+        }
         9 => {
             c.late.insert(Uuid::from_u128(1001));
         }
@@ -416,7 +439,7 @@ proptest! {
     fn p14_preparation_is_idempotent_on_its_inputs(
         list in prop::collection::vec(doc_gen(), 0..8),
         one in any::<bool>(),
-        which in 0usize..13,
+        which in 0usize..16,
     ) {
         let form = if one { ReturnForm::Gstr1 } else { ReturnForm::Gstr3b };
         let i = inputs(form, october(), &docs(&list));
@@ -716,7 +739,25 @@ fn sides(list: &[Purchase]) -> Sides {
 }
 
 fn compare(documents: &[Reported], rows: &[Row], decisions: &Decisions) -> Reconciled {
-    reconcile(OWN_GSTIN, documents, &month(rows.to_vec()), decisions)
+    with_statements(documents, &month(rows.to_vec()), decisions)
+}
+
+/// The credit of October 2026 when no earlier month left anything.
+fn with_statements(
+    documents: &[Reported],
+    statements: &[MonthStatement],
+    decisions: &Decisions,
+) -> Reconciled {
+    reconcile(&Purchases {
+        own_gstin: OWN_GSTIN,
+        period: october(),
+        documents,
+        waiting: &[],
+        statements,
+        older: &[],
+        taken: &BTreeSet::new(),
+        decisions,
+    })
 }
 
 /// The documents whose key no other document shares, with their row when
@@ -744,17 +785,17 @@ fn a_statement_that_is_missing_or_partial_says_so() {
         digest: None,
         statement: None,
     }];
-    let found = reconcile(OWN_GSTIN, &documents, &none, &decisions);
+    let found = with_statements(&documents, &none, &decisions);
     assert!(found.exceptions[0].is_blocking());
     decisions.claim_no_credit = true;
-    let found = reconcile(OWN_GSTIN, &documents, &none, &decisions);
+    let found = with_statements(&documents, &none, &decisions);
     assert_eq!(found.exceptions[0].code, "gstr2b_missing");
     assert!(!found.exceptions[0].is_blocking());
     let mut partial = month(vec![]);
     if let Some(s) = &mut partial[0].statement {
         s.unsupported_tables.push("impg".into());
     }
-    let found = reconcile(OWN_GSTIN, &documents, &partial, &decisions);
+    let found = with_statements(&documents, &partial, &decisions);
     assert_eq!(found.exceptions[0].code, "gstr2b_tables_not_read");
 }
 
@@ -984,7 +1025,301 @@ proptest! {
 
         let unattested = compare(&documents, &rows, &Decisions::default());
         prop_assert!(unattested.credit.net().is_zero());
-        let without = reconcile(OWN_GSTIN, &documents, &[], &decisions);
+        let without = with_statements(&documents, &[], &decisions);
         prop_assert!(without.credit.net().is_zero());
     }
+}
+
+// ----------------------------------------------------------------------
+// Credit that arrives late
+// ----------------------------------------------------------------------
+
+/// A bill, and when the supplier's statement lists it.
+#[derive(Debug, Clone)]
+struct Arrival {
+    /// Days after 1 September 2026 of the supplier's invoice.
+    invoiced: u64,
+    /// How many days later it was booked.
+    booked_after: u64,
+    /// How many months after its own month the supplier reports it, if ever.
+    listed_after: Option<usize>,
+    /// Days after the booking at which it was booked a second time.
+    again_after: Option<u64>,
+}
+
+fn arrival() -> impl Strategy<Value = Arrival> {
+    (
+        0u64..400,
+        0u64..150,
+        prop::option::weighted(0.85, 0usize..22),
+        prop::option::weighted(0.2, 0u64..90),
+    )
+        .prop_map(
+            |(invoiced, booked_after, listed_after, again_after)| Arrival {
+                invoiced,
+                booked_after,
+                listed_after,
+                again_after,
+            },
+        )
+}
+
+/// The `n`th month from September 2026.
+fn nth_month(n: usize) -> TaxPeriod {
+    let start = day("2026-09-01") + chrono::Months::new(n as u32);
+    TaxPeriod::new(start, 1).expect("a month")
+}
+
+fn month_of(date: chrono::NaiveDate) -> usize {
+    (0..60)
+        .find(|n| nth_month(*n).contains(date))
+        .expect("in range")
+}
+
+/// One booked bill of the simulation.
+struct Booked {
+    entry: Reported,
+    invoice: chrono::NaiveDate,
+    /// The month it was booked in.
+    month: usize,
+    /// The month whose statement lists it.
+    listed: Option<usize>,
+    row: Row,
+    /// The same supplier invoice was booked twice.
+    twice: bool,
+}
+
+fn booked(n: usize, a: &Arrival, again: Option<u64>) -> Booked {
+    let mut g = sale(vec![line(1_000_000 + n as i64 * 10_000, 2)]);
+    g.kind = 2;
+    g.issued = a.invoiced;
+    g.booked = a.invoiced + a.booked_after + again.unwrap_or_default();
+    g.linked = true;
+    g.lines[0].credit = Some("ELIGIBLE");
+    let id = if again.is_some() { 500 + n } else { n };
+    let mut d = doc(id, &g);
+    let (invoice, month) = (d.issue_date, month_of(d.accounting_date));
+    d.supplier_ref = Some(SupplierRef {
+        number: format!("s/{n}"),
+        date: invoice,
+    });
+    let found = classify(ReturnForm::Gstr3b, &registration(), &[d], &BTreeMap::new());
+    let entry = found.documents[0].clone();
+    let row = Row {
+        ctin: OTHER_GSTIN.into(),
+        supplier: None,
+        number: format!("S/{n}"),
+        date: invoice,
+        kind: RowKind::Invoice,
+        taxable: Decimal::ZERO,
+        tax: entry.tax().map(paise),
+        cess: Decimal::ZERO,
+        available: true,
+        reverse_charge: false,
+        reason: None,
+    };
+    Booked {
+        entry,
+        invoice,
+        month,
+        listed: a.listed_after.map(|after| month_of(invoice) + after),
+        row,
+        twice: a.again_after.is_some(),
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    /// Property 23: Late credit is claimed once and as soon as it can be.
+    /// Months are filed one after the other; each statement may be imported
+    /// months late, and a month whose own statement is missing claims nothing.
+    /// Over any order of bills and statements, a supplier's invoice is claimed
+    /// at most once, however often it was booked; one booked once is claimed
+    /// in the first return, of its own month or a later one, that has a
+    /// statement listing it and ends within the time limit, and in no other.
+    /// Until then every return names it with the day it must be claimed by,
+    /// and the limit passing is said.
+    /// Validates: Requirements 3.4, 3.5; several-gstins-and-late-credit.md B.1
+    /// to B.5.
+    #[test]
+    fn p23_late_credit_is_claimed_once_and_as_soon_as_it_can_be(
+        list in prop::collection::vec(arrival(), 0..7),
+        delays in prop::collection::vec(prop::sample::select(vec![0usize, 0, 0, 1, 2, 5]), 60),
+    ) {
+        let bills: Vec<Booked> = list
+            .iter()
+            .enumerate()
+            .flat_map(|(i, a)| {
+                let again = a.again_after.map(|days| booked(i + 1, a, Some(days)));
+                std::iter::once(booked(i + 1, a, None)).chain(again)
+            })
+            .collect();
+        // A bill booked twice is reported once.
+        let rows_of = |month: usize| -> Vec<Row> {
+            let mut seen = BTreeSet::new();
+            bills
+                .iter()
+                .filter(|b| b.listed == Some(month) && seen.insert(b.row.number.clone()))
+                .map(|b| b.row.clone())
+                .collect()
+        };
+        let is_in = |month: usize, now: usize| month + delays[month] <= now;
+        let mut taken: BTreeSet<Key> = BTreeSet::new();
+        // The month each bill was claimed in.
+        let mut claims: BTreeMap<Uuid, usize> = BTreeMap::new();
+        for now in 0..30 {
+            let period = nth_month(now);
+            let of = |when: &dyn Fn(&Booked) -> bool| -> Vec<Reported> {
+                bills.iter().filter(|b| when(b)).map(|b| b.entry.clone()).collect()
+            };
+            let documents = of(&|b| b.month == now);
+            let waiting = of(&|b| b.month < now && !claims.contains_key(&b.entry.header_id));
+            let statements = [MonthStatement {
+                month: period.start_text(),
+                version: None,
+                digest: None,
+                statement: is_in(now, now).then(|| Statement {
+                    gstin: OWN_GSTIN.into(),
+                    period: period.start_text(),
+                    rows: rows_of(now),
+                    unsupported_tables: vec![],
+                }),
+            }];
+            let older: Vec<OlderRow> = (0..now)
+                .filter(|m| is_in(*m, now))
+                .flat_map(|m| {
+                    let month = nth_month(m).start_text();
+                    rows_of(m)
+                        .into_iter()
+                        .map(move |row| OlderRow { month: month.clone(), row })
+                })
+                .collect();
+            let mut decisions = attested();
+            decisions.claim_no_credit = !is_in(now, now);
+            let found = reconcile(&Purchases {
+                own_gstin: OWN_GSTIN,
+                period,
+                documents: &documents,
+                waiting: &waiting,
+                statements: &statements,
+                older: &older,
+                taken: &taken,
+                decisions: &decisions,
+            });
+
+            let line_of = |b: &Booked| -> Vec<&Compared> {
+                found
+                    .rows
+                    .iter()
+                    .filter(|r| r.header_id == Some(b.entry.header_id))
+                    .collect()
+            };
+            for b in bills.iter().filter(|b| b.month <= now) {
+                let id = b.entry.header_id;
+                let lines = line_of(b);
+                if claims.contains_key(&id) {
+                    prop_assert!(lines.is_empty(), "claimed before: {:?}", lines);
+                    continue;
+                }
+                let open = can_claim(&period, b.invoice);
+                let listed = b.listed.is_some_and(|m| m <= now && is_in(m, now));
+                if !b.twice {
+                    let want = open && listed && is_in(now, now);
+                    prop_assert_eq!(found.by_document.contains_key(&id), want);
+                }
+                if open {
+                    prop_assert_eq!(lines.len(), 1);
+                    prop_assert_eq!(lines[0].claim_by, Some(claim_by(b.invoice)));
+                    if !listed {
+                        let want = if b.month < now {
+                            Outcome::WaitingForSupplier
+                        } else {
+                            Outcome::InBooksNotIn2b
+                        };
+                        prop_assert_eq!(lines[0].outcome, want);
+                    }
+                } else {
+                    prop_assert!(!found.by_document.contains_key(&id));
+                    let said = found.exceptions.iter().any(|e| {
+                        e.code == "credit_time_limit_passed" && e.header_id == Some(id)
+                    });
+                    prop_assert_eq!(said, b.month == now || is_lost_in(&period, b.invoice));
+                }
+            }
+
+            // The return is filed.
+            let claimed: Heads = found.rows.iter().map(|r| r.claimed).sum();
+            prop_assert_eq!(found.credit.net(), claimed);
+            let more = taken_by(found.rows.iter());
+            prop_assert_eq!(more.len(), found.by_document.len());
+            prop_assert!(more.is_disjoint(&taken), "a supplier invoice was claimed twice");
+            taken.extend(more);
+            for id in found.by_document.keys() {
+                prop_assert_eq!(claims.insert(*id, now), None);
+            }
+            let last = found.by_document.keys().filter_map(|id| {
+                let b = bills.iter().find(|b| b.entry.header_id == *id)?;
+                Some(claim_by(b.invoice))
+            });
+            prop_assert_eq!(found.claim_by, last.min());
+            prop_assert!(found.claim_by.is_none_or(|last| period.end() < last));
+        }
+    }
+}
+
+/// A review keeps a waiting bill out until a later one lets it in, and a second
+/// bill for an invoice already claimed is told so.
+#[test]
+fn a_waiting_bill_follows_the_review_and_an_invoice_is_claimed_once() {
+    let a = Arrival {
+        invoiced: 5,
+        booked_after: 1,
+        listed_after: Some(1),
+        again_after: None,
+    };
+    let bill = booked(1, &a, None);
+    let id = bill.entry.header_id;
+    let older = [OlderRow {
+        month: "2026-10".into(),
+        row: bill.row.clone(),
+    }];
+    let waiting = [bill.entry];
+    let run = |month: usize, taken: &BTreeSet<Key>, decisions: &Decisions| {
+        reconcile(&Purchases {
+            own_gstin: OWN_GSTIN,
+            period: nth_month(month),
+            documents: &[],
+            waiting: &waiting,
+            statements: &[],
+            older: &older,
+            taken,
+            decisions,
+        })
+    };
+    let none = BTreeSet::new();
+    let mut decisions = attested();
+    let claimed = run(2, &none, &decisions);
+    assert_eq!(claimed.rows[0].month.as_deref(), Some("2026-10"));
+    assert_eq!(claimed.rows[0].outcome, Outcome::Matched);
+    assert!(claimed.by_document.contains_key(&id) && claimed.exceptions.is_empty());
+
+    let taken = taken_by(claimed.rows.iter());
+    let again = run(2, &taken, &decisions);
+    assert_eq!(again.exceptions[0].code, "credit_already_claimed");
+    assert!(again.credit.net().is_zero());
+
+    if let Some(a) = &mut decisions.itc_attestation {
+        a.excluded.insert(id, true);
+    }
+    let kept_out = run(2, &none, &decisions);
+    assert!(kept_out.by_document.is_empty() && kept_out.rows[0].reason.is_some());
+    assert!(kept_out.exceptions.is_empty());
+    // September 2026 is of the year whose last day is 30 November 2027.
+    let near = run(12, &none, &decisions);
+    assert_eq!(near.exceptions[0].code, "credit_time_limit_near");
+    let lost = run(14, &none, &decisions);
+    assert_eq!(lost.rows[0].outcome, Outcome::CreditTimeLimitPassed);
+    assert_eq!(lost.exceptions[0].code, "credit_time_limit_passed");
+    assert!(run(15, &none, &decisions).rows.is_empty());
 }

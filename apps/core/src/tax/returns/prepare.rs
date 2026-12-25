@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::Months;
+use chrono::{Months, NaiveDate};
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -19,9 +19,10 @@ use super::books::{self, Doc, Which};
 use super::calendar::{load_preferences, period_of, Preference};
 use super::classify::{classify, nothing_is_missing, HsnRow, Reported, SectionTotal, SeriesRow};
 use super::filing::{self, LaterVoid};
+use super::late_credit::{self, Carried};
 use super::liability::{self, InterstateRow, Liability, Opening};
 use super::reads::kinds_of;
-use super::reconcile::{reconcile, Compared, Credit, MonthStatement};
+use super::reconcile::{reconcile, Compared, Credit, MonthStatement, Purchases};
 use super::review::{self, digest_of, Decisions, Review};
 use super::settle;
 use super::statement;
@@ -40,7 +41,7 @@ pub const PREPARE_OPERATION: &str = "tax.return.prepare";
 
 /// Raised whenever [`build`] would give something else for the same inputs, so
 /// a version prepared by an older build shows as out of date.
-pub const BUILDER_VERSION: i32 = 5;
+pub const BUILDER_VERSION: i32 = 6;
 
 /// The shape of a stored payload: `gst-return/<builder version>`.
 pub fn payload_schema() -> String {
@@ -66,14 +67,44 @@ pub struct Inputs {
     pub decisions: Decisions,
     /// GSTR-2B of every month of the period; empty for a GSTR-1.
     pub statements: Vec<MonthStatement>,
+    /// What earlier months leave to an open GSTR-3B.
+    pub earlier: Carried,
     /// The credit the live settlement of the period before carried forward.
     pub carried: Option<Heads>,
     /// The input credit the books held after that settlement, when they can
     /// tell.
     pub credit_in_books: Option<Heads>,
-    /// For a filed return, the opening credit it was filed with.
-    pub filed_opening: Option<Opening>,
+    /// For a filed GSTR-3B, the credit it was filed with. What arrives later
+    /// belongs to a later return.
+    pub filed: Option<FiledCredit>,
     pub preferences_version: i32,
+}
+
+/// The input credit of a return as it was filed.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FiledCredit {
+    pub opening: Opening,
+    pub credit: Credit,
+    pub reconciliation: Vec<Compared>,
+    pub document_credits: BTreeMap<Uuid, Heads>,
+    pub claim_by: Option<NaiveDate>,
+}
+
+impl FiledCredit {
+    /// None for a GSTR-1, which has no credit.
+    fn of(p: &Payload) -> Option<Self> {
+        let liability = p.liability.as_ref()?;
+        Some(FiledCredit {
+            opening: Opening {
+                balance: liability.opening_credit,
+                source: liability.opening_source,
+            },
+            credit: p.credit.clone()?,
+            reconciliation: p.reconciliation.clone(),
+            document_credits: p.document_credits.clone(),
+            claim_by: p.claim_by,
+        })
+    }
 }
 
 /// A return as it is kept.
@@ -112,6 +143,9 @@ pub struct Payload {
     /// The net input credit each purchase adds or takes back.
     #[serde(default)]
     pub document_credits: BTreeMap<Uuid, Heads>,
+    /// The last day this return can be furnished with all the credit it takes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim_by: Option<NaiveDate>,
     /// Documents an earlier return reported that were cancelled since, and are
     /// accounted for here.
     #[serde(default)]
@@ -158,7 +192,8 @@ pub fn fingerprint(i: &Inputs) -> Result<String, CommandError> {
         "statements": serde_json::to_value(&i.statements).map_err(bad)?,
         "carried": i.carried,
         "credit_in_books": i.credit_in_books,
-        "filed_opening": i.filed_opening,
+        "earlier": serde_json::to_value(&i.earlier).map_err(bad)?,
+        "filed": serde_json::to_value(&i.filed).map_err(bad)?,
         "preferences_version": i.preferences_version,
     })))
 }
@@ -232,6 +267,63 @@ fn credit_reversed(i: &Inputs) -> Heads {
         .sum()
 }
 
+/// The purchase side of a GSTR-3B.
+#[derive(Default)]
+struct PurchaseSide {
+    credit: Option<Credit>,
+    rows: Vec<Compared>,
+    by_document: BTreeMap<Uuid, Heads>,
+    claim_by: Option<NaiveDate>,
+    exceptions: Vec<Exception>,
+}
+
+impl PurchaseSide {
+    fn filed(f: &FiledCredit) -> Self {
+        PurchaseSide {
+            credit: Some(f.credit.clone()),
+            rows: f.reconciliation.clone(),
+            by_document: f.document_credits.clone(),
+            claim_by: f.claim_by,
+            exceptions: Vec::new(),
+        }
+    }
+
+    fn open(i: &Inputs, documents: &[Reported]) -> Self {
+        let natures = &i.decisions.outward_treatments;
+        let waiting = classify(i.form, &i.registration, &i.earlier.waiting, natures);
+        let r = reconcile(&Purchases {
+            own_gstin: &i.registration.gstin,
+            period: i.period,
+            documents,
+            waiting: &waiting.documents,
+            statements: &i.statements,
+            older: &i.earlier.rows,
+            taken: &i.earlier.taken,
+            decisions: &i.decisions,
+        });
+        let mut credit = r.credit;
+        credit.reversed = credit_reversed(i);
+        let mut exceptions = r.exceptions;
+        // Their own return was filed with them. One that can no longer be read
+        // cannot stop this return, and is not dropped without a word either.
+        let unread = waiting
+            .exceptions
+            .into_iter()
+            .filter(Exception::is_blocking);
+        exceptions.extend(unread.map(|e| Exception {
+            severity: Severity::Warning,
+            ..e
+        }));
+        PurchaseSide {
+            credit: Some(credit),
+            rows: r.rows,
+            by_document: r.by_document,
+            claim_by: r.claim_by,
+            exceptions,
+        }
+    }
+}
+
 /// The return its inputs give.
 pub fn build(i: &Inputs) -> Result<Payload, CommandError> {
     let found = classify(
@@ -247,27 +339,17 @@ pub fn build(i: &Inputs) -> Result<Payload, CommandError> {
         tieout::compare(i.form, &i.period, &i.docs, &found, i.ledger.as_deref());
     let mut exceptions = found.exceptions;
     exceptions.extend(problems);
-    let purchases = (i.form == ReturnForm::Gstr3b).then(|| {
-        reconcile(
-            &i.registration.gstin,
-            &found.documents,
-            &i.statements,
-            &i.decisions,
-        )
-    });
-    let (reconciliation, credit, document_credits) = match purchases {
-        Some(r) => {
-            exceptions.extend(r.exceptions);
-            let mut credit = r.credit;
-            credit.reversed = credit_reversed(i);
-            (r.rows, Some(credit), r.by_document)
-        }
-        None => (Vec::new(), None, BTreeMap::new()),
+    let purchases = match (&i.filed, i.form) {
+        (Some(filed), _) => PurchaseSide::filed(filed),
+        (None, ReturnForm::Gstr3b) => PurchaseSide::open(i, &found.documents),
+        (None, ReturnForm::Gstr1) => PurchaseSide::default(),
     };
+    exceptions.extend(purchases.exceptions);
+    let credit = purchases.credit;
     exceptions.extend(later_events(i));
     let liability = credit.as_ref().map(|c| {
-        let (opening, doubt) = match i.filed_opening {
-            Some(opening) => (opening, None),
+        let (opening, doubt) = match &i.filed {
+            Some(filed) => (filed.opening, None),
             None => liability::opening(i.carried, i.decisions.opening_credit),
         };
         exceptions.extend(doubt);
@@ -300,11 +382,12 @@ pub fn build(i: &Inputs) -> Result<Payload, CommandError> {
         hsn: found.hsn,
         series: found.series,
         tie_out,
-        reconciliation,
+        reconciliation: purchases.rows,
         credit,
         interstate,
         liability,
-        document_credits,
+        document_credits: purchases.by_document,
+        claim_by: purchases.claim_by,
         corrections: i.voids.clone(),
         exceptions,
     })
@@ -316,8 +399,8 @@ struct Documents {
     docs: Vec<Doc>,
     late: BTreeSet<Uuid>,
     voids: Vec<LaterVoid>,
-    /// For a filed return, the opening credit it was filed with.
-    filed_opening: Option<Opening>,
+    /// For a filed GSTR-3B, the credit it was filed with.
+    filed: Option<FiledCredit>,
 }
 
 /// The documents of a return. For a filed return these are the ones it was
@@ -333,7 +416,7 @@ async fn load_documents(
     let kinds = kinds_of(form);
     let mut docs = books::load(tx, entity_id, own, &kinds, &Which::In(period)).await?;
     let filed = filing::of(tx, entity_id, &own.id, form, &period).await?;
-    let mut filed_opening = None;
+    let mut filed_credit = None;
     let (others, voids) = match &filed {
         Some(f) => {
             docs.retain(|d| d.void || f.document_ids.contains(&d.header_id));
@@ -344,10 +427,7 @@ async fn load_documents(
                 .await?
                 .ok_or_else(|| CommandError::dependency("filed_version_missing"))?
                 .payload;
-            filed_opening = payload.liability.map(|l| Opening {
-                balance: l.opening_credit,
-                source: l.opening_source,
-            });
+            filed_credit = FiledCredit::of(&payload);
             (others, payload.corrections)
         }
         None => {
@@ -370,7 +450,7 @@ async fn load_documents(
         docs,
         late,
         voids,
-        filed_opening,
+        filed: filed_credit,
     })
 }
 
@@ -388,10 +468,12 @@ pub async fn load_inputs(
         docs,
         late,
         voids,
-        filed_opening,
+        filed,
     } = load_documents(tx, entity_id, own, form, period, &preferences).await?;
     let ledger = tieout::load(tx, entity_id, own, &period, &docs).await?;
     let mut statements = Vec::new();
+    let mut decisions = review.decisions.clone();
+    let mut earlier = Carried::default();
     let (mut carried, mut credit_in_books) = (None, None);
     if form == ReturnForm::Gstr3b {
         if let Some(month) = period.start().checked_sub_months(Months::new(1)) {
@@ -400,6 +482,11 @@ pub async fn load_inputs(
                 carried = Some(s.amounts.closing_carry);
                 credit_in_books = settle::credit_in_books(tx, entity_id, own, &before).await?;
             }
+        }
+        if filed.is_none() {
+            (earlier, decisions) =
+                late_credit::load(tx, entity_id, own, &period, &preferences, &docs, decisions)
+                    .await?;
         }
         for month in period.month_list() {
             let first = super::parse_month("period", &month)?;
@@ -420,11 +507,12 @@ pub async fn load_inputs(
         late,
         voids,
         ledger,
-        decisions: review.decisions.clone(),
+        decisions,
         statements,
+        earlier,
         carried,
         credit_in_books,
-        filed_opening,
+        filed,
         preferences_version: preferences.last().map_or(0, |p| p.version),
     })
 }

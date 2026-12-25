@@ -663,6 +663,16 @@ const GST_RETURN_COMMANDS: &[(&str, Decision, &str)] = &[
     ("tax.return.mark_filed", Decision::Floor, "entity:manage"),
     ("tax.return.settle", Decision::Exclude, "journal:post"),
     (
+        "tax.registration.set_default",
+        Decision::Exclude,
+        "entity:manage",
+    ),
+    (
+        "tax.registration.assign_series",
+        Decision::Exclude,
+        "entity:manage",
+    ),
+    (
         "tax.return.settlement.reverse",
         Decision::Exclude,
         "journal:post",

@@ -43,6 +43,7 @@ use super::determine::{
 use super::error::DocumentError;
 use super::rows;
 use super::rowutil as ru;
+use super::tax_registration::{self, Chosen};
 use super::types::*;
 
 fn tax_err(e: TaxError) -> DocumentError {
@@ -194,6 +195,9 @@ pub struct HeaderTax {
     /// The date determination runs for, `YYYY-MM-DD` (requirement 1.8).
     pub date: Option<String>,
     pub place: Option<StoredPlace>,
+    /// The workspace's own registration the document belongs to, when it was
+    /// said.
+    pub registration: Option<String>,
     /// Whether the recipient pays the tax, when a person said so.
     pub reverse_charge: Option<StoredReverseCharge>,
     pub withholding: Option<StoredWithholding>,
@@ -227,6 +231,7 @@ impl HeaderTax {
         HeaderTax {
             date: text(tax, "date"),
             place,
+            registration: text(tax, "registration"),
             reverse_charge,
             withholding: tax
                 .and_then(|t| t.get("withholding"))
@@ -265,6 +270,9 @@ impl HeaderTax {
                     "set_by": place.set_by,
                 }),
             );
+        }
+        if let Some(id) = &self.registration {
+            map.insert("registration".into(), json!(id));
         }
         if let Some(stated) = &self.reverse_charge {
             map.insert(
@@ -336,6 +344,16 @@ impl HeaderTax {
                     set_by: principal_kind.to_string(),
                 });
             }
+        }
+        if let Some(id) = intent.registration.as_deref().map(str::trim) {
+            next.registration = if id.eq_ignore_ascii_case("auto") {
+                None
+            } else {
+                let id: Uuid = id
+                    .parse()
+                    .map_err(|_| DocumentError::forbidden("tax_registration_invalid"))?;
+                Some(id.to_string())
+            };
         }
         if let Some(stated) = &intent.inputs.reverse_charge {
             ensure_stated_by_person("reverse_charge", principal_kind)?;
@@ -500,6 +518,8 @@ pub struct TaxDoc<'a> {
     pub party_id: Option<Uuid>,
     /// The issued document a correction draft corrects.
     pub original_header_id: Option<Uuid>,
+    /// The number series the draft is pinned to.
+    pub series_id: Option<Uuid>,
     pub tax: &'a HeaderTax,
 }
 
@@ -563,7 +583,7 @@ fn line_choice(input: &LineInput<'_>) -> Result<TaxChoice, DocumentError> {
 
 /// The resolver plus everything determination reads for one document.
 pub(super) struct Engine {
-    resolver: Resolver,
+    chosen: Chosen,
     engaged: bool,
     facts: DocFacts,
     direction: TaxDirection,
@@ -583,10 +603,10 @@ impl Engine {
             .map_err(tax_err)
     }
 
-    pub(super) fn new(resolver: Resolver, doc: &TaxDoc<'_>, facts: DocFacts) -> Self {
+    pub(super) fn new(chosen: Chosen, doc: &TaxDoc<'_>, facts: DocFacts) -> Self {
         Engine {
-            engaged: !resolver.determining().is_empty(),
-            resolver,
+            engaged: !chosen.resolver.determining().is_empty(),
+            chosen,
             facts,
             direction: super::tax::direction_of(doc.kind),
             tax_date: doc.tax.tax_date().0,
@@ -604,7 +624,7 @@ impl Engine {
         tx: &DatabaseTransaction,
     ) -> Result<Self, DocumentError> {
         if self.direction == TaxDirection::Output {
-            if let [only] = self.resolver.determining().as_slice() {
+            if let [only] = self.chosen.resolver.determining().as_slice() {
                 self.home_scheme = scheme::scheme_on(tx, &only.id, &self.tax_date)
                     .await?
                     .home_scheme();
@@ -615,7 +635,7 @@ impl Engine {
 
     pub(super) fn determine(&self, item: Option<Uuid>) -> Result<Determination, DocumentError> {
         determine(
-            &self.resolver,
+            &self.chosen.resolver,
             &LineFacts {
                 direction: self.direction,
                 party: &self.facts.party,
@@ -634,8 +654,9 @@ impl Engine {
     /// Whether the determining registration's pinned version lists
     /// reverse-charge rules, so a person's answer has codes to choose.
     fn lists_reverse_charge(&self) -> bool {
-        match self.resolver.determining().as_slice() {
+        match self.chosen.resolver.determining().as_slice() {
             [only] => self
+                .chosen
                 .resolver
                 .descriptor_for(&only.id)
                 .is_some_and(|d| d.declared_rcm_rules().is_some()),
@@ -786,7 +807,22 @@ pub async fn for_draft(
 ) -> Result<Vec<LineSettlement>, DocumentError> {
     let entity_id = ctx.entity_id();
     let resolver = Engine::load_resolver(tx, entity_id).await?;
-    let engaged = !resolver.determining().is_empty();
+    let codes: Vec<&str> = inputs.iter().filter_map(|i| i.tax_code).collect();
+    let chosen =
+        tax_registration::choose_for(tx, &entity_id, resolver, doc, &codes, None, false).await?;
+    settle_lines(tx, ctx, doc, inputs, chosen).await
+}
+
+/// [`for_draft`] once the document's registration is known.
+async fn settle_lines(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    doc: &TaxDoc<'_>,
+    inputs: &[LineInput<'_>],
+    chosen: Chosen,
+) -> Result<Vec<LineSettlement>, DocumentError> {
+    let entity_id = ctx.entity_id();
+    let engaged = !chosen.resolver.determining().is_empty();
 
     let originals: HashMap<Uuid, DocumentLine> = match doc.original_header_id {
         Some(original) => rows::list_lines(tx, &original)
@@ -811,7 +847,7 @@ pub async fn for_draft(
     } else {
         DocFacts::default()
     };
-    let engine = Engine::new(resolver, doc, facts).with_scheme(tx).await?;
+    let engine = Engine::new(chosen, doc, facts).with_scheme(tx).await?;
     if engine.reverse_charge.is_some() && !engine.lists_reverse_charge() {
         // Without the rules (and the codes that come with them) the answer
         // would change nothing, or tax a purchase the supplier never charged.
@@ -824,6 +860,9 @@ pub async fn for_draft(
     for input in inputs {
         let choice = line_choice(input)?;
         let ordinal = input.ordinal as usize;
+        if let TaxChoice::Code(code) = &choice {
+            engine.chosen.refuse_other(input.ordinal, code)?;
+        }
 
         if let (Some(TaxCarry::Attested { label }), true) = (&input.intent.carry, engine.engaged) {
             out.push(LineSettlement::new(
@@ -870,7 +909,7 @@ pub async fn for_draft(
             &choice,
             input.intent.reason.as_deref(),
             input.intent.carry.as_ref(),
-            |code| engine.resolver.active_codes().contains_key(code),
+            |code| engine.chosen.resolver.active_codes().contains_key(code),
         )?;
         if let (TaxSource::Override | TaxSource::Manual, Some(code)) =
             (settled.source, &settled.code)
@@ -940,6 +979,9 @@ pub fn record_audit(doc: &TaxDoc<'_>, lines: &[(i32, &LineSettlement)], principa
         let mut entry = stated.to_json();
         entry["header"] = json!("withholding");
         entries.push(entry);
+    }
+    if let Some(id) = &doc.tax.registration {
+        entries.push(json!({ "header": "registration", "value": id }));
     }
     if let Some(section) = &doc.tax.collection {
         entries.push(json!({ "header": "collection", "section": section }));
@@ -1015,6 +1057,18 @@ pub async fn resettle(
             touched.push((line, code, intent));
         }
     }
+    let entity_id = ctx.entity_id();
+    let resolver = Engine::load_resolver(tx, entity_id).await?;
+    let settled = tax_registration::of_lines(&lines);
+    let codes = tax_registration::codes_of(&lines, &settled);
+    let chosen =
+        tax_registration::choose_for(tx, &entity_id, resolver, doc, &codes, settled, false).await?;
+    // A code picked by hand follows the document to its other registration.
+    for (_, code, _) in &mut touched {
+        if let Some(own) = code.as_deref().and_then(|c| chosen.own_code(c)) {
+            *code = Some(own);
+        }
+    }
     let inputs: Vec<LineInput<'_>> = touched
         .iter()
         .map(|(line, code, intent)| LineInput {
@@ -1025,7 +1079,7 @@ pub async fn resettle(
             intent,
         })
         .collect();
-    let settlements = for_draft(tx, ctx, doc, &inputs).await?;
+    let settlements = settle_lines(tx, ctx, doc, &inputs, chosen).await?;
     Ok(touched
         .into_iter()
         .zip(settlements)
@@ -1141,10 +1195,16 @@ pub async fn preview_view(
         kind: header.kind,
         party_id: header.party_id,
         original_header_id: header.original_header_id,
+        series_id: header.series_id,
         tax: &header_tax,
     };
     let resolver = Engine::load_resolver(tx, entity_id).await?;
-    let engaged = !resolver.determining().is_empty();
+    let settled = tax_registration::of_lines(lines);
+    let codes = tax_registration::codes_of(lines, &settled);
+    let chosen =
+        tax_registration::choose_for(tx, &entity_id, resolver, &doc, &codes, settled, true).await?;
+    let registration = chosen.to_json();
+    let engaged = !chosen.resolver.determining().is_empty();
     let rechecked = |line: &DocumentLine| {
         engaged
             && line
@@ -1165,11 +1225,11 @@ pub async fn preview_view(
     } else {
         DocFacts::default()
     };
-    let engine = Engine::new(resolver, &doc, facts).with_scheme(tx).await?;
+    let engine = Engine::new(chosen, &doc, facts).with_scheme(tx).await?;
 
     let mut wanted: HashSet<String> = HashSet::new();
     if engaged {
-        wanted.extend(engine.resolver.active_codes().keys().cloned());
+        wanted.extend(engine.chosen.resolver.active_codes().keys().cloned());
     }
     wanted.extend(lines.iter().filter_map(|l| l.tax_code.clone()));
     let wanted: Vec<String> = wanted.into_iter().collect();
@@ -1195,6 +1255,7 @@ pub async fn preview_view(
         };
         let mut others: Vec<&String> = if engaged {
             engine
+                .chosen
                 .resolver
                 .active_codes()
                 .keys()
@@ -1235,7 +1296,7 @@ pub async fn preview_view(
             }),
         );
     }
-    Ok(TaxView {
+    let mut view = TaxView {
         header: json!({
             "engaged": engaged,
             "tax_date": tax_date,
@@ -1252,7 +1313,12 @@ pub async fn preview_view(
             })),
         }),
         lines: by_line,
-    })
+    };
+    // Only when there was a choice: every other view keeps its shape.
+    if let Some(registration) = registration {
+        view.header["registration"] = registration;
+    }
+    Ok(view)
 }
 
 #[cfg(test)]

@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::str::FromStr;
+use uuid::Uuid;
 
 mod advance;
 mod review;
@@ -97,6 +98,10 @@ pub struct SaveDraft {
     pub period: String,
     pub expected_version: i32,
     pub business_name: String,
+    /// The registration these papers are for, when the workspace has several.
+    /// Without one they are the papers of the period.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration_id: Option<Uuid>,
     #[serde(default)]
     pub gstin: String,
     #[serde(default)]
@@ -359,11 +364,37 @@ fn hash(v: &Value) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
+/// Whose papers a draft is, as its row says it: a registration's id, or empty
+/// for the period as a whole.
+fn scope_of(registration: Option<Uuid>) -> String {
+    registration.map(|r| r.to_string()).unwrap_or_default()
+}
+
+/// A draft of one registration names that registration's GSTIN.
+async fn check_registration(
+    tx: &DatabaseTransaction,
+    input: &SaveDraft,
+) -> Result<(), CommandError> {
+    let Some(id) = &input.registration_id else {
+        return Ok(());
+    };
+    let own = super::returns::registration(tx, id).await?;
+    if own.gstin != input.gstin.trim().to_ascii_uppercase() {
+        return Err(invalid(
+            "gstin",
+            "this is not the GSTIN of the registration these papers are for",
+        ));
+    }
+    Ok(())
+}
+
+/// The draft of a period: of one registration, or of the period as a whole.
 pub async fn get(
     tx: &DatabaseTransaction,
     ctx: &ResolvedExecutionContext,
     period: &str,
     version: Option<i32>,
+    registration: Option<Uuid>,
 ) -> Result<Option<Draft>, CommandError> {
     require_read(ctx)?;
     verify_execution_binding(tx, ctx).await?;
@@ -372,8 +403,8 @@ pub async fn get(
         return Err(invalid("version", "must be positive"));
     }
     let row=tx.query_one(Statement::from_sql_and_values(DbBackend::Postgres,
-        "SELECT version,snapshot::text AS snapshot,snapshot_digest,created_at FROM gst_draft_revisions WHERE entity_id=$1::uuid AND period=$2 AND ($3::int IS NULL OR version=$3) ORDER BY version DESC LIMIT 1",
-        [ctx.entity_id().to_string().into(),period.to_string().into(),version.into()])).await?;
+        "SELECT version,snapshot::text AS snapshot,snapshot_digest,created_at FROM gst_draft_revisions WHERE entity_id=$1::uuid AND period=$2 AND scope=$4 AND ($3::int IS NULL OR version=$3) ORDER BY version DESC LIMIT 1",
+        [ctx.entity_id().to_string().into(),period.to_string().into(),version.into(),scope_of(registration).into()])).await?;
     row.map(|r| {
         let raw: String = r.try_get("", "snapshot")?;
         let value: Value = serde_json::from_str(&raw)
@@ -431,12 +462,14 @@ pub async fn save(
         validate(&input)?;
         let anchor=tx.query_one(Statement::from_sql_and_values(DbBackend::Postgres,"SELECT entity_id FROM legal_entity_profile WHERE entity_id=$1::uuid FOR UPDATE",[inv.context.entity_id().to_string().into()])).await?;
         if anchor.is_none() {return Err(CommandError::not_found("legal_entity_profile",inv.context.entity_id()));}
+        check_registration(tx,&input).await?;
+        let scope=scope_of(input.registration_id);
         // Read under the same command lock; writes need no separate tax:read grant.
-        let current=tx.query_one(Statement::from_sql_and_values(DbBackend::Postgres,"SELECT COALESCE(MAX(version),0) AS version FROM gst_draft_revisions WHERE entity_id=$1::uuid AND period=$2",[inv.context.entity_id().to_string().into(),input.period.clone().into()])).await?.ok_or_else(||CommandError::dependency("gst_version_missing"))?;
+        let current=tx.query_one(Statement::from_sql_and_values(DbBackend::Postgres,"SELECT COALESCE(MAX(version),0) AS version FROM gst_draft_revisions WHERE entity_id=$1::uuid AND period=$2 AND scope=$3",[inv.context.entity_id().to_string().into(),input.period.clone().into(),scope.clone().into()])).await?.ok_or_else(||CommandError::dependency("gst_version_missing"))?;
         let current:i32=current.try_get("","version")?;
         if current!=input.expected_version {return Err(CommandError::version_conflict("gst_draft",&input.period));}
         let version=current+1;let digest=hash(&payload);
-        tx.execute(Statement::from_sql_and_values(DbBackend::Postgres,"INSERT INTO gst_draft_revisions(entity_id,period,version,snapshot,snapshot_digest,created_by,command_id) VALUES($1::uuid,$2,$3,$4::jsonb,$5,$6::uuid,$7::uuid)",[inv.context.entity_id().to_string().into(),input.period.clone().into(),version.into(),payload.to_string().into(),digest.clone().into(),inv.context.principal().id().to_string().into(),inv.command_id.to_string().into()])).await?;
+        tx.execute(Statement::from_sql_and_values(DbBackend::Postgres,"INSERT INTO gst_draft_revisions(entity_id,period,version,snapshot,snapshot_digest,created_by,command_id,scope) VALUES($1::uuid,$2,$3,$4::jsonb,$5,$6::uuid,$7::uuid,$8)",[inv.context.entity_id().to_string().into(),input.period.clone().into(),version.into(),payload.to_string().into(),digest.clone().into(),inv.context.principal().id().to_string().into(),inv.command_id.to_string().into(),scope.into()])).await?;
         Ok(uow::succeeded(json!({"period":input.period,"version":version,"snapshot_digest":digest,"summary":summarize(&input,Utc::now().date_naive())?}),vec![],vec![]))
     })).await
 }
@@ -444,7 +477,7 @@ pub async fn save(
 /// Data-only MCP schema; scope and execution authority remain server-resolved.
 pub fn input_schema() -> Value {
     let mut schema = json!({"type":"object","additionalProperties":false,"required":["period","expected_version","business_name"],"properties":{
-        "period":{"type":"string","pattern":"^[0-9]{4}-[0-9]{2}$"},"expected_version":{"type":"integer","minimum":0},"business_name":{"type":"string","maxLength":200},"gstin":{"type":"string","maxLength":15},"registration_confirmed":{"type":"boolean"},"sales_complete":{"type":"boolean"},"purchases_complete":{"type":"boolean"},
+        "period":{"type":"string","pattern":"^[0-9]{4}-[0-9]{2}$"},"expected_version":{"type":"integer","minimum":0},"business_name":{"type":"string","maxLength":200},"registration_id":{"type":["string","null"],"format":"uuid"},"gstin":{"type":"string","maxLength":15},"registration_confirmed":{"type":"boolean"},"sales_complete":{"type":"boolean"},"purchases_complete":{"type":"boolean"},
         "records":{"type":"array","maxItems":MAX_ROWS,"items":{"type":"object","additionalProperties":false,"required":["source_ref","invoice_number","document_date","counterparty","kind","taxable_amount","cgst","sgst","igst","cess"],"properties":{
             "source_ref":{"type":"string","maxLength":512},"origin_ref":{"type":"string","maxLength":512},"invoice_number":{"type":"string","maxLength":100},"document_date":{"type":"string"},"counterparty":{"type":"string","maxLength":200},"kind":{"type":"string","enum":["SALE","PURCHASE","SALE_CREDIT","PURCHASE_CREDIT"]},"currency":{"type":"string","pattern":"^[A-Z]{3}$"},"reverse_charge":{"type":"boolean"},"taxable_amount":{"type":"string"},"cgst":{"type":"string"},"sgst":{"type":"string"},"igst":{"type":"string"},"cess":{"type":"string"},"reviewed":{"type":"boolean"},"excluded":{"type":"boolean"},"notes":{"type":"string","maxLength":1000}
         }}}
@@ -493,6 +526,7 @@ mod tests {
             period: "2026-10".into(),
             expected_version: 0,
             business_name: "Fixture company".into(),
+            registration_id: None,
             gstin: String::new(),
             registration_confirmed: false,
             sales_complete: false,

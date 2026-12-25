@@ -188,7 +188,7 @@ Written differently from the design, or left to the portal, for an accountant to
 - **7.5** Property 12 (DB), with every principal and channel in `only_a_person_on_the_app_itself_acts_directly` (unit); Property 21 (DB); a cancelled bill's credit reversed in the next return (DB); Properties 13 and 15 cover filings. The refusals through chat approval, `tools/invoke` and MCP rest on the reach suites, which hold for every `Floor` operation; no case of its own was added there.
 - **7.6** Web: not done here.
 
-Not covered by the specification and left as it is: a bill that is in the books of one month and in GSTR-2B of a later one claims no credit in either, because a bill is compared only in the month it is booked.
+A bill in the books of one month and in GSTR-2B of a later one is covered by `several-gstins-and-late-credit.md` part B.
 
 ### 25 December 2026: slice 8, written, awaiting CI
 
@@ -206,3 +206,12 @@ The portal takes payment in whole rupees and the computation keeps four decimals
 - Property 19 (`p19_every_return_command_is_covered_and_gated`, `api/v2/reach_coverage.rs`) for the seven new commands. The capabilities read says a settlement needs `entity:manage` as well as `journal:post`.
 - Client: `packages/api-client/src/gst-returns.ts` with its tests; `tsc`, `vitest` and ESLint pass.
 - No task is ticked: no Rust was compiled or run here. Web tasks (1.x, 3.8, 4.6, 5.4, 6.5, 7.6, 8.6) are open.
+
+### 25 December 2026: several GSTINs and late credit, written, awaiting CI
+
+The design, its decisions and its slices are in `several-gstins-and-late-credit.md`.
+
+- **Several GSTINs.** `m20261225_000474`, `tax/several.rs`, `documents/tax_registration.rs`, `documents/printed_seller.rs`. Property 24 (unit) and `several_gstins_stay_apart` (DB). The tests no longer drop a constraint: a second GSTIN is enabled with the ordinary command.
+- **Late credit.** `returns/late_credit.rs`. Property 23 (unit), `a_waiting_bill_follows_the_review_and_an_invoice_is_claimed_once` (unit) and `late_credit_is_claimed_once` (DB). `BUILDER_VERSION = 6`. No migration.
+- Statements may be imported for a filed month, so 7.2 above no longer holds for them.
+- No task is ticked: no Rust was compiled or run here.

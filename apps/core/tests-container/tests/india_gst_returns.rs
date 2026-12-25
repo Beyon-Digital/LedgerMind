@@ -64,6 +64,8 @@ container_case!(p12_filing_is_a_persons_direct_act, "gstreturns-08");
 container_case!(a_cancelled_bills_credit_comes_back_in_the_next_return, "gstreturns-09");
 container_case!(p21_corrections_flow_forward, "gstreturns-10");
 container_case!(a_settlement_clears_the_tax_and_carries_the_credit, "gstreturns-11");
+container_case!(several_gstins_stay_apart, "gstreturns-12");
+container_case!(late_credit_is_claimed_once, "gstreturns-13");
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p15_tenant_isolation() {

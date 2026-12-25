@@ -347,6 +347,8 @@ pub struct DocumentSeries {
     /// When true, `issue` refuses without a bound approval (§10.4).
     pub requires_approval: bool,
     pub is_active: bool,
+    /// The GST registration this series is for; none serves every one.
+    pub tax_registration_id: Option<Uuid>,
     pub row_version: i64,
 }
 
@@ -723,6 +725,9 @@ pub struct HeaderTaxIntent {
     /// The date determination runs for, instead of today's.
     pub tax_date: Option<AccountingDate>,
     pub place_of_supply: Option<PosOverrideSpec>,
+    /// The workspace's own registration the document belongs to: an id, or
+    /// `auto` to take an earlier one back.
+    pub registration: Option<String>,
     pub inputs: TaxInputsSpec,
 }
 

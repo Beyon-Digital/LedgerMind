@@ -26,8 +26,10 @@ use super::gst_facts;
 use super::input_credit;
 use super::issue_tax;
 use super::posting;
+use super::printed_seller;
 use super::rows;
 use super::stamp::{self, LineTaxStamp};
+use super::tax_registration;
 use super::types::*;
 use super::withholding;
 use crate::tax::types::TaxCode;
@@ -412,6 +414,8 @@ pub async fn issue_document(
 
     // 4. Series — explicit spec id wins, then a pinned draft choice,
     //    then the single active series for (entity, kind).
+    //    A document of one GST registration never takes another's numbers.
+    let registration = tax_registration::issuing(tx, &header, &lines).await?;
     let series = match spec.series_id.or(header.series_id) {
         Some(id) => {
             let s = rows::get_series(tx, &entity_id, &id)
@@ -425,8 +429,9 @@ pub async fn issue_document(
             }
             s
         }
-        None => rows::resolve_active_series(tx, &entity_id, header.kind).await?,
+        None => rows::resolve_active_series(tx, &entity_id, header.kind, registration).await?,
     };
+    tax_registration::check_series(tx, header.kind, &series, registration).await?;
 
     // 5. Approval gate — bound digest is the intent with `approval_id`
     //    cleared (workflow::digest convention).
@@ -819,14 +824,14 @@ pub async fn issue_document(
 
     // 14. Who the document is from and to, frozen beside the snapshot.
     if crate::finance::documents_out::presentation::KINDS.contains(&header.kind.as_str()) {
-        crate::finance::documents_out::presentation::capture_at_issue(
+        printed_seller::capture_at_issue(
             tx,
             &entity_id,
             &header.header_id,
             &inv.command_id,
+            registration,
         )
-        .await
-        .map_err(DocumentError::storage)?;
+        .await?;
         // A customer must never be asked for less, or more, than is due.
         if collected
             .as_ref()

@@ -51,6 +51,32 @@ export interface GstExceptionCounts {
 }
 
 // ---------------------------------------------------------------------------
+// Several GSTINs
+// ---------------------------------------------------------------------------
+
+/** Joins the payload of `commercial.document.draft` and `.update`: which of
+ * the workspace's own GSTINs the document belongs to. `auto` takes an earlier
+ * one back. */
+export interface DocumentGstRegistrationInput {
+  tax_registration_id?: UuidString | "auto";
+}
+
+export interface GstRegistrationOption {
+  registration_id: UuidString;
+  registration_number: string;
+  is_default: boolean;
+}
+
+/** `tax.registration` of a draft's preview; there only when the workspace has
+ * several GSTINs. */
+export interface DocumentGstRegistration {
+  chosen: GstRegistrationOption & {
+    source: "original" | "stated" | "codes" | "series" | "settled" | "default";
+  };
+  options: GstRegistrationOption[];
+}
+
+// ---------------------------------------------------------------------------
 // The calendar
 // ---------------------------------------------------------------------------
 
@@ -337,6 +363,9 @@ export interface GstReturnConditions {
   /** The books changed since: prepare the return again. */
   stale: boolean;
   latest: boolean;
+  /** The last day for some of the credit it takes went by before it was
+   * filed. */
+  credit_out_of_time?: boolean;
 }
 
 export interface GstChallan {
@@ -406,6 +435,8 @@ export interface GstPreparedReturn extends GstReturnTables {
     filed_by: UuidString;
     recorded_at: string;
   } | null;
+  /** The last day this return can be filed with all the credit it takes. */
+  credit_claim_by?: string | null;
   /** Documents cancelled after an earlier return reported them. */
   corrections: Array<{
     header_id: UuidString;
@@ -486,7 +517,11 @@ export type Gstr2bOutcome =
   | "AMOUNT_MISMATCH"
   | "IN_BOOKS_NOT_IN_2B"
   | "IN_2B_NOT_IN_BOOKS"
-  | "ITC_NOT_AVAILABLE";
+  | "ITC_NOT_AVAILABLE"
+  /** A bill of an earlier, filed return that no statement has listed yet. */
+  | "WAITING_FOR_SUPPLIER"
+  /** The last day for taking its credit has passed. */
+  | "CREDIT_TIME_LIMIT_PASSED";
 
 export interface Gstr2bRow {
   outcome: Gstr2bOutcome;
@@ -500,6 +535,8 @@ export interface Gstr2bRow {
   books?: GstHeads;
   statement?: GstHeads;
   month?: string;
+  /** The last day on which a return can take the credit. */
+  claim_by?: string;
   claimed: GstHeads;
   reason?: string;
 }
@@ -650,6 +687,7 @@ export const GST_NOT_READY: Record<string, string> = {
   sales_not_confirmed: "Confirm that every sale is recorded",
   purchases_not_confirmed: "Confirm that every purchase is recorded",
   blocking_exceptions: "Resolve the problems in the return",
+  credit_time_limit_passed: "Leave out the credit whose last day has passed",
   file_not_possible: "Some rows cannot be put in the file",
   rounding_not_accepted: "Accept the rounding to two decimals",
   format_not_supported: "The tax pack names a newer file format",
@@ -709,6 +747,31 @@ async function run<T>(
 }
 
 export const gstReturnsApi = {
+  /** The GSTIN documents use when nothing on them says otherwise. */
+  setDefaultRegistration: (
+    registrationId: UuidString,
+    key: string,
+    options: CallOptions = {},
+  ) =>
+    run<{ registration_id: UuidString; is_default: true }>(
+      "tax.registration.set_default",
+      { registration_id: registrationId },
+      key,
+      options,
+    ),
+  /** Give a number series to one GSTIN, or with `null` back to all. */
+  assignSeries: (
+    input: { series_id: UuidString; registration_id: UuidString | null },
+    key: string,
+    options: CallOptions = {},
+  ) =>
+    run<{ series_id: UuidString; registration_id: UuidString | null }>(
+      "tax.registration.assign_series",
+      input,
+      key,
+      options,
+    ),
+
   /** From and to are `YYYY-MM-DD`; both have defaults around today. */
   calendar: (
     params: {

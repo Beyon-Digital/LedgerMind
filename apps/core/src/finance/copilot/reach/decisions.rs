@@ -371,6 +371,7 @@ pub static DECISIONS: &[Row] = &[
     Row { op: "tax.gst.draft.save", decision: Decision::Always, reason: "review-only: never allowed without a person" },
     Row { op: "tax.gst.gstr2b.import", decision: Decision::Always, reason: "keeps the GSTR-2B file a person downloaded from the portal; it decides which credit can be claimed" },
     Row { op: "tax.profile.save", decision: Decision::Exclude, reason: "floor candidate or config/approval op; excluded until ADR-0011 is amended" },
+    Row { op: "tax.registration.assign_series", decision: Decision::Exclude, reason: "gives a number series to one GSTIN; tax configuration is a person only" },
     Row {
         op: "tax.registration.disable",
         decision: Decision::Exclude,
@@ -382,6 +383,7 @@ pub static DECISIONS: &[Row] = &[
         reason: "enables a tax registration; tax configuration is a person only",
     },
     Row { op: "tax.registration.save_details", decision: Decision::Exclude, reason: "saves the seller details of a GST registration; tax configuration is a person only" },
+    Row { op: "tax.registration.set_default", decision: Decision::Exclude, reason: "chooses the GSTIN documents use by default; tax configuration is a person only" },
     Row { op: "tax.registration.set_scheme", decision: Decision::Exclude, reason: "moves a registration to or from composition; tax configuration is a person only" },
     Row {
         op: "tax.registration.upgrade",
