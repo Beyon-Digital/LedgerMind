@@ -31,10 +31,21 @@ mod errors {
 mod render {
     pub use core_lib::render::*;
 }
+// `hsn` is compiled here too: it takes the item kind of `types` below, which is
+// not the library's own type.
+#[allow(dead_code)]
+#[path = "../../src/tax/hsn.rs"]
+mod hsn;
 mod tax {
-    pub use core_lib::tax::*;
+    pub(crate) use crate::hsn;
+    pub use core_lib::tax::{gst, registrations};
 }
 mod finance {
+    pub mod commercial {
+        pub mod master_data {
+            pub(crate) use crate::types;
+        }
+    }
     pub mod context {
         pub use core_lib::finance::context::*;
     }
