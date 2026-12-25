@@ -212,3 +212,15 @@ Nothing in this entry has been compiled or run: Rust runs on GitHub CI only. The
 - **Command** `commercial.catalog.classify` and reads `tax/hsn-search`, `tax/unclassified-items`, `tax/item-classifications`. A classification that changes nothing succeeds, writes no history and keeps the version. The reads are also Copilot reads through the generated registry, which gives slice 3 its `search_hsn_sac` (3.3).
 - **Tests**: Property 4 in `tax/hsn.rs`; Property 5, the refusals, the reads and Property 24 (created) in `tests/support/india_tax_depth_cases.rs`, run by `cargo test --test india_tax_depth_db` and the container suite. The shared fixture item `ITEM-B` was a service with a goods code, which is now refused, so it carries SAC `998313`.
 - **Open**: 2.7 (web).
+
+### 2026-12-25: slice 5, input credit server part (5.1 to 5.4, 5.6), written, awaiting CI
+
+- **Decision** in the new `documents/input_credit.rs`, stamped on `LineTaxStamp.credit` before the tax rows, snapshot and journal are written, so all three say the same thing. `tax::itc::evaluate` is unchanged.
+- **Posting**: input tax that is `INELIGIBLE` or `UNREVIEWED` is debited to the line's own account. `commercial_line_taxes.account_number` still names the component's input account; `itc_eligibility` says it was not used.
+- **Mirroring** covers any line that names a line of the document it corrects, so cancel-and-replace keeps the original's answer as a debit note does. A line's own override comes first.
+- **Migration** `m20261225_000437_line_tax_itc_eligibility`. `itc_unevaluated` is `JSONB`, not `TEXT[]` (no array decoding in this crate's row helpers).
+- **Override** `itc_override: {outcome, reason}` on a draft line, stored in the line's `detail`. Refusals: `itc_override_reason_required:<n>`, `itc_override_on_sale:<n>`, `tax_input_person_only:itc_override`, and `itc_override_requires_pack_upgrade:<n>` at issue (the spec was silent; dropping the answer would have posted the opposite).
+- **Reads**: `commercial/preview_totals` gains `input_credit` per line and `tax.input_credit_checked`; the tax report gains `input_not_creditable` and `total_input_not_creditable`.
+- **Consequence to know**: every bundled rule names an HSN/SAC prefix, so under the depth pack a purchase line with no item, or an item with no code, is `UNREVIEWED` and its tax becomes cost (requirement 5.2). That includes quick expenses and expense claims, whose lines name no item.
+- **Tests**: Property 9 (`tax/itc.rs`), Property 10 (`reach/tools/mod.rs`), DB cases `tax_that_is_not_a_credit_becomes_cost` and `an_older_pack_decides_no_input_credit` (`cargo test --test india_tax_depth_db credit`).
+- **Open**: 5.5 (web).

@@ -16,6 +16,7 @@ use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use crate::finance::context::AccountingDate;
+use crate::tax::gst::ItcEligibility;
 use crate::tax::types::TaxMode;
 
 use super::determine::TaxCarry;
@@ -520,6 +521,15 @@ pub struct LineTax {
     pub charge_basis: String,
     /// Reverse charge only: the account the self-assessed tax was debited to.
     pub offset_account_number: Option<String>,
+    /// Whether this input tax was claimed as credit (`ELIGIBLE`), was not
+    /// (`INELIGIBLE`) or could not be reviewed (`UNREVIEWED`). `None` on output
+    /// rows and wherever nothing was decided.
+    pub itc_eligibility: Option<String>,
+    pub itc_blocked: Option<bool>,
+    pub itc_rule_key: Option<String>,
+    pub itc_reason: Option<String>,
+    pub itc_overridden: bool,
+    pub itc_override_reason: Option<String>,
 }
 
 /// `commercial_document_schedules` — the due schedule (from payment
@@ -623,6 +633,27 @@ pub struct LineTaxIntent {
     /// Where a derived draft's choice comes from. Internal only: never
     /// decoded from a payload.
     pub carry: Option<TaxCarry>,
+    /// A person's answer to whether a purchase line's tax may be claimed
+    /// (`india-tax-depth` requirement 5.4).
+    pub itc_override: Option<ItcOverrideSpec>,
+}
+
+/// Whether the tax of a purchase line may be claimed as credit, as a person
+/// states it, with the reason: `ELIGIBLE` or `INELIGIBLE`, never `UNREVIEWED`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItcOverrideSpec {
+    pub outcome: ItcEligibility,
+    pub reason: Option<String>,
+}
+
+impl ItcOverrideSpec {
+    pub fn parse_outcome(s: &str) -> Option<ItcEligibility> {
+        match s {
+            "ELIGIBLE" => Some(ItcEligibility::Eligible),
+            "INELIGIBLE" => Some(ItcEligibility::Ineligible),
+            _ => None,
+        }
+    }
 }
 
 /// A place-of-supply override on a draft (requirement 3.7): India's two-digit

@@ -136,6 +136,8 @@ macro_rules! db_case {
 db_case!(p5_classification_history_covers_both_writers);
 db_case!(classification_refuses_what_it_cannot_stand_behind);
 db_case!(unclassified_items_and_history_read_back);
+db_case!(tax_that_is_not_a_credit_becomes_cost);
+db_case!(an_older_pack_decides_no_input_credit);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p24_tenant_isolation() {

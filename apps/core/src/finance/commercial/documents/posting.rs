@@ -163,6 +163,9 @@ fn tax_line_meta(
             meta[key] = value.into();
         }
     }
+    if let Some(credit) = stamp.credit.as_ref().filter(|_| direction == "INPUT") {
+        meta["itc_eligibility"] = credit.token().into();
+    }
     if self_assessed {
         meta["charge_basis"] = ChargeBasis::ReverseCharge.as_str().into();
     }
@@ -278,12 +281,14 @@ pub async fn build_issue_plan(
     // dimension sets would post dimensionless journals and lose the
     // reporting axis (revenue/expense side, sorted for determinism).
     let mut nets: BTreeMap<(String, Option<Uuid>), Decimal> = BTreeMap::new();
+    let mut line_accounts = Vec::with_capacity(lines.len());
     for (cl, dl) in calc.lines.iter().zip(lines.iter()) {
         let account = resolve_line_account_number(tx, book_id, dl, side, currency).await?;
         let entry = nets
-            .entry((account, dl.dimension_set_id))
+            .entry((account.clone(), dl.dimension_set_id))
             .or_insert(Decimal::ZERO);
         *entry += cl.net;
+        line_accounts.push(account);
     }
 
     let mut plan: Vec<Value> = Vec::new();
@@ -329,7 +334,17 @@ pub async fn build_issue_plan(
     // A reverse-charge line posts a pair per component instead: debit the
     // input side, credit the reverse-charge payable. The control line above
     // is the supplier gross, which never held that tax.
-    for ((cl, dl), stamp) in calc.lines.iter().zip(lines.iter()).zip(stamps.iter()) {
+    //
+    // Input tax that is not a credit is debited to the line's own account
+    // instead of an input account, so it becomes part of the cost.
+    for (((cl, dl), stamp), line_account) in calc
+        .lines
+        .iter()
+        .zip(lines.iter())
+        .zip(stamps.iter())
+        .zip(line_accounts.iter())
+    {
+        let to_cost = stamp.credit.as_ref().is_some_and(|c| !c.creditable());
         let tax_code = dl.tax_code.clone().unwrap_or_default();
         let reverse_charge = cl.charge_basis == ChargeBasis::ReverseCharge;
         if reverse_charge && matches!(side, DocumentSide::Receivable) {
@@ -370,7 +385,12 @@ pub async fn build_issue_plan(
                 )]
             };
             for leg in legs {
-                let mut line = journal_line(&leg.account, &leg.debit, &leg.credit);
+                let account = if to_cost && leg.direction == "INPUT" {
+                    line_account
+                } else {
+                    &leg.account
+                };
+                let mut line = journal_line(account, &leg.debit, &leg.credit);
                 if let Some(dim) = dl.dimension_set_id {
                     line["dimension_set_id"] = dim.to_string().into();
                 }
@@ -555,7 +575,39 @@ mod tests {
             hsn_sac: None,
             tax_category: None,
             tax_source: Some(TaxSource::NotDetermined),
+            credit: None,
         }
+    }
+
+    #[test]
+    fn only_an_input_leg_says_whether_its_tax_is_a_credit() {
+        let mut stamp = full_stamp();
+        stamp.credit = Some(super::super::input_credit::LineCredit {
+            outcome: crate::tax::gst::ItcEligibility::Unreviewed,
+            blocked: false,
+            rule_key: None,
+            reason: None,
+            unevaluated: vec!["motor-vehicles".into()],
+            overridden: false,
+            override_reason: None,
+        });
+        let meta = |direction, stamp: &LineTaxStamp| {
+            tax_line_meta(
+                direction,
+                "RCM18",
+                &component(),
+                &Decimal::new(10000, 2),
+                1,
+                stamp,
+                false,
+                true,
+            )
+        };
+        assert_eq!(meta("INPUT", &stamp)["itc_eligibility"], "UNREVIEWED");
+        assert!(meta("OUTPUT", &stamp).get("itc_eligibility").is_none());
+        assert!(meta("INPUT", &full_stamp())
+            .get("itc_eligibility")
+            .is_none());
     }
 
     #[test]

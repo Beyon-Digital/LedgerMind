@@ -839,6 +839,7 @@ fn stored_intent(line: &DocumentLine) -> Option<(Option<String>, LineTaxIntent)>
                 choice: line.tax_code.is_none().then_some(TaxChoiceSpec::NoTax),
                 reason: line.tax_reason.clone(),
                 carry,
+                itc_override: None,
             },
         )),
         TaxSource::NotDetermined => Some((
@@ -847,6 +848,7 @@ fn stored_intent(line: &DocumentLine) -> Option<(Option<String>, LineTaxIntent)>
                 choice: None,
                 reason: line.tax_reason.clone(),
                 carry,
+                itc_override: None,
             },
         )),
         TaxSource::Determined | TaxSource::NotTaxable | TaxSource::Unresolved => {

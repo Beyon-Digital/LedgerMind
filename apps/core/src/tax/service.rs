@@ -131,6 +131,9 @@ pub struct TaxReportRow {
     pub tax_paid: String,
     /// `collected − paid` — net payable for the period.
     pub net_payable: String,
+    /// Tax charged on purchases that was not claimed as credit: ineligible, or
+    /// not reviewed. It is part of the cost and in no other column.
+    pub input_not_creditable: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -141,6 +144,7 @@ pub struct TaxReport {
     pub total_collected: String,
     pub total_paid: String,
     pub total_net_payable: String,
+    pub total_input_not_creditable: String,
 }
 
 /// Validate a code definition without touching the database.
@@ -734,7 +738,8 @@ pub async fn tax_report_tx(
         crate::accounting::canonical::LaneScope::Legacy => "(SELECT tax_code, \
                     journal_entry_id, taxed_line_seq, base_amount, tax_amount, direction, \
                     registration_id, NULLIF(jurisdiction, '') AS jurisdiction, \
-                    (posted_at AT TIME ZONE 'UTC')::date AS report_date, 1 AS sign \
+                    (posted_at AT TIME ZONE 'UTC')::date AS report_date, 1 AS sign, \
+                    TRUE AS creditable \
              FROM tax_postings) tax_postings"
             .to_string(),
         _ => format!(
@@ -748,7 +753,9 @@ pub async fn tax_report_tx(
                     COALESCE(NULLIF(s.tax_snapshot->>'jurisdiction', ''), \
                              NULLIF(tc.jurisdiction, '')) AS jurisdiction, \
                     s.accounting_date AS report_date, \
-                    CASE WHEN {CANONICAL_REVERSES_SQL} THEN -1 ELSE 1 END AS sign \
+                    CASE WHEN {CANONICAL_REVERSES_SQL} THEN -1 ELSE 1 END AS sign, \
+                    COALESCE(s.tax_snapshot->>'itc_eligibility', 'ELIGIBLE') = 'ELIGIBLE' \
+                        AS creditable \
              FROM book_journal_lines s \
              LEFT JOIN tax_codes tc ON tc.code = s.tax_snapshot->>'code' \
              WHERE s.book_id = '{}' AND s.tax_snapshot IS NOT NULL) tax_postings",
@@ -767,13 +774,15 @@ pub async fn tax_report_tx(
                 "SELECT tax_code, MAX(jurisdiction) AS jurisdiction, \
                         SUM(base)::text AS taxable_base, \
                         COALESCE(SUM(collected), 0)::text AS collected, \
-                        COALESCE(SUM(paid), 0)::text AS paid \
+                        COALESCE(SUM(paid), 0)::text AS paid, \
+                        COALESCE(SUM(not_creditable), 0)::text AS not_creditable \
                  FROM ( \
                    SELECT tax_code, journal_entry_id, taxed_line_seq, \
                           MIN(sign) * MAX(base_amount) AS base, \
                           MAX(jurisdiction) AS jurisdiction, \
                           COALESCE(SUM(sign * tax_amount) FILTER (WHERE direction = 'OUTPUT'), 0) AS collected, \
-                          COALESCE(SUM(sign * tax_amount) FILTER (WHERE direction = 'INPUT'), 0) AS paid \
+                          COALESCE(SUM(sign * tax_amount) FILTER (WHERE direction = 'INPUT' AND creditable), 0) AS paid, \
+                          COALESCE(SUM(sign * tax_amount) FILTER (WHERE direction = 'INPUT' AND NOT creditable), 0) AS not_creditable \
                    FROM {tax_source} \
                    WHERE TRUE {clause} \
                    GROUP BY tax_code, journal_entry_id, taxed_line_seq \
@@ -794,6 +803,7 @@ pub async fn tax_report_tx(
     let mut out_rows = Vec::with_capacity(rows.len());
     let mut total_collected = Decimal::ZERO;
     let mut total_paid = Decimal::ZERO;
+    let mut total_not_creditable = Decimal::ZERO;
     for r in &rows {
         let tax_code: String = r.try_get("", "tax_code").map_err(db::routing::db_err)?;
         let jurisdiction: Option<String> =
@@ -801,8 +811,13 @@ pub async fn tax_report_tx(
         let base = parse_money(r.try_get("", "taxable_base").map_err(db::routing::db_err)?);
         let collected = parse_money(r.try_get("", "collected").map_err(db::routing::db_err)?);
         let paid = parse_money(r.try_get("", "paid").map_err(db::routing::db_err)?);
+        let not_creditable = parse_money(
+            r.try_get("", "not_creditable")
+                .map_err(db::routing::db_err)?,
+        );
         total_collected += collected;
         total_paid += paid;
+        total_not_creditable += not_creditable;
         out_rows.push(TaxReportRow {
             tax_code,
             jurisdiction,
@@ -810,6 +825,7 @@ pub async fn tax_report_tx(
             tax_collected: crate::render::format_money(&collected),
             tax_paid: crate::render::format_money(&paid),
             net_payable: crate::render::format_money(&(collected - paid)),
+            input_not_creditable: crate::render::format_money(&not_creditable),
         });
     }
 
@@ -820,6 +836,7 @@ pub async fn tax_report_tx(
         total_collected: crate::render::format_money(&total_collected),
         total_paid: crate::render::format_money(&total_paid),
         total_net_payable: crate::render::format_money(&(total_collected - total_paid)),
+        total_input_not_creditable: crate::render::format_money(&total_not_creditable),
     })
 }
 

@@ -8,11 +8,16 @@
 
 use core_lib::db::DbRegistry;
 use core_lib::finance::commands::uow::Execution;
+use core_lib::finance::commercial::documents::types::{
+    DocumentKind, DraftLineSpec, ItcOverrideSpec,
+};
 use core_lib::finance::commercial::master_data::{
     self as md, classification, CatalogClassifySpec, CatalogItemKind, CatalogItemSpec,
     MasterDataError,
 };
+use core_lib::tax::gst::ItcEligibility;
 use proptest::prelude::*;
+use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
 use serde_json::{json, Value as Json};
 use uuid::Uuid;
@@ -392,6 +397,285 @@ pub async fn unclassified_items_and_history_read_back(reg: &DbRegistry, t: &Tena
     let read = listed(1).await;
     assert_eq!(read["items"][0]["problem"], "hsn_heading_unknown");
     assert_eq!(read["truncated"], true);
+}
+
+// ---------------------------------------------------------------------------
+// Input credit (slice 5)
+// ---------------------------------------------------------------------------
+
+/// Whose credit was decided how, per tax row: line ordinal, component,
+/// eligibility, rule, overridden.
+async fn credit_rows(reg: &DbRegistry, t: &Tenant, header: Uuid) -> Vec<String> {
+    base::column(
+        reg,
+        &t.schema,
+        &format!(
+            "SELECT concat_ws(' ', l.ordinal, x.component_name, \
+                    COALESCE(x.itc_eligibility, 'none'), COALESCE(x.itc_rule_key, '-'), \
+                    x.itc_overridden) AS v \
+             FROM commercial_line_taxes x JOIN commercial_lines_v2 l ON l.line_id = x.line_id \
+             WHERE x.header_id = '{header}' ORDER BY l.ordinal, x.component_ordinal"
+        ),
+    )
+    .await
+    .into_iter()
+    .map(|v| v.expect("row"))
+    .collect()
+}
+
+/// `(account, debit, credit, eligibility)` of the tax lines a document posted.
+async fn posted_tax(
+    reg: &DbRegistry,
+    t: &Tenant,
+    header: Uuid,
+) -> Vec<(String, Decimal, Decimal, String)> {
+    base::journal_tax_lines(reg, t, header)
+        .await
+        .into_iter()
+        .map(|l| {
+            let tax = l.tax.expect("tax");
+            let eligibility = tax["itc_eligibility"]
+                .as_str()
+                .unwrap_or("none")
+                .to_string();
+            (l.account, l.debit, l.credit, eligibility)
+        })
+        .collect()
+}
+
+/// `code: paid / not creditable` of every row of the tax report over the
+/// posting month.
+async fn reported_input(reg: &DbRegistry, t: &Tenant) -> Vec<String> {
+    let (_conn, tx) = begin(reg, t).await;
+    let report = core_lib::tax::tax_report_tx(
+        &tx,
+        &core_lib::accounting::ReportRange {
+            start: Some("2026-06-01".into()),
+            end: Some("2026-06-30".into()),
+        },
+        &core_lib::tax::TaxReportFilters {
+            registration_id: None,
+            jurisdiction: None,
+        },
+    )
+    .await
+    .expect("report");
+    tx.rollback().await.ok();
+    let total: Decimal = report
+        .rows
+        .iter()
+        .map(|r| r.input_not_creditable.parse::<Decimal>().expect("money"))
+        .sum();
+    assert_eq!(
+        report
+            .total_input_not_creditable
+            .parse::<Decimal>()
+            .expect("money"),
+        total
+    );
+    report
+        .rows
+        .iter()
+        .map(|r| {
+            format!(
+                "{}: {} / {}",
+                r.tax_code, r.tax_paid, r.input_not_creditable
+            )
+        })
+        .collect()
+}
+
+/// Requirements 5.1 to 5.5 and 5.7 end to end. A bill for a car (blocked by
+/// section 17(5)), goods whose HSN nobody recorded (a rule cannot be decided)
+/// and a service nothing blocks: only the service's tax is a credit, the rest
+/// is debited to the line's own account, the supplier is owed the same gross,
+/// and the report separates the two. A debit note takes back exactly what the
+/// bill claimed, and a person's override is posted, frozen with the rule it
+/// replaced, and audited.
+pub async fn tax_that_is_not_a_credit_becomes_cost(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    enable_determining_india(reg, t).await;
+    let c = base::cast(reg, t).await;
+    let car = id_of(
+        &upsert(
+            reg,
+            t,
+            item_spec("CAR", CatalogItemKind::Good, Some("8703"), Some("gst-40")),
+        )
+        .await
+        .expect("car"),
+    );
+    let bill_of =
+        |lines: Vec<DraftLineSpec>| base::tdraft(t, DocumentKind::Bill, c.same_state, lines);
+
+    let (bill, version) = base::draft(
+        reg,
+        t,
+        bill_of(vec![
+            base::tline(Some(car), None),
+            base::tline(Some(c.goods_5), None),
+            base::tline(Some(c.service_18), None),
+        ]),
+    )
+    .await;
+    let (_, view) = base::preview_of(reg, t, bill).await;
+    assert_eq!(view.header["input_credit_checked"], json!(true));
+    let lines = base::typed_lines(reg, t, bill).await;
+    let previewed: Vec<&str> = lines
+        .iter()
+        .map(|l| {
+            view.lines[&l.line_id.to_string()]["input_credit"]["eligibility"]
+                .as_str()
+                .expect("eligibility")
+        })
+        .collect();
+    assert_eq!(previewed, ["INELIGIBLE", "UNREVIEWED", "ELIGIBLE"]);
+
+    base::issue(reg, t, bill, version, None).await;
+    assert_eq!(
+        base::header_journal(reg, t, bill, "gross_total").await,
+        "3630.0000",
+        "the supplier is owed the tax whether or not it can be claimed"
+    );
+    assert_eq!(
+        credit_rows(reg, t, bill).await,
+        [
+            "1 CGST INELIGIBLE motor-vehicles f",
+            "1 SGST INELIGIBLE motor-vehicles f",
+            "2 CGST UNREVIEWED - f",
+            "2 SGST UNREVIEWED - f",
+            "3 CGST ELIGIBLE - f",
+            "3 SGST ELIGIBLE - f",
+        ]
+    );
+    let journal = base::header_journal(reg, t, bill, "journal_id").await;
+    let all = base::journal_lines(reg, t, &journal).await;
+    let cost = all[1].account.clone();
+    assert!(all[1].tax.is_none(), "the second line is the net side");
+    let money = |v: i64| Decimal::from(v);
+    let zero = Decimal::ZERO;
+    let forward = vec![
+        (cost.clone(), money(200), zero, "INELIGIBLE".to_string()),
+        (cost.clone(), money(200), zero, "INELIGIBLE".to_string()),
+        (cost.clone(), money(25), zero, "UNREVIEWED".to_string()),
+        (cost.clone(), money(25), zero, "UNREVIEWED".to_string()),
+        ("1410".to_string(), money(90), zero, "ELIGIBLE".to_string()),
+        ("1420".to_string(), money(90), zero, "ELIGIBLE".to_string()),
+    ];
+    assert_eq!(posted_tax(reg, t, bill).await, forward);
+    assert_eq!(
+        reported_input(reg, t).await,
+        [
+            "GST18: 180.0000 / 0.0000",
+            "GST40: 0.0000 / 400.0000",
+            "GST5: 0.0000 / 50.0000",
+        ]
+    );
+
+    // The debit note takes back what the bill did, line by line.
+    let note = base::correct(reg, t, bill).await;
+    assert_eq!(
+        credit_rows(reg, t, note).await,
+        credit_rows(reg, t, bill).await
+    );
+    let mirrored: Vec<_> = forward
+        .iter()
+        .map(|(account, dr, cr, e)| (account.clone(), *cr, *dr, e.clone()))
+        .collect();
+    assert_eq!(posted_tax(reg, t, note).await, mirrored);
+    assert_eq!(
+        reported_input(reg, t).await,
+        [
+            "GST18: 0.0000 / 0.0000",
+            "GST40: 0.0000 / 0.0000",
+            "GST5: 0.0000 / 0.0000",
+        ]
+    );
+
+    // A person claims the car's tax, with a reason.
+    let why = "The car is used to teach driving, section 17(5)(a)(C)";
+    let mut line = base::tline(Some(car), None);
+    line.tax.itc_override = Some(ItcOverrideSpec {
+        outcome: ItcEligibility::Eligible,
+        reason: Some(why.into()),
+    });
+    let mut short = line.clone();
+    short.tax.itc_override.as_mut().expect("override").reason = Some("because".into());
+    assert_eq!(
+        base::draft_refusal(reg, t, bill_of(vec![short])).await,
+        "itc_override_reason_required:1"
+    );
+    let (claimed, version) = base::draft(reg, t, bill_of(vec![line])).await;
+    base::issue(reg, t, claimed, version, None).await;
+    assert_eq!(
+        credit_rows(reg, t, claimed).await,
+        [
+            "1 CGST ELIGIBLE motor-vehicles t",
+            "1 SGST ELIGIBLE motor-vehicles t",
+        ]
+    );
+    assert_eq!(
+        posted_tax(reg, t, claimed).await,
+        [
+            ("1410".to_string(), money(200), zero, "ELIGIBLE".to_string()),
+            ("1420".to_string(), money(200), zero, "ELIGIBLE".to_string()),
+        ]
+    );
+    let snapshot = base::issued_snapshot(reg, t, claimed).await;
+    assert_eq!(snapshot["lines"][0]["input_credit"]["override_reason"], why);
+    let note = base::audit_note_of(
+        reg,
+        t,
+        "commercial.document.issue",
+        &format!("itc_issue:{claimed}"),
+    )
+    .await
+    .expect("the override is audited at issue");
+    assert_eq!(note[0]["rule_key"], "motor-vehicles");
+    assert_eq!(note[0]["overridden"], json!(true));
+}
+
+/// Requirement 5.1's other half: under a pack version with no input-credit
+/// rules nothing is decided, the bill posts as before and says it was not
+/// checked, and an override that nothing could apply refuses the issue.
+pub async fn an_older_pack_decides_no_input_credit(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    base::enable_on_previous_revision(reg, t, &base::india_before_depth(), "IN", base::HOME_GSTIN)
+        .await;
+    let c = base::cast(reg, t).await;
+    let line = base::tline(Some(c.service_18), None);
+    let (bill, version) = base::draft(
+        reg,
+        t,
+        base::tdraft(t, DocumentKind::Bill, c.same_state, vec![line.clone()]),
+    )
+    .await;
+    let (_, view) = base::preview_of(reg, t, bill).await;
+    assert_eq!(view.header["input_credit_checked"], json!(false));
+    base::issue(reg, t, bill, version, None).await;
+    assert_eq!(
+        credit_rows(reg, t, bill).await,
+        ["1 CGST none - f", "1 SGST none - f"]
+    );
+    assert!(base::issued_snapshot(reg, t, bill).await["lines"][0]
+        .get("input_credit")
+        .is_none());
+
+    let mut stated = line;
+    stated.tax.itc_override = Some(ItcOverrideSpec {
+        outcome: ItcEligibility::Ineligible,
+        reason: Some("Bought for private use".into()),
+    });
+    let (bill, version) = base::draft(
+        reg,
+        t,
+        base::tdraft(t, DocumentKind::Bill, c.same_state, vec![stated]),
+    )
+    .await;
+    assert_eq!(
+        base::try_issue(reg, t, bill, version).await,
+        Err("itc_override_requires_pack_upgrade:1".to_string())
+    );
 }
 
 // ---------------------------------------------------------------------------

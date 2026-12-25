@@ -12,6 +12,7 @@ use super::wire::ApiErr;
 use crate::finance::commercial::documents::types::{
     ReverseChargeSpec, TaxChoiceSpec, TaxInputsSpec,
 };
+use crate::tax::gst::ItcEligibility;
 
 const ID: &str = "11111111-1111-4111-8111-111111111111";
 
@@ -175,6 +176,28 @@ fn tax_inputs_say_set_remove_or_nothing_and_refuse_an_unknown_key() {
     ] {
         let (_, field) = refused(decode(json!({"tax_inputs": bad})));
         assert_eq!(field.as_deref(), Some("tax_inputs"));
+    }
+}
+
+#[test]
+fn an_itc_override_states_an_outcome_and_a_reason() {
+    let decode = |stated: Value| decode_draftlinespec_v(&line(json!({"itc_override": stated})));
+    let spec = decode(json!({"outcome": "ELIGIBLE", "reason": "why"}))
+        .unwrap_or_else(|e| panic!("refused: {}", e.reason));
+    let stated = spec.tax.itc_override.expect("override");
+    assert_eq!(stated.outcome, ItcEligibility::Eligible);
+    assert_eq!(stated.reason.as_deref(), Some("why"));
+    let none = decode(Value::Null).unwrap_or_else(|e| panic!("refused: {}", e.reason));
+    assert!(none.tax.itc_override.is_none());
+    for bad in [
+        json!("ELIGIBLE"),
+        json!({"outcome": "UNREVIEWED"}),
+        json!({"outcome": "eligible"}),
+        json!({"reason": "no outcome"}),
+        json!({"outcome": "ELIGIBLE", "blocked": false}),
+    ] {
+        let (_, field) = refused(decode(bad));
+        assert_eq!(field.as_deref(), Some("itc_override"));
     }
 }
 

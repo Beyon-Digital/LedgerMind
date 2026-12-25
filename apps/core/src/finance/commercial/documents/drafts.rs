@@ -18,6 +18,7 @@ use super::corrections::{compute_line, insert_draft_line};
 use super::digest;
 use super::draft_tax::{self, HeaderTax, LineInput, LineSettlement, TaxDoc};
 use super::error::DocumentError;
+use super::input_credit;
 use super::rows;
 use super::types::*;
 
@@ -30,6 +31,8 @@ pub async fn write_lines(
     doc: &TaxDoc<'_>,
     specs: &[DraftLineSpec],
 ) -> Result<(), DocumentError> {
+    let principal_kind = ctx.principal().kind_str();
+    input_credit::check_overrides(&doc.header_id, doc.kind, specs, principal_kind)?;
     let inputs: Vec<LineInput<'_>> = specs
         .iter()
         .enumerate()
@@ -41,7 +44,7 @@ pub async fn write_lines(
         .map(|i| i.ordinal)
         .zip(settlements.iter())
         .collect();
-    draft_tax::record_audit(doc, &marks, ctx.principal().kind_str());
+    draft_tax::record_audit(doc, &marks, principal_kind);
     let direction = super::tax::direction_of(doc.kind);
     for (input, (spec, settlement)) in inputs.iter().zip(specs.iter().zip(&settlements)) {
         insert_draft_line(
@@ -475,7 +478,22 @@ pub async fn preview_with_tax(
         .await?
         .ok_or_else(|| DocumentError::not_found("document", *header_id))?;
     let lines = rows::list_lines(tx, header_id).await?;
-    let view = draft_tax::preview_view(tx, ctx, &header, &lines).await?;
+    let mut view = draft_tax::preview_view(tx, ctx, &header, &lines).await?;
+    // A purchase says for each line whether its tax would be claimed as credit,
+    // and whether anything was checked at all (requirement 5.1 of
+    // `india-tax-depth`).
+    let credits = input_credit::preview(tx, &entity_id, &header, &lines).await?;
+    view.header["input_credit_checked"] = match header.kind.side() {
+        DocumentSide::Payable => credits.iter().any(Option::is_some).into(),
+        DocumentSide::Receivable => serde_json::Value::Null,
+    };
+    for (line, credit) in lines.iter().zip(&credits) {
+        if let Some(entry) = view.lines.get_mut(&line.line_id.to_string()) {
+            entry["input_credit"] = credit
+                .as_ref()
+                .map_or(serde_json::Value::Null, |c| c.to_json());
+        }
+    }
     Ok((calc, view))
 }
 

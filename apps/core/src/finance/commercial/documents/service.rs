@@ -304,6 +304,12 @@ fn insert_line_tax_intent(line: &mut serde_json::Value, tax: &LineTaxIntent) {
     if let Some(reason) = &tax.reason {
         line["tax_reason"] = serde_json::json!(reason);
     }
+    if let Some(stated) = &tax.itc_override {
+        line["itc_override"] = serde_json::json!({
+            "outcome": crate::tax::itc::outcome_token(stated.outcome),
+            "reason": stated.reason,
+        });
+    }
 }
 
 /// `commercial.document.draft`.

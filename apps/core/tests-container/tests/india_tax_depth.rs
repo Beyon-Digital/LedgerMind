@@ -58,6 +58,8 @@ container_case!(
     unclassified_items_and_history_read_back,
     "taxdepth-hsn-read"
 );
+container_case!(tax_that_is_not_a_credit_becomes_cost, "taxdepth-itc");
+container_case!(an_older_pack_decides_no_input_credit, "taxdepth-itc-old");
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p24_tenant_isolation() {

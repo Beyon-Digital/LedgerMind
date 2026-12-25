@@ -1534,8 +1534,29 @@ fn decode_line_tax_intent(
                 .transpose()?,
             reason: opt_string_field(v, "tax_reason")?,
             carry: None,
+            itc_override: decode_itc_override(v)?,
         },
     )
+}
+
+/// A purchase line's optional `itc_override`: `{outcome, reason}`, where the
+/// outcome is `ELIGIBLE` or `INELIGIBLE`.
+fn decode_itc_override(
+    v: &Value,
+) -> Result<Option<crate::finance::commercial::documents::types::ItcOverrideSpec>, ApiErr> {
+    use crate::finance::commercial::documents::types::ItcOverrideSpec;
+    let Some(stated) = opt_value_field(v, "itc_override")? else {
+        return Ok(None);
+    };
+    closed_object(&stated, "itc_override", &["outcome", "reason"])?;
+    let named = |e: ApiErr| e.field("itc_override");
+    let outcome = string_field(&stated, "outcome").map_err(named)?;
+    Ok(Some(ItcOverrideSpec {
+        outcome: ItcOverrideSpec::parse_outcome(&outcome).ok_or_else(|| {
+            ApiErr::invalid_field("itc_override", "expected_eligible_or_ineligible")
+        })?,
+        reason: opt_string_field(&stated, "reason").map_err(named)?,
+    }))
 }
 
 /// A draft's optional `tax_date` and `place_of_supply` (`{value, reason}`).

@@ -459,8 +459,12 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(256))]
 
-        /// An unknown fact never grants credit and learning a fact never
-        /// turns an ineligible line eligible; the result ignores rule order.
+        /// Property 9: Unknown facts never grant credit. An unknown fact never
+        /// grants credit and learning a fact never turns an ineligible line
+        /// eligible; the result ignores rule order. What is posted and
+        /// reported for each outcome is the database case
+        /// `tax_that_is_not_a_credit_becomes_cost`.
+        /// Validates: Requirements 5.1, 5.2, 5.3, 5.7.
         #[test]
         fn unknown_facts_never_grant_credit(
             rules in prop::collection::vec(arb_rule(), 0..5),

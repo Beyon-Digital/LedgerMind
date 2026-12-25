@@ -114,6 +114,7 @@ pub async fn convert_quote(
                     carry: Some(TaxCarry::Source {
                         label: format!("Kept from quote {quote_number} line {}", l.ordinal),
                     }),
+                    itc_override: None,
                 },
             }
         })

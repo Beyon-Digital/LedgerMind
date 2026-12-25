@@ -272,6 +272,42 @@ mod tests {
         );
     }
 
+    // Property 10: Overrides are a person's, with a reason (the model half; the
+    // reason and the freeze are `documents::input_credit` and the database case
+    // `tax_that_is_not_a_credit_becomes_cost`). Whatever a model sends, no draft
+    // tool lets through a tax input that only a person may state.
+    // Validates: Requirements 4.7, 5.4, 5.5, 8.7
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn p10_a_model_can_never_state_a_persons_tax_input(
+            key in prop::sample::select(vec![
+                "tax_inputs", "itc_override", "reverse_charge", "catch_up_base",
+                "certificate_number", "collection", "withholding", "tax_choice",
+            ]),
+            shape in 0usize..4,
+            on_line in proptest::bool::ANY,
+            reason in "[a-z ]{0,30}",
+        ) {
+            let value = match shape {
+                0 => json!({"value": true, "reason": reason}),
+                1 => json!({"outcome": "ELIGIBLE", "reason": reason}),
+                2 => json!({"reverse_charge": {"value": true, "reason": reason}}),
+                _ => json!(reason),
+            };
+            let mut args = invoice_args("1", "100");
+            if on_line {
+                args["lines"][0][key] = value;
+            } else {
+                args[key] = value;
+            }
+            for tool in [&AR_DRAFT_INVOICE, &AP_DRAFT_BILL] {
+                prop_assert!(tool.normalise(&args).is_err(), "{} took {key}", tool.name());
+            }
+        }
+    }
+
     #[test]
     fn dispute_payloads_are_canonical() {
         let n = AR_DISPUTE_ITEM

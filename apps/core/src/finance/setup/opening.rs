@@ -812,6 +812,7 @@ async fn issue_item(
                     choice: Some(TaxChoiceSpec::NoTax),
                     reason: Some(NO_TAX_REASON.to_string()),
                     carry: None,
+                    itc_override: None,
                 },
             }],
             tax: HeaderTaxIntent {

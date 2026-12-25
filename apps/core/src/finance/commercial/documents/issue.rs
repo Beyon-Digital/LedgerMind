@@ -22,6 +22,7 @@ use crate::finance::workflow::types::ObservedFacts;
 use super::calc::{self, CalcInput, CalcLineInput, CalculatedDocument, DocDiscount};
 use super::digest as digests;
 use super::error::DocumentError;
+use super::input_credit;
 use super::issue_tax;
 use super::posting;
 use super::rows;
@@ -175,6 +176,10 @@ fn snapshot_document(
                     component["offset_account_number"] =
                         calculated.offset_account_number.clone().into();
                 }
+            }
+            // Likewise a purchase line whose credit was decided.
+            if let Some(credit) = &s.credit {
+                line["input_credit"] = credit.to_json();
             }
             line
         })
@@ -478,7 +483,7 @@ pub async fn issue_document(
         None => (header.currency.as_str(), &calc),
     };
     let item_facts = stamp::load_item_tax_facts(tx, &entity_id, &lines).await?;
-    let stamps: Vec<LineTaxStamp> = lines
+    let mut stamps: Vec<LineTaxStamp> = lines
         .iter()
         .zip(codes.iter())
         .map(|(line, code)| {
@@ -489,6 +494,12 @@ pub async fn issue_document(
             )
         })
         .collect();
+    let credits = input_credit::for_document(tx, &entity_id, &header, &lines, &stamps).await?;
+    input_credit::refuse_unusable_overrides(&lines, &credits)?;
+    input_credit::record_issue_audit(&header.header_id, &lines, &credits);
+    for (stamp, credit) in stamps.iter_mut().zip(credits) {
+        stamp.credit = credit;
+    }
     for (((line, cl), book_line), line_stamp) in lines
         .iter()
         .zip(calc.lines.iter())
