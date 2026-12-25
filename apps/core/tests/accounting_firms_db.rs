@@ -37,6 +37,8 @@ use sea_orm::{
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+#[path = "support/accounting_firms_http_cases.rs"]
+mod http_cases;
 #[path = "support/accounting_firms_inbox_cases.rs"]
 mod inbox_cases;
 
