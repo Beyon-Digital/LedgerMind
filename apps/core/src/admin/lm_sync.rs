@@ -243,6 +243,12 @@ pub fn spawn_platform_lm_sync_from(
                 Ok(count) => tracing::info!(count, "re-sealed provider keys with the current key"),
                 Err(error) => tracing::error!(%error, "could not re-seal provider keys"),
             }
+            match crate::ai_records::keys::reseal_with_current_key(&registry).await {
+                Ok(count) => {
+                    tracing::info!(count, "re-sealed AI record keys with the current key");
+                }
+                Err(error) => tracing::error!(%error, "could not re-seal AI record keys"),
+            }
             match super::settings::reseal_with_current_key(&registry).await {
                 Ok(count) => tracing::info!(count, "re-sealed settings with the current key"),
                 Err(error) => tracing::error!(%error, "could not re-seal settings"),

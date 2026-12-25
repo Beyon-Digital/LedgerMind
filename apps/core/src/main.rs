@@ -70,6 +70,9 @@ async fn run() {
         "bootstrap complete"
     );
 
+    // Every AI call this process makes is recorded from here on.
+    core_lib::ai_records::observer::install(&registry);
+
     // Bind the copilot LM from the environment when configured; absent or
     // invalid configuration is non-fatal here (copilot fields then surface an
     // internal error instead of issuing any request — Req 2.2 posture).

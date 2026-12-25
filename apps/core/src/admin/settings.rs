@@ -27,7 +27,7 @@ use super::{
     reason::{self, noted, OptionalReason},
     registry, sql, validate, AdminJson,
 };
-use crate::{copilot::metering, db::DbRegistry, AppState};
+use crate::{ai_records, copilot::metering, db::DbRegistry, AppState};
 
 pub const RELAY: &str = "relay";
 pub const BILLING_SERVICE: &str = "billing_service";
@@ -39,13 +39,22 @@ pub const MAIL_GATEWAY: &str = "mail_gateway";
 /// `AI_CREDITS_ENFORCE`); a field left out keeps the environment's value.
 pub const CREDITS: &str = "credits";
 
+/// Whether AI calls are recorded and for how long: `mode` (`required`,
+/// `when_possible` or `off`), `retention_days` and `min_retention_days`, the
+/// shortest period a workspace may choose. See [`crate::ai_records`].
+pub const AI_RECORDS: &str = "ai_records";
+/// Content checks of AI calls. It has routes of its own
+/// ([`super::moderation`]) and is not in the list below.
+pub const MODERATION: &str = "moderation";
+
 /// Every setting there is, and whether it takes a secret.
-const KNOWN: [(&str, bool); 5] = [
+const KNOWN: [(&str, bool); 6] = [
     (RELAY, false),
     (BILLING_SERVICE, true),
     (WEB_SEARCH, true),
     (MAIL_GATEWAY, true),
     (CREDITS, false),
+    (AI_RECORDS, false),
 ];
 
 /// A stored setting, its secret opened.
@@ -108,6 +117,20 @@ fn check(key: &str, value: &Map<String, JsonValue>) -> Result<(), AdminError> {
                 })?;
                 metering::parse_credit_amount(field, raw).map_err(AdminError::invalid)?;
             }
+            (AI_RECORDS, "mode") => {
+                if content.as_str().and_then(ai_records::Mode::parse).is_none() {
+                    return Err(AdminError::invalid(
+                        "mode must be required, when_possible or off",
+                    ));
+                }
+            }
+            (AI_RECORDS, "retention_days" | "min_retention_days") => {
+                whole(
+                    field,
+                    content,
+                    ai_records::MAX_RETENTION_DAYS.unsigned_abs(),
+                )?;
+            }
             (CREDITS, "enforce") => {
                 if !content.is_boolean() {
                     return Err(AdminError::invalid("enforce must be true or false"));
@@ -122,6 +145,21 @@ fn check(key: &str, value: &Map<String, JsonValue>) -> Result<(), AdminError> {
                 }
             }
             _ => return Err(AdminError::invalid(format!("unknown field {field}"))),
+        }
+    }
+    if key == AI_RECORDS {
+        let days = |field: &str, default: i64| {
+            value
+                .get(field)
+                .and_then(JsonValue::as_i64)
+                .unwrap_or(default)
+        };
+        let kept = days("retention_days", ai_records::DEFAULT_RETENTION_DAYS);
+        let least = days("min_retention_days", ai_records::DEFAULT_MIN_RETENTION_DAYS);
+        if kept < least {
+            return Err(AdminError::invalid(format!(
+                "retention_days ({kept}) must not be below min_retention_days ({least})"
+            )));
         }
     }
     if matches!(key, BILLING_SERVICE | MAIL_GATEWAY) && !value.contains_key("url") {
@@ -204,7 +242,7 @@ pub fn cached(key: &str) -> Option<Arc<Setting>> {
 /// Re-read every setting; a failed read keeps what was held.
 pub async fn refresh_cache(registry: &DbRegistry) {
     let mut fresh = HashMap::new();
-    for (key, _) in KNOWN {
+    for key in KNOWN.iter().map(|(key, _)| *key).chain([MODERATION]) {
         match load(registry, key).await {
             Ok(Some(setting)) => {
                 fresh.insert(key.to_string(), Arc::new(setting));
@@ -325,10 +363,20 @@ fn in_environment(key: &str) -> bool {
 /// The credit settings as they apply (stored value, else environment, else
 /// default), so a console can show what is in force when a field is not set.
 fn add_effective(key: &str, view: &mut JsonValue) {
+    let stored = view.get("value").filter(|value| value.is_object()).cloned();
+    if key == AI_RECORDS {
+        let choice = ai_records::choice_from(stored.as_ref());
+        let policy = ai_records::policy(choice.mode, ai_records::key_state());
+        view["effective"] = json!({
+            "recording": policy.as_str(),
+            "retention_days": choice.retention_days,
+            "min_retention_days": choice.min_retention_days,
+        });
+        return;
+    }
     if key != CREDITS {
         return;
     }
-    let stored = view.get("value").filter(|value| value.is_object()).cloned();
     let effective =
         metering::resolve_credit_settings(stored.as_ref(), &metering::CreditEnv::read());
     view["effective"] = json!({

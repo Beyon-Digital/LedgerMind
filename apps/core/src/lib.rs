@@ -5,6 +5,7 @@
 
 pub mod accounting;
 pub mod admin;
+pub mod ai_records;
 pub mod api;
 pub mod auth;
 mod billing_link;
@@ -431,6 +432,7 @@ fn app_router_inner(
         .route("/auth/tenants", get(canonical_tenants_handler))
         .merge(workspaces::router())
         .merge(firms::http::router())
+        .merge(ai_records::http::router())
         .merge(firm_templates::http::router())
         .route("/graphql", get(graphql_handler).post(graphql_handler))
         .merge(api::api_router(media_max_bytes))

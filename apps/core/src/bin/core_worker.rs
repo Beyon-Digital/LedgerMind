@@ -387,6 +387,8 @@ async fn run() {
         eprintln!("core-worker bootstrap: {e}");
         std::process::exit(2);
     });
+    // Automation turns, document reading and evals are recorded like the rest.
+    core_lib::ai_records::observer::install(&registry);
     let registry = Arc::new(registry);
 
     if readiness {

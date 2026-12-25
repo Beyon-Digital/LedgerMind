@@ -301,6 +301,17 @@ fn attach_query_stats(response: &mut Response, stats: crate::db::observe::QueryS
 // command gate's own scope checks before any commit.
 // ---------------------------------------------------------------------------
 
+/// A model call that was not made, or whose answer was withheld: 403 when it is
+/// about the person or what they asked, 503 when it is about the service.
+fn ai_refused(refusal: crate::ai_records::Refusal) -> Response {
+    use crate::ai_records::Refusal;
+    let status = match refusal {
+        Refusal::PersonBlocked | Refusal::ContentBlocked => StatusCode::FORBIDDEN,
+        Refusal::NotRecorded | Refusal::NotChecked => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    error_with_field(status, refusal.code(), refusal.message(), None)
+}
+
 fn copilot_failure(e: copilot::CopilotFailure) -> Response {
     use copilot::CopilotFailure;
     match e {
@@ -315,6 +326,7 @@ fn copilot_failure(e: copilot::CopilotFailure) -> Response {
             copilot::metering::INSUFFICIENT_MESSAGE,
             None,
         ),
+        CopilotFailure::Refused(refusal) => ai_refused(refusal),
         refused @ CopilotFailure::SuggestionNotPending(_) => error_with_field(
             StatusCode::CONFLICT,
             "SUGGESTION_NOT_PENDING",
@@ -1228,7 +1240,19 @@ async fn suggest_document_fields(
             None,
         );
     }
-    let fields = match crate::ocr::suggestions::suggest(&extraction.text).await {
+    let caller = crate::ai_records::Caller::from_ctx(&ctx, copilot::metering::PURPOSE_DOCUMENT);
+    let suggested = crate::ai_records::attributed_opt(
+        caller.clone(),
+        crate::ocr::suggestions::suggest(&extraction.text),
+    )
+    .await;
+    if let (Err(_), Some(refusal)) = (
+        &suggested,
+        caller.as_ref().and_then(|caller| caller.refused()),
+    ) {
+        return ai_refused(refusal);
+    }
+    let fields = match suggested {
         Ok((fields, usage)) => {
             copilot::metering::meter_call(
                 registry,

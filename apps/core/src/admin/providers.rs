@@ -1453,7 +1453,12 @@ pub async fn test(
                 dsir::Message::system("You are a connectivity probe. Answer with one word."),
                 dsir::Message::user("Reply with the single word: ok"),
             ]);
-            match tokio::time::timeout(TEST_TIMEOUT, model.call(chat, vec![])).await {
+            // Our own fixed words, nobody's content: not a call to record.
+            let asked = crate::ai_records::attributed(
+                crate::ai_records::Caller::probe(),
+                model.call(chat, vec![]),
+            );
+            match tokio::time::timeout(TEST_TIMEOUT, asked).await {
                 Err(_) => Err(format!("timed out after {}s", TEST_TIMEOUT.as_secs())),
                 Ok(Err(error)) => Err(crypto::redact_detail(&error.to_string(), key)),
                 Ok(Ok(_)) => Ok(()),
