@@ -179,7 +179,7 @@ export const accountingApi = {
   },
   /** `commercial.party.create` — role derives from the v1 `kind`; email and
    * phone become canonical contact channels (UPPERCASE wire enums). */
-  createContact: (spec: ContactSpec) => {
+  createContact: (spec: ContactSpec, key?: string) => {
     const payload: JsonRecord = {
       display_name: spec.name,
       party_kind: "ORGANIZATION",
@@ -193,14 +193,14 @@ export const accountingApi = {
     return financeV2Api.commandWithRecovery(
       "commercial.party.create",
       payload,
-      commandIdempotencyKey(`commercial.party.create`, payload),
+      key ?? commandIdempotencyKey(`commercial.party.create`, payload),
     );
   },
   /** `commercial.party.update` — optimistic-concurrency gate rides the
    * party's `row_version` from the list read. Email/phone upsert by
    * `channel_key` (canonical channels cannot be cleared through update —
    * clearing is a limitation of the canonical op). */
-  updateContact: (contact: Contact, patch: ContactPatch) => {
+  updateContact: (contact: Contact, patch: ContactPatch, key?: string) => {
     requireMappedContact(contact);
     const payload: JsonRecord = {
       party_id: contact.party_id,
@@ -217,11 +217,11 @@ export const accountingApi = {
     return financeV2Api.commandWithRecovery(
       "commercial.party.update",
       payload,
-      commandIdempotencyKey(`commercial.party.update`, payload),
+      key ?? commandIdempotencyKey(`commercial.party.update`, payload),
     );
   },
   /** Canonical deactivate — `party.update` with `status:"INACTIVE"`. */
-  deactivateContact: (contact: Contact) => {
+  deactivateContact: (contact: Contact, key?: string) => {
     requireMappedContact(contact);
     const payload: JsonRecord = {
       party_id: contact.party_id,
@@ -236,20 +236,24 @@ export const accountingApi = {
     return financeV2Api.commandWithRecovery(
       "commercial.party.update",
       payload,
-      commandIdempotencyKey(`commercial.party.deactivate`, payload),
+      key ?? commandIdempotencyKey(`commercial.party.deactivate`, payload),
     );
   },
   /** Owner-scoped persisted thread — the same session id `chat` echoes. */
   copilotSession: (id: string, options: CallOptions = {}) =>
     request<CopilotSession>(`/api/v1/copilot/sessions/${encodeURIComponent(id)}`, {}, options),
   /** Chart-of-accounts write — canonical `core.accounts.upsert` (the proven
-   * modal path). Content-derived key + recovery = one upsert per submit. */
-  upsertAccount: (spec: {
-    account_number: string;
-    account_name: string;
-    account_type: string;
-    is_active?: boolean;
-  }) => {
+   * modal path). `key` is the form's own: a key made from the content alone
+   * replays the first save when an account is changed back to what it was. */
+  upsertAccount: (
+    spec: {
+      account_number: string;
+      account_name: string;
+      account_type: string;
+      is_active?: boolean;
+    },
+    key?: string,
+  ) => {
     const payload: JsonRecord = {
       account_number: spec.account_number,
       account_name: spec.account_name,
@@ -259,7 +263,7 @@ export const accountingApi = {
     return financeV2Api.commandWithRecovery(
       "core.accounts.upsert",
       payload,
-      commandIdempotencyKey("core.accounts.upsert", payload),
+      key ?? commandIdempotencyKey("core.accounts.upsert", payload),
     );
   },
 };
