@@ -1,4 +1,6 @@
-//! Error envelope for the admin API: `{"error":{"code","message"}}`.
+//! Error envelope for the admin API: `{"error":{"code","message"}}`. A
+//! refusal a console must act on ([`AdminError::Refused`]) has its own code
+//! and adds `details`.
 
 use axum::{
     http::StatusCode,
@@ -28,6 +30,15 @@ pub enum AdminError {
     /// 503 `DEPENDENCY_UNAVAILABLE` — a workspace database did not answer in
     /// time; the request may be retried.
     Unavailable(String),
+    /// A named refusal with its own code and machine-readable `details`, for
+    /// the cases a console has to tell apart (a price change that needs
+    /// confirming, a retired model).
+    Refused {
+        status: StatusCode,
+        code: &'static str,
+        message: String,
+        details: serde_json::Value,
+    },
     /// 500 `INTERNAL_ERROR` — detail is logged, never returned.
     Internal(String),
 }
@@ -43,6 +54,34 @@ impl AdminError {
 
     pub fn not_found(message: impl Into<String>) -> Self {
         AdminError::NotFound(message.into())
+    }
+
+    /// 409 with the given code and details.
+    pub fn refused_conflict(
+        code: &'static str,
+        message: impl Into<String>,
+        details: serde_json::Value,
+    ) -> Self {
+        AdminError::Refused {
+            status: StatusCode::CONFLICT,
+            code,
+            message: message.into(),
+            details,
+        }
+    }
+
+    /// 422 with the given code and details.
+    pub fn refused_invalid(
+        code: &'static str,
+        message: impl Into<String>,
+        details: serde_json::Value,
+    ) -> Self {
+        AdminError::Refused {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            code,
+            message: message.into(),
+            details,
+        }
     }
 
     fn parts(&self) -> (StatusCode, &'static str, String) {
@@ -65,6 +104,12 @@ impl AdminError {
                 "DEPENDENCY_UNAVAILABLE",
                 m.clone(),
             ),
+            AdminError::Refused {
+                status,
+                code,
+                message,
+                ..
+            } => (*status, *code, message.clone()),
             AdminError::Internal(_) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "INTERNAL_ERROR",
@@ -91,11 +136,11 @@ impl IntoResponse for AdminError {
             tracing::error!(detail = %detail, "admin api internal error");
         }
         let (status, code, message) = self.parts();
-        (
-            status,
-            Json(serde_json::json!({ "error": { "code": code, "message": message } })),
-        )
-            .into_response()
+        let mut error = serde_json::json!({ "code": code, "message": message });
+        if let AdminError::Refused { details, .. } = self {
+            error["details"] = details;
+        }
+        (status, Json(serde_json::json!({ "error": error }))).into_response()
     }
 }
 

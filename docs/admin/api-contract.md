@@ -5,7 +5,7 @@ Single source of truth shared by `apps/core` (`src/admin/`) and `apps/admin` (SP
 ## Conventions
 
 - Base path: `/api/v2/admin`. Every route requires a bearer token whose verified scopes include **`platform:admin`**. No tenant header; the caller is a platform operator, not a tenant member.
-- 401 `UNAUTHENTICATED` for a missing/invalid token. 403 `FORBIDDEN` when the token lacks `platform:admin` **or** its subject is not an active row of `global_catalog.platform_admins` (the response never says which; see "Granting platform admin"). Error body everywhere: `{"error":{"code":"...","message":"..."}}`. Other codes: `NOT_FOUND` (404), `INVALID` (422), `CONFLICT` (409), `DEPENDENCY_UNAVAILABLE` (503, a workspace database did not answer within 5 seconds; retry).
+- 401 `UNAUTHENTICATED` for a missing/invalid token. 403 `FORBIDDEN` when the token lacks `platform:admin` **or** its subject is not an active row of `global_catalog.platform_admins` (the response never says which; see "Granting platform admin"). Error body everywhere: `{"error":{"code":"...","message":"..."}}`. Other codes: `NOT_FOUND` (404), `INVALID` (422), `CONFLICT` (409), `DEPENDENCY_UNAVAILABLE` (503, a workspace database did not answer within 5 seconds; retry). A refusal a console has to act on has its own code and adds `"details": object` to the error (the codes are listed with their routes).
 - Money is an exact decimal **string with exactly 4 fractional digits** (`"499.0000"`), never a JSON number. Timestamps are ISO-8601 UTC with `+00:00`.
 - Lists are cursor-paged: `?limit=` (default 50, max 200) and `?cursor=` (opaque string); response `{ "items": [...], "next_cursor": string | null }`.
 - Every mutation writes one row to `global_catalog.admin_audit_log` (actor, action, target, redacted payload) in the same transaction. Secrets are never logged or returned.
@@ -104,12 +104,37 @@ Single source of truth shared by `apps/core` (`src/admin/`) and `apps/admin` (SP
 - `POST /ai/providers/{id}/test` calls the provider on its configured wire API (`POST {endpoint}/responses` or `/chat/completions`); `detail` names it, for example `completion succeeded (responses)`.
 - Environment: `COPILOT_LM_WIRE_API=chat_completions|responses` (optional) sets the wire API of the env-configured provider and of the `env-default` row seeded from it.
 
+### AI model catalogue and prices
+
+One catalogue row per provider and model. The models a provider **publishes** are exactly its `model_ids`, in order: the catalogue routes change that list, and editing `model_ids` on the provider changes the catalogue. Workspaces can only run published models. Rates and costs are decimal **strings** in and out (a JSON number is refused).
+
+`Model = { "id": uuid, "provider_id", "provider_code", "model_id": string (the vendor's name), "label", "owned_by": string|null, "vendor_created_at": string|null, "context_window": number|null, "max_output_tokens": number|null, "capabilities": { "tools"?, "structured_output"?, "vision"?, "documents"?, "streaming"?: boolean }, "source": "discovery"|"manual", "published": boolean, "is_default": boolean, "first_seen_at", "last_seen_at": string|null, "retired_at": string|null, "price": Price|null (the model's own price in force now), "created_at", "updated_at" }`. A `null` limit and an absent flag mean "as the provider".
+
+`Price = { "id", "model_ref": uuid (Model.id), "provider_code", "model_id", "input_credits_per_1k": "5", "output_credits_per_1k": "13.5", "cached_input_credits_per_1k": string|null, "cost": { "currency": "USD", "input_per_1k": string|null, "output_per_1k": string|null, "cached_input_per_1k": string|null } | null, "effective_at", "reason", "set_by", "confirmed_large_change": boolean, "created_at" }`.
+
+- `GET /ai/providers/{id}/models?published=&retired=` → `{ "provider": { "id", "code", "kind", "default_model_id": string|null }, "items": Model[] }`: published models first in served order, then the rest by id. Not paged.
+- `POST /ai/providers/{id}/models` `{ "model_id", "label"?, "owned_by"?, "context_window"?, "max_output_tokens"?, "capabilities"?, "publish"?: boolean }` → 201 Model. 409 `CONFLICT` when the provider already has that id.
+- `POST /ai/providers/{id}/models/refresh` (no body) → `{ "host", "truncated": boolean, "listed": number, "seen": number, "added": string[], "restored": string[], "retired": [{ "model_id", "was_published": boolean }], "held": [{ "model_id", "reason": "default_model"|"last_published_model" }], "retire_skipped": "truncated"|"empty"|null, "skipped": number }`. Uses the provider's own endpoint and stored key. New models arrive unpublished. A discovered model the vendor no longer lists is retired and stops being served; one added by hand is left alone; `held` models are gone from the vendor's list but still served, so publish another and hide them. `skipped` counts ids over 127 characters. Errors as for discovery: 422 `INVALID` (a `mock` provider, no stored key), 502 `UPSTREAM`, 504 `UPSTREAM_TIMEOUT`; 409 `CONFLICT` when the endpoint was edited meanwhile. For Azure the vendor lists base models, not deployments: publish only names you have deployed.
+- `PATCH /ai/models/{id}` `{ "label"?, "context_window"?: number|null, "max_output_tokens"?: number|null, "capabilities"? }` → Model. Limits have the provider's bounds; `null` clears one; `capabilities` replaces the whole object.
+- `POST /ai/models/{id}/publish` `{ "make_default"?: boolean }` (body optional) → Model. `make_default` puts it first, so a run that names no model gets it (for Azure it becomes the deployment). 409 `MODEL_RETIRED` with `details.model_id`: restore it first. A provider publishes at most 50 models (422).
+- `POST /ai/models/{id}/hide` → Model. 409 `LAST_PUBLISHED_MODEL` when it is the provider's only one. Hiding the default makes the next one the default.
+- `POST /ai/models/{id}/restore` → Model, unpublished and from then on `source: "manual"`, so a refresh does not retire it again.
+- `PATCH /ai/providers/{id}` also answers 409 `MODEL_RETIRED` when `model_ids` newly lists a retired model.
+- `POST /ai/models/{id}/prices` `{ "input_credits_per_1k", "output_credits_per_1k", "cached_input_credits_per_1k"?, "cost"?: { "currency", "input_per_1k"?, "output_per_1k"?, "cached_input_per_1k"? }, "effective_at"?: RFC 3339 (default now), "reason", "confirm_large_change"?: boolean }` → 201 Price. Always adds a row; a price cannot be edited or removed, so correct one by setting another. Refusals:
+  - 422 `PRICE_NOT_POSITIVE`, `details: { "field" }`.
+  - 422 `PRICE_IN_PAST`, `details: { "effective_at", "now" }`. Up to 60 seconds in the past is taken as now.
+  - 409 `PRICE_CHANGE_NEEDS_CONFIRMATION`, `details: { "compared_with": "model"|"provider", "changes": [{ "rate": "input_credits_per_1k"|"output_credits_per_1k"|"cached_input_credits_per_1k", "old", "new" }], "confirm_with": { "confirm_large_change": true } }`: some rate moves by more than 50% (exactly 50% passes). Show the changes and send the same body again with `confirm_large_change: true`. The comparison is with the price in force when the new one takes effect; a first price is compared with the provider's rates times its multiplier, and with nothing when the provider has none.
+  - 422 `INVALID` for anything malformed (more than 6 decimal places, over 1000000, a missing reason, a cost without a currency).
+- `GET /ai/models/{id}/price?at=` → `{ "model": { "id", "provider_id", "provider_code", "model_id" }, "at", "source": "model"|"provider"|"none", "price": Price|null, "effective": { "input_credits_per_1k": string|null, "output_credits_per_1k": string|null, "cached_input_credits_per_1k": string|null, "credit_multiplier" } | null, "scheduled": Price[] }`. `effective` is what a call is charged with; `scheduled` are later prices, soonest first.
+- `GET /ai/models/{id}/prices?limit=&cursor=` → a page of Price, the last written first.
+- An unknown model or provider id is 404 `NOT_FOUND`. Audit actions: `ai_model.create`, `ai_model.refresh` (target: the provider; host, counts and retired ids), `ai_model.update`, `ai_model.publish`, `ai_model.hide`, `ai_model.restore`, `ai_model.price_set`.
+
 ### Audit
 - `GET /audit?actor=&action=&limit=&cursor=` → items `{ "id", "actor_id", "action", "target_type", "target_id", "payload": object, "created_at" }`
 
 ## Run-time settings
 
-`GET /settings` lists `relay`, `billing_service`, `web_search` and `mail_gateway`; `value` is null while the environment applies.
+`GET /settings` lists `relay`, `billing_service`, `web_search`, `mail_gateway` and `credits`; `value` is null while the environment applies.
 `PUT /settings/{key}` takes `{"value": {…}, "secret"?: "…", "clear_secret"?: bool}`; omit `secret` to keep the stored one.
 `DELETE /settings/{key}` returns to the environment. Secrets are stored sealed with `ADMIN_SECRETS_KEY`, answered only
 as `has_secret` and `secret_hint`, and never audited. Changes apply to the next request (web search within one sync
@@ -117,10 +142,15 @@ interval on other processes). A stored billing address never receives `BILLING_S
 
 | key | value fields | secret |
 |---|---|---|
-| `relay` | `rate_per_min`, `concurrency`, `max_tokens`, `provider_code`, `model_allowlist` | none |
+| `relay` | `rate_per_min`, `concurrency`, `max_tokens`, `provider_code`, `model_allowlist`, `model_map` (allowed name to upstream model id, at most 20) | none |
 | `billing_service` | `url` (https, or http on localhost) | access token |
 | `mail_gateway` | `url` (https, or http on localhost) | access token |
 | `web_search` | `provider` (`brave` or `duckduckgo`) | Brave API key |
+| `credits` | `signup_grant`, `min_reserve` (decimal strings, not negative, at most 6 places), `enforce` (boolean) | none |
+
+For `credits` each field stands alone: one left out keeps its environment variable (`AI_CREDITS_SIGNUP_GRANT`,
+`AI_CREDITS_MIN_RESERVE`, `AI_CREDITS_ENFORCE`) or default. `PUT` replaces the whole `value`, so send every field you want
+to keep. Its answer adds `"effective": { "signup_grant", "min_reserve", "enforce" }`, the values in force.
 
 **Rotating `ADMIN_SECRETS_KEY`:** set the new key there and the old one in `ADMIN_SECRETS_KEY_PREVIOUS` (comma-separated),
 restart, and once start-up has re-sealed the stored secrets remove the old one. `ADMIN_BASE_PATH` (build time) serves the
