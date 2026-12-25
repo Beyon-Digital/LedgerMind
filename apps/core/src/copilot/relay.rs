@@ -24,9 +24,16 @@
 //! refused (`relay_wire_unsupported`) instead of being called the wrong way.
 //!
 //! Nothing held in flight (see `ai-credits.md`): overspend from parallel calls is
-//! bounded by the per-account concurrency limit. **No prompt or response text is
-//! stored or logged**; only the account, token counts and credits reach the
-//! ledger.
+//! bounded by the per-account concurrency limit.
+//!
+//! **Every call is recorded: the request and the answer are stored, encrypted,
+//! under the account that made the call** (`global_catalog.relay_call_records`,
+//! see [`crate::ai_records`]). That includes calls from apps whose books stay on
+//! the person's own computer: the books do, but what they ask the hosted AI, and
+//! what it answers, is kept here for the platform's retention period. A call
+//! that cannot be recorded is refused before it is forwarded. The credit ledger
+//! still holds only the account, token counts and credits, and no text is ever
+//! written to a log.
 //!
 //! The upstream address, key and model come from the `ai_providers` row named by
 //! `RELAY_PROVIDER_CODE`, read per request, so a key is replaced without a
@@ -58,6 +65,8 @@ use crate::admin::{
     settings,
 };
 
+use crate::ai_records::{self, Refusal, Tokens};
+
 use super::lm::WireApi;
 use super::metering::{self, Pricing, RunUsage, PURPOSE_RELAY};
 use crate::{auth, errors::AuthError, AppState};
@@ -77,6 +86,8 @@ pub(crate) enum RelayError {
     InsufficientCredits,
     TooMany(&'static str),
     Unconfigured,
+    /// The call could not be recorded, or was stopped.
+    Refused(Refusal),
     /// The name maps to a catalogue model that is hidden or retired.
     ModelNotOffered(NotOffered),
     /// The provider row is set to a wire API the relay does not speak.
@@ -107,6 +118,14 @@ impl IntoResponse for RelayError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "relay_unconfigured",
                 "The AI relay is not configured.".to_string(),
+            ),
+            RelayError::Refused(refusal) => (
+                match refusal {
+                    Refusal::PersonBlocked | Refusal::ContentBlocked => StatusCode::FORBIDDEN,
+                    Refusal::NotRecorded | Refusal::NotChecked => StatusCode::SERVICE_UNAVAILABLE,
+                },
+                refusal.code(),
+                refusal.message().to_string(),
             ),
             RelayError::ModelNotOffered(why) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -592,21 +611,21 @@ async fn chat_completions(
     clamp_max_tokens(&mut body, config.max_tokens);
     body["model"] = json!(upstream_model);
 
-    let response = reqwest::Client::new()
-        .post(format!("{base_url}/chat/completions"))
-        .bearer_auth(&api_key)
-        .timeout(UPSTREAM_TIMEOUT)
-        .json(&body)
-        .send()
+    // Recorded before it is sent: a call that cannot be recorded is not made.
+    let call = ai_records::relay_begin(registry, user, &upstream_model, &body)
         .await
-        .map_err(|_| RelayError::Upstream)?;
-    if !response.status().is_success() {
-        tracing::warn!(status = %response.status(), "relay upstream refused the call");
-        return Err(RelayError::Upstream);
-    }
-    let answer: Value = response.json().await.map_err(|_| RelayError::Upstream)?;
+        .map_err(RelayError::Refused)?;
+    let answer = match forward(&base_url, &api_key, &body).await {
+        Ok(answer) => answer,
+        Err(why) => {
+            call.failed(&why).await;
+            return Err(RelayError::Upstream);
+        }
+    };
 
     let usage = answer.get("usage").cloned().unwrap_or(Value::Null);
+    // The provider was paid whether or not the answer may be handed on, so the
+    // call is settled first.
     metering::settle_call_priced_logged(
         registry,
         &RunUsage {
@@ -629,7 +648,39 @@ async fn chat_completions(
         },
     )
     .await;
+    let tokens = Tokens {
+        prompt: token_count(&usage, "prompt_tokens"),
+        completion: token_count(&usage, "completion_tokens"),
+    };
+    call.answered(&answer, &answer_text(&answer), tokens)
+        .await
+        .map_err(RelayError::Refused)?;
     Ok(Json(answer))
+}
+
+/// Forward a call. An error says what went wrong, never what was asked.
+async fn forward(base_url: &str, api_key: &str, body: &Value) -> Result<Value, String> {
+    let response = reqwest::Client::new()
+        .post(format!("{base_url}/chat/completions"))
+        .bearer_auth(api_key)
+        .timeout(UPSTREAM_TIMEOUT)
+        .json(body)
+        .send()
+        .await
+        .map_err(|_| "the upstream did not answer".to_string())?;
+    if !response.status().is_success() {
+        tracing::warn!(status = %response.status(), "relay upstream refused the call");
+        return Err(format!("the upstream answered {}", response.status()));
+    }
+    response
+        .json()
+        .await
+        .map_err(|_| "the upstream's answer is not JSON".to_string())
+}
+
+/// What a person would read of an answer, for a content check.
+fn answer_text(answer: &Value) -> String {
+    ai_records::texts_of(answer.pointer("/choices/0/message/content"))
 }
 
 pub fn relay_router() -> Router<AppState> {

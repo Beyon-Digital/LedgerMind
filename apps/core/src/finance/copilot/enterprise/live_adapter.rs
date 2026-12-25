@@ -56,6 +56,7 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
+use crate::ai_records;
 use crate::copilot::conversations::store::UsageDelta;
 use crate::copilot::lm::{self, LMSettings};
 
@@ -292,13 +293,22 @@ impl LiveModelAdapter {
                     charged_tokens,
                 })
         };
-        let response =
-            tokio::time::timeout(timeout, call)
-                .await
-                .map_err(|_| AdapterError::Provider {
-                    kind: ProviderFailure::Timeout,
-                    charged_tokens,
-                })??;
+        // An eval is asked for a workspace with no person present.
+        let caller = target.tenant_id.map(|tenant| {
+            ai_records::Caller::new(tenant, None, crate::copilot::metering::PURPOSE_EVAL)
+        });
+        let asked = tokio::time::timeout(timeout, ai_records::attributed_opt(caller.clone(), call))
+            .await
+            .map_err(|_| AdapterError::Provider {
+                kind: ProviderFailure::Timeout,
+                charged_tokens,
+            })?;
+        if let (Err(_), Some(refusal)) =
+            (&asked, caller.as_ref().and_then(|caller| caller.refused()))
+        {
+            return Err(AdapterError::refused(refusal.code()));
+        }
+        let response = asked?;
         let answer = response.output.content();
         let tokens = answer_charge(&response.usage, &answer, charged_tokens);
         if let Some(registry) = &self.metering {

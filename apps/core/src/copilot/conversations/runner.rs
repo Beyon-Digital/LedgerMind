@@ -28,6 +28,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::ai_records;
 use crate::auth::TenantContext;
 use crate::copilot::capabilities;
 use crate::copilot::conversations::attachments;
@@ -3431,17 +3432,44 @@ impl Spawned {
                 settings.for_model(model.as_deref()).capabilities()
             })
             .unwrap_or_default();
-        let result = RunnerEngine::execute_inner(
-            &self.registry,
-            self.media_backend.as_ref(),
-            &self.fanout,
-            &lm,
-            &provider_caps,
-            &self.ctx,
-            run_id,
-            &self.reach_tools,
+        // Every model turn of this segment, the summary fold included, is
+        // recorded for the person the run acts as.
+        let caller = first_read.as_ref().and_then(|run| {
+            let purpose = match run.origin {
+                RunOrigin::Chat => metering::PURPOSE_CHAT,
+                RunOrigin::Trigger => metering::PURPOSE_TRIGGER,
+            };
+            Some(
+                ai_records::Caller::new(
+                    Uuid::parse_str(&self.ctx.tenant_id).ok()?,
+                    Some(run.proposed_by_user_id),
+                    purpose,
+                )
+                .of_run(run.id, run.conversation_id),
+            )
+        });
+        let mut result = ai_records::attributed_opt(
+            caller.clone(),
+            RunnerEngine::execute_inner(
+                &self.registry,
+                self.media_backend.as_ref(),
+                &self.fanout,
+                &lm,
+                &provider_caps,
+                &self.ctx,
+                run_id,
+                &self.reach_tools,
+            ),
         )
         .await;
+        // The model client reports a refused call as a provider failure: say
+        // what it really was.
+        if let (Err(err), Some(refusal)) = (
+            result.as_mut(),
+            caller.as_ref().and_then(|caller| caller.refused()),
+        ) {
+            *err = RunError::new(refusal.code(), refusal.message());
+        }
         if let Err(err) = result {
             // Budget/deadline paths already failed atomically inside
             // fail_run — their CAS consumed the transition, so this call is

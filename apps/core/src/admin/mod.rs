@@ -34,6 +34,7 @@ pub mod lm_sync;
 pub mod metrics;
 pub mod model_prices;
 pub mod models;
+pub mod moderation;
 pub mod net;
 pub mod page;
 pub mod plans;
@@ -118,7 +119,7 @@ pub(crate) fn registry(state: &AppState) -> Result<&Arc<DbRegistry>, AdminError>
 
 /// What a console may build on: a name is listed only when all of its routes
 /// exist here.
-const CAPABILITIES: [&str; 8] = [
+const CAPABILITIES: [&str; 9] = [
     "model_prices",
     "admin_roles",
     "user_sessions",
@@ -127,6 +128,7 @@ const CAPABILITIES: [&str; 8] = [
     "plan_entitlements",
     "mutation_reasons",
     "credit_grant_idempotency",
+    "moderation",
 ];
 
 /// `GET /me`
@@ -187,6 +189,26 @@ pub fn router() -> Router<AppState> {
             get(entitlements::account),
         )
         .route(&path("/ai-usage"), get(credits::ai_usage))
+        .route(
+            &path("/users/{id}/ai-access"),
+            get(moderation::ai_access).put(moderation::put_ai_access),
+        )
+        // Moderation of AI calls
+        .route(&path("/moderation/items"), get(moderation::list))
+        .route(&path("/moderation/items/{id}"), get(moderation::read))
+        .route(&path("/moderation/items/{id}/open"), post(moderation::open))
+        .route(
+            &path("/moderation/items/{id}/resolve"),
+            post(moderation::resolve),
+        )
+        .route(
+            &path("/moderation/items/{id}/notes"),
+            post(moderation::add_note),
+        )
+        .route(
+            &path("/moderation/settings"),
+            get(moderation::get_settings).put(moderation::put_settings),
+        )
         // Firm credit pools
         .route(&path("/credit-pools"), get(credit_pools::list))
         .route(&path("/firms/{id}/credit-pool"), get(credit_pools::detail))

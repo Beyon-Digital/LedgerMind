@@ -292,7 +292,24 @@ impl JobHandler for ExtractHandler {
                 match if job.input.get("model_signature").and_then(Value::as_str)
                     == Some(model_signature(true).as_str())
                 {
-                    ai_suggestions(&document, &object.document_type).await
+                    let requester = requester_of(tx, job).await;
+                    let caller = crate::ai_records::Caller::new(
+                        self.ctx.tenant_id(),
+                        requester,
+                        crate::copilot::metering::PURPOSE_DOCUMENT,
+                    );
+                    crate::ai_records::attributed(
+                        caller.clone(),
+                        ai_suggestions(&document, &object.document_type),
+                    )
+                    .await
+                    // Say that the call was refused, not that it failed.
+                    .map_err(|reason| match caller.refused() {
+                        Some(refusal) => {
+                            format!("{refusal} Local text extraction is saved for manual review.")
+                        }
+                        None => reason,
+                    })
                 } else {
                     Err("The configured AI model changed after this extraction was queued. Local text is saved; start extraction again to use the new model.".into())
                 } {
@@ -376,21 +393,7 @@ impl ExtractHandler {
         let Some(registry) = self.metering.as_ref() else {
             return;
         };
-        let requester = match job.command_id {
-            Some(command_id) => tx
-                .query_one(Statement::from_sql_and_values(
-                    DatabaseBackend::Postgres,
-                    "SELECT principal_id::text AS principal_id FROM command_receipts \
-                     WHERE command_id = $1 AND principal_kind = 'USER'",
-                    [command_id.into()],
-                ))
-                .await
-                .ok()
-                .flatten()
-                .and_then(|row| row.try_get::<String>("", "principal_id").ok())
-                .and_then(|raw| Uuid::parse_str(&raw).ok()),
-            None => None,
-        };
+        let requester = requester_of(tx, job).await;
         let (prompt_tokens, completion_tokens) = metering::tokens_of(usage);
         let (provider, model) = metering::effective_attribution();
         metering::settle_call_logged(
@@ -409,6 +412,21 @@ impl ExtractHandler {
         )
         .await;
     }
+}
+
+/// The person whose command queued this job.
+async fn requester_of(tx: &DatabaseTransaction, job: &JobRow) -> Option<Uuid> {
+    tx.query_one(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "SELECT principal_id::text AS principal_id FROM command_receipts \
+         WHERE command_id = $1 AND principal_kind = 'USER'",
+        [job.command_id?.into()],
+    ))
+    .await
+    .ok()
+    .flatten()
+    .and_then(|row| row.try_get::<String>("", "principal_id").ok())
+    .and_then(|raw| Uuid::parse_str(&raw).ok())
 }
 
 async fn ai_suggestions(

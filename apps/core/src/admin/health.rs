@@ -305,6 +305,39 @@ async fn billing_service(registry: &DbRegistry) -> Part {
     }
 }
 
+/// Whether AI calls are being recorded, and why not when they are not.
+async fn ai_record_keeping(registry: &DbRegistry) -> Part {
+    use crate::ai_records::{choice, key_state, policy, KeyState, Mode, Policy};
+    let name = "ai_records";
+    let (mode, key) = (choice(registry).await.mode, key_state());
+    match policy(mode, key) {
+        Policy::Must => part(name, Health::Ok, "every AI call is recorded"),
+        Policy::Try => part(
+            name,
+            Health::Degraded,
+            "AI calls are recorded when possible, and go on when not",
+        ),
+        Policy::Skip if mode == Some(Mode::Off) => {
+            part(name, Health::Degraded, "recording is turned off")
+        }
+        Policy::Skip => part(
+            name,
+            Health::Down,
+            "AI calls are not recorded: no key was ever set up",
+        ),
+        Policy::Refuse if key == KeyState::Missing => part(
+            name,
+            Health::Down,
+            "AI calls are refused: recording is required and no key is set up",
+        ),
+        Policy::Refuse => part(
+            name,
+            Health::Down,
+            "AI calls are refused: the key is set, but not usable",
+        ),
+    }
+}
+
 /// When this process first saw each part in the state it is in.
 fn since(name: &'static str, state: Health, now: DateTime<Utc>) -> DateTime<Utc> {
     type Seen = HashMap<&'static str, (Health, DateTime<Utc>)>;
@@ -325,15 +358,16 @@ pub async fn read(
     _admin: AdminPrincipal,
 ) -> Result<Json<JsonValue>, AdminError> {
     let registry = registry(&state)?;
-    let (catalog, workspaces, billing) = tokio::join!(
+    let (catalog, workspaces, billing, records) = tokio::join!(
         catalog_database(registry),
         workspaces(registry),
-        billing_service(registry)
+        billing_service(registry),
+        ai_record_keeping(registry)
     );
     let now = Utc::now();
     let mut parts = vec![catalog];
     parts.extend(workspaces);
-    parts.extend([ai_provider(), secrets_key(), billing]);
+    parts.extend([ai_provider(), records, secrets_key(), billing]);
     let components: Vec<JsonValue> = parts
         .iter()
         .map(|part| {

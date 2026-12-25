@@ -117,8 +117,15 @@ toolchain:
   (credits a new account starts with, decimal, default 100) and
   `AI_CREDITS_MIN_RESERVE` (a priced run is refused below this balance,
   default 0). Credits are an exact decimal (`NUMERIC(20,6)`), never money and
-  never a float; rates live on the AI provider rows. Runbook:
+  never a float; rates live on the AI provider rows. An operator's `credits`
+  setting, once stored, wins over all three. Runbook:
   `docs/finance-os/operations/ai-credits.md`.
+  AI records: every model call is recorded, sealed with a per-workspace key under
+  `ADMIN_SECRETS_KEY` (a local installation makes its own key in its data
+  folder), and refused when it cannot be (`src/ai_records/`). Wrap every new
+  model call in `ai_records::attributed`: a call that names nobody is refused.
+  Relayed calls are recorded too, under the account. Runbook:
+  `docs/finance-os/operations/ai-records.md`.
   Optional live web tools (`web_search`, `web_fetch`, `exchange_rate`; on by
   default): `COPILOT_WEB_TOOLS=off` removes all three from every run.
   `WEB_SEARCH_PROVIDER` (`brave`|`duckduckgo`) and `BRAVE_SEARCH_API_KEY`

@@ -126,6 +126,52 @@ Words: a **role** is what an operator may do: viewer, support, operator or owner
 13.4 An operator SHALL be able to read what an account really has, and where each entitlement comes from.
 13.5 The core SHALL hold no price for an entitlement and SHALL name no payment provider.
 
-## Part C. AI records and moderation (not started)
+## Part C. AI records and moderation (owner: AI records session)
 
-Not written yet.
+The owner decided on 2026-12-25 that every AI prompt and answer is stored, so that a business can meet its audit duties. This replaces the earlier rule that the relay stores metering only.
+
+Words: a **record** is one call to a model: what was asked, what came back, who asked, and when. A **relayed call** is one a LedgerMind app on somebody's own computer makes through the hosted AI relay. The **workspace log** is the list of a workspace's records.
+
+### 14. Recording
+
+14.1 WHEN a model is called for a workspace THEN the system SHALL store the whole request as text and, once it arrives, the whole answer, encrypted, in that workspace's own storage.
+14.2 WHEN the relay forwards a call THEN the system SHALL store the request and the answer, encrypted, under the account that made it. A relayed call names no workspace.
+14.3 A file sent with a request SHALL be recorded by its type, size and digest, not by its contents.
+14.4 Each workspace and each account SHALL have its own encryption key, itself encrypted with the platform's master key. A record moved to another workspace, or changed, SHALL NOT open.
+14.5 WHILE recording is required THEN a call whose request cannot be recorded SHALL be refused before it is sent, and an answer that cannot be recorded SHALL be withheld and the call reported as failed.
+14.6 Recording SHALL be required unless an operator has chosen otherwise, or no master key was ever set up. IF a master key is set but cannot be used THEN calls SHALL be refused.
+14.7 WHEN recording is not taking place THEN the operator's health page SHALL say so and why.
+14.8 A model call that no code has attributed to a person or a workspace SHALL be refused while recording is required.
+14.9 A record's request SHALL never change, its answer SHALL be written once, and a record SHALL be removed only by the purge.
+14.10 An app working on local books SHALL keep its records on that computer. The same call, when it goes through the relay, SHALL also be recorded by the relay, and the relay's documentation SHALL say so.
+
+### 15. Retention
+
+15.1 Records SHALL be kept for the workspace's own period when it has set one, else for the platform's period. The platform's default SHALL be 365 days.
+15.2 A workspace SHALL NOT set a period shorter than the platform's minimum, 90 days by default.
+15.3 The worker SHALL remove records older than their period, and SHALL write down how many it removed and up to when.
+15.4 A record that an open moderation item names SHALL be kept until the item is resolved.
+
+### 16. The workspace log
+
+16.1 A workspace's owner and external auditors SHALL be able to list its records, read one, and export them for a period. Anybody else SHALL see only their own records.
+16.2 Nobody SHALL be able to read a record of a workspace they do not belong to through these routes.
+16.3 WHEN someone reads another person's record, or exports records, THEN the system SHALL write that down before giving out any text.
+16.4 An owner SHALL be able to set the workspace's retention period.
+16.5 An owner or auditor SHALL be able to see who read, exported and purged records, platform operators included.
+16.6 A person SHALL be able to report an answer to the platform's operators, with a reason.
+
+### 17. Content checks
+
+17.1 An operator SHALL be able to set, for requests and for answers separately, whether content is not checked, flagged or blocked, and the score from 0 to 1 at which each category counts. The settings SHALL be replaced whole, with a reason.
+17.2 WHEN a check finds a category at or above its score THEN the system SHALL put an item in the operators' queue. It SHALL hold the categories and scores and SHALL NOT hold any text.
+17.3 WHILE requests are blocked THEN a flagged request SHALL NOT be sent to the model. WHILE answers are blocked THEN a flagged answer SHALL NOT be shown, and no answer SHALL be shown before it was checked.
+17.4 IF content cannot be checked WHILE it is being blocked THEN the call SHALL be refused. WHILE it is only flagged THEN the call SHALL go on.
+
+### 18. Moderation
+
+18.1 An operator SHALL be able to list items, read one, and add notes to it, without seeing any text.
+18.2 The flagged text SHALL be given only on request with a reason, and that SHALL be written to the operators' audit log and to the workspace's own log before the text is returned.
+18.3 An operator SHALL be able to resolve an item once, as dismissed or actioned, with a reason.
+18.4 An operator SHALL be able to stop a person using AI, and to allow it again, with a reason. WHILE stopped THEN every model call for that person SHALL be refused.
+18.5 Suspending a workspace and deactivating a person stay the existing actions; resolving an item SHALL NOT do either by itself.

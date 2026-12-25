@@ -14,6 +14,7 @@
 use std::sync::Arc;
 use uuid::Uuid;
 
+use crate::ai_records;
 use crate::auth::TenantContext;
 use crate::copilot::command_gate::{self, GateResult, ACTION_SCOPES};
 use crate::copilot::errors::{AuditUnavailableError, CopilotStoreError};
@@ -133,6 +134,25 @@ impl CopilotEngine {
         .await;
     }
 
+    /// Run one model call for `ctx`, recorded for the person who asked. A call
+    /// that was refused says why.
+    async fn ask<T>(
+        &self,
+        ctx: &TenantContext,
+        purpose: &'static str,
+        call: impl std::future::Future<Output = Result<T, dsir::PredictError>>,
+    ) -> Result<T, CopilotFailure> {
+        let caller = ai_records::Caller::from_ctx(ctx, purpose);
+        ai_records::attributed_opt(caller.clone(), call)
+            .await
+            .map_err(
+                |error| match caller.as_ref().and_then(|caller| caller.refused()) {
+                    Some(refusal) => CopilotFailure::Refused(refusal),
+                    None => CopilotFailure::ModelOutput(error.to_string()),
+                },
+            )
+    }
+
     // -- Suggestions --------------------------------------------------------
 
     /// Produce and persist an advisory SUGGESTION for `ctx`.
@@ -160,12 +180,11 @@ impl CopilotEngine {
         self.require_credits(ctx).await?;
         let module = (self.suggestion_factory)();
         let rendered = grounding.render();
-        let (prediction, usage) = modules::retry_transient(
+        let call = modules::retry_transient(
             |e: &dsir::PredictError| e.is_retryable(),
             || module.forward_with_usage(&rendered, &request.transaction_text),
-        )
-        .await
-        .map_err(|e| CopilotFailure::ModelOutput(e.to_string()))?;
+        );
+        let (prediction, usage) = self.ask(ctx, metering::PURPOSE_SUGGEST, call).await?;
         self.meter(ctx, metering::PURPOSE_SUGGEST, &usage).await;
 
         // 3. Advisory record (PENDING). Money NEVER comes from the model.
@@ -331,12 +350,11 @@ impl CopilotEngine {
         self.require_credits(ctx).await?;
         let module = (self.reconciliation_factory)();
         let rendered = grounding.render();
-        let (prediction, usage) = modules::retry_transient(
+        let call = modules::retry_transient(
             |e: &dsir::PredictError| e.is_retryable(),
             || module.forward_with_usage(&rendered, &request.bank_transaction, &request.candidates),
-        )
-        .await
-        .map_err(|e| CopilotFailure::ModelOutput(e.to_string()))?;
+        );
+        let (prediction, usage) = self.ask(ctx, metering::PURPOSE_RECONCILE, call).await?;
         self.meter(ctx, metering::PURPOSE_RECONCILE, &usage).await;
 
         // The model returns a candidate_id over the deterministic list;
@@ -455,12 +473,11 @@ impl CopilotEngine {
         self.require_credits(ctx).await?;
         let module = (self.chat_factory)();
         let rendered = grounding.render();
-        let (prediction, usage) = modules::retry_transient(
+        let call = modules::retry_transient(
             |e: &dsir::PredictError| e.is_retryable(),
             || module.forward_with_usage(&rendered, message),
-        )
-        .await
-        .map_err(|e| CopilotFailure::ModelOutput(e.to_string()))?;
+        );
+        let (prediction, usage) = self.ask(ctx, metering::PURPOSE_COPILOT_CHAT, call).await?;
         self.meter(ctx, metering::PURPOSE_COPILOT_CHAT, &usage)
             .await;
 
@@ -560,6 +577,8 @@ pub enum CopilotFailure {
     SuggestionNotPending(String),
     /// The caller is out of AI credits and the provider is priced (HTTP 402).
     InsufficientCredits,
+    /// The call could not be recorded, or was stopped (HTTP 403 or 503).
+    Refused(ai_records::Refusal),
 }
 
 impl CopilotFailure {
@@ -583,6 +602,7 @@ impl std::fmt::Display for CopilotFailure {
             CopilotFailure::Store(e) => write!(f, "{e}"),
             CopilotFailure::Validation(msg) => write!(f, "{msg}"),
             CopilotFailure::InsufficientCredits => write!(f, "{}", metering::INSUFFICIENT_MESSAGE),
+            CopilotFailure::Refused(refusal) => write!(f, "{refusal}"),
             CopilotFailure::SuggestionNotPending(status) => write!(
                 f,
                 "SUGGESTION_NOT_PENDING: the suggestion was already decided ({status})"

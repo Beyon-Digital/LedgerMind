@@ -431,6 +431,46 @@ impl host::PerEntityLane for FirmClientSummaries {
     }
 }
 
+/// `ai.records_purge`: remove this workspace's AI records that are past their
+/// period, and the relay's when their turn has come. Each is due at most every
+/// `ai_records::purge::EVERY_HOURS` hours, so most passes cost one read.
+struct AiRecordsPurge;
+
+impl host::PerEntityLane for AiRecordsPurge {
+    fn name(&self) -> &'static str {
+        "ai.records_purge"
+    }
+    fn drive<'a>(
+        &'a self,
+        registry: &'a DbRegistry,
+        ctx: &'a ResolvedExecutionContext,
+        _spec: &'a ClaimSpec,
+        _stop: &'a AtomicBool,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<host::LaneReport, JobsError>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            use crate::ai_records::purge;
+            let failed = |e| JobsError::dependency(format!("ai_records_purge:{e}"));
+            let here = purge::due(registry, ctx.tenant_id())
+                .await
+                .map_err(failed)?
+                .unwrap_or(0);
+            let relayed = purge::relay_due(registry)
+                .await
+                .map_err(failed)?
+                .unwrap_or(0);
+            let gone = usize::try_from(here + relayed).unwrap_or(usize::MAX);
+            Ok(host::LaneReport {
+                processed: gone,
+                completed: gone,
+                detail: (gone > 0).then(|| format!("removed:{gone}")),
+                ..Default::default()
+            })
+        })
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Composition
 // ---------------------------------------------------------------------------
@@ -670,6 +710,7 @@ fn compose_host(
         .lane(Arc::new(BankingImports))
         .lane(Arc::new(MigrationBackfill))
         .lane(Arc::new(FirmClientSummaries))
+        .lane(Arc::new(AiRecordsPurge))
         .lane(Arc::new(AgentRuns::new(registry, runner, &agent_runs)));
     for connector in disabled_connectors {
         builder = builder.disabled_connector(connector);

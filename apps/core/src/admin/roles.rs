@@ -66,11 +66,16 @@ pub const CHANGES: &[(&str, Role)] = &[
     ("/ai/models/{id}/hide", Role::Operator),
     ("/ai/models/{id}/restore", Role::Operator),
     ("/ai/models/{id}/prices", Role::Operator),
+    ("/users/{id}/ai-access", Role::Operator),
+    ("/moderation/items/{id}/open", Role::Operator),
+    ("/moderation/items/{id}/resolve", Role::Operator),
+    ("/moderation/items/{id}/notes", Role::Operator),
     // Who may do all this, and what holds the platform's own keys
     ("/ai/providers", Role::Owner),
     ("/ai/providers/{id}", Role::Owner),
     ("/ai/providers/{id}/set-default", Role::Owner),
     ("/settings/{key}", Role::Owner),
+    ("/moderation/settings", Role::Owner),
     ("/admins", Role::Owner),
     ("/admins/{user_id}/revoke", Role::Owner),
 ];

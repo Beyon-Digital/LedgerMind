@@ -722,6 +722,12 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
             return Err(e);
         }
     };
+    // AI calls on these books are recorded on this computer, sealed with a key
+    // in the data folder.
+    if let Err(error) = crate::ai_records::keys::use_local_master(&data_dir) {
+        tracing::error!(%error, "the AI record key cannot be used; AI calls will be refused");
+    }
+    crate::ai_records::observer::install(&registry);
     // The engine writes `pg/.pgpass` itself (0644); tighten it plus any
     // pre-existing secret files from older data dirs.
     super::tighten_secret_perms(&data_dir);

@@ -37,6 +37,7 @@ describe("the AI model card on this computer", () => {
     expect(notice).toHaveTextContent(/what you ask Copilot/i);
     expect(notice).toHaveTextContent(/parts of your books it reads to answer you/i);
     expect(notice).toHaveTextContent(/sent to our servers/i);
+    expect(notice).toHaveTextContent(/keep an encrypted record of each question and answer/i);
   });
 
   it("asks the person to sign in again when the sign-in lapsed and could not be renewed", async () => {

@@ -162,10 +162,9 @@ async fn operators_run_the_platform() {
     let me = fx.ok(&owner, "GET", "/me", Value::Null).await;
     assert_eq!(me["role"], "owner");
     for name in ["model_prices", "admin_roles", "user_sessions", "system_health", "credit_pools",
-                 "plan_entitlements", "mutation_reasons", "credit_grant_idempotency"] {
+                 "plan_entitlements", "mutation_reasons", "credit_grant_idempotency", "moderation"] {
         assert!(me["capabilities"].as_array().unwrap().contains(&json!(name)), "{name}");
     }
-    assert!(!me["capabilities"].to_string().contains("moderation"));
 
     let mut by_role = Vec::new();
     for role in ["viewer", "support", "operator"] {
