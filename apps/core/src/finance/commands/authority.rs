@@ -318,6 +318,7 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ),
     ("controls.evaluate", p(&["policy:manage"], false, &[])),
     ("controls.seed", p(&["policy:manage"], false, &[])),
+    ("core.accounts.import_csv", p(&["journal:post"], false, &[])),
     ("core.accounts.upsert", p(&["journal:post"], false, &[])),
     (
         "corrections.credit.apply",
@@ -970,6 +971,20 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     (
         "sales.order.update",
         p(&["invoice:draft"], false, &["SALES_ORDER"]),
+    ),
+    (
+        "setup.chart.apply_starter",
+        p(&["entity:manage", "journal:post"], false, &[]),
+    ),
+    (
+        "setup.checklist.choose",
+        p(&["entity:manage", "journal:post"], false, &[]),
+    ),
+    ("setup.opening.post", p(&["journal:post"], false, &[])),
+    ("setup.opening.reverse", p(&["journal:post"], false, &[])),
+    (
+        "setup.template.apply",
+        p(&["entity:manage", "journal:post"], false, &[]),
     ),
     (
         "simulation.scenario.apply",

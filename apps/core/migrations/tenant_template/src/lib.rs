@@ -34,6 +34,9 @@ mod m20261208_000405_desktop_agent;
 mod m20261225_000406_line_tax_charge_basis;
 mod m20261226_000407_bank_statement_formats;
 mod m20261226_000408_bank_rules;
+mod m20261225_000419_chart_account_parents;
+mod m20261225_000420_opening_balances;
+mod m20261225_000421_setup_choices;
 
 mod m20260824_000101_create_tenant_template_tables;
 mod m20260824_000102_enforce_events_append_only;
@@ -183,6 +186,9 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_000406_line_tax_charge_basis::Migration),
             Box::new(m20261226_000407_bank_statement_formats::Migration),
             Box::new(m20261226_000408_bank_rules::Migration),
+            Box::new(m20261225_000419_chart_account_parents::Migration),
+            Box::new(m20261225_000420_opening_balances::Migration),
+            Box::new(m20261225_000421_setup_choices::Migration),
         ]
     }
 }

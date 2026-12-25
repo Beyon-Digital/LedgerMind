@@ -8,6 +8,7 @@
 
 pub mod bank_rules;
 pub mod members;
+pub mod onboarding;
 pub mod reads;
 
 use axum::body::Bytes;
@@ -34,6 +35,12 @@ pub static OPS: &[&str] = &[
     crate::finance::banking::rules::OP_ARCHIVE,
     crate::finance::banking::rules::OP_REORDER,
     crate::finance::banking::rules::OP_APPLY,
+    crate::finance::setup::starter_chart::OP_APPLY,
+    crate::finance::accounts::import::OP_IMPORT_CSV,
+    crate::finance::setup::opening::OP_POST,
+    crate::finance::setup::opening::OP_REVERSE,
+    crate::finance::setup::choices::OP_CHOOSE,
+    crate::finance::setup::template::OP_APPLY,
 ];
 /// Reads live in [`reads::READS`]; this alias keeps the capability report's
 /// `suite::READS` chain simple.
@@ -364,6 +371,7 @@ pub fn router() -> Router<AppState> {
         .merge(reads::router())
         .merge(members::router())
         .merge(bank_rules::router())
+        .merge(onboarding::router())
         .route(
             "/api/v2/finance/commands/commercial.bank_detail.store",
             post(store_bank_detail),

@@ -101,6 +101,7 @@ controls.alerts.acknowledge	ALWAYS
 controls.definitions.register	EXCLUDE
 controls.evaluate	ALWAYS
 controls.seed	EXCLUDE
+core.accounts.import_csv	ALWAYS
 core.accounts.upsert	ALWAYS
 corrections.credit.apply	ALWAYS
 corrections.credit.unwind	ALWAYS
@@ -321,6 +322,11 @@ sales.order.confirm	ALWAYS
 sales.order.create	OFFER
 sales.order.invoice	OFFER
 sales.order.update	PLANNED
+setup.chart.apply_starter	ALWAYS
+setup.checklist.choose	ALWAYS
+setup.opening.post	ALWAYS
+setup.opening.reverse	ALWAYS
+setup.template.apply	ALWAYS
 simulation.scenario.apply	EXCLUDE
 simulation.scenario.open	PLANNED
 simulation.scenario.post	PLANNED

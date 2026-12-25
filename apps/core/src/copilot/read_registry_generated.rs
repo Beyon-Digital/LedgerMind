@@ -7245,6 +7245,70 @@ mod tax {
     }
 }
 
+mod suite_onboarding {
+    use super::prelude::*;
+    use crate::api::v2::wire::{self, ApiErr, ReadCtx};
+    use crate::finance::accounts::import;
+    use crate::finance::authorization::capability as cap;
+    use crate::finance::setup::{choices, opening, starter_chart, template};
+    use crate::AppState;
+    use serde_json::{Map, Value};
+    /// Who may look at how the books are set up: anyone who keeps or reads them.
+    const SETUP_READ: &[&str] = &[
+        cap::ENTITY_MANAGE,
+        cap::JOURNAL_POST,
+        cap::REPORT_EXPORT,
+        cap::PARTY_READ,
+    ];
+    /// Require at least one of `caps`.
+    fn need_any(r: &ReadCtx<'_>, caps: &[&str]) -> Result<(), ApiErr> {
+        if caps.iter().any(|c| r.ctx.has_capability(c)) {
+            return Ok(());
+        }
+        Err(ApiErr::new(
+            "FORBIDDEN",
+            format!("capability:{}", caps.join("|")),
+            "request the missing capability",
+        ))
+    }
+    // setup.starter_chart
+    pub(super) async fn read_setup_starter_chart<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, SETUP_READ)?;
+        let spec = crate::finance::setup::starter_chart::StarterSpec {
+            country: r.q_string("country")?,
+            replace_unused: r.q_bool("replace_unused")?.unwrap_or(false),
+        };
+        Ok(crate::finance::setup::starter_chart::preview(tx, &spec).await?)
+    }
+    // setup.opening
+    pub(super) async fn read_setup_opening<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, SETUP_READ)?;
+        Ok(crate::finance::setup::opening::read(tx, r.ctx).await?)
+    }
+    // setup.checklist
+    pub(super) async fn read_setup_checklist<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, SETUP_READ)?;
+        Ok(crate::finance::setup::checklist::read(tx, r.ctx.entity_id(), r.ctx.book_id()).await?)
+    }
+    // setup.chart_template
+    pub(super) async fn read_setup_chart_template<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, SETUP_READ)?;
+        Ok(crate::finance::setup::template::export(tx).await?)
+    }
+}
+
 pub static READS: &[ReadSpec] = &[
     ReadSpec {
         name: "assets.current_version",
@@ -10883,6 +10947,33 @@ pub static READS: &[ReadSpec] = &[
         ],
     },
     ReadSpec {
+        name: "setup.chart_template",
+        params: &[],
+    },
+    ReadSpec {
+        name: "setup.checklist",
+        params: &[],
+    },
+    ReadSpec {
+        name: "setup.opening",
+        params: &[],
+    },
+    ReadSpec {
+        name: "setup.starter_chart",
+        params: &[
+            ReadParam {
+                name: "country",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "replace_unused",
+                kind: "bool",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
         name: "simulation.get_diff_report",
         params: &[
             ReadParam {
@@ -12444,6 +12535,10 @@ pub static TX_READS: &[&str] = &[
     "settlements.get_payment_by_settlement",
     "settlements.get_source_event",
     "settlements.list_payments",
+    "setup.chart_template",
+    "setup.checklist",
+    "setup.opening",
+    "setup.starter_chart",
     "tax.catalog",
     "tax.gst-draft",
     "tax.packs",
@@ -13921,6 +14016,26 @@ pub fn in_tx<'c>(
         }),
         "settlements.list_payments" => boxed(async move {
             suite_reads::read_settlements_list_payments(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "setup.chart_template" => boxed(async move {
+            suite_onboarding::read_setup_chart_template(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "setup.checklist" => boxed(async move {
+            suite_onboarding::read_setup_checklist(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "setup.opening" => boxed(async move {
+            suite_onboarding::read_setup_opening(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "setup.starter_chart" => boxed(async move {
+            suite_onboarding::read_setup_starter_chart(r, tx)
                 .await
                 .map(into_value)
         }),

@@ -45,27 +45,30 @@ Order: spec, then sixteen slices, each its own branch off `main`, merged in orde
 
 ## Stream 5: guided onboarding
 
-- [ ] 6. S6, country starter charts and account roles (3.1 to 3.5)
-  - [ ] 6.1 `accounting/charts/{generic,in}.json`; `seed_starter_chart` takes the country and returns role suggestions as raw role strings; both call sites pass the country.
-  - [ ] 6.2 `finance/setup/roles.rs::insert_missing` (string-keyed, NULL currency, insert only); called at provisioning in `identity/seed.rs` and `workspaces/mod.rs`.
-  - [ ] 6.3 Read `setup/suggested_role_mappings`; command `setup.account_roles.apply_suggested` (`Always`).
-  - [ ] 6.4 Tests: Property 12 (unit plus DB), Property 13 (including a realised FX posting) in `tests/onboarding_db.rs` and `tests-container/tests/onboarding.rs`; `finance_identity_provisioning.rs`, `canonical_onboarding.rs` and suites using starter numbers green.
+Refreshed 25 December 2026 (see the notes in requirements 3, 5 and 6 and design 3.3 to 3.5a): roles and series come from workspace defaults, opening balances are posted in one step, the checklist stores no progress, and firm templates are added. Web screens are built later from the client file.
+
+- [ ] 6. S6, country starter chart (3.1, 3.2, 3.4, 3.5)
+  - [x] 6.1 `accounting/charts/{generic,in}.json` and `accounting/charts.rs`; `seed_starter_chart` takes the country; both call sites pass it.
+  - [ ] 6.2 `finance/accounts/chart_plan.rs`: the pure planner (three policies), `apply` under the chart lock, `digest`; migration `m20261225_000419_chart_account_parents`.
+  - [ ] 6.3 Read `setup/starter_chart`; command `setup.chart.apply_starter` (`Always`).
+  - [ ] 6.4 Tests: Properties 12 and 13 in `tests/onboarding_props.rs`; DB cases in `tests/onboarding_db.rs`; `workspace_defaults_db.rs` green.
 
 - [ ] 7. S7, chart import (4.1 to 4.4)
-  - [ ] 7.1 `finance/accounts/import.rs` (normalize, classify, apply with re-check and whole-file rollback); read `accounts/preview_import`; command `core.accounts.import_rows` (`Always`).
-  - [ ] 7.2 Web `features/setup/ChartImportPage.tsx` with preview and per-row ticks.
-  - [ ] 7.3 Tests: Property 14 (unit proptest plus DB), web tests; screenshots and spec checklist.
+  - [ ] 7.1 `finance/accounts/import.rs`: CSV reader by column name, preview, `core.accounts.import_csv` bound to the previewed digest (`Always`); read `accounts/preview_import`.
+  - [ ] 7.2 Tests: Property 14 in `tests/onboarding_props.rs`; DB cases in `tests/onboarding_db.rs`.
 
-- [ ] 8. S8, opening balances backend (5.1 to 5.10)
-  - [ ] 8.1 Migration `opening_balances` (`opening_batches` with `REVERSED` and reversal columns, `opening_balance_lines`, `opening_items`, committed-batch guard, `commercial_headers_v2.origin`).
-  - [ ] 8.2 Posting bridge takes `reversal_of` from the invocation (shared with S10).
-  - [ ] 8.3 `finance/setup/opening.rs`: `setup.opening.save`; `setup.opening.commit` (handler-level `bill:post` / `invoice:issue`, OBE account, opening journal and one document per item under child invocations, accounting date = go-live, original issue and due dates, `OB` series, no tax, FX bind or `RATE_REQUIRED`); `setup.opening.reverse` (handler-level `bill:approve` / `invoice:correct`, in-use refusal, mirror journal, voids and AP closes, batch `REVERSED`); read `setup/get_opening`.
-  - [ ] 8.4 Tests: Properties 15 and 16 (fault injection per step of commit and reverse, capability refusals) and the opening half of Property 27 in `tests/onboarding_db.rs` and the container file.
+- [ ] 8. S8, opening balances (5.1 to 5.8)
+  - [ ] 8.1 Migration `m20261225_000420_opening_balances` (`opening_batches`, `opening_batch_lines`, `opening_batch_items`, guards).
+  - [ ] 8.2 `finance/setup/opening.rs`: pure `check`, `journal_lines` and `resulting_balances`; `setup.opening.post` (documents under child invocations, then the journal); `setup.opening.reverse` (in-use refusal, voids, mirror journal); reads `setup/preview_opening` and `setup/opening`.
+  - [ ] 8.3 Tests: Property 15 in `tests/onboarding_props.rs`; Properties 16 and 28 and the refusal cases in `tests/onboarding_db.rs`.
 
-- [ ] 9. S9, guided setup and opening balances UI (5.3, 5.9, 6.1 to 6.4)
-  - [ ] 9.1 Migration `workspace_setup_marks`; command `setup.step.mark`; read `setup/status` (autonomy step read-only).
-  - [ ] 9.2 Web `/app/setup` checklist, `/app/setup/opening` (trial balance grid with the OBE balancing figure, AR/AP items with CSV import, "Undo opening balances"), Home notice, Settings link; each step opens the existing dialog; the autonomy row links out only when the Phase 3 route exists.
-  - [ ] 9.3 Tests: Property 17 (DB), web tests for every step state and the opening totals; screenshots and spec checklist.
+- [ ] 9. S9, setup checklist, firm templates and the client (6.1 to 6.4, 11.1 to 11.5)
+  - [ ] 9.1 `finance/setup/checklist.rs` (pure `derive`, read `setup/checklist` with Needs you rows); `finance/setup/choices.rs`, migration `m20261225_000421_setup_choices`, command `setup.checklist.choose`.
+  - [ ] 9.2 Catalog migration `m20261225_000029_firm_templates`; `firm_templates/{mod,http}.rs` (save, replace, archive, list, read; membership through `firms::firm_role` and `firms::clients`).
+  - [ ] 9.3 `finance/setup/template.rs`: command `setup.template.apply`, read `setup/chart_template`.
+  - [ ] 9.4 Tests: Properties 17 and 29 in `tests/onboarding_props.rs`; DB cases in `tests/onboarding_db.rs`.
+  - [x] 9.5 `packages/api-client/src/onboarding.ts` with `onboarding.test.ts`, exported from `index.ts`.
+  - [ ] 9.6 Web screens for sections 3 to 6 and 11 (another session, from the client file).
 
 ## Stream 6: workbench actions and journal reversal
 
@@ -108,3 +111,13 @@ Order: spec, then sixteen slices, each its own branch off `main`, merged in orde
 - [ ] 17. Phase check: the end-to-end scenario in a browser against a local stack: new India workspace → setup checklist → import chart → add bank account with funding details → enable GST → commit opening balances (trial balance plus two open bills) → create, prepare, approve (second person), export and download a payment run → try to pay one exported bill by hand (refused, `in_payment_file`) → record one line paid and one returned → apply a USD receipt to an INR invoice across currencies → try `receivables.allocation.reverse` on it (refused) and reverse it through `fx.allocation.reverse` → reverse a manual journal → webhook endpoint receives `payment_run.exported` and `payment.recorded`, signed and verified, including after a receiver outage of several minutes.
 
 ## Progress log
+
+- 2026-12-25, stream 5 (S6 to S9), status. The owner moved Rust compiling, tests and clippy to CI part way through this work, so a box is ticked only where a run passed on the code as it now stands. Everything below is written and committed; "not run" means no compiler or test has seen it yet.
+  - Spec refreshed against the tree (requirements 3 to 6 and new section 11; design 3.3 to 3.5a; Properties 12 to 17, 28 and 29; slices S6 to S9): roles and series come from workspace defaults now, opening balances post in one step, the checklist stores no progress, firm templates are added.
+  - S6, country starter chart. `accounting/charts/{generic,in}.json`, `accounting/charts.rs`, `seed_starter_chart` with the country at both call sites; the chart planner `finance/accounts/chart_plan.rs` with the parent table (`m20261225_000419_chart_account_parents`); read `setup/starter_chart`, command `setup.chart.apply_starter` (`journal:post` or `entity:manage`, `Always`). Passed once, on an earlier state of this slice, against a private Postgres 16: Properties 12 and 13 (`tests/onboarding_props.rs`, 256 cases each) and the three starter-chart cases of `tests/onboarding_db.rs`. Since that run the planner gained two checks (S7), the command accepts `journal:post` and refuses a chart that does not fit, and the test world moved to `tests/support/onboarding_world.rs`: none of that has been compiled. 6.1 is ticked because its files are unchanged since the passing run. `workspace_defaults_db.rs` was not run.
+  - S7, chart import. `finance/accounts/import.rs` (CSV reader by column name, preview, `core.accounts.import_csv` bound to the previewed plan's digest and the file's SHA-256); read `accounts/preview_import` (POST). A file is at most 60 KB because it travels in a command payload. Not run: Property 14 and the import database case.
+  - S8, opening balances. Migration `m20261225_000420_opening_balances`; `finance/setup/opening.rs` (pure `check`, `journal_lines`, `resulting_balances`; `setup.opening.post`; `setup.opening.reverse`; reads `setup/preview_opening` and `setup/opening`). Not run: Property 15, Properties 16 and 28 (100 generated batches each) and the refusal case. Not written: the capability refusals of 5.7 with a second, lesser member, and fault injection inside the transaction.
+  - S9, setup checklist. `finance/setup/checklist.rs`, `finance/setup/choices.rs`, migration `m20261225_000421_setup_choices`, read `setup/checklist`, command `setup.checklist.choose`. Not run: Property 17 and the checklist database case.
+  - S9, firm templates. Catalog migration `m20261225_000029_firm_templates`; `apps/core/src/firm_templates/` with routes under `/api/v2/firm/firms/{firm}/templates`; command `setup.template.apply`; read `setup/chart_template`. The firm module is unchanged. Not run: Property 29 and the template database case.
+  - S9, client. `packages/api-client/src/onboarding.ts`, `onboarding.test.ts`, one export block at the end of `index.ts`. Passed locally with the main checkout's Node toolchain (this worktree has no `node_modules`; Node resolves upward to it): `vitest run` 17 files, 169 tests, of which 12 are new; `tsc --noEmit`; `eslint "src/**/*.ts" --max-warnings=0`; prettier on the two new files.
+  - Never run here: the container suite, `cargo clippy`, `cargo test --lib`. No container wrapper for `onboarding_db.rs` was added. The new tenant tables are on the `schema_diff.rs` list.

@@ -304,15 +304,16 @@ async fn seed_tenant(
         scopes: vec![],
     };
     let business_type = preferences.business_type.clone();
+    let country = preferences.country.clone();
     let tenant_id = context.tenant_id.clone();
     let target = resolve_target(registry, &context).await?;
     with_tenant_connection(registry, target, move |tx| Box::pin(async move {
         tx.execute(sql("INSERT INTO workspace_preferences (base_currency,country,fiscal_year_start_month,business_type) VALUES ($1,$2,$3,$4) ON CONFLICT (singleton) DO NOTHING", vec![preferences.base_currency.into(), preferences.country.into(), preferences.fiscal_year_start_month.into(), preferences.business_type.clone().into()])).await?;
-        // Seed the starter chart inside this atomic provisioning tx.
-        // HC11: the ACCOUNT_UPSERT commit path is retired — chart rows are
-        // written directly (chart_of_accounts is the canonical account
+        // Seed the country's starter chart inside this atomic provisioning
+        // tx. HC11: the ACCOUNT_UPSERT commit path is retired — chart rows
+        // are written directly (chart_of_accounts is the canonical account
         // master on both lanes).
-        crate::accounting::seed_starter_chart(tx, &tenant_id, &business_type).await?;
+        crate::accounting::seed_starter_chart(tx, &tenant_id, &country, &business_type).await?;
         Ok(())
     })).await
 }
