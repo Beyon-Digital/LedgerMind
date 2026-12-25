@@ -37,12 +37,26 @@ const listeners = new Set<(change: WorkspaceChange) => void>();
 const inFlight = new Set<AbortController>();
 let knownMappings: TenantMappingLike[] = [];
 
-/** Hydrate the persisted choice from AsyncStorage — call once at boot. */
+/** Label shown until the membership list names the restored workspace. */
+const UNNAMED = "Workspace";
+
+/**
+ * Hydrate the persisted choice from AsyncStorage — call once at boot.
+ *
+ * The restored choice becomes the active workspace at once, so every request
+ * after a cold start carries it as `x-tenant-id`. Without that the server
+ * falls back to the caller's oldest membership, which for someone in several
+ * workspaces can be the wrong books. A choice that is no longer a membership
+ * is refused by the server and replaced by `resolveActiveWorkspace`.
+ */
 export async function hydrateWorkspace(): Promise<void> {
   try {
     persistedChoice = await AsyncStorage.getItem(CHOICE_KEY);
   } catch {
     persistedChoice = null;
+  }
+  if (persistedChoice && current === null) {
+    current = { tenant_id: persistedChoice, label: UNNAMED };
   }
 }
 
@@ -52,7 +66,7 @@ function persistChoice(tenantId: string): void {
 }
 
 function labelOf(mapping: TenantMappingLike | undefined): string {
-  return mapping?.label ?? mapping?.name ?? "Workspace";
+  return mapping?.label ?? mapping?.name ?? UNNAMED;
 }
 
 export function activeTenantId(): string | null {
@@ -75,12 +89,16 @@ export function activeWorkspace(): WorkspaceRef | null {
   return current;
 }
 
-export function onWorkspaceChange(listener: (change: WorkspaceChange) => void): () => void {
+export function onWorkspaceChange(
+  listener: (change: WorkspaceChange) => void,
+): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 
-export function resolveActiveWorkspace(payload: TenantsResponseLike): WorkspaceRef | null {
+export function resolveActiveWorkspace(
+  payload: TenantsResponseLike,
+): WorkspaceRef | null {
   const mappings = payload.tenant_mappings ?? [];
   knownMappings = mappings;
   if (mappings.length === 0) {
@@ -97,8 +115,12 @@ export function resolveActiveWorkspace(payload: TenantsResponseLike): WorkspaceR
   if (selected.tenant_id !== chosen) persistChoice(selected.tenant_id);
   const switched = current !== null && current.tenant_id !== selected.tenant_id;
   const firstResolve = current === null;
+  const renamed = current !== null && current.label !== labelOf(selected);
   current = { tenant_id: selected.tenant_id, label: labelOf(selected) };
   if (switched || firstResolve) bump(switched);
+  // A restored choice has no name until the list arrives: tell the screens
+  // showing it, without starting a new epoch (the workspace did not change).
+  else if (renamed) notify({ switched: false, sessionEnded: false });
   return current;
 }
 
@@ -106,7 +128,10 @@ export function selectWorkspace(tenantId: string): void {
   if (current?.tenant_id === tenantId) return;
   persistChoice(tenantId);
   const mapping = knownMappings.find((m) => m.tenant_id === tenantId);
-  current = { tenant_id: tenantId, label: mapping ? labelOf(mapping) : "Workspace" };
+  current = {
+    tenant_id: tenantId,
+    label: mapping ? labelOf(mapping) : "Workspace",
+  };
   bump(true);
 }
 
@@ -124,5 +149,9 @@ function bump(abort: boolean, sessionEnded = false): void {
     for (const controller of inFlight) controller.abort();
     inFlight.clear();
   }
-  for (const listener of listeners) listener({ switched: abort, sessionEnded });
+  notify({ switched: abort, sessionEnded });
+}
+
+function notify(change: WorkspaceChange): void {
+  for (const listener of listeners) listener(change);
 }

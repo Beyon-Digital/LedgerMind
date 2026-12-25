@@ -8,6 +8,7 @@ import {
 } from "expo-router";
 import { useTheme } from "@finops/ui-native";
 
+import { WorkspaceGate } from "../../components/workspace-gate";
 import { onAuthChange, readAccessToken } from "../../lib/auth";
 import { rememberInvite, takeInvite } from "../../lib/settings";
 
@@ -65,10 +66,12 @@ export default function AppLayout(): React.JSX.Element {
     return <View style={{ flex: 1, backgroundColor: colors.bgBase }} />;
 
   return (
-    <Stack screenOptions={{ headerShown: false }}>
-      <Stack.Screen name="today" options={TODAY_SHEET} />
-      <Stack.Screen name="create" options={NEW_SHEET} />
-      <Stack.Screen name="chats" options={CHATS_SHEET} />
-    </Stack>
+    <WorkspaceGate>
+      <Stack screenOptions={{ headerShown: false }}>
+        <Stack.Screen name="today" options={TODAY_SHEET} />
+        <Stack.Screen name="create" options={NEW_SHEET} />
+        <Stack.Screen name="chats" options={CHATS_SHEET} />
+      </Stack>
+    </WorkspaceGate>
   );
 }
