@@ -43,7 +43,7 @@ use capability::*;
 
 /// Full capability set — SYSTEM_ADMIN and COMPANY_OWNER hold every
 /// capability (COMPANY_OWNER maps to ORGANIZATION_OWNER at the org layer).
-const ALL_CAPABILITIES: &[&str] = &[
+pub const ALL_CAPABILITIES: &[&str] = &[
     ORGANIZATION_MANAGE,
     ENTITY_MANAGE,
     PARTY_READ,
@@ -155,16 +155,126 @@ fn required_scopes(capability: &str) -> &'static [&'static str] {
     }
 }
 
+/// Whether the granted scopes let this capability take effect.
+pub fn scopes_allow(capability: &str, granted_scopes: &[String]) -> bool {
+    required_scopes(capability)
+        .iter()
+        .all(|required| granted_scopes.iter().any(|s| s == required))
+}
+
 /// The membership's effective capability set: role base set filtered through
 /// the granted perimeter scopes.
 pub fn capabilities_for(role: &str, granted_scopes: &[String]) -> Vec<String> {
     role_capabilities(role)
         .iter()
-        .filter(|cap| {
-            required_scopes(cap)
-                .iter()
-                .all(|required| granted_scopes.iter().any(|s| s == required))
-        })
+        .filter(|cap| scopes_allow(cap, granted_scopes))
         .map(|cap| (*cap).to_string())
         .collect()
+}
+
+/// What a context reports as its role when the capabilities come from a role
+/// the workspace defined, or from an API key.
+pub const CUSTOM: &str = "CUSTOM";
+pub const API_KEY: &str = "API_KEY";
+
+/// The built-in role stored beside a custom role or a key (`access.sql`).
+pub const BASE_OF_CHOSEN: &str = "DATA_ENTRY";
+
+/// Capabilities no custom role may hold: they are the owner's alone.
+pub const OWNER_ONLY: &[&str] = &[ORGANIZATION_MANAGE];
+
+/// Capabilities no API key may hold: managing the workspace, approving, and
+/// releasing money need a person.
+pub const NEVER_FOR_KEYS: &[&str] = &[
+    ORGANIZATION_MANAGE,
+    ENTITY_MANAGE,
+    POLICY_MANAGE,
+    BILL_APPROVE,
+    PAYMENT_APPROVE,
+    PAYMENT_RELEASE,
+];
+
+/// Scopes a custom role may add by name. Tax work and Copilot are gated by
+/// scope and have no capability to choose.
+pub const EXTRA_SCOPES: &[&str] = &["tax:read", "tax:write", "copilot:write"];
+
+/// The effective set of a list somebody chose: known capabilities, none that
+/// `never` names, narrowed by the scopes like a built-in role's.
+fn chosen(list: &[String], never: &[&str], granted_scopes: &[String]) -> Vec<String> {
+    ALL_CAPABILITIES
+        .iter()
+        .filter(|cap| list.iter().any(|c| c == *cap) && !never.contains(*cap))
+        .filter(|cap| scopes_allow(cap, granted_scopes))
+        .map(|cap| (*cap).to_string())
+        .collect()
+}
+
+/// Where a membership's capabilities come from, as the catalogue says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    BuiltIn(String),
+    /// A role the workspace defined; `None` when it is no longer active.
+    Custom(Option<Vec<String>>),
+    ApiKey(Vec<String>),
+}
+
+impl Source {
+    /// Read from a membership row that selects `role`, `custom_role_id`,
+    /// `custom_capabilities` and `key_capabilities` ([`SOURCE_COLUMNS`]).
+    pub fn from_row(row: &sea_orm::QueryResult) -> Result<Source, sea_orm::DbErr> {
+        if let Some(list) = row.try_get::<Option<Vec<String>>>("", "key_capabilities")? {
+            return Ok(Source::ApiKey(list));
+        }
+        if row
+            .try_get::<Option<String>>("", "custom_role_id")?
+            .is_some()
+        {
+            return Ok(Source::Custom(row.try_get("", "custom_capabilities")?));
+        }
+        Ok(Source::BuiltIn(row.try_get("", "role")?))
+    }
+
+    /// The role a context reports.
+    pub fn role(&self) -> &str {
+        match self {
+            Source::BuiltIn(role) => role,
+            Source::Custom(_) => CUSTOM,
+            Source::ApiKey(_) => API_KEY,
+        }
+    }
+
+    /// The effective capabilities under these scopes.
+    pub fn capabilities(&self, granted_scopes: &[String]) -> Vec<String> {
+        match self {
+            Source::BuiltIn(role) => capabilities_for(role, granted_scopes),
+            Source::Custom(list) => {
+                chosen(list.as_deref().unwrap_or(&[]), OWNER_ONLY, granted_scopes)
+            }
+            Source::ApiKey(list) => chosen(list, NEVER_FOR_KEYS, granted_scopes),
+        }
+    }
+}
+
+/// The columns [`Source::from_row`] reads, for a query over
+/// `entity_memberships m` with [`SOURCE_JOINS`].
+pub const SOURCE_COLUMNS: &str = "m.role::text AS role, \
+     m.custom_role_id::text AS custom_role_id, wr.name AS custom_role_name, \
+     wr.capabilities AS custom_capabilities, ak.capabilities AS key_capabilities";
+pub const SOURCE_JOINS: &str = "LEFT JOIN global_catalog.workspace_roles wr \
+       ON wr.id = m.custom_role_id AND wr.status = 'ACTIVE' \
+     LEFT JOIN global_catalog.api_keys ak ON ak.id = m.service_principal_id";
+
+/// The scopes a set of chosen capabilities needs, with reading the workspace's
+/// own settings, and its files when it may read evidence.
+pub fn scopes_for(capabilities: &[String]) -> Vec<String> {
+    let mut scopes = vec!["workspace:read"];
+    for capability in capabilities {
+        scopes.extend(required_scopes(capability));
+        if capability == EVIDENCE_READ {
+            scopes.push("media:read");
+        }
+    }
+    scopes.sort_unstable();
+    scopes.dedup();
+    scopes.into_iter().map(str::to_string).collect()
 }

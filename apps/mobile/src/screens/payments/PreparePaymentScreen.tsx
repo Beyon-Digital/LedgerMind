@@ -34,6 +34,7 @@ import {
 } from "../../lib/payments";
 import { DateField } from "../../components/date-field";
 import { ScreenShell } from "../../components/shell";
+import { useEntryKey } from "../../lib/attempt-key";
 
 const MONEY_RE = /^-?\d+(\.\d{1,4})?$/;
 
@@ -115,6 +116,7 @@ export function PreparePaymentScreen(): React.JSX.Element {
     targets.length === pickedItems.length &&
     targets.length > 0;
 
+  const entry = useEntryKey("payments.prepare");
   const submit = useMutation({
     mutationFn: async () =>
       runV2Command(
@@ -130,6 +132,7 @@ export function PreparePaymentScreen(): React.JSX.Element {
         }),
         {
           bookId,
+          entry: entry.key(),
           recovery: {
             back: "/payments/prepare",
             open: (route) => router.push(route as never),
@@ -137,6 +140,7 @@ export function PreparePaymentScreen(): React.JSX.Element {
         },
       ),
     onSuccess: (out) => {
+      entry.settle();
       setSubmitError(null);
       const intentId =
         typeof out.result.intent_id === "string" ? out.result.intent_id : null;
@@ -146,7 +150,10 @@ export function PreparePaymentScreen(): React.JSX.Element {
           : "/payments") as never,
       );
     },
-    onError: (e) => setSubmitError(commandErrorText(e)),
+    onError: (e) => {
+      entry.settle(e);
+      setSubmitError(commandErrorText(e));
+    },
   });
 
   const content = (() => {

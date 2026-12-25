@@ -6,7 +6,7 @@
 import React, { useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
   DataCard,
@@ -37,6 +37,8 @@ import {
   partyName,
   StatusPill,
 } from "./shared";
+import { openDocumentPdf } from "../../lib/documents";
+import { sendingRefusal } from "../../lib/sending";
 
 const STATE_TONE = {
   draft: { label: "Draft", tone: "neutral" as const },
@@ -81,6 +83,9 @@ export function InvoiceDetailScreen(): React.JSX.Element {
     queryFn: ({ signal }) => getSchedule(headerId, { signal }),
   });
   const party = documentWords(headerQuery.data?.kind).party;
+  const pdf = useMutation({
+    mutationFn: () => openDocumentPdf(headerId, documentRef(headerQuery.data!)),
+  });
   const contactsQuery = useQuery({
     queryKey:
       party === "CUSTOMER"
@@ -132,7 +137,32 @@ export function InvoiceDetailScreen(): React.JSX.Element {
   );
 
   return (
-    <ScreenShell route="/money/incoming" title={documentRef(header)}>
+    <ScreenShell
+      route="/money/incoming"
+      title={documentRef(header)}
+      headerActions={
+        words.party === "CUSTOMER" && header.status === "ISSUED"
+          ? [
+              {
+                icon: "file",
+                label: "Open the PDF",
+                onPress: () => pdf.mutate(),
+              },
+              {
+                icon: "send",
+                label: "Send",
+                onPress: () =>
+                  router.push(`/money/invoices/${headerId}/send` as never),
+              },
+            ]
+          : []
+      }
+    >
+      {pdf.error ? (
+        <LaneNotice tone="warning">
+          {sendingRefusal(pdf.error) ?? "The PDF could not be opened."}
+        </LaneNotice>
+      ) : null}
       <View style={styles.statusRow}>
         <StatusPill label={badge.label} tone={badge.tone} />
         <NText

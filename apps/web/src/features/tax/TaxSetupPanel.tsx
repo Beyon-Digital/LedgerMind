@@ -1,7 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  commandIdempotencyKey,
   taxV2Api,
   type TaxEntityKind,
   type TaxProfile,
@@ -12,6 +11,7 @@ import { Badge, Button, FormField, Select, TextField } from "@finops/ui";
 import { ChoiceTiles, SectionTitle, Skeleton } from "@finops/ui/primitives";
 import type { IconName } from "@finops/icons";
 import { useBackStep } from "../../app/back-step";
+import { useAttempt } from "../../lib/attempt";
 import { getPreferences } from "../../lib/preferences";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
@@ -361,6 +361,7 @@ function TaxProfileEditor({
   const alive = useRef(true);
   const inFlight = useRef(false);
   const controller = useRef<AbortController | null>(null);
+  const attempt = useAttempt("tax.profile.save");
   const countryTouched = useRef(false);
   useEffect(() => {
     alive.current = true;
@@ -447,10 +448,9 @@ function TaxProfileEditor({
     setError("");
     controller.current = new AbortController();
     try {
-      const result = await taxV2Api.saveProfile(
-        input,
-        commandIdempotencyKey("tax.profile.save:" + tenant, input),
-        { signal: controller.current.signal },
+      const { signal } = controller.current;
+      const result = await attempt.hold(input, (key) =>
+        taxV2Api.saveProfile(input, key, { signal }),
       );
       if (result.receipt.state !== "SUCCEEDED")
         throw new Error(

@@ -43,6 +43,8 @@ describe("Back", () => {
     ["/app/money/evidence", "/app/money/bills"],
     ["/app/money/bank/review", "/app/money/bank"],
     ["/app/money/bank/rules", "/app/money/bank"],
+    ["/app/money/payments/runs", "/app/money/bills"],
+    ["/app/money/payments/runs/run-1", "/app/money/payments/runs"],
     ["/app/money/bank/rules/edit", "/app/money/bank/rules"],
     ["/app/money/invoices/new", "/app/money/incoming"],
     ["/app/purchases/expenses/new", "/app/tools/expenses"],

@@ -113,6 +113,12 @@ struct Fx {
 }
 
 async fn fixture(label: &str) -> Option<Fx> {
+    // Queueing mail is refused where no email is set up. Nothing is sent: each
+    // test hands the worker its own transport.
+    std::env::set_var("MAIL_GATEWAY_URL", "http://127.0.0.1:9");
+    std::env::set_var("MAIL_GATEWAY_TOKEN", "gateway");
+    std::env::set_var("PUBLIC_APP_URL", "https://books.example");
+    std::env::set_var("DOCUMENT_LINK_SECRET", "s".repeat(40));
     let harness = FinanceHarness::boot(label).await?;
     let tenant = harness.pool_tenant(label).await;
 

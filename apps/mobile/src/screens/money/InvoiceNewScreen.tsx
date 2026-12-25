@@ -56,6 +56,7 @@ import {
   type InvoiceLineInput,
 } from "./model";
 import { DecisionBar, FieldPicker, LaneLoading, LaneNotice } from "./shared";
+import { useEntryKey } from "../../lib/attempt-key";
 
 /** Inline "new customer" — `commercial.party.create` with the customer
  * role; the new party_id is selected in the picker on success. */
@@ -75,13 +76,16 @@ function NewCustomerSheet({
   const [error, setError] = useState("");
   const queryClient = useQueryClient();
   const tenant = activeTenantId() ?? "default";
+  const entry = useEntryKey("customer");
   const create = useMutation({
     meta: { success: "Customer added" },
     mutationFn: () =>
-      createCustomerParty(tenant, {
-        display_name: name.trim(),
-        email: email.trim() || null,
-      }),
+      createCustomerParty(
+        { display_name: name.trim(), email: email.trim() || null },
+        entry.key(),
+      ),
+    onSuccess: () => entry.settle(),
+    onError: (reason) => entry.settle(reason),
   });
   const submit = async () => {
     setError("");
@@ -262,6 +266,7 @@ export function InvoiceNewScreen({
     );
   }
 
+  const entry = useEntryKey("invoice");
   const save = useMutation({
     meta: { success: "Draft saved" },
     mutationFn: () =>
@@ -289,20 +294,29 @@ export function InvoiceNewScreen({
             },
             draft.book_id,
           )
-        : draftInvoice(tenant, bookId ?? "", {
-            kind,
-            party_id: partyId,
-            currency: effectiveCurrency,
-            due_date: dueDate.trim() || null,
-            memo: memo.trim(),
-            source_channel: "API",
-            lines: lines.map((l) => ({
-              description: l.description.trim(),
-              quantity: l.quantity.trim(),
-              unit_price: l.unit_price.trim(),
-            })),
-          }),
-    onSuccess: () => void invalidateMoneyInWrites(queryClient, tenant),
+        : draftInvoice(
+            bookId ?? "",
+            {
+              kind,
+              party_id: partyId,
+              currency: effectiveCurrency,
+              due_date: dueDate.trim() || null,
+              memo: memo.trim(),
+              source_channel: "API",
+              lines: lines.map((l) => ({
+                description: l.description.trim(),
+                quantity: l.quantity.trim(),
+                unit_price: l.unit_price.trim(),
+              })),
+            },
+            entry.key(),
+          ),
+    onSuccess: () => {
+      // Recorded or refused, this try has its answer.
+      entry.settle();
+      void invalidateMoneyInWrites(queryClient, tenant);
+    },
+    onError: (reason) => entry.settle(reason),
   });
 
   // A new invoice can wait on this phone; a draft on the server is edited there.
@@ -326,6 +340,7 @@ export function InvoiceNewScreen({
         quantity,
         unit_price,
       })),
+      attempt: entry.held(),
     });
     if (kept) router.replace("/money/incoming" as never);
   };
@@ -376,7 +391,10 @@ export function InvoiceNewScreen({
         router.replace(`/sales/quotes/${nextHeaderId}` as never);
         return;
       }
-      router.push(`/money/invoices/${nextHeaderId}/review` as never);
+      // The form is done with: going back to it could save the invoice again.
+      const review = `/money/invoices/${nextHeaderId}/review` as never;
+      if (editing) router.push(review);
+      else router.replace(review);
     } catch (reason) {
       if (mayKeep && unreachable(reason)) setOffline(true);
       else setError(queryError(reason));
@@ -445,6 +463,7 @@ export function InvoiceNewScreen({
                     setDueDate(draft.values.dueDate);
                     setMemo(draft.values.memo);
                     setLines(draft.values.lines);
+                    entry.adopt(draft.values.attempt ?? null);
                     setError("");
                     setOffline(false);
                   }}

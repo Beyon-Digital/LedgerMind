@@ -306,7 +306,7 @@ describe("journal.post (ported from journal-entry-form suite — wire contract)"
 
   it("posts {idempotency_key, payload} to /commands/journal.post", async () => {
     const fetchMock = stubFetch(() => executionResponse());
-    const result = await postJournalEntry("tenant-a", "book-1", input);
+    const result = await postJournalEntry("book-1", input, "key-1");
     expect(result.receipt.command_id).toBe("cmd-1");
     const url = String(fetchMock.mock.calls[0]?.[0]);
     expect(url).toBe("http://localhost:8101/api/v2/finance/commands/journal.post");
@@ -314,7 +314,7 @@ describe("journal.post (ported from journal-entry-form suite — wire contract)"
       idempotency_key: string;
       payload: Record<string, unknown>;
     };
-    expect(body.idempotency_key).toMatch(/^journal\.post:tenant-a-[0-9a-f]{64}$/);
+    expect(body.idempotency_key).toBe("key-1");
     expect(body.payload).toEqual({
       book_id: "book-1",
       accounting_date: "2026-01-05",
@@ -325,20 +325,10 @@ describe("journal.post (ported from journal-entry-form suite — wire contract)"
 
   it("sends x-book-id — the command claim binds the book via the header", async () => {
     const fetchMock = stubFetch(() => executionResponse());
-    await postJournalEntry("tenant-a", "book-1", input);
+    await postJournalEntry("book-1", input, "key-1");
     const headers = new Headers(fetchMock.mock.calls[0]?.[1]?.headers);
     expect(headers.get("x-book-id")).toBe("book-1");
     expect(headers.get("x-tenant-id")).toBe("tenant-a");
-  });
-
-  it("the same logical op derives the same key — retries never mint a fresh one", async () => {
-    const fetchMock = stubFetch(() => executionResponse());
-    await postJournalEntry("tenant-a", "book-1", input);
-    await postJournalEntry("tenant-a", "book-1", input);
-    const key = (c: number) =>
-      (JSON.parse(String(fetchMock.mock.calls[c]?.[1]?.body)) as { idempotency_key: string })
-        .idempotency_key;
-    expect(key(0)).toBe(key(1));
   });
 
   it("changed content or a different tenant derives a different key", () => {
@@ -370,7 +360,7 @@ describe("journal.post (ported from journal-entry-form suite — wire contract)"
         error: { code: "unavailable", reason: "down", next_action: "retry" },
       });
     });
-    const result = await postJournalEntry("tenant-a", "book-1", input);
+    const result = await postJournalEntry("book-1", input, "key-1");
     expect((result as { recovered?: boolean }).recovered).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(3);
     const bodies = [0, 1].map(
@@ -394,7 +384,7 @@ describe("journal.post (ported from journal-entry-form suite — wire contract)"
         },
       }),
     );
-    const err = await postJournalEntry("tenant-a", "book-1", input).catch((e: unknown) => e);
+    const err = await postJournalEntry("book-1", input, "key-1").catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).status).toBe(422);
     expect(fetchMock).toHaveBeenCalledTimes(1);

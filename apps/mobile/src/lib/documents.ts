@@ -8,6 +8,7 @@ import {
   documentContentType,
   documentFileExtension,
   errorKind,
+  financeV2Api,
 } from "@finops/api-client";
 
 import type { MediaObject } from "./api";
@@ -315,7 +316,10 @@ export async function shareDocument(object: MediaObject): Promise<void> {
   const download = await FileSystem.downloadAsync(
     `${runtimeConfig().apiBaseUrl}/api/v1/media/${encodeURIComponent(object.id)}/download`,
     `${FileSystem.cacheDirectory}${name}`,
-    { headers: await authHeaders() },
+    {
+      headers: await authHeaders(),
+      sessionType: FileSystem.FileSystemSessionType.FOREGROUND,
+    },
   );
   if (download.status >= 400) {
     throw new Error(`Download failed (${download.status})`);
@@ -323,6 +327,53 @@ export async function shareDocument(object: MediaObject): Promise<void> {
   if (await Sharing.isAvailableAsync()) {
     await Sharing.shareAsync(download.uri, { mimeType: object.content_type });
   }
+}
+
+/** Opens an issued document's PDF in the system's own sheet, to look at, print,
+ * save or send. One issued before the app recorded its facts has them recorded
+ * once first. */
+export async function openDocumentPdf(
+  headerId: string,
+  name: string,
+): Promise<void> {
+  const file = `${name.replace(/[^\w.-]+/g, "-") || "document"}.pdf`;
+  const uri = `${FileSystem.cacheDirectory}${file}`;
+  const fetchPdf = async () => {
+    const download = await FileSystem.downloadAsync(
+      `${runtimeConfig().apiBaseUrl}/api/v2/finance/reads/commercial/document_pdf?header_id=${encodeURIComponent(headerId)}`,
+      uri,
+      {
+        headers: await authHeaders(),
+        sessionType: FileSystem.FileSystemSessionType.FOREGROUND,
+      },
+    ).catch(() => {
+      throw new ApiError(0, "network", "Can’t reach the server.");
+    });
+    if (download.status < 400) return;
+    // What was saved is the refusal, not a document.
+    const said = await FileSystem.readAsStringAsync(uri).catch(() => "");
+    await FileSystem.deleteAsync(uri, { idempotent: true });
+    throw new ApiError(download.status, errorKind(download.status), said);
+  };
+  try {
+    await fetchPdf();
+  } catch (error) {
+    const missing =
+      error instanceof ApiError &&
+      error.message.includes("presentation_not_captured");
+    if (!missing) throw error;
+    const operation = "commercial.document.capture_presentation";
+    await financeV2Api.commandWithRecovery(
+      operation,
+      { header_id: headerId },
+      `${operation}-${headerId}`,
+    );
+    await fetchPdf();
+  }
+  await Sharing.shareAsync(uri, {
+    mimeType: "application/pdf",
+    UTI: "com.adobe.pdf",
+  });
 }
 
 /** Local media GET returns bytes, not JSON metadata. Use the stable
@@ -339,7 +390,10 @@ export async function shareStoredDocument(mediaId: string): Promise<void> {
   const download = await FileSystem.downloadAsync(
     `${runtimeConfig().apiBaseUrl}/api/v1/media/${encodeURIComponent(mediaId)}/download`,
     cacheBase,
-    { headers: await authHeaders() },
+    {
+      headers: await authHeaders(),
+      sessionType: FileSystem.FileSystemSessionType.FOREGROUND,
+    },
   );
   if (download.status >= 400)
     throw new Error(`Original document could not load (${download.status}).`);

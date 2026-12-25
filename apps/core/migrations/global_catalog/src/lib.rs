@@ -32,6 +32,8 @@ mod m20261225_000033_ai_record_keys;
 mod m20261225_000034_relay_call_records;
 mod m20261225_000035_moderation;
 mod m20261225_000036_ai_blocks;
+mod m20261225_000038_workspace_access;
+mod m20261225_000039_workspace_access_log;
 
 use m20260824_000001_create_global_catalog::Migration as M20260824_000001;
 
@@ -71,6 +73,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_000034_relay_call_records::Migration),
             Box::new(m20261225_000035_moderation::Migration),
             Box::new(m20261225_000036_ai_blocks::Migration),
+            Box::new(m20261225_000038_workspace_access::Migration),
+            Box::new(m20261225_000039_workspace_access_log::Migration),
         ]
     }
 }

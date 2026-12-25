@@ -1,8 +1,14 @@
-//! A fresh idempotency key for each confirmed attempt of a command that is not
-//! keyed by its content (undo, "Looks right", marking notifications seen, a
-//! decision on a Needs-you row): a receipt is refused to anyone but the person
-//! who made it, and a retry after a refusal is a new attempt, so a content key
-//! would be shared where it must not be.
+//! Idempotency keys. The server records a command once per key and repeats its
+//! answer, a refusal included, to anyone who sends that key again. So:
+//!
+//! - An entry (an expense, a journal, a receipt, a contact) has a key of its own,
+//!   held by the open form or the kept draft until the server answers. Two equal
+//!   entries are two entries; a key made from the content would drop the second.
+//! - A decision on one record (approve, issue, close) keeps its key only while
+//!   its outcome is unknown, so what was refused once can be tried again.
+
+import { useRef, useState } from "react";
+import { ApiError } from "@finops/api-client";
 
 /** RFC4122 v4 uuid without `crypto.randomUUID` (not guaranteed on Hermes). */
 export function uuid(): string {
@@ -17,4 +23,78 @@ export function uuid(): string {
 /** `prefix-<uuid>`: one per confirmed attempt. */
 export function attemptKey(prefix: string): string {
   return `${prefix}-${uuid()}`;
+}
+
+/** A recorded "no": nothing was written, and this key will only repeat it. */
+export class Refused extends Error {}
+
+/** The server has answered. A lost answer is not one: the same key must go
+ * again, or the entry could be recorded twice. */
+export function answered(error: unknown): boolean {
+  if (error instanceof Refused) return true;
+  if (!(error instanceof ApiError)) return false;
+  // 501 is a feature that is not set up here: a definite no, not a failure.
+  return (error.status >= 400 && error.status < 500) || error.status === 501;
+}
+
+/** A lost try had been recorded after all, and the form has changed since. */
+export const CHANGED_AFTER_RECORDING =
+  "Your first try was recorded, as it was then. Check it before saving this one.";
+
+export const changedAfterRecording = (error: unknown): boolean =>
+  error instanceof Error && error.message.includes("payload_digest_mismatch");
+
+export interface EntryKey {
+  /** This entry's key, whatever is in the form by now. If a lost try was
+   * recorded after all, the server refuses changed content under its key rather
+   * than recording a second entry. `scope` tells apart several commands. */
+  key: (scope?: string) => string;
+  /** Call with nothing when it is recorded, with the error when it is not. */
+  settle: (error?: unknown, scope?: string) => void;
+  /** The key of a try with no answer yet, to keep with a draft. */
+  held: () => string | null;
+  /** Goes on with a draft's try. */
+  adopt: (key: string | null) => void;
+}
+
+export function useEntryKey(prefix: string): EntryKey {
+  const keys = useRef(new Map<string, string>());
+  const [entry] = useState<EntryKey>(() => ({
+    key: (scope = "") => {
+      const key = keys.current.get(scope) ?? attemptKey(prefix);
+      keys.current.set(scope, key);
+      return key;
+    },
+    settle: (error, scope = "") => {
+      if (error === undefined || answered(error)) keys.current.delete(scope);
+    },
+    held: () => keys.current.get("") ?? null,
+    adopt: (key) => {
+      if (key) keys.current.set("", key);
+      else keys.current.delete("");
+    },
+  }));
+  return entry;
+}
+
+const waiting = new Map<string, string>();
+
+/** Sends a decision on one record, with the key of its last try when that try
+ * got no answer and a new one otherwise. `about` names the record and version. */
+export async function decide<T>(
+  prefix: string,
+  about: unknown,
+  send: (key: string) => Promise<T>,
+): Promise<T> {
+  const id = JSON.stringify([prefix, about]);
+  const key = waiting.get(id) ?? attemptKey(prefix);
+  waiting.set(id, key);
+  try {
+    const result = await send(key);
+    waiting.delete(id);
+    return result;
+  } catch (error) {
+    if (answered(error)) waiting.delete(id);
+    throw error;
+  }
 }

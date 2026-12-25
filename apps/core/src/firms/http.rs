@@ -41,6 +41,10 @@ pub fn router() -> Router<AppState> {
             "/api/v2/firm/firms/{firm}/clients/{tenant}/assignments/{user}",
             put(assign).delete(unassign),
         )
+        .route(
+            "/api/v2/firm/firms/{firm}/clients/{tenant}/roles",
+            get(list_custom_roles),
+        )
         .route("/api/v2/firm/firms/{firm}/inbox", get(inbox))
         .route("/api/v2/firm/firms/{firm}/members", get(list_members))
         .route(
@@ -254,14 +258,44 @@ struct Role {
     role: String,
 }
 
+/// One of the two: a built-in role, or a role the client's workspace defined.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Assignment {
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default)]
+    custom_role_id: Option<Uuid>,
+}
+
 async fn assign(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path((firm, tenant, user)): Path<(Uuid, Uuid, Uuid)>,
-    Json(body): Json<Role>,
+    Json(body): Json<Assignment>,
 ) -> Response {
     let (me, _, registry) = caller!(state, headers);
-    done(super::assign(&registry, me, firm, tenant, user, &body.role).await)
+    done(match (body.role, body.custom_role_id) {
+        (Some(role), None) => super::assign(&registry, me, firm, tenant, user, &role).await,
+        (None, Some(id)) => super::assign_custom(&registry, me, firm, tenant, user, id).await,
+        _ => Err(super::FirmError::Invalid(
+            "give either role or custom_role_id",
+        )),
+    })
+}
+
+async fn list_custom_roles(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((firm, tenant)): Path<(Uuid, Uuid)>,
+) -> Response {
+    let (me, _, registry) = caller!(state, headers);
+    answer(
+        StatusCode::OK,
+        super::custom_roles(&registry, me, firm, tenant)
+            .await
+            .map(|roles| json!({ "roles": roles })),
+    )
 }
 
 async fn unassign(

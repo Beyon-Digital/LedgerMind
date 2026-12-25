@@ -44,7 +44,10 @@ export function PaymentSettledScreen(): React.JSX.Element {
     enabled: !!intentId,
     staleTime: stale.feed,
   });
-  const resolvedPaymentId = paymentId ?? (intentQ.data?.payment_id as string | null | undefined) ?? null;
+  const resolvedPaymentId =
+    paymentId ??
+    (intentQ.data?.payment_id as string | null | undefined) ??
+    null;
   const paymentQ = useQuery({
     queryKey: workspaceKeys.paymentRecord(resolvedPaymentId ?? "none", tenant),
     queryFn: ({ signal }) => getPaymentRecord(resolvedPaymentId!, { signal }),

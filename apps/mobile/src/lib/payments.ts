@@ -3,14 +3,13 @@
 //! recon session/match lane.
 //!
 //! Same contract as `apps/web/src/features/payments/paymentsLib.ts`:
-//! commands post `{idempotency_key, payload}` with a content-derived key and
+//! commands post `{idempotency_key, payload}` with an entry's or a decision's key and
 //! `commandWithRecovery` (transport failure → same-key retry → outcome
 //! resolution; NEVER a fresh payment because a response disappeared). Money
 //! stays a Monetary_String everywhere.
 
 import {
   ApiError,
-  commandIdempotencyKey,
   financeV2Api,
   requestJson,
   unwrapV2Read,
@@ -22,6 +21,12 @@ import {
 
 import { recoveryRoute } from "./settings";
 import { activeTenantId } from "./workspace";
+import {
+  decide,
+  CHANGED_AFTER_RECORDING,
+  changedAfterRecording,
+} from "./attempt-key";
+import { recorded } from "./finance";
 
 // ---------------------------------------------------------------------------
 // Wire row types
@@ -308,7 +313,7 @@ export function listSettlementAllocations(
 }
 
 // ---------------------------------------------------------------------------
-// Commands — content-derived key + commandWithRecovery, never optimistic.
+// Commands — commandWithRecovery, never optimistic, a refusal never a success.
 // ---------------------------------------------------------------------------
 
 export interface CommandOutcome {
@@ -322,36 +327,50 @@ export async function runV2Command(
   payload: JsonRecord,
   opts: {
     bookId?: string | null;
+    /** An entry's own key (a payment being prepared). A decision on one record
+     * goes without: see `attempt-key`. */
+    entry?: string;
     /** Opens the recovery screen a closed period or an unknown outcome has. */
     recovery?: { back: string; open: (route: string) => void };
   } & CallOptions = {},
 ): Promise<CommandOutcome> {
-  const { bookId, recovery, ...call } = opts;
-  const key = commandIdempotencyKey(
-    `${operation}:${activeTenantId() ?? "default"}`,
-    payload,
-  );
-  let res: Awaited<ReturnType<typeof financeV2Api.commandWithRecovery>>;
-  try {
-    res = await financeV2Api.commandWithRecovery(operation, payload, key, {
-      ...call,
-      headers: bookId ? { "x-book-id": bookId, ...call.headers } : call.headers,
-    });
-  } catch (error) {
-    const route = recoveryRoute(error, {
-      operation,
-      idempotencyKey: key,
-      back: recovery?.back,
-    });
-    if (route) recovery?.open(route);
-    throw error;
-  }
-  const result =
-    (res as { result?: JsonRecord }).result ?? (res as unknown as JsonRecord);
-  return { receipt: res as unknown as CommandReceipt, result };
+  const { bookId, recovery, entry, ...call } = opts;
+  const send = async (key: string): Promise<CommandOutcome> => {
+    try {
+      const answer = await financeV2Api.commandWithRecovery(
+        operation,
+        payload,
+        key,
+        {
+          ...call,
+          headers: bookId
+            ? { "x-book-id": bookId, ...call.headers }
+            : call.headers,
+        },
+      );
+      const { receipt } = recorded(answer);
+      return {
+        receipt: receipt as unknown as CommandReceipt,
+        result: (receipt.result ?? {}) as JsonRecord,
+        recovered: answer.recovered,
+      };
+    } catch (error) {
+      const route = recoveryRoute(error, {
+        operation,
+        idempotencyKey: key,
+        back: recovery?.back,
+      });
+      if (route) recovery?.open(route);
+      throw error;
+    }
+  };
+  return entry
+    ? send(entry)
+    : decide(operation, [activeTenantId(), payload], send);
 }
 
 export function commandErrorText(error: unknown): string {
+  if (changedAfterRecording(error)) return CHANGED_AFTER_RECORDING;
   if (error instanceof ApiError) return error.message;
   if (error instanceof Error) return error.message;
   return "The command did not go through.";

@@ -45,6 +45,7 @@ import {
   partyName,
 } from "./shared";
 import { formatMoney } from "@finops/api-client";
+import { useEntryKey } from "../../lib/attempt-key";
 
 export function ReceiptScreen(): React.JSX.Element {
   const params = useLocalSearchParams<{ openItemId?: string }>();
@@ -104,24 +105,32 @@ export function ReceiptScreen(): React.JSX.Element {
       setAmount((current) => current || selectedItem.open_amount);
   }, [selectedItem]);
 
+  const entry = useEntryKey("payments.receipt");
   const record = useMutation({
     mutationFn: () =>
-      recordReceipt(tenant, {
-        source_ref: sourceRef.trim(),
-        amount: amount.trim(),
-        currency: selectedItem?.currency ?? "",
-        party_id: selectedItem?.party_id ?? "",
-        book_id: selectedItem?.book_id ?? bookId ?? "",
-        funding_account_id: fundingAccountId,
-        accounting_date: accountingDate,
-        targets: [
-          {
-            open_item_id: selectedItem?.open_item_id ?? "",
-            amount: amount.trim(),
-          },
-        ],
-      }),
-    onSuccess: () => void invalidateMoneyInWrites(queryClient, tenant),
+      recordReceipt(
+        {
+          source_ref: sourceRef.trim(),
+          amount: amount.trim(),
+          currency: selectedItem?.currency ?? "",
+          party_id: selectedItem?.party_id ?? "",
+          book_id: selectedItem?.book_id ?? bookId ?? "",
+          funding_account_id: fundingAccountId,
+          accounting_date: accountingDate,
+          targets: [
+            {
+              open_item_id: selectedItem?.open_item_id ?? "",
+              amount: amount.trim(),
+            },
+          ],
+        },
+        entry.key(),
+      ),
+    onSuccess: () => {
+      entry.settle();
+      void invalidateMoneyInWrites(queryClient, tenant);
+    },
+    onError: (reason) => entry.settle(reason),
   });
 
   const submit = async () => {
@@ -146,7 +155,7 @@ export function ReceiptScreen(): React.JSX.Element {
       const settlementId = receiptResultField(result, "settlement_id");
       if (settlementId) {
         // The recorded-receipt page is the confirmation.
-        router.push(`/money/receipts/${settlementId}` as never);
+        router.replace(`/money/receipts/${settlementId}` as never);
       } else {
         haptic.success();
         toast.success("Receipt recorded");

@@ -23,11 +23,12 @@ import {
   TextField,
   useTheme,
 } from "@finops/ui-native";
-import { commandIdempotencyKey, financeV2Api } from "@finops/api-client";
+import { financeV2Api } from "@finops/api-client";
 
 import { onAuthChange, readAccessToken } from "../lib/auth";
 import { selectWorkspace } from "../lib/workspace";
 import { LogoMark } from "../components/shell";
+import { decide } from "../lib/attempt-key";
 
 const MONTHS = [
   "January",
@@ -139,9 +140,8 @@ export default function OnboardingScreen(): React.JSX.Element {
         accounting_timezone:
           Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
       };
-      const op = await financeV2Api.provisionCompany(
-        payload,
-        commandIdempotencyKey("meta.provision_company", payload),
+      const op = await decide("meta.provision_company", payload, (key) =>
+        financeV2Api.provisionCompany(payload, key),
       );
       setOperationId(op.id);
       if (op.state === "ACTIVE") {

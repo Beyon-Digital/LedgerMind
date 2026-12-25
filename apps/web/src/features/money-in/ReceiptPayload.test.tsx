@@ -7,7 +7,17 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { resetClientEnvironment } from "@finops/api-client";
 
 import { clearWorkspace } from "../../lib/active-workspace";
-import { data, done, mount, page, receipt, serve, type Call, TENANT } from "../lists/testTransport";
+import {
+  data,
+  done,
+  json,
+  mount,
+  page,
+  receipt,
+  serve,
+  type Call,
+  TENANT,
+} from "../lists/testTransport";
 import { ReceiptPage } from "./ReceiptPage";
 
 type User = ReturnType<typeof userEvent.setup>;
@@ -96,10 +106,10 @@ describe("what Receive payment sends", () => {
     await setDate(user, "2026-12-20");
     await user.click(screen.getByRole("button", { name: "Receive payment" }));
     await waitFor(() => expect(window.location.pathname).toBe("/app/money/receipts/s1"));
-    expect(server.commands("payments.receipt.record").map((c) => JSON.stringify(c.body)))
+    expect(server.commands("payments.receipt.record").map((c) => JSON.stringify(c.body!.payload)))
       .toMatchInlineSnapshot(`
       [
-        "{"idempotency_key":"payments.receipt.record:layout-tenant-be024b97aa5814beb4822cc2bd81394a7f5668675597ed05713821233904b4a0","payload":{"source_ref":"NEFT 22","amount":"99999999999999999999.1234","currency":"INR","party_id":"c1","book_id":"book-2","funding_account_id":"a1","accounting_date":"2026-12-20","channel":"MANUAL","evidence_id":null,"provider_source":null,"beneficiary_id":null,"targets":[{"open_item_id":"oi-1","amount":"99999999999999999999.1234"}]}}",
+        "{"source_ref":"NEFT 22","amount":"99999999999999999999.1234","currency":"INR","party_id":"c1","book_id":"book-2","funding_account_id":"a1","accounting_date":"2026-12-20","channel":"MANUAL","evidence_id":null,"provider_source":null,"beneficiary_id":null,"targets":[{"open_item_id":"oi-1","amount":"99999999999999999999.1234"}]}",
       ]
     `);
   });
@@ -119,10 +129,10 @@ describe("what Receive payment sends", () => {
     await setDate(user, "2026-12-21");
     await user.click(screen.getByRole("button", { name: "Receive payment" }));
     await waitFor(() => expect(window.location.pathname).toBe("/app/money/receipts/s1"));
-    expect(server.commands("payments.receipt.record").map((c) => JSON.stringify(c.body)))
+    expect(server.commands("payments.receipt.record").map((c) => JSON.stringify(c.body!.payload)))
       .toMatchInlineSnapshot(`
       [
-        "{"idempotency_key":"payments.receipt.record:layout-tenant-0768be81d3cbc28b321d96cd08655eba07b551f1e5bdbb062d664faed2ba2be0","payload":{"source_ref":"R-2","amount":"100.5","currency":"USD","party_id":"c1","book_id":"book-2","funding_account_id":"a1","accounting_date":"2026-12-21","channel":"MANUAL","evidence_id":null,"provider_source":null,"beneficiary_id":null,"targets":[{"open_item_id":"oi-2","amount":"100.5"}]}}",
+        "{"source_ref":"R-2","amount":"100.5","currency":"USD","party_id":"c1","book_id":"book-2","funding_account_id":"a1","accounting_date":"2026-12-21","channel":"MANUAL","evidence_id":null,"provider_source":null,"beneficiary_id":null,"targets":[{"open_item_id":"oi-2","amount":"100.5"}]}",
       ]
     `);
   });
@@ -140,5 +150,39 @@ describe("what Receive payment sends", () => {
     await user.click(screen.getByRole("button", { name: "Receive payment" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("The period is closed.");
     expect(window.location.pathname).toBe("/app/money/receipts/new");
+  });
+
+  async function receive(user: User) {
+    await user.type(await screen.findByLabelText(/^Reference/), "R-9");
+    await chooseAccount(user);
+    await user.click(screen.getByRole("button", { name: "Receive payment" }));
+  }
+  const keyOf = (call: Call) => call.body!.idempotency_key;
+
+  it("records two equal payments as two, and one sent again after a lost answer as one", async () => {
+    let lost = true;
+    const server = world((call) =>
+      call.name === "payments.receipt.record" && lost
+        ? json({ error: { message: "gateway" } }, 502)
+        : undefined,
+    );
+    const user = userEvent.setup();
+    mount(<ReceiptPage tenant={TENANT} openItemId="oi-1" />);
+    await receive(user);
+    await screen.findByRole("alert");
+    lost = false;
+    await user.click(screen.getByRole("button", { name: "Receive payment" }));
+    await waitFor(() => expect(window.location.pathname).toBe("/app/money/receipts/s1"));
+    const first = server.commands("payments.receipt.record");
+    expect(new Set(first.map(keyOf)).size).toBe(1);
+
+    cleanup();
+    window.history.replaceState({}, "", "/app/money/receipts/new");
+    mount(<ReceiptPage tenant={TENANT} openItemId="oi-1" />);
+    await receive(user);
+    await waitFor(() => expect(window.location.pathname).toBe("/app/money/receipts/s1"));
+    const again = server.commands("payments.receipt.record").at(-1)!;
+    expect(again.body!.payload).toEqual(first[0]!.body!.payload);
+    expect(keyOf(again)).not.toBe(keyOf(first[0]!));
   });
 });

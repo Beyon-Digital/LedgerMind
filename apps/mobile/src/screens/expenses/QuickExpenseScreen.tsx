@@ -22,19 +22,14 @@ import {
 import { useDocumentSource } from "../../components/document-source";
 import { SearchPicker } from "../../components/search-picker";
 import { ScreenShell } from "../../components/shell";
-import { attemptKey } from "../../lib/attempt-key";
+import { useEntryKey } from "../../lib/attempt-key";
 import { unreachable, type ExpenseDraft } from "../../lib/device-drafts";
 import { uploadDocument, type PickedDocument } from "../../lib/documents";
 import { usePrimaryBook } from "../../lib/finance";
 import { registerEvidence } from "../../lib/money-out";
 import { accountOptions, useChart, usePartyOptions } from "../../lib/pickers";
 import { invalidateLedgerWrites, workspaceKeys } from "../../lib/query";
-import {
-  CommandRefused,
-  MEMO_MAX,
-  recordExpense,
-  type ExpenseInput,
-} from "../../lib/standard";
+import { MEMO_MAX, recordExpense, type ExpenseInput } from "../../lib/standard";
 import { useBankSummaries } from "../../lib/standard-hooks";
 import { useActiveTenant } from "../../lib/ui-hooks";
 import { RefusalNotice } from "../banking/RefusalNotice";
@@ -101,7 +96,8 @@ export function QuickExpenseScreen(): React.JSX.Element {
   const [memo, setMemo] = useState("");
   const [receiptName, setReceiptName] = useState("");
   const receipt = useRef<Receipt | null>(null);
-  const attempt = useRef<{ payload: string; key: string } | null>(null);
+  // Two equal expenses are two expenses: the key belongs to this one.
+  const entry = useEntryKey("purchases.expense.record");
 
   // No book balance means another currency or no ledger account: the server
   // would refuse an expense from it, so it is not offered.
@@ -140,10 +136,11 @@ export function QuickExpenseScreen(): React.JSX.Element {
     attempt: null,
   };
   const keep = async () => {
+    const held = entry.held();
     const kept = await phone.keep({
       ...typed,
       receipt: receipt.current,
-      attempt: attempt.current,
+      attempt: held ? { key: held } : null,
     });
     if (!kept) return;
     if (router.canGoBack()) router.back();
@@ -158,7 +155,7 @@ export function QuickExpenseScreen(): React.JSX.Element {
     setMemo(draft.memo);
     receipt.current = draft.receipt;
     setReceiptName(draft.receipt?.file.name ?? "");
-    attempt.current = draft.attempt;
+    entry.adopt(draft.attempt?.key ?? null);
   };
 
   const save = useMutation({
@@ -183,17 +180,10 @@ export function QuickExpenseScreen(): React.JSX.Element {
         ).slice(0, MEMO_MAX),
         evidence_id: evidenceId,
       };
-      // Two equal expenses are two expenses: the key belongs to this attempt.
-      const payload = JSON.stringify(input);
-      if (attempt.current?.payload !== payload)
-        attempt.current = {
-          payload,
-          key: attemptKey("purchases.expense.record"),
-        };
-      return recordExpense(input, attempt.current.key);
+      return recordExpense(input, entry.key());
     },
     onSuccess: async () => {
-      attempt.current = null;
+      entry.settle();
       await phone.sent();
       await Promise.all([
         client.invalidateQueries({ queryKey: workspaceKeys.banking(tenant) }),
@@ -202,9 +192,7 @@ export function QuickExpenseScreen(): React.JSX.Element {
       if (router.canGoBack()) router.back();
       else router.replace("/home" as never);
     },
-    onError: (error) => {
-      if (error instanceof CommandRefused) attempt.current = null;
-    },
+    onError: (error) => entry.settle(error),
   });
 
   const source = useDocumentSource("Receipt");

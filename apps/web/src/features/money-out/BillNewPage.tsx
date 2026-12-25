@@ -26,6 +26,7 @@ import {
   type PickerItem,
 } from "@finops/ui/primitives";
 
+import { useAttempt } from "../../lib/attempt";
 import { usePrimaryBook } from "../../lib/finance";
 import { getCapabilityScope, getPreferences } from "../../lib/preferences";
 import { invalidateMoneyInWrites, stale, workspaceKeys } from "../../lib/query";
@@ -202,8 +203,10 @@ export function BillNewPage(): React.JSX.Element {
   const [draftId, setDraftId] = useState<string | null>(null);
   /** The saved draft's tax is shown for choosing after the tax rules refused to register it. */
   const [taxPanel, setTaxPanel] = useState(false);
-  const draftEpoch = useRef(0);
-  const registerEpoch = useRef(0);
+  // This opening of the form's own keys: two bills with the same details are two
+  // bills, and a retry after a lost answer is one.
+  const drafts = useAttempt("bill.manual.draft");
+  const registers = useAttempt("bill.manual.register");
   const approveAttempts = useRef(0);
   /** Whether the person asked for approval too, so a retry carries on. */
   const approving = useRef(false);
@@ -305,15 +308,13 @@ export function BillNewPage(): React.JSX.Element {
   const register = async (headerId: string): Promise<void> => {
     let result;
     try {
-      result = await registerManualBill(
-        {
-          headerId,
-          vendorReference,
-          invoiceDate,
-          beneficiaryId: payee?.id ?? null,
-        },
-        registerEpoch.current,
-      );
+      const input = {
+        headerId,
+        vendorReference,
+        invoiceDate,
+        beneficiaryId: payee?.id ?? null,
+      };
+      result = await registers.hold(input, (key) => registerManualBill(input, key));
     } catch (reason) {
       // Unknown outcome: keep the key so a retry replays it.
       setNotice({
@@ -323,7 +324,6 @@ export function BillNewPage(): React.JSX.Element {
       return;
     }
     if (!succeeded(result)) {
-      registerEpoch.current += 1;
       // A refusal of the tax rules says which line needs what, and the draft's
       // tax can be chosen right here before trying again.
       const refusal = describeTaxRefusal(failureMessage(result), { action: "register" });
@@ -398,7 +398,7 @@ export function BillNewPage(): React.JSX.Element {
       if (!headerId) {
         let drafted;
         try {
-          drafted = await draftManualBill(values, bookId, draftEpoch.current);
+          drafted = await drafts.hold(values, (key) => draftManualBill(values, bookId, key));
         } catch (reason) {
           setNotice({
             kind: "draft-failed",
@@ -407,7 +407,6 @@ export function BillNewPage(): React.JSX.Element {
           return;
         }
         if (!succeeded(drafted)) {
-          draftEpoch.current += 1;
           setNotice({
             kind: "draft-failed",
             message: `Nothing was saved. ${failureMessage(drafted)}`,

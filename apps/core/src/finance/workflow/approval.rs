@@ -22,7 +22,10 @@
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use uuid::Uuid;
 
-use crate::finance::authorization::{roles::capability, Principal, ResolvedExecutionContext};
+use crate::finance::authorization::{
+    roles::{self as access, capability},
+    Principal, ResolvedExecutionContext,
+};
 use crate::finance::commands::Invocation;
 use crate::finance::evidence::types as ev;
 use crate::finance::evidence::{links, objects};
@@ -910,7 +913,8 @@ pub struct EntityMember {
     pub membership_id: Uuid,
     /// `None` for service-principal memberships.
     pub user_id: Option<Uuid>,
-    pub role: String,
+    /// The built-in role, or the role the workspace defined.
+    pub access: access::Source,
     pub granted_scopes: Vec<String>,
 }
 
@@ -937,12 +941,10 @@ pub fn eligible_user_ids(spec: &serde_json::Value, members: &[EntityMember]) -> 
                 .get("capability")
                 .and_then(|c| c.as_str())
                 .map(|cap| {
-                    crate::finance::authorization::roles::capabilities_for(
-                        &m.role,
-                        &m.granted_scopes,
-                    )
-                    .iter()
-                    .any(|c| c == cap)
+                    m.access
+                        .capabilities(&m.granted_scopes)
+                        .iter()
+                        .any(|c| c == cap)
                 })
                 .unwrap_or(false),
             "any_member" => true,
@@ -964,13 +966,17 @@ pub async fn load_entity_members(
 ) -> Result<Vec<EntityMember>, WorkflowError> {
     let rows = catalog
         .query_all(stmt(
-            "SELECT m.id::text AS membership_id, m.user_id::text AS user_id, \
-                    m.role::text AS role, m.granted_scopes AS granted_scopes \
-             FROM global_catalog.entity_memberships m \
-             WHERE m.entity_id = $1::uuid AND m.status = 'ACTIVE' \
-               AND (m.user_id IS NULL OR COALESCE( \
-                    (SELECT u.is_active FROM global_catalog.users u WHERE u.id = m.user_id), \
-                    TRUE))",
+            &format!(
+                "SELECT m.id::text AS membership_id, m.user_id::text AS user_id, \
+                        m.granted_scopes AS granted_scopes, {} \
+                 FROM global_catalog.entity_memberships m {} \
+                 WHERE m.entity_id = $1::uuid AND m.status = 'ACTIVE' \
+                   AND (m.user_id IS NULL OR COALESCE( \
+                        (SELECT u.is_active FROM global_catalog.users u WHERE u.id = m.user_id), \
+                        TRUE))",
+                access::SOURCE_COLUMNS,
+                access::SOURCE_JOINS,
+            ),
             vec![entity_id.to_string().into()],
         ))
         .await
@@ -980,7 +986,7 @@ pub async fn load_entity_members(
             Ok(EntityMember {
                 membership_id: req_uuid(opt_str(row, "membership_id")?, "membership_id")?,
                 user_id: opt_uuid(opt_str(row, "user_id")?, "user_id")?,
-                role: req_str(row, "role")?,
+                access: access::Source::from_row(row).map_err(WorkflowError::storage)?,
                 granted_scopes: row
                     .try_get::<Vec<String>>("", "granted_scopes")
                     .map_err(WorkflowError::storage)?,
@@ -1518,7 +1524,7 @@ mod sod_tests {
         EntityMember {
             membership_id: id(n),
             user_id: user.map(id),
-            role: role.to_string(),
+            access: access::Source::BuiltIn(role.to_string()),
             granted_scopes: scopes.iter().map(|s| s.to_string()).collect(),
         }
     }

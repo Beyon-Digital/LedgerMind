@@ -127,6 +127,13 @@ toolchain:
   model call in `ai_records::attributed`: a call that names nobody is refused.
   Relayed calls are recorded too, under the account. Runbook:
   `docs/finance-os/operations/ai-records.md`.
+  Enterprise controls (`src/enterprise/`, `/api/v2/workspace/*`): custom roles,
+  duty conflicts, exports, API keys, webhooks. Capabilities are decided in
+  `finance/authorization/resolve.rs` only; check `ctx.has_capability`, never a
+  role name, and use `ctx.is_owner()` where only the owner may act.
+  `wire::resolve` refuses API keys; only commands and reads accept them. A new
+  secret column in a workspace table goes in `enterprise::exports::SECRET_COLUMNS`.
+  Runbook: `docs/finance-os/operations/enterprise-controls.md`.
   Optional live web tools (`web_search`, `web_fetch`, `exchange_rate`; on by
   default): `COPILOT_WEB_TOOLS=off` removes all three from every run.
   `WEB_SEARCH_PROVIDER` (`brave`|`duckduckgo`) and `BRAVE_SEARCH_API_KEY`

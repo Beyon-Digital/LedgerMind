@@ -1,6 +1,8 @@
 //! Plain words for what can refuse a one-step bank or expense entry, and the
 //! way forward where there is one.
 
+import { Refused } from "../../lib/attempt";
+
 const RULES: ReadonlyArray<[RegExp, string]> = [
   [
     /RATE_REQUIRED|foreign_currency/,
@@ -20,6 +22,12 @@ const RULES: ReadonlyArray<[RegExp, string]> = [
   [/tax_code_changes_total/, "That tax code changes the total. Choose another."],
   [/account_is_the_bank_account/, "Choose an account other than the bank account."],
   [/PERIOD_CLOSED|period_closed/, "That period is closed."],
+  [
+    /confirms_payment_run/,
+    "This looks like a payment from a file you exported. Reload the list and confirm it.",
+  ],
+  [/payment_not_in_file/, "That payment is already paid, returned or no longer in a file."],
+  [/payment_amount_differs/, "The amount differs from the payment in the file."],
   // Bank rules (`.kiro/specs/bank-rules/`).
   [/rule_name_taken/, "Another rule has this name."],
   [/rule_name_(required|invalid)/, "Enter a name of up to 120 characters."],
@@ -52,7 +60,7 @@ const RULES: ReadonlyArray<[RegExp, string]> = [
 export const refusalWords = (text: string, fallback = text): string =>
   RULES.find(([pattern]) => pattern.test(text))?.[1] ?? fallback;
 
-export class EntryRefused extends Error {
+export class EntryRefused extends Refused {
   /** The entry that already records this payment. */
   readonly journalId: string | null;
   /** It has to go through the bill flow instead. */

@@ -68,6 +68,7 @@ import {
 import { LineTaxCard } from "../money/LineTaxCard";
 import { taxView, type LineTaxRow } from "../money/lineTaxView";
 import { confirm, Field, Loading } from "./shared";
+import { uuid } from "../../lib/attempt-key";
 
 const BILLABLE: PoLifecycle[] = ["PARTIALLY_RECEIVED", "RECEIVED", "CLOSED"];
 
@@ -151,9 +152,11 @@ function AddVendorSheet({
   const client = useQueryClient();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [opening] = useState(uuid);
   const epoch = useRef(0);
   const save = useMutation({
-    mutationFn: () => createVendor({ name, email }, epoch.current),
+    mutationFn: () =>
+      createVendor({ name, email }, `${opening}:${epoch.current}`),
     onSuccess: async (partyId) => {
       await client.invalidateQueries({
         queryKey: workspaceKeys.contacts(tenant),
@@ -280,6 +283,8 @@ export function BillNewScreen(): React.JSX.Element {
   const [showTax, setShowTax] = useState(false);
   /** The registered bill: the form then only waits on approval. */
   const [savedBill, setSavedBill] = useState<string | null>(null);
+  // Two equal bills are two bills: every key is this form's own.
+  const [opening] = useState(uuid);
   const draftEpoch = useRef(0);
   const registerEpoch = useRef(0);
   const approveAttempts = useRef(0);
@@ -432,7 +437,7 @@ export function BillNewScreen(): React.JSX.Element {
           invoiceDate,
           beneficiaryId: payeeId || null,
         },
-        registerEpoch.current,
+        `${opening}:${registerEpoch.current}`,
       );
     } catch (error) {
       // Unknown outcome: the key stays, so a retry replays it.
@@ -503,7 +508,11 @@ export function BillNewScreen(): React.JSX.Element {
       }
       let headerId = draftId;
       if (!headerId) {
-        const drafted = await draftManualBill(form, bookId, draftEpoch.current);
+        const drafted = await draftManualBill(
+          form,
+          bookId,
+          `${opening}:${draftEpoch.current}`,
+        );
         if (!receiptSucceeded(drafted)) {
           draftEpoch.current += 1;
           setFailure({

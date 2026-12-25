@@ -574,3 +574,36 @@ export const duplicateReasons = (reasons: PartyDuplicate["reasons"]): string =>
     .filter((r) => reasons.includes(r))
     .map((r) => MATCHED[r])
     .join(", ");
+
+/** A new customer or vendor. `key` belongs to this entry: two people can share
+ * a name. */
+export const createContact = (
+  spec: {
+    kind: string;
+    name: string;
+    email?: string | null;
+    phone?: string | null;
+    notes?: string;
+  },
+  key: string,
+) =>
+  run(
+    "commercial.party.create",
+    {
+      display_name: spec.name,
+      party_kind: "ORGANIZATION",
+      notes: spec.notes ?? "",
+      roles: [spec.kind],
+      addresses: [],
+      channels: [
+        ["email", "EMAIL", spec.email] as const,
+        ["phone", "PHONE", spec.phone] as const,
+      ].flatMap(([channel_key, channel, channel_value]) =>
+        channel_value
+          ? [{ channel_key, channel, channel_value, is_primary: true }]
+          : [],
+      ),
+      tax_identities: [],
+    },
+    key,
+  );

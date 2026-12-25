@@ -2,7 +2,7 @@
 //! contact and a memo, read one line saying what will be posted, and confirm.
 //! The server posts the entry and matches the line at most once.
 
-import React, { useRef, useState } from "react";
+import React, { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { formatAmount } from "@finops/api-client";
 import {
@@ -16,12 +16,11 @@ import {
 
 import { SearchPicker } from "../../components/search-picker";
 import { Sheet } from "../../components/sheet";
-import { attemptKey } from "../../lib/attempt-key";
+import { useEntryKey } from "../../lib/attempt-key";
 import { accountOptions, useChart, usePartyOptions } from "../../lib/pickers";
 import { invalidateLedgerWrites, workspaceKeys } from "../../lib/query";
 import {
   categorizeLine,
-  CommandRefused,
   MEMO_MAX,
   oneStepRefusal,
   type CategorizeInput,
@@ -61,7 +60,7 @@ export function CategorizeSheet({
     (line.description ?? lineTitle(line)).slice(0, MEMO_MAX),
   );
   const [confirming, setConfirming] = useState(false);
-  const attempt = useRef<{ payload: string; key: string } | null>(null);
+  const entry = useEntryKey("banking.line.categorize");
 
   const accounts = accountOptions(
     chart.data ?? [],
@@ -82,14 +81,7 @@ export function CategorizeSheet({
         memo: memo.trim() || lineTitle(line).slice(0, MEMO_MAX),
         ...(separate ? { confirm_separate_entry: true } : {}),
       };
-      // The same entry retried replays its receipt; a changed one is new.
-      const payload = JSON.stringify(input);
-      if (attempt.current?.payload !== payload)
-        attempt.current = {
-          payload,
-          key: attemptKey("banking.line.categorize"),
-        };
-      return categorizeLine(input, attempt.current.key);
+      return categorizeLine(input, entry.key());
     },
     onSuccess: async () => {
       await Promise.all([
@@ -99,7 +91,7 @@ export function CategorizeSheet({
       onClose();
     },
     onError: (error) => {
-      if (error instanceof CommandRefused) attempt.current = null;
+      entry.settle(error);
       // The queue was behind the books: read it again so the line offers Match.
       if (oneStepRefusal(error) === "recorded")
         void client.invalidateQueries({

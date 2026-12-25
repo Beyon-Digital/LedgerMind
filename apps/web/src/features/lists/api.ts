@@ -1,7 +1,7 @@
 //! The standard-layout reads (`.kiro/specs/standard-layout`, API contract
 //! B1, B2, B5 to B9). Money arrives as exact text and stays text.
 
-import type { CallOptions } from "@finops/api-client";
+import type { CallOptions, PaymentSuggestion } from "@finops/api-client";
 
 import { workspaceKeys } from "../../lib/query";
 import type { RuleSuggestion } from "../banking/rules/api";
@@ -55,6 +55,8 @@ export interface ReviewLine {
   } | null;
   /** The bank rule that would categorise it (`.kiro/specs/bank-rules/`). */
   rule_suggestion?: RuleSuggestion | null;
+  /** Exported payments it could be, best first. */
+  payment_suggestions?: PaymentSuggestion[];
 }
 
 export function reviewQueue(

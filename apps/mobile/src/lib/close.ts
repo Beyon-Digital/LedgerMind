@@ -19,6 +19,7 @@ import {
   type JsonValue,
   type UuidString,
 } from "@finops/api-client";
+import { decide } from "./attempt-key";
 
 // ---------------------------------------------------------------------------
 // Wire shapes (decoded defensively — reads return JsonRecord rows)
@@ -261,15 +262,15 @@ export async function openCloseRun(
     definition_id: definitionId,
     fiscal_period_id: fiscalPeriodId,
   };
-  const key = commandIdempotencyKey("close.run.open", payload);
-  const exec: ExecutionResult = await financeV2Api.commandWithRecovery(
+  // A period can be closed, reopened and closed again: each opens a new run.
+  const exec: ExecutionResult = await decide(
     "close.run.open",
-    payload,
-    key,
-    {
-      ...options,
-      headers: { "x-book-id": bookId, ...options.headers },
-    },
+    [bookId, payload],
+    (key) =>
+      financeV2Api.commandWithRecovery("close.run.open", payload, key, {
+        ...options,
+        headers: { "x-book-id": bookId, ...options.headers },
+      }),
   );
   // The open receipt nests the run: {run:{…}} — the adopt path decodes the
   // flat get_run shape instead, so keep both branches honest.
@@ -338,18 +339,11 @@ export async function commitClosePeriod(
     expected_version: expectedVersion,
     waiver_note: null,
   };
-  const key = commandIdempotencyKey(
-    `close.period.commit:${bookId}:${toState}`,
-    payload,
-  );
-  const exec = await financeV2Api.commandWithRecovery(
-    "close.period.commit",
-    payload,
-    key,
-    {
+  const exec = await decide("close.period.commit", [bookId, payload], (key) =>
+    financeV2Api.commandWithRecovery("close.period.commit", payload, key, {
       ...options,
       headers: { "x-book-id": bookId, ...options.headers },
-    },
+    }),
   );
   return decodeCommit(exec.receipt.result);
 }

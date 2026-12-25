@@ -420,7 +420,7 @@ pub async fn history(
                 "policy_decision_id": text("policy_decision_id")?,
                 "dictionary_version": text("dictionary_version")?,
                 "created_at": rowutil::ts(r, "created_at")
-                    .map(|t| crate::render::format_utc_isoformat(t)),
+                    .map(crate::render::format_utc_isoformat),
             }))
         })
         .collect::<Result<Vec<_>, MasterDataError>>()?;

@@ -37,11 +37,11 @@ import {
   type PurchaseOrderRow,
   type ReceiptRow,
 } from "../../lib/purchase-orders";
-import { useAttemptKey } from "../../lib/purchases";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { todayIsoDate } from "../money/model";
 import { confirm, Field, Loading } from "./shared";
+import { useEntryKey } from "../../lib/attempt-key";
 
 const money = (value: Dec, currency: string) =>
   formatMoney(decimalMoney(value), currency);
@@ -289,7 +289,7 @@ export function MoveGoodsSheet({
   const [grniChoice, setGrni] = useState("");
   const [adjustmentChoice, setAdjustment] = useState("");
   const [submitted, setSubmitted] = useState(false);
-  const attempt = useAttemptKey(returning ? "po-return" : "po-receive");
+  const attempt = useEntryKey(returning ? "po-return" : "po-receive");
   const setup = useSetup(warehouseId);
 
   const grni =
@@ -349,8 +349,8 @@ export function MoveGoodsSheet({
         stock_adjustment_account_number:
           returning && needsStock ? adjustment : null,
       };
-      const result = await receiveGoods(input, attempt.for(input));
-      attempt.settled();
+      const result = await receiveGoods(input, attempt.key());
+      attempt.settle();
       if (result.conflict) throw new Error("conflict");
       return result;
     },
@@ -368,7 +368,7 @@ export function MoveGoodsSheet({
       );
       onClose();
     },
-    onError: (error) => attempt.settled(error),
+    onError: (error) => attempt.settle(error),
   });
 
   const submit = () => {
@@ -514,7 +514,7 @@ export function PutIntoStockSheet({
   const [locationId, setLocationId] = useState("");
   const [accountChoice, setAccount] = useState("");
   const [submitted, setSubmitted] = useState(false);
-  const attempt = useAttemptKey("po-put-into-stock");
+  const attempt = useEntryKey("po-put-into-stock");
   const setup = useSetup(warehouseId);
   const receiptLines = useQuery({
     queryKey: [...workspaceKeys.tenant(tenant), "receipt", receipt.receipt_id],
@@ -556,17 +556,17 @@ export function PutIntoStockSheet({
         })),
         accrue_only: plan!.accrueOnly,
       };
-      return putIntoStock(input, attempt.for(input));
+      return putIntoStock(input, attempt.key());
     },
     onSuccess: async () => {
-      attempt.settled();
+      attempt.settle();
       await client.invalidateQueries({
         queryKey: workspaceKeys.tenant(tenant),
       });
       onDone(`${receipt.receipt_ref} recorded.`);
       onClose();
     },
-    onError: (error) => attempt.settled(error),
+    onError: (error) => attempt.settle(error),
   });
 
   const label =
@@ -658,26 +658,21 @@ export function RejectOrderSheet({
   const tenant = useActiveTenant();
   const client = useQueryClient();
   const [reason, setReason] = useState("");
-  const attempt = useAttemptKey("po-reject");
+  const attempt = useEntryKey("po-reject");
   const reject = useMutation({
     meta: { success: "Order rejected" },
     mutationFn: () => {
       const text = reason.trim() || null;
-      return decidePurchaseOrder(
-        order.po_id,
-        "REJECT",
-        text,
-        attempt.for([order.po_id, text]),
-      );
+      return decidePurchaseOrder(order.po_id, "REJECT", text, attempt.key());
     },
     onSuccess: async () => {
-      attempt.settled();
+      attempt.settle();
       await client.invalidateQueries({
         queryKey: workspaceKeys.tenant(tenant),
       });
       onClose();
     },
-    onError: (error) => attempt.settled(error),
+    onError: (error) => attempt.settle(error),
   });
   return (
     <Sheet

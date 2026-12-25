@@ -22,7 +22,7 @@ export const page = (items: unknown[]) => ({ items, next_cursor: null });
 export class StandIn {
   sent: Sent[] = [];
   reads: Record<string, unknown> = {};
-  /** An `Error` is a lost answer. */
+  /** An `Error` is a lost answer; a `Response` is one with its own status. */
   answer: (command: Sent) => unknown = () =>
     receipt("SUCCEEDED", { result: {} });
 
@@ -50,9 +50,13 @@ export class StandIn {
           };
           this.sent.push(command);
           const out = this.answer(command);
+          if (out instanceof Response) return out;
           if (out instanceof Error) throw out;
           return json(out);
         }
+        // As the server says it for a command it has no record of.
+        if (path.includes("/outcomes/"))
+          return json({ found: false, status: "unknown_or_ambiguous" });
         const name = Object.keys(this.reads).find((key) => path.endsWith(key));
         return name
           ? json(this.reads[name])

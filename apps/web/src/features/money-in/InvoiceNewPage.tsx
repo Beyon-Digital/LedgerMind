@@ -28,6 +28,7 @@ import {
   type PickerItem,
 } from "@finops/ui/primitives";
 
+import { useAttempt } from "../../lib/attempt";
 import { navigate } from "../../lib/router";
 import { activeTenantId } from "../../lib/active-workspace";
 import { usePrimaryBook } from "../../lib/finance";
@@ -69,12 +70,11 @@ function NewCustomerDialog({
   const [submitted, setSubmitted] = useState(false);
   const queryClient = useQueryClient();
   const tenant = activeTenantId() ?? "default";
+  const attempt = useAttempt("commercial.party.create");
   const create = useMutation({
     mutationFn: async () => {
-      const result = await createCustomerParty(tenant, {
-        display_name: name.trim(),
-        email: email.trim() || null,
-      });
+      const details = { display_name: name.trim(), email: email.trim() || null };
+      const result = await attempt.hold(details, (key) => createCustomerParty(details, key));
       if (!receiptSucceeded(result)) throw new Error(receiptError(result));
       const created = result.receipt?.result;
       const partyId =
@@ -288,8 +288,11 @@ export function InvoiceNewPage({
   const words = documentWords(docKind);
   /** The draft this form has saved, and what was in the form when it did. */
   const saved = useRef<{ headerId: string; signature: string } | null>(null);
-  const [formKey] = useState(() => globalThis.crypto.randomUUID());
-  const refusals = useRef(0);
+  // Each its own key for this opening of the form: a retry records once, and the
+  // same details entered again later are another document.
+  const drafts = useAttempt("commercial.document.draft");
+  const updates = useAttempt("commercial.document.update");
+  const issues = useAttempt("commercial.document.issue");
   const [busy, setBusy] = useState<"" | "preview" | "draft" | "issue">("");
   const [confirming, setConfirming] = useState(false);
   /** The draft that was saved but could not be issued. */
@@ -314,29 +317,20 @@ export function InvoiceNewPage({
   const save = useMutation({
     mutationFn: (
       target: { header_id: string; expected_version: number; book_id: string | null } | null,
-    ) =>
-      target
-        ? updateInvoiceDraft(
-            tenant,
-            {
-              ...content,
-              header_id: target.header_id,
-              expected_version: target.expected_version,
-            },
-            target.book_id,
-          )
-        : draftInvoice(
-            tenant,
-            bookId ?? "",
-            {
-              ...content,
-              kind: kind === "QUOTE" ? "QUOTE" : "INVOICE",
-              source_channel: "WEB",
-              lines: content.lines.map((line) => ({ ...line, carried: undefined })),
-            },
-            {},
-            `${formKey}.${refusals.current}`,
-          ),
+    ) => {
+      if (target) {
+        const { book_id, ...stored } = target;
+        const input = { ...content, ...stored };
+        return updates.hold(input, (key) => updateInvoiceDraft(input, book_id, key));
+      }
+      const input = {
+        ...content,
+        kind: kind === "QUOTE" ? ("QUOTE" as const) : ("INVOICE" as const),
+        source_channel: "WEB",
+        lines: content.lines.map((line) => ({ ...line, carried: undefined })),
+      };
+      return drafts.hold(input, (key) => draftInvoice(bookId ?? "", input, key));
+    },
     onSuccess: () => void invalidateMoneyInWrites(queryClient, tenant),
   });
 
@@ -398,7 +392,6 @@ export function InvoiceNewPage({
     }
     const result = await save.mutateAsync(target);
     if (!receiptSucceeded(result)) {
-      refusals.current += 1;
       setError(receiptError(result));
       return null;
     }
@@ -448,20 +441,15 @@ export function InvoiceNewPage({
         return;
       }
       if (header.status === "DRAFT") {
-        const result = await issueInvoice(
-          tenant,
-          {
-            header_id: id,
-            expected_version: header.row_version,
-            book_id: header.book_id ?? bookId ?? "",
-            accounting_date: todayIsoDate(),
-            issue_date: todayIsoDate(),
-          },
-          {},
-          refusals.current,
-        );
+        const input = {
+          header_id: id,
+          expected_version: header.row_version,
+          book_id: header.book_id ?? bookId ?? "",
+          accounting_date: todayIsoDate(),
+          issue_date: todayIsoDate(),
+        };
+        const result = await issues.hold(input, (key) => issueInvoice(input, key));
         if (!receiptSucceeded(result)) {
-          refusals.current += 1;
           refuse(receiptError(result));
           return;
         }

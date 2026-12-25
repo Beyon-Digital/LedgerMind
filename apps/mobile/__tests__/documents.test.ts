@@ -62,6 +62,8 @@ it("shares a generic-MIME source using its known extension while keeping the cac
   expect(source).not.toContain("scan");
   expect(mockDownload.mock.calls[0][2]).toEqual({
     headers: { authorization: "Bearer session", "x-tenant-id": "tenant-a" },
+    // It fails now without a connection, rather than waiting for one.
+    sessionType: 1,
   });
 });
 

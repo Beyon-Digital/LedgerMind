@@ -20,6 +20,7 @@ import {
   Select,
 } from "@finops/ui/primitives";
 
+import { useAttempt } from "../../lib/attempt";
 import { getOperationAvailability } from "../../lib/preferences";
 import { stale, workspaceKeys } from "../../lib/query";
 import {
@@ -65,7 +66,7 @@ export function vaultNotice(reason: string | null | undefined): string | null {
 }
 
 /** Spaces and hyphens are formatting, not part of the number (the server strips them too). */
-function strip(value: string): string {
+export function strip(value: string): string {
   return value.replace(/[\s-]/g, "");
 }
 
@@ -90,7 +91,7 @@ export function routingCodeError(raw: string): string | null {
   return /^[A-Za-z0-9]{1,16}$/.test(value) ? null : "Use up to 16 letters or digits.";
 }
 
-function isVaultUnavailable(message: string): boolean {
+export function isVaultUnavailable(message: string): boolean {
   const text = message.toLowerCase();
   return text.includes("bank_detail_vault") || text.includes("feature_unavailable");
 }
@@ -139,6 +140,7 @@ function AddPayeeForm({
   // any sealed field after a failed try starts a new attempt.
   const attemptKey = useRef(newAttemptKey("bank-detail"));
   const attempted = useRef(false);
+  const register = useAttempt("commercial.beneficiary.register");
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -195,13 +197,14 @@ function AddPayeeForm({
           setStored(sealed);
         }
       }
-      const payee = await registerBeneficiary({
+      const details = {
         party_id: partyId,
         label: label.trim(),
         currency,
         account_display: sealed.account_display,
         secret_ref: sealed.secret_ref,
-      });
+      };
+      const payee = await register.hold(details, (key) => registerBeneficiary(details, key));
       await queryClient.invalidateQueries({ queryKey: suiteKeys.beneficiaries(partyId) });
       if (alive.current) {
         setAccountNumber("");

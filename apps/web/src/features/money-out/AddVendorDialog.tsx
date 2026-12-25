@@ -1,7 +1,7 @@
 //! Add a vendor from the bill form: `commercial.party.create` with the VENDOR
 //! role, then hand the new vendor back already selected.
 
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Button,
@@ -13,6 +13,7 @@ import {
   type PickerItem,
 } from "@finops/ui/primitives";
 
+import { useAttempt } from "../../lib/attempt";
 import { queryError } from "../../lib/ui-hooks";
 import { failureMessage, resultOf, succeeded, suiteKeys } from "../suite/api";
 import { createVendorParty } from "./billEntry";
@@ -42,8 +43,7 @@ function AddVendorForm({
   const [nameError, setNameError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // Same details retry with the same key; it moves on only after a recorded refusal.
-  const epoch = useRef(0);
+  const attempt = useAttempt("commercial.party.create");
 
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -56,9 +56,9 @@ function AddVendorForm({
     setError(null);
     setBusy(true);
     try {
-      const result = await createVendorParty({ displayName: trimmed, email }, epoch.current);
+      const details = { displayName: trimmed, email };
+      const result = await attempt.hold(details, (key) => createVendorParty(details, key));
       if (!succeeded(result)) {
-        epoch.current += 1;
         setError(failureMessage(result));
         return;
       }

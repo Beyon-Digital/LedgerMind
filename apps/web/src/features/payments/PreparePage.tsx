@@ -27,6 +27,7 @@ import {
 import type { JsonRecord } from "@finops/api-client";
 import { Disclosure, SectionTitle } from "@finops/ui/primitives";
 
+import { useAttempt } from "../../lib/attempt";
 import { formatDate } from "../../lib/dates";
 import { navigate } from "../../lib/router";
 import { displayMoney, usePrimaryBook } from "../../lib/finance";
@@ -140,6 +141,7 @@ export function PreparePaymentPage(): React.JSX.Element {
     targets.length === pickedItems.length &&
     targets.length > 0;
 
+  const attempt = useAttempt("PreparePage");
   const submit = useMutation({
     mutationFn: async () => {
       const payload: JsonRecord = preparePayload({
@@ -150,7 +152,7 @@ export function PreparePaymentPage(): React.JSX.Element {
         funding_account_id: fundingAccountId,
         value_date: valueDate,
       });
-      return runV2Command("payments.prepare", payload, {
+      return runV2Command("payments.prepare", payload, attempt, {
         bookId,
         back: "/app/money/payments/prepare",
       });

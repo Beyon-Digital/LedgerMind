@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { resetClientEnvironment } from "@finops/api-client";
 
 import { clearWorkspace } from "../../lib/active-workspace";
-import { data, done, mount, page, serve, type Call, TENANT } from "../lists/testTransport";
+import { data, done, json, mount, page, serve, type Call, TENANT } from "../lists/testTransport";
 import { docLine, draftPreview, GST5, taxLine } from "../suite/lineTaxFixtures";
 import { InvoiceNewPage } from "./InvoiceNewPage";
 
@@ -236,5 +236,35 @@ describe("what the invoice form sends", () => {
         "{"display_name":"Northstar Labs","party_kind":"ORGANIZATION","external_ref":null,"notes":"","roles":["CUSTOMER"],"addresses":[],"channels":[{"channel_key":"primary-email","channel":"EMAIL","channel_value":"billing@northstar.test","is_primary":true}],"tax_identities":[]}",
       ]
     `);
+  });
+
+  it("adds two customers of one name as two, and one sent again after a lost answer as one", async () => {
+    let lost = true;
+    const server = world((call) =>
+      call.name === "commercial.party.create" && lost
+        ? json({ error: { message: "gateway" } }, 502)
+        : undefined,
+    );
+    const user = userEvent.setup();
+    mount(<InvoiceNewPage tenant={TENANT} />);
+    const add = async () => {
+      await user.click(await screen.findByRole("combobox", { name: /Customer/ }));
+      await user.click(await screen.findByRole("button", { name: "New customer" }));
+      const dialog = await screen.findByRole("dialog", { name: "New customer" });
+      await user.type(within(dialog).getByLabelText(/^Name/), "Northstar Labs");
+      await user.click(within(dialog).getByRole("button", { name: "Create customer" }));
+      return dialog;
+    };
+    const dialog = await add();
+    await within(dialog).findByRole("alert");
+    lost = false;
+    await user.click(within(dialog).getByRole("button", { name: "Create customer" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const keys = () =>
+      server.commands("commercial.party.create").map((call) => call.body!.idempotency_key);
+    expect(new Set(keys()).size).toBe(1);
+    await add();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(new Set(keys()).size).toBe(2);
   });
 });

@@ -1038,7 +1038,9 @@ async fn the_setup_checklist_follows_the_books() {
         .await;
     assert_eq!(world.read("setup/checklist").await, before);
 
-    // The records themselves complete the rest.
+    // The records themselves complete the rest. The invoice comes first: the
+    // registration below is only a row, with no pack behind it to work out tax.
+    world.invoice(customer, "250.0000").await;
     world
         .exec(
             "INSERT INTO tenant_tax_registrations (pack_id, pack_version, jurisdiction) \
@@ -1055,7 +1057,6 @@ async fn the_setup_checklist_follows_the_books() {
                    "ledger_account_id": world.account_id("1200").await}),
         )
         .await;
-    world.invoice(customer, "250.0000").await;
     let read = world.read("setup/checklist").await;
     let items = checklist(&world).await;
     assert_eq!(state_of(&items, "tax_registration"), done(None));

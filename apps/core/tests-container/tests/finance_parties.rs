@@ -28,10 +28,11 @@ mod db {
 mod errors {
     pub use core_lib::errors::*;
 }
+mod render {
+    pub use core_lib::render::*;
+}
 mod tax {
-    pub mod gst {
-        pub use core_lib::tax::gst::*;
-    }
+    pub use core_lib::tax::*;
 }
 mod finance {
     pub mod context {
@@ -63,6 +64,9 @@ mod beneficiaries;
 #[allow(dead_code)]
 #[path = "../../src/finance/commercial/master_data/catalog.rs"]
 mod catalog;
+#[allow(dead_code)]
+#[path = "../../src/finance/commercial/master_data/classification.rs"]
+mod classification;
 #[allow(dead_code)]
 #[path = "../../src/finance/commercial/master_data/ddl.rs"]
 mod commercial_ddl;

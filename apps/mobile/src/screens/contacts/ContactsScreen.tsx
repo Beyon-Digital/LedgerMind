@@ -14,12 +14,17 @@ import {
 } from "@finops/ui-native";
 
 import { accountingApi, type Contact } from "../../lib/api";
-import { duplicateReasons, findPartyDuplicates } from "../../lib/contacts";
+import {
+  duplicateReasons,
+  createContact,
+  findPartyDuplicates,
+} from "../../lib/contacts";
 import { activeTenantId } from "../../lib/workspace";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
 import { Sheet } from "../../components/sheet";
+import { useEntryKey } from "../../lib/attempt-key";
 
 interface EditorState {
   contact: Contact | null;
@@ -63,15 +68,19 @@ function ContactEditor({
     enabled: !editing && (probe.name.length >= 2 || probe.email.includes("@")),
     queryFn: ({ signal }) => findPartyDuplicates(probe, { signal }),
   });
+  const entry = useEntryKey("contact");
   const save = useMutation({
-    mutationFn: () =>
+    onError: (reason) => entry.settle(reason),
+    mutationFn: (): Promise<unknown> =>
       editing
         ? accountingApi.updateContact(editing, { name, email, phone, notes })
-        : accountingApi.createContact({ kind, name, email, phone, notes }),
-    onSuccess: () =>
-      queryClient.invalidateQueries({
+        : createContact({ kind, name, email, phone, notes }, entry.key()),
+    onSuccess: () => {
+      entry.settle();
+      return queryClient.invalidateQueries({
         queryKey: workspaceKeys.contacts(activeTenantId() ?? "default"),
-      }),
+      });
+    },
   });
   const submit = async () => {
     setError("");

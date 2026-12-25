@@ -12,6 +12,7 @@ import type { IconName } from "@finops/icons";
 import { Badge, Button, CardShell, FormField, Select, TextField } from "@finops/ui";
 import { IconChip } from "@finops/ui/primitives";
 import { routeCommandError } from "../common/RecoveryPages";
+import { useAttempt } from "../../lib/attempt";
 import { invalidateLedgerWrites, stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import {
@@ -185,10 +186,10 @@ export function RequisitionsPanel(): React.JSX.Element {
       r.lifecycle.toLowerCase().includes(needle),
   );
 
+  const attempt = useAttempt("procurement.requisition.create");
   const submit = useMutation({
     meta: { success: "Requisition submitted" },
     mutationFn: async () => {
-      const idempotencyKey = crypto.randomUUID();
       const spec = {
         book_id: scope.bookId,
         currency,
@@ -203,15 +204,17 @@ export function RequisitionsPanel(): React.JSX.Element {
           },
         ],
       };
-      try {
-        return await createRequisition(spec, idempotencyKey);
-      } catch (e) {
-        routeCommandError(e, {
-          operation: "procurement.requisition.create",
-          idempotencyKey,
-        });
-        throw e;
-      }
+      return attempt.hold(spec, async (idempotencyKey) => {
+        try {
+          return await createRequisition(spec, idempotencyKey);
+        } catch (e) {
+          routeCommandError(e, {
+            operation: "procurement.requisition.create",
+            idempotencyKey,
+          });
+          throw e;
+        }
+      });
     },
     onSuccess: (result) => {
       const receipt = result.receipt;

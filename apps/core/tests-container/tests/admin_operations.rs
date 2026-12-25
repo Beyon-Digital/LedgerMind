@@ -297,8 +297,9 @@ async fn operators_run_the_platform() {
     for (name, state) in [
         ("catalog_database", "ok"),
         ("workspace_databases", "ok"),
-        ("worker", "unknown"),
-        ("job_queue", "unknown"),
+        // There are workspaces and no worker is running.
+        ("worker", "down"),
+        ("job_queue", "ok"),
         ("secrets_key", "down"),
         ("billing_service", "unknown"),
     ] {

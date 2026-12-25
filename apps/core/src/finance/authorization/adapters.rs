@@ -80,6 +80,24 @@ pub async fn resolve_mcp(
     resolve_context_tenant(registry, RequestChannel::Mcp, ctx, selection).await
 }
 
+/// An API key on the REST perimeter: the key's own service principal, never the
+/// person who made it.
+pub async fn resolve_api_key(
+    registry: &DbRegistry,
+    key_id: Uuid,
+    tenant_id: Uuid,
+    selection: &RequestSelection,
+) -> Result<ResolvedExecutionContext, AuthorizationError> {
+    resolve::resolve_context(
+        registry,
+        RequestChannel::Rest,
+        Principal::ServicePrincipal(key_id),
+        tenant_id,
+        &Selection::from(selection),
+    )
+    .await
+}
+
 /// Local runtime — the fixed local subject resolves through the same
 /// catalog path (§19.1 "equivalent scoped local authority"): it must hold
 /// a real `entity_memberships` row like any user. If the local tenant was

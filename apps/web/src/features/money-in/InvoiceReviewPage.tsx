@@ -9,6 +9,7 @@ import { useCallback, useState } from "react";
 import { PageHeader } from "@finops/ui";
 import { Button, Dialog, DialogClose, DialogContent, InlineError } from "@finops/ui/primitives";
 
+import { useAttempt } from "../../lib/attempt";
 import { navigate, replace } from "../../lib/router";
 import { invalidateMoneyInWrites, stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate } from "../../lib/ui-hooks";
@@ -88,21 +89,27 @@ export function InvoiceReviewPage({
   );
   const previewLines = new Map((previewQuery.data?.lines ?? []).map((l) => [l.line_key, l]));
 
+  const issues = useAttempt("commercial.document.issue");
+  const discards = useAttempt("commercial.document.discard");
   const issue = useMutation({
-    mutationFn: () =>
-      issueInvoice(tenant, {
+    mutationFn: () => {
+      const input = {
         header_id: headerId,
         expected_version: header?.row_version ?? 0,
         book_id: header?.book_id ?? "",
         accounting_date: todayIsoDate(),
         issue_date: todayIsoDate(),
-      }),
+      };
+      return issues.hold(input, (key) => issueInvoice(input, key));
+    },
     onSuccess: () => void invalidateMoneyInWrites(queryClient, tenant),
   });
 
   const discard = useMutation({
     mutationFn: () =>
-      discardInvoiceDraft(tenant, headerId, header?.row_version ?? 0, header?.book_id ?? null),
+      discards.hold([headerId, header?.row_version], (key) =>
+        discardInvoiceDraft(headerId, header?.row_version ?? 0, header?.book_id ?? null, key),
+      ),
     onSuccess: () => void invalidateMoneyInWrites(queryClient, tenant),
   });
 

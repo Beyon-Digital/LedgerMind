@@ -13,7 +13,6 @@
 
 import {
   ApiError,
-  commandIdempotencyKey,
   financeV2Api,
   requestJson,
   unwrapV2Read,
@@ -23,7 +22,7 @@ import {
   type JsonValue,
 } from "@finops/api-client";
 
-import { activeTenantId } from "../../lib/active-workspace";
+import type { Attempt } from "../../lib/attempt";
 import { routeCommandError } from "../common/RecoveryPages";
 
 // ---------------------------------------------------------------------------
@@ -383,16 +382,26 @@ export interface RunCommandOpts extends CallOptions {
   back?: string;
 }
 
-/** Run one v2 command with the content-derived idempotency key and
+/** Run one v2 command under the screen's own idempotency key, with
  * disconnect recovery. PERIOD_CLOSED/OUTCOME_UNKNOWN route to the shared
  * recovery screens; every other failure rethrows for the caller to render
  * verbatim. */
 export async function runV2Command(
   operation: string,
   payload: JsonRecord,
+  /** The screen's own `Attempt`: the same payment prepared twice is two. */
+  attempt: Attempt,
   opts: RunCommandOpts = {},
 ): Promise<CommandOutcome> {
-  const key = commandIdempotencyKey(`${operation}:${activeTenantId() ?? "default"}`, payload);
+  return attempt.hold({ operation, payload }, (key) => sendUnder(operation, payload, key, opts));
+}
+
+async function sendUnder(
+  operation: string,
+  payload: JsonRecord,
+  key: string,
+  opts: RunCommandOpts,
+): Promise<CommandOutcome> {
   const headers = opts.bookId ? { "x-book-id": opts.bookId } : undefined;
   try {
     const res = await financeV2Api.commandWithRecovery(operation, payload, key, {

@@ -98,6 +98,7 @@ export const SECTIONS: Section[] = [
     { label: "Purchase orders", href: "/app/tools/purchases" },
     { label: "Payments made", href: "/app/purchases/payments" },
     { label: "Pay bills", href: "/app/money/payments" },
+    { label: "Payment runs", href: "/app/money/payments/runs", search: "Payment runs" },
     { label: "Vendor credits", href: "/app/purchases/vendor-credits" },
     { label: "Documents", href: "/app/money/evidence" },
   ]),
@@ -144,7 +145,7 @@ export function sectionsFor(country: string | null | undefined, firmMember = fal
 }
 
 export type SettingsTab = "business" | "team" | "tax" | "ai" | "email" | "appearance" | "audit";
-export type AiView = "settings" | "activity" | "automations";
+export type AiView = "settings" | "activity" | "requests" | "automations";
 
 export const SETTINGS_TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: "business", label: "Business" },
@@ -276,6 +277,7 @@ export function searchablePages(sections = SECTIONS): SearchEntry[] {
         ["Tax setup", settingsHref("tax"), "GST registration"],
         ["AI settings", settingsHref("ai"), "Copilot model autonomy"],
         ["AI activity", settingsHref("ai", "activity"), "Copilot log"],
+        ["AI requests", settingsHref("ai", "requests"), "Copilot prompts answers records export"],
         ["Automations", settingsHref("ai", "automations"), "rules reminders"],
         ["Sender details", "/app/settings/sender", "logo address bank UPI invoice"],
         ["Email-in", settingsHref("email"), "mailbox"],

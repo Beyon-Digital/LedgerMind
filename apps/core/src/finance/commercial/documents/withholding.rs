@@ -106,7 +106,7 @@ fn section_for<'r>(
 }
 
 /// What is being withheld on: a bill, or an advance.
-pub(crate) struct Subject<'a> {
+pub struct Subject<'a> {
     pub party_id: &'a Uuid,
     pub section: &'a str,
     pub event: Event,
@@ -118,7 +118,7 @@ pub(crate) struct Subject<'a> {
 }
 
 /// The withholding of one bill or advance, with what it was worked out from.
-pub(crate) struct Assessment {
+pub struct Assessment {
     pub registration: Registration,
     pub account_number: String,
     pub financial_year: String,
@@ -140,7 +140,7 @@ impl Assessment {
 
 /// Income tax is owed in rupees on a rupee base; another currency would need a
 /// rate nobody has stated.
-pub(crate) async fn require_functional_currency(
+pub async fn require_functional_currency(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
     currency: &str,
@@ -155,7 +155,7 @@ pub(crate) async fn require_functional_currency(
 }
 
 /// Work out the withholding on `base` for one subject.
-pub(crate) async fn assess_base(
+pub async fn assess_base(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
     subject: &Subject<'_>,
@@ -551,7 +551,7 @@ fn from_settlement(e: SettlementError) -> DocumentError {
     DocumentError::from(CommandError::from(e))
 }
 
-pub(crate) async fn lock_party(
+pub async fn lock_party(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
     party_id: &Uuid,

@@ -13,6 +13,7 @@ import {
   firmApi,
   type FirmClient,
   type FirmClientStatus,
+  type FirmClientSummary,
 } from "@finops/api-client";
 
 import { readAccessToken } from "./auth";
@@ -22,6 +23,7 @@ export const firmKeys = {
   all: () => [...workspaceKeys.sessionAll(), "firm"] as const,
   firms: () => [...firmKeys.all(), "firms"] as const,
   clients: (firmId: string) => [...firmKeys.all(), firmId, "clients"] as const,
+  inbox: (firmId: string) => [...firmKeys.all(), firmId, "inbox"] as const,
 };
 
 /** The firms the signed-in person belongs to. A person in none gets an empty
@@ -65,7 +67,7 @@ export const STATUS_WORDS: Record<ClientStatus, string> = {
   WAITING: "No summary yet",
 };
 
-const DATE = /\d{4}-\d{2}-\d{2}/;
+const CLOSED_TO = /^CLOSED_TO:(\d{4}-\d{2}-\d{2})$/;
 
 function dayMonthYear(isoDate: string): string {
   const date = new Date(`${isoDate}T00:00:00Z`);
@@ -78,18 +80,35 @@ function dayMonthYear(isoDate: string): string {
   });
 }
 
-/** The close state in words. The server sends a state, a date the books are
- * closed to, or both; anything else is shown as plain words, never a code. */
+/** How far the books are closed, in words: the server says `OPEN` or
+ * `CLOSED_TO:<last closed day>`. Anything else says nothing here. */
 export function closeWords(state: string | null | undefined): string | null {
-  const value = state?.trim();
-  if (!value) return null;
-  const date = DATE.exec(value)?.[0];
-  if (date) return `Closed to ${dayMonthYear(date)}`;
-  const words = value.toLowerCase().replace(/[_-]+/g, " ").trim();
-  if (!words) return null;
-  if (words === "open" || words === "not started") return "Books open";
-  if (words === "closed" || words === "completed") return "Books closed";
-  return `Close ${words}`;
+  if (state === "OPEN") return "Books open";
+  const day = CLOSED_TO.exec(state ?? "")?.[1];
+  return day ? `Closed to ${dayMonthYear(day)}` : null;
+}
+
+/** What is overdue, one figure for each currency and side. Currencies are never
+ * added together. A summary older than the split has its one total. */
+export function overdueFigures(
+  summary: FirmClientSummary,
+): { key: string; label: string; total: string; currency: string | null }[] {
+  const rows = summary.by_currency ?? [{ ...summary }];
+  return rows.flatMap((row) =>
+    (["receivables", "payables"] as const).flatMap((side) => {
+      const count = row[`${side}_overdue_count`];
+      return count > 0
+        ? [
+            {
+              key: `${side}-${row.currency}`,
+              label: `${side === "receivables" ? "Receivables" : "Payables"} overdue (${count})`,
+              total: row[`${side}_overdue_total`],
+              currency: row.currency,
+            },
+          ]
+        : [];
+    }),
+  );
 }
 
 /** "As of 10:42" today, "As of 24 Dec" before that. */

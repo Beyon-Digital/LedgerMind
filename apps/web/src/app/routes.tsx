@@ -161,6 +161,15 @@ const UploadPage = lazyPage(() =>
 const ApprovePaymentPage = lazyPage(() =>
   import("../features/payments/ApprovePage").then((m) => m.ApprovePaymentPage),
 );
+const PaymentRunsPage = lazyPage(() =>
+  import("../features/payment-runs/RunsPage").then((m) => m.RunsPage),
+);
+const NewPaymentRunPage = lazyPage(() =>
+  import("../features/payment-runs/NewRunPage").then((m) => m.NewRunPage),
+);
+const PaymentRunPage = lazyPage(() =>
+  import("../features/payment-runs/RunPage").then((m) => m.RunPage),
+);
 const PaymentsPage = lazyPage(() =>
   import("../features/payments/PaymentsPage").then((m) => m.PaymentsPage),
 );
@@ -319,6 +328,8 @@ function OpenPage({ path }: { path: string }): React.JSX.Element {
     if (invoice[2] === "edit") return <InvoiceNewPage tenant={tenant} headerId={headerId} />;
     return <InvoiceDetailPage tenant={tenant} headerId={headerId} />;
   }
+  const paymentRun = path.match(/^\/app\/money\/payments\/runs\/(?!new$)([^/]+)$/);
+  if (paymentRun) return <PaymentRunPage runId={decodeURIComponent(paymentRun[1] ?? "")} />;
   const sending = path.match(/^\/app\/money\/invoices\/([^/]+)\/send$/);
   if (sending) return <SendPage headerId={decodeURIComponent(sending[1] ?? "")} />;
   const recurring = path.match(/^\/app\/sales\/recurring\/(?!new$)([^/]+)$/);
@@ -478,6 +489,10 @@ function OpenPage({ path }: { path: string }): React.JSX.Element {
     case "/app/money/payments":
     case "/app/money/payments/queue":
       return <PaymentsPage />;
+    case "/app/money/payments/runs":
+      return <PaymentRunsPage />;
+    case "/app/money/payments/runs/new":
+      return <NewPaymentRunPage />;
     case "/app/money/payments/prepare":
       return <PreparePaymentPage />;
     case "/app/money/payments/approve":

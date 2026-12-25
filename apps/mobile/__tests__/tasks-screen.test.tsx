@@ -3,6 +3,7 @@ import { fireEvent, screen, waitFor } from "@testing-library/react-native";
 import {
   copilotApi,
   financeV2Api,
+  onboardingApi,
   type ExecutionResult,
   type InboxState,
   type NeedItem,
@@ -84,6 +85,47 @@ function server(opts: {
 
 const receipt = (over: Record<string, unknown> = {}) =>
   ({ receipt: { state: "SUCCEEDED", result: {}, ...over } }) as ExecutionResult;
+
+describe("Inbox: what a new workspace still needs", () => {
+  const need = (id: string, href_kind: string, title: string) => ({
+    key: `setup:${id}`,
+    kind: "setup",
+    id,
+    title,
+    detail: "Nothing yet",
+    open: { href_kind, id: null },
+  });
+  const checklist = (needs_you: unknown[]) =>
+    jest.spyOn(onboardingApi, "checklist").mockResolvedValue({
+      items: [],
+      open_count: needs_you.length,
+      complete: needs_you.length === 0,
+      needs_you,
+    } as never);
+
+  it("opens the screen for each step, and says which are done on the web", async () => {
+    server({});
+    checklist([
+      need("bank_account", "banking.accounts", "Add a bank account"),
+      need("opening_balances", "setup.opening", "Opening balances"),
+    ]);
+    mount();
+    fireEvent.press(await screen.findByLabelText("Start: Add a bank account"));
+    expect(mockPush).toHaveBeenCalledWith("/banking");
+    expect(screen.getByText("On the web")).toBeTruthy();
+    expect(screen.queryByLabelText("Start: Opening balances") === null).toBe(
+      true,
+    );
+    expect(screen.queryByText("You’re all caught up") === null).toBe(true);
+  });
+
+  it("adds nothing once setup is done, or when it cannot be read", async () => {
+    server({});
+    jest.spyOn(onboardingApi, "checklist").mockRejectedValue(new Error("no"));
+    mount();
+    expect(await screen.findByText("You’re all caught up")).toBeTruthy();
+  });
+});
 
 describe("Inbox: the full Needs you list", () => {
   it("lists what waits with who asked, when, how much and why, amounts as the server sent them", async () => {

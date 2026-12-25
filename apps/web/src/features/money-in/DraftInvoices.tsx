@@ -6,6 +6,7 @@ import * as React from "react";
 
 import { Button, Dialog, DialogClose, DialogContent, InlineError } from "@finops/ui/primitives";
 
+import { useAttempt } from "../../lib/attempt";
 import { usePrimaryBook } from "../../lib/finance";
 import { workspaceKeys } from "../../lib/query";
 import { useActiveTenant } from "../../lib/ui-hooks";
@@ -32,13 +33,11 @@ export function DiscardDraft({
   const book = usePrimaryBook();
   const queryClient = useQueryClient();
   const [confirming, setConfirming] = React.useState(false);
+  const attempt = useAttempt("commercial.document.discard");
   const discard = useMutation({
     mutationFn: async () => {
-      const result = await discardInvoiceDraft(
-        tenant,
-        row.header_id,
-        row.row_version,
-        book.data ?? null,
+      const result = await attempt.hold([row.header_id, row.row_version], (key) =>
+        discardInvoiceDraft(row.header_id, row.row_version, book.data ?? null, key),
       );
       if (!receiptSucceeded(result)) throw new Error(receiptError(result));
     },

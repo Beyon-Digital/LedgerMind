@@ -11,6 +11,7 @@ import {
   InlineError,
 } from "@finops/ui/primitives";
 import { HeaderAction } from "../../app/HeaderAction";
+import { useAttempt } from "../../lib/attempt";
 import { accountingApi } from "../../lib/accounting-api";
 import { usePrimaryBook } from "../../lib/finance";
 import { navigate } from "../../lib/router";
@@ -20,7 +21,6 @@ import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import {
   moneyOutReads,
   registerClaim,
-  submissionKey,
   submitClaim,
   type ClaimLineInput,
   type ClaimReceiptInput,
@@ -104,6 +104,12 @@ export function ExpensePage(): React.JSX.Element {
   const setLine = (index: number, patch: Partial<DraftLine>) =>
     setLines((prev) => prev.map((line, i) => (i === index ? { ...line, ...patch } : line)));
 
+  const uploaded = useRef<{
+    file: File;
+    media: Awaited<ReturnType<typeof accountingApi.uploadMedia>>;
+  } | null>(null);
+  const registers = useAttempt("expenses.claim.register");
+  const submits = useAttempt("expenses.claim.submit");
   const submit = async () => {
     if (!book.data) return;
     setBusy(true);
@@ -111,7 +117,14 @@ export function ExpensePage(): React.JSX.Element {
     try {
       let receipts: ClaimReceiptInput[] = [];
       if (receiptFile) {
-        const media = await accountingApi.uploadMedia(receiptFile);
+        // The same file is uploaded once, so a retry sends the same claim.
+        if (uploaded.current?.file !== receiptFile) {
+          uploaded.current = {
+            file: receiptFile,
+            media: await accountingApi.uploadMedia(receiptFile),
+          };
+        }
+        const { media } = uploaded.current;
         receipts = [
           {
             media_object_id: media.id,
@@ -129,18 +142,18 @@ export function ExpensePage(): React.JSX.Element {
           paid_by: line.paid_by,
           amount: line.amount,
         }));
-        const registered = await registerClaim(
-          {
-            employee_party_id: employee!.id,
-            book_id: book.data,
-            claim_reference: claimReference.trim(),
-            report_date: reportDate,
-            currency,
-            memo: memo || null,
-            lines: claimLines,
-            receipts,
-          },
-          submissionKey("expenses.claim.register", { ref: claimReference }),
+        const claimInput = {
+          employee_party_id: employee!.id,
+          book_id: book.data,
+          claim_reference: claimReference.trim(),
+          report_date: reportDate,
+          currency,
+          memo: memo || null,
+          lines: claimLines,
+          receipts,
+        };
+        const registered = await registers.hold(claimInput, (key) =>
+          registerClaim(claimInput, key),
         );
         if (registered.receipt.state !== "SUCCEEDED") {
           throw new Error(
@@ -153,12 +166,10 @@ export function ExpensePage(): React.JSX.Element {
         if (!claimId) throw new Error("The claim was saved without a reference. Reload and check.");
         registeredClaim.current = claimId;
       }
-      const submitted = await submitClaim(
-        claimId,
+      const registeredId = claimId;
+      const submitted = await submits.hold([registeredId, reportDate], (key) =>
         // The default policy set is created on first use.
-        "default",
-        reportDate,
-        submissionKey("expenses.claim.submit", { claimId }),
+        submitClaim(registeredId, "default", reportDate, key),
       );
       const outcome = outcomeOf("submit", submitted);
       if (outcome.kind !== "ok") {

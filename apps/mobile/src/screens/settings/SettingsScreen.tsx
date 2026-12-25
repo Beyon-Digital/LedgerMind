@@ -68,10 +68,7 @@ function CompanyProfileCard(): React.JSX.Element {
     queryFn: ({ signal }) => getEntityProfile({ signal }),
   });
   return (
-    <CardShell
-      icon="workspace"
-      title="Company profile"
-    >
+    <CardShell icon="workspace" title="Company profile">
       {profile.isPending ? (
         <Skeleton height={110} radius={12} />
       ) : profile.isError ? (
@@ -306,10 +303,7 @@ function AccessCard(): React.JSX.Element {
     queryFn: ({ signal }) => getCapabilityScope({ signal }),
   });
   return (
-    <CardShell
-      icon="shield"
-      title="Access"
-    >
+    <CardShell icon="shield" title="Access">
       {scope.isPending ? (
         <Skeleton height={90} radius={12} />
       ) : scope.isError ? (
@@ -354,10 +348,7 @@ export function SettingsScreen(): React.JSX.Element {
         <AccessCard />
         <PreferencesCard />
         <AppLockCard />
-        <CardShell
-          icon="image"
-          title="Appearance"
-        >
+        <CardShell icon="image" title="Appearance">
           <Segmented<ThemeMode>
             value={mode}
             onChange={setMode}

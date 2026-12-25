@@ -22,6 +22,7 @@ import {
   TextField,
 } from "@finops/ui";
 
+import { useAttempt } from "../../lib/attempt";
 import { formatDate } from "../../lib/dates";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
@@ -56,11 +57,13 @@ export function ReleasePaymentPage(): React.JSX.Element {
     staleTime: stale.feed,
   });
 
+  const attempt = useAttempt("ReleasePage");
   const release = useMutation({
     mutationFn: async () =>
       runV2Command(
         "payments.release",
         releasePayload(intentId!, intentQ.data!.book_id, accountingDate),
+        attempt,
         { bookId: intentQ.data!.book_id, back: `/app/money/payments/release?intent=${intentId}` },
       ),
     onSuccess: async (out) => {

@@ -4,7 +4,7 @@
 
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus } from "@finops/ui/icons";
+import { MoreHorizontal, Plus } from "@finops/ui/icons";
 import { formatAmount } from "@finops/api-client";
 import {
   Badge,
@@ -13,6 +13,10 @@ import {
   DialogClose,
   DialogContent,
   Disclosure,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
   EmptyState,
   EntityPicker,
   Field,
@@ -25,8 +29,10 @@ import {
   type PickerItem,
 } from "@finops/ui/primitives";
 
+import { useAttempt } from "../../lib/attempt";
 import { usePrimaryBook } from "../../lib/finance";
 import { Link } from "../../lib/router";
+import { useOpener } from "../../lib/opener";
 import { getPreferences } from "../../lib/preferences";
 import { stale, workspaceKeys } from "../../lib/query";
 import { useActiveTenant } from "../../lib/ui-hooks";
@@ -39,6 +45,7 @@ import {
   type BankAccount,
 } from "../suite/api";
 import type { AccountSummary } from "../lists/api";
+import { AccountDetailsDialog } from "../payment-runs/AccountDetailsDialog";
 
 type Connector = "CSV" | "OFX" | "QFX" | "MT940" | "CAMT053" | "MANUAL";
 
@@ -123,16 +130,19 @@ export function OpenAccountDialog({
     mutation.reset();
   };
 
+  const attempt = useAttempt("banking.account.open");
   const mutation = useMutation({
-    mutationFn: () =>
-      openBankAccount({
+    mutationFn: () => {
+      const account = {
         display_name: displayName.trim(),
         institution: institution.trim() || undefined,
         currency,
         external_ref_masked: maskedReference(lastFour),
         connector,
         ledger_account_id: ledger?.id ?? null,
-      }),
+      };
+      return attempt.hold(account, (key) => openBankAccount(account, key));
+    },
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: suiteKeys.bankAccounts() }),
@@ -292,6 +302,8 @@ function statusLabel(status: string): string {
 }
 
 function AccountRow({ account, summary }: { account: BankAccount; summary?: AccountSummary }) {
+  const [details, setDetails] = useState(false);
+  const opener = useOpener();
   const meta = [
     account.institution,
     account.external_ref_masked,
@@ -323,6 +335,32 @@ function AccountRow({ account, summary }: { account: BankAccount; summary?: Acco
       <Badge tone={account.status === "ACTIVE" ? "success" : "neutral"}>
         {statusLabel(account.status)}
       </Badge>
+      {account.status === "ACTIVE" ? (
+        <DropdownMenu modal={false}>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={`More for ${account.display_name}`}
+              onFocus={opener.remember}
+            >
+              <MoreHorizontal aria-hidden="true" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onSelect={() => setDetails(true)}>
+              {account.bank_details_stored ? "Change account number" : "Add account number"}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : null}
+      {details ? (
+        <AccountDetailsDialog
+          account={{ bank_account_id: account.bank_account_id, name: account.display_name }}
+          onClose={() => setDetails(false)}
+          onCloseFocus={opener.restore}
+        />
+      ) : null}
     </li>
   );
 }

@@ -32,6 +32,7 @@ import {
 
 import { routeCommandError } from "../common/RecoveryPages";
 import { useBackStep } from "../../app/back-step";
+import { useAttempt } from "../../lib/attempt";
 import { usePrimaryBook } from "../../lib/finance";
 import {
   advisoryChecks,
@@ -284,6 +285,8 @@ export function ClosePage(): React.JSX.Element {
   const [commitStep, setCommitStep] = useState(0);
   const [reopenedNotice, setReopenedNotice] = useState<string | null>(null);
   const autoRan = useRef<string | null>(null);
+  const opens = useAttempt("close.run.open");
+  const commits = useAttempt("close.period.commit");
 
   const resetRun = useCallback(() => {
     setRun(null);
@@ -300,7 +303,9 @@ export function ClosePage(): React.JSX.Element {
     try {
       let activeRun: CloseRun;
       try {
-        activeRun = await openCloseRun(bookId, definition.definition_id, period.id);
+        activeRun = await opens.hold([bookId, definition.definition_id, period.id], (key) =>
+          openCloseRun(bookId, definition.definition_id, period.id, key),
+        );
       } catch (e) {
         const adoptedId = conflictRunId(e);
         if (!adoptedId) throw e;
@@ -330,7 +335,7 @@ export function ClosePage(): React.JSX.Element {
     } finally {
       setBusy(null);
     }
-  }, [bookId, definition, period, pathname]);
+  }, [bookId, definition, period, pathname, opens]);
 
   // The designed screen.close already shows the blocker set — evaluate on
   // entry so the first render is the real state, then let the user re-run.
@@ -371,7 +376,9 @@ export function ClosePage(): React.JSX.Element {
         // the second stage must never reuse the first stage's version.
         const fresh = await getCloseRun(run.run_id);
         if (!fresh) throw new Error("The close run no longer exists in this workspace.");
-        await commitClosePeriod(bookId, run.run_id, stages[i]!, fresh.row_version);
+        await commits.hold([run.run_id, stages[i], fresh.row_version], (key) =>
+          commitClosePeriod(bookId, run.run_id, stages[i]!, fresh.row_version, key),
+        );
       }
       // Keep the period that just closed selected: once the periods refetch
       // lands, the earliest-open default would point at the next month.

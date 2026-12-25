@@ -12,14 +12,16 @@ afterEach(() => jest.restoreAllMocks());
 const ok = { receipt: { state: "SUCCEEDED", result: {} } } as ExecutionResult;
 
 describe("deciding a Needs-you row", () => {
-  it("runs the path the server named, and keys a decision on the approval by its content", async () => {
+  it("runs the path the server named, and repeats a decision's key only until it is answered", async () => {
     const command = jest
       .spyOn(financeV2Api, "commandWithRecovery")
+      .mockRejectedValueOnce(new Error("lost"))
       .mockResolvedValue(ok);
+    await expect(decideNeed(needItem(), "APPROVE")).rejects.toThrow("lost");
     await decideNeed(needItem(), "APPROVE");
+    expect(command.mock.calls[1]?.[2]).toBe(command.mock.calls[0]?.[2]);
+    // Answered: what was refused then can be decided afresh.
     await decideNeed(needItem(), "APPROVE");
-    expect(command.mock.calls[0]?.[2]).toBe(command.mock.calls[1]?.[2]);
-    await decideNeed(needItem(), "REJECT");
     expect(command.mock.calls[2]?.[2]).not.toBe(command.mock.calls[0]?.[2]);
   });
 
