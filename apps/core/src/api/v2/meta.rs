@@ -25,7 +25,8 @@ use crate::AppState;
 
 /// Whether an operation is available to the caller, and if not, why. Reason
 /// precedence: internal worker op, missing capability, missing scope, then the
-/// vault key (only for the bank-detail store). Pure, so it is property-tested.
+/// vault key (only for the operations that seal or open bank details). Pure, so
+/// it is property-tested.
 fn availability(
     op: &str,
     internal: bool,
@@ -39,7 +40,7 @@ fn availability(
         Some("missing_capability")
     } else if missing_scope {
         Some("missing_scope")
-    } else if op == crate::finance::vault::STORE_OPERATION {
+    } else if crate::finance::vault::needs_key(op) {
         vault.reason()
     } else {
         None
@@ -186,7 +187,7 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
     }
     for op in suite::OPS {
         let domain = op.split('.').next().unwrap_or("suite");
-        let reason = if *op == crate::finance::vault::STORE_OPERATION {
+        let reason = if crate::finance::vault::needs_key(op) {
             vault.reason()
         } else {
             None

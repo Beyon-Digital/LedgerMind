@@ -229,8 +229,9 @@ impl IntentConnector {
 }
 
 /// Intent lifecycle. `PREPARED → APPROVED|REJECTED|CANCELLED`;
-/// `APPROVED → RELEASED_SANDBOX|RELEASE_DISABLED|CANCELLED`. Terminal rows
-/// never move again.
+/// `APPROVED → RELEASED_SANDBOX|RELEASE_DISABLED|RELEASED_TO_FILE|CANCELLED`;
+/// `RELEASED_TO_FILE → PAID|FILE_RETURNED` (payment runs). Terminal rows never
+/// move again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntentLifecycle {
     Prepared,
@@ -239,6 +240,9 @@ pub enum IntentLifecycle {
     ReleasedSandbox,
     ReleaseDisabled,
     Cancelled,
+    ReleasedToFile,
+    Paid,
+    FileReturned,
 }
 
 impl IntentLifecycle {
@@ -250,6 +254,9 @@ impl IntentLifecycle {
             Self::ReleasedSandbox => "RELEASED_SANDBOX",
             Self::ReleaseDisabled => "RELEASE_DISABLED",
             Self::Cancelled => "CANCELLED",
+            Self::ReleasedToFile => "RELEASED_TO_FILE",
+            Self::Paid => "PAID",
+            Self::FileReturned => "FILE_RETURNED",
         }
     }
 }
@@ -263,6 +270,9 @@ pub enum IntentEventKind {
     ReleasedSandbox,
     ReleaseDisabled,
     Cancelled,
+    ReleasedToFile,
+    Paid,
+    FileReturned,
 }
 
 impl IntentEventKind {
@@ -274,6 +284,9 @@ impl IntentEventKind {
             Self::ReleasedSandbox => "RELEASED_SANDBOX",
             Self::ReleaseDisabled => "RELEASE_DISABLED",
             Self::Cancelled => "CANCELLED",
+            Self::ReleasedToFile => "RELEASED_TO_FILE",
+            Self::Paid => "PAID",
+            Self::FileReturned => "FILE_RETURNED",
         }
     }
 }

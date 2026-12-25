@@ -125,6 +125,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ("assets.schedule.revise", p(&["journal:adjust"], false, &[])),
     ("bank.statement_line", p(&[], false, &[])),
     ("banking.account.open", p(&["bank:import"], false, &[])),
+    (
+        "banking.account.store_details",
+        p(&["bank:import"], false, &["BANK_DETAIL_SECRET"]),
+    ),
     ("banking.account.update", p(&["bank:import"], false, &[])),
     ("banking.import.commit", p(&["bank:import"], false, &[])),
     ("banking.import.parse", p(&["bank:import"], false, &[])),
@@ -670,6 +674,27 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     (
         "payments.release",
         p(&["payment:release"], false, &["WORK_ITEM", "ar_open_items"]),
+    ),
+    (
+        "payments.run.cancel",
+        p(&["payment:prepare"], false, &["PAYMENT_RUN"]),
+    ),
+    (
+        "payments.run.create",
+        p(&["payment:prepare"], false, &["PAYMENT_RUN"]),
+    ),
+    ("payments.run.download", p(&["payment:release"], false, &[])),
+    (
+        "payments.run.export",
+        p(&["payment:release"], false, &["PAYMENT_RUN"]),
+    ),
+    (
+        "payments.run.mark_returned",
+        p(&["payment:record"], false, &["PAYMENT_RUN"]),
+    ),
+    (
+        "payments.run.remove_line",
+        p(&["payment:prepare"], false, &["PAYMENT_RUN"]),
     ),
     (
         "payments.unapplied.apply",

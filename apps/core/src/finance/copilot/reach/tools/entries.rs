@@ -597,6 +597,7 @@ fn categorize_spec(payload: &Value, book_id: Uuid) -> Option<CategorizeSpec> {
         accounting_date: None,
         match_journal_id: None,
         confirm_separate_entry: false,
+        payment_run_line_id: None,
     })
 }
 

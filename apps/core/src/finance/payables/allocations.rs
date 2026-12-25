@@ -415,6 +415,18 @@ pub async fn apply(
                 target.open_item_id, item.open_amount
             )));
         }
+        if let Some(reason) = crate::finance::payment_runs::guard::clearing_blocked(
+            tx,
+            entity_id,
+            target.open_item_id,
+            target.amount,
+            item.open_amount,
+        )
+        .await
+        .map_err(PayableError::storage)?
+        {
+            return Err(PayableError::forbidden(reason));
+        }
         if target.amount > running_residual {
             return Err(PayableError::insufficient_residual(format!(
                 "settlement_residual:{}:{}",

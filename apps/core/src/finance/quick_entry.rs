@@ -45,6 +45,7 @@ use crate::finance::commercial::master_data::parties;
 use crate::finance::context::{self, AccountingDate};
 use crate::finance::evidence::links;
 use crate::finance::evidence::types::{LinkInput, LinkKind, TargetKind};
+use crate::finance::payment_runs::confirm;
 use crate::finance::reconciliation::service::types::{BankLineRow, SessionRow};
 use crate::finance::reconciliation::service::{categorized, rows as recon_rows, sessions};
 use crate::finance::settlements::payments;
@@ -82,6 +83,10 @@ pub struct CategorizeSpec {
     /// Post although an entry for the same money is already recorded: the
     /// person says this is a separate payment.
     pub confirm_separate_entry: bool,
+    /// The line is the bank making this exported payment
+    /// (`payment_run_lines.line_id`): record the payment and match the line to
+    /// it. No account, party or tax code is needed.
+    pub payment_run_line_id: Option<Uuid>,
 }
 
 /// `purchases.expense.record` input.
@@ -563,6 +568,8 @@ fn text(id: Option<Uuid>) -> Value {
 /// adjusted. `bank:match`, plus what the entry itself needs (a journal:
 /// `journal:post` and `journal:adjust`). With `match_journal_id` the line is
 /// matched to an entry already recorded and nothing is posted (`bank:match`).
+/// With `payment_run_line_id` the exported payment is recorded against its bills
+/// and the line matched to it (`bank:match` and `payment:record`).
 pub async fn categorize_line(
     registry: &DbRegistry,
     ctx: &ResolvedExecutionContext,
@@ -570,22 +577,27 @@ pub async fn categorize_line(
     spec: CategorizeSpec,
 ) -> Result<Execution, CommandError> {
     require(ctx, cap::BANK_MATCH)?;
+    let mut payload = json!({
+        "bank_line_id": spec.bank_line_id.to_string(),
+        "book_id": spec.book_id.to_string(),
+        "account_id": text(spec.account_id),
+        "party_id": text(spec.party_id),
+        "tax_code": spec.tax_code,
+        "memo": spec.memo,
+        "accounting_date": spec.accounting_date.map(|d| d.to_db_string()),
+        "match_journal_id": text(spec.match_journal_id),
+        "confirm_separate_entry": spec.confirm_separate_entry,
+    });
+    // Only when given: the digest of every other request stays what it was.
+    if let Some(id) = spec.payment_run_line_id {
+        payload["payment_run_line_id"] = json!(id.to_string());
+    }
     let env = envelope(
         ctx,
         OP_CATEGORIZE,
         idempotency_key,
         spec.book_id,
-        json!({
-            "bank_line_id": spec.bank_line_id.to_string(),
-            "book_id": spec.book_id.to_string(),
-            "account_id": text(spec.account_id),
-            "party_id": text(spec.party_id),
-            "tax_code": spec.tax_code,
-            "memo": spec.memo,
-            "accounting_date": spec.accounting_date.map(|d| d.to_db_string()),
-            "match_journal_id": text(spec.match_journal_id),
-            "confirm_separate_entry": spec.confirm_separate_entry,
-        }),
+        payload,
         CommandTarget {
             resource_kind: "bank_statement_lines".to_string(),
             resource_id: spec.bank_line_id.to_string(),
@@ -631,9 +643,10 @@ async fn categorize(
                 line.recon_status
             )));
         };
-        let same = match spec.match_journal_id {
-            Some(journal) => done["journal_id"] == json!(journal.to_string()),
-            None => {
+        let same = match (spec.payment_run_line_id, spec.match_journal_id) {
+            (Some(paid), _) => done["payment_run_line_id"] == json!(paid.to_string()),
+            (None, Some(journal)) => done["journal_id"] == json!(journal.to_string()),
+            (None, None) => {
                 done["account_id"] == text(spec.account_id)
                     && done["book_id"] == json!(spec.book_id.to_string())
                     && done["party_id"] == text(spec.party_id)
@@ -703,6 +716,39 @@ async fn categorize(
         .ok_or_else(|| CommandError::dependency("entity_profile_missing"))?
         .functional_currency;
     let comparable = functional.as_str() == line.currency;
+    if let Some(run_line_id) = spec.payment_run_line_id {
+        if spec.match_journal_id.is_some() {
+            return Err(CommandError::forbidden("payment_or_entry_not_both"));
+        }
+        let date = spec.accounting_date.unwrap_or_else(|| {
+            AccountingDate::from_naive(line.value_date.unwrap_or(line.booking_date))
+        });
+        let booked =
+            confirm::book(tx, inv, run_line_id, &line, spec.book_id, funding_id, date).await?;
+        let memo = match spec.memo.trim() {
+            "" => booked.memo.as_str(),
+            memo => memo,
+        };
+        let explained = Explained {
+            account_id: booked.account_id,
+            memo: memo.chars().take(MAX_MEMO).collect(),
+            date: date.naive(),
+            posted: Posted {
+                journal_id: booked.journal_id,
+                journal_number: journal_number(tx, booked.journal_id).await?,
+                header_id: None,
+                payment_id: Some(booked.payment_id),
+            },
+            party_id: Some(booked.party_id),
+            tax_code: None,
+        };
+        let mut result =
+            explain(tx, inv, spec.book_id, &line, session.as_ref(), &explained).await?;
+        result["payment_run_line_id"] = json!(run_line_id.to_string());
+        let mut made = produced(&explained.posted);
+        made.push(("BANK_LINE", "bank-line:0", line.bank_line_id));
+        return Ok(outcome(result, &made, spec.book_id));
+    }
     if let Some(wanted) = spec.match_journal_id {
         let recorded = match comparable {
             true => {
@@ -750,6 +796,13 @@ async fn categorize(
                 "FORBIDDEN",
                 format!("already_recorded:{}", recorded.journal_id),
                 "match it to the recorded entry, or confirm it is a separate payment",
+            ));
+        }
+        if let Some(paid) = confirm::expected(tx, entity_id, &line).await? {
+            return Err(CommandError::new(
+                "FORBIDDEN",
+                format!("confirms_payment_run:{paid}"),
+                "confirm the exported payment with it, or say it is a separate payment",
             ));
         }
     }

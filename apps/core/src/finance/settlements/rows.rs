@@ -143,6 +143,9 @@ fn decode_intent(row: &sea_orm::QueryResult) -> Result<PaymentIntent, Settlement
         "RELEASED_SANDBOX" => IntentLifecycle::ReleasedSandbox,
         "RELEASE_DISABLED" => IntentLifecycle::ReleaseDisabled,
         "CANCELLED" => IntentLifecycle::Cancelled,
+        "RELEASED_TO_FILE" => IntentLifecycle::ReleasedToFile,
+        "PAID" => IntentLifecycle::Paid,
+        "FILE_RETURNED" => IntentLifecycle::FileReturned,
         l => return Err(SettlementError::dependency(format!("lifecycle_decode:{l}"))),
     };
     let total: Decimal = ru::req_str(row, "total")?

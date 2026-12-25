@@ -343,6 +343,8 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "payment_intent_events",
             "payment_intents",
             "payment_records",
+            "payment_run_lines",
+            "payment_runs",
             "payment_source_events",
             "payment_terms",
             "policy_decisions",

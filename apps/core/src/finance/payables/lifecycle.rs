@@ -104,6 +104,18 @@ pub async fn write_off(
             item.open_item_id, item.open_amount
         )));
     }
+    if let Some(reason) = crate::finance::payment_runs::guard::clearing_blocked(
+        tx,
+        entity_id,
+        item.open_item_id,
+        item.open_amount,
+        item.open_amount,
+    )
+    .await
+    .map_err(PayableError::storage)?
+    {
+        return Err(PayableError::forbidden(reason));
+    }
 
     let relief_account_id = account_roles::resolve_account(
         tx,
@@ -473,6 +485,18 @@ pub async fn close(
         .ok_or_else(|| PayableError::not_found("ap_open_items", spec.open_item_id))?;
     if item.lifecycle == OpenItemLifecycle::Closed {
         return Err(PayableError::forbidden("already_closed"));
+    }
+    if let Some(reason) = crate::finance::payment_runs::guard::clearing_blocked(
+        tx,
+        entity_id,
+        item.open_item_id,
+        item.open_amount,
+        item.open_amount,
+    )
+    .await
+    .map_err(PayableError::storage)?
+    {
+        return Err(PayableError::forbidden(reason));
     }
     let header = doc_rows::get_header(tx, &entity_id, &item.origin_header_id)
         .await?

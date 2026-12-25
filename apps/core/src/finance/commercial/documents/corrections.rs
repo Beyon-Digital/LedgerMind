@@ -52,6 +52,15 @@ pub async fn void_document(
     if spec.reason.trim().is_empty() {
         return Err(DocumentError::forbidden("void_requires_reason"));
     }
+    // A bill in an exported payment file may already be being paid. Other
+    // documents have no payable, so the check finds nothing.
+    if let Some(reason) =
+        crate::finance::payment_runs::guard::void_blocked(tx, entity_id, header.header_id)
+            .await
+            .map_err(DocumentError::storage)?
+    {
+        return Err(DocumentError::forbidden(reason));
+    }
 
     // Void is an irreversible posting op — a bound approval is verified
     // and consumed the same way as on issue.

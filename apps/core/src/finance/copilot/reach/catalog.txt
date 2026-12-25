@@ -33,6 +33,7 @@ assets.occurrence.post_due	ALWAYS
 assets.schedule.revise	EXCLUDE
 bank.statement_line	NOT_FOR_MODEL
 banking.account.open	OFFER
+banking.account.store_details	EXCLUDE
 banking.account.update	ALWAYS
 banking.import.commit	EXCLUDE
 banking.import.parse	EXCLUDE
@@ -221,6 +222,12 @@ payments.prepare	ALWAYS
 payments.receipt.record	EXCLUDE
 payments.refund.record	ALWAYS
 payments.release	FLOOR
+payments.run.cancel	ALWAYS
+payments.run.create	ALWAYS
+payments.run.download	EXCLUDE
+payments.run.export	FLOOR
+payments.run.mark_returned	EXCLUDE
+payments.run.remove_line	ALWAYS
 payments.unapplied.apply	OFFER
 procurement.budget.close	EXCLUDE
 procurement.budget.create	EXCLUDE

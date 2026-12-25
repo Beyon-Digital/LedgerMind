@@ -42,6 +42,9 @@ mod render {
     pub use core_lib::render::*;
 }
 mod finance {
+    pub mod payment_runs {
+        pub use core_lib::finance::payment_runs::*;
+    }
     pub mod context {
         pub use core_lib::finance::context::*;
     }

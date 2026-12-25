@@ -345,7 +345,8 @@ pub async fn collect_scheduled_intents(
               WHERE e.intent_id = i.intent_id AND e.kind = 'APPROVED' AND {vis_e}) \
            AND NOT EXISTS (SELECT 1 FROM payment_intent_events e2 \
               WHERE e2.intent_id = i.intent_id \
-                AND e2.kind IN ('REJECTED','CANCELLED','RELEASED_SANDBOX') AND {vis_e2}) \
+                AND e2.kind IN ('REJECTED','CANCELLED','RELEASED_SANDBOX', \
+                                'PAID','FILE_RETURNED') AND {vis_e2}) \
          ORDER BY i.value_date, i.intent_id"
     );
     let mut params = vec![entity_id.into(), book_id.into()];

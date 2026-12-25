@@ -67,7 +67,7 @@ returns it on the statement, which is how a line is recognised.
 | `InitgPty/Nm`, `Dbtr/Nm` | the workspace's legal name (70) |
 | `PmtInf` | one per payment method; `PmtInfId` = `MsgId` + `-1`, `-2` |
 | `PmtMtd`, `BtchBookg` | `TRF`, `false` (one statement line per payment, which 3.2 needs) |
-| `PmtTpInf` | India: `SvcLvl/Cd` `NURG` (NEFT) or `URGP` (RTGS), `LclInstrm/Prtry` `NEFT` or `RTGS`. Euro, all IBANs: `SvcLvl/Cd` `SEPA`. Otherwise absent |
+| `PmtTpInf` | India: `SvcLvl/Cd` `NURG` (NEFT) or `URGP` (RTGS, with `InstrPrty` `HIGH`), `LclInstrm/Prtry` `NEFT` or `RTGS`. Euro, all IBANs: `SvcLvl/Cd` `SEPA`. Otherwise absent |
 | `ReqdExctnDt` | the pay date |
 | `DbtrAcct`, `CdtrAcct` | `IBAN` when it is a valid IBAN, else `Othr/Id` |
 | `DbtrAgt`, `CdtrAgt` | IFSC as `ClrSysMmbId` with `ClrSysId/Cd` `INFSC`; a BIC as `BIC`; the debtor's `Othr/Id` `NOTPROVIDED` when an IBAN has no routing code |
@@ -83,6 +83,27 @@ A text cell that a spreadsheet would run as a formula starts with a space.
 
 Method: `RTGS` from 2,00,000.00, else `NEFT`. An IFSC is `^[A-Z]{4}0[A-Z0-9]{6}$`,
 an Indian account number 5 to 20 digits.
+
+### Compared with a bank's published guide
+
+ANZ's "Payment using ISO20022, India" was read on 25 December 2026. It is one
+bank; others differ.
+
+| Point | ANZ India | Our file |
+|---|---|---|
+| Message | `pain.001.001.03` | same |
+| IFSC | `ClrSysMmbId/MmbId` for both agents, no `ClrSysId` in its samples | same, with `ClrSysId/Cd` `INFSC` |
+| RTGS | from INR 200,000 with `InstrPrty` `HIGH` and `SvcLvl/Cd` `URGP` | same |
+| NEFT | no priority or service level asked for | `SvcLvl/Cd` `NURG` |
+| `EndToEndId` | at most 20 letters and digits | 18 |
+| Accounts | `Othr/Id` | same |
+| `BtchBookg` | `true` only for payroll | `false` |
+| LEI of payer and payee | asked for on NEFT and RTGS (`OrgId/Othr`, scheme `LEIC`) | **not written**: LedgerMind holds no LEI |
+| Beneficiary type | asked for (scheme `BENEFICIARY Type`) | **not written** |
+| Payee country | mandatory when the payee banks with ANZ India, and wherever an address is given | **not written** |
+| `ChrgBr` | `DEBT` in its samples | absent for India |
+
+An owner should have their bank test one file before relying on the format.
 
 ## Confirming a payment
 

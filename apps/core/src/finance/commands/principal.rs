@@ -18,7 +18,10 @@ pub const PERSON_ONLY_OPS: &[&str] = &[
     "agent.activity.acknowledge",
     "agent.activity.undo",
     "agent.suggestion.reject",
+    "banking.account.store_details",
     "journal.reverse",
+    "payments.run.download",
+    "payments.run.mark_returned",
     "workflow.inbox.mark_seen",
     "workflow.policy.apply_preset",
 ];

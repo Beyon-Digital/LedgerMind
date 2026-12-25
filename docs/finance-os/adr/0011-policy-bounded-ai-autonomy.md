@@ -106,6 +106,17 @@ This is the first time a reach tool may post to the books or overwrite a record.
 
 **Undo.** None of these appears in "Done for you", because nothing here runs without a person. The preview says what a person can do instead (void or credit an invoice, void a posted bill, reverse an allocation, edit a contact or item back) and that a recorded expense or categorised line is corrected only with a new entry.
 
+### Amendment, 25 December 2026 (payment files): exporting is releasing
+
+Payment runs (`.kiro/specs/payment-runs/`) group payments that people have already approved and write them to one bank file. The app still connects to no bank and no payment provider: a person uploads the file.
+
+- **Floor (item 4).** `payments.run.export` is a second name for releasing payments, because money can move outside the system once the file exists. It is in `act_gate::is_floor_operation`, its reach decision is `FLOOR`, and no tool offers it. The command itself also refuses a service principal, a worker and an MCP client (`person_required`), so the rule does not rest on the gate alone.
+- **Exclusions (item 5).** Three operations are refused before any policy is read: `payments.run.download` (the file holds full account numbers), `payments.run.mark_returned` (saying the bank did not pay frees the bills to be paid again) and `banking.account.store_details` (our own account number).
+- **Always a person.** `payments.run.create`, `payments.run.remove_line` and `payments.run.cancel` are `ALWAYS` and not offered.
+- **Recording.** An export records no payment. A payment is recorded when a person confirms it against a statement line, through `banking.line.categorize`; the Copilot's `bank.categorize_line` tool cannot name a payment, and the command refuses a line that could confirm one (`confirms_payment_run`).
+
+Status: proposed with the implementation; the owner's sign-off is still to be recorded here.
+
 ## Consequences
 
 - AI writes are no longer advisory-only, and `AGENTS.md` says so. The invariant becomes: every AI write passes the policy gate and is audited before it is forwarded.

@@ -76,7 +76,8 @@ toolchain:
   `MEDIA_STORAGE_ROOT`, `MEDIA_CONTAINER` (default `media`),
   `MEDIA_MAX_UPLOAD_BYTES` (default 25MiB).
   Optional: `FINANCE_SECRETS_KEY` (32-byte base64) enables the bank-detail
-  vault (`commercial.bank_detail.store`); unset, storing fails closed.
+  vault (`commercial.bank_detail.store`, `banking.account.store_details`) and
+  payment-run export and download; unset, all of them fail closed.
   Optional email (2c-9): the app holds no mailbox login. `core-worker` reads and
   sends through a mail gateway (`finance/integrations/mail_gateway.rs` documents
   the HTTP contract), set in admin Settings (`mail_gateway`) or with

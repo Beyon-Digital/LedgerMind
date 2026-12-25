@@ -459,6 +459,7 @@ async fn categorise(
         accounting_date: None,
         match_journal_id: None,
         confirm_separate_entry: false,
+        payment_run_line_id: None,
     };
     match categorize_line(registry, ctx, &line_key(automatic, rule, line), spec).await {
         Ok(execution) => {
