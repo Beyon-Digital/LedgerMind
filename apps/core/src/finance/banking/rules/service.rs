@@ -35,6 +35,7 @@ use crate::finance::reconciliation::service::categorized;
 pub const OP_UPSERT: &str = "banking.rule.upsert";
 pub const OP_ARCHIVE: &str = "banking.rule.archive";
 pub const OP_REORDER: &str = "banking.rule.reorder";
+pub const OP_SET_PAUSED: &str = "banking.rule.set_paused";
 pub const OP_APPLY: &str = "banking.rule.apply";
 const EFFECT_RULE: &str = "BANK_RULE";
 const RULE_KIND: &str = "bank_rules";
@@ -234,6 +235,47 @@ pub async fn archive(
             store::lock_rules(tx, entity_id).await?;
             editable(tx, entity_id, rule_id, expected_version).await?;
             store::archive(tx, &inv, rule_id, expected_version).await?;
+            let result = store::shown(tx, entity_id, rule_id).await?;
+            let (ids, effects) = changed(&[rule_id]);
+            Ok(uow::succeeded(result, ids, effects))
+        })
+    })
+    .await
+}
+
+/// `banking.rule.set_paused` — switch a rule off, or on again. It keeps its
+/// place, its name and what it says; while it is off it suggests nothing and
+/// posts nothing. Switching on a rule with auto-apply needs what turning
+/// auto-apply on needs.
+pub async fn set_paused(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    rule_id: Uuid,
+    expected_version: i64,
+    paused: bool,
+) -> Result<Execution, CommandError> {
+    require_manage(ctx)?;
+    let env = envelope(
+        ctx,
+        OP_SET_PAUSED,
+        idempotency_key,
+        json!({"rule_id": rule_id.to_string(), "expected_version": expected_version,
+               "paused": paused}),
+        Some(target(rule_id, Some(expected_version))),
+    );
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let entity_id = inv.envelope.entity_id;
+            store::lock_rules(tx, entity_id).await?;
+            let rule = editable(tx, entity_id, rule_id, expected_version).await?;
+            if rule.draft.auto_apply && !paused {
+                require_auto_apply(&inv.context)?;
+            }
+            // Already as asked: nothing to change, and nothing goes stale.
+            if rule.paused != paused {
+                store::set_paused(tx, &inv, rule_id, paused, expected_version).await?;
+            }
             let result = store::shown(tx, entity_id, rule_id).await?;
             let (ids, effects) = changed(&[rule_id]);
             Ok(uow::succeeded(result, ids, effects))
@@ -628,7 +670,7 @@ async fn auto_apply(
     let (work, book) = reading(registry, ctx, move |tx| {
         Box::pin(async move {
             let rules = store::active_rules(tx, entity_id).await?;
-            if !rules.iter().any(|r| r.draft.auto_apply) {
+            if !rules.iter().any(|r| r.draft.auto_apply && !r.paused) {
                 return Ok((Vec::new(), None));
             }
             // All rules compete: a line whose winner only suggests is left

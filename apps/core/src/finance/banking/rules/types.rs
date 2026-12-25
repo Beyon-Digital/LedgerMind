@@ -79,6 +79,7 @@ pub struct RuleDraft {
     pub amount_min: Option<Decimal>,
     pub amount_max: Option<Decimal>,
     pub bank_account_id: Option<Uuid>,
+    /// Nil only in a preview, before an account is chosen.
     pub account_id: Uuid,
     pub tax_code: Option<String>,
     pub party_id: Option<Uuid>,
@@ -101,25 +102,43 @@ fn bounded(text: &str, max: usize, reason: &str) -> Result<(), BankingError> {
 
 impl RuleDraft {
     /// Trim the text and check everything that needs no database.
-    pub fn checked(mut self) -> Result<Self, BankingError> {
-        self.name = self.name.trim().to_string();
-        self.text_value = self.text_value.trim().to_string();
-        self.tax_code = blank_to_none(self.tax_code);
-        self.memo = blank_to_none(self.memo);
-        if self.name.is_empty() {
+    pub fn checked(self) -> Result<Self, BankingError> {
+        let mut rule = self.checked_condition()?;
+        rule.name = rule.name.trim().to_string();
+        rule.tax_code = blank_to_none(rule.tax_code);
+        rule.memo = blank_to_none(rule.memo);
+        if rule.name.is_empty() {
             return Err(BankingError::forbidden("rule_name_required"));
         }
-        bounded(&self.name, MAX_NAME, "rule_name_invalid")?;
+        bounded(&rule.name, MAX_NAME, "rule_name_invalid")?;
+        if let Some(memo) = &rule.memo {
+            bounded(memo, MAX_MEMO, "rule_memo_invalid")?;
+        }
+        if let Some(code) = &rule.tax_code {
+            bounded(code, MAX_TAX_CODE, "rule_tax_code_invalid")?;
+        }
+        // The same refusal `banking.line.categorize` makes, at the time a
+        // person can still fix it.
+        if rule.tax_code.is_some() && rule.party_id.is_none() {
+            return Err(BankingError::forbidden(match rule.direction {
+                Direction::In => "customer_required_for_tax",
+                Direction::Out => "vendor_required_for_tax",
+            }));
+        }
+        if rule.auto_apply && rule.makes_a_document() {
+            return Err(BankingError::forbidden("auto_apply_needs_a_journal_rule"));
+        }
+        Ok(rule)
+    }
+
+    /// Check only what decides which lines match, which is all a preview needs:
+    /// a person sees the lines before they have chosen where to file them.
+    pub fn checked_condition(mut self) -> Result<Self, BankingError> {
+        self.text_value = self.text_value.trim().to_string();
         if fold(&self.text_value).is_empty() {
             return Err(BankingError::forbidden("rule_text_required"));
         }
         bounded(&self.text_value, MAX_TEXT, "rule_text_invalid")?;
-        if let Some(memo) = &self.memo {
-            bounded(memo, MAX_MEMO, "rule_memo_invalid")?;
-        }
-        if let Some(code) = &self.tax_code {
-            bounded(code, MAX_TAX_CODE, "rule_tax_code_invalid")?;
-        }
         if [self.amount_min, self.amount_max]
             .iter()
             .flatten()
@@ -137,17 +156,6 @@ impl RuleDraft {
             .is_some_and(|p| !(1..=MAX_PRIORITY).contains(&p))
         {
             return Err(BankingError::forbidden("rule_priority_out_of_range"));
-        }
-        // The same refusal `banking.line.categorize` makes, at the time a
-        // person can still fix it.
-        if self.tax_code.is_some() && self.party_id.is_none() {
-            return Err(BankingError::forbidden(match self.direction {
-                Direction::In => "customer_required_for_tax",
-                Direction::Out => "vendor_required_for_tax",
-            }));
-        }
-        if self.auto_apply && self.makes_a_document() {
-            return Err(BankingError::forbidden("auto_apply_needs_a_journal_rule"));
         }
         Ok(self)
     }
@@ -183,6 +191,7 @@ impl RuleDraft {
         RuleRow {
             rule_id: Uuid::nil(),
             active: true,
+            paused: false,
             priority: self.priority.unwrap_or(i32::MAX),
             created_at: DateTime::<Utc>::MAX_UTC,
             auto_apply_set_by: None,
@@ -197,7 +206,10 @@ impl RuleDraft {
 pub struct RuleRow {
     /// Nil for a draft being previewed.
     pub rule_id: Uuid,
+    /// Not archived.
     pub active: bool,
+    /// Switched off by a person: it keeps its place and matches nothing.
+    pub paused: bool,
     pub priority: i32,
     pub created_at: DateTime<Utc>,
     /// Who last saved the rule with auto-apply on, and so whom it posts as; set
@@ -219,7 +231,8 @@ impl RuleRow {
             "name": self.draft.name,
             "row_version": self.row_version,
             "auto_apply": self.draft.auto_apply,
-            "account_id": self.draft.account_id.to_string(),
+            "account_id": (!self.draft.account_id.is_nil())
+                .then(|| self.draft.account_id.to_string()),
             "tax_code": self.draft.tax_code,
             "party_id": self.draft.party_id.map(|u| u.to_string()),
             "memo": self.draft.memo,

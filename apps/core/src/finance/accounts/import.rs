@@ -96,7 +96,7 @@ pub(crate) fn records(text: &str) -> Result<Vec<Vec<String>>, usize> {
     Ok(out)
 }
 
-fn column_key(header: &str) -> String {
+pub(crate) fn column_key(header: &str) -> String {
     header
         .trim()
         .to_ascii_lowercase()

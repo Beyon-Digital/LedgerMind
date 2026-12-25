@@ -19,7 +19,7 @@ pub mod types;
 mod props;
 
 pub use service::{
-    apply, archive, auto_apply_import, reorder, upsert, ApplyLine, OP_APPLY, OP_ARCHIVE,
-    OP_REORDER, OP_UPSERT,
+    apply, archive, auto_apply_import, reorder, set_paused, upsert, ApplyLine, OP_APPLY,
+    OP_ARCHIVE, OP_REORDER, OP_SET_PAUSED, OP_UPSERT,
 };
 pub use types::{Direction, RuleDraft, RuleRow, TextOp, MAX_ACTIVE_RULES};

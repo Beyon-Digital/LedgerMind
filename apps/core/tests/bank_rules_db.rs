@@ -570,11 +570,62 @@ impl World {
         bank: Uuid,
         (kind, parser): (&str, &str),
         content: &[u8],
-    ) {
+    ) -> Uuid {
         self.stage(books, bank, kind, parser, content).await;
         let runs = self.work(worker).await;
         assert_eq!(runs.len(), 1);
         assert!(runs[0].succeeded, "{:?}", runs[0]);
+        id(&self
+            .sql(
+                books,
+                "SELECT import_id FROM bank_imports ORDER BY staged_at DESC LIMIT 1",
+            )
+            .await[0]["import_id"])
+    }
+
+    /// What the import read says its rules posted.
+    async fn posted_by_rules(&self, books: &Books, import: Uuid) -> i64 {
+        self.read(books, &format!("banking/get_import?import_id={import}"))
+            .await["posted_by_rules"]
+            .as_i64()
+            .expect("a count")
+    }
+
+    /// Every sort of a list pages without gaps or repeats, in the order one
+    /// large page has.
+    async fn sorts_hold(&self, books: &Books, path: &str, key: &str, sorts: &[&str], rows: usize) {
+        for sort in sorts {
+            for direction in ["asc", "desc"] {
+                let order = format!("{path}?sort={sort}&direction={direction}");
+                let whole: Vec<Value> = self
+                    .items(books, &format!("{order}&limit=100"))
+                    .await
+                    .iter()
+                    .map(|i| {
+                        assert!(i.get("sort_key").is_none(), "{i}");
+                        i[key].clone()
+                    })
+                    .collect();
+                assert_eq!(whole.len(), rows, "{order}");
+                let (mut walked, mut cursor) = (Vec::new(), None::<String>);
+                loop {
+                    let next = cursor.map(|c| format!("&cursor={c}")).unwrap_or_default();
+                    let page = self.read(books, &format!("{order}&limit=4{next}")).await;
+                    walked.extend(
+                        page["items"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|i| i[key].clone()),
+                    );
+                    match page["next_cursor"].as_str() {
+                        Some(c) => cursor = Some(c.to_string()),
+                        None => break,
+                    }
+                }
+                assert_eq!(walked, whole, "{order}");
+            }
+        }
     }
 
     /// Someone on the workspace with `role`.
@@ -1098,8 +1149,10 @@ async fn auto_apply_posts_with_the_persons_authority_and_stops_without_it() {
         (90_000, "Office rent"),
         (300, "Disputed account charges"),
     ];
-    w.import(books, &worker, books.bank, mt940, &statement("ONE", &lines))
+    let one = w
+        .import(books, &worker, books.bank, mt940, &statement("ONE", &lines))
         .await;
+    assert_eq!(w.posted_by_rules(books, one).await, 1);
     let posted = w
         .sql(
             books,
@@ -1188,6 +1241,66 @@ async fn auto_apply_posts_with_the_persons_authority_and_stops_without_it() {
     )
     .await;
     assert_eq!(w.count(books, "book_journals").await, 2);
+
+    // Switched off, it posts and suggests nothing and keeps its place. The
+    // person switching it on again is the one it posts as.
+    let set_paused = |paused: bool, version: &Value| json!({"rule_id": auto_rule["rule_id"], "expected_version": version, "paused": paused});
+    let off = w
+        .run(
+            books,
+            "banking.rule.set_paused",
+            set_paused(true, &taken_over["row_version"]),
+        )
+        .await;
+    assert_eq!(off["paused"], true);
+    assert_eq!(off["status"], "ACTIVE");
+    assert_eq!(off["priority"], taken_over["priority"]);
+    let four = w
+        .import(
+            books,
+            &worker,
+            books.bank,
+            mt940,
+            &statement("FOUR", &[(1500, "Account charges")]),
+        )
+        .await;
+    assert_eq!(w.posted_by_rules(books, four).await, 0);
+    assert_eq!(w.count(books, "book_journals").await, 2);
+    let queue = w.items(books, "banking/review_queue?limit=200").await;
+    assert!(queue
+        .iter()
+        .all(|i| i["rule_suggestion"]["rule_id"] != auto_rule["rule_id"]));
+    let (deputy, deputy_token) = w.member(books, "FINANCE_MANAGER").await;
+    let (status, body) = w
+        .command_as(
+            books,
+            &deputy_token,
+            "banking.rule.set_paused",
+            "resume",
+            set_paused(false, &off["row_version"]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let on = body["receipt"]["result"].clone();
+    assert_eq!(on["paused"], false);
+    assert_eq!(id(&on["auto_apply_set_by_id"]), deputy);
+    // Asking for what already is changes nothing, but needs the right version.
+    let same = w
+        .run(
+            books,
+            "banking.rule.set_paused",
+            set_paused(false, &on["row_version"]),
+        )
+        .await;
+    assert_eq!(same["row_version"], on["row_version"]);
+    let (status, body) = w
+        .try_run(
+            books,
+            "banking.rule.set_paused",
+            set_paused(true, &off["row_version"]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
 
     // Nobody but a person with the rights can switch it on.
     let draft = RuleDraft {
@@ -1380,6 +1493,17 @@ async fn previews_and_mixed_applies_say_what_happened_per_line() {
     let items = shown["items"].as_array().unwrap();
     assert_eq!(items.len(), 3);
     assert!(items.iter().all(|i| i["winner"]["rule_id"].is_null()));
+    // Nor does it need a name or an account yet: only what it matches.
+    let bare = urlencode(
+        &json!({"direction": "OUT", "text_op": "CONTAINS", "text_value": "tea",
+                "account_id": null})
+        .to_string(),
+    );
+    let shown = w
+        .items(books, &format!("banking/preview_rules?candidate={bare}"))
+        .await;
+    assert_eq!(shown.len(), 3);
+    assert!(shown.iter().all(|i| i["winner"]["account_id"].is_null()));
     // The walk pages over the lines, not the matches.
     let page = w
         .read(
@@ -1510,5 +1634,151 @@ async fn previews_and_mixed_applies_say_what_happened_per_line() {
     assert_eq!(outcome["outcome"], "REFUSED", "{body}");
     assert!(outcome["reason"].as_str().unwrap().contains("journal:post"));
     assert_eq!(w.status(books, more).await, "QUEUED");
+    w.finish().await;
+}
+
+/// The sorted lists (`api::v2::suite::sorting`): every allowed column, both
+/// ways, over ties and blanks; anything else is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn sorted_lists_page_without_gaps() {
+    let Some(w) = world().await else { return };
+    let books = &w.a;
+    for (cents, text) in [
+        (500, "Rent 10"),
+        (500, "rent 9"),
+        (700, "Phone"),
+        (500, ""),
+        (90_000, "Rent 9"),
+        (700, ""),
+        (100, "Zed"),
+        (500, "Rent 10"),
+        (800, "ACME"),
+    ] {
+        w.line(books, cents, text).await;
+    }
+    let queue = "banking/review_queue";
+    w.sorts_hold(
+        books,
+        queue,
+        "bank_line_id",
+        &["line", "date", "account", "amount"],
+        9,
+    )
+    .await;
+    let world = &w;
+    let read = |order: &'static str, key: &'static str| async move {
+        world
+            .items(books, &format!("{queue}?{order}"))
+            .await
+            .iter()
+            .map(|i| i[key].as_str().unwrap_or_default().to_string())
+            .collect::<Vec<_>>()
+    };
+    // Digits by value, case ignored, nothing to order by last either way.
+    let up = read("sort=line", "description").await;
+    assert_eq!(up[0], "ACME");
+    assert_eq!(up[1], "Phone");
+    assert!(up[2..4].iter().all(|t| t.eq_ignore_ascii_case("rent 9")));
+    assert_eq!(up[4..7], ["Rent 10", "Rent 10", "Zed"]);
+    assert_eq!(up[7..], ["", ""]);
+    let down = read("sort=line&direction=desc", "description").await;
+    assert_eq!(down[0], "Zed");
+    assert_eq!(down[7..], ["", ""]);
+    let amounts = read("sort=amount&direction=desc", "amount").await;
+    assert_eq!(amounts[..2], [money(90_000), money(800)]);
+
+    // A narration as long as a bank may send still pages.
+    for n in 0..6 {
+        let text = format!("{} \u{20b9} {n}", "NEFT 1 2 3 4 ".repeat(150));
+        w.line(books, 60 + n, &text).await;
+    }
+    w.sorts_hold(books, queue, "bank_line_id", &["line"], 15)
+        .await;
+
+    let mut parties = Vec::new();
+    for name in ["Shop 10", "shop 9", "Atlas"] {
+        let party = w
+            .run(
+                books,
+                "commercial.party.create",
+                json!({"display_name": name, "party_kind": "ORGANIZATION", "external_ref": null,
+                       "notes": "", "roles": ["CUSTOMER"], "addresses": [], "channels": [],
+                       "tax_identities": []}),
+            )
+            .await;
+        parties.push(party["party_id"].clone());
+    }
+    for n in 0..7usize {
+        w.run(
+            books,
+            "commercial.document.draft",
+            json!({"kind": "INVOICE", "party_id": parties[n % 3], "book_id": books.book,
+                   "series_id": null, "currency": if n % 2 == 0 { "INR" } else { "EUR" },
+                   "payment_terms_id": null,
+                   "due_date": if n % 3 == 0 { json!(null) } else { json!("2026-12-31") },
+                   "original_header_id": null, "independent_credit_reason": null,
+                   "doc_discount_percent": null, "doc_discount_amount": null, "memo": "Work",
+                   "source_channel": "WEB",
+                   "lines": [{"catalog_item_id": null, "description": "Work", "quantity": "1",
+                              "unit_price": money(100 * (n as i64 % 4 + 1)), "uom_code": null,
+                              "discount_percent": null, "tax_code": null, "tax_mode": null,
+                              "account_id": books.accounts["income"], "dimension_set_id": null,
+                              "source_line_ref": null}]}),
+        )
+        .await;
+    }
+    let documents = "commercial/list_with_status";
+    w.sorts_hold(
+        books,
+        documents,
+        "header_id",
+        &[
+            "contact", "number", "issued", "due", "created", "status", "total", "amount",
+        ],
+        7,
+    )
+    .await;
+    let names: Vec<Value> = w
+        .items(books, &format!("{documents}?sort=contact"))
+        .await
+        .iter()
+        .map(|i| i["party_name"].clone())
+        .collect();
+    assert_eq!(names[0], "Atlas");
+    assert_eq!(names[2], "shop 9");
+    assert_eq!(names[6], "Shop 10");
+    w.sorts_hold(
+        books,
+        "expenses/list_claims",
+        "claim_id",
+        &[
+            "claimant",
+            "reference",
+            "date",
+            "status",
+            "amount",
+            "created",
+        ],
+        0,
+    )
+    .await;
+
+    // Only the listed columns, and a cursor only for the order it was made for.
+    let first = w
+        .read(books, &format!("{queue}?sort=date&direction=desc&limit=2"))
+        .await;
+    let cursor = first["next_cursor"].as_str().unwrap();
+    for bad in [
+        "sort=raw".to_string(),
+        "sort=date&direction=down".to_string(),
+        "direction=desc".to_string(),
+        format!("sort=date&cursor={cursor}"),
+        format!("sort=amount&direction=desc&cursor={cursor}"),
+    ] {
+        let (status, body) = w
+            .read_as(books, &books.token, &format!("{queue}?{bad}"))
+            .await;
+        assert!(status.is_client_error(), "{bad}: {status} {body}");
+    }
     w.finish().await;
 }

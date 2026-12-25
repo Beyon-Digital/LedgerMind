@@ -1,0 +1,26 @@
+{
+  "report": "ap_aging",
+  "party_names": {},
+  "pages": [
+    {
+      "as_of": "2026-04-30",
+      "bucket_labels": [
+        "CURRENT",
+        "1-30",
+        "31-60",
+        "61-90",
+        "91+"
+      ],
+      "totals": [],
+      "rows": [],
+      "page": {
+        "has_more": false,
+        "next_cursor": null
+      }
+    }
+  ],
+  "expected": {
+    "table": null,
+    "csv": null
+  }
+}

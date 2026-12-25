@@ -3,12 +3,14 @@
 //! the same bytes (requirement 2.4).
 
 mod font;
+mod report;
 mod sheet;
 
 use serde::Serialize;
 use serde_json::Value;
 
 use self::font::Weight::{Regular, Semibold};
+pub use self::report::report;
 use self::sheet::{style, Sheet, Style, INK, MARGIN, MUTED, PT, RIGHT};
 use super::image::Picture;
 use super::view::{Bank, Contact, DocumentView, Named, StatementView};
@@ -57,8 +59,8 @@ fn check_glyphs(view: &impl Serialize) -> Result<(), CommandError> {
     )))
 }
 
-struct Column {
-    label: &'static str,
+struct Column<'a> {
+    label: &'a str,
     x: i64,
     width: i64,
     right: bool,
@@ -66,7 +68,7 @@ struct Column {
 
 /// Columns filling the text area: `(label, width in points, right aligned)`.
 /// The one of width 0 takes the room the rest leave.
-fn columns(of: &[(&'static str, i64, bool)]) -> Vec<Column> {
+fn columns(of: &[(&'static str, i64, bool)]) -> Vec<Column<'static>> {
     let (gap, pad) = (8 * PT, 6 * PT);
     let taken: i64 = of.iter().map(|(_, w, _)| w * PT + gap).sum::<i64>() - gap;
     let mut x = MARGIN + pad;
@@ -88,9 +90,9 @@ fn columns(of: &[(&'static str, i64, bool)]) -> Vec<Column> {
         .collect()
 }
 
-fn table_head(s: &mut Sheet, columns: &[Column]) {
+fn table_head(s: &mut Sheet, columns: &[Column<'_>]) {
     let height = 20 * PT;
-    s.band(MARGIN, RIGHT, s.y, height);
+    s.band(MARGIN, s.right, s.y, height);
     let y = s.y - 6 * PT;
     for c in columns {
         if c.right {
@@ -103,7 +105,7 @@ fn table_head(s: &mut Sheet, columns: &[Column]) {
 }
 
 /// One row, moved whole to a new page (with the headings) when it does not fit.
-fn table_row(s: &mut Sheet, columns: &[Column], cells: &[Vec<(Style, String)>]) {
+fn table_row(s: &mut Sheet, columns: &[Column<'_>], cells: &[Vec<(Style, String)>]) {
     let wrapped: Vec<Vec<(Style, String)>> = columns
         .iter()
         .zip(cells)
@@ -140,7 +142,7 @@ fn table_row(s: &mut Sheet, columns: &[Column], cells: &[Vec<(Style, String)>]) 
         s.y -= leading;
     }
     s.y -= 4 * PT;
-    s.rule(MARGIN, RIGHT, s.y);
+    s.rule(MARGIN, s.right, s.y);
     s.y -= 6 * PT;
 }
 

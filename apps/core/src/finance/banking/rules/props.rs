@@ -35,6 +35,7 @@ prop_compose! {
     fn rule()(
         id in 1u128..1_000_000,
         active in prop::bool::weighted(0.8),
+        paused in prop::bool::weighted(0.2),
         priority in 1i32..4,
         created in 0i64..3,
         direction in direction(),
@@ -56,6 +57,7 @@ prop_compose! {
         RuleRow {
             rule_id: Uuid::from_u128(id),
             active,
+            paused,
             priority,
             created_at: DateTime::<Utc>::from_timestamp(created, 0).unwrap(),
             auto_apply_set_by: None,
@@ -127,6 +129,7 @@ proptest! {
     ) {
         let mut rule = rule;
         rule.active = true;
+        rule.paused = false;
         let expected = should_match(&rule, &line);
         let plain = facts(&line, &line.3.join(" "), &line.4.join(" "));
         prop_assert_eq!(Matcher::new([&rule]).winner(&plain).is_some(), expected);
@@ -145,9 +148,10 @@ proptest! {
 
     /// Property 2: the winner is the matching active rule that is least by
     /// (priority, created, id), whatever order the rules arrive in; an archived
-    /// rule never matches; a line no rule matches has no winner.
+    /// rule, or one switched off, never matches; a line no rule matches has no
+    /// winner.
     ///
-    /// Validates: Requirements 2.3, 2.4
+    /// Validates: Requirements 2.3, 2.4, 3.6
     #[test]
     fn property_2_the_first_matching_rule_wins(
         rules in prop::collection::vec(rule(), 0..12),
@@ -158,7 +162,7 @@ proptest! {
         let order = |r: &RuleRow| (r.priority, r.created_at, r.rule_id);
         let expected = rules
             .iter()
-            .filter(|r| r.active && should_match(r, &line))
+            .filter(|r| r.active && !r.paused && should_match(r, &line))
             .map(order)
             .min();
         let mut shuffled: Vec<&RuleRow> = rules.iter().collect();
@@ -170,7 +174,7 @@ proptest! {
         prop_assert_eq!(matcher.winner(&line_facts).map(order), expected);
         let matching = matcher.matching(&line_facts);
         prop_assert_eq!(matching.first().map(|r| order(r)), expected);
-        prop_assert!(matching.iter().all(|r| r.active));
+        prop_assert!(matching.iter().all(|r| r.active && !r.paused));
         prop_assert!(matching.windows(2).all(|w| order(w[0]) <= order(w[1])));
     }
 }

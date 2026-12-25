@@ -34,9 +34,12 @@ another workspace's data.
 3.4 WHEN the order is set THEN the request SHALL name every active rule exactly once; otherwise nothing changes.
 3.5 A new rule SHALL be last in the order unless a priority is given.
 
+3.6 A person who may manage rules SHALL be able to switch a rule off and on again (`banking.rule.set_paused`). WHILE a rule is off THEN it SHALL keep its place, name and content, and SHALL suggest and post nothing. Switching on a rule with auto-apply SHALL need what turning auto-apply on needs, and SHALL make that person the one it posts as.
+
 ## 4. Preview
 
 4.1 The system SHALL list, for the lines awaiting review, the rules that match each line and which one wins (`banking/preview_rules`), optionally for one rule, one bank account, or a rule that has not been saved yet.
+4.1a A preview of an unsaved rule SHALL need only what decides which lines match: the name and the account may still be missing.
 4.2 The preview SHALL change nothing.
 4.3 The preview and the rule list (`banking/list_rules`) SHALL need the capability the review queue needs.
 4.4 The review queue (`banking/review_queue`) SHALL show, on each line a rule wins, that it is suggested by that rule, by name.
@@ -58,6 +61,7 @@ another workspace's data.
 6.3 Only a person (a signed-in user, never a service or an AI call) who holds `bank:match`, `journal:post` and `journal:adjust` SHALL be able to save a rule with auto-apply on.
 6.4 WHEN a statement import commits and the winning rule of a new line has auto-apply on THEN the system SHALL categorise that line through `banking.line.categorize` under the current authority of the person who last saved the rule with auto-apply on, for at most 100 lines per commit. WHEN that person no longer holds the authority THEN nothing SHALL be posted.
 6.5 WHEN an automatic categorisation is refused THEN the import SHALL still succeed and the line SHALL stay in the review queue with its suggestion.
+6.5a The import read (`banking/get_import`) SHALL say how many of its lines rules posted (`posted_by_rules`).
 6.6 Auto-apply SHALL be refused for a rule whose entry would be a bill or an invoice (any tax code, or money out to a contact): a person issues documents.
 
 ## 7. AI reach

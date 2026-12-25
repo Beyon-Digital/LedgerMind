@@ -17,10 +17,25 @@ use crate::finance::reconciliation::service::categorized::OP_CATEGORIZE;
 /// third `:`-separated part is the rule's id.
 pub const KEY_PREFIX: &str = "bank-rule:";
 
-const COLUMNS: &str = "rule_id::text, name, status, priority::text, direction, text_op, \
+const COLUMNS: &str = "rule_id::text, name, status, paused, priority::text, direction, text_op, \
      text_value, amount_min::text, amount_max::text, bank_account_id::text, account_id::text, \
      tax_code, party_id::text, memo, auto_apply, auto_apply_set_by::text, created_at, \
      row_version::text";
+
+/// How many lines of an import bank rules posted by themselves, as a SQL
+/// expression over an import's id and entity. Read from the categorisation
+/// receipts, which is where a rule's work is recorded.
+pub fn posted_by_rules_sql(import_id: &str, entity_id: &str) -> String {
+    format!(
+        "(SELECT COUNT(DISTINCT l.bank_line_id) FROM command_receipts c \
+            JOIN bank_statement_lines l \
+              ON l.bank_line_id = (c.result->>'bank_line_id')::uuid \
+           WHERE c.operation = '{OP_CATEGORIZE}' AND c.state = 'SUCCEEDED' \
+             AND c.entity_id = {entity_id} AND l.import_id = {import_id} \
+             AND c.idempotency_key LIKE '{KEY_PREFIX}a:%' \
+             AND c.result->>'deduplicated' = 'false')"
+    )
+}
 
 /// The rules as the screens show them. `$1` entity, `$2` status (or null),
 /// `$3` one rule (or null). `applied_count` is how many lines the rule has
@@ -28,7 +43,7 @@ const COLUMNS: &str = "rule_id::text, name, status, priority::text, direction, t
 pub fn list_sql() -> String {
     format!(
         r#"
-SELECT r.rule_id::text AS rule_id, r.name, r.status, r.priority, r.direction,
+SELECT r.rule_id::text AS rule_id, r.name, r.status, r.paused, r.priority, r.direction,
        r.text_op, r.text_value, r.amount_min::text AS amount_min,
        r.amount_max::text AS amount_max, r.bank_account_id::text AS bank_account_id,
        b.display_name AS bank_account_name, r.account_id::text AS account_id,
@@ -73,6 +88,7 @@ fn rule_of(row: &QueryResult) -> Result<RuleRow, BankingError> {
     Ok(RuleRow {
         rule_id: req_uuid(opt_str(row, "rule_id")?, "rule_id")?,
         active: req_str(row, "status")? == "ACTIVE",
+        paused: row.try_get("", "paused").map_err(BankingError::storage)?,
         priority,
         created_at: row
             .try_get::<DateTime<Utc>>("", "created_at")
@@ -340,6 +356,45 @@ pub async fn archive(
                 command,
                 kind,
                 id,
+                rule_id.to_string().into(),
+                inv.envelope.entity_id.to_string().into(),
+                expected_version.into(),
+            ],
+        ))
+        .await
+        .map_err(BankingError::storage)?;
+    if done.rows_affected() == 0 {
+        return Err(BankingError::version_conflict("bank_rules", rule_id));
+    }
+    Ok(())
+}
+
+/// Switch a rule off or on. Switching on a rule that posts by itself makes the
+/// person who does so the one it posts as, exactly like saving it.
+pub async fn set_paused(
+    tx: &DatabaseTransaction,
+    inv: &Invocation,
+    rule_id: Uuid,
+    paused: bool,
+    expected_version: i64,
+) -> Result<(), BankingError> {
+    let [command, kind, id] = actor(inv);
+    let done = tx
+        .execute(stmt(
+            "UPDATE bank_rules SET paused = $4, updated_command_id = $1::uuid, \
+               updated_by_kind = $2, updated_by_id = $3::uuid, updated_at = NOW(), \
+               auto_apply_set_by = CASE WHEN auto_apply AND NOT $4 THEN $3::uuid \
+                                        ELSE auto_apply_set_by END, \
+               auto_apply_set_at = CASE WHEN auto_apply AND NOT $4 THEN NOW() \
+                                        ELSE auto_apply_set_at END, \
+               row_version = row_version + 1 \
+             WHERE rule_id = $5::uuid AND entity_id = $6::uuid AND status = 'ACTIVE' \
+               AND row_version = $7",
+            vec![
+                command,
+                kind,
+                id,
+                paused.into(),
                 rule_id.to_string().into(),
                 inv.envelope.entity_id.to_string().into(),
                 expected_version.into(),

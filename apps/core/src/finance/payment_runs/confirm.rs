@@ -1,6 +1,8 @@
 //! A statement line confirming an exported payment: which payment it could be,
 //! and booking it. This is the only place a payment run records a payment.
 
+use std::collections::HashMap;
+
 use chrono::{Days, NaiveDate};
 use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
@@ -9,7 +11,7 @@ use uuid::Uuid;
 
 use super::service::{close_if_done, end_intent, in_file_line, targets};
 use crate::finance::authorization::capability as cap;
-use crate::finance::banking::rowutil::{req_str, req_uuid, stmt};
+use crate::finance::banking::rowutil::{opt_str, req_str, req_uuid, stmt};
 use crate::finance::banking::BankingError;
 use crate::finance::commands::error::CommandError;
 use crate::finance::commands::uow::Invocation;
@@ -165,6 +167,96 @@ pub async fn suggest(
             })
             .collect();
         item["payment_suggestions"] = json!(found);
+    }
+    Ok(())
+}
+
+/// Statement lines awaiting review that have the account, currency, amount and
+/// date of some payment in an exported file. `$1` entity, `$2` and `$3` the days
+/// allowed before and after the pay date.
+pub const WAITING_LINES: &str = "SELECT s.bank_line_id::text, s.bank_account_id::text, \
+        s.currency, s.amount::text, s.booking_date::text, s.description, s.reference, s.payee \
+   FROM bank_statement_lines s \
+  WHERE s.entity_id = $1::uuid AND s.recon_status = 'QUEUED' AND s.direction = 'DEBIT' \
+    AND EXISTS (SELECT 1 FROM payment_run_lines l \
+                  JOIN payment_runs r ON r.run_id = l.run_id \
+                 WHERE l.entity_id = s.entity_id AND l.state = 'IN_FILE' \
+                   AND r.bank_account_id = s.bank_account_id AND r.currency = s.currency \
+                   AND l.amount = s.amount \
+                   AND s.booking_date BETWEEN r.pay_date - $2::text::int \
+                                          AND r.pay_date + $3::text::int) \
+  ORDER BY s.booking_date, s.bank_line_id";
+
+/// Put `bank_lines` on the payments waiting to be recorded: the statement lines
+/// that could confirm each. A line is offered here exactly where [`suggest`]
+/// offers the payment on the line.
+pub async fn suggest_lines(
+    tx: &DatabaseTransaction,
+    entity_id: Uuid,
+    items: &mut [Value],
+) -> Result<(), BankingError> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let waiting = waiting(tx, entity_id).await?;
+    let mut found: HashMap<String, Vec<Value>> = HashMap::new();
+    for row in tx
+        .query_all(stmt(
+            WAITING_LINES,
+            vec![
+                entity_id.to_string().into(),
+                DAYS_BEFORE.to_string().into(),
+                DAYS_AFTER.to_string().into(),
+            ],
+        ))
+        .await
+        .map_err(BankingError::storage)?
+    {
+        let bad = |what: &str| BankingError::dependency(format!("{what}_decode"));
+        let currency = req_str(&row, "currency")?;
+        let amount = req_str(&row, "amount")?;
+        let booked = req_str(&row, "booking_date")?;
+        let texts = [
+            opt_str(&row, "description")?,
+            opt_str(&row, "reference")?,
+            opt_str(&row, "payee")?,
+        ];
+        let line = Statement {
+            bank_account_id: req_uuid(Some(req_str(&row, "bank_account_id")?), "bank_account_id")?,
+            money_out: true,
+            currency: &currency,
+            amount: amount.parse().map_err(|_| bad("amount"))?,
+            booked: booked.parse().map_err(|_| bad("booking_date"))?,
+            texts: [
+                texts[0].as_deref(),
+                texts[1].as_deref(),
+                texts[2].as_deref(),
+            ],
+        };
+        let bank_line_id = req_str(&row, "bank_line_id")?;
+        for (w, by_reference) in candidates(&line, &waiting)
+            .into_iter()
+            .take(MAX_SUGGESTIONS)
+        {
+            found.entry(w.line_id.to_string()).or_default().push(json!({
+                "bank_line_id": bank_line_id,
+                "booking_date": booked,
+                "description": texts[0],
+                "reference": texts[1],
+                "payee": texts[2],
+                "by_reference": by_reference,
+            }));
+        }
+    }
+    for item in items {
+        let mut lines = item["payment_run_line_id"]
+            .as_str()
+            .and_then(|id| found.remove(id))
+            .unwrap_or_default();
+        // The line that names the payment first; the rest stay by date.
+        lines.sort_by_key(|l| l["by_reference"] != json!(true));
+        lines.truncate(MAX_SUGGESTIONS);
+        item["bank_lines"] = json!(lines);
     }
     Ok(())
 }

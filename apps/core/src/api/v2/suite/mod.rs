@@ -12,6 +12,8 @@ pub mod members;
 pub mod onboarding;
 pub mod payment_runs;
 pub mod reads;
+pub mod reporting;
+pub mod sorting;
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -37,6 +39,7 @@ pub static OPS: &[&str] = &[
     crate::finance::banking::rules::OP_UPSERT,
     crate::finance::banking::rules::OP_ARCHIVE,
     crate::finance::banking::rules::OP_REORDER,
+    crate::finance::banking::rules::OP_SET_PAUSED,
     crate::finance::banking::rules::OP_APPLY,
     crate::finance::setup::starter_chart::OP_APPLY,
     crate::finance::accounts::import::OP_IMPORT_CSV,
@@ -61,6 +64,10 @@ pub static OPS: &[&str] = &[
     crate::finance::payment_runs::OP_DOWNLOAD,
     crate::finance::payment_runs::OP_MARK_RETURNED,
     crate::finance::payment_runs::OP_STORE_DETAILS,
+    crate::finance::reporting::cash_flow::OP_CLASSIFY,
+    crate::finance::reporting::budgets::service::OP_CREATE,
+    crate::finance::reporting::budgets::service::OP_REVISE,
+    crate::finance::reporting::budgets::service::OP_SET_STATUS,
 ];
 /// Worker operations: on no route, listed so a person can see they exist.
 pub static INTERNAL: &[&str] = &[
@@ -425,6 +432,7 @@ pub fn router() -> Router<AppState> {
         .merge(onboarding::router())
         .merge(documents_out::router())
         .merge(payment_runs::router())
+        .merge(reporting::router())
         .route(
             "/api/v2/finance/commands/commercial.bank_detail.store",
             post(store_bank_detail),

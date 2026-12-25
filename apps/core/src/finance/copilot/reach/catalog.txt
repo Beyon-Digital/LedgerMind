@@ -43,6 +43,7 @@ banking.line.categorize	OFFER
 banking.rule.apply	ALWAYS
 banking.rule.archive	ALWAYS
 banking.rule.reorder	ALWAYS
+banking.rule.set_paused	ALWAYS
 banking.rule.upsert	ALWAYS
 books.adjustment.post	ALWAYS
 books.batch.post	ALWAYS
@@ -324,6 +325,10 @@ recon.match.reject	PLANNED
 recon.match.reverse	ALWAYS
 recon.session.close	ALWAYS
 recon.session.open	ALWAYS
+reporting.budget.create	ALWAYS
+reporting.budget.revise	ALWAYS
+reporting.budget.set_status	ALWAYS
+reporting.cash_flow.classify	ALWAYS
 revenue.billing.execute	ALWAYS
 revenue.contract.activate	ALWAYS
 revenue.contract.cancel	ALWAYS

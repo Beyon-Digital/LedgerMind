@@ -1,0 +1,186 @@
+{
+  "report": "cash_flow",
+  "party_names": {},
+  "pages": [
+    {
+      "start": "2026-04-01",
+      "end": "2026-04-30",
+      "currency": "INR",
+      "net_profit": "700.0000",
+      "operating": {
+        "lines": [
+          {
+            "account_id": "a-1200",
+            "account_number": "1200",
+            "account_name": "Customers",
+            "source": "OTHER_BALANCE",
+            "amount": "-300.0000"
+          },
+          {
+            "account_id": "a-1590",
+            "account_number": "1590",
+            "account_name": "Wear",
+            "source": "OTHER_BALANCE",
+            "amount": "100.0000"
+          }
+        ],
+        "total": "500.0000"
+      },
+      "investing": {
+        "lines": [
+          {
+            "account_id": "a-1500",
+            "account_number": "1500",
+            "account_name": "Machine",
+            "source": "OTHER_BALANCE",
+            "amount": "-500.0000"
+          }
+        ],
+        "total": "-500.0000"
+      },
+      "financing": {
+        "lines": [],
+        "total": "0.0000"
+      },
+      "net_change": "0.0000",
+      "cash_at_start": "50.0000",
+      "cash_at_end": "50.0000",
+      "reconciles": true,
+      "cash_accounts": [
+        {
+          "account_id": "a-1",
+          "account_number": "1000",
+          "account_name": "Bank",
+          "opening": "50.0000",
+          "closing": "50.0000"
+        }
+      ],
+      "defaulted_accounts": []
+    }
+  ],
+  "expected": {
+    "table": {
+      "columns": [
+        {
+          "label": "Account",
+          "money": false
+        },
+        {
+          "label": "Name",
+          "money": false
+        },
+        {
+          "label": "Amount",
+          "money": true
+        }
+      ],
+      "rows": [
+        {
+          "kind": "section",
+          "cells": [
+            "Operating activities",
+            "",
+            ""
+          ]
+        },
+        {
+          "kind": "line",
+          "cells": [
+            "",
+            "Net profit",
+            "700.0000"
+          ]
+        },
+        {
+          "kind": "line",
+          "cells": [
+            "1200",
+            "Customers",
+            "-300.0000"
+          ]
+        },
+        {
+          "kind": "line",
+          "cells": [
+            "1590",
+            "Wear",
+            "100.0000"
+          ]
+        },
+        {
+          "kind": "total",
+          "cells": [
+            "",
+            "Net cash from operating activities",
+            "500.0000"
+          ]
+        },
+        {
+          "kind": "section",
+          "cells": [
+            "Investing activities",
+            "",
+            ""
+          ]
+        },
+        {
+          "kind": "line",
+          "cells": [
+            "1500",
+            "Machine",
+            "-500.0000"
+          ]
+        },
+        {
+          "kind": "total",
+          "cells": [
+            "",
+            "Net cash from investing activities",
+            "-500.0000"
+          ]
+        },
+        {
+          "kind": "section",
+          "cells": [
+            "Financing activities",
+            "",
+            ""
+          ]
+        },
+        {
+          "kind": "total",
+          "cells": [
+            "",
+            "Net cash from financing activities",
+            "0.0000"
+          ]
+        },
+        {
+          "kind": "total",
+          "cells": [
+            "",
+            "Net change in cash",
+            "0.0000"
+          ]
+        },
+        {
+          "kind": "line",
+          "cells": [
+            "",
+            "Cash at the start",
+            "50.0000"
+          ]
+        },
+        {
+          "kind": "total",
+          "cells": [
+            "",
+            "Cash at the end",
+            "50.0000"
+          ]
+        }
+      ]
+    },
+    "csv": "\"Account\",\"Name\",\"Amount\"\r\n\"Operating activities\",\"\",\"\"\r\n\"\",\"Net profit\",\"700.0000\"\r\n\"1200\",\"Customers\",\"-300.0000\"\r\n\"1590\",\"Wear\",\"100.0000\"\r\n\"\",\"Net cash from operating activities\",\"500.0000\"\r\n\"Investing activities\",\"\",\"\"\r\n\"1500\",\"Machine\",\"-500.0000\"\r\n\"\",\"Net cash from investing activities\",\"-500.0000\"\r\n\"Financing activities\",\"\",\"\"\r\n\"\",\"Net cash from financing activities\",\"0.0000\"\r\n\"\",\"Net change in cash\",\"0.0000\"\r\n\"\",\"Cash at the start\",\"50.0000\"\r\n\"\",\"Cash at the end\",\"50.0000\"\r\n"
+  }
+}

@@ -97,11 +97,12 @@ pub struct Matcher<'a> {
 }
 
 impl<'a> Matcher<'a> {
-    /// Archived rules are left out, whatever the caller passes.
+    /// Archived rules and rules switched off are left out, whatever the caller
+    /// passes.
     pub fn new(rules: impl IntoIterator<Item = &'a RuleRow>) -> Self {
         let mut rules: Vec<Prepared<'a>> = rules
             .into_iter()
-            .filter(|rule| rule.active)
+            .filter(|rule| rule.active && !rule.paused)
             .map(|rule| Prepared {
                 rule,
                 text: fold(&rule.draft.text_value),

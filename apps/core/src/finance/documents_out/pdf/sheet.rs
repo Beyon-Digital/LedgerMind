@@ -95,23 +95,38 @@ pub struct Sheet {
     pages: Vec<String>,
     used: BTreeMap<Weight, BTreeMap<u16, char>>,
     logo: Option<Picture>,
+    /// Width and height of the page.
+    size: (i64, i64),
+    /// Right edge of the text area.
+    pub right: i64,
     /// The next line's top, measured from the bottom of the page.
     pub y: i64,
 }
 
 impl Sheet {
     pub fn new(logo: Option<Picture>) -> Self {
+        Self::sized(logo, (WIDTH, HEIGHT))
+    }
+
+    /// The page turned on its side, for a wide table.
+    pub fn landscape() -> Self {
+        Self::sized(None, (HEIGHT, WIDTH))
+    }
+
+    fn sized(logo: Option<Picture>, size: (i64, i64)) -> Self {
         Self {
             pages: vec![String::new()],
             used: BTreeMap::new(),
             logo,
-            y: HEIGHT - MARGIN,
+            size,
+            right: size.0 - MARGIN,
+            y: size.1 - MARGIN,
         }
     }
 
     pub fn page_break(&mut self) {
         self.pages.push(String::new());
-        self.y = HEIGHT - MARGIN;
+        self.y = self.size.1 - MARGIN;
     }
 
     /// Whether `height` more fits on this page.
@@ -216,7 +231,7 @@ impl Sheet {
         for page in 0..count {
             let at = 40 * PT;
             let number = format!("Page {} of {count}", page + 1);
-            let right = RIGHT - small.width(&number);
+            let right = self.right - small.width(&number);
             self.draw(page, right, at, small, &number);
             let room = right - MARGIN - 12 * PT;
             if let Some(line) = small.wrap(foot, room).first() {
@@ -238,12 +253,14 @@ impl Sheet {
         let resources = doc.add_object(resources);
         let tree = doc.new_object_id();
         let mut kids = Vec::new();
+        let points = |v: i64| Object::Integer((v + PT / 2) / PT);
+        let (wide, high) = (points(self.size.0), points(self.size.1));
         for content in self.pages {
             let content = packed(&mut doc, Dictionary::new(), content.into_bytes());
             let page = doc.add_object(dictionary! {
                 "Type" => "Page", "Parent" => tree, "Contents" => content,
                 "Resources" => resources,
-                "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+                "MediaBox" => vec![0.into(), 0.into(), wide.clone(), high.clone()],
             });
             kids.push(Object::Reference(page));
         }

@@ -17,7 +17,7 @@ use crate::api::v2::wire::{self, ApiErr, ParseEnum};
 use crate::finance::banking::rules::matcher::{LineFacts, Matcher};
 use crate::finance::banking::rules::{
     self, store, ApplyLine, Direction, RuleDraft, TextOp, OP_APPLY, OP_ARCHIVE, OP_REORDER,
-    OP_UPSERT,
+    OP_SET_PAUSED, OP_UPSERT,
 };
 use crate::finance::banking::BankingError;
 use crate::AppState;
@@ -53,6 +53,20 @@ fn draft(v: &Value) -> Result<RuleDraft, ApiErr> {
     })
 }
 
+/// A candidate for the preview. Only what decides which lines match has to be
+/// there: the name and where to file them may still be missing.
+fn candidate_draft(v: &Value) -> Result<RuleDraft, ApiErr> {
+    let mut filled = v.clone();
+    if let Some(fields) = filled.as_object_mut() {
+        for (field, stand_in) in [("name", json!("")), ("account_id", json!(Uuid::nil()))] {
+            if fields.get(field).is_none_or(Value::is_null) {
+                fields.insert(field.to_string(), stand_in);
+            }
+        }
+    }
+    draft(&filled)
+}
+
 /// `banking.rule.upsert` — create, or replace at `expected_version`.
 async fn upsert(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     wire::command(state, headers, body, OP_UPSERT, |c| {
@@ -74,6 +88,18 @@ async fn archive(State(state): State<AppState>, headers: HeaderMap, body: Bytes)
         Box::pin(async move {
             let (id, version) = (c.uuid("rule_id")?, c.i64("expected_version")?);
             Ok(rules::archive(c.registry, c.ctx, c.key(), id, version).await?)
+        })
+    })
+    .await
+}
+
+/// `banking.rule.set_paused`.
+async fn set_paused(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(state, headers, body, OP_SET_PAUSED, |c| {
+        Box::pin(async move {
+            let (id, version) = (c.uuid("rule_id")?, c.i64("expected_version")?);
+            let paused = c.bool("paused")?;
+            Ok(rules::set_paused(c.registry, c.ctx, c.key(), id, version, paused).await?)
         })
     })
     .await
@@ -145,11 +171,10 @@ pub(crate) async fn preview(
         if !candidate.is_object() {
             return Err(ApiErr::invalid_field("candidate", "expected_object"));
         }
-        let checked = draft(&candidate)
+        let mut tried = candidate_draft(&candidate)
             .map_err(|e| e.field("candidate"))?
-            .checked()?;
-        store::check_references(tx, entity_id, &checked).await?;
-        let mut tried = checked.into_unsaved();
+            .checked_condition()?
+            .into_unsaved();
         if let Some(current) = current {
             // An edit: it takes the saved rule's place in the order.
             saved.retain(|r| r.rule_id != current.rule_id);
@@ -202,6 +227,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/commands/banking.rule.reorder",
             post(reorder),
+        )
+        .route(
+            "/api/v2/finance/commands/banking.rule.set_paused",
+            post(set_paused),
         )
         .route("/api/v2/finance/commands/banking.rule.apply", post(apply))
 }

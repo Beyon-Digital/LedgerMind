@@ -48,6 +48,9 @@ mod m20261225_000419_chart_account_parents;
 mod m20261225_000420_opening_balances;
 mod m20261225_000421_setup_choices;
 mod m20261225_000410_payment_runs;
+mod m20261225_000411_bank_rule_pause;
+mod m20261225_000412_cash_flow_classes;
+mod m20261225_000413_gl_budgets;
 
 mod m20260824_000101_create_tenant_template_tables;
 mod m20260824_000102_enforce_events_append_only;
@@ -225,6 +228,9 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_000441_document_withholdings::Migration),
             Box::new(m20261225_000442_payment_withholdings::Migration),
             Box::new(m20261225_000461_client_imports::Migration),
+            Box::new(m20261225_000411_bank_rule_pause::Migration),
+            Box::new(m20261225_000412_cash_flow_classes::Migration),
+            Box::new(m20261225_000413_gl_budgets::Migration),
         ]
     }
 }

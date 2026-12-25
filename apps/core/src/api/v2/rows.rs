@@ -2415,6 +2415,7 @@ impl RowJson for crate::finance::banking::types::BankImportRow {
             "assumptions": self.assumptions,
             "unmapped_fields": self.unmapped_fields,
             "evidence_id": match self.evidence_id { Some(x) => wire::uuid_json(&x), None => Value::Null },
+            "posted_by_rules": Value::from(self.posted_by_rules),
             "row_version": Value::from(self.row_version)
         })
     }
