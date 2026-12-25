@@ -41,6 +41,7 @@ mod m20261225_000429_dunning_policies;
 mod m20261225_000431_ai_call_records;
 mod m20261225_000453_workspace_exports;
 mod m20261225_000454_webhooks;
+mod m20261225_000461_client_imports;
 mod m20261226_000407_bank_statement_formats;
 mod m20261226_000408_bank_rules;
 mod m20261225_000419_chart_account_parents;
@@ -223,6 +224,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_000440_party_withholding_profiles::Migration),
             Box::new(m20261225_000441_document_withholdings::Migration),
             Box::new(m20261225_000442_payment_withholdings::Migration),
+            Box::new(m20261225_000461_client_imports::Migration),
         ]
     }
 }
