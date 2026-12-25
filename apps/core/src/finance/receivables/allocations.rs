@@ -511,8 +511,27 @@ pub async fn apply(
 
 /// `receivables.allocation.reverse` handler — appends the REVERSAL
 /// event and restores both residuals. Write-off reversals commit the
-/// mirrored write-off journal in the same transaction.
+/// mirrored write-off journal in the same transaction. Tax a customer withheld
+/// is not reversed on its own: it goes with its receipt or its invoice.
 pub async fn reverse(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    inv: &Invocation,
+    spec: &ReverseSpec,
+) -> Result<ReverseOutcome, ReceivableError> {
+    let entity_id = ctx.entity_id();
+    if let Some(allocation) = rows::get_allocation(tx, &entity_id, &spec.allocation_id).await? {
+        let source = rows::get_settlement(tx, &entity_id, &allocation.settlement_id).await?;
+        if source.is_some_and(|s| s.kind == SettlementKind::Withholding) {
+            return Err(ReceivableError::forbidden("withholding_irreversible"));
+        }
+    }
+    reverse_with_document(tx, ctx, inv, spec).await
+}
+
+/// [`reverse`] for a caller that is undoing the document or the receipt the
+/// allocation belongs to, so tax withheld with it is undone too.
+pub(crate) async fn reverse_with_document(
     tx: &DatabaseTransaction,
     ctx: &ResolvedExecutionContext,
     inv: &Invocation,

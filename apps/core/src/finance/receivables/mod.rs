@@ -40,6 +40,7 @@ pub mod rows;
 pub mod rowutil;
 pub mod service;
 pub mod types;
+pub mod withholding;
 
 pub use ddl::TENANT_DDL;
 pub use error::ReceivableError;

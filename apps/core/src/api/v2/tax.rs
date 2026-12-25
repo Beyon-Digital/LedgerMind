@@ -3,16 +3,24 @@
 use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use serde_json::{json, Map, Value};
 
 use crate::api::v2::wire::{self, ApiErr};
 use crate::finance::authorization::ResolvedExecutionContext;
+use crate::finance::commercial::documents;
+use crate::finance::commercial::master_data::classification;
+use crate::finance::commercial::master_data::types::CatalogItemKind;
 use crate::tax::commands::{self as reg_cmd, RegistrationRef};
+use crate::tax::export;
+use crate::tax::gst_details;
+use crate::tax::hsn;
 use crate::tax::profile::{self, service, EntityKind, SaveTaxProfile};
 use crate::tax::registrations::{self, EnableRequest, ResolveRequest};
+use crate::tax::scheme;
+use crate::tax::withholding;
 use crate::tax::{tax_report_tx, TaxReportFilters};
 use crate::AppState;
 
@@ -22,6 +30,21 @@ pub static OPS: &[&str] = &[
     reg_cmd::ENABLE_OPERATION,
     reg_cmd::DISABLE_OPERATION,
     reg_cmd::UPGRADE_OPERATION,
+    gst_details::SAVE_DETAILS_OPERATION,
+    gst_details::SET_UQC_OPERATION,
+    scheme::SET_SCHEME_OPERATION,
+    withholding::party::SAVE_PROFILE_OPERATION,
+];
+/// The commands of this file that the capabilities inventory lists as
+/// implemented (the working-paper commands have a state of their own).
+pub static CONFIGURATION_OPS: &[&str] = &[
+    reg_cmd::ENABLE_OPERATION,
+    reg_cmd::DISABLE_OPERATION,
+    reg_cmd::UPGRADE_OPERATION,
+    gst_details::SAVE_DETAILS_OPERATION,
+    gst_details::SET_UQC_OPERATION,
+    scheme::SET_SCHEME_OPERATION,
+    withholding::party::SAVE_PROFILE_OPERATION,
 ];
 pub static READS: &[(&str, &str, &str)] = &[
     ("tax", "gst-draft", "/api/v2/finance/reads/tax/gst-draft"),
@@ -36,6 +59,65 @@ pub static READS: &[(&str, &str, &str)] = &[
     ),
     ("tax", "resolve", "/api/v2/finance/reads/tax/resolve"),
     ("tax", "report", "/api/v2/finance/reads/tax/report"),
+    ("tax", "hsn-search", "/api/v2/finance/reads/tax/hsn-search"),
+    (
+        "tax",
+        "unclassified-items",
+        "/api/v2/finance/reads/tax/unclassified-items",
+    ),
+    (
+        "tax",
+        "item-classifications",
+        "/api/v2/finance/reads/tax/item-classifications",
+    ),
+    (
+        "tax",
+        "document-facts",
+        "/api/v2/finance/reads/tax/document-facts",
+    ),
+    (
+        "tax",
+        "registration-details",
+        "/api/v2/finance/reads/tax/registration-details",
+    ),
+    (
+        "tax",
+        "registration-scheme",
+        "/api/v2/finance/reads/tax/registration-scheme",
+    ),
+    (
+        "tax",
+        "composition-liability",
+        "/api/v2/finance/reads/tax/composition-liability",
+    ),
+    ("tax", "units", "/api/v2/finance/reads/tax/units"),
+    (
+        "tax",
+        "withholding-sections",
+        "/api/v2/finance/reads/tax/withholding-sections",
+    ),
+    (
+        "tax",
+        "withholding-party",
+        "/api/v2/finance/reads/tax/withholding-party",
+    ),
+    (
+        "tax",
+        "withholding-ytd",
+        "/api/v2/finance/reads/tax/withholding-ytd",
+    ),
+    (
+        "tax",
+        "document-withholding",
+        "/api/v2/finance/reads/tax/document-withholding",
+    ),
+    ("tax", "einvoice", "/api/v2/finance/reads/tax/einvoice"),
+    (
+        "tax",
+        "einvoice-batch",
+        "/api/v2/finance/reads/tax/einvoice-batch",
+    ),
+    ("tax", "ewaybill", "/api/v2/finance/reads/tax/ewaybill"),
 ];
 
 pub fn can_configure(ctx: &ResolvedExecutionContext) -> bool {
@@ -196,6 +278,380 @@ async fn report(
     .await
 }
 
+/// A read's `limit`: 1 to `max`, `default` when absent.
+fn limit_of(stated: Option<i64>, default: usize, max: usize) -> Result<usize, ApiErr> {
+    match stated {
+        None => Ok(default),
+        Some(v) => usize::try_from(v)
+            .ok()
+            .filter(|v| (1..=max).contains(v))
+            .ok_or_else(|| ApiErr::invalid_field("limit", format!("expected 1 to {max}"))),
+    }
+}
+
+/// Search the HSN/SAC dictionary by the start of a code or by words.
+async fn hsn_search(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, _tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let q = r.q_string_req("q")?;
+            let kind = r.q_enum::<CatalogItemKind>("kind")?;
+            let limit = limit_of(r.q_i64("limit")?, 20, hsn::SEARCH_LIMIT)?;
+            let dictionary = hsn::dictionary();
+            Ok(json!({
+                "matches": dictionary.search(&q, kind, limit),
+                "dictionary_version": dictionary.version,
+                "headings_complete": dictionary.headings_complete,
+            }))
+        })
+    })
+    .await
+}
+
+/// Active items with no HSN/SAC code, or one the dictionary refuses.
+async fn unclassified_items(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let limit = limit_of(r.q_i64("limit")?, 100, 500)?;
+            Ok(classification::unclassified_items(tx, r.ctx.entity_id(), limit).await?)
+        })
+    })
+    .await
+}
+
+/// Who gave one item its codes, newest first.
+async fn item_classifications(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let item = r.q_uuid_req("catalog_item_id")?;
+            Ok(classification::history(tx, r.ctx.entity_id(), item).await?)
+        })
+    })
+    .await
+}
+
+/// The GST facts a document froze when it issued. `facts` is null for a
+/// document that has none, with the reason.
+async fn document_facts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let header_id = r.q_uuid_req("header_id")?;
+            let entity_id = r.ctx.entity_id();
+            let header = documents::rows::get_header(tx, &entity_id, &header_id)
+                .await?
+                .ok_or_else(|| documents::DocumentError::not_found("document", header_id))?;
+            let facts = documents::gst_facts::read(tx, &entity_id, &header_id).await?;
+            let absent = match (&facts, header.status) {
+                (Some(_), _) => None,
+                (None, documents::DocumentStatus::Draft) => Some("not_issued"),
+                (None, _) => Some("issued_without_gst_facts"),
+            };
+            Ok(json!({
+                "header_id": header_id.to_string(),
+                "facts": facts,
+                "absent_reason": absent,
+            }))
+        })
+    })
+    .await
+}
+
+/// The seller details a registration's documents carry today.
+async fn registration_details(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let registration = r.q_uuid_req("registration_id")?;
+            let details = gst_details::current_details(tx, &registration).await?;
+            Ok(json!({"details": details, "can_configure": can_configure(r.ctx)}))
+        })
+    })
+    .await
+}
+
+/// The scheme of a registration on a date (`as_of`), and every change of it.
+async fn registration_scheme(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let registration = r.q_uuid_req("registration_id")?;
+            let as_of = r.q_date_req("as_of")?.to_db_string();
+            Ok(scheme::history(tx, &registration, &as_of).await?)
+        })
+    })
+    .await
+}
+
+/// The composition tax a registration owes on a quarter's turnover.
+async fn composition_liability(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let registration = r.q_uuid_req("registration_id")?;
+            let quarter = r.q_string_req("quarter")?;
+            let entity_id = r.ctx.entity_id();
+            Ok(scheme::quarter_liability(tx, &entity_id, &registration, &quarter).await?)
+        })
+    })
+    .await
+}
+
+/// The workspace's units with the GST unit code each maps to.
+async fn units(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            Ok(gst_details::units(tx, &r.ctx.entity_id()).await?)
+        })
+    })
+    .await
+}
+
+/// The withholding sections in force on a date.
+async fn withholding_sections(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let date = r.q_date_req("date")?.to_db_string();
+            Ok(withholding::party::sections(tx, &r.ctx.entity_id(), &date).await?)
+        })
+    })
+    .await
+}
+
+/// A party's withholding profile and the kind of payee it counts as.
+async fn withholding_party(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let party_id = r.q_uuid_req("party_id")?;
+            Ok(withholding::party::profile(tx, &r.ctx.entity_id(), &party_id).await?)
+        })
+    })
+    .await
+}
+
+/// What a party's documents of a financial year add up to under one section.
+async fn withholding_ytd(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let party_id = r.q_uuid_req("party_id")?;
+            let section = r.q_string_req("section")?;
+            let fy = r.q_string_req("fy")?;
+            let entity_id = r.ctx.entity_id();
+            Ok(documents::withholding::year_read(tx, &entity_id, &party_id, &section, &fy).await?)
+        })
+    })
+    .await
+}
+
+/// The income tax an issued document withheld or collected.
+async fn document_withholding(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let header_id = r.q_uuid_req("header_id")?;
+            let row = documents::withholding::read(tx, &r.ctx.entity_id(), &header_id).await?;
+            Ok(json!({"header_id": header_id.to_string(), "withholding": row}))
+        })
+    })
+    .await
+}
+
+/// The e-invoice file of one issued document, or what stops it.
+async fn einvoice(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let header_id = r.q_uuid_req("header_id")?;
+            Ok(export::load::einvoice(tx, &r.ctx.entity_id(), &header_id).await?)
+        })
+    })
+    .await
+}
+
+fn export_body(body: &Bytes, known: &[&str]) -> Result<Value, ApiErr> {
+    let v: Value =
+        serde_json::from_slice(body).map_err(|_| ApiErr::invalid("body_must_be_json"))?;
+    match v.as_object() {
+        Some(o) if o.keys().all(|k| known.contains(&k.as_str())) => Ok(v),
+        Some(_) => Err(ApiErr::invalid("unknown_field")),
+        None => Err(ApiErr::invalid("body_must_be_an_object")),
+    }
+}
+
+/// `POST tax/einvoice-batch` — `{header_ids}`: the e-invoice files of up to a
+/// hundred documents. A read: it writes nothing.
+async fn einvoice_batch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let ids = match export_body(&body, &["header_ids"])
+        .and_then(|v| export::load::header_ids(&v).map_err(ApiErr::from))
+    {
+        Ok(ids) => ids,
+        Err(e) => return e.into_response(),
+    };
+    wire::read_tx(state, headers, Map::new(), move |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            Ok(export::load::einvoice_batch(tx, &r.ctx.entity_id(), &ids).await?)
+        })
+    })
+    .await
+}
+
+/// `POST tax/ewaybill` — `{header_ids, transport}`: one e-way bill file for the
+/// chosen documents. A read: neither the file nor the transport details are
+/// kept.
+async fn ewaybill(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    let decode = || -> Result<(Vec<uuid::Uuid>, export::ewaybill::Transport), ApiErr> {
+        let v = export_body(&body, &["header_ids", "transport"])?;
+        let ids = export::load::header_ids(&v).map_err(ApiErr::from)?;
+        let transport = serde_json::from_value(v["transport"].clone())
+            .map_err(|e| ApiErr::invalid_field("transport", e.to_string()))?;
+        Ok((ids, transport))
+    };
+    let (ids, transport) = match decode() {
+        Ok(decoded) => decoded,
+        Err(e) => return e.into_response(),
+    };
+    wire::read_tx(state, headers, Map::new(), move |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            Ok(export::load::ewaybill(tx, &r.ctx.entity_id(), &ids, &transport).await?)
+        })
+    })
+    .await
+}
+
+async fn save_party_withholding(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(
+        state,
+        headers,
+        body,
+        withholding::party::SAVE_PROFILE_OPERATION,
+        |c| {
+            Box::pin(async move {
+                let input: withholding::party::SaveProfile =
+                    serde_json::from_value(c.payload.clone()).map_err(|e| {
+                        ApiErr::invalid(format!("invalid withholding profile: {e}"))
+                    })?;
+                Ok(withholding::party::save_profile(c.registry, c.ctx, c.key(), input).await?)
+            })
+        },
+    )
+    .await
+}
+
+async fn save_registration_details(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(
+        state,
+        headers,
+        body,
+        gst_details::SAVE_DETAILS_OPERATION,
+        |c| {
+            Box::pin(async move {
+                let input: gst_details::SaveDetails = serde_json::from_value(c.payload.clone())
+                    .map_err(|e| ApiErr::invalid(format!("invalid seller details: {e}")))?;
+                Ok(gst_details::save_details(c.registry, c.ctx, c.key(), input).await?)
+            })
+        },
+    )
+    .await
+}
+
+async fn set_registration_scheme(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, scheme::SET_SCHEME_OPERATION, |c| {
+        Box::pin(async move {
+            let input: scheme::SetScheme = serde_json::from_value(c.payload.clone())
+                .map_err(|e| ApiErr::invalid(format!("invalid scheme: {e}")))?;
+            Ok(scheme::set_scheme(c.registry, c.ctx, c.key(), input).await?)
+        })
+    })
+    .await
+}
+
+async fn set_unit_code(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(state, headers, body, gst_details::SET_UQC_OPERATION, |c| {
+        Box::pin(async move {
+            let input: gst_details::SetUqc = serde_json::from_value(c.payload.clone())
+                .map_err(|e| ApiErr::invalid(format!("invalid unit code: {e}")))?;
+            Ok(gst_details::set_uqc(c.registry, c.ctx, c.key(), input).await?)
+        })
+    })
+    .await
+}
+
 async fn enable_registration(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -335,6 +791,70 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v2/finance/reads/tax/resolve", get(resolve))
         .route("/api/v2/finance/reads/tax/report", get(report))
+        .route("/api/v2/finance/reads/tax/hsn-search", get(hsn_search))
+        .route(
+            "/api/v2/finance/reads/tax/unclassified-items",
+            get(unclassified_items),
+        )
+        .route(
+            "/api/v2/finance/reads/tax/item-classifications",
+            get(item_classifications),
+        )
+        .route(
+            "/api/v2/finance/reads/tax/document-facts",
+            get(document_facts),
+        )
+        .route(
+            "/api/v2/finance/reads/tax/registration-details",
+            get(registration_details),
+        )
+        .route(
+            "/api/v2/finance/reads/tax/registration-scheme",
+            get(registration_scheme),
+        )
+        .route(
+            "/api/v2/finance/reads/tax/composition-liability",
+            get(composition_liability),
+        )
+        .route("/api/v2/finance/reads/tax/units", get(units))
+        .route(
+            "/api/v2/finance/reads/tax/withholding-sections",
+            get(withholding_sections),
+        )
+        .route(
+            "/api/v2/finance/reads/tax/withholding-party",
+            get(withholding_party),
+        )
+        .route(
+            "/api/v2/finance/reads/tax/withholding-ytd",
+            get(withholding_ytd),
+        )
+        .route(
+            "/api/v2/finance/reads/tax/document-withholding",
+            get(document_withholding),
+        )
+        .route("/api/v2/finance/reads/tax/einvoice", get(einvoice))
+        .route(
+            "/api/v2/finance/reads/tax/einvoice-batch",
+            post(einvoice_batch),
+        )
+        .route("/api/v2/finance/reads/tax/ewaybill", post(ewaybill))
+        .route(
+            "/api/v2/finance/commands/tax.withholding.party_profile.save",
+            post(save_party_withholding),
+        )
+        .route(
+            "/api/v2/finance/commands/tax.registration.save_details",
+            post(save_registration_details),
+        )
+        .route(
+            "/api/v2/finance/commands/tax.registration.set_scheme",
+            post(set_registration_scheme),
+        )
+        .route(
+            "/api/v2/finance/commands/commercial.uom.set_gst_uqc",
+            post(set_unit_code),
+        )
         .route(
             "/api/v2/finance/commands/tax.registration.enable",
             post(enable_registration),

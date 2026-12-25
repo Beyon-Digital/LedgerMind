@@ -386,3 +386,4 @@ export type {
   TemplateApplyInput,
 } from "./onboarding";
 export * from "./documents-out";
+export * from "./india-tax";

@@ -115,6 +115,17 @@ fn stated_tax_fields_join_the_payload_under_their_own_keys() {
     only_date.tax.tax_date = Some(AccountingDate::parse("2026-06-15").expect("date"));
     let payload = draft_payload(&only_date);
     assert!(payload.get("place_of_supply").is_none());
+    assert!(payload.get("tax_inputs").is_none());
+
+    let mut reverse = spec();
+    reverse.tax.inputs.reverse_charge = Some(Some(ReverseChargeSpec {
+        value: true,
+        reason: Some("Notified service from an agent".into()),
+    }));
+    assert_eq!(
+        draft_payload(&reverse)["tax_inputs"],
+        json!({"reverse_charge": {"value": true, "reason": "Notified service from an agent"}})
+    );
     assert!(payload["lines"][0].get("tax_choice").is_none());
     assert!(payload["lines"][0].get("tax_reason").is_none());
 }
@@ -131,6 +142,7 @@ fn a_line_intent_adds_only_what_it_states() {
             choice: Some(TaxChoiceSpec::NoTax),
             reason: None,
             carry: None,
+            itc_override: None,
         },
     );
     assert_eq!(entry["tax_choice"], "NO_TAX");

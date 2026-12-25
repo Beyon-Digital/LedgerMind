@@ -21,6 +21,8 @@ pub mod digest;
 pub mod draft_tax;
 pub mod drafts;
 pub mod error;
+pub mod gst_facts;
+pub mod input_credit;
 pub mod issue;
 pub mod issue_tax;
 pub mod posting;
@@ -30,6 +32,7 @@ pub mod service;
 pub mod stamp;
 pub mod tax;
 pub mod types;
+pub mod withholding;
 
 pub use calc::{
     calculate, CalcInput, CalcLineInput, CalculatedDocument, CalculatedLine, DocDiscount,

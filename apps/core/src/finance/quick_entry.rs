@@ -397,11 +397,12 @@ async fn post_document(
                     choice: entry.tax_code.is_none().then_some(TaxChoiceSpec::NoTax),
                     reason: Some(TAX_REASON.to_string()),
                     carry: None,
+                    itc_override: None,
                 },
             }],
             tax: HeaderTaxIntent {
                 tax_date: Some(entry.date),
-                place_of_supply: None,
+                ..HeaderTaxIntent::default()
             },
         },
     )

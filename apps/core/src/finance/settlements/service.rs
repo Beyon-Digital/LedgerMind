@@ -35,6 +35,7 @@ use super::error::SettlementError;
 use super::intents;
 use super::payments;
 use super::types::*;
+use super::withholding::{self, WithholdingInput};
 
 const EFFECT_PAYMENT: &str = "PAYMENT_RECORD";
 const EFFECT_INTENT: &str = "PAYMENT_INTENT";
@@ -119,6 +120,15 @@ fn record_payload(kind: PaymentKind, spec: &RecordSpec) -> serde_json::Value {
     })
 }
 
+/// The payload with the tax on it, only when there is any: a request that says
+/// nothing about tax keeps the digest it always had.
+fn with_tax(mut payload: serde_json::Value, tax: Option<&WithholdingInput>) -> serde_json::Value {
+    if let Some(tax) = tax {
+        payload["withholding"] = tax.payload();
+    }
+    payload
+}
+
 fn payment_effects(o: &payments::PaymentOutcome, book: Uuid) -> (Vec<BusinessId>, Vec<NewEffect>) {
     let mut bids = vec![bid("PAYMENT_RECORD", o.payment_id)];
     let mut effects = vec![effect(
@@ -185,20 +195,38 @@ pub async fn record_receipt(
     idempotency_key: &str,
     spec: RecordSpec,
 ) -> Result<Execution, SettlementError> {
+    record_receipt_with_tax(registry, ctx, idempotency_key, spec, None).await
+}
+
+/// [`record_receipt`] from which the customer withheld income tax.
+pub async fn record_receipt_with_tax(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    spec: RecordSpec,
+    tax: Option<WithholdingInput>,
+) -> Result<Execution, SettlementError> {
     require(ctx, capability::PAYMENT_RECORD)?;
     let env = envelope(
         ctx,
         command::RECEIPT_RECORD,
         idempotency_key,
-        record_payload(PaymentKind::Receipt, &spec),
+        with_tax(record_payload(PaymentKind::Receipt, &spec), tax.as_ref()),
         None,
         posting_scope(spec.book_id, spec.accounting_date),
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
-            let outcome = payments::record(tx, &inv.context, &inv, PaymentKind::Receipt, &spec)
-                .await
-                .map_err(SettlementError::into_command)?;
+            let outcome = withholding::record(
+                tx,
+                &inv.context,
+                &inv,
+                PaymentKind::Receipt,
+                &spec,
+                tax.as_ref(),
+            )
+            .await
+            .map_err(SettlementError::into_command)?;
             let (bids, effects) = payment_effects(&outcome, spec.book_id);
             Ok(uow::succeeded(outcome.result, bids, effects))
         })
@@ -215,20 +243,38 @@ pub async fn record_payment(
     idempotency_key: &str,
     spec: RecordSpec,
 ) -> Result<Execution, SettlementError> {
+    record_payment_with_tax(registry, ctx, idempotency_key, spec, None).await
+}
+
+/// [`record_payment`] on account, on which income tax is withheld.
+pub async fn record_payment_with_tax(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    spec: RecordSpec,
+    tax: Option<WithholdingInput>,
+) -> Result<Execution, SettlementError> {
     require(ctx, capability::PAYMENT_RECORD)?;
     let env = envelope(
         ctx,
         command::PAYMENT_RECORD,
         idempotency_key,
-        record_payload(PaymentKind::Payment, &spec),
+        with_tax(record_payload(PaymentKind::Payment, &spec), tax.as_ref()),
         None,
         posting_scope(spec.book_id, spec.accounting_date),
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
-            let outcome = payments::record(tx, &inv.context, &inv, PaymentKind::Payment, &spec)
-                .await
-                .map_err(SettlementError::into_command)?;
+            let outcome = withholding::record(
+                tx,
+                &inv.context,
+                &inv,
+                PaymentKind::Payment,
+                &spec,
+                tax.as_ref(),
+            )
+            .await
+            .map_err(SettlementError::into_command)?;
             let (bids, effects) = payment_effects(&outcome, spec.book_id);
             Ok(uow::succeeded(outcome.result, bids, effects))
         })

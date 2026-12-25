@@ -29,7 +29,8 @@ use uuid::Uuid;
 
 use crate::auth::TenantContext;
 use crate::db::{self, DbRegistry};
-use crate::tax::pack::{into_code_with_provenance, materialize, PackDescriptor};
+use crate::finance::commercial::master_data::validate::check_identity;
+use crate::tax::pack::{into_code_with_provenance, materialize, PackDescriptor, PackType};
 use crate::tax::provider::{provider_for, ResolveContext, ResolvedCode, TaxProvider};
 use crate::tax::service::{db_err, validate_tax_code};
 use crate::tax::store::{self, PackCatalog};
@@ -49,6 +50,8 @@ pub struct PackView {
     pub notes: Option<String>,
     /// Rates are statewide/base approximations (US pack) — surface to users.
     pub approximate: bool,
+    /// `tax`, or `withholding` for a pack of withholding sections.
+    pub pack_type: &'static str,
     /// Role → suggested account the pack needs at enable time.
     pub account_roles: Vec<crate::tax::pack::AccountRole>,
     pub jurisdictions: Vec<JurisdictionView>,
@@ -79,6 +82,8 @@ pub struct TaxRegistration {
     pub display_name: Option<String>,
     /// What the registration number is called here (`GSTIN`, `VAT ID`).
     pub registration_label: Option<String>,
+    /// `tax` or `withholding`, when its pack is active.
+    pub pack_type: Option<&'static str>,
     /// Active tax codes this registration currently owns.
     pub active_code_count: i64,
     pub enabled_at: String,
@@ -149,6 +154,7 @@ fn pack_view(d: &PackDescriptor, today: &str) -> PackView {
         registration_hint: d.registration_hint.clone(),
         notes: d.notes.clone(),
         approximate: d.approximate,
+        pack_type: d.pack_type.as_str(),
         account_roles: d.account_roles.clone(),
         jurisdictions: d
             .jurisdictions
@@ -256,6 +262,7 @@ fn row_to_registration(
         update_available: current.is_some_and(|d| d.version != pack_version),
         display_name: current.map(|d| d.display_name.clone()),
         registration_label: current.map(|d| d.registration_label.clone()),
+        pack_type: current.map(|d| d.pack_type.as_str()),
         active_code_count: get!("active_codes")?,
         pack_id,
         pack_version,
@@ -603,7 +610,13 @@ pub async fn enable_tx(
             ));
         }
     }
-    let registration_number = req.registration_number.trim().to_string();
+    // A withholding registration is the workspace's TAN, which every return and
+    // certificate names, so it is never saved without one that reads as a TAN.
+    let registration_number = match pack.pack_type {
+        PackType::Tax => req.registration_number.trim().to_string(),
+        PackType::Withholding => check_identity("IN", "TAN", &req.registration_number)
+            .map_err(|reason| TaxError::validation("registration_number", reason))?,
+    };
 
     // Existing registration for the same (pack, jurisdiction)?
     let existing = crate::db::observe::query_one(
@@ -1453,6 +1466,7 @@ mod tests {
             is_active: true,
             display_name: None,
             registration_label: None,
+            pack_type: None,
             active_code_count: 0,
             enabled_at: "2026-11-19T00:00:00+00:00".to_string(),
             disabled_at: None,

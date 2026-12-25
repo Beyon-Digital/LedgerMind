@@ -1534,8 +1534,29 @@ fn decode_line_tax_intent(
                 .transpose()?,
             reason: opt_string_field(v, "tax_reason")?,
             carry: None,
+            itc_override: decode_itc_override(v)?,
         },
     )
+}
+
+/// A purchase line's optional `itc_override`: `{outcome, reason}`, where the
+/// outcome is `ELIGIBLE` or `INELIGIBLE`.
+fn decode_itc_override(
+    v: &Value,
+) -> Result<Option<crate::finance::commercial::documents::types::ItcOverrideSpec>, ApiErr> {
+    use crate::finance::commercial::documents::types::ItcOverrideSpec;
+    let Some(stated) = opt_value_field(v, "itc_override")? else {
+        return Ok(None);
+    };
+    closed_object(&stated, "itc_override", &["outcome", "reason"])?;
+    let named = |e: ApiErr| e.field("itc_override");
+    let outcome = string_field(&stated, "outcome").map_err(named)?;
+    Ok(Some(ItcOverrideSpec {
+        outcome: ItcOverrideSpec::parse_outcome(&outcome).ok_or_else(|| {
+            ApiErr::invalid_field("itc_override", "expected_eligible_or_ineligible")
+        })?,
+        reason: opt_string_field(&stated, "reason").map_err(named)?,
+    }))
 }
 
 /// A draft's optional `tax_date` and `place_of_supply` (`{value, reason}`).
@@ -1556,8 +1577,95 @@ fn decode_header_tax_intent(
                 })
                 .transpose()
                 .map_err(|e| e.field("place_of_supply"))?,
+            inputs: decode_tax_inputs(v)?,
         },
     )
+}
+
+/// Refuse any key of `v` that is not in `known`, naming it: a misspelt tax
+/// input must never be dropped in silence.
+fn closed_object(v: &Value, field: &str, known: &[&str]) -> Result<(), ApiErr> {
+    let Some(object) = v.as_object() else {
+        return Err(ApiErr::invalid_field(field, "expected_object"));
+    };
+    match object.keys().find(|k| !known.contains(&k.as_str())) {
+        Some(_) => Err(ApiErr::invalid_field(field, "unknown_field")),
+        None => Ok(()),
+    }
+}
+
+/// A draft's optional `tax_inputs`: `reverse_charge` (`{value, reason}`) and
+/// `withholding` (`{section, catch_up_base}`, or `{none_reason}`) and
+/// `collection` (`{section}`).
+/// An absent key keeps what is stored, `null` removes it, and `tax_inputs:
+/// null` removes them all.
+fn decode_tax_inputs(
+    v: &Value,
+) -> Result<crate::finance::commercial::documents::types::TaxInputsSpec, ApiErr> {
+    use crate::finance::commercial::documents::types::{
+        ReverseChargeSpec, TaxInputsSpec, WithholdingSpec,
+    };
+    let Some(inputs) = v.get("tax_inputs") else {
+        return Ok(TaxInputsSpec::default());
+    };
+    if inputs.is_null() {
+        return Ok(TaxInputsSpec::cleared());
+    }
+    closed_object(
+        inputs,
+        "tax_inputs",
+        &["reverse_charge", "withholding", "collection"],
+    )?;
+    let reverse_charge = inputs
+        .get("reverse_charge")
+        .map(|stated| {
+            if stated.is_null() {
+                return Ok(None);
+            }
+            closed_object(stated, "reverse_charge", &["value", "reason"])?;
+            Ok::<_, ApiErr>(Some(ReverseChargeSpec {
+                value: bool_field(stated, "value")?,
+                reason: opt_string_field(stated, "reason")?,
+            }))
+        })
+        .transpose()
+        .map_err(|e| e.field("tax_inputs"))?;
+    let withholding = inputs
+        .get("withholding")
+        .map(|stated| {
+            if stated.is_null() {
+                return Ok(None);
+            }
+            if stated.get("none_reason").is_some() {
+                closed_object(stated, "withholding", &["none_reason"])?;
+                return Ok(Some(WithholdingSpec::None {
+                    reason: opt_string_field(stated, "none_reason")?,
+                }));
+            }
+            closed_object(stated, "withholding", &["section", "catch_up_base"])?;
+            Ok::<_, ApiErr>(Some(WithholdingSpec::Section {
+                section: string_field(stated, "section")?,
+                catch_up_base: opt_string_field(stated, "catch_up_base")?,
+            }))
+        })
+        .transpose()
+        .map_err(|e| e.field("tax_inputs"))?;
+    let collection = inputs
+        .get("collection")
+        .map(|stated| {
+            if stated.is_null() {
+                return Ok(None);
+            }
+            closed_object(stated, "collection", &["section"])?;
+            Ok::<_, ApiErr>(Some(string_field(stated, "section")?))
+        })
+        .transpose()
+        .map_err(|e| e.field("tax_inputs"))?;
+    Ok(TaxInputsSpec {
+        reverse_charge,
+        withholding,
+        collection,
+    })
 }
 
 pub fn decode_draftlinespec_v(
@@ -3812,6 +3920,42 @@ pub fn decode_chargebackspec(
     c: &wire::Cmd<'_>,
 ) -> Result<crate::finance::settlements::types::ChargebackSpec, ApiErr> {
     decode_chargebackspec_v(c.payload)
+}
+
+/// The income tax on a payment or a receipt: `{section, withheld_amount,
+/// certificate_ref}`. Absent and `null` both mean none.
+pub fn decode_withholding_input(
+    v: &Value,
+    field: &str,
+) -> Result<Option<crate::finance::settlements::withholding::WithholdingInput>, ApiErr> {
+    let Some(stated) = opt_value_field(v, field)? else {
+        return Ok(None);
+    };
+    closed_object(
+        &stated,
+        field,
+        &["section", "withheld_amount", "certificate_ref"],
+    )?;
+    let named = |e: ApiErr| e.field(field);
+    Ok(Some(
+        crate::finance::settlements::withholding::WithholdingInput {
+            section: string_field(&stated, "section").map_err(named)?,
+            withheld_amount: opt_money_field(&stated, "withheld_amount").map_err(named)?,
+            certificate_ref: opt_string_field(&stated, "certificate_ref").map_err(named)?,
+        },
+    ))
+}
+
+/// What a correction says about the tax: nothing when the key is absent (the
+/// original's is carried forward), and "none" when it is `null`.
+#[allow(clippy::option_option)]
+pub fn decode_corrected_withholding(
+    v: &Value,
+) -> Result<Option<Option<crate::finance::settlements::withholding::WithholdingInput>>, ApiErr> {
+    if v.get("corrected_withholding").is_none() {
+        return Ok(None);
+    }
+    decode_withholding_input(v, "corrected_withholding").map(Some)
 }
 
 pub fn decode_recordspec_v(

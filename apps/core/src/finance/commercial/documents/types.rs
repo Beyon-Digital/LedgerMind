@@ -16,6 +16,7 @@ use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use crate::finance::context::AccountingDate;
+use crate::tax::gst::ItcEligibility;
 use crate::tax::types::TaxMode;
 
 use super::determine::TaxCarry;
@@ -520,6 +521,15 @@ pub struct LineTax {
     pub charge_basis: String,
     /// Reverse charge only: the account the self-assessed tax was debited to.
     pub offset_account_number: Option<String>,
+    /// Whether this input tax was claimed as credit (`ELIGIBLE`), was not
+    /// (`INELIGIBLE`) or could not be reviewed (`UNREVIEWED`). `None` on output
+    /// rows and wherever nothing was decided.
+    pub itc_eligibility: Option<String>,
+    pub itc_blocked: Option<bool>,
+    pub itc_rule_key: Option<String>,
+    pub itc_reason: Option<String>,
+    pub itc_overridden: bool,
+    pub itc_override_reason: Option<String>,
 }
 
 /// `commercial_document_schedules` — the due schedule (from payment
@@ -623,6 +633,27 @@ pub struct LineTaxIntent {
     /// Where a derived draft's choice comes from. Internal only: never
     /// decoded from a payload.
     pub carry: Option<TaxCarry>,
+    /// A person's answer to whether a purchase line's tax may be claimed
+    /// (`india-tax-depth` requirement 5.4).
+    pub itc_override: Option<ItcOverrideSpec>,
+}
+
+/// Whether the tax of a purchase line may be claimed as credit, as a person
+/// states it, with the reason: `ELIGIBLE` or `INELIGIBLE`, never `UNREVIEWED`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItcOverrideSpec {
+    pub outcome: ItcEligibility,
+    pub reason: Option<String>,
+}
+
+impl ItcOverrideSpec {
+    pub fn parse_outcome(s: &str) -> Option<ItcEligibility> {
+        match s {
+            "ELIGIBLE" => Some(ItcEligibility::Eligible),
+            "INELIGIBLE" => Some(ItcEligibility::Ineligible),
+            _ => None,
+        }
+    }
 }
 
 /// A place-of-supply override on a draft (requirement 3.7): India's two-digit
@@ -634,12 +665,65 @@ pub struct PosOverrideSpec {
     pub reason: Option<String>,
 }
 
+/// A person's answer to whether the recipient pays the tax on this document
+/// (`india-tax-depth` requirement 4.7), with the reason it was given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReverseChargeSpec {
+    pub value: bool,
+    pub reason: Option<String>,
+}
+
+/// The `tax_inputs` of a draft: what a person states about its tax that the
+/// tax pack cannot know. For each key `None` is "not stated", `Some(None)`
+/// removes what was stored and `Some(Some(_))` replaces it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaxInputsSpec {
+    pub reverse_charge: Option<Option<ReverseChargeSpec>>,
+    /// Income tax to withhold on a bill.
+    pub withholding: Option<Option<WithholdingSpec>>,
+    /// The section income tax is collected from the customer under, on an
+    /// invoice (`india-tax-depth` requirement 10.1).
+    pub collection: Option<Option<String>>,
+}
+
+/// The income tax a bill withholds: under one section, or none with the reason
+/// (`india-tax-depth` requirement 8.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WithholdingSpec {
+    Section {
+        section: String,
+        /// Earlier base of the year to withhold on now, as decimal text: what a
+        /// person confirmed after the bill took the year over its threshold.
+        catch_up_base: Option<String>,
+    },
+    None {
+        reason: Option<String>,
+    },
+}
+
+impl TaxInputsSpec {
+    /// Every key removed: what `tax_inputs: null` says on an update.
+    pub fn cleared() -> Self {
+        TaxInputsSpec {
+            reverse_charge: Some(None),
+            withholding: Some(None),
+            collection: Some(None),
+        }
+    }
+
+    /// Whether anything at all was stated.
+    pub fn is_stated(&self) -> bool {
+        *self != TaxInputsSpec::default()
+    }
+}
+
 /// What a caller says about a draft's tax as a whole (requirements 3.7, 3.9).
 #[derive(Debug, Clone, Default)]
 pub struct HeaderTaxIntent {
     /// The date determination runs for, instead of today's.
     pub tax_date: Option<AccountingDate>,
     pub place_of_supply: Option<PosOverrideSpec>,
+    pub inputs: TaxInputsSpec,
 }
 
 /// One line of a draft create/update — the calculator inputs.

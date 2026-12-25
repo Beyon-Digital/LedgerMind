@@ -15,6 +15,7 @@ use crate::render::format_money;
 use crate::finance::settlements::corrections::engine;
 use crate::finance::settlements::corrections::types::*;
 use crate::finance::settlements::error::SettlementError;
+use crate::finance::settlements::withholding::WithholdingInput;
 
 const EFFECT_CORRECTION: &str = "SETTLEMENT_CORRECTION";
 const EFFECT_ALLOCATION: &str = "ALLOCATION_EVENT";
@@ -418,29 +419,48 @@ pub async fn correct_payment(
     idempotency_key: &str,
     spec: PaymentCorrectSpec,
 ) -> Result<Execution, SettlementError> {
+    correct_payment_with_tax(registry, ctx, idempotency_key, spec, None).await
+}
+
+/// [`correct_payment`] that also says what becomes of the income tax on it:
+/// `None` carries the original's forward, `Some(None)` drops it, and
+/// `Some(Some(_))` states it anew.
+pub async fn correct_payment_with_tax(
+    registry: &crate::db::DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    spec: PaymentCorrectSpec,
+    corrected_withholding: Option<Option<WithholdingInput>>,
+) -> Result<Execution, SettlementError> {
     require(ctx, capability::PAYMENT_RECONCILE)?;
     require(ctx, capability::PAYMENT_RECORD)?;
+    let mut payload = json!({
+        "original_payment_id": spec.original_payment_id.to_string(),
+        "book_id": spec.book_id.to_string(),
+        "accounting_date": spec.accounting_date.to_db_string(),
+        "reason": spec.reason,
+        "evidence_id": spec.evidence_id.map(|e| e.to_string()),
+        "corrected_source_ref": spec.corrected_source_ref,
+        "corrected_amount": format_money(&spec.corrected_amount),
+        "corrected_party_id": spec.corrected_party_id.to_string(),
+        "corrected_funding_account_id": spec.corrected_funding_account_id.to_string(),
+        "corrected_channel": spec.corrected_channel.as_str(),
+        "corrected_targets": spec.corrected_targets.iter().map(|t| json!({
+            "open_item_id": t.open_item_id.to_string(),
+            "amount": format_money(&t.amount),
+        })).collect::<Vec<_>>(),
+        "corrected_beneficiary_id": spec.corrected_beneficiary_id.map(|b| b.to_string()),
+    });
+    if let Some(stated) = &corrected_withholding {
+        payload["corrected_withholding"] = stated
+            .as_ref()
+            .map_or(serde_json::Value::Null, WithholdingInput::payload);
+    }
     let env = envelope(
         ctx,
         command::PAYMENT_CORRECT,
         idempotency_key,
-        json!({
-            "original_payment_id": spec.original_payment_id.to_string(),
-            "book_id": spec.book_id.to_string(),
-            "accounting_date": spec.accounting_date.to_db_string(),
-            "reason": spec.reason,
-            "evidence_id": spec.evidence_id.map(|e| e.to_string()),
-            "corrected_source_ref": spec.corrected_source_ref,
-            "corrected_amount": format_money(&spec.corrected_amount),
-            "corrected_party_id": spec.corrected_party_id.to_string(),
-            "corrected_funding_account_id": spec.corrected_funding_account_id.to_string(),
-            "corrected_channel": spec.corrected_channel.as_str(),
-            "corrected_targets": spec.corrected_targets.iter().map(|t| json!({
-                "open_item_id": t.open_item_id.to_string(),
-                "amount": format_money(&t.amount),
-            })).collect::<Vec<_>>(),
-            "corrected_beneficiary_id": spec.corrected_beneficiary_id.map(|b| b.to_string()),
-        }),
+        payload,
         Some(CommandTarget {
             resource_kind: "payment_records".into(),
             resource_id: spec.original_payment_id.to_string(),
@@ -450,9 +470,15 @@ pub async fn correct_payment(
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
-            let outcome = engine::correct_payment(tx, &inv.context, &inv, &spec)
-                .await
-                .map_err(SettlementError::into_command)?;
+            let outcome = engine::correct_payment(
+                tx,
+                &inv.context,
+                &inv,
+                &spec,
+                corrected_withholding.as_ref(),
+            )
+            .await
+            .map_err(SettlementError::into_command)?;
             let book = spec.book_id;
             let correction_id: Uuid = outcome.result["correction_id"]
                 .as_str()

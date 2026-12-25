@@ -343,6 +343,7 @@ impl ReachTool for DraftTool {
                                 .and_then(Value::as_str)
                                 .map(str::to_string),
                             carry: None,
+                            itc_override: None,
                         })
                         .collect();
                     let inputs: Vec<LineInput<'_>> = lines
@@ -564,6 +565,7 @@ impl ReachTool for DraftTool {
                             .and_then(Value::as_str)
                             .map(str::to_string),
                         carry: None,
+                        itc_override: None,
                     },
                 })
                 .collect();

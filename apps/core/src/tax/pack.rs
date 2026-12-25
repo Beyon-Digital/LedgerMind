@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use crate::tax::itc::{self, ItcRule};
 use crate::tax::rcm::{self, RcmRule};
 use crate::tax::types::{TaxCode, TaxCodeSpec, TaxComponentSpec};
+use crate::tax::withholding::{validate_sections, Section};
 
 /// Error when parsing or validating a bundled pack descriptor.
 #[derive(Debug)]
@@ -188,7 +189,32 @@ pub struct PackDescriptor {
     /// Turnover rates of the composition scheme, by category and window.
     #[serde(default)]
     pub composition_rates: Vec<CompositionRate>,
+    /// What the pack holds: tax codes, or withholding sections.
+    #[serde(default)]
+    pub pack_type: PackType,
+    /// The sections of a withholding pack.
+    #[serde(default)]
+    pub withholding_sections: Vec<Section>,
     pub jurisdictions: Vec<JurisdictionSpec>,
+}
+
+/// What a pack holds. A withholding pack has sections and no tax codes, so a
+/// section can never be chosen as a line's tax.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PackType {
+    #[default]
+    Tax,
+    Withholding,
+}
+
+impl PackType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            PackType::Tax => "tax",
+            PackType::Withholding => "withholding",
+        }
+    }
 }
 
 /// Composition categories a rate may name.
@@ -232,7 +258,7 @@ impl PackDescriptor {
         self.jurisdictions.iter().find(|j| j.id == id)
     }
 
-    fn role(&self, role: &str) -> Option<&AccountRole> {
+    pub fn role(&self, role: &str) -> Option<&AccountRole> {
         self.account_roles.iter().find(|r| r.role == role)
     }
 }
@@ -409,6 +435,32 @@ pub fn validate_pack(pack: &PackDescriptor) -> Result<(), PackError> {
             "pack {}: no jurisdictions",
             pack.pack_id
         )));
+    }
+    match pack.pack_type {
+        PackType::Withholding => {
+            if pack.jurisdictions.iter().any(|j| !j.codes.is_empty())
+                || !pack.rcm_rules.is_empty()
+                || !pack.itc_rules.is_empty()
+                || !pack.composition_rates.is_empty()
+            {
+                return Err(PackError(format!(
+                    "pack {}: a withholding pack holds sections only",
+                    pack.pack_id
+                )));
+            }
+            return validate_sections(
+                &pack.pack_id,
+                &pack.account_roles,
+                &pack.withholding_sections,
+            );
+        }
+        PackType::Tax if !pack.withholding_sections.is_empty() => {
+            return Err(PackError(format!(
+                "pack {}: only a withholding pack holds sections",
+                pack.pack_id
+            )));
+        }
+        PackType::Tax => {}
     }
     for j in &pack.jurisdictions {
         if j.codes.is_empty() {

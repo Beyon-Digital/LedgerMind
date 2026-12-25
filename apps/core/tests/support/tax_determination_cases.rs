@@ -65,7 +65,7 @@ pub struct Tenant {
     pub party_id: Uuid,
     /// An item with HSN `998314` and tax category `gst-18`.
     pub item_a: Uuid,
-    /// An item with HSN `8471` and no tax category.
+    /// A service with SAC `998313` and no tax category.
     pub item_b: Uuid,
 }
 
@@ -83,11 +83,11 @@ pub fn committed(execution: Execution, what: &str) -> Json {
     }
 }
 
-fn key(label: &str) -> String {
+pub fn key(label: &str) -> String {
     format!("{label}-{}", Uuid::new_v4())
 }
 
-fn date(s: &str) -> AccountingDate {
+pub fn date(s: &str) -> AccountingDate {
     AccountingDate::parse(s).expect("date")
 }
 
@@ -352,7 +352,7 @@ pub async fn prepare_tenant(reg: &DbRegistry, tenant_id: Uuid, schema: &str) -> 
     let mut items = Vec::new();
     for (sku, hsn, category) in [
         ("ITEM-A", "998314", Some("gst-18")),
-        ("ITEM-B", "8471", None),
+        ("ITEM-B", "998313", None),
     ] {
         let out = committed(
             md::upsert_catalog_item(
@@ -519,7 +519,7 @@ pub async fn issue_on(
     )
 }
 
-async fn header_version(reg: &DbRegistry, t: &Tenant, header_id: Uuid) -> i64 {
+pub async fn header_version(reg: &DbRegistry, t: &Tenant, header_id: Uuid) -> i64 {
     count(
         reg,
         &t.schema,
@@ -529,7 +529,7 @@ async fn header_version(reg: &DbRegistry, t: &Tenant, header_id: Uuid) -> i64 {
 }
 
 /// Correct an issued invoice or bill with a full credit or debit note.
-async fn correct(reg: &DbRegistry, t: &Tenant, original: Uuid) -> Uuid {
+pub async fn correct(reg: &DbRegistry, t: &Tenant, original: Uuid) -> Uuid {
     correct_on(reg, t, original, POST_DATE).await
 }
 
@@ -571,12 +571,12 @@ async fn correct_on(reg: &DbRegistry, t: &Tenant, original: Uuid, on: &str) -> U
         .unwrap()
 }
 
-async fn void(reg: &DbRegistry, t: &Tenant, header_id: Uuid) {
+pub async fn void(reg: &DbRegistry, t: &Tenant, header_id: Uuid) {
     void_on(reg, t, header_id, POST_DATE).await
 }
 
 /// [`void`] with the void journal's accounting date `on` (`YYYY-MM-DD`).
-async fn void_on(reg: &DbRegistry, t: &Tenant, header_id: Uuid, on: &str) {
+pub async fn void_on(reg: &DbRegistry, t: &Tenant, header_id: Uuid, on: &str) {
     let version = header_version(reg, t, header_id).await;
     committed(
         service::void_document(
@@ -1314,15 +1314,15 @@ pub async fn p3_forward_only_migration(reg: &DbRegistry, t: &Tenant) {
 // ---------------------------------------------------------------------------
 
 /// One journal line as the void-mirror case reads it.
-struct JournalLineRow {
-    account: String,
-    debit: Decimal,
-    credit: Decimal,
-    tax: Option<Json>,
+pub struct JournalLineRow {
+    pub account: String,
+    pub debit: Decimal,
+    pub credit: Decimal,
+    pub tax: Option<Json>,
 }
 
 /// The lines of one journal, in posting order.
-async fn journal_lines(reg: &DbRegistry, t: &Tenant, journal_id: &str) -> Vec<JournalLineRow> {
+pub async fn journal_lines(reg: &DbRegistry, t: &Tenant, journal_id: &str) -> Vec<JournalLineRow> {
     column(
         reg,
         &t.schema,
@@ -1356,7 +1356,7 @@ async fn journal_lines(reg: &DbRegistry, t: &Tenant, journal_id: &str) -> Vec<Jo
 }
 
 /// Read a header's journal id (`journal_id` or `void_journal_id`).
-async fn header_journal(
+pub async fn header_journal(
     reg: &DbRegistry,
     t: &Tenant,
     header_id: Uuid,
@@ -1714,7 +1714,7 @@ async fn p4_strip_to_pre_phase(reg: &DbRegistry, t: &Tenant, header_id: Uuid) {
 
 /// The report reads the canonical lane only once the tenant's profile is
 /// activated; flip it the way the cutover does.
-async fn activate_canonical_lane(reg: &DbRegistry, t: &Tenant) {
+pub async fn activate_canonical_lane(reg: &DbRegistry, t: &Tenant) {
     exec(
         reg,
         &t.schema,
@@ -2720,11 +2720,11 @@ pub async fn resolve_read_and_tool_keep_their_shape(reg: &DbRegistry, t: &Tenant
 
 /// The Maharashtra GSTIN every determining registration in these cases is
 /// enabled with: home state `27`.
-const HOME_GSTIN: &str = "27AAPFU0939F1ZV";
+pub const HOME_GSTIN: &str = "27AAPFU0939F1ZV";
 
 /// Every determined draft in these cases is worked out for this date, so no
 /// case depends on the clock.
-const TAX_DATE: &str = "2026-06-15";
+pub const TAX_DATE: &str = "2026-06-15";
 
 /// Enable the India registration on the bundled `in-gst 2026.3.0`: from then
 /// on the entity has a determining registration (home state `27`).
@@ -2752,7 +2752,7 @@ pub async fn enable_previous_india(reg: &DbRegistry, t: &Tenant) -> String {
 /// drafting never does), so it pins `2026.1.0`; the bundled `2026.2.0` is
 /// installed by the next tax command or read, after which the registration
 /// only has an upgrade available.
-async fn enable_on_previous_revision(
+pub async fn enable_on_previous_revision(
     reg: &DbRegistry,
     t: &Tenant,
     previous: &core_lib::tax::PackDescriptor,
@@ -2811,7 +2811,7 @@ async fn enable_on_previous_revision(
 
 /// A valid GSTIN in `state` (two digits): the check character is found by
 /// asking the same validator the party master uses.
-fn gstin_in(state: &str) -> String {
+pub fn gstin_in(state: &str) -> String {
     use core_lib::finance::commercial::master_data::validate::check_identity;
     "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
         .chars()
@@ -2821,7 +2821,7 @@ fn gstin_in(state: &str) -> String {
 }
 
 /// One address of a generated party: kind, ISO country, region text.
-type Address = (&'static str, &'static str, &'static str);
+pub type Address = (&'static str, &'static str, &'static str);
 
 /// A party that is both a customer and a vendor, with the stored tax
 /// treatment, GSTIN and primary addresses given.
@@ -2930,7 +2930,7 @@ pub async fn typed_lines(reg: &DbRegistry, t: &Tenant, header_id: Uuid) -> Vec<D
 }
 
 /// One service or goods line of 1000.00 for `item`, taxed as `code` says.
-fn tline(item: Option<Uuid>, code: Option<&str>) -> DraftLineSpec {
+pub fn tline(item: Option<Uuid>, code: Option<&str>) -> DraftLineSpec {
     DraftLineSpec {
         tax: Default::default(),
         catalog_item_id: item,
@@ -2961,7 +2961,7 @@ fn tline_with(
 }
 
 /// A draft for `party` whose tax is worked out for [`TAX_DATE`].
-fn tdraft(t: &Tenant, kind: DocumentKind, party: Uuid, lines: Vec<DraftLineSpec>) -> DraftSpec {
+pub fn tdraft(t: &Tenant, kind: DocumentKind, party: Uuid, lines: Vec<DraftLineSpec>) -> DraftSpec {
     let mut spec = draft_spec(t, kind, "INR", lines);
     spec.party_id = party;
     spec.tax.tax_date = Some(date(TAX_DATE));
@@ -2970,7 +2970,7 @@ fn tdraft(t: &Tenant, kind: DocumentKind, party: Uuid, lines: Vec<DraftLineSpec>
 
 /// The reason a command was refused with: the recorded receipt's, or the
 /// error's. Panics when the command succeeded.
-fn refusal(
+pub fn refusal(
     result: Result<Execution, core_lib::finance::commercial::documents::DocumentError>,
 ) -> String {
     let reason = match result {
@@ -2987,11 +2987,11 @@ fn refusal(
         .to_string()
 }
 
-async fn draft_refusal(reg: &DbRegistry, t: &Tenant, spec: DraftSpec) -> String {
+pub async fn draft_refusal(reg: &DbRegistry, t: &Tenant, spec: DraftSpec) -> String {
     refusal(service::draft_document(reg, &t.ctx, &key("draft"), spec).await)
 }
 
-async fn update_draft(reg: &DbRegistry, t: &Tenant, spec: UpdateDraftSpec) {
+pub async fn update_draft(reg: &DbRegistry, t: &Tenant, spec: UpdateDraftSpec) {
     committed(
         service::update_document(reg, &t.ctx, &key("update"), spec)
             .await
@@ -3000,7 +3000,7 @@ async fn update_draft(reg: &DbRegistry, t: &Tenant, spec: UpdateDraftSpec) {
     );
 }
 
-fn header_update(header_id: Uuid, version: i64) -> UpdateDraftSpec {
+pub fn header_update(header_id: Uuid, version: i64) -> UpdateDraftSpec {
     UpdateDraftSpec {
         tax: Default::default(),
         header_id,
@@ -3018,7 +3018,7 @@ fn header_update(header_id: Uuid, version: i64) -> UpdateDraftSpec {
     }
 }
 
-fn source_of(line: &DocumentLine) -> TaxSource {
+pub fn source_of(line: &DocumentLine) -> TaxSource {
     line.tax_source.expect("a new line has a tax source")
 }
 
@@ -3031,28 +3031,28 @@ fn record_text(line: &DocumentLine, path: &[&str]) -> Option<String> {
 }
 
 /// The party and item cast of the determination cases.
-struct Cast {
+pub struct Cast {
     /// Maharashtra GSTIN (the registration's own state).
-    same_state: Uuid,
+    pub same_state: Uuid,
     /// Karnataka, by billing address only.
-    other_state: Uuid,
+    pub other_state: Uuid,
     /// A customer abroad.
-    abroad: Uuid,
+    pub abroad: Uuid,
     /// An SEZ unit in Karnataka.
-    zone: Uuid,
+    pub zone: Uuid,
     /// Unregistered, in Karnataka.
-    unregistered: Uuid,
+    pub unregistered: Uuid,
     /// An overseas supplier.
-    overseas: Uuid,
+    pub overseas: Uuid,
     /// SERVICE item in `gst-18` (the harness's item A).
-    service_18: Uuid,
+    pub service_18: Uuid,
     /// SERVICE item with no tax category (the harness's item B).
-    service_unknown: Uuid,
+    pub service_unknown: Uuid,
     /// GOOD item in `gst-5`.
-    goods_5: Uuid,
+    pub goods_5: Uuid,
 }
 
-async fn cast(reg: &DbRegistry, t: &Tenant) -> Cast {
+pub async fn cast(reg: &DbRegistry, t: &Tenant) -> Cast {
     Cast {
         same_state: make_party(reg, t, "Mumbai Traders", None, Some(HOME_GSTIN), &[]).await,
         other_state: make_party(
@@ -3433,7 +3433,7 @@ fn pos(value: &str, reason: Option<&str>) -> PosOverrideSpec {
     }
 }
 
-async fn header_detail(reg: &DbRegistry, t: &Tenant, header_id: Uuid) -> Json {
+pub async fn header_detail(reg: &DbRegistry, t: &Tenant, header_id: Uuid) -> Json {
     let detail = scalar(
         reg,
         &t.schema,
@@ -4873,7 +4873,7 @@ pub async fn derived_drafts_of_a_non_determining_tenant_are_unchanged(
 
 /// One line of a correction: the original's line named by `source_line_ref`,
 /// with the original's own code unless the caller changes it.
-fn mirror_line(original: &DocumentLine) -> DraftLineSpec {
+pub fn mirror_line(original: &DocumentLine) -> DraftLineSpec {
     DraftLineSpec {
         tax: Default::default(),
         catalog_item_id: original.catalog_item_id,
@@ -5122,7 +5122,7 @@ pub async fn corrections_keep_the_original_under_determination(reg: &DbRegistry,
 }
 
 /// The calculator's preview of a draft with what was settled for its tax.
-async fn preview_of(
+pub async fn preview_of(
     reg: &DbRegistry,
     t: &Tenant,
     header_id: Uuid,
@@ -5332,7 +5332,10 @@ pub async fn draft_preview_reads_back_what_was_settled(reg: &DbRegistry, t: &Ten
 
 /// What a command ended with, as a value: the result of a committed command,
 /// or the reason it was refused with (the recorded receipt's, or the error's).
-fn ended<E>(result: Result<Execution, E>, reason: impl Fn(&E) -> String) -> Result<Json, String> {
+pub fn ended<E>(
+    result: Result<Execution, E>,
+    reason: impl Fn(&E) -> String,
+) -> Result<Json, String> {
     let bare = |reason: String| {
         reason
             .strip_prefix("command:")
@@ -5353,7 +5356,7 @@ fn ended<E>(result: Result<Execution, E>, reason: impl Fn(&E) -> String) -> Resu
 }
 
 /// Try to issue a draft on [`POST_DATE`], leaving the outcome to the caller.
-async fn try_issue(
+pub async fn try_issue(
     reg: &DbRegistry,
     t: &Tenant,
     header_id: Uuid,
@@ -6023,7 +6026,7 @@ pub async fn p13_unresolved_never_posts_or_registers(reg: &DbRegistry, t: &Tenan
 
 /// `payables.bill.register` for a draft bill, as it ended: the registered
 /// bill's result, or the reason it was refused with.
-async fn register_bill(
+pub async fn register_bill(
     reg: &DbRegistry,
     t: &Tenant,
     header_id: Uuid,
@@ -6051,7 +6054,11 @@ async fn register_bill(
 }
 
 /// The tax lines of a document's journal, in posting order.
-async fn journal_tax_lines(reg: &DbRegistry, t: &Tenant, header_id: Uuid) -> Vec<JournalLineRow> {
+pub async fn journal_tax_lines(
+    reg: &DbRegistry,
+    t: &Tenant,
+    header_id: Uuid,
+) -> Vec<JournalLineRow> {
     let journal = header_journal(reg, t, header_id, "journal_id").await;
     journal_lines(reg, t, &journal)
         .await
@@ -6061,7 +6068,7 @@ async fn journal_tax_lines(reg: &DbRegistry, t: &Tenant, header_id: Uuid) -> Vec
 }
 
 /// The snapshot an issued document froze, as JSON.
-async fn issued_snapshot(reg: &DbRegistry, t: &Tenant, header_id: Uuid) -> Json {
+pub async fn issued_snapshot(reg: &DbRegistry, t: &Tenant, header_id: Uuid) -> Json {
     let payload = scalar(
         reg,
         &t.schema,
@@ -6075,7 +6082,12 @@ async fn issued_snapshot(reg: &DbRegistry, t: &Tenant, header_id: Uuid) -> Json 
 
 /// The audit note a command recorded under `key`, from the audit row of
 /// `operation`.
-async fn audit_note_of(reg: &DbRegistry, t: &Tenant, operation: &str, key: &str) -> Option<Json> {
+pub async fn audit_note_of(
+    reg: &DbRegistry,
+    t: &Tenant,
+    operation: &str,
+    key: &str,
+) -> Option<Json> {
     column(
         reg,
         &t.schema,
@@ -6618,7 +6630,7 @@ pub async fn acceptance_against_the_bundled_pack(reg: &DbRegistry, t: &Tenant) {
 
 /// Everything a posted document keeps, as one digest: its journal lines, its
 /// tax rows and its frozen snapshot, row by row.
-async fn posted_digest(reg: &DbRegistry, t: &Tenant, header_id: Uuid) -> String {
+pub async fn posted_digest(reg: &DbRegistry, t: &Tenant, header_id: Uuid) -> String {
     let journal = header_journal(reg, t, header_id, "journal_id").await;
     scalar(
         reg,
@@ -7892,12 +7904,12 @@ pub async fn ai_draft_tools_say_what_the_books_settled(reg: &DbRegistry, t: &Ten
 // ---------------------------------------------------------------------------
 
 /// `in-gst 2026.2.0`, the revision the depth version replaced, as it shipped.
-fn india_before_depth() -> core_lib::tax::PackDescriptor {
+pub fn india_before_depth() -> core_lib::tax::PackDescriptor {
     parse_pack(include_str!("../fixtures/in-gst-2026.2.0.json")).expect("previous pack")
 }
 
 /// A service item in `gst-18` whose SAC code is `sac`.
-async fn make_coded_service(reg: &DbRegistry, t: &Tenant, sku: &str, sac: &str) -> Uuid {
+pub async fn make_coded_service(reg: &DbRegistry, t: &Tenant, sku: &str, sac: &str) -> Uuid {
     let out = committed(
         md::upsert_catalog_item(
             reg,
@@ -8498,4 +8510,186 @@ pub async fn a_reverse_charge_bill_owes_the_supplier_the_net_only(reg: &DbRegist
         .await
         .expect_err("a mixed bill is refused");
     assert!(reason.contains("reverse_charge_mixed"), "{reason}");
+}
+
+/// Tasks 4.1, 4.2 and the registration half of requirement 4.4: a person says
+/// on the draft that the recipient pays the tax, with a reason; the answer
+/// replaces the pack rules' in both directions, stays readable beside the
+/// rule's, is frozen with the issued document and noted in the audit trail,
+/// and is refused without a reason or on a pack version with no such rules.
+pub async fn a_person_overrides_reverse_charge_with_a_reason(reg: &DbRegistry, t: &Tenant) {
+    activate_canonical_lane(reg, t).await;
+    enable_determining_india(reg, t).await;
+    let c = cast(reg, t).await;
+    let transport = make_coded_service(reg, t, "GTA", "996511").await;
+    let stated = |value: bool, reason: Option<&str>| TaxInputsSpec {
+        reverse_charge: Some(Some(ReverseChargeSpec {
+            value,
+            reason: reason.map(str::to_string),
+        })),
+        ..TaxInputsSpec::default()
+    };
+    let bill_with = |inputs: TaxInputsSpec, party: Uuid, item: Uuid| {
+        let mut spec = tdraft(t, DocumentKind::Bill, party, vec![tline(Some(item), None)]);
+        spec.tax.inputs = inputs;
+        spec
+    };
+
+    // Without a reason of ten characters nothing is saved.
+    for reason in [None, Some("short"), Some("   nine ch   ")] {
+        assert_eq!(
+            draft_refusal(
+                reg,
+                t,
+                bill_with(stated(true, reason), c.same_state, c.service_18)
+            )
+            .await,
+            "reverse_charge_reason_required"
+        );
+    }
+
+    // No rule names this service, so the supplier would charge the tax; the
+    // person knows the supplier is on reverse charge.
+    let why = "The supplier's invoice says reverse charge applies";
+    let (bill, version) = draft(
+        reg,
+        t,
+        bill_with(stated(true, Some(why)), c.same_state, c.service_18),
+    )
+    .await;
+    let line = typed_lines(reg, t, bill).await.remove(0);
+    assert_eq!(line.tax_code.as_deref(), Some("RCM18"));
+    assert_eq!(source_of(&line), TaxSource::Determined);
+    let record = line.tax_determination.clone().expect("record");
+    assert_eq!(record["reverse_charge"], serde_json::json!(true));
+    assert_eq!(record["reverse_charge_source"], serde_json::json!("person"));
+    assert_eq!(record["reverse_charge_by_rule"], serde_json::json!(false));
+    let (calc, view) = preview_of(reg, t, bill).await;
+    assert_eq!(calc.gross_total, Decimal::from(1000));
+    assert_eq!(calc.self_assessed_total, Decimal::from(180));
+    assert_eq!(
+        view.header["reverse_charge_override"],
+        serde_json::json!({"value": true, "reason": why, "set_by": "USER"})
+    );
+    let note = audit_note_of(
+        reg,
+        t,
+        "commercial.document.draft",
+        &format!("tax_determination:{bill}"),
+    )
+    .await
+    .expect("the override is audited");
+    assert!(
+        note.as_array().expect("entries").iter().any(|e| {
+            e["header"] == "reverse_charge"
+                && e["value"] == serde_json::json!(true)
+                && e["reason"] == why
+        }),
+        "{note}"
+    );
+    // The issue determines again with the same answer and freezes it.
+    issue(reg, t, bill, version, None).await;
+    assert_eq!(
+        header_journal(reg, t, bill, "gross_total").await,
+        "1000.0000"
+    );
+    let snapshot = issued_snapshot(reg, t, bill).await;
+    assert_eq!(
+        snapshot["lines"][0]["tax_determination"]["reverse_charge_source"],
+        serde_json::json!("person")
+    );
+    assert_eq!(
+        header_detail(reg, t, bill).await["tax"]["reverse_charge"]["reason"],
+        serde_json::json!(why)
+    );
+
+    // The other way round: a notified service whose supplier charges the tax.
+    let (charged, version) = draft(
+        reg,
+        t,
+        bill_with(
+            stated(false, Some("The carrier opted to charge GST itself")),
+            c.same_state,
+            transport,
+        ),
+    )
+    .await;
+    assert_eq!(
+        typed_lines(reg, t, charged).await[0].tax_code.as_deref(),
+        Some("GST18")
+    );
+    // Removing the answer brings the rule's back on the saved lines.
+    let mut update = header_update(charged, version);
+    update.tax.inputs = TaxInputsSpec::cleared();
+    update_draft(reg, t, update).await;
+    assert_eq!(
+        typed_lines(reg, t, charged).await[0].tax_code.as_deref(),
+        Some("RCM18")
+    );
+    assert!(preview_of(reg, t, charged).await.1.header["reverse_charge_override"].is_null());
+
+    // A purchase from an unregistered supplier is outside GST until the person
+    // says the recipient pays.
+    let (outside, _) = draft(
+        reg,
+        t,
+        bill_with(TaxInputsSpec::default(), c.unregistered, c.service_18),
+    )
+    .await;
+    assert_eq!(
+        source_of(&typed_lines(reg, t, outside).await[0]),
+        TaxSource::NotTaxable
+    );
+    let (inside, _) = draft(
+        reg,
+        t,
+        bill_with(stated(true, Some(why)), c.unregistered, c.service_18),
+    )
+    .await;
+    assert_eq!(
+        typed_lines(reg, t, inside).await[0].tax_code.as_deref(),
+        Some("RCM-IGST18")
+    );
+
+    // A bill that mixes the two is refused when it is registered, before it
+    // could reach the issue.
+    let (mixed, _) = draft(
+        reg,
+        t,
+        tdraft(
+            t,
+            DocumentKind::Bill,
+            c.same_state,
+            vec![
+                tline(Some(transport), None),
+                tline(Some(c.service_18), None),
+            ],
+        ),
+    )
+    .await;
+    let reason = register_bill(reg, t, mixed, "MIXED-1")
+        .await
+        .expect_err("a mixed bill is not registered");
+    assert!(reason.contains("reverse_charge_mixed"), "{reason}");
+}
+
+/// The other half of requirement 4.7: a registration pinned to a version with
+/// no reverse-charge rules behaves as before, so a person's answer is refused
+/// by name instead of being dropped.
+pub async fn an_older_pack_refuses_a_reverse_charge_answer(reg: &DbRegistry, t: &Tenant) {
+    enable_on_previous_revision(reg, t, &india_before_depth(), "IN", HOME_GSTIN).await;
+    let mut spec = tdraft(
+        t,
+        DocumentKind::Bill,
+        t.party_id,
+        vec![tline(Some(t.item_a), None)],
+    );
+    spec.tax.inputs.reverse_charge = Some(Some(ReverseChargeSpec {
+        value: true,
+        reason: Some("A long enough reason".into()),
+    }));
+    assert_eq!(
+        draft_refusal(reg, t, spec).await,
+        "reverse_charge_requires_pack_upgrade"
+    );
 }

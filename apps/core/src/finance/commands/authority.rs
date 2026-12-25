@@ -210,6 +210,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["party:write"], false, &["WORK_ITEM"]),
     ),
     (
+        "commercial.catalog.classify",
+        p(&["party:write"], false, &["CATALOG_CLASSIFICATION"]),
+    ),
+    (
         "commercial.catalog.link_stock",
         p(&["party:write"], false, &[]),
     ),
@@ -290,6 +294,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["entity:manage"], false, &["SENDER_PROFILE"]),
     ),
     ("commercial.terms.upsert", p(&["party:write"], false, &[])),
+    (
+        "commercial.uom.set_gst_uqc",
+        p(&["party:write"], false, &["UNIT_OF_MEASURE"]),
+    ),
     (
         "consolidation.elimination_rule.create",
         p(&["entity:manage"], false, &[]),
@@ -1095,8 +1103,20 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["entity:manage"], false, &["TAX_REGISTRATION"]),
     ),
     (
+        "tax.registration.save_details",
+        p(&["entity:manage"], false, &["TAX_REGISTRATION"]),
+    ),
+    (
+        "tax.registration.set_scheme",
+        p(&["entity:manage"], false, &["TAX_REGISTRATION"]),
+    ),
+    (
         "tax.registration.upgrade",
         p(&["entity:manage"], false, &["TAX_REGISTRATION"]),
+    ),
+    (
+        "tax.withholding.party_profile.save",
+        p(&["party:write"], false, &["PARTY_WITHHOLDING_PROFILE"]),
     ),
     ("temporal.account_activity", p(&["audit:read"], false, &[])),
     ("temporal.journal_lines", p(&["audit:read"], false, &[])),

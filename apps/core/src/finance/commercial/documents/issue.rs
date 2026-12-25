@@ -22,11 +22,14 @@ use crate::finance::workflow::types::ObservedFacts;
 use super::calc::{self, CalcInput, CalcLineInput, CalculatedDocument, DocDiscount};
 use super::digest as digests;
 use super::error::DocumentError;
+use super::gst_facts;
+use super::input_credit;
 use super::issue_tax;
 use super::posting;
 use super::rows;
 use super::stamp::{self, LineTaxStamp};
 use super::types::*;
+use super::withholding;
 use crate::tax::types::TaxCode;
 
 /// Everything the issue transition committed, for the receipt result.
@@ -175,6 +178,10 @@ fn snapshot_document(
                     component["offset_account_number"] =
                         calculated.offset_account_number.clone().into();
                 }
+            }
+            // Likewise a purchase line whose credit was decided.
+            if let Some(credit) = &s.credit {
+                line["input_credit"] = credit.to_json();
             }
             line
         })
@@ -346,6 +353,7 @@ pub async fn issue_document(
     //     before a number is allocated, so a refused issue leaves only its
     //     failed receipt. Lines determined again freeze the issue-time facts.
     let issue_date = spec.issue_date.unwrap_or(spec.accounting_date);
+    issue_tax::hold_registrations(tx, &header, &lines).await?;
     let tax_check = issue_tax::verify_for_issue(tx, ctx, &header, &lines, &issue_date).await?;
     tax_check.apply(&mut lines);
 
@@ -478,7 +486,7 @@ pub async fn issue_document(
         None => (header.currency.as_str(), &calc),
     };
     let item_facts = stamp::load_item_tax_facts(tx, &entity_id, &lines).await?;
-    let stamps: Vec<LineTaxStamp> = lines
+    let mut stamps: Vec<LineTaxStamp> = lines
         .iter()
         .zip(codes.iter())
         .map(|(line, code)| {
@@ -489,6 +497,15 @@ pub async fn issue_document(
             )
         })
         .collect();
+    let scheme = issue_tax::scheme_of(tx, &header, &lines, &stamps, &spec.accounting_date).await?;
+    issue_tax::refuse_composition_breach(&header, scheme, &calc, &stamps)?;
+    let credits =
+        input_credit::for_document(tx, &entity_id, &header, &lines, &stamps, scheme).await?;
+    input_credit::refuse_unusable_overrides(&lines, &credits)?;
+    input_credit::record_issue_audit(&header.header_id, &lines, &credits);
+    for (stamp, credit) in stamps.iter_mut().zip(credits) {
+        stamp.credit = credit;
+    }
     for (((line, cl), book_line), line_stamp) in lines
         .iter()
         .zip(calc.lines.iter())
@@ -689,6 +706,21 @@ pub async fn issue_document(
 
     // 11. Post-issue artifacts: settlement schedule + fulfillment row +
     //     correction linkage. All same-transaction.
+    //     An invoice that collects income tax is owed with it.
+    let collected = withholding::assess_collection(
+        tx,
+        &entity_id,
+        &header,
+        calc.net_total,
+        calc.gross_total,
+        &spec.accounting_date,
+        true,
+    )
+    .await?;
+    let due = calc.gross_total
+        + collected
+            .as_ref()
+            .map_or(Decimal::ZERO, |c| c.determination.amount);
     if header.kind.posts() {
         let (due_date, early_pct, early_before) = resolve_terms(tx, &header, &issue_date).await?;
         rows::insert_schedule(
@@ -697,7 +729,7 @@ pub async fn issue_document(
             &header.header_id,
             1,
             &due_date,
-            &calc.gross_total,
+            &due,
             early_pct.as_ref(),
             early_before.as_ref(),
         )
@@ -742,6 +774,9 @@ pub async fn issue_document(
             spec,
         )
         .await?;
+        if let Some(collected) = &collected {
+            withholding::on_invoice_issued(tx, inv, &refreshed, collected).await?;
+        }
     }
 
     // 13. AP materialization — payable open item (BILL) / debit-note
@@ -763,7 +798,24 @@ pub async fn issue_document(
             spec,
         )
         .await?;
+        // 13a. The income tax the bill withholds settles part of that item.
+        if header.kind == DocumentKind::Bill {
+            withholding::on_bill_issued(tx, ctx, inv, &refreshed).await?;
+        }
     }
+
+    // 13b. What a GST return or export will need to know about it.
+    gst_facts::write_at_issue(
+        tx,
+        &entity_id,
+        &inv.command_id,
+        &header,
+        &lines,
+        &stamps,
+        &calc,
+        scheme,
+    )
+    .await?;
 
     // 14. Who the document is from and to, frozen beside the snapshot.
     if crate::finance::documents_out::presentation::KINDS.contains(&header.kind.as_str()) {

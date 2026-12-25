@@ -170,6 +170,8 @@ db_case!(p3_pinned_registrations_survive_a_new_india_version);
 db_case!(the_depth_upgrade_names_its_accounts_and_chooses_reverse_charge);
 db_case!(p8_reverse_charge_posting_balances);
 db_case!(a_reverse_charge_bill_owes_the_supplier_the_net_only);
+db_case!(a_person_overrides_reverse_charge_with_a_reason);
+db_case!(an_older_pack_refuses_a_reverse_charge_answer);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p16_tenant_isolation() {
