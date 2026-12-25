@@ -158,7 +158,7 @@ async fn platform_settings_are_changed_at_run_time() {
         .iter()
         .filter_map(|item| item["key"].as_str())
         .collect();
-    assert_eq!(keys, ["relay", "billing_service", "web_search", "mail_gateway", "credits"]);
+    assert_eq!(keys, ["relay", "billing_service", "web_search", "mail_gateway", "credits", "ai_records"]);
     assert!(body["items"][0]["value"].is_null());
 
     // unset means the environment
