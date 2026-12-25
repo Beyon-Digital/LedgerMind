@@ -293,7 +293,7 @@ fn drive_renewing<T: std::fmt::Debug>(
         ..Config::default()
     });
     let outcome = runner.run(&strategy, |case| {
-        if ran.replace(ran.get() + 1) % per_world == 0 {
+        if ran.replace(ran.get() + 1).is_multiple_of(per_world) {
             world.replace(Some(runtime.block_on(setup_world(&db))));
         }
         let world = world.borrow();
@@ -459,7 +459,7 @@ fn p6_needs_you_isolation() {
     let outcome = runner.run(
         &prop::collection::vec(step, 1..=4).prop_map(|steps| IsolationCase { steps }),
         |case| {
-            if ran.replace(ran.get() + 1) % CASES_PER_WORLD == 0 {
+            if ran.replace(ran.get() + 1).is_multiple_of(CASES_PER_WORLD) {
                 let both = [
                     runtime.block_on(setup_world(&db)),
                     runtime.block_on(setup_world(&db)),
