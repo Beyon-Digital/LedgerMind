@@ -42,6 +42,9 @@ mod finance {
     pub mod authorization {
         pub use core_lib::finance::authorization::*;
     }
+    pub mod copilot {
+        pub use core_lib::finance::copilot::act_gate;
+    }
     // The `crate::finance::commands::*` surface the posting module actually
     // paths through — module paths plus the flattened `SourceRef` re-export.
     pub mod commands {
