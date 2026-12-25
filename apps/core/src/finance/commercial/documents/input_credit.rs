@@ -347,7 +347,7 @@ pub(super) fn check_codes(
 /// Check the overrides a draft's lines state (requirement 5.4) and note them in
 /// the command's audit row. Each is on a purchase, comes from a person and has
 /// a reason of at least ten characters.
-pub(crate) fn check_overrides(
+pub fn check_overrides(
     header_id: &Uuid,
     kind: DocumentKind,
     specs: &[DraftLineSpec],

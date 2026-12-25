@@ -31,6 +31,9 @@ mod errors {
 mod render {
     pub use core_lib::render::*;
 }
+mod tax {
+    pub use core_lib::tax::*;
+}
 mod finance {
     pub mod context {
         pub use core_lib::finance::context::*;
@@ -43,6 +46,9 @@ mod finance {
     }
     pub mod posting {
         pub use core_lib::finance::posting::*;
+    }
+    pub mod quick_entry {
+        pub use core_lib::finance::quick_entry::*;
     }
     pub mod workflow {
         pub use core_lib::finance::workflow::*;

@@ -92,7 +92,7 @@ impl PurchaseFacts {
 
     /// Add what was stated to a payload or a result. What was not is left out,
     /// so the digest of every other request stays what it was.
-    pub(crate) fn insert_into(&self, out: &mut Value) {
+    pub fn insert_into(&self, out: &mut Value) {
         if let Some(id) = self.catalog_item_id {
             out["catalog_item_id"] = json!(id.to_string());
         }
@@ -109,7 +109,7 @@ impl PurchaseFacts {
 
     /// Whether a purchase may state these facts: an answer on credit needs a tax
     /// code, and an item is one of the workspace's in use.
-    pub(crate) async fn check(
+    pub async fn check(
         &self,
         tx: &DatabaseTransaction,
         entity_id: Uuid,
@@ -359,7 +359,7 @@ fn document_kind(entry: &Entry<'_>) -> DocumentKind {
 }
 
 /// The document must come to exactly the money that moved.
-pub(crate) fn ensure_total(amount: Decimal, gross: Decimal) -> Result<(), CommandError> {
+pub fn ensure_total(amount: Decimal, gross: Decimal) -> Result<(), CommandError> {
     if gross != amount {
         return Err(CommandError::forbidden(format!(
             "tax_code_changes_total:{}",
@@ -1214,7 +1214,7 @@ async fn preview(
 
 /// A line that is not saved, in the words of every preview of one: its tax, and
 /// for a purchase how much is claimed, how much goes to cost, and why.
-pub(crate) fn describe(
+pub fn describe(
     kind: DocumentKind,
     currency: &str,
     amount: &Decimal,
