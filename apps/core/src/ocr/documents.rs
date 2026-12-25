@@ -31,7 +31,7 @@ fn attribute(
     start: &BytesStart<'_>,
     name: &[u8],
 ) -> Result<String, OcrError> {
-    for attr in start.attributes() {
+    for attr in crate::xml_limits::attributes(start).ok_or_else(xml_error)? {
         let attr = attr.map_err(|_| xml_error())?;
         if attr.key.as_ref() == name {
             return attr
@@ -637,6 +637,15 @@ mod tests {
             super::super::extract_document_bytes(None, "application/zip", &bytes).unwrap();
         assert_eq!(generic.text, document.text);
         assert_eq!(generic.engine, document.engine);
+    }
+    #[test]
+    fn a_tag_with_too_many_attributes_is_refused_at_once() {
+        let many: String = (0..400_000).map(|n| format!(" a{n}=\"\"")).collect();
+        let sheet = format!("<worksheet><sheetData><c{many}><v>1</v></c></sheetData></worksheet>");
+        let bytes = workbook(&sheet, "<sst/>", "worksheets/sheet1.xml");
+        let begun = std::time::Instant::now();
+        assert!(first_sheet(&bytes).is_err() && xlsx_text(&bytes).is_err());
+        assert!(begun.elapsed() < std::time::Duration::from_secs(20));
     }
     #[test]
     fn a_sheet_is_refused_before_it_takes_more_room_than_it_may() {
