@@ -116,6 +116,9 @@ pub struct Document {
     pub in_rupees: bool,
     /// The number and date of the document a note corrects.
     pub original: Option<(String, String)>,
+    /// The consignment value the registration's pack says must be exceeded for
+    /// an e-way bill to be needed; `None` when it states none.
+    pub ewaybill_threshold: Option<Decimal>,
 }
 
 /// Two places, half away from zero: how the portals round money.
@@ -258,6 +261,7 @@ pub(crate) mod tests {
             gross_total: Decimal::from(2360),
             in_rupees: true,
             original: None,
+            ewaybill_threshold: None,
         }
     }
 

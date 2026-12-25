@@ -317,3 +317,8 @@ Nothing in this entry has been compiled or run: Rust runs on GitHub CI only. The
 - **3.3** needs no new tool: the generated read `tax.hsn-search` is already offered.
 - **9.6**: `ap.draft_bill` takes `withholding_section`, a name only, checked against the sections in force when it is staged, with the policy fact `withholding_chosen`.
 - **Tests**: Property 6 (database: six policy sets, held, refused and approved), Property 25 (`api/v2/reach_coverage.rs`), Property 10 extended to the section, a database case for the section, the tool's own unit tests, and one eval case for bad arguments. The eval workspace has no GST registration, so the held, approved and denied evals of 3.6 are Property 6 instead of eval cases.
+
+### 2026-12-25: 13.3, the e-way bill threshold flag, server part, written, awaiting CI
+
+- A tax pack may state `ewaybill_threshold: {amount, source_ref}`, stored as the row `ewb-threshold`. The export compares each consignment with the threshold of the pack version the registration is pinned to and answers `below_threshold` true, false, or `null` when the pack states none. No bundled pack states one, so today it is always `null`; setting it needs a new `in-gst` version.
+- The value must be exceeded for an e-way bill to be needed, so a consignment of exactly the threshold is reported as below it.

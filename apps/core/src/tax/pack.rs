@@ -155,6 +155,34 @@ pub struct JurisdictionSpec {
     pub codes: Vec<CodeTemplate>,
 }
 
+/// The value a consignment must exceed to need an e-way bill.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EwaybillThreshold {
+    /// Rupees as decimal text.
+    pub amount: String,
+    pub source_ref: String,
+}
+
+impl EwaybillThreshold {
+    fn validate(&self, pack: &str) -> Result<(), PackError> {
+        let bad = |what: &str| PackError(format!("pack {pack}: e-way bill threshold: {what}"));
+        let amount: Decimal = self
+            .amount
+            .trim()
+            .parse()
+            .map_err(|_| bad("the amount is not a decimal"))?;
+        if amount <= Decimal::ZERO || amount.normalize().scale() > 4 {
+            return Err(bad("the amount is out of domain"));
+        }
+        let source = self.source_ref.trim();
+        if source.is_empty() || source.chars().count() > 256 {
+            return Err(bad("source_ref must be 1 to 256 characters"));
+        }
+        Ok(())
+    }
+}
+
 /// A complete tax pack descriptor.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -189,6 +217,10 @@ pub struct PackDescriptor {
     /// Turnover rates of the composition scheme, by category and window.
     #[serde(default)]
     pub composition_rates: Vec<CompositionRate>,
+    /// The consignment value above which goods need an e-way bill. Absent: the
+    /// version does not know it, and an export says nothing about it.
+    #[serde(default)]
+    pub ewaybill_threshold: Option<EwaybillThreshold>,
     /// What the pack holds: tax codes, or withholding sections.
     #[serde(default)]
     pub pack_type: PackType,
@@ -442,6 +474,7 @@ pub fn validate_pack(pack: &PackDescriptor) -> Result<(), PackError> {
                 || !pack.rcm_rules.is_empty()
                 || !pack.itc_rules.is_empty()
                 || !pack.composition_rates.is_empty()
+                || pack.ewaybill_threshold.is_some()
             {
                 return Err(PackError(format!(
                     "pack {}: a withholding pack holds sections only",
@@ -579,6 +612,9 @@ pub fn validate_pack(pack: &PackDescriptor) -> Result<(), PackError> {
     rcm::validate_rules(&pack.pack_id, &pack.rcm_rules)?;
     itc::validate_rules(&pack.pack_id, &pack.itc_rules)?;
     validate_composition_rates(&pack.pack_id, &pack.composition_rates)?;
+    if let Some(threshold) = &pack.ewaybill_threshold {
+        threshold.validate(&pack.pack_id)?;
+    }
     Ok(())
 }
 
@@ -1261,6 +1297,26 @@ mod tests {
             effective_to: to.map(str::to_string),
             source_ref: "CGST Rules 2017, rule 7".into(),
         }
+    }
+
+    #[test]
+    fn an_ewaybill_threshold_is_an_amount_with_its_source() {
+        let with = |amount: &str, source: &str| {
+            let mut p = depth_pack();
+            p.ewaybill_threshold = Some(EwaybillThreshold {
+                amount: amount.into(),
+                source_ref: source.into(),
+            });
+            validate_pack(&p)
+        };
+        with("1000.50", "test").unwrap();
+        for (amount, source) in [("0", "test"), ("-1", "test"), ("x", "test"), ("1", " ")] {
+            assert!(with(amount, source).is_err(), "{amount} {source:?}");
+        }
+        // No bundled pack states one until the owner has it reviewed.
+        assert!(builtin_packs()
+            .iter()
+            .all(|p| p.ewaybill_threshold.is_none()));
     }
 
     #[test]

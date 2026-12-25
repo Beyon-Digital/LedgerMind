@@ -157,6 +157,15 @@ pub fn consignment_value(doc: &Document) -> Decimal {
         .sum()
 }
 
+/// Whether the goods are worth no more than the threshold, so that no e-way
+/// bill is needed for their value alone (requirement 13.3). `None` while the
+/// registration's pack states no threshold. It is said, never enforced: other
+/// rules can still ask for one.
+pub fn below_threshold(doc: &Document) -> Option<bool> {
+    doc.ewaybill_threshold
+        .map(|threshold| consignment_value(doc) <= threshold)
+}
+
 fn problems(doc: &Document) -> Vec<Issue> {
     let mut issues = Vec::new();
     let outward = match doc.kind {
@@ -509,6 +518,18 @@ mod tests {
         assert!(codes(&t).is_empty());
         t.doc_date = Some("15/06/2026".into());
         assert_eq!(codes(&t), ["transport_document"]);
+    }
+
+    #[test]
+    fn the_threshold_is_said_and_never_refuses() {
+        let mut doc = invoice();
+        assert_eq!(below_threshold(&doc), None);
+        // The goods line is worth 1,180 with its tax.
+        for (threshold, below) in [("1179.9999", false), ("1180", true), ("1181", true)] {
+            doc.ewaybill_threshold = Some(threshold.parse().unwrap());
+            assert_eq!(below_threshold(&doc), Some(below), "{threshold}");
+            assert!(build(std::slice::from_ref(&doc), &by_road()).is_ok());
+        }
     }
 
     #[test]

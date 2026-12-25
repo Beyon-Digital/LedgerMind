@@ -19,6 +19,7 @@ use crate::finance::commercial::documents::{gst_facts, rows, withholding, Docume
 use crate::finance::commercial::master_data::validate::{gstin_parts, state_code_for_region};
 use crate::render::format_money;
 use crate::tax::gst_details;
+use crate::tax::store;
 
 use super::json_writer::J;
 use super::{einvoice, ewaybill, Document, Issue, Line, Party};
@@ -239,6 +240,41 @@ async fn supplier_number(
         .map_err(DocumentError::storage)
 }
 
+/// The e-way bill threshold of the pack version a registration is pinned to.
+async fn threshold_of(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    registration_id: &Uuid,
+) -> Result<Option<Decimal>, DocumentError> {
+    let row = tx
+        .query_one(stmt(
+            "SELECT pack_id, pack_version, jurisdiction FROM tenant_tax_registrations \
+             WHERE id = $1::uuid",
+            vec![registration_id.to_string().into()],
+        ))
+        .await
+        .map_err(DocumentError::storage)?
+        .ok_or_else(|| DocumentError::dependency("registration_missing"))?;
+    let column = |col: &str| {
+        row.try_get::<String>("", col)
+            .map_err(DocumentError::storage)
+    };
+    let pack = store::load_pinned_tx(
+        tx,
+        Some(*entity_id),
+        &column("pack_id")?,
+        &column("jurisdiction")?,
+        &column("pack_version")?,
+    )
+    .await
+    .map_err(CommandError::from)?
+    .ok_or_else(|| DocumentError::dependency("pinned_pack_missing"))?;
+    pack.ewaybill_threshold
+        .map(|t| Decimal::from_str(t.amount.trim()))
+        .transpose()
+        .map_err(|_| DocumentError::dependency("ewaybill_threshold_decode"))
+}
+
 /// One issued document, or why it cannot be exported at all.
 async fn document(
     tx: &DatabaseTransaction,
@@ -287,6 +323,7 @@ async fn document(
     } else {
         Decimal::ZERO
     };
+    let ewaybill_threshold = threshold_of(tx, entity_id, &registration_id).await?;
     let original = match header.original_header_id {
         Some(id) => rows::get_header(tx, entity_id, &id).await?.and_then(|o| {
             let on = o.issue_date.or(o.accounting_date)?;
@@ -320,6 +357,7 @@ async fn document(
         gross_total: header.gross_total,
         in_rupees: header.currency == "INR",
         original,
+        ewaybill_threshold,
     }))
 }
 
@@ -414,9 +452,8 @@ pub async fn ewaybill(
             json!({
                 "number": d.number,
                 "value": format_money(&ewaybill::consignment_value(d)),
-                // Requirement 13.3 compares this with a threshold from the
-                // pinned pack. No pack states one yet, so nothing is claimed.
-                "below_threshold": null,
+                // Null while the pinned pack states no threshold.
+                "below_threshold": ewaybill::below_threshold(d),
             })
         })
         .collect();
