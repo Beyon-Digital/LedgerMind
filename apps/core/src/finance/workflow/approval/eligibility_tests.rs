@@ -304,7 +304,7 @@ fn a_caller_cannot_let_themselves_approve() {
         Value::Null,
         json!({"kind": "any_member", "quorum": 1, "sod": "none", "decider": "policy"}),
         only_me.clone(),
-        json!({"kind": "capability", "capability": "invoice:approve", "sod": "none"}),
+        json!({"kind": "capability", "capability": "payment:approve", "sod": "none"}),
     ] {
         let spec = caller_spec(asked.clone());
         assert!(spec.get("decider").is_none());
