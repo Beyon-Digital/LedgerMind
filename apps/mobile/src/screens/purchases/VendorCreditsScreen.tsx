@@ -11,16 +11,13 @@ import {
   Button,
   EmptyState,
   ErrorState,
-  NativeButton,
-  NativeHost,
-  NativeList,
-  NativeRow,
   NText,
   SearchField,
   StatusTabs,
   useTheme,
 } from "@finops/ui-native";
 
+import { RecordRows } from "../../components/record-rows";
 import { ScreenShell } from "../../components/shell";
 import { usePrimaryBook } from "../../lib/finance";
 import { getCapabilityScope } from "../../lib/preferences";
@@ -180,37 +177,48 @@ export function VendorCreditsScreen(): React.JSX.Element {
           }
         />
       ) : (
-        <NativeHost>
-          <NativeList onRefresh={refresh}>
-            {rows.map((row) => (
-              <NativeRow
-                key={row.header_id}
-                title={row.party_name ?? refOf(row)}
-                subtitle={[
-                  refOf(row),
-                  row.issue_date ? shortDate(row.issue_date) : null,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-                amount={amountOf(row)}
-                value={STATUS_LOOK[row.display_status]?.label ?? "Issued"}
-                onPress={() =>
-                  router.push(`/money/invoices/${row.header_id}` as never)
-                }
-              />
-            ))}
-            {list.hasNextPage ? (
-              <NativeButton
-                variant="plain"
-                label={
-                  list.isError ? "Couldn’t load more. Try again" : "Show more"
-                }
-                disabled={list.isFetchingNextPage}
-                onPress={() => void list.fetchNextPage()}
-              />
-            ) : null}
-          </NativeList>
-        </NativeHost>
+        <RecordRows
+          label="Vendor credits"
+          rows={rows}
+          more={list}
+          onRefresh={refresh}
+          rowId={(row) => row.header_id}
+          onPressRow={(row) => () =>
+            router.push(`/money/invoices/${row.header_id}` as never)
+          }
+          row={(row) => ({
+            title: row.party_name ?? refOf(row),
+            subtitle: [
+              refOf(row),
+              row.issue_date ? shortDate(row.issue_date) : null,
+            ]
+              .filter(Boolean)
+              .join(" · "),
+            amount: amountOf(row),
+            value: STATUS_LOOK[row.display_status]?.label ?? "Issued",
+          })}
+          columns={[
+            {
+              id: "party",
+              label: "Vendor",
+              flex: 2,
+              cell: (row) => row.party_name ?? refOf(row),
+            },
+            { id: "number", label: "Number", cell: refOf },
+            {
+              id: "date",
+              label: "Date",
+              cell: (row) =>
+                row.issue_date ? shortDate(row.issue_date) : null,
+            },
+            {
+              id: "status",
+              label: "Status",
+              cell: (row) => STATUS_LOOK[row.display_status]?.label ?? "Issued",
+            },
+            { id: "amount", label: "Amount", numeric: true, cell: amountOf },
+          ]}
+        />
       )}
     </ScreenShell>
   );

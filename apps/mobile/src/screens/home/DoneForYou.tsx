@@ -27,6 +27,7 @@ import {
   RowSkeleton,
   useTheme,
   IconChip,
+  PaginationLoadMore,
 } from "@finops/ui-native";
 
 import { Disclosure } from "../../components/disclosure";
@@ -188,20 +189,17 @@ export function DoneForYou(): React.JSX.Element {
               onUndo={() => setUndoingId(item.approval_id)}
             />
           ))}
-          {more && !state.partial ? (
-            <Button
-              variant="secondary"
-              loading={state.loadingMore}
-              onPress={() => {
-                setShown((n) => n + SHOWN);
-                if (ordered.length <= shown + SHOWN && state.hasMore) {
-                  state.loadMore();
-                }
-              }}
-            >
-              Show more
-            </Button>
-          ) : null}
+          <PaginationLoadMore
+            hasMore={more && !state.partial}
+            pending={state.loadingMore}
+            onLoadMore={() => {
+              setShown((n) => n + SHOWN);
+              if (ordered.length <= shown + SHOWN && state.hasMore) {
+                state.loadMore();
+              }
+            }}
+            label="Show more"
+          />
         </View>
       )}
       {undoing ? (

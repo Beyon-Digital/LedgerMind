@@ -21,6 +21,7 @@ import type { IconName } from "@finops/icons";
 import {
   CaptureDenied,
   DocumentTooLarge,
+  PhotoUnreadable,
   pickFrom,
   type DocumentSource,
   type PickedDocument,
@@ -65,7 +66,8 @@ export function DocumentSources({
           : {
               kind: "refused",
               message:
-                error instanceof DocumentTooLarge
+                error instanceof DocumentTooLarge ||
+                error instanceof PhotoUnreadable
                   ? error.message
                   : "That didn’t open. Try again.",
             },
@@ -138,11 +140,9 @@ export function DocumentSources({
  * it, so backing out of one leaves the other sources a tap away. */
 export function useDocumentSource(title = "Add a document"): {
   choose: () => Promise<PickedDocument | null>;
-  sheet: React.JSX.Element | null;
+  sheet: React.JSX.Element;
 } {
   const [open, setOpen] = useState(false);
-  // Mounted from the first use on, so a closed sheet can still slide away.
-  const [used, setUsed] = useState(false);
   const settle = useRef<((document: PickedDocument | null) => void) | null>(
     null,
   );
@@ -168,7 +168,6 @@ export function useDocumentSource(title = "Add a document"): {
       new Promise<PickedDocument | null>((resolve) => {
         settle.current?.(null);
         settle.current = resolve;
-        setUsed(true);
         setOpen(true);
       }),
     [],
@@ -176,11 +175,11 @@ export function useDocumentSource(title = "Add a document"): {
 
   return {
     choose,
-    sheet: used ? (
+    sheet: (
       <Sheet open={open} title={title} onClose={() => finish(null)}>
         {open ? <DocumentSources onPicked={finish} /> : null}
       </Sheet>
-    ) : null,
+    ),
   };
 }
 

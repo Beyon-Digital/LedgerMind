@@ -12,6 +12,7 @@ export function BillsScreen(): React.JSX.Element {
   return (
     <ScreenShell
       route="/money/bills"
+      measure="list"
       title="Bills"
       headerActions={[
         {

@@ -12,6 +12,9 @@
     "isolatedModules": true,
     "types": [],
     "paths": {
+      "@react-native-community/datetimepicker": [
+        "../../apps/mobile/node_modules/@react-native-community/datetimepicker"
+      ],
       "expo-haptics": ["../../apps/mobile/node_modules/expo-haptics"],
       "expo-symbols": ["../../apps/mobile/node_modules/expo-symbols"],
       "react-native-gesture-handler": [
@@ -28,5 +31,6 @@
       ]
     }
   },
-  "include": ["src/**/*"]
+  "include": ["src/**/*"],
+  "exclude": ["src/**/*.test.tsx"]
 }

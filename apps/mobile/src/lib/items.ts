@@ -423,6 +423,8 @@ export interface StockDefaults {
     inventory: StockAccount | null;
     cogs: StockAccount | null;
     stock_adjustment: StockAccount | null;
+    /** Goods received and not invoiced yet. */
+    grni?: StockAccount | null;
   };
   costing_policy: { method: string; effective_from: string } | null;
 }

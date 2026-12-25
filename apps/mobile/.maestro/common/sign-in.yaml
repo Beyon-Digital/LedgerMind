@@ -1,0 +1,18 @@
+# Opens the app and signs in through the development preview when it is signed out.
+appId: ${MAESTRO_APP_ID || "app.ledgermind.mobile"}
+---
+- launchApp
+- runFlow:
+    when:
+      visible: "Development preview"
+    commands:
+      - tapOn: "Work email"
+      - inputText: "flows@example.test"
+      - tapOn: "Continue to development preview"
+      - tapOn: "Development code"
+      - inputText: "123456"
+      - hideKeyboard
+      - tapOn: "Open development workspace"
+- extendedWaitUntil:
+    visible: "Home"
+    timeout: 20000

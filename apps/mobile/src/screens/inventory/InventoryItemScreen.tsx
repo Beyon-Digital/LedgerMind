@@ -19,6 +19,7 @@ import { AskCopilotButton } from "../../components/ask-copilot-button";
 import { ScreenShell } from "../../components/shell";
 import { movementIcon } from "../../lib/row-icons";
 import { ReorderRules } from "./ReorderRules";
+import { StockMoves, useStockMoves } from "./StockMoves";
 import { useBaseCurrency } from "../../lib/base-currency";
 import { formatAmount } from "@finops/api-client";
 
@@ -51,9 +52,10 @@ export function InventoryItemScreen(): React.JSX.Element {
       listStockMovements({ item_id: itemId, limit: 50 }, { signal }),
   });
   const it = item.data;
+  const moves = useStockMoves(balances.data?.items ?? []);
 
   return (
-    <ScreenShell route="/inventory" title="Item">
+    <ScreenShell route="/inventory" title="Item" headerActions={moves.actions}>
       <AskCopilotButton
         record={
           it
@@ -103,15 +105,14 @@ export function InventoryItemScreen(): React.JSX.Element {
           <ListRow
             key={`${b.warehouse_id}-${b.location_id ?? ""}`}
             icon="inventory"
-            title={shortId(b.warehouse_id)}
+            title={moves.warehouseName(b.warehouse_id)}
             subtitle={`reserved ${money(b.qty_reserved)} · ${pick(b.location_id)}`}
             amount={b.qty_physical}
-            trailingBottom={
-              <Kv label="Value" value={formatAmount(b.value, base)} />
-            }
+            trailingBottom={`Value ${formatAmount(b.value, base)}`}
           />
         ))}
       </DataCard>
+      {it ? <StockMoves item={it} moves={moves} /> : null}
       {it ? (
         <ReorderRules itemId={itemId} itemName={it.name} uom={it.base_uom} />
       ) : null}

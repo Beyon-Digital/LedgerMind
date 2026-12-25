@@ -1,7 +1,7 @@
 import Constants from "expo-constants";
 
 export interface MobileRuntimeConfig {
-  /** REST perimeter base URL, e.g. "https://api.ledgermind.app". */
+  /** REST perimeter base URL, e.g. "https://api.ledgerminds.site". */
   apiBaseUrl: string;
   /** OAuth issuer + client for PKCE sign-in. */
   authIssuerUrl: string | null;

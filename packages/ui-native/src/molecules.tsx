@@ -522,6 +522,10 @@ export function ListRow({
   style,
 }: ListRowProps): React.JSX.Element {
   const { colors } = useTheme();
+  const badge = status ? (
+    <Badge tone={status.tone}>{status.label}</Badge>
+  ) : null;
+  const trailing = Boolean(amount || trailingTop || trailingBottom);
   const content = (
     <>
       {icon || initials ? (
@@ -542,9 +546,9 @@ export function ListRow({
           </NText>
         ) : null}
       </View>
-      {status ? <Badge tone={status.tone}>{status.label}</Badge> : null}
-      {amount || trailingTop || trailingBottom ? (
-        <View style={{ alignItems: "flex-end", marginLeft: 8 }}>
+      {trailing ? null : badge}
+      {trailing ? (
+        <View style={{ alignItems: "flex-end", marginLeft: 8, gap: 2 }}>
           {amount ? (
             <MoneyText
               amount={amount}
@@ -555,6 +559,8 @@ export function ListRow({
             <TrailingNode value={trailingTop} />
           )}
           <TrailingNode value={trailingBottom} />
+          {/* Under the amount: beside it, the two left no room for the name. */}
+          {badge ? <View>{badge}</View> : null}
         </View>
       ) : null}
     </>

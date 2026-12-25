@@ -4,8 +4,9 @@ import React, { useState } from "react";
 import { View } from "react-native";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
-import { NativeButton, NativeRow, SearchField } from "@finops/ui-native";
+import { SearchField } from "@finops/ui-native";
 
+import { RecordRows } from "../../components/record-rows";
 import { ScreenShell } from "../../components/shell";
 import {
   itemDetail,
@@ -58,6 +59,7 @@ export function ItemsScreen(): React.JSX.Element {
         />
       </View>
       <ListBody
+        bare
         loading={list.isPending}
         error={rows.length ? null : list.error}
         errorTitle="Items could not be loaded"
@@ -71,23 +73,29 @@ export function ItemsScreen(): React.JSX.Element {
               }
         }
       >
-        {rows.map((item) => (
-          <NativeRow
-            key={item.catalog_item_id}
-            title={item.label}
-            subtitle={itemDetail(item)}
-            value={item.status === "ACTIVE" ? undefined : "Inactive"}
-            onPress={() => open(item.catalog_item_id)}
-          />
-        ))}
-        {list.hasNextPage ? (
-          <NativeButton
-            variant="plain"
-            label={list.isFetchNextPageError ? "Try again" : "Show more"}
-            disabled={list.isFetchingNextPage}
-            onPress={() => void list.fetchNextPage()}
-          />
-        ) : null}
+        <RecordRows
+          label="Items"
+          rows={rows}
+          more={{ ...list, isError: list.isFetchNextPageError }}
+          onRefresh={() => list.refetch()}
+          rowId={(item) => item.catalog_item_id}
+          onPressRow={(item) => () => open(item.catalog_item_id)}
+          row={(item) => ({
+            title: item.label,
+            subtitle: itemDetail(item),
+            value: item.status === "ACTIVE" ? undefined : "Inactive",
+          })}
+          columns={[
+            { id: "name", label: "Item", flex: 2, cell: (item) => item.label },
+            { id: "detail", label: "Details", flex: 2, cell: itemDetail },
+            {
+              id: "status",
+              label: "Status",
+              cell: (item) =>
+                item.status === "ACTIVE" ? "Active" : "Inactive",
+            },
+          ]}
+        />
       </ListBody>
     </ScreenShell>
   );

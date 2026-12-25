@@ -422,9 +422,7 @@ export function TextField({
           color: colors.textPrimary,
           fontSize: typography.body.fontSize,
           // A line height pushes a single-line iOS input's text below centre.
-          lineHeight: props.multiline
-            ? typography.body.lineHeight
-            : undefined,
+          lineHeight: props.multiline ? typography.body.lineHeight : undefined,
         },
         style,
       ]}
@@ -521,66 +519,6 @@ export function Avatar({
         {initials.slice(0, 2).toUpperCase()}
       </NText>
     </View>
-  );
-}
-
-/** Width the thumb travels: track 44, minus the 2px border and 1px padding on
- * both sides, minus the 18px thumb. */
-const SWITCH_TRAVEL = 20;
-
-export function NSwitch({
-  value,
-  onValueChange,
-}: {
-  value: boolean;
-  onValueChange: (next: boolean) => void;
-}): React.JSX.Element {
-  const { colors } = useTheme();
-  const reduced = useReducedMotion();
-  const thumbX = useSharedValue(value ? SWITCH_TRAVEL : 0);
-  useEffect(() => {
-    thumbX.value = springTo(value ? SWITCH_TRAVEL : 0, "lively", reduced);
-  }, [value, reduced, thumbX]);
-  const thumbMotion = useAnimatedStyle(() => ({
-    transform: [{ translateX: thumbX.value }],
-  }));
-  /** The off track is outlined in the tertiary text colour and the thumb takes
-   * it too, so both clear 3:1 against the page in either theme; the specification's
-   * border tones are decorative and do not. The thumb's side carries the state
-   * as well as the colours. */
-  const track = value ? colors.accentDefault : colors.textTertiary;
-  return (
-    <Pressable
-      accessibilityRole="switch"
-      accessibilityState={{ checked: value }}
-      onPress={() => {
-        haptic.selection();
-        onValueChange(!value);
-      }}
-      style={{
-        width: 44,
-        height: 26,
-        borderRadius: radiusTokens.full,
-        borderWidth: 2,
-        borderColor: track,
-        backgroundColor: value ? colors.accentDefault : colors.surfaceSecondary,
-        padding: 1,
-        justifyContent: "center",
-      }}
-    >
-      <Animated.View
-        style={[
-          {
-            width: 18,
-            height: 18,
-            borderRadius: radiusTokens.full,
-            backgroundColor: value ? colors.textInverse : colors.textTertiary,
-            alignSelf: "flex-start",
-          },
-          thumbMotion,
-        ]}
-      />
-    </Pressable>
   );
 }
 

@@ -1,5 +1,5 @@
 import React from "react";
-import { AppState, type AppStateStatus } from "react-native";
+import { AppState, Platform, type AppStateStatus } from "react-native";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react-native";
 import { NText } from "@finops/ui-native";
 
@@ -39,6 +39,13 @@ jest.mock("expo-local-authentication", () => ({
   hasHardwareAsync: () => mockHardware(),
   isEnrolledAsync: () => mockEnrolled(),
   supportedAuthenticationTypesAsync: () => mockTypes(),
+}));
+
+const mockPrevent = jest.fn<Promise<void>, [string]>(async () => undefined);
+const mockAllow = jest.fn<Promise<void>, [string]>(async () => undefined);
+jest.mock("expo-screen-capture", () => ({
+  preventScreenCaptureAsync: (key: string) => mockPrevent(key),
+  allowScreenCaptureAsync: (key: string) => mockAllow(key),
 }));
 
 let mockToken: string | null = "session";
@@ -107,6 +114,8 @@ afterEach(() => {
   jest.restoreAllMocks();
   mockAuthenticate.mockReset();
   mockSignOut.mockClear();
+  mockPrevent.mockClear();
+  mockAllow.mockClear();
   mockGet.mockClear();
   mockSet.mockClear();
 });
@@ -294,6 +303,40 @@ describe("when the app comes back", () => {
       expect(screen.queryByTestId("app-lock") === null).toBe(true),
     );
     expect(screen.getByText("The books")).toBeTruthy();
+  });
+});
+
+describe("Android's recent-apps picture", () => {
+  const onAndroid = () => jest.replaceProperty(Platform, "OS", "android");
+
+  it("marks the window secure while the lock is on, and not after it is turned off", async () => {
+    onAndroid();
+    mockStore.set(KEY, "on");
+    await hydrateAppLock();
+    await unlockApp();
+    app();
+    expect(mockPrevent).toHaveBeenCalledTimes(1);
+    expect(mockAllow).not.toHaveBeenCalled();
+    await act(async () => void (await setAppLock(false)));
+    expect(mockAllow).toHaveBeenCalledTimes(1);
+    expect(mockAllow).toHaveBeenCalledWith(mockPrevent.mock.calls[0]![0]);
+  });
+
+  it("starts as soon as the lock is turned on", async () => {
+    onAndroid();
+    await hydrateAppLock();
+    app();
+    expect(mockPrevent).not.toHaveBeenCalled();
+    await act(async () => void (await setAppLock(true)));
+    expect(mockPrevent).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves iOS alone, where the cover is drawn in time", async () => {
+    mockStore.set(KEY, "on");
+    await hydrateAppLock();
+    await unlockApp();
+    app();
+    expect(mockPrevent).not.toHaveBeenCalled();
   });
 });
 

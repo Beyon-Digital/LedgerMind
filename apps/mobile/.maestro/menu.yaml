@@ -1,0 +1,14 @@
+# The menu: every section, and finding a page by its name.
+appId: ${MAESTRO_APP_ID || "app.ledgermind.mobile"}
+---
+- runFlow: common/sign-in.yaml
+- tapOn: "Menu"
+- assertVisible: "Switch workspace"
+- assertVisible: "Sales"
+- tapOn: "Find a page"
+- inputText: "journal"
+- hideKeyboard
+- tapOn: "Journal entries"
+- assertVisible: "Journal entries"
+- tapOn: "Back"
+- assertVisible: "Find a page"

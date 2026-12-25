@@ -7,6 +7,7 @@ import {
   DataCard,
   ErrorState,
   ListRow,
+  PaginationLoadMore,
 } from "@finops/ui-native";
 
 import {
@@ -110,14 +111,12 @@ export function AccountDetailScreen(): React.JSX.Element {
         }}
         footer={
           ledger.hasNextPage ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              onPress={() => void ledger.fetchNextPage()}
-              loading={ledger.isFetchingNextPage}
-            >
-              Load more entries
-            </Button>
+            <PaginationLoadMore
+              hasMore
+              pending={ledger.isFetchingNextPage}
+              onLoadMore={() => void ledger.fetchNextPage()}
+              label="Load more entries"
+            />
           ) : undefined
         }
       >

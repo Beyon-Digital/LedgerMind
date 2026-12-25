@@ -8,11 +8,11 @@ import {
   FormField,
   NText,
   Illustration,
-  NSwitch,
   Segmented,
   Step,
   Surface,
   useTheme,
+  Switch,
 } from "@finops/ui-native";
 
 import {
@@ -138,17 +138,18 @@ export function UploadScreen(): React.JSX.Element {
             }}
           />
         </FormField>
-        <FormField
-          label="Use configured AI for suggestions"
-          hint="When enabled, extracted document text is sent to your workspace’s AI provider. You check every suggestion."
-        >
-          <NSwitch
-            value={assistWithAi}
-            onValueChange={(value) => {
-              if (!busy) setAssistWithAi(value);
-            }}
+        <View>
+          <Switch
+            label="Use configured AI for suggestions"
+            checked={assistWithAi}
+            disabled={busy}
+            onCheckedChange={setAssistWithAi}
           />
-        </FormField>
+          <NText variant="small" color={colors.textSecondary}>
+            When enabled, extracted document text is sent to your workspace’s AI
+            provider. You check every suggestion.
+          </NText>
+        </View>
         <NText variant="caption" color={colors.textSecondary}>
           If your workspace has turned on document automation, a supplier bill
           or receipt is also read by the AI assistant to prepare a draft bill,

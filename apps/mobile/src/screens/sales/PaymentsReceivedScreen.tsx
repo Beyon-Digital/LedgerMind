@@ -5,7 +5,7 @@ import { View } from "react-native";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
 import { formatMoney } from "@finops/api-client";
-import { Button, NativeRow, SearchField } from "@finops/ui-native";
+import { Button, SearchField } from "@finops/ui-native";
 
 import { ScreenShell } from "../../components/shell";
 import { stale, workspaceKeys } from "../../lib/query";
@@ -65,32 +65,61 @@ export function PaymentsReceivedScreen(): React.JSX.Element {
             Receive payment
           </Button>
         }
-      >
-        {rows.map((row) => (
-          <NativeRow
-            key={row.payment_id}
-            title={row.party_name ?? "No contact"}
-            subtitle={[
-              shortDate(row.payment_date),
-              row.method ? words(row.method) : null,
-              row.reference,
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-            amount={formatMoney(row.amount, row.currency)}
-            value={row.status === "REVERSED" ? "Reversed" : "Recorded"}
-            tone={row.status === "REVERSED" ? "danger" : "neutral"}
-            onPress={
-              row.party_id
-                ? () =>
-                    router.push(
-                      `/contacts/${encodeURIComponent(row.party_id!)}` as never,
-                    )
-                : undefined
-            }
-          />
-        ))}
-      </SalesList>
+        rows={rows}
+        rowId={(row) => row.payment_id}
+        onPressRow={(row) =>
+          row.party_id
+            ? () =>
+                router.push(
+                  `/contacts/${encodeURIComponent(row.party_id!)}` as never,
+                )
+            : undefined
+        }
+        row={(row) => ({
+          title: row.party_name ?? "No contact",
+          subtitle: [
+            shortDate(row.payment_date),
+            row.method ? words(row.method) : null,
+            row.reference,
+          ]
+            .filter(Boolean)
+            .join(" · "),
+          amount: formatMoney(row.amount, row.currency),
+          value: row.status === "REVERSED" ? "Reversed" : "Recorded",
+          tone: row.status === "REVERSED" ? "danger" : "neutral",
+        })}
+        columns={[
+          {
+            id: "party",
+            label: "Customer",
+            flex: 2,
+            cell: (row) => row.party_name ?? "No contact",
+          },
+          {
+            id: "date",
+            label: "Date",
+            cell: (row) => shortDate(row.payment_date),
+          },
+          {
+            id: "method",
+            label: "Method",
+            cell: (row) => (row.method ? words(row.method) : null),
+          },
+          { id: "reference", label: "Reference", cell: (row) => row.reference },
+          {
+            id: "status",
+            label: "Status",
+            cell: (row) =>
+              row.status === "REVERSED" ? "Reversed" : "Recorded",
+          },
+          {
+            id: "amount",
+            label: "Amount",
+            numeric: true,
+            cell: (row) => formatMoney(row.amount, row.currency),
+          },
+        ]}
+      />
     </ScreenShell>
   );
 }

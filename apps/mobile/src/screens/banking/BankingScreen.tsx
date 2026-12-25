@@ -2,7 +2,7 @@
 //! many lines await review. To review, Reconcile and importing a statement are
 //! the page's actions.
 
-import React from "react";
+import React, { useState } from "react";
 import { useRouter } from "expo-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { formatAmount } from "@finops/api-client";
@@ -11,15 +11,19 @@ import { DataCard, ListRow, Notice } from "@finops/ui-native";
 import { ScreenShell } from "../../components/shell";
 import { useDocumentSource } from "../../components/document-source";
 import { uploadDocument } from "../../lib/documents";
+import { useCan } from "../../lib/items";
 import { invalidateMediaWrites } from "../../lib/query";
 import { useBankSummaries } from "../../lib/standard-hooks";
 import { queryError } from "../../lib/ui-hooks";
 import { activeTenantId } from "../../lib/workspace";
+import { OpenAccountSheet } from "./OpenAccountSheet";
 
 export function BankingScreen(): React.JSX.Element {
   const router = useRouter();
   const queryClient = useQueryClient();
   const accounts = useBankSummaries();
+  const can = useCan();
+  const [opening, setOpening] = useState(false);
   const source = useDocumentSource("Import statement");
   const statement = useMutation({
     mutationFn: async () => {
@@ -35,6 +39,15 @@ export function BankingScreen(): React.JSX.Element {
       route="/banking"
       title="Banking"
       headerActions={[
+        ...(can("banking.account.open")
+          ? [
+              {
+                icon: "plus" as const,
+                label: "Open a bank account",
+                onPress: () => setOpening(true),
+              },
+            ]
+          : []),
         {
           icon: "upload",
           label: "Import statement",
@@ -91,6 +104,7 @@ export function BankingScreen(): React.JSX.Element {
           />
         ))}
       </DataCard>
+      <OpenAccountSheet open={opening} onClose={() => setOpening(false)} />
       {source.sheet}
     </ScreenShell>
   );

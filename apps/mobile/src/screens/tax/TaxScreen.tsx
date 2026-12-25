@@ -24,6 +24,7 @@ import {
   titleCase,
 } from "../../lib/workbench";
 import { GstReturnScreen } from "./GstReturnScreen";
+import { RegistrationsCard } from "./RegistrationsCard";
 import { ScreenShell } from "../../components/shell";
 
 /** `screen.tax` — "Tax readiness": extension packs are the v2 tax
@@ -66,6 +67,7 @@ export function TaxScreen(): React.JSX.Element {
       </Button>
       {advanced ? (
         <>
+          <RegistrationsCard />
           <DataCard
             icon="tax"
             title="Packs"

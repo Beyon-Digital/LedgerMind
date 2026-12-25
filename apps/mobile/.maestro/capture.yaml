@@ -1,0 +1,17 @@
+# Adding a document: the three ways in, and a receipt's sheet on an expense.
+appId: ${MAESTRO_APP_ID || "app.ledgermind.mobile"}
+---
+- runFlow: common/sign-in.yaml
+- openLink: "ledgermind://money/documents/new"
+- assertVisible: "Add a document"
+- scrollUntilVisible:
+    element: "Files"
+- assertVisible: "Take a photo"
+- assertVisible: "Photo library"
+- openLink: "ledgermind://purchases/expenses/new"
+- scrollUntilVisible:
+    element: "Attach receipt"
+- tapOn: "Attach receipt"
+- assertVisible: "Take a photo"
+- tapOn: "Close"
+- assertNotVisible: "Take a photo"

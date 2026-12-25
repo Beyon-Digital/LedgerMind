@@ -23,6 +23,7 @@ import {
 
 import { ScreenShell } from "../../components/shell";
 import { signOut } from "../../lib/auth";
+import { countDeviceDrafts, forgetDeviceDrafts } from "../../lib/device-drafts";
 import { useFirms } from "../../lib/firm";
 import { MENU_SECTIONS, sectionLabel, type MobileNavItem } from "../../lib/nav";
 import { workspaceKeys } from "../../lib/query";
@@ -30,6 +31,7 @@ import { isForbidden, useInboundEmail } from "../../lib/settings";
 import { useTaxName } from "../../lib/standard-hooks";
 import { useActiveTenant } from "../../lib/ui-hooks";
 import { clearWorkspace } from "../../lib/workspace";
+import { confirmFirst } from "../sales/parts";
 
 function WorkspaceCard(): React.JSX.Element {
   const router = useRouter();
@@ -154,6 +156,27 @@ export function MenuScreen(): React.JSX.Element {
   const showClients =
     (firms.data?.length ?? 0) > 0 && (!wanted || "clients".includes(wanted));
 
+  const end = async () => {
+    // While it is still known whose they are.
+    await forgetDeviceDrafts().catch(() => undefined);
+    await signOut();
+    clearWorkspace();
+    queryClient.clear();
+    router.replace("/sign-in");
+  };
+  const leave = async () => {
+    const drafts = await countDeviceDrafts().catch(() => 0);
+    if (drafts === 0) return end();
+    confirmFirst(
+      drafts === 1
+        ? "Sign out and delete the draft on this phone?"
+        : `Sign out and delete the ${drafts} drafts on this phone?`,
+      "Sign out",
+      () => void end(),
+      { destructive: true },
+    );
+  };
+
   const sections = MENU_SECTIONS.map((section) => {
     const label = sectionLabel(section, taxName);
     return {
@@ -210,12 +233,7 @@ export function MenuScreen(): React.JSX.Element {
       ))}
       <Button
         variant="ghost"
-        onPress={async () => {
-          await signOut();
-          clearWorkspace();
-          queryClient.clear();
-          router.replace("/sign-in");
-        }}
+        onPress={() => void leave()}
         style={styles.signOut}
       >
         Sign out

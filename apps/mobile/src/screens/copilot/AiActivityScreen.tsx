@@ -41,6 +41,7 @@ import {
   RowSkeleton,
   useTheme,
   IconChip,
+  PaginationLoadMore,
 } from "@finops/ui-native";
 import { radius } from "@finops/design-tokens";
 
@@ -415,15 +416,12 @@ export function AiActivityScreen(): React.JSX.Element {
           {entries.map((entry) => (
             <ActivityRow key={entry.key} entry={entry} onUndo={setUndoing} />
           ))}
-          {state.hasMore && !state.partial ? (
-            <Button
-              variant="secondary"
-              loading={state.loadingMore}
-              onPress={state.loadMore}
-            >
-              Show more
-            </Button>
-          ) : null}
+          <PaginationLoadMore
+            hasMore={state.hasMore && !state.partial}
+            pending={state.loadingMore}
+            onLoadMore={state.loadMore}
+            label="Show more"
+          />
         </View>
       )}
       {undoing ? (

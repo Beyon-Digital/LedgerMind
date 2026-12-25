@@ -8,7 +8,6 @@ export {
   MoneyText,
   NIcon,
   NText,
-  NSwitch,
   SearchField,
   Segmented,
   Skeleton,
@@ -105,3 +104,4 @@ export { AreaFill, AreaTile, LedgerIcon } from "./ledger-icon";
 export { MonthBars, ProgressRing, SplitBar } from "./charts";
 export type { MonthBar, SplitSegment, SplitTone } from "./charts";
 export * from "./native";
+export * from "./primitives";

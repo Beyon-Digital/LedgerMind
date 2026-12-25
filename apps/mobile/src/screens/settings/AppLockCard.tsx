@@ -2,13 +2,12 @@
 //! about this phone, not the workspace, so it sits beside Appearance.
 
 import React, { useEffect, useState } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
 import {
   CardShell,
-  NSwitch,
   NText,
   Skeleton,
   useTheme,
+  Switch,
 } from "@finops/ui-native";
 
 import { deviceCheck, setAppLock, useAppLock } from "../../lib/app-lock";
@@ -30,7 +29,6 @@ export function AppLockCard(): React.JSX.Element {
   }, []);
 
   const label = `Require ${check ?? "passcode"}`;
-  const toggle = () => void setAppLock(!enabled);
 
   return (
     <CardShell icon="shield" title="App lock">
@@ -41,31 +39,12 @@ export function AppLockCard(): React.JSX.Element {
           Not available on this device
         </NText>
       ) : (
-        // The whole row is the switch, so its words name it.
-        <Pressable
-          accessibilityRole="switch"
-          accessibilityLabel={label}
-          accessibilityState={{ checked: enabled }}
-          onPress={toggle}
-          style={styles.row}
-        >
-          <NText variant="body" color={colors.textPrimary} style={styles.grow}>
-            {label}
-          </NText>
-          <View
-            pointerEvents="none"
-            accessibilityElementsHidden
-            importantForAccessibility="no-hide-descendants"
-          >
-            <NSwitch value={enabled} onValueChange={toggle} />
-          </View>
-        </Pressable>
+        <Switch
+          label={label}
+          checked={enabled}
+          onCheckedChange={(on) => void setAppLock(on)}
+        />
       )}
     </CardShell>
   );
 }
-
-const styles = StyleSheet.create({
-  row: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 44 },
-  grow: { flex: 1, minWidth: 0 },
-});

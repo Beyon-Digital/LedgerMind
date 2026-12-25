@@ -9,7 +9,6 @@ import { formatMoney } from "@finops/api-client";
 import {
   Button,
   FilterChips,
-  NativeRow,
   SearchField,
   type FilterChip,
 } from "@finops/ui-native";
@@ -122,27 +121,55 @@ export function SalesOrdersScreen(): React.JSX.Element {
         onRefresh={async () => {
           await list.refetch();
         }}
-      >
-        {rows.map((order) => (
-          <NativeRow
-            key={order.sales_order_id}
-            title={order.customer_name ?? "Customer"}
-            subtitle={[
-              order.order_number ?? "Not numbered yet",
-              shortDate(order.order_date),
-              deliveryProgress(order),
-            ].join(" · ")}
-            amount={formatMoney(order.ordered_total, order.currency)}
-            value={LIFECYCLE_WORDS[order.lifecycle]}
-            tone={order.lifecycle === "DELIVERED" ? "success" : "neutral"}
-            onPress={() =>
-              router.push(
-                `/sales/orders/${encodeURIComponent(order.sales_order_id)}` as never,
-              )
-            }
-          />
-        ))}
-      </SalesList>
+        rows={rows}
+        rowId={(order) => order.sales_order_id}
+        onPressRow={(order) => () =>
+          router.push(
+            `/sales/orders/${encodeURIComponent(order.sales_order_id)}` as never,
+          )
+        }
+        row={(order) => ({
+          title: order.customer_name ?? "Customer",
+          subtitle: [
+            order.order_number ?? "Not numbered yet",
+            shortDate(order.order_date),
+            deliveryProgress(order),
+          ].join(" · "),
+          amount: formatMoney(order.ordered_total, order.currency),
+          value: LIFECYCLE_WORDS[order.lifecycle],
+          tone: order.lifecycle === "DELIVERED" ? "success" : "neutral",
+        })}
+        columns={[
+          {
+            id: "party",
+            label: "Customer",
+            flex: 2,
+            cell: (order) => order.customer_name ?? "Customer",
+          },
+          {
+            id: "number",
+            label: "Number",
+            cell: (order) => order.order_number ?? "Not numbered yet",
+          },
+          {
+            id: "date",
+            label: "Date",
+            cell: (order) => shortDate(order.order_date),
+          },
+          { id: "delivery", label: "Delivery", cell: deliveryProgress },
+          {
+            id: "status",
+            label: "Status",
+            cell: (order) => LIFECYCLE_WORDS[order.lifecycle],
+          },
+          {
+            id: "amount",
+            label: "Amount",
+            numeric: true,
+            cell: (order) => formatMoney(order.ordered_total, order.currency),
+          },
+        ]}
+      />
     </ScreenShell>
   );
 }

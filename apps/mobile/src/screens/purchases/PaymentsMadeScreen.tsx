@@ -6,17 +6,9 @@ import { View } from "react-native";
 import { useRouter } from "expo-router";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { formatMoney } from "@finops/api-client";
-import {
-  Button,
-  EmptyState,
-  ErrorState,
-  NativeButton,
-  NativeHost,
-  NativeList,
-  NativeRow,
-  SearchField,
-} from "@finops/ui-native";
+import { Button, EmptyState, ErrorState, SearchField } from "@finops/ui-native";
 
+import { RecordRows } from "../../components/record-rows";
 import { ScreenShell } from "../../components/shell";
 import { listPaymentsMade, purchaseKeys } from "../../lib/purchases";
 import { stale } from "../../lib/query";
@@ -81,45 +73,68 @@ export function PaymentsMadeScreen(): React.JSX.Element {
           }
         />
       ) : (
-        <NativeHost>
-          <NativeList
-            onRefresh={async () => {
-              await list.refetch();
-            }}
-          >
-            {rows.map((row) => (
-              <NativeRow
-                key={row.payment_id}
-                title={row.party_name ?? "No contact"}
-                subtitle={[
-                  shortDate(row.payment_date),
-                  row.method ? words(row.method) : null,
-                  row.reference,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-                amount={formatMoney(row.amount, row.currency)}
-                value={row.status === "REVERSED" ? "Reversed" : undefined}
-                tone={row.status === "REVERSED" ? "danger" : "neutral"}
-                onPress={
-                  row.party_id
-                    ? () => router.push(`/contacts/${row.party_id}` as never)
-                    : undefined
-                }
-              />
-            ))}
-            {list.hasNextPage ? (
-              <NativeButton
-                variant="plain"
-                label={
-                  list.isError ? "Couldn’t load more. Try again" : "Show more"
-                }
-                disabled={list.isFetchingNextPage}
-                onPress={() => void list.fetchNextPage()}
-              />
-            ) : null}
-          </NativeList>
-        </NativeHost>
+        <RecordRows
+          label="Payments made"
+          rows={rows}
+          more={list}
+          onRefresh={async () => {
+            await list.refetch();
+          }}
+          rowId={(row) => row.payment_id}
+          onPressRow={(row) =>
+            row.party_id
+              ? () => router.push(`/contacts/${row.party_id}` as never)
+              : undefined
+          }
+          row={(row) => ({
+            title: row.party_name ?? "No contact",
+            subtitle: [
+              shortDate(row.payment_date),
+              row.method ? words(row.method) : null,
+              row.reference,
+            ]
+              .filter(Boolean)
+              .join(" · "),
+            amount: formatMoney(row.amount, row.currency),
+            value: row.status === "REVERSED" ? "Reversed" : undefined,
+            tone: row.status === "REVERSED" ? "danger" : "neutral",
+          })}
+          columns={[
+            {
+              id: "party",
+              label: "Vendor",
+              flex: 2,
+              cell: (row) => row.party_name ?? "No contact",
+            },
+            {
+              id: "date",
+              label: "Date",
+              cell: (row) => shortDate(row.payment_date),
+            },
+            {
+              id: "method",
+              label: "Method",
+              cell: (row) => (row.method ? words(row.method) : null),
+            },
+            {
+              id: "reference",
+              label: "Reference",
+              cell: (row) => row.reference,
+            },
+            {
+              id: "status",
+              label: "Status",
+              cell: (row) =>
+                row.status === "REVERSED" ? "Reversed" : "Recorded",
+            },
+            {
+              id: "amount",
+              label: "Amount",
+              numeric: true,
+              cell: (row) => formatMoney(row.amount, row.currency),
+            },
+          ]}
+        />
       )}
     </ScreenShell>
   );

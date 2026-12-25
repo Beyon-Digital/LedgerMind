@@ -10,7 +10,7 @@ import {
 import {
   Badge,
   Button,
-  NSwitch,
+  Switch,
   Segmented,
   Step,
   ThemeProvider,
@@ -37,7 +37,7 @@ function Specimen(): React.JSX.Element {
       <Badge tone="warning">Needs review</Badge>
       <Badge tone="danger">Overdue</Badge>
       <Badge tone="info">Held</Badge>
-      <NSwitch value onValueChange={() => {}} />
+      <Switch checked accessibilityLabel="On" />
       <Segmented<"a" | "b">
         value="a"
         onChange={() => {}}
@@ -88,14 +88,14 @@ describe.each(palettes)("%s theme state cues", (mode, colors) => {
     (on) => {
       render(
         <ThemeProvider initialMode={mode}>
-          <NSwitch value={on} onValueChange={() => {}} />
+          <Switch checked={on} accessibilityLabel="Specimen" />
         </ThemeProvider>,
       );
-      const track = screen.getByRole("switch");
+      const track = screen.getByTestId("switch-track");
       const style = StyleSheet.flatten(track.props.style);
       const outline = style.borderColor as string;
       const fill = style.backgroundColor as string;
-      const thumb = track.children[0] as ReactTestInstance;
+      const thumb = screen.getByTestId("switch-thumb");
       const thumbColor = StyleSheet.flatten(thumb.props.style)
         .backgroundColor as string;
       // The track's edge against the page, and the thumb against the track.

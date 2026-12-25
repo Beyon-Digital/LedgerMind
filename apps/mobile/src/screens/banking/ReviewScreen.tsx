@@ -24,6 +24,7 @@ import {
   NText,
   RowSkeleton,
   useTheme,
+  PaginationLoadMore,
 } from "@finops/ui-native";
 
 import { ScreenShell } from "../../components/shell";
@@ -290,15 +291,12 @@ export function ReviewScreen(): React.JSX.Element {
               onCategorize={() => setCategorizing(line)}
             />
           ))}
-          {queue.hasNextPage ? (
-            <Button
-              variant="secondary"
-              loading={queue.isFetchingNextPage}
-              onPress={() => void queue.fetchNextPage()}
-            >
-              Show more
-            </Button>
-          ) : null}
+          <PaginationLoadMore
+            hasMore={queue.hasNextPage}
+            pending={queue.isFetchingNextPage}
+            onLoadMore={() => void queue.fetchNextPage()}
+            label="Show more"
+          />
         </>
       )}
       {categorizing && bookId ? (

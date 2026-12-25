@@ -1,7 +1,12 @@
 import React from "react";
 import { useRouter } from "expo-router";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { Button, DataCard, ListRow } from "@finops/ui-native";
+import {
+  Button,
+  DataCard,
+  ListRow,
+  PaginationLoadMore,
+} from "@finops/ui-native";
 
 import { usePrimaryBook } from "../../lib/finance";
 import { stale, workspaceKeys } from "../../lib/query";
@@ -56,14 +61,12 @@ export function JournalScreen(): React.JSX.Element {
         }}
         footer={
           journals.hasNextPage ? (
-            <Button
-              variant="secondary"
-              size="sm"
-              loading={journals.isFetchingNextPage}
-              onPress={() => void journals.fetchNextPage()}
-            >
-              Load more
-            </Button>
+            <PaginationLoadMore
+              hasMore
+              pending={journals.isFetchingNextPage}
+              onLoadMore={() => void journals.fetchNextPage()}
+              label="Load more"
+            />
           ) : undefined
         }
       >

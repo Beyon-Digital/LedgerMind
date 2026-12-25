@@ -3,9 +3,15 @@ const mockUpload = jest.fn();
 const mockMove = jest.fn();
 const mockShare = jest.fn();
 jest.mock("expo-document-picker", () => ({ getDocumentAsync: jest.fn() }));
+// A photo is drawn again before it is sent; here the new file is the same one.
+jest.mock("expo-image-manipulator", () => ({
+  SaveFormat: { JPEG: "jpeg", PNG: "png", WEBP: "webp" },
+  manipulateAsync: async (uri: string) => ({ uri }),
+}));
 jest.mock("expo-file-system/legacy", () => ({
   cacheDirectory: "file:///cache/",
   FileSystemUploadType: { BINARY_CONTENT: "binary" },
+  FileSystemSessionType: { BACKGROUND: 0, FOREGROUND: 1 },
   downloadAsync: (...args: unknown[]) => mockDownload(...args),
   uploadAsync: (...args: unknown[]) => mockUpload(...args),
   moveAsync: (...args: unknown[]) => mockMove(...args),

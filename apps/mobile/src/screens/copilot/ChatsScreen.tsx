@@ -3,7 +3,14 @@
 import React from "react";
 import { View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { Button, Card, EmptyState, ListRow, Spinner } from "@finops/ui-native";
+import {
+  Button,
+  Card,
+  EmptyState,
+  ListRow,
+  Spinner,
+  PaginationLoadMore,
+} from "@finops/ui-native";
 
 import { ScreenShell } from "../../components/shell";
 import { chooseChat } from "../../lib/chat-choice";
@@ -70,16 +77,12 @@ export function ChatsScreen(): React.JSX.Element {
           </View>
         </Card>
       ) : null}
-      {conversations.hasNextPage ? (
-        <Button
-          variant="ghost"
-          size="sm"
-          onPress={() => void conversations.fetchNextPage()}
-          style={{ alignSelf: "center" }}
-        >
-          Load older
-        </Button>
-      ) : null}
+      <PaginationLoadMore
+        hasMore={conversations.hasNextPage}
+        pending={conversations.isFetchingNextPage}
+        onLoadMore={() => void conversations.fetchNextPage()}
+        label="Load older"
+      />
     </ScreenShell>
   );
 }

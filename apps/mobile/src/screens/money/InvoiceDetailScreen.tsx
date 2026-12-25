@@ -3,10 +3,10 @@
 //! receivable + APPLY allocations from `get_open_item_by_header`, the due
 //! schedule from `get_schedule`, and the stored line columns.
 
-import React from "react";
+import React, { useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
   DataCard,
@@ -15,10 +15,12 @@ import {
   useTheme,
 } from "@finops/ui-native";
 
-import { stale, workspaceKeys } from "../../lib/query";
+import { invalidateMoneyInWrites, stale, workspaceKeys } from "../../lib/query";
+import { useCan } from "../../lib/items";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { AskCopilotButton } from "../../components/ask-copilot-button";
 import { ScreenShell } from "../../components/shell";
+import { ChangeInvoiceSheet } from "./ChangeInvoiceSheet";
 import {
   getDocumentHeader,
   getOpenItemDetailByHeader,
@@ -51,6 +53,9 @@ export function InvoiceDetailScreen(): React.JSX.Element {
   const router = useRouter();
   const tenant = useActiveTenant();
   const { colors } = useTheme();
+  const queryClient = useQueryClient();
+  const can = useCan();
+  const [changing, setChanging] = useState<"void" | "replace" | null>(null);
 
   const headerQuery = useQuery({
     queryKey: [...workspaceKeys.moneyDocument(headerId, tenant), "header"],
@@ -175,6 +180,41 @@ export function InvoiceDetailScreen(): React.JSX.Element {
           Issue credit note
         </Button>
       ) : null}
+
+      {isInvoice && header.status === "ISSUED" ? (
+        <View style={styles.changes}>
+          {can("commercial.document.cancel_replace") ? (
+            <Button
+              variant="secondary"
+              style={{ flex: 1 }}
+              onPress={() => setChanging("replace")}
+            >
+              Replace
+            </Button>
+          ) : null}
+          {can("commercial.document.void") ? (
+            <Button
+              variant="secondary"
+              style={{ flex: 1 }}
+              onPress={() => setChanging("void")}
+            >
+              Void
+            </Button>
+          ) : null}
+        </View>
+      ) : null}
+      <ChangeInvoiceSheet
+        kind={changing}
+        reference={documentRef(header)}
+        target={header}
+        onClose={() => setChanging(null)}
+        onDone={(replacement) => {
+          setChanging(null);
+          void invalidateMoneyInWrites(queryClient, tenant);
+          if (replacement)
+            router.replace(`/money/invoices/${replacement}/edit` as never);
+        }}
+      />
 
       {isInvoice ? (
         <AskCopilotButton
@@ -321,6 +361,7 @@ export function InvoiceDetailScreen(): React.JSX.Element {
 
 const styles = StyleSheet.create({
   statusRow: { flexDirection: "row", alignItems: "center", gap: 10 },
+  changes: { flexDirection: "row", gap: 10 },
   facts: { flexDirection: "row", flexWrap: "wrap" },
   allocRow: {
     flexDirection: "row",

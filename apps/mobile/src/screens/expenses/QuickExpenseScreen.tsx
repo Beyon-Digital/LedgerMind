@@ -14,10 +14,16 @@ import {
 import { Button, FormField, Notice, TextField } from "@finops/ui-native";
 
 import { DateField } from "../../components/date-field";
+import {
+  DeviceDraftList,
+  KeepOnPhone,
+  useDeviceDrafts,
+} from "../../components/device-drafts";
 import { useDocumentSource } from "../../components/document-source";
 import { SearchPicker } from "../../components/search-picker";
 import { ScreenShell } from "../../components/shell";
 import { attemptKey } from "../../lib/attempt-key";
+import { unreachable, type ExpenseDraft } from "../../lib/device-drafts";
 import { uploadDocument, type PickedDocument } from "../../lib/documents";
 import { usePrimaryBook } from "../../lib/finance";
 import { registerEvidence } from "../../lib/money-out";
@@ -121,6 +127,40 @@ export function QuickExpenseScreen(): React.JSX.Element {
     !!bank &&
     !!account;
 
+  const phone = useDeviceDrafts("expense");
+  const typed: ExpenseDraft = {
+    kind: "expense",
+    amount,
+    date,
+    bankId,
+    accountId,
+    vendorId,
+    memo,
+    receipt: null,
+    attempt: null,
+  };
+  const keep = async () => {
+    const kept = await phone.keep({
+      ...typed,
+      receipt: receipt.current,
+      attempt: attempt.current,
+    });
+    if (!kept) return;
+    if (router.canGoBack()) router.back();
+    else router.replace("/home" as never);
+  };
+  const restore = (draft: ExpenseDraft) => {
+    setAmount(draft.amount);
+    setDate(draft.date);
+    setBank(draft.bankId);
+    setAccountId(draft.accountId);
+    setVendorId(draft.vendorId);
+    setMemo(draft.memo);
+    receipt.current = draft.receipt;
+    setReceiptName(draft.receipt?.file.name ?? "");
+    attempt.current = draft.attempt;
+  };
+
   const save = useMutation({
     meta: { success: "Expense saved" },
     mutationFn: async () => {
@@ -154,6 +194,7 @@ export function QuickExpenseScreen(): React.JSX.Element {
     },
     onSuccess: async () => {
       attempt.current = null;
+      await phone.sent();
       await Promise.all([
         client.invalidateQueries({ queryKey: workspaceKeys.banking(tenant) }),
         invalidateLedgerWrites(client, tenant),
@@ -176,6 +217,15 @@ export function QuickExpenseScreen(): React.JSX.Element {
 
   return (
     <ScreenShell route="/purchases/expenses/new" title="Expense">
+      <DeviceDraftList
+        drafts={phone.drafts}
+        describe={(draft) => draft.memo || draft.amount || "Expense"}
+        onOpen={(draft) => {
+          phone.open(draft);
+          restore(draft.values);
+          save.reset();
+        }}
+      />
       <FormField label={bank ? `Amount (${bank.currency})` : "Amount"}>
         <TextField
           accessibilityLabel="Amount"
@@ -254,7 +304,13 @@ export function QuickExpenseScreen(): React.JSX.Element {
       >
         {receiptName ? `Receipt: ${receiptName}` : "Attach receipt"}
       </Button>
-      {save.error ? <RefusalNotice error={save.error} /> : null}
+      {unreachable(save.error) ||
+      ((unreachable(banks.error) || unreachable(chart.error)) &&
+        (value !== "" || memo.trim() !== "" || receiptName !== "")) ? (
+        <KeepOnPhone onKeep={() => void keep()} failed={phone.failed} />
+      ) : save.error ? (
+        <RefusalNotice error={save.error} />
+      ) : null}
       <Button
         block
         size="lg"

@@ -1,0 +1,19 @@
+# Reports: each one opens, including who owes and a statement's choices.
+appId: ${MAESTRO_APP_ID || "app.ledgermind.mobile"}
+---
+- runFlow: common/sign-in.yaml
+- openLink: "ledgermind://reports"
+- tapOn: "Balance sheet"
+- tapOn: "Trial balance"
+- swipe:
+    from: "Trial balance"
+    direction: LEFT
+- tapOn: "Owed to you"
+- assertVisible: "Unpaid invoices"
+- tapOn: "To pay"
+- assertVisible: "Unpaid bills"
+- swipe:
+    from: "To pay"
+    direction: LEFT
+- tapOn: "Statements"
+- assertVisible: ".*Choose a customer.*"

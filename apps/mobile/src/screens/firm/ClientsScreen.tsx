@@ -297,6 +297,7 @@ export function ClientsScreen(): React.JSX.Element {
   return (
     <ScreenShell
       route="/firm"
+      measure="list"
       title="Clients"
       headerActions={
         list.length > 1

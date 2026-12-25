@@ -13,9 +13,9 @@ import {
   FormField,
   Illustration,
   NText,
-  NSwitch,
   TextField,
   useTheme,
+  Checkbox,
 } from "@finops/ui-native";
 import { listCashAccounts } from "../../lib/payments";
 import { workspaceKeys } from "../../lib/query";
@@ -281,17 +281,15 @@ export function StatementReview({
               Retry bank accounts
             </Button>
           ) : null}
-          <FormField label="I checked these rows, their signs, and the destination account">
-            <NSwitch
-              value={reviewed}
-              onValueChange={(value) => {
-                if (!busy && !importId) {
-                  setReviewed(value);
-                  setDirty(true);
-                }
-              }}
-            />
-          </FormField>
+          <Checkbox
+            label="I checked these rows, their signs, and the destination account"
+            checked={reviewed}
+            disabled={busy || Boolean(importId)}
+            onCheckedChange={(value) => {
+              setReviewed(value);
+              setDirty(true);
+            }}
+          />
           {error ? <NText accessibilityRole="alert">{error}</NText> : null}
           {importId ? (
             <>

@@ -14,6 +14,7 @@ import {
   useTheme,
 } from "@finops/ui-native";
 
+import { DateField } from "../../components/date-field";
 import { uploadDocument } from "../../lib/documents";
 import { useDocumentSource } from "../../components/document-source";
 import { usePrimaryBook } from "../../lib/finance";
@@ -221,8 +222,12 @@ export function ExpenseScreen(): React.JSX.Element {
                 onChangeText={setClaimReference}
               />
             </FormField>
-            <FormField label="Report date" hint="YYYY-MM-DD">
-              <TextField value={reportDate} onChangeText={setReportDate} />
+            <FormField label="Report date">
+              <DateField
+                label="Report date"
+                value={reportDate}
+                onChange={setReportDate}
+              />
             </FormField>
             <FormField label="Memo">
               <TextField
@@ -241,12 +246,11 @@ export function ExpenseScreen(): React.JSX.Element {
                   onChangeText={(text) => setLine(index, { description: text })}
                 />
               </FormField>
-              <FormField label="Date" hint="YYYY-MM-DD">
-                <TextField
+              <FormField label="Date">
+                <DateField
+                  label={`Date line ${index + 1}`}
                   value={line.expense_date}
-                  onChangeText={(text) =>
-                    setLine(index, { expense_date: text })
-                  }
+                  onChange={(expense_date) => setLine(index, { expense_date })}
                 />
               </FormField>
               <FormField label="Category">

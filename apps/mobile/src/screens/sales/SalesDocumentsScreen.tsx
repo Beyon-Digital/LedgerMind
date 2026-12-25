@@ -9,7 +9,6 @@ import { useRouter } from "expo-router";
 import { formatMoney } from "@finops/api-client";
 import {
   Button,
-  NativeRow,
   NText,
   SearchField,
   StatusTabs,
@@ -24,7 +23,11 @@ import {
   salesStatusTotals,
   type SalesDocumentKind,
 } from "../../lib/sales";
-import type { DisplayStatus, StatusTotal } from "../../lib/standard";
+import type {
+  DisplayStatus,
+  StatusDocument,
+  StatusTotal,
+} from "../../lib/standard";
 import { shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { STATUS_LOOK } from "../money/StatusDocumentList";
 import { SalesList } from "./parts";
@@ -201,37 +204,55 @@ export function SalesDocumentsScreen({
             {words.create}
           </Button>
         }
-      >
-        {rows.map((doc) => {
-          const number = doc.document_number ?? doc.temporary_ref ?? "Draft";
-          const date = doc.due_date
-            ? `Due ${shortDate(doc.due_date)}`
-            : doc.issue_date
-              ? shortDate(doc.issue_date)
-              : null;
-          const total =
-            doc.status === "DRAFT" && doc.lines_gross_total
-              ? doc.lines_gross_total
-              : doc.gross_total;
-          const party = doc.party_name?.trim();
-          return (
-            <NativeRow
-              key={doc.header_id}
-              title={party || number}
-              subtitle={[party ? number : null, date]
-                .filter(Boolean)
-                .join(" · ")}
-              amount={formatMoney(total, doc.currency)}
-              value={STATUS_LOOK[doc.display_status]?.label ?? "Issued"}
-              tone={doc.display_status === "OVERDUE" ? "danger" : "neutral"}
-              onPress={() => router.push(words.record(doc.header_id) as never)}
-            />
-          );
+        rows={rows}
+        rowId={(doc) => doc.header_id}
+        onPressRow={(doc) => () =>
+          router.push(words.record(doc.header_id) as never)
+        }
+        row={(doc) => ({
+          title: partyOf(doc) || numberOf(doc),
+          subtitle: [partyOf(doc) ? numberOf(doc) : null, dateOf(doc)]
+            .filter(Boolean)
+            .join(" · "),
+          amount: amountOf(doc),
+          value: statusOf(doc),
+          tone: doc.display_status === "OVERDUE" ? "danger" : "neutral",
         })}
-      </SalesList>
+        columns={[
+          {
+            id: "party",
+            label: "Customer",
+            flex: 2,
+            cell: (doc) => partyOf(doc) || numberOf(doc),
+          },
+          { id: "number", label: "Number", cell: numberOf },
+          { id: "date", label: "Date", cell: dateOf },
+          { id: "status", label: "Status", cell: statusOf },
+          { id: "amount", label: "Amount", numeric: true, cell: amountOf },
+        ]}
+      />
     </ScreenShell>
   );
 }
+
+const numberOf = (doc: StatusDocument): string =>
+  doc.document_number ?? doc.temporary_ref ?? "Draft";
+const partyOf = (doc: StatusDocument): string => doc.party_name?.trim() ?? "";
+const dateOf = (doc: StatusDocument): string | null =>
+  doc.due_date
+    ? `Due ${shortDate(doc.due_date)}`
+    : doc.issue_date
+      ? shortDate(doc.issue_date)
+      : null;
+const statusOf = (doc: StatusDocument): string =>
+  STATUS_LOOK[doc.display_status]?.label ?? "Issued";
+const amountOf = (doc: StatusDocument): string =>
+  formatMoney(
+    doc.status === "DRAFT" && doc.lines_gross_total
+      ? doc.lines_gross_total
+      : doc.gross_total,
+    doc.currency,
+  );
 
 export function QuotesScreen(): React.JSX.Element {
   return <SalesDocumentsScreen kind="QUOTE" />;

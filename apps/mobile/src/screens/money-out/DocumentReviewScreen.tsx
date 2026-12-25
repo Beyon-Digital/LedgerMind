@@ -5,6 +5,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import { useLocalSearchParams, useRouter } from "expo-router";
 
@@ -16,11 +17,11 @@ import {
   FormField,
   ListRow,
   NText,
-  NSwitch,
   Illustration,
   Surface,
   TextField,
   useTheme,
+  Switch,
 } from "@finops/ui-native";
 
 import {
@@ -582,17 +583,18 @@ function DocumentReviewBody({
             You can return later.
           </NText>
         ) : null}
-        <FormField
-          label="Use configured AI for suggestions"
-          hint="Extracted document text is sent to your configured AI provider when enabled."
-        >
-          <NSwitch
-            value={assistWithAi}
-            onValueChange={(value) => {
-              if (!extraction.working) setAssistWithAi(value);
-            }}
+        <View>
+          <Switch
+            label="Use configured AI for suggestions"
+            checked={assistWithAi}
+            disabled={extraction.working}
+            onCheckedChange={setAssistWithAi}
           />
-        </FormField>
+          <NText variant="small" color={colors.textSecondary}>
+            Extracted document text is sent to your configured AI provider when
+            enabled.
+          </NText>
+        </View>
         <NText variant="caption" color={colors.textSecondary}>
           If your workspace has turned on document automation, a supplier bill
           or receipt is also read by the AI assistant to prepare a draft bill,

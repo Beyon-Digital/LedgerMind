@@ -2,14 +2,15 @@ import React, { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   CardShell,
+  FilterChips,
   FinancialReport,
   MetricCard,
   NText,
-  Segmented,
   useTheme,
   type ReportRow,
 } from "@finops/ui-native";
 import { StyleSheet, View } from "react-native";
+import type { IconName } from "@finops/icons";
 
 import { accountingApi } from "../../lib/api";
 import { stale, workspaceKeys } from "../../lib/query";
@@ -17,14 +18,32 @@ import { monthLabel, queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
 import { formatMoney } from "@finops/api-client";
 import { useBaseCurrency } from "../../lib/base-currency";
+import { AgingReport } from "./AgingReport";
+import { PartyStatement } from "./PartyStatement";
 
-type ReportKind = "income" | "balance" | "trial";
+type ReportKind =
+  | "income"
+  | "balance"
+  | "trial"
+  | "receivables"
+  | "payables"
+  | "statement";
+
+const KINDS: { value: ReportKind; label: string; icon: IconName }[] = [
+  { value: "income", label: "P&L", icon: "trend" },
+  { value: "balance", label: "Balance sheet", icon: "accounting" },
+  { value: "trial", label: "Trial balance", icon: "book" },
+  { value: "receivables", label: "Owed to you", icon: "money-in" },
+  { value: "payables", label: "To pay", icon: "money-out" },
+  { value: "statement", label: "Statements", icon: "document" },
+];
 
 export function ReportsScreen(): React.JSX.Element {
   const { colors } = useTheme();
   const tenant = useActiveTenant();
   const base = useBaseCurrency();
   const [kind, setKind] = useState<ReportKind>("income");
+  const ledger = kind === "income" || kind === "balance" || kind === "trial";
   const income = useQuery({
     queryKey: workspaceKeys.incomeStatement(tenant),
     staleTime: stale.reports,
@@ -121,70 +140,74 @@ export function ReportsScreen(): React.JSX.Element {
   }
 
   return (
-    <ScreenShell route="/reports" title="Reports">
-      <Segmented<ReportKind>
-        value={kind}
-        onChange={setKind}
-        options={[
-          { value: "income", label: "P&L", icon: "trend" },
-          { value: "balance", label: "Balance sheet", icon: "accounting" },
-          { value: "trial", label: "Trial balance", icon: "book" },
-        ]}
-      />
-      <View style={styles.metricGrid}>
-        <MetricCard
-          icon="trend"
-          label="Net income"
-          value={income.data ? formatMoney(income.data.net_income, base) : "—"}
-          footer="This period"
-          tone="accent"
-          loading={loading}
-          style={styles.metric}
-        />
-        <MetricCard
-          icon="assets"
-          label="Total assets"
-          value={
-            balance.data ? formatMoney(balance.data.assets.total, base) : "—"
-          }
-          footer="Balance sheet"
-          loading={loading}
-          style={styles.metric}
-        />
-      </View>
-      {error ? (
-        <CardShell>
-          <NText variant="body" color={colors.dangerDefault}>
-            {error}
-          </NText>
-        </CardShell>
+    <ScreenShell route="/reports" measure="list" title="Reports">
+      <FilterChips options={KINDS} value={kind} onChange={setKind} />
+      {kind === "receivables" || kind === "payables" ? (
+        <AgingReport key={kind} side={kind === "receivables" ? "AR" : "AP"} />
       ) : null}
-      {report ? (
-        <FinancialReport
-          icon="reports"
-          title={report.title}
-          subtitle={report.subtitle}
-          columns={report.columns}
-          sections={report.sections}
-          totals={report.totals}
-          currency={base}
-        />
-      ) : (
-        <CardShell
-          icon="reports"
-          title={
-            kind === "income"
-              ? "Profit & loss"
-              : kind === "balance"
-                ? "Balance sheet"
-                : "Trial balance"
-          }
-        >
-          <NText variant="small" color={colors.textTertiary}>
-            {loading ? "Loading…" : "No data for this statement yet."}
-          </NText>
-        </CardShell>
-      )}
+      {kind === "statement" ? <PartyStatement /> : null}
+      {ledger ? (
+        <>
+          <View style={styles.metricGrid}>
+            <MetricCard
+              icon="trend"
+              label="Net income"
+              value={
+                income.data ? formatMoney(income.data.net_income, base) : "—"
+              }
+              footer="This period"
+              tone="accent"
+              loading={loading}
+              style={styles.metric}
+            />
+            <MetricCard
+              icon="assets"
+              label="Total assets"
+              value={
+                balance.data
+                  ? formatMoney(balance.data.assets.total, base)
+                  : "—"
+              }
+              footer="Balance sheet"
+              loading={loading}
+              style={styles.metric}
+            />
+          </View>
+          {error ? (
+            <CardShell>
+              <NText variant="body" color={colors.dangerDefault}>
+                {error}
+              </NText>
+            </CardShell>
+          ) : null}
+          {report ? (
+            <FinancialReport
+              icon="reports"
+              title={report.title}
+              subtitle={report.subtitle}
+              columns={report.columns}
+              sections={report.sections}
+              totals={report.totals}
+              currency={base}
+            />
+          ) : (
+            <CardShell
+              icon="reports"
+              title={
+                kind === "income"
+                  ? "Profit & loss"
+                  : kind === "balance"
+                    ? "Balance sheet"
+                    : "Trial balance"
+              }
+            >
+              <NText variant="small" color={colors.textTertiary}>
+                {loading ? "Loading…" : "No data for this statement yet."}
+              </NText>
+            </CardShell>
+          )}
+        </>
+      ) : null}
     </ScreenShell>
   );
 }

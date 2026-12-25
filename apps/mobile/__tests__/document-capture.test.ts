@@ -6,6 +6,11 @@ const mockAskCamera = jest.fn();
 const mockLibraryAccess = jest.fn();
 const mockAskLibrary = jest.fn();
 const mockFiles = jest.fn();
+const mockReencode = jest.fn();
+jest.mock("expo-image-manipulator", () => ({
+  SaveFormat: { JPEG: "jpeg", PNG: "png", WEBP: "webp" },
+  manipulateAsync: (...args: unknown[]) => mockReencode(...args),
+}));
 jest.mock("expo-document-picker", () => ({
   getDocumentAsync: (...args: unknown[]) => mockFiles(...args),
 }));
@@ -20,6 +25,7 @@ jest.mock("expo-image-picker", () => ({
 jest.mock("expo-file-system/legacy", () => ({
   cacheDirectory: "file:///cache/",
   FileSystemUploadType: { BINARY_CONTENT: "binary" },
+  FileSystemSessionType: { BACKGROUND: 0, FOREGROUND: 1 },
   uploadAsync: (...args: unknown[]) => mockUpload(...args),
   getInfoAsync: (...args: unknown[]) => mockInfo(...args),
 }));
@@ -37,6 +43,7 @@ import {
   DocumentTooLarge,
   MAX_UPLOAD_BYTES,
   PHOTO_QUALITY,
+  PhotoUnreadable,
   choosePhoto,
   pickFrom,
   takePhoto,
@@ -50,8 +57,16 @@ const shot = (asset: Record<string, unknown>) => ({
   assets: [{ uri: "file:///cache/shot.jpg", mimeType: "image/jpeg", ...asset }],
 });
 
+/** What the re-encoder writes: a different file, with no metadata in it. */
+const CLEAN = "file:///cache/ImageManipulator/clean.jpg";
+
 beforeEach(() => {
   jest.clearAllMocks();
+  mockReencode.mockImplementation(async () => ({
+    uri: CLEAN,
+    width: 3000,
+    height: 2000,
+  }));
   mockAskCamera.mockResolvedValue(granted);
   mockLibraryAccess.mockResolvedValue(granted);
   mockInfo.mockResolvedValue({ exists: true, size: 1200 });
@@ -80,7 +95,8 @@ describe("taking a photo of a document", () => {
     expect(mockCamera).toHaveBeenCalledWith(
       expect.objectContaining({
         mediaTypes: ["images"],
-        quality: PHOTO_QUALITY,
+        // Compressed once, when it is re-encoded.
+        quality: 1,
         exif: false,
         allowsMultipleSelection: false,
         preferredAssetRepresentationMode: "compatible",
@@ -138,9 +154,16 @@ describe("choosing from the photo library", () => {
 });
 
 describe("the 25 MiB limit", () => {
-  it("refuses a photo over the limit before it is handed to a screen", async () => {
-    mockCamera.mockResolvedValue(shot({ fileSize: MAX_UPLOAD_BYTES + 1 }));
+  it("refuses a photo that is still over the limit once re-encoded", async () => {
+    mockCamera.mockResolvedValue(shot({ fileSize: 900_000 }));
+    mockInfo.mockResolvedValue({ exists: true, size: MAX_UPLOAD_BYTES + 1 });
     await expect(pickFrom("camera")).rejects.toBeInstanceOf(DocumentTooLarge);
+  });
+
+  it("measures the re-encoded photo, not the larger original", async () => {
+    mockCamera.mockResolvedValue(shot({ fileSize: MAX_UPLOAD_BYTES * 2 }));
+    mockInfo.mockResolvedValue({ exists: true, size: 1_400_000 });
+    expect((await pickFrom("camera"))?.size).toBe(1_400_000);
   });
 
   it("lets a file of exactly the limit through", async () => {
@@ -167,7 +190,7 @@ describe("the 25 MiB limit", () => {
     await uploadDocument(photo!);
     expect(mockUpload).toHaveBeenCalledWith(
       "https://finance.test/api/v1/media",
-      "file:///cache/shot.jpg",
+      CLEAN,
       expect.objectContaining({
         httpMethod: "POST",
         headers: expect.objectContaining({
@@ -184,5 +207,99 @@ describe("the 25 MiB limit", () => {
     mockInfo.mockRejectedValue(new Error("no such file"));
     await uploadDocument({ uri: "file:///x.pdf", name: "x.pdf" });
     expect(mockUpload).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("where a photo was taken never leaves the phone", () => {
+  const sent = () => ({
+    uri: mockUpload.mock.calls[0][1] as string,
+    headers: mockUpload.mock.calls[0][2].headers as Record<string, string>,
+  });
+
+  it.each(["camera", "library"] as const)(
+    "uploads the re-encoded file of a photo from the %s, never the original",
+    async (source) => {
+      const original = shot({ fileName: "IMG_0042.JPG" });
+      mockCamera.mockResolvedValue(original);
+      mockLibrary.mockResolvedValue(original);
+      await uploadDocument((await pickFrom(source))!);
+      expect(mockReencode).toHaveBeenCalledTimes(1);
+      expect(mockReencode).toHaveBeenCalledWith("file:///cache/shot.jpg", [], {
+        format: "jpeg",
+        compress: PHOTO_QUALITY,
+      });
+      expect(sent().uri).toBe(CLEAN);
+      expect(sent().headers["x-filename"]).toBe("IMG_0042.JPG");
+    },
+  );
+
+  it("does the same for a photo chosen through Files", async () => {
+    mockFiles.mockResolvedValue({
+      canceled: false,
+      assets: [{ uri: "file:///scan.jpeg", name: "scan.jpeg" }],
+    });
+    await uploadDocument((await pickFrom("files"))!);
+    expect(sent().uri).toBe(CLEAN);
+  });
+
+  it("does it at upload for a document that skipped the pickers", async () => {
+    await uploadDocument({ uri: "file:///old.jpg", name: "old.jpg" });
+    expect(mockReencode).toHaveBeenCalledTimes(1);
+    expect(sent().uri).toBe(CLEAN);
+  });
+
+  it("turns HEIC into JPEG, with the name and type to match", async () => {
+    await uploadDocument({
+      uri: "file:///a.heic",
+      name: "Lunch.HEIC",
+      mimeType: "image/heic",
+    });
+    expect(sent().headers).toMatchObject({
+      "content-type": "image/jpeg",
+      "x-filename": "Lunch.jpg",
+    });
+  });
+
+  it("keeps a PNG a PNG", async () => {
+    await uploadDocument({ uri: "file:///a.png", name: "a.png" });
+    expect(mockReencode.mock.calls[0][2]).toEqual({ format: "png" });
+    expect(sent().headers["content-type"]).toBe("image/png");
+  });
+
+  it("leaves documents that are not photos exactly as they were", async () => {
+    await uploadDocument({ uri: "file:///bill.pdf", name: "bill.pdf" });
+    await uploadDocument({ uri: "file:///gstr.json", name: "gstr.json" });
+    expect(mockReencode).not.toHaveBeenCalled();
+    expect(sent().uri).toBe("file:///bill.pdf");
+  });
+
+  it("sends nothing when the photo cannot be re-encoded", async () => {
+    mockReencode.mockRejectedValue(new Error("decode"));
+    await expect(
+      uploadDocument({ uri: "file:///x.jpg", name: "x.jpg" }),
+    ).rejects.toBeInstanceOf(PhotoUnreadable);
+    expect(mockUpload).not.toHaveBeenCalled();
+  });
+
+  it("fails now when there is no connection, and never sends itself later", async () => {
+    // iOS keeps a background upload and retries it until it gets through.
+    await uploadDocument({ uri: "file:///bill.pdf", name: "bill.pdf" });
+    expect(mockUpload.mock.calls[0][2]).toMatchObject({ sessionType: 1 });
+
+    mockUpload.mockRejectedValue(new Error("The Internet connection is off"));
+    await expect(
+      uploadDocument({ uri: "file:///bill.pdf", name: "bill.pdf" }),
+    ).rejects.toMatchObject({ kind: "network", status: 0 });
+  });
+
+  it("says which status refused an upload", async () => {
+    mockUpload.mockResolvedValue({ status: 503, body: "" });
+    await expect(
+      uploadDocument({ uri: "file:///bill.pdf", name: "bill.pdf" }),
+    ).rejects.toMatchObject({
+      kind: "server",
+      status: 503,
+      message: "Upload failed (503)",
+    });
   });
 });

@@ -12,6 +12,7 @@ export function IncomingScreen(): React.JSX.Element {
   return (
     <ScreenShell
       route="/money/incoming"
+      measure="list"
       title="Invoices"
       headerActions={[
         {

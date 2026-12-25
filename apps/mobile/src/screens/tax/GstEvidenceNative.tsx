@@ -1,6 +1,12 @@
 import React, { useState } from "react";
 import { View } from "react-native";
-import { Button, FormField, TextField, NText } from "@finops/ui-native";
+import {
+  Button,
+  FormField,
+  TextField,
+  NText,
+  Checkbox,
+} from "@finops/ui-native";
 import {
   GST_ITC_CONDITIONS,
   type GstRecord,
@@ -187,10 +193,10 @@ export function GstTreatmentNative({
                   />
                 </FormField>
               ))}
-              <Button
+              <Checkbox
                 disabled={disabled}
-                variant="secondary"
-                onPress={() =>
+                checked={Boolean(r.inr_valuation?.confirmed)}
+                onCheckedChange={() =>
                   onChange({
                     inr_valuation: {
                       taxable_amount: "",
@@ -206,10 +212,8 @@ export function GstTreatmentNative({
                     },
                   })
                 }
-              >
-                {r.inr_valuation?.confirmed ? "✓" : "○"} INR valuation checked
-                against source
-              </Button>
+                label="INR valuation checked against source"
+              />
             </>
           )}
           {r.reverse_charge && (
@@ -221,14 +225,12 @@ export function GstTreatmentNative({
                   onChangeText={(v) => onChange({ rcm_payment_ref: v })}
                 />
               </FormField>
-              <Button
+              <Checkbox
                 disabled={disabled}
-                variant="secondary"
-                onPress={() => onChange({ rcm_tax_paid: !r.rcm_tax_paid })}
-              >
-                {r.rcm_tax_paid ? "✓" : "○"} Reverse-charge tax payment
-                confirmed
-              </Button>
+                checked={Boolean(r.rcm_tax_paid)}
+                onCheckedChange={(rcm_tax_paid) => onChange({ rcm_tax_paid })}
+                label="Reverse-charge tax payment confirmed"
+              />
             </>
           )}
         </>

@@ -61,6 +61,7 @@ import { workspaceKeys } from "../../lib/query";
 import { recoveryRoute } from "../../lib/settings";
 import { queryError } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
+import { ChecklistSetup, PeriodsCard } from "./CloseSetup";
 
 const VERDICT_TONE: Record<string, BadgeTone> = {
   PASS: "success",
@@ -345,10 +346,9 @@ export function CloseScreen(): React.JSX.Element {
   if (!definition) {
     return (
       <ScreenShell route="/close" title="Close books">
-        <Notice tone="warning" title="No close checklist is configured">
-          This book has no active close definition — the checklist a close run
-          evaluates has to be authored before the month can close.
-        </Notice>
+        <Notice tone="warning">No close checklist yet.</Notice>
+        <ChecklistSetup bookId={bookId} />
+        <PeriodsCard bookId={bookId} periods={periods.data ?? []} />
       </ScreenShell>
     );
   }
@@ -417,6 +417,7 @@ export function CloseScreen(): React.JSX.Element {
           Reopening a closed period requires a bound approval — ask an approver
           to authorize it first; there is no self-serve reopen in this build.
         </Notice>
+        <PeriodsCard bookId={bookId} periods={periods.data ?? []} />
       </ScreenShell>
     );
   }
@@ -711,6 +712,7 @@ export function CloseScreen(): React.JSX.Element {
           a blocker opens the surface it lives on.
         </NText>
       ) : null}
+      <PeriodsCard bookId={bookId} periods={periods.data ?? []} />
     </ScreenShell>
   );
 }

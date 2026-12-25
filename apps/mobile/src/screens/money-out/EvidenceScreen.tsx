@@ -2,7 +2,12 @@ import React from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
 
-import { Button, DataCard, ListRow } from "@finops/ui-native";
+import {
+  Button,
+  DataCard,
+  ListRow,
+  PaginationLoadMore,
+} from "@finops/ui-native";
 
 import { moneyOutReads } from "../../lib/money-out";
 import { stale, workspaceKeys } from "../../lib/query";
@@ -49,14 +54,12 @@ export function EvidenceScreen(): React.JSX.Element {
         }}
         footer={
           objects.hasNextPage ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              onPress={() => void objects.fetchNextPage()}
-              loading={objects.isFetchingNextPage}
-            >
-              Load more
-            </Button>
+            <PaginationLoadMore
+              hasMore
+              pending={objects.isFetchingNextPage}
+              onLoadMore={() => void objects.fetchNextPage()}
+              label="Load more"
+            />
           ) : undefined
         }
       >

@@ -23,6 +23,7 @@ import {
   SectionTitle,
 } from "@finops/ui-native";
 
+import { DateField } from "../../components/date-field";
 import { stale, workspaceKeys } from "../../lib/query";
 import { usePrimaryBook } from "../../lib/finance";
 import { useActiveTenant } from "../../lib/ui-hooks";
@@ -347,17 +348,19 @@ function OpenSessionForm(): React.JSX.Element {
           </NText>
         ) : null}
         <FormField label="Statement start">
-          <TextField
-            placeholder="YYYY-MM-DD"
+          <DateField
+            label="Statement start"
             value={start}
-            onChangeText={setStart}
+            max={end || undefined}
+            onChange={setStart}
           />
         </FormField>
         <FormField label="Statement end">
-          <TextField
-            placeholder="YYYY-MM-DD"
+          <DateField
+            label="Statement end"
             value={end}
-            onChangeText={setEnd}
+            min={start || undefined}
+            onChange={setEnd}
           />
         </FormField>
         <FormField label="Opening balance">

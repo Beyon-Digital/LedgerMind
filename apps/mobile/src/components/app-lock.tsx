@@ -12,6 +12,10 @@ import {
   StyleSheet,
   View,
 } from "react-native";
+import {
+  allowScreenCaptureAsync,
+  preventScreenCaptureAsync,
+} from "expo-screen-capture";
 import { FullWindowOverlay } from "react-native-screens";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Button, NText, Notice, useTheme } from "@finops/ui-native";
@@ -119,12 +123,29 @@ function AboveEverything({
   );
 }
 
+const SECURE_KEY = "app-lock";
+
+/** Android takes the recent-apps picture as the app leaves, before a cover can
+ * be drawn, so while the lock is on the window is marked secure: the system
+ * shows a blank card. It also stops screenshots, which is why it is only on
+ * with the lock. iOS waits for the cover and needs none of this. */
+function useSecureWindow(on: boolean): void {
+  useEffect(() => {
+    if (!on || Platform.OS !== "android") return;
+    void preventScreenCaptureAsync(SECURE_KEY).catch(() => undefined);
+    return () => {
+      void allowScreenCaptureAsync(SECURE_KEY).catch(() => undefined);
+    };
+  }, [on]);
+}
+
 export function AppLock({
   children,
 }: {
   children: React.ReactNode;
 }): React.JSX.Element {
-  const { locked, covered } = useAppLock();
+  const { enabled, locked, covered } = useAppLock();
+  useSecureWindow(enabled);
 
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (next) =>
