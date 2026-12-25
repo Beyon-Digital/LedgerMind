@@ -91,6 +91,7 @@ commercial.party.merge	ALWAYS
 commercial.party.update	OFFER
 commercial.sender_profile.save	EXCLUDE
 commercial.terms.upsert	ALWAYS
+commercial.uom.set_gst_uqc	EXCLUDE
 consolidation.elimination_rule.create	ALWAYS
 consolidation.elimination_rule.retire	ALWAYS
 consolidation.elimination_rule.review	EXCLUDE
@@ -347,6 +348,8 @@ tax.gst.draft.save	ALWAYS
 tax.profile.save	EXCLUDE
 tax.registration.disable	EXCLUDE
 tax.registration.enable	EXCLUDE
+tax.registration.save_details	EXCLUDE
+tax.registration.set_scheme	EXCLUDE
 tax.registration.upgrade	EXCLUDE
 temporal.snapshot.capture	PLANNED
 treasury.assumptions.register	ALWAYS

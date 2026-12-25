@@ -291,6 +291,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ),
     ("commercial.terms.upsert", p(&["party:write"], false, &[])),
     (
+        "commercial.uom.set_gst_uqc",
+        p(&["party:write"], false, &["UNIT_OF_MEASURE"]),
+    ),
+    (
         "consolidation.elimination_rule.create",
         p(&["entity:manage"], false, &[]),
     ),
@@ -1071,6 +1075,14 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ),
     (
         "tax.registration.enable",
+        p(&["entity:manage"], false, &["TAX_REGISTRATION"]),
+    ),
+    (
+        "tax.registration.save_details",
+        p(&["entity:manage"], false, &["TAX_REGISTRATION"]),
+    ),
+    (
+        "tax.registration.set_scheme",
         p(&["entity:manage"], false, &["TAX_REGISTRATION"]),
     ),
     (

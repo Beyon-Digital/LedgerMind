@@ -32,6 +32,7 @@ use crate::finance::commands::uow;
 use crate::finance::commercial::master_data::types::{AddressKind, CatalogItemKind};
 use crate::finance::context::AccountingDate;
 use crate::tax::registrations::{RegistrationSelector, Resolver};
+use crate::tax::scheme::{self, Scheme};
 use crate::tax::types::TaxDirection;
 use crate::tax::TaxError;
 
@@ -456,6 +457,7 @@ pub(super) struct Engine {
     tax_date: String,
     place: Option<PosOverride>,
     reverse_charge: Option<bool>,
+    home_scheme: &'static str,
 }
 
 impl Engine {
@@ -477,7 +479,25 @@ impl Engine {
             tax_date: doc.tax.tax_date().0,
             place: doc.tax.place_override(),
             reverse_charge: doc.tax.reverse_charge.as_ref().map(|r| r.value),
+            home_scheme: Scheme::Regular.home_scheme(),
         }
+    }
+
+    /// The engine with the scheme the determining registration is under on the
+    /// tax date, which decides the sale codes (`india-tax-depth` requirement
+    /// 6.2). A purchase, and a tenant that determines nothing, reads nothing.
+    pub(super) async fn with_scheme(
+        mut self,
+        tx: &DatabaseTransaction,
+    ) -> Result<Self, DocumentError> {
+        if self.direction == TaxDirection::Output {
+            if let [only] = self.resolver.determining().as_slice() {
+                self.home_scheme = scheme::scheme_on(tx, &only.id, &self.tax_date)
+                    .await?
+                    .home_scheme();
+            }
+        }
+        Ok(self)
     }
 
     pub(super) fn determine(&self, item: Option<Uuid>) -> Result<Determination, DocumentError> {
@@ -489,6 +509,7 @@ impl Engine {
                 item: item.and_then(|id| self.facts.items.get(&id)),
                 place_override: self.place.as_ref(),
                 reverse_charge: self.reverse_charge,
+                home_scheme: self.home_scheme,
                 tax_date: &self.tax_date,
             },
         )
@@ -677,7 +698,7 @@ pub async fn for_draft(
     } else {
         DocFacts::default()
     };
-    let engine = Engine::new(resolver, doc, facts);
+    let engine = Engine::new(resolver, doc, facts).with_scheme(tx).await?;
     if engine.reverse_charge.is_some() && !engine.lists_reverse_charge() {
         // Without the rules (and the codes that come with them) the answer
         // would change nothing, or tax a purchase the supplier never charged.
@@ -1023,7 +1044,7 @@ pub async fn preview_view(
     } else {
         DocFacts::default()
     };
-    let engine = Engine::new(resolver, &doc, facts);
+    let engine = Engine::new(resolver, &doc, facts).with_scheme(tx).await?;
 
     let mut wanted: HashSet<String> = HashSet::new();
     if engaged {

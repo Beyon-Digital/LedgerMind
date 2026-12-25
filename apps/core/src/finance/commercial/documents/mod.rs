@@ -21,6 +21,7 @@ pub mod digest;
 pub mod draft_tax;
 pub mod drafts;
 pub mod error;
+pub mod gst_facts;
 pub mod input_credit;
 pub mod issue;
 pub mod issue_tax;

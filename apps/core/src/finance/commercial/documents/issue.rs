@@ -22,6 +22,7 @@ use crate::finance::workflow::types::ObservedFacts;
 use super::calc::{self, CalcInput, CalcLineInput, CalculatedDocument, DocDiscount};
 use super::digest as digests;
 use super::error::DocumentError;
+use super::gst_facts;
 use super::input_credit;
 use super::issue_tax;
 use super::posting;
@@ -351,6 +352,7 @@ pub async fn issue_document(
     //     before a number is allocated, so a refused issue leaves only its
     //     failed receipt. Lines determined again freeze the issue-time facts.
     let issue_date = spec.issue_date.unwrap_or(spec.accounting_date);
+    issue_tax::hold_registrations(tx, &header, &lines).await?;
     let tax_check = issue_tax::verify_for_issue(tx, ctx, &header, &lines, &issue_date).await?;
     tax_check.apply(&mut lines);
 
@@ -494,7 +496,10 @@ pub async fn issue_document(
             )
         })
         .collect();
-    let credits = input_credit::for_document(tx, &entity_id, &header, &lines, &stamps).await?;
+    let scheme = issue_tax::scheme_of(tx, &header, &lines, &stamps, &spec.accounting_date).await?;
+    issue_tax::refuse_composition_breach(&header, scheme, &calc, &stamps)?;
+    let credits =
+        input_credit::for_document(tx, &entity_id, &header, &lines, &stamps, scheme).await?;
     input_credit::refuse_unusable_overrides(&lines, &credits)?;
     input_credit::record_issue_audit(&header.header_id, &lines, &credits);
     for (stamp, credit) in stamps.iter_mut().zip(credits) {
@@ -775,6 +780,19 @@ pub async fn issue_document(
         )
         .await?;
     }
+
+    // 13b. What a GST return or export will need to know about it.
+    gst_facts::write_at_issue(
+        tx,
+        &entity_id,
+        &inv.command_id,
+        &header,
+        &lines,
+        &stamps,
+        &calc,
+        scheme,
+    )
+    .await?;
 
     // 14. Who the document is from and to, frozen beside the snapshot.
     if crate::finance::documents_out::presentation::KINDS.contains(&header.kind.as_str()) {

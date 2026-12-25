@@ -100,6 +100,8 @@ mod m20261005_000153_posting_line_keyset_indexes;
 mod m20261018_000154_create_tax_profile_revisions;
 mod m20261225_000436_catalog_item_classifications;
 mod m20261225_000437_line_tax_itc_eligibility;
+mod m20261225_000438_gst_document_facts;
+mod m20261225_000439_tax_registration_schemes;
 
 use m20260824_000101_create_tenant_template_tables::Migration as M20260824_000101;
 use m20260824_000102_enforce_events_append_only::Migration as M20260824_000102;
@@ -205,6 +207,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_000429_dunning_policies::Migration),
             Box::new(m20261225_000436_catalog_item_classifications::Migration),
             Box::new(m20261225_000437_line_tax_itc_eligibility::Migration),
+            Box::new(m20261225_000438_gst_document_facts::Migration),
+            Box::new(m20261225_000439_tax_registration_schemes::Migration),
         ]
     }
 }

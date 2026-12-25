@@ -10,12 +10,15 @@ use serde_json::{json, Map, Value};
 
 use crate::api::v2::wire::{self, ApiErr};
 use crate::finance::authorization::ResolvedExecutionContext;
+use crate::finance::commercial::documents;
 use crate::finance::commercial::master_data::classification;
 use crate::finance::commercial::master_data::types::CatalogItemKind;
 use crate::tax::commands::{self as reg_cmd, RegistrationRef};
+use crate::tax::gst_details;
 use crate::tax::hsn;
 use crate::tax::profile::{self, service, EntityKind, SaveTaxProfile};
 use crate::tax::registrations::{self, EnableRequest, ResolveRequest};
+use crate::tax::scheme;
 use crate::tax::{tax_report_tx, TaxReportFilters};
 use crate::AppState;
 
@@ -25,6 +28,19 @@ pub static OPS: &[&str] = &[
     reg_cmd::ENABLE_OPERATION,
     reg_cmd::DISABLE_OPERATION,
     reg_cmd::UPGRADE_OPERATION,
+    gst_details::SAVE_DETAILS_OPERATION,
+    gst_details::SET_UQC_OPERATION,
+    scheme::SET_SCHEME_OPERATION,
+];
+/// The commands of this file that the capabilities inventory lists as
+/// implemented (the working-paper commands have a state of their own).
+pub static CONFIGURATION_OPS: &[&str] = &[
+    reg_cmd::ENABLE_OPERATION,
+    reg_cmd::DISABLE_OPERATION,
+    reg_cmd::UPGRADE_OPERATION,
+    gst_details::SAVE_DETAILS_OPERATION,
+    gst_details::SET_UQC_OPERATION,
+    scheme::SET_SCHEME_OPERATION,
 ];
 pub static READS: &[(&str, &str, &str)] = &[
     ("tax", "gst-draft", "/api/v2/finance/reads/tax/gst-draft"),
@@ -50,6 +66,27 @@ pub static READS: &[(&str, &str, &str)] = &[
         "item-classifications",
         "/api/v2/finance/reads/tax/item-classifications",
     ),
+    (
+        "tax",
+        "document-facts",
+        "/api/v2/finance/reads/tax/document-facts",
+    ),
+    (
+        "tax",
+        "registration-details",
+        "/api/v2/finance/reads/tax/registration-details",
+    ),
+    (
+        "tax",
+        "registration-scheme",
+        "/api/v2/finance/reads/tax/registration-scheme",
+    ),
+    (
+        "tax",
+        "composition-liability",
+        "/api/v2/finance/reads/tax/composition-liability",
+    ),
+    ("tax", "units", "/api/v2/finance/reads/tax/units"),
 ];
 
 pub fn can_configure(ctx: &ResolvedExecutionContext) -> bool {
@@ -276,6 +313,151 @@ async fn item_classifications(
     .await
 }
 
+/// The GST facts a document froze when it issued. `facts` is null for a
+/// document that has none, with the reason.
+async fn document_facts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let header_id = r.q_uuid_req("header_id")?;
+            let entity_id = r.ctx.entity_id();
+            let header = documents::rows::get_header(tx, &entity_id, &header_id)
+                .await?
+                .ok_or_else(|| documents::DocumentError::not_found("document", header_id))?;
+            let facts = documents::gst_facts::read(tx, &entity_id, &header_id).await?;
+            let absent = match (&facts, header.status) {
+                (Some(_), _) => None,
+                (None, documents::DocumentStatus::Draft) => Some("not_issued"),
+                (None, _) => Some("issued_without_gst_facts"),
+            };
+            Ok(json!({
+                "header_id": header_id.to_string(),
+                "facts": facts,
+                "absent_reason": absent,
+            }))
+        })
+    })
+    .await
+}
+
+/// The seller details a registration's documents carry today.
+async fn registration_details(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let registration = r.q_uuid_req("registration_id")?;
+            let details = gst_details::current_details(tx, &registration).await?;
+            Ok(json!({"details": details, "can_configure": can_configure(r.ctx)}))
+        })
+    })
+    .await
+}
+
+/// The scheme of a registration on a date (`as_of`), and every change of it.
+async fn registration_scheme(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let registration = r.q_uuid_req("registration_id")?;
+            let as_of = r.q_date_req("as_of")?.to_db_string();
+            Ok(scheme::history(tx, &registration, &as_of).await?)
+        })
+    })
+    .await
+}
+
+/// The composition tax a registration owes on a quarter's turnover.
+async fn composition_liability(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let registration = r.q_uuid_req("registration_id")?;
+            let quarter = r.q_string_req("quarter")?;
+            let entity_id = r.ctx.entity_id();
+            Ok(scheme::quarter_liability(tx, &entity_id, &registration, &quarter).await?)
+        })
+    })
+    .await
+}
+
+/// The workspace's units with the GST unit code each maps to.
+async fn units(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            Ok(gst_details::units(tx, &r.ctx.entity_id()).await?)
+        })
+    })
+    .await
+}
+
+async fn save_registration_details(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(
+        state,
+        headers,
+        body,
+        gst_details::SAVE_DETAILS_OPERATION,
+        |c| {
+            Box::pin(async move {
+                let input: gst_details::SaveDetails = serde_json::from_value(c.payload.clone())
+                    .map_err(|e| ApiErr::invalid(format!("invalid seller details: {e}")))?;
+                Ok(gst_details::save_details(c.registry, c.ctx, c.key(), input).await?)
+            })
+        },
+    )
+    .await
+}
+
+async fn set_registration_scheme(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, scheme::SET_SCHEME_OPERATION, |c| {
+        Box::pin(async move {
+            let input: scheme::SetScheme = serde_json::from_value(c.payload.clone())
+                .map_err(|e| ApiErr::invalid(format!("invalid scheme: {e}")))?;
+            Ok(scheme::set_scheme(c.registry, c.ctx, c.key(), input).await?)
+        })
+    })
+    .await
+}
+
+async fn set_unit_code(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(state, headers, body, gst_details::SET_UQC_OPERATION, |c| {
+        Box::pin(async move {
+            let input: gst_details::SetUqc = serde_json::from_value(c.payload.clone())
+                .map_err(|e| ApiErr::invalid(format!("invalid unit code: {e}")))?;
+            Ok(gst_details::set_uqc(c.registry, c.ctx, c.key(), input).await?)
+        })
+    })
+    .await
+}
+
 async fn enable_registration(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -423,6 +605,35 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/reads/tax/item-classifications",
             get(item_classifications),
+        )
+        .route(
+            "/api/v2/finance/reads/tax/document-facts",
+            get(document_facts),
+        )
+        .route(
+            "/api/v2/finance/reads/tax/registration-details",
+            get(registration_details),
+        )
+        .route(
+            "/api/v2/finance/reads/tax/registration-scheme",
+            get(registration_scheme),
+        )
+        .route(
+            "/api/v2/finance/reads/tax/composition-liability",
+            get(composition_liability),
+        )
+        .route("/api/v2/finance/reads/tax/units", get(units))
+        .route(
+            "/api/v2/finance/commands/tax.registration.save_details",
+            post(save_registration_details),
+        )
+        .route(
+            "/api/v2/finance/commands/tax.registration.set_scheme",
+            post(set_registration_scheme),
+        )
+        .route(
+            "/api/v2/finance/commands/commercial.uom.set_gst_uqc",
+            post(set_unit_code),
         )
         .route(
             "/api/v2/finance/commands/tax.registration.enable",

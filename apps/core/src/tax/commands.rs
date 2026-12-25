@@ -29,11 +29,17 @@ pub struct RegistrationRef {
 
 /// Who may change tax registrations.
 pub fn require_configure(ctx: &ResolvedExecutionContext) -> Result<(), CommandError> {
-    if !ctx.has_scope("tax:write") {
-        return Err(CommandError::forbidden("scope:tax:write"));
-    }
+    require_write_scope(ctx)?;
     if !ctx.has_capability("entity:manage") {
         return Err(CommandError::forbidden("capability:entity:manage"));
+    }
+    Ok(())
+}
+
+/// The scope every tax write needs, whatever capability goes with it.
+pub fn require_write_scope(ctx: &ResolvedExecutionContext) -> Result<(), CommandError> {
+    if !ctx.has_scope("tax:write") {
+        return Err(CommandError::forbidden("scope:tax:write"));
     }
     Ok(())
 }
@@ -45,7 +51,7 @@ pub fn require_read(ctx: &ResolvedExecutionContext) -> Result<(), CommandError> 
     Ok(())
 }
 
-fn envelope(
+pub(crate) fn envelope(
     ctx: &ResolvedExecutionContext,
     operation: &str,
     key: &str,
@@ -111,9 +117,42 @@ fn outcome(command_id: Uuid, change: RegistrationChange) -> HandlerOutcome {
     }
 }
 
+/// The outcome of a command that recorded one row about a registration, a party
+/// or a unit: one effect of `effect_kind` naming the row, and the row's facts in
+/// the audit trail.
+pub(crate) fn recorded(
+    effect_kind: &str,
+    business_kind: &str,
+    id: &str,
+    result: serde_json::Value,
+) -> HandlerOutcome {
+    HandlerOutcome {
+        outcome: OutcomeKind::Succeeded,
+        result: result.clone(),
+        error_code: None,
+        error_reason: None,
+        business_ids: vec![BusinessId {
+            kind: business_kind.into(),
+            id: id.into(),
+        }],
+        effects: vec![NewEffect {
+            effect_kind: effect_kind.into(),
+            effect_key: format!("{business_kind}:{id}"),
+            target_book_id: None,
+            target: Some(id.into()),
+            request_digest: None,
+            outcome: OutcomeKind::Succeeded,
+            result_ref: Some(id.into()),
+        }],
+        state_before_digest: None,
+        state_after_digest: None,
+        audit_detail: Some(result),
+    }
+}
+
 /// Make sure the entity's bundled packs are installed before the command's
 /// own transaction reads the catalog.
-async fn prepare(
+pub(crate) async fn prepare(
     registry: &DbRegistry,
     ctx: &ResolvedExecutionContext,
 ) -> Result<(), CommandError> {

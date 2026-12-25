@@ -101,6 +101,7 @@ pub static DECISIONS: &[Row] = &[
     Row { op: "commercial.party.update", decision: Decision::Offer, reason: "tool party.update_details: display name and note only, never payment or tax details, always held for a person" },
     Row { op: "commercial.sender_profile.save", decision: Decision::Exclude, reason: "What customers see as the sender and where they pay; a model never sets it. Excluded by prefix." },
     Row { op: "commercial.terms.upsert", decision: Decision::Always, reason: "Overwrites a terms code in place, rebasing due dates and discounts for later drafts that reference it (issued documen..." },
+    Row { op: "commercial.uom.set_gst_uqc", decision: Decision::Exclude, reason: "maps a unit to its GST unit code; tax configuration is a person only" },
     Row { op: "consolidation.elimination_rule.create", decision: Decision::Always, reason: "Accounting configuration. The rule lands DRAFT and cannot fire until a different principal reviews it (service.rs:670..." },
     Row { op: "consolidation.elimination_rule.retire", decision: Decision::Always, reason: "Changes consolidation output going forward. RETIRED is final, so re-creating and re-reviewing a new rule is the only ..." },
     Row { op: "consolidation.elimination_rule.review", decision: Decision::Exclude, reason: "A trigger only requires created_by differ from reviewed_by (service.rs:763-764). A model is a different principal fro..." },
@@ -365,6 +366,8 @@ pub static DECISIONS: &[Row] = &[
         decision: Decision::Exclude,
         reason: "enables a tax registration; tax configuration is a person only",
     },
+    Row { op: "tax.registration.save_details", decision: Decision::Exclude, reason: "saves the seller details of a GST registration; tax configuration is a person only" },
+    Row { op: "tax.registration.set_scheme", decision: Decision::Exclude, reason: "moves a registration to or from composition; tax configuration is a person only" },
     Row {
         op: "tax.registration.upgrade",
         decision: Decision::Exclude,

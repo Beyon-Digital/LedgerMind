@@ -8,14 +8,17 @@
 
 use core_lib::db::DbRegistry;
 use core_lib::finance::commands::uow::Execution;
+use core_lib::finance::commercial::documents::gst_facts;
 use core_lib::finance::commercial::documents::types::{
-    DocumentKind, DraftLineSpec, ItcOverrideSpec,
+    DocumentKind, DraftLineSpec, IssueSpec, ItcOverrideSpec,
 };
 use core_lib::finance::commercial::master_data::{
     self as md, classification, CatalogClassifySpec, CatalogItemKind, CatalogItemSpec,
     MasterDataError,
 };
 use core_lib::tax::gst::ItcEligibility;
+use core_lib::tax::gst_details::{self, SaveDetails};
+use core_lib::tax::scheme::{self, CompositionCategory, SetScheme};
 use proptest::prelude::*;
 use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
@@ -679,6 +682,553 @@ pub async fn an_older_pack_decides_no_input_credit(reg: &DbRegistry, t: &Tenant)
 }
 
 // ---------------------------------------------------------------------------
+// GST facts, seller details and units (slice 6)
+// ---------------------------------------------------------------------------
+
+/// How a tax configuration command ended.
+fn configured(
+    result: Result<Execution, core_lib::finance::commands::CommandError>,
+) -> Result<Json, String> {
+    base::ended(result, |e| e.reason().to_string())
+}
+
+fn seller(registration: &str, revision: i32, legal_name: &str) -> SaveDetails {
+    SaveDetails {
+        registration_id: registration.parse().expect("registration"),
+        expected_revision: revision,
+        legal_name: legal_name.into(),
+        trade_name: None,
+        address1: "12 Market Road".into(),
+        address2: None,
+        place: "Mumbai".into(),
+        pincode: "400001".into(),
+        state_code: "27".into(),
+        phone: None,
+        email: None,
+        einvoice_applicable: true,
+    }
+}
+
+async fn save_seller(reg: &DbRegistry, t: &Tenant, input: SaveDetails) -> Result<Json, String> {
+    configured(gst_details::save_details(reg, &t.ctx, &key("details"), input).await)
+}
+
+async fn facts_of(reg: &DbRegistry, t: &Tenant, header: Uuid) -> Option<Json> {
+    let (_conn, tx) = begin(reg, t).await;
+    let facts = gst_facts::read(&tx, &t.ctx.entity_id(), &header)
+        .await
+        .expect("facts");
+    tx.rollback().await.ok();
+    facts
+}
+
+/// A good counted in `EA`, with the unit mapped to a GST code or not.
+async fn stocked_good(reg: &DbRegistry, t: &Tenant, sku: &str, hsn: &str) -> Uuid {
+    let mut spec = item_spec(sku, CatalogItemKind::Good, Some(hsn), Some("gst-18"));
+    spec.uom = Some(
+        core_lib::finance::commercial::master_data::types::UomInput {
+            code: "EA".into(),
+            label: "Each".into(),
+            dimension: core_lib::finance::commercial::master_data::types::UomDimension::Count,
+            base_ratio: None,
+        },
+    );
+    id_of(&upsert(reg, t, spec).await.expect("good"))
+}
+
+async fn set_uqc(
+    reg: &DbRegistry,
+    t: &Tenant,
+    uom: &str,
+    version: i64,
+    code: Option<&str>,
+) -> Result<Json, String> {
+    configured(
+        gst_details::set_uqc(
+            reg,
+            &t.ctx,
+            &key("uqc"),
+            gst_details::SetUqc {
+                uom_code: uom.into(),
+                expected_version: version,
+                gst_uqc: code.map(str::to_string),
+            },
+        )
+        .await,
+    )
+}
+
+/// Property 20: GST facts are frozen. Every document issued under the India
+/// registration has one facts row whose line facts equal each line's HSN/SAC,
+/// unit code and service flag at issue. Editing the item, the unit, the party
+/// and the seller details afterwards changes no issued row, and the database
+/// refuses to update or remove one.
+/// Validates: Requirements 11.2, 11.3.
+pub async fn p20_gst_facts_are_frozen(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    let registration = enable_determining_india(reg, t).await;
+    let c = base::cast(reg, t).await;
+    let good = stocked_good(reg, t, "P20-GOOD", "8471").await;
+    save_seller(reg, t, seller(&registration, 0, "Asha Traders"))
+        .await
+        .expect("details");
+    let (registration, c) = (&registration, &c);
+    check(
+        100,
+        (
+            any::<bool>(),
+            0usize..3,
+            proptest::collection::vec(any::<bool>(), 1..=3),
+            prop::sample::select(vec![None, Some("NOS"), Some("PCS")]),
+            prop::sample::select(vec!["8471", "8517", "847130"]),
+        ),
+        |(bill, party, goods, uqc, hsn)| async move {
+            // The masters as they are when the document issues.
+            let unit = |col: &str| {
+                format!("SELECT {col}::text AS v FROM units_of_measure WHERE uom_code = 'EA'")
+            };
+            let version = count(reg, &t.schema, &unit("row_version")).await;
+            set_uqc(reg, t, "EA", version, uqc).await?;
+            upsert(
+                reg,
+                t,
+                item_spec("P20-GOOD", CatalogItemKind::Good, Some(hsn), Some("gst-18")),
+            )
+            .await?;
+            // The upsert above names no unit, so the line does.
+            let kind = if bill {
+                DocumentKind::Bill
+            } else {
+                DocumentKind::Invoice
+            };
+            let party_id = [c.same_state, c.other_state, c.zone][party];
+            let lines = goods
+                .iter()
+                .map(|is_good| {
+                    let mut line =
+                        base::tline(Some(if *is_good { good } else { c.service_18 }), None);
+                    line.uom_code = is_good.then(|| "EA".to_string());
+                    line
+                })
+                .collect();
+            let (header, version) =
+                base::draft(reg, t, base::tdraft(t, kind, party_id, lines)).await;
+            if facts_of(reg, t, header).await.is_some() {
+                return Err("a draft has facts".to_string());
+            }
+            base::issue(reg, t, header, version, None).await;
+            let facts = facts_of(reg, t, header)
+                .await
+                .ok_or("an issued document has no facts")?;
+            let line_facts = facts["line_facts"].as_array().ok_or("line facts")?;
+            if line_facts.len() != goods.len() {
+                return Err(format!("{} line facts for {goods:?}", line_facts.len()));
+            }
+            for (fact, is_good) in line_facts.iter().zip(&goods) {
+                let want = if *is_good {
+                    (json!(hsn), json!(uqc), json!(false))
+                } else {
+                    (json!("998314"), Json::Null, json!(true))
+                };
+                let got = (
+                    fact["hsn_sac"].clone(),
+                    fact["uqc"].clone(),
+                    fact["is_service"].clone(),
+                );
+                if got != want {
+                    return Err(format!("line fact {got:?}, expected {want:?}"));
+                }
+            }
+            let supply = match (party, bill) {
+                // Zero-rated under an undertaking, or not taxed at all.
+                (2, _) => "SEZWOP",
+                (0, _) => "B2B",
+                _ => "B2C",
+            };
+            // Requirement 5 of the determination spec: a bill's place is home.
+            let place = if bill || party == 0 { "27" } else { "29" };
+            let checks = [
+                ("supply_type", json!(supply)),
+                ("place_of_supply", json!(place)),
+                ("reverse_charge", json!(false)),
+                ("document_title", json!("TAX_INVOICE")),
+                ("seller_gstin", json!(base::HOME_GSTIN)),
+                ("registration_id", json!(registration)),
+                ("einvoice_applicable", json!(true)),
+            ];
+            for (key, want) in checks {
+                if facts[key] != want {
+                    return Err(format!("{key} is {}, expected {want}", facts[key]));
+                }
+            }
+
+            // Whatever is edited now, the row stays as it was.
+            base::exec(
+                reg,
+                &t.schema,
+                &format!(
+                    "UPDATE parties SET display_name = display_name || '.', \
+                            row_version = row_version + 1 WHERE party_id = '{party_id}'; \
+                     UPDATE units_of_measure SET gst_uqc = 'OTH', row_version = row_version + 1 \
+                     WHERE uom_code = 'EA'"
+                ),
+            )
+            .await;
+            if facts_of(reg, t, header).await.as_ref() != Some(&facts) {
+                return Err("an edit reached an issued document".to_string());
+            }
+            Ok(())
+        },
+    );
+
+    for sql in [
+        "UPDATE commercial_document_gst_facts SET reverse_charge = TRUE",
+        "DELETE FROM commercial_document_gst_facts",
+        "UPDATE tax_registration_details SET legal_name = 'x'",
+        "DELETE FROM tax_registration_details",
+    ] {
+        let (_conn, tx) = begin(reg, t).await;
+        assert!(tx.execute_unprepared(sql).await.is_err(), "{sql}");
+        tx.rollback().await.ok();
+    }
+}
+
+/// Requirement 11.1: seller details are whole revisions saved over the one the
+/// person saw, for the state the GSTIN names; units take a code of the closed
+/// list.
+pub async fn seller_details_and_unit_codes_are_checked(reg: &DbRegistry, t: &Tenant) {
+    let registration = enable_determining_india(reg, t).await;
+    let first = save_seller(reg, t, seller(&registration, 0, "Asha Traders"))
+        .await
+        .expect("first");
+    assert_eq!(first["revision"], 1);
+    assert_eq!(
+        save_seller(reg, t, seller(&registration, 0, "Asha Traders LLP")).await,
+        Err(format!("tax_registration_details:{registration}")),
+        "a stale revision is refused"
+    );
+    let mut elsewhere = seller(&registration, 1, "Asha Traders LLP");
+    elsewhere.state_code = "29".into();
+    assert_eq!(
+        save_seller(reg, t, elsewhere).await,
+        Err("state_code_mismatch:27".to_string())
+    );
+    save_seller(reg, t, seller(&registration, 1, "Asha Traders LLP"))
+        .await
+        .expect("second");
+    let (_conn, tx) = begin(reg, t).await;
+    let current = gst_details::current_details(&tx, &registration.parse().expect("registration"))
+        .await
+        .expect("read")
+        .expect("details");
+    tx.rollback().await.ok();
+    assert_eq!(current["revision"], 2);
+    assert_eq!(current["legal_name"], "Asha Traders LLP");
+
+    stocked_good(reg, t, "UNIT-GOOD", "8471").await;
+    assert_eq!(
+        set_uqc(reg, t, "EA", 1, Some("EACH")).await,
+        Err("gst_uqc_unknown".to_string())
+    );
+    assert!(set_uqc(reg, t, "EA", 9, Some("NOS")).await.is_err());
+    let set = set_uqc(reg, t, "EA", 1, Some("NOS")).await.expect("mapped");
+    assert_eq!(set["row_version"], 2);
+    let cleared = set_uqc(reg, t, "EA", 2, None).await.expect("cleared");
+    assert!(cleared["gst_uqc"].is_null());
+}
+
+// ---------------------------------------------------------------------------
+// Composition scheme (slice 7)
+// ---------------------------------------------------------------------------
+
+/// The `n`th day of 2026, from 0, as `YYYY-MM-DD`.
+fn day_of_2026(n: usize) -> String {
+    let mut left = n;
+    for (month, days) in [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        .into_iter()
+        .enumerate()
+    {
+        if left < days {
+            return format!("2026-{:02}-{:02}", month + 1, left + 1);
+        }
+        left -= days;
+    }
+    panic!("day {n} is not in 2026")
+}
+
+async fn set_scheme(
+    reg: &DbRegistry,
+    t: &Tenant,
+    registration: &str,
+    category: Option<CompositionCategory>,
+    from: &str,
+) -> Result<Json, String> {
+    configured(
+        scheme::set_scheme(
+            reg,
+            &t.ctx,
+            &key("scheme"),
+            SetScheme {
+                registration_id: registration.parse().expect("registration"),
+                scheme: match category {
+                    Some(_) => "COMPOSITION".into(),
+                    None => "REGULAR".into(),
+                },
+                composition_category: category,
+                effective_from: from.into(),
+            },
+        )
+        .await,
+    )
+}
+
+/// Draft a one-line document worked out for `on`.
+async fn drafted_on(
+    reg: &DbRegistry,
+    t: &Tenant,
+    kind: DocumentKind,
+    party: Uuid,
+    item: Uuid,
+    on: &str,
+) -> (Uuid, i64) {
+    let mut spec = base::tdraft(t, kind, party, vec![base::tline(Some(item), None)]);
+    spec.tax.tax_date = Some(base::date(on));
+    base::draft(reg, t, spec).await
+}
+
+async fn try_issue_on(
+    reg: &DbRegistry,
+    t: &Tenant,
+    header: Uuid,
+    version: i64,
+    on: &str,
+) -> Result<Json, String> {
+    base::ended(
+        core_lib::finance::commercial::documents::service::issue_document(
+            reg,
+            &t.ctx,
+            &key("issue"),
+            IssueSpec {
+                header_id: header,
+                expected_version: version,
+                series_id: None,
+                book_id: Some(t.book_id),
+                accounting_date: base::date(on),
+                issue_date: None,
+                approval_id: None,
+                rate_version_id: None,
+            },
+        )
+        .await,
+        |e| e.reason().to_string(),
+    )
+}
+
+/// Property 11: Composition holds on every date. Day after day the scheme
+/// changes or stays: a sale is issued under the scheme of its own day (a bill
+/// of supply with no tax under composition), an inter-state sale under
+/// composition is refused, a purchase under composition claims nothing, and a
+/// change dated on or before the last issued document is refused.
+/// Validates: Requirements 6.1, 6.2, 6.3.
+pub async fn p11_composition_holds_on_every_date(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    let registration = enable_determining_india(reg, t).await;
+    let c = base::cast(reg, t).await;
+    let state = std::sync::Mutex::new((0usize, None::<CompositionCategory>));
+    let (registration, c, state) = (&registration, &c, &state);
+    let change = prop_oneof![
+        Just(None),
+        Just(Some(None)),
+        prop::sample::select(CompositionCategory::ALL.to_vec()).prop_map(|c| Some(Some(c))),
+    ];
+    check(
+        100,
+        (change, any::<bool>()),
+        |(change, inter_state)| async move {
+            // The day before this one is where the last case issued.
+            let (last, mut scheme) = *state.lock().expect("state");
+            let today = last + 1;
+            let on = day_of_2026(today);
+            if let Some(next) = change {
+                if last > 0 {
+                    let late = set_scheme(reg, t, registration, next, &day_of_2026(last)).await;
+                    if late != Err("scheme_backdated".to_string()) {
+                        return Err(format!("a change reached back over a document: {late:?}"));
+                    }
+                }
+                set_scheme(reg, t, registration, next, &on).await?;
+                scheme = next;
+            }
+            *state.lock().expect("state") = (today, scheme);
+
+            let party = if inter_state {
+                c.other_state
+            } else {
+                c.same_state
+            };
+            let (sale, version) =
+                drafted_on(reg, t, DocumentKind::Invoice, party, c.service_18, &on).await;
+            let issued = try_issue_on(reg, t, sale, version, &on).await;
+            if scheme.is_some() && inter_state {
+                if issued != Err("composition_inter_state".to_string()) {
+                    return Err(format!("an inter-state sale under composition: {issued:?}"));
+                }
+            } else {
+                issued?;
+                let tax = base::header_journal(reg, t, sale, "tax_total").await;
+                let title = facts_of(reg, t, sale).await.ok_or("facts")?["document_title"].clone();
+                let want = match scheme {
+                    Some(_) => ("0.0000", "BILL_OF_SUPPLY"),
+                    None => ("180.0000", "TAX_INVOICE"),
+                };
+                if (tax.as_str(), title.as_str().unwrap_or_default()) != want {
+                    return Err(format!("{on} {scheme:?}: tax {tax}, title {title}"));
+                }
+            }
+
+            let (bill, version) =
+                drafted_on(reg, t, DocumentKind::Bill, party, c.service_18, &on).await;
+            try_issue_on(reg, t, bill, version, &on).await?;
+            let want = if scheme.is_some() {
+                "INELIGIBLE"
+            } else {
+                "ELIGIBLE"
+            };
+            let rows = credit_rows(reg, t, bill).await;
+            if rows.is_empty() || rows.iter().any(|r| !r.contains(&format!(" {want} "))) {
+                return Err(format!("{on} {scheme:?}: {rows:?}"));
+            }
+            Ok(())
+        },
+    );
+
+    // The documents issued under composition are the quarter's turnover, and
+    // the read adds them up exactly.
+    let (_conn, tx) = begin(reg, t).await;
+    let entity = t.ctx.entity_id();
+    let id: Uuid = registration.parse().expect("registration");
+    let owed = scheme::quarter_liability(&tx, &entity, &id, "2026-Q1")
+        .await
+        .expect("liability");
+    tx.rollback().await.ok();
+    let documents = count(
+        reg,
+        &t.schema,
+        "SELECT COUNT(*)::text AS v FROM commercial_headers_v2 h \
+         JOIN commercial_document_gst_facts f ON f.header_id = h.header_id \
+         WHERE f.document_title = 'BILL_OF_SUPPLY' AND h.accounting_date <= '2026-03-31'",
+    )
+    .await;
+    assert_eq!(owed["documents"], json!(documents));
+    let turnover: Decimal = owed["categories"]
+        .as_array()
+        .expect("categories")
+        .iter()
+        .map(|c| {
+            c["turnover"]
+                .as_str()
+                .expect("turnover")
+                .parse::<Decimal>()
+                .expect("money")
+        })
+        .sum();
+    assert_eq!(turnover, Decimal::from(1000 * documents));
+}
+
+/// Requirement 6.1 under concurrency: a scheme change and an issue dated on its
+/// first day run at once. Whichever commits first, no tax is charged by a
+/// document the new scheme covers: either the change is refused because the
+/// document exists, or the issue is refused because its code no longer applies.
+pub async fn a_scheme_change_and_an_issue_never_both_win(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    let registration = enable_determining_india(reg, t).await;
+    let c = base::cast(reg, t).await;
+    let mut changed = 0;
+    for n in 0..12 {
+        let on = day_of_2026(10 + n * 2);
+        let (sale, version) = drafted_on(
+            reg,
+            t,
+            DocumentKind::Invoice,
+            c.same_state,
+            c.service_18,
+            &on,
+        )
+        .await;
+        let (scheme, issued) = tokio::join!(
+            set_scheme(
+                reg,
+                t,
+                &registration,
+                Some(CompositionCategory::Trader),
+                &on
+            ),
+            try_issue_on(reg, t, sale, version, &on),
+        );
+        match (&scheme, &issued) {
+            (Ok(_), Err(why)) => {
+                assert!(why.starts_with("tax_determination_changed"), "{why}");
+                changed += 1;
+                set_scheme(reg, t, &registration, None, &day_of_2026(11 + n * 2))
+                    .await
+                    .expect("back to regular");
+            }
+            (Err(why), Ok(_)) => assert_eq!(why, "scheme_backdated"),
+            other => panic!("both or neither won: {other:?}"),
+        }
+    }
+    eprintln!("the scheme change won {changed} of 12 races");
+}
+
+/// The refusals of requirement 6.1 that no property generates.
+pub async fn composition_needs_the_depth_pack_and_its_category(reg: &DbRegistry, t: &Tenant) {
+    let older = base::enable_on_previous_revision(
+        reg,
+        t,
+        &base::india_before_depth(),
+        "IN",
+        base::HOME_GSTIN,
+    )
+    .await;
+    assert_eq!(
+        set_scheme(
+            reg,
+            t,
+            &older,
+            Some(CompositionCategory::Trader),
+            "2026-06-01"
+        )
+        .await,
+        Err("scheme_requires_pack_upgrade".to_string())
+    );
+    for (scheme, category, reason) in [
+        ("COMPOSITION", None, "composition_category_required"),
+        (
+            "REGULAR",
+            Some(CompositionCategory::Trader),
+            "composition_category_not_expected",
+        ),
+        ("NONE", None, "scheme_unknown"),
+    ] {
+        let refused = configured(
+            scheme::set_scheme(
+                reg,
+                &t.ctx,
+                &key("scheme"),
+                SetScheme {
+                    registration_id: older.parse().expect("registration"),
+                    scheme: scheme.into(),
+                    composition_category: category,
+                    effective_from: "2026-06-01".into(),
+                },
+            )
+            .await,
+        );
+        assert_eq!(refused, Err(reason.to_string()));
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Tenant isolation, one table for the whole spec
 // ---------------------------------------------------------------------------
 
@@ -688,8 +1238,27 @@ pub async fn an_older_pack_decides_no_input_credit(reg: &DbRegistry, t: &Tenant)
 /// A holds exactly what it held.
 /// Validates: Requirements 14.4.
 pub async fn p24_tenant_isolation(reg: &DbRegistry, a: &Tenant, b: &Tenant) {
-    enable_determining_india(reg, a).await;
+    base::activate_canonical_lane(reg, a).await;
+    let a_registration = enable_determining_india(reg, a).await;
     enable_determining_india(reg, b).await;
+    save_seller(reg, a, seller(&a_registration, 0, "Tenant A"))
+        .await
+        .expect("details");
+    let c = base::cast(reg, a).await;
+    let (a_bill, version) = base::draft(
+        reg,
+        a,
+        base::tdraft(
+            a,
+            DocumentKind::Bill,
+            c.same_state,
+            vec![base::tline(Some(c.service_18), None)],
+        ),
+    )
+    .await;
+    base::issue(reg, a, a_bill, version, None).await;
+    assert!(facts_of(reg, a, a_bill).await.is_some());
+    let a_registration = &a_registration;
     let fingerprint = || async move {
         scalar(
             reg,
@@ -697,7 +1266,13 @@ pub async fn p24_tenant_isolation(reg: &DbRegistry, a: &Tenant, b: &Tenant) {
             "SELECT md5(COALESCE((SELECT string_agg(i::text, '|' ORDER BY i.sku) \
                                   FROM catalog_items i), '') || \
                         COALESCE((SELECT string_agg(c::text, '|' ORDER BY c.classification_id) \
-                                  FROM catalog_item_classifications c), '')) AS v",
+                                  FROM catalog_item_classifications c), '') || \
+                        COALESCE((SELECT string_agg(d::text, '|' ORDER BY d.detail_id) \
+                                  FROM tax_registration_details d), '') || \
+                        COALESCE((SELECT string_agg(s::text, '|' ORDER BY s.event_id) \
+                                  FROM tax_registration_schemes s), '') || \
+                        COALESCE((SELECT string_agg(f::text, '|' ORDER BY f.header_id) \
+                                  FROM commercial_document_gst_facts f), '')) AS v",
         )
         .await
     };
@@ -714,6 +1289,16 @@ pub async fn p24_tenant_isolation(reg: &DbRegistry, a: &Tenant, b: &Tenant) {
         }
         if !history(reg, b, item).await.is_empty() {
             return Err(format!("tenant B read the history of {item}"));
+        }
+        // Slices 6 and 7: A's registration, its details, scheme and facts.
+        let absent = Err(format!("tax_registration:{a_registration}"));
+        let details = save_seller(reg, b, seller(a_registration, 0, "Tenant B")).await;
+        let scheme = set_scheme(reg, b, a_registration, None, "2026-07-01").await;
+        if details != absent || scheme != absent {
+            return Err(format!("tenant B configured A: {details:?} {scheme:?}"));
+        }
+        if facts_of(reg, b, a_bill).await.is_some() {
+            return Err("tenant B read the facts of a document of A".to_string());
         }
         if fingerprint().await != before {
             return Err("tenant A changed".to_string());

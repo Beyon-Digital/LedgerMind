@@ -224,3 +224,16 @@ Nothing in this entry has been compiled or run: Rust runs on GitHub CI only. The
 - **Consequence to know**: every bundled rule names an HSN/SAC prefix, so under the depth pack a purchase line with no item, or an item with no code, is `UNREVIEWED` and its tax becomes cost (requirement 5.2). That includes quick expenses and expense claims, whose lines name no item.
 - **Tests**: Property 9 (`tax/itc.rs`), Property 10 (`reach/tools/mod.rs`), DB cases `tax_that_is_not_a_credit_becomes_cost` and `an_older_pack_decides_no_input_credit` (`cargo test --test india_tax_depth_db credit`).
 - **Open**: 5.5 (web).
+
+### 2026-12-25: slices 6 and 7, GST facts and composition, server part (6.1 to 6.4, 6.6, 7.1 to 7.4, 7.6), written, awaiting CI
+
+- **Migrations** `m20261225_000438_gst_document_facts` and `m20261225_000439_tax_registration_schemes`. `place_of_supply` may be null: a code chosen by hand on a line with no known place states none, and it is not guessed.
+- **Facts** (`documents/gst_facts.rs`) are written for every posting document one of whose lines was taxed, or determined not taxable, under an India GST registration, so a bill from a composition supplier has them too. `supply_type` is judged from the workspace's records on both sides; a purchase from abroad reads `EXPWOP`, because the closed list has no import. `DEXP` is never produced: nothing in the party record says a supply is a deemed export.
+- **Seller details** (`tax/gst_details.rs`) are saved over the revision the person saw (`expected_revision`). The bundled unit code list holds the 45 codes; the owner should check it against the portal's list.
+- **Deviation from 6.3**: a unit's GST code is set only by `commercial.uom.set_gst_uqc`, not when the unit is created. One writer is enough and no existing caller changes.
+- **Scheme** (`tax/scheme.rs`): only documents still `ISSUED` stop a back-dated change, so a person who chose the wrong scheme can void, change it and issue again. An export under composition is refused as `composition_inter_state`. A credit note under composition for a sale made under the regular scheme is refused (`composition_tax_charged`), as requirement 6.2 says for any outward line; the owner may want that case eased.
+- **Input credit** under composition ignores rules, originals and overrides; an override there refuses the issue (`itc_override_under_composition:<n>`).
+- **Liability**: a quarter is a calendar quarter (`2026-Q2` is April to June). Each document counts at the rate of its own date. Turnover in another currency is counted in `foreign_currency_documents`, never converted.
+- **Reads**: `tax/document-facts`, `tax/registration-details`, `tax/registration-scheme`, `tax/composition-liability`, `tax/units`.
+- **Tests**: unit tests in the three modules, Property 12 in `tax/scheme.rs`; Properties 11 and 20, the concurrent race and the refusals in `india_tax_depth_cases.rs`; Property 24 extended. The race uses `tokio::join!`, not the harness barriers, so it also runs outside the container suite.
+- **Open**: 6.5 and 7.5 (web).

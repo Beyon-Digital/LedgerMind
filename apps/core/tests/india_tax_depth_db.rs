@@ -138,6 +138,11 @@ db_case!(classification_refuses_what_it_cannot_stand_behind);
 db_case!(unclassified_items_and_history_read_back);
 db_case!(tax_that_is_not_a_credit_becomes_cost);
 db_case!(an_older_pack_decides_no_input_credit);
+db_case!(p20_gst_facts_are_frozen);
+db_case!(seller_details_and_unit_codes_are_checked);
+db_case!(p11_composition_holds_on_every_date);
+db_case!(a_scheme_change_and_an_issue_never_both_win);
+db_case!(composition_needs_the_depth_pack_and_its_category);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p24_tenant_isolation() {

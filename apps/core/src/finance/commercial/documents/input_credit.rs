@@ -20,12 +20,18 @@ use uuid::Uuid;
 use crate::finance::commands::uow;
 use crate::tax::gst::ItcEligibility;
 use crate::tax::itc::{self, ItcFacts, ItcResult};
+use crate::tax::scheme::{scheme_on, Scheme};
 
-use super::draft_tax::{ensure_stated_by_person, load_document_facts, stated_reason, Engine};
+use super::draft_tax::{
+    ensure_stated_by_person, load_document_facts, stated_reason, Engine, HeaderTax,
+};
 use super::error::DocumentError;
 use super::rowutil as ru;
 use super::stamp::LineTaxStamp;
 use super::types::*;
+
+/// Why a composition taxpayer claims nothing.
+const COMPOSITION_REASON: &str = "composition_taxpayer";
 
 /// The answer for one purchase line, the same for all its tax components.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +64,18 @@ impl From<ItcResult> for LineCredit {
 }
 
 impl LineCredit {
+    fn under_composition() -> Self {
+        LineCredit {
+            outcome: ItcEligibility::Ineligible,
+            blocked: false,
+            rule_key: None,
+            reason: Some(COMPOSITION_REASON.into()),
+            unevaluated: vec![],
+            overridden: false,
+            override_reason: None,
+        }
+    }
+
     /// Only tax known to be eligible is a credit; tax nobody could review is
     /// not (requirement 5.3).
     pub fn creditable(&self) -> bool {
@@ -219,18 +237,30 @@ fn outcome_of(token: &str) -> Result<ItcEligibility, DocumentError> {
 /// line in order. A line has none when the document is not a purchase, when it
 /// has no tax code of a registration, or when the registration's pinned pack
 /// lists no input-credit rules: it then posts as it did before this phase.
-/// `stamps` is parallel to `lines`.
+/// `stamps` is parallel to `lines`. Under the composition scheme nothing is a
+/// credit, whatever the rules, the original or a person says (requirement 6.3).
 pub async fn for_document(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
     header: &DocumentHeader,
     lines: &[DocumentLine],
     stamps: &[LineTaxStamp],
+    scheme: Scheme,
 ) -> Result<Vec<Option<LineCredit>>, DocumentError> {
     debug_assert_eq!(lines.len(), stamps.len());
     let purchase = header.kind.posts() && header.kind.side() == DocumentSide::Payable;
     if !purchase || stamps.iter().all(|s| s.registration_id.is_none()) {
         return Ok(vec![None; lines.len()]);
+    }
+    if scheme.is_composition() {
+        return Ok(lines
+            .iter()
+            .zip(stamps)
+            .map(|(line, stamp)| {
+                let taxed = line.tax_code.is_some() && stamp.registration_id.is_some();
+                taxed.then(LineCredit::under_composition)
+            })
+            .collect());
     }
     let resolver = Engine::load_resolver(tx, *entity_id).await?;
     let party = load_document_facts(tx, entity_id, header.party_id, &[])
@@ -274,6 +304,15 @@ pub fn refuse_unusable_overrides(
     credits: &[Option<LineCredit>],
 ) -> Result<(), DocumentError> {
     for (line, credit) in lines.iter().zip(credits) {
+        let composition = credit
+            .as_ref()
+            .is_some_and(|c| c.reason.as_deref() == Some(COMPOSITION_REASON));
+        if composition && stored_override(line).is_some() {
+            return Err(DocumentError::forbidden(format!(
+                "itc_override_under_composition:{}",
+                line.ordinal
+            )));
+        }
         if credit.is_none() && line.tax_code.is_some() && stored_override(line).is_some() {
             return Err(DocumentError::forbidden(format!(
                 "itc_override_requires_pack_upgrade:{}",
@@ -307,7 +346,12 @@ pub async fn preview(
             line.catalog_item_id.and_then(|id| items.get(&id)),
         ));
     }
-    for_document(tx, entity_id, header, lines, &stamps).await
+    let (date, _) = HeaderTax::from_detail(&header.detail).tax_date();
+    let scheme = match super::gst_facts::registration_of(lines, &stamps) {
+        Some(registration) => scheme_on(tx, &registration.to_string(), &date).await?,
+        None => Scheme::Regular,
+    };
+    for_document(tx, entity_id, header, lines, &stamps, scheme).await
 }
 
 /// Note the overrides an issue froze, with the rule each replaced.

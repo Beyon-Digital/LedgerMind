@@ -515,6 +515,9 @@ pub struct LineFacts<'a> {
     /// `india-tax-depth`). It replaces the pack rules' answer, and only for a
     /// version that lists such rules.
     pub reverse_charge: Option<bool>,
+    /// The scheme the workspace is taxed under on the date, as a supplier:
+    /// `regular` or `composition`. Read on sales only.
+    pub home_scheme: &'a str,
     /// The date determination runs for, `YYYY-MM-DD` (requirement 1.8).
     pub tax_date: &'a str,
 }
@@ -593,9 +596,8 @@ pub fn determine(resolver: &Resolver, facts: &LineFacts<'_>) -> Result<Determina
     );
     // A version that lists reverse-charge rules says whether the supply is on
     // reverse charge (requirement 4.7 of `india-tax-depth`), and its outward
-    // codes are limited by the workspace's scheme: every workspace is
-    // regular, because no registration can record another yet. A version
-    // that lists none is asked neither, so it resolves as it always did.
+    // codes are limited by the workspace's scheme on the date. A version that
+    // lists none is asked neither, so it resolves as it always did.
     let depth = resolver
         .descriptor_for(&registration.id)
         .is_some_and(|d| d.declared_rcm_rules().is_some());
@@ -616,7 +618,7 @@ pub fn determine(resolver: &Resolver, facts: &LineFacts<'_>) -> Result<Determina
     });
     let reverse_charge = stated.or(by_rule);
     let home_scheme =
-        (depth && facts.direction == TaxDirection::Output).then(|| "regular".to_string());
+        (depth && facts.direction == TaxDirection::Output).then(|| facts.home_scheme.to_string());
     let request = ResolveRequest {
         registration_id: None,
         jurisdiction: None,
@@ -1053,6 +1055,7 @@ mod tests {
                 item,
                 place_override,
                 reverse_charge: None,
+                home_scheme: "regular",
                 tax_date,
             },
         )

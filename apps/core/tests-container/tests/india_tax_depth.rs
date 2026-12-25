@@ -60,6 +60,14 @@ container_case!(
 );
 container_case!(tax_that_is_not_a_credit_becomes_cost, "taxdepth-itc");
 container_case!(an_older_pack_decides_no_input_credit, "taxdepth-itc-old");
+container_case!(p20_gst_facts_are_frozen, "taxdepth-p20");
+container_case!(seller_details_and_unit_codes_are_checked, "taxdepth-seller");
+container_case!(p11_composition_holds_on_every_date, "taxdepth-p11");
+container_case!(a_scheme_change_and_an_issue_never_both_win, "taxdepth-race");
+container_case!(
+    composition_needs_the_depth_pack_and_its_category,
+    "taxdepth-scheme-no"
+);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p24_tenant_isolation() {

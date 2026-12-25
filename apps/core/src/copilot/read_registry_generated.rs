@@ -7151,12 +7151,15 @@ mod tax {
     use super::prelude::*;
     use crate::api::v2::wire::{self, ApiErr};
     use crate::finance::authorization::ResolvedExecutionContext;
+    use crate::finance::commercial::documents;
     use crate::finance::commercial::master_data::classification;
     use crate::finance::commercial::master_data::types::CatalogItemKind;
     use crate::tax::commands::{self as reg_cmd, RegistrationRef};
+    use crate::tax::gst_details;
     use crate::tax::hsn;
     use crate::tax::profile::{self, service, EntityKind, SaveTaxProfile};
     use crate::tax::registrations::{self, EnableRequest, ResolveRequest};
+    use crate::tax::scheme;
     use crate::tax::{tax_report_tx, TaxReportFilters};
     use crate::AppState;
     use serde_json::{json, Map, Value};
@@ -7386,6 +7389,68 @@ mod tax {
         reg_cmd::require_read(r.ctx)?;
         let item = r.q_uuid_req("catalog_item_id")?;
         Ok(classification::history(tx, r.ctx.entity_id(), item).await?)
+    }
+    // tax.document-facts
+    pub(super) async fn read_tax_document_facts<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let header_id = r.q_uuid_req("header_id")?;
+        let entity_id = r.ctx.entity_id();
+        let header = documents::rows::get_header(tx, &entity_id, &header_id)
+            .await?
+            .ok_or_else(|| documents::DocumentError::not_found("document", header_id))?;
+        let facts = documents::gst_facts::read(tx, &entity_id, &header_id).await?;
+        let absent = match (&facts, header.status) {
+            (Some(_), _) => None,
+            (None, documents::DocumentStatus::Draft) => Some("not_issued"),
+            (None, _) => Some("issued_without_gst_facts"),
+        };
+        Ok(json!({
+            "header_id": header_id.to_string(),
+            "facts": facts,
+            "absent_reason": absent,
+        }))
+    }
+    // tax.registration-details
+    pub(super) async fn read_tax_registration_details<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let registration = r.q_uuid_req("registration_id")?;
+        let details = gst_details::current_details(tx, &registration).await?;
+        Ok(json!({"details": details, "can_configure": can_configure(r.ctx)}))
+    }
+    // tax.registration-scheme
+    pub(super) async fn read_tax_registration_scheme<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let registration = r.q_uuid_req("registration_id")?;
+        let as_of = r.q_date_req("as_of")?.to_db_string();
+        Ok(scheme::history(tx, &registration, &as_of).await?)
+    }
+    // tax.composition-liability
+    pub(super) async fn read_tax_composition_liability<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let registration = r.q_uuid_req("registration_id")?;
+        let quarter = r.q_string_req("quarter")?;
+        let entity_id = r.ctx.entity_id();
+        Ok(scheme::quarter_liability(tx, &entity_id, &registration, &quarter).await?)
+    }
+    // tax.units
+    pub(super) async fn read_tax_units<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        Ok(gst_details::units(tx, &r.ctx.entity_id()).await?)
     }
 }
 
@@ -11257,6 +11322,29 @@ pub static READS: &[ReadSpec] = &[
         ],
     },
     ReadSpec {
+        name: "tax.composition-liability",
+        params: &[
+            ReadParam {
+                name: "registration_id",
+                kind: "uuid",
+                required: true,
+            },
+            ReadParam {
+                name: "quarter",
+                kind: "string",
+                required: true,
+            },
+        ],
+    },
+    ReadSpec {
+        name: "tax.document-facts",
+        params: &[ReadParam {
+            name: "header_id",
+            kind: "uuid",
+            required: true,
+        }],
+    },
+    ReadSpec {
         name: "tax.gst-draft",
         params: &[
             ReadParam {
@@ -11340,6 +11428,29 @@ pub static READS: &[ReadSpec] = &[
             kind: "int",
             required: false,
         }],
+    },
+    ReadSpec {
+        name: "tax.registration-details",
+        params: &[ReadParam {
+            name: "registration_id",
+            kind: "uuid",
+            required: true,
+        }],
+    },
+    ReadSpec {
+        name: "tax.registration-scheme",
+        params: &[
+            ReadParam {
+                name: "registration_id",
+                kind: "uuid",
+                required: true,
+            },
+            ReadParam {
+                name: "as_of",
+                kind: "date",
+                required: true,
+            },
+        ],
     },
     ReadSpec {
         name: "tax.registrations",
@@ -11436,6 +11547,10 @@ pub static READS: &[ReadSpec] = &[
             kind: "int",
             required: false,
         }],
+    },
+    ReadSpec {
+        name: "tax.units",
+        params: &[],
     },
     ReadSpec {
         name: "temporal.account_activity",
@@ -12772,16 +12887,21 @@ pub static TX_READS: &[&str] = &[
     "setup.opening",
     "setup.starter_chart",
     "tax.catalog",
+    "tax.composition-liability",
+    "tax.document-facts",
     "tax.gst-draft",
     "tax.hsn-search",
     "tax.item-classifications",
     "tax.packs",
     "tax.preview",
     "tax.profile",
+    "tax.registration-details",
+    "tax.registration-scheme",
     "tax.registrations",
     "tax.report",
     "tax.resolve",
     "tax.unclassified-items",
+    "tax.units",
     "treasury.get_assumption",
     "treasury.get_forecast_run",
     "treasury.list_forecast_lines",
@@ -14285,6 +14405,14 @@ pub fn in_tx<'c>(
                 .map(into_value)
         }),
         "tax.catalog" => boxed(async move { tax::read_tax_catalog(r, tx).await.map(into_value) }),
+        "tax.composition-liability" => boxed(async move {
+            tax::read_tax_composition_liability(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "tax.document-facts" => {
+            boxed(async move { tax::read_tax_document_facts(r, tx).await.map(into_value) })
+        }
         "tax.gst-draft" => {
             boxed(async move { tax::read_tax_gst_draft(r, tx).await.map(into_value) })
         }
@@ -14299,6 +14427,16 @@ pub fn in_tx<'c>(
         "tax.packs" => boxed(async move { tax::read_tax_packs(r, tx).await.map(into_value) }),
         "tax.preview" => boxed(async move { tax::read_tax_preview(r, tx).await.map(into_value) }),
         "tax.profile" => boxed(async move { tax::read_tax_profile(r, tx).await.map(into_value) }),
+        "tax.registration-details" => boxed(async move {
+            tax::read_tax_registration_details(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "tax.registration-scheme" => boxed(async move {
+            tax::read_tax_registration_scheme(r, tx)
+                .await
+                .map(into_value)
+        }),
         "tax.registrations" => {
             boxed(async move { tax::read_tax_registrations(r, tx).await.map(into_value) })
         }
@@ -14309,6 +14447,7 @@ pub fn in_tx<'c>(
                 .await
                 .map(into_value)
         }),
+        "tax.units" => boxed(async move { tax::read_tax_units(r, tx).await.map(into_value) }),
         "treasury.get_assumption" => boxed(async move {
             treasury::read_treasury_get_assumption(r, tx)
                 .await
