@@ -6884,6 +6884,31 @@ LIMIT 5
         .await?;
         Ok(json!({ "items": items }))
     }
+    // reporting.cash_flow
+    pub(super) async fn read_reporting_cash_flow<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, &[cap::REPORT_EXPORT])?;
+        let day = |field: &str| {
+            r.q_date(field)?
+                .map(|d| d.naive())
+                .ok_or_else(|| ApiErr::invalid_field(field, "required"))
+        };
+        let period = crate::finance::reporting::cash_flow::Period {
+            start: day("start")?,
+            end: day("end")?,
+        };
+        Ok(crate::finance::reporting::cash_flow::read(tx, r.entity(), period).await?)
+    }
+    // reporting.list_cash_classes
+    pub(super) async fn read_reporting_list_cash_classes<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, &[cap::REPORT_EXPORT])?;
+        Ok(crate::finance::reporting::cash_flow::list_classes(tx, r.entity()).await?)
+    }
     // reporting.cash_flow_monthly
     pub(super) async fn read_reporting_cash_flow_monthly<'c>(
         r: &'c ReadCtx<'c>,
@@ -11026,6 +11051,10 @@ pub static READS: &[ReadSpec] = &[
         }],
     },
     ReadSpec {
+        name: "reporting.cash_flow",
+        params: &[],
+    },
+    ReadSpec {
         name: "reporting.cash_flow_monthly",
         params: &[ReadParam {
             name: "months",
@@ -11079,6 +11108,10 @@ pub static READS: &[ReadSpec] = &[
             kind: "int",
             required: false,
         }],
+    },
+    ReadSpec {
+        name: "reporting.list_cash_classes",
+        params: &[],
     },
     ReadSpec {
         name: "reporting.money_snapshot",
@@ -12917,9 +12950,11 @@ pub static TX_READS: &[&str] = &[
     "reconciliation.match_events",
     "reconciliation.match_left_lines",
     "reconciliation.session_matches",
+    "reporting.cash_flow",
     "reporting.cash_flow_monthly",
     "reporting.coming_up",
     "reporting.income_statement_monthly",
+    "reporting.list_cash_classes",
     "revenue.current_version",
     "revenue.get_contract",
     "revenue.get_version",
@@ -14371,6 +14406,11 @@ pub fn in_tx<'c>(
                 .await
                 .map(into_value)
         }),
+        "reporting.cash_flow" => boxed(async move {
+            suite_reads::read_reporting_cash_flow(r, tx)
+                .await
+                .map(into_value)
+        }),
         "reporting.cash_flow_monthly" => boxed(async move {
             suite_reads::read_reporting_cash_flow_monthly(r, tx)
                 .await
@@ -14383,6 +14423,11 @@ pub fn in_tx<'c>(
         }),
         "reporting.income_statement_monthly" => boxed(async move {
             suite_reads::read_reporting_income_statement_monthly(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "reporting.list_cash_classes" => boxed(async move {
+            suite_reads::read_reporting_list_cash_classes(r, tx)
                 .await
                 .map(into_value)
         }),

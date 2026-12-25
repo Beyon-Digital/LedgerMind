@@ -12,6 +12,7 @@ pub mod members;
 pub mod onboarding;
 pub mod payment_runs;
 pub mod reads;
+pub mod reporting;
 pub mod sorting;
 
 use axum::body::Bytes;
@@ -62,6 +63,7 @@ pub static OPS: &[&str] = &[
     crate::finance::payment_runs::OP_DOWNLOAD,
     crate::finance::payment_runs::OP_MARK_RETURNED,
     crate::finance::payment_runs::OP_STORE_DETAILS,
+    crate::finance::reporting::cash_flow::OP_CLASSIFY,
 ];
 /// Worker operations: on no route, listed so a person can see they exist.
 pub static INTERNAL: &[&str] = &[crate::finance::documents_out::dunning::OP_RUN];
@@ -400,6 +402,7 @@ pub fn router() -> Router<AppState> {
         .merge(onboarding::router())
         .merge(documents_out::router())
         .merge(payment_runs::router())
+        .merge(reporting::router())
         .route(
             "/api/v2/finance/commands/commercial.bank_detail.store",
             post(store_bank_detail),

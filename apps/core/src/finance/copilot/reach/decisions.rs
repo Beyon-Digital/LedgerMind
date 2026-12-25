@@ -333,6 +333,7 @@ pub static DECISIONS: &[Row] = &[
     Row { op: "recon.match.reverse", decision: Decision::Always, reason: "It is a compensating command that posts reversal journals and re-opens AR/AP items. It only works while the session i..." },
     Row { op: "recon.session.close", decision: Decision::Always, reason: "Terminal: every other recon command demands an OPEN session (sessions.rs:22-37), so after close no reverse, ignore or..." },
     Row { op: "recon.session.open", decision: Decision::Always, reason: "It asserts statement balances, and they gate close. A wrong figure leaves the session stuck OPEN, and the account hol..." },
+    Row { op: "reporting.cash_flow.classify", decision: Decision::Always, reason: "Changes how every cash-flow statement reads; a person places the account." },
     Row { op: "revenue.billing.execute", decision: Decision::Always, reason: "Posts a journal from a pre-scheduled row (amount not chosen by the caller, idempotent per event, not before schedule ..." },
     Row { op: "revenue.contract.activate", decision: Decision::Always, reason: "The go-live switch for automated posting (schedule scan and the worker then post journals). Needs policy:manage becau..." },
     Row { op: "revenue.contract.cancel", decision: Decision::Always, reason: "Terminal (CANCELLED), and bounded to zero position so it posts nothing, but it discards the schedule and cannot be re..." },

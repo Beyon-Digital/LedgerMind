@@ -989,6 +989,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ("recon.match.reverse", p(&["payment:reconcile"], false, &[])),
     ("recon.session.close", p(&["bank:match"], false, &[])),
     ("recon.session.open", p(&["bank:match"], false, &[])),
+    (
+        "reporting.cash_flow.classify",
+        p(&["period:close"], false, &["CASH_CLASS"]),
+    ),
     ("revenue.billing.execute", p(&["invoice:issue"], false, &[])),
     (
         "revenue.contract.activate",

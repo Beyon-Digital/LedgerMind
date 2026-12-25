@@ -271,6 +271,16 @@ pub static READS: &[(&str, &str, &str)] = &[
     ),
     (
         "reporting",
+        "cash_flow",
+        "/api/v2/finance/reads/reporting/cash_flow",
+    ),
+    (
+        "reporting",
+        "list_cash_classes",
+        "/api/v2/finance/reads/reporting/list_cash_classes",
+    ),
+    (
+        "reporting",
         "cash_flow_monthly",
         "/api/v2/finance/reads/reporting/cash_flow_monthly",
     ),
@@ -3838,6 +3848,47 @@ fn months_param(raw: Option<i64>) -> Result<i64, ApiErr> {
     }
 }
 
+/// `reporting/cash_flow?start&end` — the cash-flow statement of the entity's
+/// primary book, by the indirect method.
+async fn cash_flow(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, &[cap::REPORT_EXPORT])?;
+            let day = |field: &str| {
+                r.q_date(field)?
+                    .map(|d| d.naive())
+                    .ok_or_else(|| ApiErr::invalid_field(field, "required"))
+            };
+            let period = crate::finance::reporting::cash_flow::Period {
+                start: day("start")?,
+                end: day("end")?,
+            };
+            Ok(crate::finance::reporting::cash_flow::read(tx, r.entity(), period).await?)
+        })
+    })
+    .await
+}
+
+/// `reporting/list_cash_classes` — each balance-sheet account with the part of
+/// the cash-flow statement it belongs to, and why.
+async fn list_cash_classes(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, &[cap::REPORT_EXPORT])?;
+            Ok(crate::finance::reporting::cash_flow::list_classes(tx, r.entity()).await?)
+        })
+    })
+    .await
+}
+
 /// `reporting/cash_flow_monthly`.
 async fn cash_flow_monthly(
     State(state): State<AppState>,
@@ -4089,6 +4140,11 @@ pub fn all_queries() -> Vec<(String, String, String)> {
             crate::finance::payment_runs::store::RUNS_ORDER,
         ),
         (
+            "cash_flow_accounts",
+            crate::finance::reporting::cash_flow::ACCOUNTS.to_string(),
+            "account_number, account_id",
+        ),
+        (
             "list_waiting",
             crate::finance::payment_runs::store::WAITING.to_string(),
             crate::finance::payment_runs::store::WAITING_ORDER,
@@ -4317,6 +4373,11 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/reads/commercial/status_totals",
             get(status_totals),
+        )
+        .route("/api/v2/finance/reads/reporting/cash_flow", get(cash_flow))
+        .route(
+            "/api/v2/finance/reads/reporting/list_cash_classes",
+            get(list_cash_classes),
         )
         .route(
             "/api/v2/finance/reads/reporting/cash_flow_monthly",
