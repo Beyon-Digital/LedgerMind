@@ -58,6 +58,8 @@ export default defineConfig({
       forks: { execArgv: Number(process.versions.node.split(".")[0]) >= 25 ? ["--no-experimental-webstorage"] : [] },
     },
     globals: true,
+    // Room for more than one patient wait (vitest.setup.ts).
+    testTimeout: 20_000,
     setupFiles: ["./vitest.setup.ts"],
     // HC11-B: the legacy `{app,components,lib}` trees are deleted; the suite
     // covers only the canonical Vite surface.
