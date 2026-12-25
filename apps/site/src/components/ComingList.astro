@@ -1,0 +1,41 @@
+---
+/** Features that are being built. Listed so nothing on the page implies they ship today. */
+import Coming from "./Coming.astro";
+
+interface Props {
+  items: readonly string[];
+}
+
+const { items } = Astro.props;
+---
+
+{
+  items.length > 0 && (
+    <ul class="coming">
+      {items.map((item) => (
+        <li>
+          <Coming />
+          <span>{item}</span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+<style>
+  .coming {
+    display: grid;
+    gap: 0.625rem;
+    margin-top: 1.5rem;
+    padding-top: 1.5rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .coming li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.625rem;
+    color: var(--text-2);
+  }
+</style>

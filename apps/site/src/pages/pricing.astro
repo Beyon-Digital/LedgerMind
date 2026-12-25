@@ -1,0 +1,94 @@
+---
+import Icon from "../components/Icon.astro";
+import { pages } from "../data/pages";
+import Base from "../layouts/Base.astro";
+
+const page = pages.pricing;
+const plans = [
+  {
+    name: "Local",
+    shape: "Free",
+    text: "Local books on the desktop app, kept on your own computer. A connected Copilot sends what it needs to the AI service.",
+    href: pages.desktop.path,
+    action: "Desktop app",
+  },
+  {
+    name: "Cloud",
+    shape: "Per firm",
+    text: "Client workspaces for your firm, your staff and your clients’ own people.",
+    href: pages.contact.path,
+    action: "Talk to us",
+  },
+  {
+    name: "AI credits",
+    shape: "Packs",
+    text: "Copilot work draws on credits. Add a pack when you need more.",
+    href: pages.contact.path,
+    action: "Talk to us",
+  },
+];
+---
+
+<Base page={page}>
+  <section class="page-head">
+    <div class="wrap">
+      <p class="eyebrow">Pricing</p>
+      <h1 class="display page-title" style="margin-top:1.25rem">
+        Free on your computer. Per firm in the cloud.
+      </h1>
+      <p class="lede">
+        Prices are not published yet. Talk to us and we will work it out for your firm.
+      </p>
+      <div class="actions" style="margin-top:2.25rem">
+        <a class="btn btn--primary" href={pages.contact.path}>
+          Talk to us<Icon name="arrow" nudge />
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <section class="section section--ruled">
+    <div class="wrap">
+      <h2 class="sr-only">Plans</h2>
+      <ul class="grid grid--3">
+        {
+          plans.map((plan) => (
+            <li class="card plan">
+              <p class="eyebrow">{plan.name}</p>
+              <p class="display shape">{plan.shape}</p>
+              <p>{plan.text}</p>
+              <a class="card__more" href={plan.href}>
+                {plan.action}
+                <Icon name="arrow" size={16} nudge />
+              </a>
+            </li>
+          ))
+        }
+      </ul>
+    </div>
+  </section>
+</Base>
+
+<style>
+  .plan {
+    padding: 2rem;
+  }
+
+  .plan .shape {
+    margin-block: 0.5rem 0.75rem;
+    font-size: var(--step-h2);
+    color: var(--text);
+  }
+
+  .plan .card__more {
+    text-decoration: none;
+  }
+
+  .plan .card__more:hover {
+    text-decoration: underline;
+  }
+
+  .plan .card__more:hover :global(.icon--nudge) {
+    transform: translateX(3px);
+  }
+</style>

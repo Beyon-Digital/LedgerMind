@@ -1,0 +1,206 @@
+---
+import { APP_SIGN_IN_URL, SITE_NAME } from "../config";
+import { navPages } from "../data/pages";
+import Icon from "./Icon.astro";
+import Mark from "./Mark.astro";
+
+const here = Astro.url.pathname;
+---
+
+<header class="site-header">
+  <div class="wrap bar">
+    <a class="brand" href="/" aria-label={`${SITE_NAME} home`}>
+      <Mark />
+      <span>{SITE_NAME}</span>
+    </a>
+
+    <nav class="nav-wide" aria-label="Main">
+      <ul>
+        {
+          navPages.map((page) => (
+            <li>
+              <a href={page.path} aria-current={here === page.path ? "page" : undefined}>
+                {page.nav}
+              </a>
+            </li>
+          ))
+        }
+      </ul>
+    </nav>
+
+    <div class="bar-actions">
+      <a class="sign-in" href={APP_SIGN_IN_URL}>Sign in</a>
+      <a class="btn btn--quiet btn--small create" href={APP_SIGN_IN_URL}>Create workspace</a>
+    </div>
+
+    <details class="nav-narrow">
+      <summary>
+        <Icon name="menu" size={20} />
+        <span>Menu</span>
+      </summary>
+      <nav aria-label="Main">
+        <ul>
+          {
+            navPages.map((page) => (
+              <li>
+                <a href={page.path} aria-current={here === page.path ? "page" : undefined}>
+                  {page.nav}
+                </a>
+              </li>
+            ))
+          }
+          <li><a href={APP_SIGN_IN_URL}>Sign in</a></li>
+          <li><a href={APP_SIGN_IN_URL}>Create workspace</a></li>
+        </ul>
+      </nav>
+    </details>
+  </div>
+</header>
+
+<style>
+  .site-header {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .bar {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 1.5rem;
+    min-height: 4rem;
+  }
+
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.625rem;
+    margin-right: auto;
+    font-weight: 600;
+    font-size: 1.0625rem;
+    letter-spacing: -0.01em;
+    text-decoration: none;
+  }
+
+  .nav-wide {
+    display: none;
+  }
+
+  .nav-wide ul {
+    display: flex;
+    gap: 0.25rem;
+  }
+
+  .nav-wide a,
+  .sign-in {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.5rem;
+    padding: 0 0.75rem;
+    border-radius: var(--radius-pill);
+    font-size: 0.9375rem;
+    font-weight: 500;
+    color: var(--text-2);
+    text-decoration: none;
+    transition:
+      color var(--motion-dur-effect-fast) var(--motion-ease-out),
+      background-color var(--motion-dur-effect-fast) var(--motion-ease-out);
+  }
+
+  .nav-wide a:hover,
+  .sign-in:hover {
+    color: var(--text);
+    background: var(--surface-2);
+  }
+
+  .nav-wide a[aria-current="page"] {
+    color: var(--text);
+    background: var(--surface-2);
+  }
+
+  .bar-actions {
+    display: none;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .nav-narrow summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 2.75rem;
+    padding: 0 0.875rem;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-pill);
+    font-size: 0.9375rem;
+    font-weight: 500;
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+  }
+
+  .nav-narrow summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .nav-narrow summary:focus-visible {
+    border-radius: var(--radius-pill);
+  }
+
+  .nav-narrow nav {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    padding: 0.5rem var(--gutter) 1rem;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .nav-narrow li + li {
+    border-top: 1px solid var(--border);
+  }
+
+  .nav-narrow a {
+    display: flex;
+    align-items: center;
+    min-height: 3rem;
+    font-weight: 500;
+    text-decoration: none;
+  }
+
+  /* The current page: accent text plus a bar, so it is not colour alone. */
+  .nav-narrow a[aria-current="page"] {
+    padding-left: 0.75rem;
+    box-shadow: inset 3px 0 0 var(--accent);
+    font-weight: 600;
+    color: var(--accent);
+  }
+
+  @media (min-width: 640px) {
+    .bar-actions {
+      display: flex;
+    }
+
+    .sign-in {
+      display: none;
+    }
+  }
+
+  @media (min-width: 1024px) {
+    .nav-wide {
+      display: block;
+    }
+
+    .nav-narrow {
+      display: none;
+    }
+
+    .sign-in {
+      display: inline-flex;
+    }
+  }
+</style>
