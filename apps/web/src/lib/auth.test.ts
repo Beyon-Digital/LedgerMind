@@ -136,48 +136,25 @@ describe("secure sign-in completion", () => {
     },
   );
 
-  it("connects cloud AI without replacing the local session bearer", async () => {
+  it("has the local runtime finish a cloud sign-in, so no token reaches the page", async () => {
     callback();
     localStorage.setItem("ledgermind.access_token", "local-session");
     sessionStorage.setItem("ledgermind.auth_intent", "cloud");
-    const fetcher = vi
-      .fn()
-      .mockResolvedValueOnce(Response.json({ access_token: "cloud-token" }))
-      .mockResolvedValueOnce(Response.json({ connected: true }));
+    const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ connected: true }));
     vi.stubGlobal("fetch", fetcher);
     const auth = await import("./auth");
     await expect(auth.finishAuthCallback()).resolves.toBe("/app/settings");
     expect(auth.readAccessToken()).toBe("local-session");
-    expect(fetcher).toHaveBeenNthCalledWith(
-      2,
-      "/api/v1/local/cloud/connect",
-      expect.objectContaining({
-        headers: expect.objectContaining({ authorization: "Bearer local-session" }),
-        body: JSON.stringify({ token: "cloud-token" }),
-      }),
-    );
-  });
-
-  it("hands the refresh token and lifetime to the local runtime so it can renew the sign-in", async () => {
-    callback();
-    localStorage.setItem("ledgermind.access_token", "local-session");
-    sessionStorage.setItem("ledgermind.auth_intent", "cloud");
-    const fetcher = vi
-      .fn()
-      .mockResolvedValueOnce(
-        Response.json({ access_token: "cloud-token", refresh_token: "r1", expires_in: 900 }),
-      )
-      .mockResolvedValueOnce(Response.json({ connected: true }));
-    vi.stubGlobal("fetch", fetcher);
-    const auth = await import("./auth");
-    await auth.finishAuthCallback();
-    expect(fetcher).toHaveBeenNthCalledWith(
-      2,
-      "/api/v1/local/cloud/connect",
-      expect.objectContaining({
-        body: JSON.stringify({ token: "cloud-token", refresh_token: "r1", expires_in: 900 }),
-      }),
-    );
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const [url, request] = fetcher.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/v1/local/cloud/sign-in");
+    expect(request.headers).toMatchObject({ authorization: "Bearer local-session" });
+    expect(JSON.parse(request.body as string)).toMatchObject({
+      code: expect.any(String),
+      code_verifier: expect.any(String),
+      redirect_uri: `${window.location.origin}/auth/callback`,
+    });
+    expect(sessionStorage.getItem("ledgermind.pkce_verifier")).toBeNull();
   });
 
   it("explains provider cancellation and clears authorization secrets", async () => {

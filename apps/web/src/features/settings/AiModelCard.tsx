@@ -13,6 +13,7 @@ import {
   connectModel,
   disconnectCloud,
   localStatus,
+  signsInWithBrowser,
 } from "../../lib/auth";
 import { desktop } from "../../lib/desktop";
 import { stale } from "../../lib/query";
@@ -41,6 +42,7 @@ export function AiModelCard(): React.JSX.Element | null {
   const local = isLocalRuntime();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [inBrowser, setInBrowser] = useState(false);
   const [provider, setProvider] = useState<string | null>(null);
   const [address, setAddress] = useState("");
   const [model, setModel] = useState("");
@@ -194,11 +196,23 @@ export function AiModelCard(): React.JSX.Element | null {
                   Connect AI model
                 </Button>
                 {authConfigured() ? (
-                  <Button disabled={busy} onClick={() => void change(beginCloudConnect)}>
+                  <Button
+                    disabled={busy}
+                    onClick={() =>
+                      void change(beginCloudConnect).then((began) =>
+                        setInBrowser(began && signsInWithBrowser()),
+                      )
+                    }
+                  >
                     {expired ? "Sign in again" : "Sign in for LedgerMind AI"}
                   </Button>
                 ) : null}
               </div>
+              {inBrowser ? (
+                <p role="status" className="text-sm font-medium text-text">
+                  Continue in your browser.
+                </p>
+              ) : null}
               {authConfigured() ? (
                 <p className="text-sm text-text-2">
                   Your books stay on this computer. When you sign in for LedgerMind AI, what you ask
