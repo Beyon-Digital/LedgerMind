@@ -53,6 +53,7 @@ import "../tax/tax.css";
 import { AiModelCard } from "./AiModelCard";
 import { EmbeddedPage } from "./EmbeddedPage";
 import { InboundEmailPanel, useEmailInAvailable } from "./InboundEmailPanel";
+import { WorkspaceFirmsCard } from "../firm/WorkspaceFirmsCard";
 import { TeamPanel } from "./TeamPanel";
 import { initialsOf, roleLabel } from "./team-roles";
 import "./settings-studio.css";
@@ -491,6 +492,7 @@ export function SettingsPage(): React.JSX.Element {
             <div className="flex max-w-reading flex-col gap-6">
               <YourRole />
               <TeamPanel key={tenant} />
+              <WorkspaceFirmsCard key={`firms-${tenant}`} />
             </div>
           ) : tab === "tax" ? (
             <div className="lm-tax-page">

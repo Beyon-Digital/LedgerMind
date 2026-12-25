@@ -11,8 +11,8 @@
 - [x] 5. Assignments with the ceiling rule (3.x); Property 1, Property 2
 - [ ] 6. Client list (done, with Property 3) and summary lane (open) (4.1 to 4.4, 4.6)
 - [ ] 7. Cross-client inbox (4.5); Property 4
-- [ ] 8. Web: Clients, inbox, team, attach page, Settings card, switcher search (6.x)
-- [ ] 9. Mobile: Clients, inbox, switcher search (6.x)
+- [ ] 8. Web: Clients, team, attach page, join page, Settings card and switcher search are done; the cross-client inbox waits on task 7 (6.x)
+- [ ] 9. Mobile: Clients, Join a firm and switcher search are done; the cross-client inbox waits on task 7 (6.x)
 - [ ] 10. Verification: core and container suites, clippy, web and mobile checks, walkthrough at 375 and 1280 px in both themes
 
 ## Progress log
@@ -25,3 +25,14 @@
 - 2026-12-25: task 1.2 done: `auth::resolve_external_tenant_context_named` behind `api::tenant_context` answers 403 `workspace_required` (the design said 400; `AuthError` has no such variant and 403 needs no new one). One open workspace, or a named one, is served as before; GraphQL keeps its fallback. Proved in `tests-container/tests/external_signin.rs`.
 - 2026-12-25: switcher search, pins and recents (6.3) done on web: `features/workspace/WorkspacePicker.tsx`, `lib/workspace-order.ts`. Not yet looked at in a browser.
 - 2026-12-25: tasks 2 to 5 and the client list of task 6 done: migration `m20261225_000016_accounting_firms`, `apps/core/src/firms/` (service and `/api/v2/firm/*` routes), `firm` on the workspace list. Property 1 is a unit proptest in `firms/mod.rs`; Properties 2 and 3 and a worked example are in `tests/accounting_firms_db.rs` (100 cases each, passed against Postgres 16). A direct invite that revives a membership a firm once held clears its `firm_id` (`workspaces/members.rs`). The HTTP layer is thin and not yet exercised by a test; the summary lane (task 6) and the cross-client inbox (task 7) are next; web and mobile screens are being built in parallel sessions.
+- 2026-12-25: Web firm screens (`apps/web/src/features/firm/`: Clients, one
+  client's people, Team, Attach, Join, the Firm card on Settings > Team), the
+  shared client `packages/api-client/src/firm.ts`, and the Clients menu entry
+  for firm members. Mobile: Clients, Join a firm, searchable switcher with pins
+  and recents. Checks: web vitest 175 files / 1949 tests, api-client 157, mobile
+  jest 68 suites / 499 tests, `tsc` and ESLint clean in all three. Seen in a
+  browser and the iOS simulator on stand-in data only; not yet against a server
+  with the firm routes. Open from the screens: a list of open links
+  (`GET /firms/{firm}/links`), separate refusal codes for a dead client link and
+  a workspace the caller does not own, defined `close_state` values, and a
+  summary that carries more than one currency.

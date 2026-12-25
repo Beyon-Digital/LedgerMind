@@ -302,3 +302,30 @@ export * from "./gmail";
 export * from "./gst-import";
 export * from "./statement-import";
 export { runErrorText } from "./run-error";
+export {
+  CLIENT_STATUS_LABELS,
+  FIRM_CLIENT_ROLES,
+  FIRM_ROLES,
+  assignableRoles,
+  clientStatuses,
+  firmApi,
+  firmRoleLabel,
+  roleWithin,
+} from "./firm";
+export type {
+  CreatedFirmLink,
+  Firm,
+  FirmAssignment,
+  FirmAttachment,
+  FirmClient,
+  FirmClientRole,
+  FirmClientStatus,
+  FirmClientSummary,
+  FirmLink,
+  FirmLinkKind,
+  FirmMember,
+  FirmMembership,
+  FirmRole,
+  NewFirmLink,
+  WorkspaceFirm,
+} from "./firm";

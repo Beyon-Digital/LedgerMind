@@ -194,6 +194,21 @@ const TaxPage = lazyPage(() => import("../features/tax/TaxPage").then((m) => m.T
 const TreasuryPage = lazyPage(() =>
   import("../features/treasury/TreasuryPage").then((m) => m.TreasuryPage),
 );
+const ClientPeoplePage = lazyPage(() =>
+  import("../features/firm/ClientPeoplePage").then((m) => m.ClientPeoplePage),
+);
+const ClientsPage = lazyPage(() =>
+  import("../features/firm/ClientsPage").then((m) => m.ClientsPage),
+);
+const FirmAttachPage = lazyPage(() =>
+  import("../features/firm/FirmAttachPage").then((m) => m.FirmAttachPage),
+);
+const FirmJoinPage = lazyPage(() =>
+  import("../features/firm/FirmJoinPage").then((m) => m.FirmJoinPage),
+);
+const FirmTeamPage = lazyPage(() =>
+  import("../features/firm/FirmTeamPage").then((m) => m.FirmTeamPage),
+);
 const JoinPage = lazyPage(() => import("../features/workspace/JoinPage").then((m) => m.JoinPage));
 const WorkspacePage = lazyPage(() =>
   import("../features/workspace/WorkspacePage").then((m) => m.WorkspacePage),
@@ -316,6 +331,9 @@ function OpenPage({ path }: { path: string }): React.JSX.Element {
   if (expenseSubmitted) {
     return <ExpenseSubmittedPage claimId={decodeURIComponent(expenseSubmitted[1] ?? "")} />;
   }
+  // A firm's own screens (ADR-0018): one client's people sits under Clients.
+  const firmClient = path.match(/^\/app\/firm\/clients\/([^/]+)$/);
+  if (firmClient) return <ClientPeoplePage tenantId={decodeURIComponent(firmClient[1] ?? "")} />;
   switch (path) {
     case "/app":
     case "/app/":
@@ -344,6 +362,14 @@ function OpenPage({ path }: { path: string }): React.JSX.Element {
       return <WorkspacePage />;
     case "/app/join":
       return <JoinPage />;
+    case "/app/firm":
+      return <ClientsPage />;
+    case "/app/firm/team":
+      return <FirmTeamPage />;
+    case "/app/firm/attach":
+      return <FirmAttachPage />;
+    case "/app/firm/join":
+      return <FirmJoinPage />;
     case "/app/settings":
       return <SettingsPage />;
     // ── Sales, purchases and banking ──

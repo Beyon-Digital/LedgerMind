@@ -22,6 +22,7 @@ export function rowClass(current: boolean, touch: boolean): string {
 
 /** The colour of each place (ADR-0017). */
 const AREAS: Record<SectionId, AreaName> = {
+  clients: "today",
   home: "today",
   sales: "sales",
   purchases: "purchases",

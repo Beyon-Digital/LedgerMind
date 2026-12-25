@@ -13,6 +13,7 @@ export interface PageEntry {
 }
 
 export type SectionId =
+  | "clients"
   | "home"
   | "sales"
   | "purchases"
@@ -35,6 +36,14 @@ export interface Section {
   pages: PageEntry[];
 }
 
+/** A firm's clients (ADR-0018): above Home, in the menu of firm members only. */
+export const CLIENTS: Section = {
+  id: "clients",
+  label: "Clients",
+  icon: "group",
+  href: "/app/firm",
+  pages: [],
+};
 export const HOME: Section = {
   id: "home",
   label: "Home",
@@ -120,10 +129,14 @@ export const SECTIONS: Section[] = [
   ]),
 ];
 
-/** The sections for a workspace: the tax section is "GST" in India. */
-export function sectionsFor(country: string | null | undefined): Section[] {
-  if (country !== "IN") return SECTIONS;
-  return SECTIONS.map((entry) => (entry.id === "tax" ? { ...entry, label: "GST" } : entry));
+/** The sections for a workspace: the tax section is "GST" in India, and a firm
+ * member has Clients above Home. */
+export function sectionsFor(country: string | null | undefined, firmMember = false): Section[] {
+  const sections =
+    country !== "IN"
+      ? SECTIONS
+      : SECTIONS.map((entry) => (entry.id === "tax" ? { ...entry, label: "GST" } : entry));
+  return firmMember ? [CLIENTS, ...sections] : sections;
 }
 
 export type SettingsTab = "business" | "team" | "tax" | "ai" | "email" | "appearance" | "audit";
@@ -197,7 +210,8 @@ const under = (path: string, href: string): boolean => path === href || path.sta
 
 /** Where an address belongs in the menu. */
 export function placeOf(path: string, search = "", sections = SECTIONS): Place | null {
-  const all = [...sections, COPILOT, INBOX, SETTINGS];
+  // The firm screens belong to Clients whether or not the menu lists it.
+  const all = [CLIENTS, ...sections.filter((item) => item !== CLIENTS), COPILOT, INBOX, SETTINGS];
   const entry = (href: string, exact: boolean): Place | null => {
     for (const item of all) {
       const page = item.pages.find((candidate) => candidate.href === href);
@@ -225,7 +239,7 @@ export function placeOf(path: string, search = "", sections = SECTIONS): Place |
 
 /** Every address the menu links straight to, without its query. */
 export const MENU_PATHS: ReadonlySet<string> = new Set(
-  [...SECTIONS, COPILOT, INBOX, SETTINGS].flatMap((item) =>
+  [CLIENTS, ...SECTIONS, COPILOT, INBOX, SETTINGS].flatMap((item) =>
     [item.href, ...item.pages.map((page) => page.href)].map((href) => href.split("?")[0]!),
   ),
 );
