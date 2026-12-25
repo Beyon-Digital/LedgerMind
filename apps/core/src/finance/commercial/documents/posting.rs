@@ -19,7 +19,7 @@ use crate::finance::commercial::master_data::types::AccountRole;
 use crate::finance::posting;
 use crate::render::format_money;
 
-use super::calc::{CalculatedDocument, TaxComponentCalc};
+use super::calc::{CalculatedDocument, ChargeBasis, TaxComponentCalc};
 use super::error::DocumentError;
 use super::rowutil as ru;
 use super::stamp::LineTaxStamp;
@@ -125,6 +125,11 @@ pub fn effective_reverses(
 /// code id, pack and version) plus the determination provenance (`supply`,
 /// `place_of_supply`, `tax_source`) and an explicit `reverses` marker. A key
 /// whose fact does not exist is left out.
+///
+/// `self_assessed` marks a reverse-charge leg with
+/// `"charge_basis": "REVERSE_CHARGE"`. A supplier-charged line carries no such
+/// key, so its object is exactly what it was before reverse charge existed.
+#[allow(clippy::too_many_arguments)]
 fn tax_line_meta(
     direction: &str,
     code: &str,
@@ -133,6 +138,7 @@ fn tax_line_meta(
     line_seq: i32,
     stamp: &LineTaxStamp,
     reverses: bool,
+    self_assessed: bool,
 ) -> Value {
     let mut meta = serde_json::json!({
         "code": code,
@@ -157,7 +163,76 @@ fn tax_line_meta(
             meta[key] = value.into();
         }
     }
+    if self_assessed {
+        meta["charge_basis"] = ChargeBasis::ReverseCharge.as_str().into();
+    }
     meta
+}
+
+/// One journal line of a tax component, before its metadata.
+#[derive(Debug, Clone, PartialEq)]
+struct TaxLeg {
+    account: String,
+    debit: Decimal,
+    credit: Decimal,
+    /// `INPUT` or `OUTPUT`, as the tax report reads it.
+    direction: &'static str,
+}
+
+/// The single line of a supplier-charged component: the tax sits on the same
+/// side as the document's net (credit on a sale, debit on a purchase), and a
+/// credit or debit note mirrors it.
+fn supplier_leg(
+    side: DocumentSide,
+    forward: bool,
+    account: String,
+    amount: Decimal,
+    direction: &'static str,
+) -> TaxLeg {
+    let credit_side = matches!(side, DocumentSide::Receivable) == forward;
+    let (debit, credit) = if credit_side {
+        (Decimal::ZERO, amount)
+    } else {
+        (amount, Decimal::ZERO)
+    };
+    TaxLeg {
+        account,
+        debit,
+        credit,
+        direction,
+    }
+}
+
+/// The pair of lines of a reverse-charge component on a purchase: the
+/// recipient assesses the tax on itself, so the input side (`offset`, the
+/// credit it may claim) is debited and the reverse-charge payable is credited
+/// by the same amount. The pair nets to zero and never touches accounts
+/// payable. A debit note mirrors both.
+fn reverse_charge_legs(
+    forward: bool,
+    offset: String,
+    payable: String,
+    amount: Decimal,
+) -> [TaxLeg; 2] {
+    let (first, second) = if forward {
+        ((amount, Decimal::ZERO), (Decimal::ZERO, amount))
+    } else {
+        ((Decimal::ZERO, amount), (amount, Decimal::ZERO))
+    };
+    [
+        TaxLeg {
+            account: offset,
+            debit: first.0,
+            credit: first.1,
+            direction: "INPUT",
+        },
+        TaxLeg {
+            account: payable,
+            debit: second.0,
+            credit: second.1,
+            direction: "OUTPUT",
+        },
+    ]
 }
 
 /// Build the `journal.post` line set for a posting document.
@@ -250,43 +325,71 @@ pub async fn build_issue_plan(
     // One tax line per (document line, component) — `line_seq` ties the
     // posting back to the taxed document line (projections persist it as
     // `taxed_line_seq`).
+    //
+    // A reverse-charge line posts a pair per component instead: debit the
+    // input side, credit the reverse-charge payable. The control line above
+    // is the supplier gross, which never held that tax.
     for ((cl, dl), stamp) in calc.lines.iter().zip(lines.iter()).zip(stamps.iter()) {
         let tax_code = dl.tax_code.clone().unwrap_or_default();
+        let reverse_charge = cl.charge_basis == ChargeBasis::ReverseCharge;
+        if reverse_charge && matches!(side, DocumentSide::Receivable) {
+            // A reverse-charge purchase code has no meaning on a sale: there
+            // is no payable to assess, and the receivable would be short.
+            return Err(DocumentError::forbidden(format!(
+                "reverse_charge_on_sale:{}",
+                dl.ordinal
+            )));
+        }
         for comp in &cl.components {
+            let fallback = if reverse_charge {
+                AccountRole::TaxPayable
+            } else {
+                tax_fallback_role
+            };
             let account = if comp.account_number.is_empty() {
-                role_account_number(tx, book_id, tax_fallback_role, currency).await?
+                role_account_number(tx, book_id, fallback, currency).await?
             } else {
                 comp.account_number.clone()
             };
-            let (dr, cr) = if forward {
-                match side {
-                    DocumentSide::Receivable => (Decimal::ZERO, comp.tax_amount),
-                    DocumentSide::Payable => (comp.tax_amount, Decimal::ZERO),
-                }
+            let legs = if reverse_charge {
+                let offset = match comp.offset_account_number.as_deref() {
+                    Some(offset) if !offset.is_empty() => offset.to_string(),
+                    _ => {
+                        role_account_number(tx, book_id, AccountRole::TaxReceivable, currency)
+                            .await?
+                    }
+                };
+                reverse_charge_legs(forward, offset, account, comp.tax_amount).to_vec()
             } else {
-                match side {
-                    DocumentSide::Receivable => (comp.tax_amount, Decimal::ZERO),
-                    DocumentSide::Payable => (Decimal::ZERO, comp.tax_amount),
-                }
+                vec![supplier_leg(
+                    side,
+                    forward,
+                    account,
+                    comp.tax_amount,
+                    tax_direction,
+                )]
             };
-            let mut line = journal_line(&account, &dr, &cr);
-            if let Some(dim) = dl.dimension_set_id {
-                line["dimension_set_id"] = dim.to_string().into();
+            for leg in legs {
+                let mut line = journal_line(&leg.account, &leg.debit, &leg.credit);
+                if let Some(dim) = dl.dimension_set_id {
+                    line["dimension_set_id"] = dim.to_string().into();
+                }
+                line["currency"] = currency.into();
+                // `net` is the exclusive taxable base — for inclusive codes
+                // `tax_base` still carries the tax-inclusive amount, which
+                // would overstate the base on taxable-base reports.
+                line["tax"] = tax_line_meta(
+                    leg.direction,
+                    &tax_code,
+                    comp,
+                    &cl.net,
+                    dl.ordinal,
+                    stamp,
+                    !forward,
+                    reverse_charge,
+                );
+                plan.push(line);
             }
-            line["currency"] = currency.into();
-            // `net` is the exclusive taxable base — for inclusive codes
-            // `tax_base` still carries the tax-inclusive amount, which
-            // would overstate the base on taxable-base reports.
-            line["tax"] = tax_line_meta(
-                tax_direction,
-                &tax_code,
-                comp,
-                &cl.net,
-                dl.ordinal,
-                stamp,
-                !forward,
-            );
-            plan.push(line);
         }
     }
     Ok(plan)
@@ -435,6 +538,7 @@ mod tests {
             name: "CGST".into(),
             rate: "9".into(),
             account_number: "2300".into(),
+            offset_account_number: None,
             tax_amount: Decimal::new(900, 2),
         }
     }
@@ -463,6 +567,7 @@ mod tests {
             &Decimal::new(10000, 2),
             3,
             &full_stamp(),
+            false,
             false,
         );
         assert_eq!(meta["code"], "GST9");
@@ -495,8 +600,13 @@ mod tests {
             1,
             &LineTaxStamp::default(),
             true,
+            false,
         );
         assert_eq!(meta["reverses"], true);
+        assert!(
+            meta.get("charge_basis").is_none(),
+            "a supplier-charged line carries no charge basis"
+        );
         for absent in [
             "jurisdiction",
             "registration_id",
@@ -508,6 +618,97 @@ mod tests {
             "tax_source",
         ] {
             assert!(meta.get(absent).is_none(), "{absent} must be omitted");
+        }
+    }
+
+    #[test]
+    fn a_reverse_charge_leg_is_marked_and_nothing_else_changes() {
+        let plain = tax_line_meta(
+            "INPUT",
+            "RCM18",
+            &component(),
+            &Decimal::new(10000, 2),
+            1,
+            &full_stamp(),
+            false,
+            false,
+        );
+        let mut marked = tax_line_meta(
+            "INPUT",
+            "RCM18",
+            &component(),
+            &Decimal::new(10000, 2),
+            1,
+            &full_stamp(),
+            false,
+            true,
+        );
+        assert_eq!(marked["charge_basis"], "REVERSE_CHARGE");
+        marked.as_object_mut().unwrap().remove("charge_basis");
+        assert_eq!(marked, plain);
+    }
+
+    /// The four supplier-charged layouts are the ones the plan always posted.
+    #[test]
+    fn a_supplier_charged_component_sits_on_the_nets_side() {
+        let amount = Decimal::new(900, 2);
+        let leg = |side, forward| supplier_leg(side, forward, "2300".into(), amount, "X");
+        let (dr, cr) = (
+            |l: &TaxLeg| (l.debit, l.credit) == (amount, Decimal::ZERO),
+            |l: &TaxLeg| (l.debit, l.credit) == (Decimal::ZERO, amount),
+        );
+        assert!(
+            cr(&leg(DocumentSide::Receivable, true)),
+            "invoice credits tax"
+        );
+        assert!(dr(&leg(DocumentSide::Payable, true)), "bill debits tax");
+        assert!(
+            dr(&leg(DocumentSide::Receivable, false)),
+            "credit note debits"
+        );
+        assert!(cr(&leg(DocumentSide::Payable, false)), "debit note credits");
+    }
+
+    #[test]
+    fn a_reverse_charge_component_debits_input_and_credits_its_payable() {
+        let amount = Decimal::new(900, 2);
+        let [input, payable] = reverse_charge_legs(true, "1410".into(), "2115".into(), amount);
+        assert_eq!(
+            (
+                input.account.as_str(),
+                input.debit,
+                input.credit,
+                input.direction
+            ),
+            ("1410", amount, Decimal::ZERO, "INPUT")
+        );
+        assert_eq!(
+            (
+                payable.account.as_str(),
+                payable.debit,
+                payable.credit,
+                payable.direction
+            ),
+            ("2115", Decimal::ZERO, amount, "OUTPUT")
+        );
+
+        // A debit note mirrors both sides.
+        let [input, payable] = reverse_charge_legs(false, "1410".into(), "2115".into(), amount);
+        assert_eq!((input.debit, input.credit), (Decimal::ZERO, amount));
+        assert_eq!((payable.debit, payable.credit), (amount, Decimal::ZERO));
+    }
+
+    proptest! {
+        /// A reverse-charge pair never changes what a journal owes anyone:
+        /// its debits equal its credits for any amount, forward or mirrored.
+        #[test]
+        fn a_reverse_charge_pair_always_nets_to_zero(units in 0i64..=10_000_000_000, forward in any::<bool>()) {
+            let amount = Decimal::new(units, 4);
+            let legs = reverse_charge_legs(forward, "1410".into(), "2115".into(), amount);
+            let debit: Decimal = legs.iter().map(|l| l.debit).sum();
+            let credit: Decimal = legs.iter().map(|l| l.credit).sum();
+            prop_assert_eq!(debit, credit);
+            prop_assert_eq!(debit, amount);
         }
     }
 

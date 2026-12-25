@@ -121,7 +121,7 @@ fn snapshot_document(
         .zip(calc.lines.iter())
         .zip(stamps.iter())
         .map(|((l, c), s)| {
-            serde_json::json!({
+            let mut line = serde_json::json!({
                 "line_id": l.line_id.to_string(),
                 "ordinal": l.ordinal,
                 "description": l.description,
@@ -160,7 +160,23 @@ fn snapshot_document(
                     "account_number": t.account_number,
                     "tax_amount": t.tax_amount.to_string(),
                 })).collect::<Vec<_>>(),
-            })
+            });
+            // Reverse charge adds its facts; a supplier-charged line's
+            // snapshot is exactly what it always was.
+            if c.charge_basis == super::calc::ChargeBasis::ReverseCharge {
+                line["charge_basis"] = c.charge_basis.as_str().into();
+                line["self_assessed_amount"] = c.self_assessed.to_string().into();
+                for (component, calculated) in line["tax_components"]
+                    .as_array_mut()
+                    .into_iter()
+                    .flatten()
+                    .zip(&c.components)
+                {
+                    component["offset_account_number"] =
+                        calculated.offset_account_number.clone().into();
+                }
+            }
+            line
         })
         .collect();
     serde_json::json!({
@@ -435,6 +451,11 @@ pub async fn issue_document(
     // 7. Recompute — the one calculator — then restate every line's
     //    computed columns while the parent is still DRAFT (guard).
     let (calc, codes) = recalculate(tx, &lines, &header).await?;
+    // Owner decision 19 (india-tax-depth): a supplier charges tax or the
+    // recipient self-assesses it, never both on one document.
+    if calc.mixes_charge_bases() {
+        return Err(DocumentError::forbidden("reverse_charge_mixed"));
+    }
     // The functional-currency conversion is pure, so it is computed once,
     // here: its component amounts are the book amounts stamped on the tax
     // rows and the very figures the journal posts. Its journal id is the
@@ -518,6 +539,7 @@ pub async fn issue_document(
                 line_stamp,
                 &book_comp.tax_amount,
                 book_currency,
+                cl.charge_basis,
             )
             .await?;
         }

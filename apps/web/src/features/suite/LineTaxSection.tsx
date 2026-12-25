@@ -128,7 +128,9 @@ function LineRow({
               <>
                 <span className="font-medium text-text">{tax.tax_code}</span>
                 {words ? ` · ${words}` : ""}
-                {` · Tax ${formatAmount(tax.tax, currency)}`}
+                {tax.charge_basis === "REVERSE_CHARGE"
+                  ? ` · Reverse charge ${formatAmount(tax.self_assessed ?? "0", currency)}`
+                  : ` · Tax ${formatAmount(tax.tax, currency)}`}
               </>
             ) : unresolved ? (
               "No tax code yet"

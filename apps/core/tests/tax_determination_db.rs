@@ -168,6 +168,8 @@ db_case!(p17_ai_tax_choices_are_visible_and_gated);
 db_case!(ai_draft_tools_say_what_the_books_settled);
 db_case!(p3_pinned_registrations_survive_a_new_india_version);
 db_case!(the_depth_upgrade_names_its_accounts_and_chooses_reverse_charge);
+db_case!(p8_reverse_charge_posting_balances);
+db_case!(a_reverse_charge_bill_owes_the_supplier_the_net_only);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p16_tenant_isolation() {

@@ -49,7 +49,8 @@ export interface LineTaxRow {
   /** The code, or "No tax code" / "No tax code yet" when the line carries none. */
   heading: string;
   rates: string;
-  /** The line's tax as the server's text. */
+  /** The line's tax as the server's text: what the supplier charges, or on a
+   * reverse-charge line what the business assesses on itself. */
   tax: string;
   source: { label: string; icon: IconName } | null;
   /** The reason a person gave for changing the books' answer. */
@@ -126,13 +127,17 @@ export function taxView(
     if (!preview.tax.engaged && !tax.tax_code) continue;
     const source = taxSourceView(tax.tax_source);
     const unresolved = tax.tax_source === "UNRESOLVED";
+    const reverseCharge = tax.charge_basis === "REVERSE_CHARGE";
+    const rates = ratesInWords(tax.components);
     rows.push({
       lineId: line.line_id,
       ordinal: line.ordinal,
       description: line.description,
       heading: headingFor(tax),
-      rates: ratesInWords(tax.components),
-      tax: tax.tax,
+      rates: reverseCharge
+        ? [rates, "Reverse charge"].filter(Boolean).join(" · ")
+        : rates,
+      tax: reverseCharge ? (tax.self_assessed ?? tax.tax) : tax.tax,
       source: source
         ? { label: source.label, icon: SOURCE_ICONS[source.icon] }
         : null,

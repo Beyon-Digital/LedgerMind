@@ -56,11 +56,11 @@ Every slice that adds a read or command appends its cases to the Property 24 tab
 
 - [ ] 4.1 `TaxInputsSpec` with `reverse_charge`; `DraftSpec`/`UpdateDraftSpec.tax_inputs`; `insert_draft_header` and `update_draft_header` write `detail` (merged with 5c's `place_of_supply`); decoders in `api/v2/specs.rs`; `draft_payload`; api-client types.
 - [ ] 4.2 Determination passes the reverse-charge fact (`rcm::reverse_charge` plus the override) to the resolver.
-- [ ] 4.3 Calculator: self-assessed bucket on lines and document; `reverse_charge_inclusive` refusal; baseline equality for inputs with no reverse charge.
-- [ ] 4.4 Migration `line_tax_charge_basis`; insert the new columns at issue.
-- [ ] 4.5 Posting pair for reverse-charge components (debit `INPUT`, credit `OUTPUT`, `charge_basis`); issue guard `reverse_charge_mixed`.
-- [ ] 4.6 Bill entry and review: reverse-charge label, self-assessed amount, override dialog with reason; tests; screenshots.
-- [ ] 4.7 Tests: Property 7 (unit proptest against the baseline calculator), Property 8 (DB, issue and void), golden parity unchanged.
+- [x] 4.3 Calculator: self-assessed bucket on lines and document; `reverse_charge_inclusive` refusal; baseline equality for inputs with no reverse charge.
+- [x] 4.4 Migration `line_tax_charge_basis`; insert the new columns at issue.
+- [x] 4.5 Posting pair for reverse-charge components (debit `INPUT`, credit `OUTPUT`, `charge_basis`); issue guard `reverse_charge_mixed`.
+- [ ] 4.6 Bill entry and review: reverse-charge label, self-assessed amount (done, web and mobile, with the three refusal sentences); override dialog with reason and screenshots still open.
+- [x] 4.7 Tests: Property 7 (unit proptest against the baseline calculator), Property 8 (DB, issue and void), golden parity unchanged.
 
 ## S5. Input-credit eligibility (requirements 5.1 to 5.7)
 
@@ -177,3 +177,17 @@ Built on branch `feat/lane-tax` after the 5c slices (the bundled `in-gst` was `2
 - **Existing 5c tests moved with the bundle:** assertions of `2026.2.0` for a fresh India registration are `2026.3.0`, and the upgrade from `2026.1.0` now also creates 2115, 2125 and 2135.
 
 **For slice 4.** Until its calculator and posting land, a line determined to a reverse-charge code (a notified service such as goods transport, SAC 9965) calculates and posts like a supplier-charged code. Slice 4 must land before this lane merges.
+
+### 2026-12-25: slice 4, calculator and posting (4.3, 4.4, 4.5, 4.7)
+
+The gap above is closed. A line on a reverse-charge code now keeps its tax out of what the supplier is owed and posts it as a self-assessment.
+
+- **Calculator** (`documents/calc.rs`): `CalculatedLine` gains `charge_basis` and `self_assessed`, `TaxComponentCalc` gains `offset_account_number`, `CalculatedDocument` gains `self_assessed_total`. A reverse-charge line has `tax = 0` and `gross = net`. An inclusive reverse-charge line is refused (`reverse_charge_inclusive`). `CALC_VERSION` is unchanged: a document with no reverse-charge code calculates exactly as before.
+- **Currency conversion** (`fx/issue.rs`): a reverse-charge line's converted components stay self-assessed. Before, the functional gross was rebuilt from the component sum and would have owed the supplier the tax again.
+- **Posting** (`documents/posting.rs`): each reverse-charge component posts two lines, a debit to its offset account (`INPUT`) and a credit to its reverse-charge payable (`OUTPUT`), both marked `"charge_basis": "REVERSE_CHARGE"`. The control line stays the supplier gross. A debit note mirrors both. A component with no offset account (possible only on a hand-made code) falls back to the tax receivable role.
+- **Issue** (`documents/issue.rs`, `rows.rs`, migration `m20261225_000406_line_tax_charge_basis`): tax rows freeze `charge_basis` and `offset_account_number`; the snapshot adds `charge_basis`, `self_assessed_amount` and each component's offset account on reverse-charge lines only. `documents/tax.rs` reads the offset account back for an ORIGINAL line, so a debit note against a reverse-charge bill mirrors the self-assessment (it used to drop the offset and would have taken the tax off accounts payable).
+- **Refusals**: `reverse_charge_mixed` at issue (a reverse-charge line beside a line whose supplier charges a non-zero tax; untaxed and zero-tax lines may sit beside it), `reverse_charge_inclusive` from the calculator, and `reverse_charge_on_sale:<ordinal>` when a reverse-charge purchase code is put on a sale by hand (the spec was silent; it would have left the receivable short).
+- **Read and clients**: `commercial/preview_totals` gives each line's `charge_basis` and `self_assessed` and the document's `self_assessed_total` (the Copilot read registry is regenerated). Web shows "Reverse charge" with the amount on the line and its own row under the totals, outside "Total due"; mobile words the line the same way; the three refusals have sentences in `packages/api-client/src/line-tax.ts`.
+- **Tests**: Property 7 in `tests/finance_document_math.rs` (256 cases, against the supplier-charged twin as the baseline); Property 8 and a worked bill (1,000 freight: carrier owed 1,000, 90 + 90 self-assessed, mixed bill refused) in `tests/support/tax_determination_cases.rs`, run by `tax_determination_db.rs` (36 cases passed) and registered in the container suite. Core unit tests 1,131 passed; clippy clean on both crates. The container suite's two new cases were compiled, not run.
+
+**Still open in slice 4.** 4.1 and 4.2: the person's override (`tax_inputs.reverse_charge {value, reason}`) is not built; determination already passes the pack's own reverse-charge fact, so a line is on reverse charge exactly when a pack rule says so. 4.6: the override dialog and screenshots. Not covered by any slice-4 task and left as they were: requirement 4.3's "no tax line" for the outward `RCM-OUT` code (it posts a 0.0000 line), the registration-time mixed check in `payables/bills.rs`, the Copilot's `tax_by_code` wording (reads "tax 0.0000" for a reverse-charge draft), the document render, and `tax/service.rs` `expand_taxed_entry` for hand-entered journals.

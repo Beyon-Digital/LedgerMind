@@ -191,7 +191,10 @@ export type TaxRefusalKind =
   | "code_not_in_force"
   | "original_unreadable"
   | "place_of_supply_invalid"
-  | "place_of_supply_reason_required";
+  | "place_of_supply_reason_required"
+  | "reverse_charge_mixed"
+  | "reverse_charge_inclusive"
+  | "reverse_charge_on_sale";
 
 export interface TaxRefusal {
   kind: TaxRefusalKind;
@@ -232,9 +235,14 @@ export function parseTaxRefusal(token: string): TaxRefusal | null {
   };
   if (
     name === "place_of_supply_invalid" ||
-    name === "place_of_supply_reason_required"
+    name === "place_of_supply_reason_required" ||
+    name === "reverse_charge_mixed" ||
+    name === "reverse_charge_inclusive"
   ) {
     return { kind: name, ...blank };
+  }
+  if (name === "reverse_charge_on_sale") {
+    return { kind: name, ...blank, ordinals: ordinalsOf(parts[1]) };
   }
   const ordinals = ordinalsOf(parts[1]);
   if (ordinals.length === 0) return null;
@@ -302,7 +310,7 @@ export function parseTaxRefusal(token: string): TaxRefusal | null {
 }
 
 const TOKEN_IN_TEXT =
-  /\b(?:tax_[a-z_]+:[^\s]+|place_of_supply_(?:invalid|reason_required))/;
+  /\b(?:tax_[a-z_]+:[^\s]+|place_of_supply_(?:invalid|reason_required)|reverse_charge_on_sale:[^\s]+|reverse_charge_(?:mixed|inclusive))/;
 
 /** The refusal inside a failure message, when there is one. A receipt's reason
  * is the bare token; a transport error can wrap it in a longer message. */
@@ -388,6 +396,12 @@ function sentenceFor(refusal: TaxRefusal, ctx: RefusalContext): string {
       return "That place of supply is not valid. Choose a state or Outside India.";
     case "place_of_supply_reason_required":
       return "Say why you are changing the place of supply.";
+    case "reverse_charge_mixed":
+      return "This bill has reverse-charge lines and lines the supplier charges tax on. A supplier bills one way or the other: split it into two bills.";
+    case "reverse_charge_inclusive":
+      return "A reverse-charge line cannot be priced including tax. Enter the amount the supplier billed.";
+    case "reverse_charge_on_sale":
+      return `${refusal.ordinals.length > 0 ? line : "A line"} uses a reverse-charge purchase code, which cannot go on a sale. Choose another code.`;
   }
 }
 
@@ -425,9 +439,15 @@ export function refusalAction(refusal: TaxRefusal): RefusalAction | null {
       return first === undefined
         ? null
         : { kind: "choose_code", label: "Choose a tax code", ordinal: first };
+    case "reverse_charge_on_sale":
+      return first === undefined
+        ? null
+        : { kind: "choose_code", label: "Choose a tax code", ordinal: first };
     case "override_reason_required":
     case "place_of_supply_invalid":
     case "place_of_supply_reason_required":
+    case "reverse_charge_mixed":
+    case "reverse_charge_inclusive":
       return null;
   }
 }

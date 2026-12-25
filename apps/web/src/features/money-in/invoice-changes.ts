@@ -277,9 +277,14 @@ export function previewTotals(headerId: string, options: CallOptions = {}): Prom
 
 /** Tax by component across a preview's lines, grouped by name and rate, each
  * group showing the server's per-line amounts in order. No sums: when a
- * component appears on several lines the lines are listed separately. */
+ * component appears on several lines the lines are listed separately.
+ *
+ * `basis` picks the lines: the supplier's tax (the default, which sits under
+ * "Tax"), or reverse-charge tax the business assesses on itself, which is not
+ * part of what the supplier is owed. */
 export function previewComponentRows(
   preview: TotalsPreview,
+  basis: "SUPPLIER" | "REVERSE_CHARGE" = "SUPPLIER",
 ): { key: string; line_key: string; name: string; rate: string | null; tax_amount: string }[] {
   const rows: {
     key: string;
@@ -289,6 +294,7 @@ export function previewComponentRows(
     tax_amount: string;
   }[] = [];
   preview.lines.forEach((line, lineIndex) => {
+    if ((line.charge_basis ?? "SUPPLIER") !== basis) return;
     line.components.forEach((component, componentIndex) => {
       rows.push({
         key: `${line.line_key}-${lineIndex}-${componentIndex}`,

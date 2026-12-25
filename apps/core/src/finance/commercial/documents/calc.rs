@@ -38,6 +38,7 @@
 
 use rust_decimal::{Decimal, RoundingStrategy};
 
+pub use crate::tax::types::ChargeBasis;
 use crate::tax::types::{TaxCode, TaxMode};
 
 use super::error::DocumentError;
@@ -92,8 +93,12 @@ pub struct TaxComponentCalc {
     pub name: String,
     /// The component's declared rate text (percent, e.g. `"20"`).
     pub rate: String,
-    /// The component's chart account — carried into the journal plan.
+    /// The component's chart account — carried into the journal plan. On a
+    /// reverse-charge line this is the reverse-charge payable (credited).
     pub account_number: String,
+    /// Reverse charge only: the account the self-assessed tax is debited to
+    /// (the input-credit account). `None` on every supplier-charged component.
+    pub offset_account_number: Option<String>,
     pub tax_amount: Decimal,
 }
 
@@ -111,8 +116,17 @@ pub struct CalculatedLine {
     pub tax_base: Decimal,
     /// Post-tax net (exclusive: `tax_base`; inclusive: engine base).
     pub net: Decimal,
+    /// Tax the supplier charges and is paid. Zero on a reverse-charge line.
     pub tax: Decimal,
+    /// What the supplier is owed for the line: `net + tax`.
     pub gross: Decimal,
+    /// Who charges the line's tax. `ReverseCharge` means the components are
+    /// self-assessed: they sum to `self_assessed`, never to `tax`.
+    pub charge_basis: ChargeBasis,
+    /// Tax the recipient assesses on itself (reverse charge). It is owed to
+    /// the tax authority, never to the supplier, so it is in neither `tax`
+    /// nor `gross`. Zero on every supplier-charged line.
+    pub self_assessed: Decimal,
     pub tax_code: Option<String>,
     /// The mode the tax actually computed under.
     pub tax_mode_applied: Option<TaxMode>,
@@ -152,10 +166,31 @@ pub struct CalculatedDocument {
     pub net_total: Decimal,
     pub tax_total: Decimal,
     pub gross_total: Decimal,
+    /// Sum of the lines' `self_assessed` — outside `tax_total` and
+    /// `gross_total`, so `net_total + tax_total == gross_total` still holds.
+    pub self_assessed_total: Decimal,
     /// Signed sum of all residual entries — surfaced on the issued
     /// header, never absorbed into any total.
     pub residual_net: Decimal,
     pub residuals: Vec<ResidualEntry>,
+}
+
+impl CalculatedDocument {
+    /// Whether the document charges tax both ways: at least one
+    /// reverse-charge line beside a line whose supplier charges tax. A
+    /// supplier bills one way or the other, so such a document is not issued.
+    /// Untaxed and zero-tax lines may sit beside reverse-charge lines.
+    pub fn mixes_charge_bases(&self) -> bool {
+        let reverse = self
+            .lines
+            .iter()
+            .any(|l| l.charge_basis == ChargeBasis::ReverseCharge);
+        let supplier_taxed = self
+            .lines
+            .iter()
+            .any(|l| l.charge_basis == ChargeBasis::Supplier && !l.tax.is_zero());
+        reverse && supplier_taxed
+    }
 }
 
 /// `round_dp_with_strategy(4, MidpointNearestEven)` — the contract's
@@ -368,6 +403,10 @@ pub fn calculate(input: &CalcInput) -> Result<CalculatedDocument, DocumentError>
     let mut out_lines = Vec::with_capacity(input.lines.len());
     for (i, line) in input.lines.iter().enumerate() {
         let base = checked_sub(checked_sub(extendeds[i], line_discounts[i])?, shares[i])?;
+        let basis = line
+            .tax_code
+            .as_ref()
+            .map_or(ChargeBasis::Supplier, TaxCode::charge_basis);
         let (net, tax, gross, components, applied) = match &line.tax_code {
             None => (base, Decimal::ZERO, base, Vec::new(), None),
             Some(code) => {
@@ -376,6 +415,11 @@ pub fn calculate(input: &CalcInput) -> Result<CalculatedDocument, DocumentError>
                 } else {
                     TaxMode::Exclusive
                 });
+                // Reverse-charge tax is assessed on top of what the supplier
+                // bills: there is no price that "includes" it.
+                if basis == ChargeBasis::ReverseCharge && mode == TaxMode::Inclusive {
+                    return Err(DocumentError::forbidden("reverse_charge_inclusive"));
+                }
                 let comp = crate::tax::compute::compute_tax(base, code, Some(mode))
                     .map_err(|e| DocumentError::forbidden(format!("tax_compute:{e:?}")))?;
                 let base_amount: Decimal = comp
@@ -391,11 +435,13 @@ pub fn calculate(input: &CalcInput) -> Result<CalculatedDocument, DocumentError>
                     .parse()
                     .map_err(|_| DocumentError::dependency("tax_gross_decode"))?;
                 let mut comps = Vec::with_capacity(comp.components.len());
-                for c in &comp.components {
+                // The engine returns components in the code's own order.
+                for (c, declared) in comp.components.iter().zip(&code.components) {
                     comps.push(TaxComponentCalc {
                         name: c.name.clone(),
                         rate: c.rate.clone(),
                         account_number: c.account_number.clone(),
+                        offset_account_number: declared.offset_account_number.clone(),
                         tax_amount: c
                             .tax_amount
                             .parse()
@@ -404,6 +450,12 @@ pub fn calculate(input: &CalcInput) -> Result<CalculatedDocument, DocumentError>
                 }
                 (base_amount, tax_amount, gross_amount, comps, Some(mode))
             }
+        };
+        // Reverse charge: the engine's tax is self-assessed, the supplier is
+        // owed the net only. The components keep their amounts.
+        let (tax, gross, self_assessed) = match basis {
+            ChargeBasis::Supplier => (tax, gross, Decimal::ZERO),
+            ChargeBasis::ReverseCharge => (Decimal::ZERO, net, tax),
         };
         out_lines.push(CalculatedLine {
             line_key: line.line_key.clone(),
@@ -414,6 +466,8 @@ pub fn calculate(input: &CalcInput) -> Result<CalculatedDocument, DocumentError>
             net,
             tax,
             gross,
+            charge_basis: basis,
+            self_assessed,
             tax_code: line.tax_code.as_ref().map(|c| c.code.clone()),
             tax_mode_applied: applied,
             components,
@@ -425,6 +479,7 @@ pub fn calculate(input: &CalcInput) -> Result<CalculatedDocument, DocumentError>
     let mut net_total = Decimal::ZERO;
     let mut tax_total = Decimal::ZERO;
     let mut gross_total = Decimal::ZERO;
+    let mut self_assessed_total = Decimal::ZERO;
     for l in &out_lines {
         extended_total = checked_add(extended_total, l.extended)?;
         discount_total = checked_add(
@@ -434,6 +489,7 @@ pub fn calculate(input: &CalcInput) -> Result<CalculatedDocument, DocumentError>
         net_total = checked_add(net_total, l.net)?;
         tax_total = checked_add(tax_total, l.tax)?;
         gross_total = checked_add(gross_total, l.gross)?;
+        self_assessed_total = checked_add(self_assessed_total, l.self_assessed)?;
     }
     // The construction guarantees net+tax=gross per line; assert the
     // aggregate holds (a broken invariant is a defect, not a result).
@@ -452,6 +508,7 @@ pub fn calculate(input: &CalcInput) -> Result<CalculatedDocument, DocumentError>
         net_total,
         tax_total,
         gross_total,
+        self_assessed_total,
         residual_net,
         residuals,
     })

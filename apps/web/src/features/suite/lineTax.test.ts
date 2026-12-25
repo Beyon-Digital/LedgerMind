@@ -74,6 +74,33 @@ describe("tax source", () => {
   });
 });
 
+describe("reverse charge refusals", () => {
+  it("says what to do about a bill charged both ways", () => {
+    expect(refusalSentence("reverse_charge_mixed")).toBe(
+      "This bill has reverse-charge lines and lines the supplier charges tax on. A supplier bills one way or the other: split it into two bills.",
+    );
+    expect(describeTaxRefusal("[FORBIDDEN] reverse_charge_mixed (403)")?.action).toBeNull();
+  });
+
+  it("refuses a reverse-charge line priced including tax", () => {
+    expect(refusalSentence("reverse_charge_inclusive")).toBe(
+      "A reverse-charge line cannot be priced including tax. Enter the amount the supplier billed.",
+    );
+  });
+
+  it("names the sale line that carries a reverse-charge purchase code", () => {
+    const described = describeTaxRefusal("issue refused: reverse_charge_on_sale:2.");
+    expect(described?.sentence).toBe(
+      "Line 2 uses a reverse-charge purchase code, which cannot go on a sale. Choose another code.",
+    );
+    expect(described?.action).toEqual({
+      kind: "choose_code",
+      label: "Choose a tax code",
+      ordinal: 2,
+    });
+  });
+});
+
 describe("refusal sentences", () => {
   it("names the lines that need a tax code", () => {
     expect(refusalSentence("tax_unresolved:2,3")).toBe(

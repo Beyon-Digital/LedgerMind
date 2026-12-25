@@ -14,7 +14,7 @@ use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use crate::finance::commercial::documents::calc::{
-    CalculatedDocument, CalculatedLine, TaxComponentCalc,
+    CalculatedDocument, CalculatedLine, ChargeBasis, TaxComponentCalc,
 };
 use crate::finance::context::values::{CurrencyCode, CurrencyConversion, RoundingMode};
 
@@ -69,6 +69,7 @@ fn convert_line(
             name: comp.name.clone(),
             rate: comp.rate.clone(),
             account_number: comp.account_number.clone(),
+            offset_account_number: comp.offset_account_number.clone(),
             tax_amount: c.functional_amount,
         });
     }
@@ -85,11 +86,19 @@ fn convert_line(
     // line's tax on its own can differ from that sum by a rounding unit
     // (each leg rounds independently), and the control leg, built from the
     // line taxes, would then miss the tax lines by that unit.
-    let (line_tax, line_gross) = if components.is_empty() {
-        (tax.functional_amount, gross.functional_amount)
-    } else {
-        let summed: Decimal = components.iter().map(|c| c.tax_amount).sum();
-        (summed, net.functional_amount + summed)
+    //
+    // A reverse-charge line's components are self-assessed: their sum is the
+    // line's functional `self_assessed` and stays out of what the supplier is
+    // owed, exactly as in the transaction currency.
+    let summed: Decimal = components.iter().map(|c| c.tax_amount).sum();
+    let (line_tax, line_gross, line_self_assessed) = match line.charge_basis {
+        ChargeBasis::ReverseCharge => (Decimal::ZERO, net.functional_amount, summed),
+        ChargeBasis::Supplier if components.is_empty() => (
+            tax.functional_amount,
+            gross.functional_amount,
+            Decimal::ZERO,
+        ),
+        ChargeBasis::Supplier => (summed, net.functional_amount + summed, Decimal::ZERO),
     };
     let detail = serde_json::json!({
         "line_key": line.line_key,
@@ -108,6 +117,8 @@ fn convert_line(
             net: net.functional_amount,
             tax: line_tax,
             gross: line_gross,
+            charge_basis: line.charge_basis,
+            self_assessed: line_self_assessed,
             tax_code: line.tax_code.clone(),
             tax_mode_applied: line.tax_mode_applied,
             components,
@@ -130,6 +141,7 @@ pub fn convert_document(
     let mut legs = Vec::with_capacity(calc.lines.len());
     let mut net_total = Decimal::ZERO;
     let mut tax_total = Decimal::ZERO;
+    let mut self_assessed_total = Decimal::ZERO;
     let mut extended_total = Decimal::ZERO;
     let mut discount_total = Decimal::ZERO;
     let mut leg_residuals = Decimal::ZERO;
@@ -137,6 +149,7 @@ pub fn convert_document(
         let (cl, detail, leg_resid) = convert_line(line, &source_currency, bound)?;
         net_total += cl.net;
         tax_total += cl.tax;
+        self_assessed_total += cl.self_assessed;
         extended_total += cl.extended;
         discount_total += cl.line_discount + cl.doc_discount_share;
         leg_residuals += leg_resid;
@@ -158,6 +171,7 @@ pub fn convert_document(
             net_total,
             tax_total,
             gross_total,
+            self_assessed_total,
             residual_net: leg_residuals,
             residuals: Vec::new(),
         },
@@ -187,6 +201,7 @@ mod tests {
             name: name.into(),
             rate: "9".into(),
             account_number: "2300".into(),
+            offset_account_number: None,
             tax_amount: amount,
         }
     }
@@ -216,6 +231,8 @@ mod tests {
             net: one,
             tax: Decimal::new(2, 4),
             gross: one + Decimal::new(2, 4),
+            charge_basis: ChargeBasis::Supplier,
+            self_assessed: Decimal::ZERO,
             tax_code: Some("X".into()),
             tax_mode_applied: None,
             components: vec![
@@ -249,6 +266,8 @@ mod tests {
             net: Decimal::new(100, 0),
             tax: Decimal::ZERO,
             gross: Decimal::new(100, 0),
+            charge_basis: ChargeBasis::Supplier,
+            self_assessed: Decimal::ZERO,
             tax_code: None,
             tax_mode_applied: None,
             components: Vec::new(),
@@ -257,5 +276,48 @@ mod tests {
         assert_eq!(converted.net, Decimal::new(250, 0));
         assert_eq!(converted.tax, Decimal::ZERO);
         assert_eq!(converted.gross, Decimal::new(250, 0));
+    }
+
+    /// A reverse-charge bill in a foreign currency still owes the supplier
+    /// the net only: the converted components are self-assessed, not tax.
+    #[test]
+    fn a_reverse_charge_line_keeps_its_tax_out_of_the_functional_gross() {
+        let usd = CurrencyCode::parse("USD").unwrap();
+        let inr = CurrencyCode::parse("INR").unwrap();
+        let bound = BoundRate {
+            rate_version_id: Uuid::nil(),
+            rate_id: Uuid::nil(),
+            rate: FxRate::new(Decimal::new(80, 0), usd, inr).unwrap(),
+            direction: ConversionDirection::BaseToQuote,
+            value_date: crate::finance::context::AccountingDate::parse("2026-06-01").unwrap(),
+        };
+        let mut cgst = component("CGST", Decimal::new(9, 0));
+        cgst.offset_account_number = Some("1410".into());
+        let mut sgst = component("SGST", Decimal::new(9, 0));
+        sgst.offset_account_number = Some("1420".into());
+        let line = CalculatedLine {
+            line_key: "1".into(),
+            extended: Decimal::new(100, 0),
+            line_discount: Decimal::ZERO,
+            doc_discount_share: Decimal::ZERO,
+            tax_base: Decimal::new(100, 0),
+            net: Decimal::new(100, 0),
+            tax: Decimal::ZERO,
+            gross: Decimal::new(100, 0),
+            charge_basis: ChargeBasis::ReverseCharge,
+            self_assessed: Decimal::new(18, 0),
+            tax_code: Some("RCM18".into()),
+            tax_mode_applied: None,
+            components: vec![cgst, sgst],
+        };
+        let (converted, _, _) = convert_line(&line, &usd, &bound).unwrap();
+        assert_eq!(converted.net, Decimal::new(8000, 0));
+        assert_eq!(converted.tax, Decimal::ZERO);
+        assert_eq!(converted.gross, Decimal::new(8000, 0));
+        assert_eq!(converted.self_assessed, Decimal::new(1440, 0));
+        assert_eq!(
+            converted.components[0].offset_account_number.as_deref(),
+            Some("1410")
+        );
     }
 }

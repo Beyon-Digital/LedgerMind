@@ -88,7 +88,7 @@ async fn original_components(
 ) -> Result<Vec<TaxComponentSpec>, DocumentError> {
     let rows = tx
         .query_all(rowutil::stmt(
-            "SELECT component_name, rate, account_number \
+            "SELECT component_name, rate, account_number, offset_account_number \
              FROM commercial_line_taxes \
              WHERE line_id = $1::uuid AND tax_code = $2::varchar \
              ORDER BY component_ordinal",
@@ -110,7 +110,9 @@ async fn original_components(
                 rate: rowutil::req_str(row, "rate")?,
                 account_number: rowutil::req_str(row, "account_number")?,
                 input_account_number: None,
-                offset_account_number: None,
+                // A reverse-charge original stays reverse charge: its debit
+                // note mirrors the self-assessment and never touches payables.
+                offset_account_number: rowutil::opt_str(row, "offset_account_number")?,
                 compound,
             })
         })

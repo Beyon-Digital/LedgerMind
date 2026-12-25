@@ -175,6 +175,23 @@ describe("states of the section", () => {
     expect(within(row).getByRole("button", { name: "Change tax for line 1" })).toBeVisible();
   });
 
+  it("shows a reverse-charge line with the tax the business assesses on itself", () => {
+    section({
+      query: query(
+        one({
+          tax_code: "RCM18",
+          tax: "0.0000",
+          gross: "1000.0000",
+          charge_basis: "REVERSE_CHARGE",
+          self_assessed: "180.0000",
+        }),
+      ),
+    });
+    const row = screen.getByRole("listitem");
+    expect(row).toHaveTextContent("RCM18 · CGST 9% + SGST 9% · Reverse charge ₹180.00");
+    expect(row).not.toHaveTextContent("Tax ₹0.00");
+  });
+
   it("shows an override with its reason and what the books suggested", () => {
     section({
       query: query(

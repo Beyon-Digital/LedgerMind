@@ -515,6 +515,11 @@ pub struct LineTax {
     /// The component's tax in the book's functional currency, as posted.
     pub book_tax_amount: Option<Decimal>,
     pub book_currency: Option<String>,
+    /// `SUPPLIER`, or `REVERSE_CHARGE` when the recipient assessed the tax on
+    /// itself: `account_number` is then the reverse-charge payable.
+    pub charge_basis: String,
+    /// Reverse charge only: the account the self-assessed tax was debited to.
+    pub offset_account_number: Option<String>,
 }
 
 /// `commercial_document_schedules` — the due schedule (from payment

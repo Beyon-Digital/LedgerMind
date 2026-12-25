@@ -110,6 +110,11 @@ container_case!(
     the_depth_upgrade_names_its_accounts_and_chooses_reverse_charge,
     "taxdet-depth-up"
 );
+container_case!(p8_reverse_charge_posting_balances, "taxdet-rcm-p8");
+container_case!(
+    a_reverse_charge_bill_owes_the_supplier_the_net_only,
+    "taxdet-rcm-bill"
+);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p16_tenant_isolation() {

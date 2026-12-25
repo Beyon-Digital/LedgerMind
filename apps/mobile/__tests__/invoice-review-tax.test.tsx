@@ -561,6 +561,27 @@ it("shows a failure that is not a tax refusal as the server worded it", async ()
   expect(screen.queryByText(new RegExp(WEB_POINTER))).toBeNull();
 });
 
+it("words a reverse-charge line with the tax the business assesses on itself", () => {
+  const view = taxView(
+    [docLine()],
+    preview([
+      taxLine({
+        tax_code: "RCM18",
+        tax: "0.0000",
+        gross: "1000.0000",
+        charge_basis: "REVERSE_CHARGE",
+        self_assessed: "180.0000",
+      }),
+    ]),
+  );
+  expect(view.rows[0]?.tax).toBe("180.0000");
+  expect(view.rows[0]?.rates).toMatch(/ · Reverse charge$/);
+  // A supplier-charged line is worded as before.
+  const plain = taxView([docLine()], preview([taxLine()]));
+  expect(plain.rows[0]?.tax).toBe(taxLine().tax);
+  expect(plain.rows[0]?.rates).not.toContain("Reverse charge");
+});
+
 it("shows code and rates with no source and no choice when the workspace does not determine", async () => {
   mount(
     [docLine(), LINES[1] as DocumentLine],

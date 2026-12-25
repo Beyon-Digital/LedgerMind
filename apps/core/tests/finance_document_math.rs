@@ -391,3 +391,221 @@ proptest! {
         prop_assert!(r.is_err());
     }
 }
+
+// ---------------------------------------------------------------------------
+// Reverse charge (india-tax-depth slice 4)
+// ---------------------------------------------------------------------------
+
+/// A reverse-charge code: the same components as a supplier code, each
+/// naming the account its self-assessed tax is debited to.
+fn reverse_charge_code(code: &str, rates: &[&str]) -> TaxCode {
+    let mut c = tax_code(code, rates[0], false);
+    c.components = rates
+        .iter()
+        .enumerate()
+        .map(|(i, rate)| {
+            let mut comp = component(&format!("{code}-{i}"), rate, &format!("RCM-PAY-{i}"), false);
+            comp.offset_account_number = Some(format!("INPUT-{i}"));
+            comp
+        })
+        .collect();
+    c
+}
+
+/// The supplier-charged twin: identical in every respect except that no
+/// component names an offset account. It is the calculator as it was before
+/// reverse charge existed, so it serves as the baseline.
+fn supplier_twin(lines: &[CalcLineInput]) -> Vec<CalcLineInput> {
+    lines
+        .iter()
+        .cloned()
+        .map(|mut line| {
+            if let Some(code) = line.tax_code.as_mut() {
+                for comp in &mut code.components {
+                    comp.offset_account_number = None;
+                }
+            }
+            line
+        })
+        .collect()
+}
+
+/// Exclusive lines: untaxed, supplier-charged, or reverse charge.
+fn arb_exclusive_line(idx: usize) -> impl Strategy<Value = CalcLineInput> {
+    let tax = prop_oneof![
+        2 => Just(None),
+        3 => prop_oneof!["0", "5", "12", "18", "28"]
+            .prop_map(|rate| Some(tax_code(&format!("T{rate}"), &rate, false))),
+        2 => Just(Some(two_component_code("TC", "9", "9", false))),
+        3 => prop_oneof![
+            Just(reverse_charge_code("RCM5", &["2.5", "2.5"])),
+            Just(reverse_charge_code("RCM18", &["9", "9"])),
+            Just(reverse_charge_code("RCM-IGST18", &["18"])),
+        ]
+        .prop_map(Some),
+    ];
+    (arb_qty(), arb_price(), arb_pct(), tax).prop_map(move |(q, p, disc, tax_code)| CalcLineInput {
+        line_key: format!("L{idx}"),
+        quantity: q,
+        unit_price: p,
+        discount_percent: disc,
+        tax_code,
+        tax_mode: None,
+    })
+}
+
+fn arb_exclusive_input() -> impl Strategy<Value = (Vec<CalcLineInput>, Option<DocDiscount>)> {
+    (1usize..=8usize)
+        .prop_flat_map(|n| (0..n).map(arb_exclusive_line).collect::<Vec<_>>())
+        .prop_flat_map(|ls| {
+            let dd = prop_oneof![
+                4 => Just(None),
+                3 => (0i64..=50_000_000i64).prop_map(|m| Some(DocDiscount::Percent(d(m, 6)))),
+            ];
+            (Just(ls), dd)
+        })
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    /// Property 7: Reverse charge keeps the calculator identities and is
+    /// invisible otherwise. For any exclusive line set,
+    /// `net_total + tax_total == gross_total` and `extended − discount == net`
+    /// hold exactly, and `self_assessed_total` equals the engine tax of the
+    /// reverse-charge lines. An inclusive reverse-charge line is refused. For
+    /// line sets with no reverse-charge code, every output equals the baseline
+    /// calculator's.
+    ///
+    /// Validates: Requirements 4.1, 4.6, 4.8.
+    #[test]
+    fn p7_reverse_charge_keeps_identities_and_is_invisible_otherwise(
+        (lines, doc_discount) in arb_exclusive_input(),
+    ) {
+        use calc::ChargeBasis;
+
+        let doc = calculate(&CalcInput {
+            lines: lines.clone(),
+            doc_discount: doc_discount.clone(),
+        })
+        .unwrap();
+        // The baseline: the same document with every code supplier-charged.
+        let baseline = calculate(&CalcInput {
+            lines: supplier_twin(&lines),
+            doc_discount: doc_discount.clone(),
+        })
+        .unwrap();
+
+        // The calculator identities, exactly.
+        prop_assert_eq!(doc.net_total + doc.tax_total, doc.gross_total);
+        for l in &doc.lines {
+            prop_assert_eq!(l.net + l.tax, l.gross);
+            prop_assert_eq!(l.extended - l.line_discount - l.doc_discount_share, l.net);
+        }
+
+        let mut engine_tax_of_reverse_charge = Decimal::ZERO;
+        let mut any_reverse_charge = false;
+        for ((input, line), base) in lines.iter().zip(&doc.lines).zip(&baseline.lines) {
+            let reverse_charge = input
+                .tax_code
+                .as_ref()
+                .is_some_and(|c| c.charge_basis() == ChargeBasis::ReverseCharge);
+            // Nothing before the tax step moves.
+            prop_assert_eq!(line.extended, base.extended);
+            prop_assert_eq!(line.line_discount, base.line_discount);
+            prop_assert_eq!(line.doc_discount_share, base.doc_discount_share);
+            prop_assert_eq!(line.tax_base, base.tax_base);
+            prop_assert_eq!(line.net, base.net);
+            // The engine's component amounts are the baseline's either way.
+            let amounts = |l: &calc::CalculatedLine| -> Vec<Decimal> {
+                l.components.iter().map(|c| c.tax_amount).collect()
+            };
+            prop_assert_eq!(amounts(line), amounts(base));
+            if reverse_charge {
+                any_reverse_charge = true;
+                engine_tax_of_reverse_charge += base.tax;
+                prop_assert_eq!(line.charge_basis, ChargeBasis::ReverseCharge);
+                // The supplier is owed the net only.
+                prop_assert_eq!(line.tax, Decimal::ZERO);
+                prop_assert_eq!(line.gross, line.net);
+                prop_assert_eq!(line.self_assessed, base.tax);
+                prop_assert!(line.components.iter().all(|c| c.offset_account_number.is_some()));
+            } else {
+                // A supplier-charged or untaxed line is the baseline's line.
+                prop_assert_eq!(line, base);
+                prop_assert_eq!(line.charge_basis, ChargeBasis::Supplier);
+                prop_assert_eq!(line.self_assessed, Decimal::ZERO);
+            }
+        }
+        prop_assert_eq!(doc.self_assessed_total, engine_tax_of_reverse_charge);
+        prop_assert_eq!(doc.tax_total, baseline.tax_total - engine_tax_of_reverse_charge);
+        prop_assert_eq!(doc.net_total, baseline.net_total);
+
+        // With no reverse-charge code, every output is the baseline's.
+        if !any_reverse_charge {
+            prop_assert_eq!(&doc, &baseline);
+            prop_assert_eq!(doc.self_assessed_total, Decimal::ZERO);
+            prop_assert!(!doc.mixes_charge_bases());
+        }
+
+        // A reverse-charge line cannot be priced inclusive of its tax.
+        if let Some(index) = lines.iter().position(|l| {
+            l.tax_code
+                .as_ref()
+                .is_some_and(|c| c.charge_basis() == ChargeBasis::ReverseCharge)
+        }) {
+            let mut inclusive = lines.clone();
+            inclusive[index].tax_mode = Some(TaxMode::Inclusive);
+            let refused = calculate(&CalcInput { lines: inclusive, doc_discount });
+            prop_assert!(
+                refused.is_err_and(|e| format!("{e:?}").contains("reverse_charge_inclusive")),
+                "an inclusive reverse-charge line must be refused"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_document_mixing_reverse_charge_and_supplier_tax_says_so() {
+    let line = |key: &str, code: Option<TaxCode>| CalcLineInput {
+        line_key: key.to_string(),
+        quantity: d(1, 0),
+        unit_price: d(100, 0),
+        discount_percent: Decimal::ZERO,
+        tax_code: code,
+        tax_mode: None,
+    };
+    let rcm = || Some(reverse_charge_code("RCM18", &["9", "9"]));
+    let mixes = |lines: Vec<CalcLineInput>| {
+        calculate(&CalcInput {
+            lines,
+            doc_discount: None,
+        })
+        .unwrap()
+        .mixes_charge_bases()
+    };
+    // Reverse charge beside a supplier's tax: mixed.
+    assert!(mixes(vec![
+        line("a", rcm()),
+        line("b", Some(tax_code("T18", "18", false)))
+    ]));
+    // Reverse charge beside an untaxed or a zero-tax line: not mixed.
+    assert!(!mixes(vec![line("a", rcm()), line("b", None)]));
+    assert!(!mixes(vec![
+        line("a", rcm()),
+        line("b", Some(tax_code("T0", "0", false)))
+    ]));
+    // One way only: not mixed.
+    assert!(!mixes(vec![line("a", rcm()), line("b", rcm())]));
+    assert!(!mixes(vec![line("a", Some(tax_code("T18", "18", false)))]));
+
+    // The worked example: 100 at 9% + 9% self-assessed.
+    let doc = calculate(&CalcInput {
+        lines: vec![line("a", rcm())],
+        doc_discount: None,
+    })
+    .unwrap();
+    assert_eq!(doc.gross_total, d(100, 0), "the supplier is owed the net");
+    assert_eq!(doc.tax_total, Decimal::ZERO);
+    assert_eq!(doc.self_assessed_total, d(18, 0));
+}

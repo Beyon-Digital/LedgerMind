@@ -8244,3 +8244,258 @@ pub async fn the_depth_upgrade_names_its_accounts_and_chooses_reverse_charge(
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Reverse charge (india-tax-depth slice 4)
+// ---------------------------------------------------------------------------
+
+/// Property 8: Reverse-charge posting balances. For any issued reverse-charge
+/// bill, the journal balances, the control equals the supplier gross, each
+/// self-assessed debit equals its RCM payable credit, and the void mirror nets
+/// every account to zero.
+///
+/// Validates: Requirements 4.2, 4.5.
+pub async fn p8_reverse_charge_posting_balances(reg: &DbRegistry, t: &Tenant) {
+    activate_canonical_lane(reg, t).await;
+    enable_determining_india(reg, t).await;
+    let c = cast(reg, t).await;
+    let transport = make_coded_service(reg, t, "GTA", "996511").await;
+    let (same_state, other_state) = (c.same_state, c.other_state);
+
+    // One to three freight lines, from a supplier in the home state (CGST and
+    // SGST self-assessed) or another state (IGST self-assessed).
+    let strategy = (
+        any::<bool>(),
+        proptest::collection::vec((1u32..=20, 1u64..=5_000_000), 1..=3),
+    );
+    check(
+        100,
+        strategy,
+        |(inter_state, lines): (bool, Vec<(u32, u64)>)| async move {
+            let party = if inter_state { other_state } else { same_state };
+            let specs: Vec<DraftLineSpec> = lines
+                .iter()
+                .map(|(quantity, price)| {
+                    let mut line = tline(Some(transport), None);
+                    line.quantity = format!("{quantity}.00000000");
+                    // A price to the paisa-hundredth: 4 decimal places.
+                    line.unit_price = format!("{}.{:04}0000", price / 10_000, price % 10_000);
+                    line
+                })
+                .collect();
+            let (bill, version) = draft(reg, t, tdraft(t, DocumentKind::Bill, party, specs)).await;
+            issue(reg, t, bill, version, None).await;
+
+            let money = |text: String| -> Decimal { text.parse().expect("money") };
+            let net_total = money(header_journal(reg, t, bill, "net_total").await);
+            let tax_total = money(header_journal(reg, t, bill, "tax_total").await);
+            let gross_total = money(header_journal(reg, t, bill, "gross_total").await);
+            // The supplier is owed the net: no tax is theirs to collect.
+            if tax_total != Decimal::ZERO || gross_total != net_total {
+                return Err(format!(
+                    "supplier totals: net {net_total} tax {tax_total} gross {gross_total}"
+                ));
+            }
+
+            // The frozen tax rows say who charged the tax and where it was offset.
+            let rows = typed_line_taxes(reg, t, bill).await;
+            if rows.is_empty() {
+                return Err("a reverse-charge bill froze no tax rows".into());
+            }
+            let self_assessed: Decimal = rows.iter().map(|r| r.tax_amount).sum();
+            let (payables, inputs): (&[&str], &[&str]) = if inter_state {
+                (&["2135"], &["1430"])
+            } else {
+                (&["2115", "2125"], &["1410", "1420"])
+            };
+            for row in &rows {
+                if row.charge_basis != "REVERSE_CHARGE" {
+                    return Err(format!("row charge basis {}", row.charge_basis));
+                }
+                if !payables.contains(&row.account_number.as_str()) {
+                    return Err(format!("row payable account {}", row.account_number));
+                }
+                match row.offset_account_number.as_deref() {
+                    Some(offset) if inputs.contains(&offset) => {}
+                    other => return Err(format!("row offset account {other:?}")),
+                }
+            }
+
+            // The issue journal balances, and its control line is the supplier
+            // gross: accounts payable never holds the self-assessed tax.
+            let journal_id = header_journal(reg, t, bill, "journal_id").await;
+            let posted = journal_lines(reg, t, &journal_id).await;
+            let debits: Decimal = posted.iter().map(|l| l.debit).sum();
+            let credits: Decimal = posted.iter().map(|l| l.credit).sum();
+            if debits != credits {
+                return Err(format!("journal unbalanced: {debits} != {credits}"));
+            }
+            let control = &posted[0];
+            if control.tax.is_some()
+                || control.credit != gross_total
+                || control.debit != Decimal::ZERO
+            {
+                return Err(format!(
+                    "control {} dr {} cr {}, supplier gross {gross_total}",
+                    control.account, control.debit, control.credit
+                ));
+            }
+
+            // Each self-assessed component is one debit to the input side and one
+            // equal credit to its reverse-charge payable.
+            let mut pairs: BTreeMap<(i64, String), (Decimal, Decimal)> = BTreeMap::new();
+            for line in posted.iter().filter(|l| l.tax.is_some()) {
+                let tax = line.tax.as_ref().expect("tax");
+                if tax["charge_basis"] != "REVERSE_CHARGE" || tax["reverses"] != false {
+                    return Err(format!("tax line meta {tax}"));
+                }
+                let key = (
+                    tax["line_seq"].as_i64().expect("line_seq"),
+                    tax["component"].as_str().expect("component").to_string(),
+                );
+                let pair = pairs.entry(key).or_insert((Decimal::ZERO, Decimal::ZERO));
+                match tax["direction"].as_str() {
+                    Some("INPUT") if inputs.contains(&line.account.as_str()) => {
+                        if line.credit != Decimal::ZERO {
+                            return Err("the input side of a bill is a debit".into());
+                        }
+                        pair.0 += line.debit;
+                    }
+                    Some("OUTPUT") if payables.contains(&line.account.as_str()) => {
+                        if line.debit != Decimal::ZERO {
+                            return Err("the reverse-charge payable of a bill is a credit".into());
+                        }
+                        pair.1 += line.credit;
+                    }
+                    other => {
+                        return Err(format!("tax line {other:?} on account {}", line.account));
+                    }
+                }
+            }
+            if pairs.len() != rows.len() {
+                return Err(format!("{} pairs for {} tax rows", pairs.len(), rows.len()));
+            }
+            for ((seq, component), (debit, credit)) in &pairs {
+                if debit != credit {
+                    return Err(format!("line {seq} {component}: dr {debit} != cr {credit}"));
+                }
+            }
+            let paired: Decimal = pairs.values().map(|(debit, _)| *debit).sum();
+            if paired != self_assessed {
+                return Err(format!("posted {paired}, frozen {self_assessed}"));
+            }
+
+            // Voiding mirrors every line: each account nets to zero.
+            void_on(reg, t, bill, POST_DATE).await;
+            let void_journal = header_journal(reg, t, bill, "void_journal_id").await;
+            let mut net: BTreeMap<String, Decimal> = BTreeMap::new();
+            for line in posted
+                .iter()
+                .chain(journal_lines(reg, t, &void_journal).await.iter())
+            {
+                *net.entry(line.account.clone()).or_insert(Decimal::ZERO) +=
+                    line.debit - line.credit;
+            }
+            if let Some((account, left)) = net.iter().find(|(_, left)| **left != Decimal::ZERO) {
+                return Err(format!(
+                    "account {account} is left with {left} after the void"
+                ));
+            }
+            Ok(())
+        },
+    );
+}
+
+/// Requirements 4.2, 4.4 and 4.8 by example: a freight bill of 1,000 from a
+/// registered carrier owes the carrier 1,000 and the tax authority 180; a bill
+/// mixing reverse-charge freight with a supplier-charged line is refused at
+/// issue; and a debit note against the reverse-charge bill mirrors the
+/// self-assessment without touching accounts payable for the tax.
+pub async fn a_reverse_charge_bill_owes_the_supplier_the_net_only(reg: &DbRegistry, t: &Tenant) {
+    activate_canonical_lane(reg, t).await;
+    enable_determining_india(reg, t).await;
+    let c = cast(reg, t).await;
+    let transport = make_coded_service(reg, t, "GTA", "996511").await;
+
+    let (bill, version) = draft(
+        reg,
+        t,
+        tdraft(
+            t,
+            DocumentKind::Bill,
+            c.same_state,
+            vec![tline(Some(transport), None)],
+        ),
+    )
+    .await;
+    issue(reg, t, bill, version, None).await;
+    assert_eq!(header_journal(reg, t, bill, "net_total").await, "1000.0000");
+    assert_eq!(header_journal(reg, t, bill, "tax_total").await, "0.0000");
+    assert_eq!(
+        header_journal(reg, t, bill, "gross_total").await,
+        "1000.0000"
+    );
+    let journal_id = header_journal(reg, t, bill, "journal_id").await;
+    let shape: Vec<(String, String, String)> = journal_lines(reg, t, &journal_id)
+        .await
+        .iter()
+        .filter(|l| l.tax.is_some())
+        .map(|l| (l.account.clone(), l.debit.to_string(), l.credit.to_string()))
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            (
+                "1410".to_string(),
+                "90.0000".to_string(),
+                "0.0000".to_string()
+            ),
+            (
+                "2115".to_string(),
+                "0.0000".to_string(),
+                "90.0000".to_string()
+            ),
+            (
+                "1420".to_string(),
+                "90.0000".to_string(),
+                "0.0000".to_string()
+            ),
+            (
+                "2125".to_string(),
+                "0.0000".to_string(),
+                "90.0000".to_string()
+            ),
+        ]
+    );
+    // The open payable is what the carrier is owed.
+    let open = scalar(
+        reg,
+        &t.schema,
+        &format!(
+            "SELECT COALESCE(SUM(original_amount), 0)::text AS v FROM ap_open_items \
+             WHERE origin_header_id = '{bill}'"
+        ),
+    )
+    .await;
+    assert_eq!(open, "1000.0000");
+
+    // Freight on reverse charge beside a supplier-charged service: refused.
+    let (mixed, mixed_version) = draft(
+        reg,
+        t,
+        tdraft(
+            t,
+            DocumentKind::Bill,
+            c.same_state,
+            vec![
+                tline(Some(transport), None),
+                tline(Some(c.service_18), None),
+            ],
+        ),
+    )
+    .await;
+    let reason = try_issue(reg, t, mixed, mixed_version)
+        .await
+        .expect_err("a mixed bill is refused");
+    assert!(reason.contains("reverse_charge_mixed"), "{reason}");
+}

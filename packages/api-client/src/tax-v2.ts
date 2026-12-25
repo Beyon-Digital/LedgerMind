@@ -300,8 +300,14 @@ export interface DraftTaxPreviewLine extends DraftLineTax {
   doc_discount_share: string;
   tax_base: string;
   net: string;
+  /** Tax the supplier charges. `0.0000` on a reverse-charge line. */
   tax: string;
   gross: string;
+  /** `REVERSE_CHARGE`: the components are tax the business assesses on itself
+   * (`self_assessed`), owed to the tax authority and in neither `tax` nor
+   * `gross`. Absent from a server that predates reverse charge. */
+  charge_basis?: "SUPPLIER" | "REVERSE_CHARGE";
+  self_assessed?: string;
   tax_code: string | null;
   components: {
     name: string;
@@ -322,6 +328,9 @@ export interface DraftTaxPreview {
   net_total: string;
   tax_total: string;
   gross_total: string;
+  /** Reverse-charge tax across the lines: outside `tax_total` and
+   * `gross_total`. */
+  self_assessed_total?: string;
   residual_net: string;
 }
 

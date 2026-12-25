@@ -5654,6 +5654,12 @@ LIMIT 5
                     "net": m(&l.net),
                     "tax": m(&l.tax),
                     "gross": m(&l.gross),
+                    // `REVERSE_CHARGE`: the components are tax the
+                    // business assesses on itself (`self_assessed`), owed
+                    // to the tax authority and in neither `tax` nor
+                    // `gross`.
+                    "charge_basis": l.charge_basis.as_str(),
+                    "self_assessed": m(&l.self_assessed),
                     "tax_code": l.tax_code,
                     "components": l.components.iter().map(|c| json!({
                         "name": c.name,
@@ -5682,6 +5688,7 @@ LIMIT 5
             "net_total": m(&calc.net_total),
             "tax_total": m(&calc.tax_total),
             "gross_total": m(&calc.gross_total),
+            "self_assessed_total": m(&calc.self_assessed_total),
             "residual_net": m(&calc.residual_net),
         }))
     }

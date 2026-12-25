@@ -791,6 +791,7 @@ pub async fn insert_line_tax(
     stamp: &super::stamp::LineTaxStamp,
     book_tax_amount: &Decimal,
     book_currency: &str,
+    charge_basis: super::calc::ChargeBasis,
 ) -> Result<(), DocumentError> {
     let id = super::digest::line_tax_identity(line_id, component_ordinal);
     tx.execute(ru::stmt(
@@ -799,13 +800,14 @@ pub async fn insert_line_tax(
           tax_code, component_name, rate, account_number, tax_amount, \
           jurisdiction, registration_id, tax_code_id, pack_id, pack_version, \
           direction, supply, place_of_supply, hsn_sac, tax_category, \
-          tax_source, book_tax_amount, book_currency) \
+          tax_source, book_tax_amount, book_currency, charge_basis, \
+          offset_account_number) \
          VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6::varchar, \
                  $7::varchar, $8::varchar, $9::varchar, $10::numeric, \
                  $11::varchar, $12::uuid, $13::uuid, $14::varchar, \
                  $15::varchar, $16::varchar, $17::varchar, $18::varchar, \
                  $19::varchar, $20::varchar, $21::varchar, $22::numeric, \
-                 $23::varchar)",
+                 $23::varchar, $24::varchar, $25::varchar)",
         vec![
             id.to_string().into(),
             line_id.to_string().into(),
@@ -830,6 +832,14 @@ pub async fn insert_line_tax(
             stamp.tax_source.map(|s| s.as_str()).into(),
             money(book_tax_amount),
             book_currency.into(),
+            charge_basis.as_str().into(),
+            // Only a self-assessed component has an input side of its own.
+            match charge_basis {
+                super::calc::ChargeBasis::ReverseCharge => {
+                    component.offset_account_number.clone().into()
+                }
+                super::calc::ChargeBasis::Supplier => Option::<String>::None.into(),
+            },
         ],
     ))
     .await
@@ -842,7 +852,7 @@ const LINE_TAX_COLS: &str = "line_tax_id::text, line_id::text, header_id::text, 
     account_number, tax_amount::text, jurisdiction, registration_id::text, \
     tax_code_id::text, pack_id, pack_version, direction, supply, \
     place_of_supply, hsn_sac, tax_category, tax_source, \
-    book_tax_amount::text, book_currency";
+    book_tax_amount::text, book_currency, charge_basis, offset_account_number";
 
 fn line_tax_from(row: &sea_orm::QueryResult) -> Result<LineTax, DocumentError> {
     Ok(LineTax {
@@ -869,6 +879,8 @@ fn line_tax_from(row: &sea_orm::QueryResult) -> Result<LineTax, DocumentError> {
         tax_source: tax_source_from(row, "tax_source")?,
         book_tax_amount: opt_dec(row, "book_tax_amount")?,
         book_currency: ru::opt_str(row, "book_currency")?,
+        charge_basis: ru::req_str(row, "charge_basis")?,
+        offset_account_number: ru::opt_str(row, "offset_account_number")?,
     })
 }
 
