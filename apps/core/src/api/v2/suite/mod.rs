@@ -7,6 +7,7 @@
 //! `wire::read_tx`.
 
 pub mod bank_rules;
+pub mod documents_out;
 pub mod members;
 pub mod reads;
 
@@ -34,6 +35,9 @@ pub static OPS: &[&str] = &[
     crate::finance::banking::rules::OP_ARCHIVE,
     crate::finance::banking::rules::OP_REORDER,
     crate::finance::banking::rules::OP_APPLY,
+    crate::finance::documents_out::profile::OP_SAVE,
+    crate::finance::documents_out::presentation::OP_CAPTURE,
+    crate::finance::documents_out::statement::OP_PREPARE,
 ];
 /// Reads live in [`reads::READS`]; this alias keeps the capability report's
 /// `suite::READS` chain simple.
@@ -364,6 +368,7 @@ pub fn router() -> Router<AppState> {
         .merge(reads::router())
         .merge(members::router())
         .merge(bank_rules::router())
+        .merge(documents_out::router())
         .route(
             "/api/v2/finance/commands/commercial.bank_detail.store",
             post(store_bank_detail),

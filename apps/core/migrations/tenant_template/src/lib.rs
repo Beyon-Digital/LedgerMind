@@ -32,6 +32,8 @@ mod m20261120_000403_inventory_replenishment;
 mod m20261202_000404_ai_message_feedback;
 mod m20261208_000405_desktop_agent;
 mod m20261225_000406_line_tax_charge_basis;
+mod m20261225_000424_document_presentation;
+mod m20261225_000425_customer_statements;
 mod m20261226_000407_bank_statement_formats;
 mod m20261226_000408_bank_rules;
 
@@ -183,6 +185,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_000406_line_tax_charge_basis::Migration),
             Box::new(m20261226_000407_bank_statement_formats::Migration),
             Box::new(m20261226_000408_bank_rules::Migration),
+            Box::new(m20261225_000424_document_presentation::Migration),
+            Box::new(m20261225_000425_customer_statements::Migration),
         ]
     }
 }

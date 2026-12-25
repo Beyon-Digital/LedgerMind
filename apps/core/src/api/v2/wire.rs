@@ -866,6 +866,33 @@ where
     }
 }
 
+/// [`read_tx`] for a read whose answer is a file. Never cached: it is a
+/// customer's document.
+pub async fn read_file<F>(
+    state: AppState,
+    headers: HeaderMap,
+    query: Map<String, Value>,
+    f: F,
+) -> Response
+where
+    F: for<'c> FnOnce(
+            &'c ReadCtx<'c>,
+            &'c DatabaseTransaction,
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<crate::finance::documents_out::load::File, ApiErr>>
+                    + Send
+                    + 'c,
+            >,
+        > + Send
+        + 'static,
+{
+    match read_tx_inner(state, headers, query, |_, _| Box::pin(async { Ok(()) }), f).await {
+        Ok(file) => file.into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
 async fn read_tx_inner<F, T, P>(
     state: AppState,
     headers: HeaderMap,
@@ -886,7 +913,7 @@ where
         ) -> Pin<Box<dyn Future<Output = Result<T, ApiErr>> + Send + 'c>>
         + Send
         + 'static,
-    T: Into<Value> + 'static + Send,
+    T: 'static + Send,
 {
     let (registry, ctx) = resolve(&state, &headers).await?;
     prepare(&registry, &ctx).await?;

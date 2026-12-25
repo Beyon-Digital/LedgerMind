@@ -185,6 +185,11 @@ pub const EXCLUDED_IN_WORDS: &[Excluded] = &[
         reason: "what a person has seen is that person's own",
         in_words: "Mark your notifications as seen",
     },
+    Excluded {
+        covers: Covers::Prefix("commercial.sender_profile."),
+        reason: "the business details and bank account customers see are set by a person",
+        in_words: "Change the business details or bank account printed on your documents",
+    },
 ];
 
 /// Operations an AI-originated call may never perform, whatever any policy set

@@ -13,6 +13,7 @@ pub mod consolidation;
 pub mod context;
 pub mod controls;
 pub mod copilot;
+pub mod documents_out;
 pub mod evidence;
 pub mod expenses;
 pub mod extensions;

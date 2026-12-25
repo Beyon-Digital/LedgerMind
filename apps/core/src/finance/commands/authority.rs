@@ -220,6 +220,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["bill:approve", "invoice:correct"], false, &[]),
     ),
     (
+        "commercial.document.capture_presentation",
+        p(&["invoice:issue"], false, &["DOCUMENT_PRESENTATION"]),
+    ),
+    (
         "commercial.document.correct",
         p(&["bill:approve", "invoice:correct"], false, &[]),
     ),
@@ -265,6 +269,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["party:write"], false, &["PARTY_ALIAS"]),
     ),
     ("commercial.party.update", p(&["party:write"], false, &[])),
+    (
+        "commercial.sender_profile.save",
+        p(&["entity:manage"], false, &["SENDER_PROFILE"]),
+    ),
     ("commercial.terms.upsert", p(&["party:write"], false, &[])),
     (
         "consolidation.elimination_rule.create",
@@ -888,6 +896,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     (
         "receivables.quote.convert",
         p(&["invoice:draft"], false, &[]),
+    ),
+    (
+        "receivables.statement.prepare",
+        p(&["invoice:issue"], false, &["CUSTOMER_STATEMENT"]),
     ),
     (
         "recon.adjustment.record",

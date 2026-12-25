@@ -71,6 +71,7 @@ commercial.catalog.upsert	OFFER
 commercial.contact.map	EXCLUDE
 commercial.contacts.import	EXCLUDE
 commercial.document.cancel_replace	ALWAYS
+commercial.document.capture_presentation	ALWAYS
 commercial.document.correct	EXCLUDE
 commercial.document.discard	ALWAYS
 commercial.document.draft	OFFER
@@ -84,6 +85,7 @@ commercial.party.create	OFFER
 commercial.party.import_rows	ALWAYS
 commercial.party.merge	ALWAYS
 commercial.party.update	OFFER
+commercial.sender_profile.save	EXCLUDE
 commercial.terms.upsert	ALWAYS
 consolidation.elimination_rule.create	ALWAYS
 consolidation.elimination_rule.retire	ALWAYS
@@ -293,6 +295,7 @@ receivables.open_item.promise	OFFER
 receivables.open_item.resolve_dispute	ALWAYS
 receivables.open_item.write_off	ALWAYS
 receivables.quote.convert	ALWAYS
+receivables.statement.prepare	ALWAYS
 recon.adjustment.record	ALWAYS
 recon.candidates.generate	OFFER
 recon.line.ignore	ALWAYS

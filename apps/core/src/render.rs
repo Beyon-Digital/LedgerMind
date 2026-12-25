@@ -42,6 +42,38 @@ pub fn format_money(value: &Decimal) -> String {
     format!("{sign}{int_part}.{frac_part}")
 }
 
+/// Decimals of an amount a customer reads (ADR-0019).
+pub const PRINTED_PLACES: u32 = 2;
+
+/// An amount as a customer document prints it: two decimals, rounded half away
+/// from zero, digits grouped (lakh and crore for INR, thousands otherwise).
+/// Only for documents, the customer page and customer email; the wire and the
+/// books keep [`format_money`].
+pub fn format_money_printed(value: &Decimal, currency: &str) -> String {
+    let four = format_money(
+        &value.round_dp_with_strategy(PRINTED_PLACES, RoundingStrategy::MidpointAwayFromZero),
+    );
+    // Rounded already, so the last two of the four digits are zeros.
+    let two = &four[..four.len() - 2];
+    let (sign, digits) = match two.strip_prefix('-') {
+        Some(rest) if rest != "0.00" => ("-", rest),
+        Some(rest) => ("", rest),
+        None => ("", two),
+    };
+    let (whole, fraction) = digits.split_at(digits.len() - 3);
+    let step = if currency == "INR" { 2 } else { 3 };
+    let mut grouped = String::with_capacity(whole.len() + 8);
+    for (i, c) in whole.chars().enumerate() {
+        let left = whole.len() - i;
+        // A separator before the last three digits, then every `step`.
+        if i > 0 && left >= 3 && (left - 3) % step == 0 {
+            grouped.push(',');
+        }
+        grouped.push(c);
+    }
+    format!("{sign}{grouped}{fraction}")
+}
+
 /// Render a UTC instant exactly like Python `datetime.isoformat()` on the
 /// reference path: `YYYY-MM-DDTHH:MM:SS[.ffffff]+00:00`.
 pub fn format_utc_isoformat(t: chrono::DateTime<chrono::Utc>) -> String {
@@ -63,6 +95,24 @@ mod tests {
 
     fn config() -> ProptestConfig {
         ProptestConfig::with_cases(256)
+    }
+
+    #[test]
+    fn printed_amounts_have_two_decimals_and_grouped_digits() {
+        let cases = [
+            ("1234567.005", "INR", "12,34,567.01"),
+            ("1234567.005", "USD", "1,234,567.01"),
+            ("100000", "INR", "1,00,000.00"),
+            ("999.994", "INR", "999.99"),
+            ("1000", "EUR", "1,000.00"),
+            ("0.005", "INR", "0.01"),
+            ("-0.004", "INR", "0.00"),
+            ("-54321.5", "INR", "-54,321.50"),
+        ];
+        for (raw, currency, printed) in cases {
+            let value = Decimal::from_str(raw).unwrap();
+            assert_eq!(format_money_printed(&value, currency), printed);
+        }
     }
 
     #[test]
