@@ -38,10 +38,19 @@ use crate::finance::workflow::workitem;
 const WORKITEM_FIELD_CAP: usize = 64;
 const MAX_FIELD_NAME_LEN: usize = 64;
 
-const COLS: &str = "import_id::text, entity_id::text, bank_account_id::text, \
-     source_kind, source_name, source_sha256, content_bytes::text, \
-     parser_name, parser_version::text, mapping::text, status, stats::text, \
-     assumptions::text, unmapped_fields::text, evidence_id::text, row_version::text";
+fn cols() -> String {
+    format!(
+        "import_id::text, entity_id::text, bank_account_id::text, \
+         source_kind, source_name, source_sha256, content_bytes::text, \
+         parser_name, parser_version::text, mapping::text, status, stats::text, \
+         assumptions::text, unmapped_fields::text, evidence_id::text, row_version::text, \
+         {}::text AS posted_by_rules",
+        super::rules::store::posted_by_rules_sql(
+            "bank_imports.import_id",
+            "bank_imports.entity_id"
+        )
+    )
+}
 
 fn row_of(r: &sea_orm::QueryResult) -> Result<BankImportRow, BankingError> {
     Ok(BankImportRow {
@@ -61,6 +70,7 @@ fn row_of(r: &sea_orm::QueryResult) -> Result<BankImportRow, BankingError> {
         assumptions: opt_json(opt_str(r, "assumptions")?).unwrap_or(json!([])),
         unmapped_fields: opt_json(opt_str(r, "unmapped_fields")?).unwrap_or(json!([])),
         evidence_id: opt_uuid(opt_str(r, "evidence_id")?, "evidence_id")?,
+        posted_by_rules: req_i64(r, "posted_by_rules")?,
         row_version: req_i64(r, "row_version")?,
     })
 }
@@ -71,7 +81,10 @@ pub async fn get_import(
 ) -> Result<Option<BankImportRow>, BankingError> {
     let row = tx
         .query_one(rowutil::stmt(
-            &format!("SELECT {COLS} FROM bank_imports WHERE import_id = $1::uuid"),
+            &format!(
+                "SELECT {} FROM bank_imports WHERE import_id = $1::uuid",
+                cols()
+            ),
             vec![import_id.to_string().into()],
         ))
         .await
@@ -85,7 +98,10 @@ pub async fn get_import_for_update(
 ) -> Result<Option<BankImportRow>, BankingError> {
     let row = tx
         .query_one(rowutil::stmt(
-            &format!("SELECT {COLS} FROM bank_imports WHERE import_id = $1::uuid FOR UPDATE"),
+            &format!(
+                "SELECT {} FROM bank_imports WHERE import_id = $1::uuid FOR UPDATE",
+                cols()
+            ),
             vec![import_id.to_string().into()],
         ))
         .await

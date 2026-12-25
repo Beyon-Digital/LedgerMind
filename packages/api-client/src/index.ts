@@ -302,6 +302,7 @@ export * from "./gmail";
 export * from "./gst-import";
 export * from "./statement-import";
 export * from "./payment-runs";
+export * from "./bank-rules";
 export { runErrorText } from "./run-error";
 export {
   CLIENT_STATUS_LABELS,

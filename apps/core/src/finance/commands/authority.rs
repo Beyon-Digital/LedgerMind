@@ -159,6 +159,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["bank:match"], false, &["BANK_RULE"]),
     ),
     (
+        "banking.rule.set_paused",
+        p(&["bank:match"], false, &["BANK_RULE"]),
+    ),
+    (
         "banking.rule.upsert",
         p(&["bank:match"], false, &["BANK_RULE"]),
     ),

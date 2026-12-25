@@ -36,6 +36,7 @@ pub static OPS: &[&str] = &[
     crate::finance::banking::rules::OP_UPSERT,
     crate::finance::banking::rules::OP_ARCHIVE,
     crate::finance::banking::rules::OP_REORDER,
+    crate::finance::banking::rules::OP_SET_PAUSED,
     crate::finance::banking::rules::OP_APPLY,
     crate::finance::setup::starter_chart::OP_APPLY,
     crate::finance::accounts::import::OP_IMPORT_CSV,

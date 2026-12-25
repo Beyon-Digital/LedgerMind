@@ -570,11 +570,25 @@ impl World {
         bank: Uuid,
         (kind, parser): (&str, &str),
         content: &[u8],
-    ) {
+    ) -> Uuid {
         self.stage(books, bank, kind, parser, content).await;
         let runs = self.work(worker).await;
         assert_eq!(runs.len(), 1);
         assert!(runs[0].succeeded, "{:?}", runs[0]);
+        id(&self
+            .sql(
+                books,
+                "SELECT import_id FROM bank_imports ORDER BY staged_at DESC LIMIT 1",
+            )
+            .await[0]["import_id"])
+    }
+
+    /// What the import read says its rules posted.
+    async fn posted_by_rules(&self, books: &Books, import: Uuid) -> i64 {
+        self.read(books, &format!("banking/get_import?import_id={import}"))
+            .await["posted_by_rules"]
+            .as_i64()
+            .expect("a count")
     }
 
     /// Someone on the workspace with `role`.
@@ -1098,8 +1112,10 @@ async fn auto_apply_posts_with_the_persons_authority_and_stops_without_it() {
         (90_000, "Office rent"),
         (300, "Disputed account charges"),
     ];
-    w.import(books, &worker, books.bank, mt940, &statement("ONE", &lines))
+    let one = w
+        .import(books, &worker, books.bank, mt940, &statement("ONE", &lines))
         .await;
+    assert_eq!(w.posted_by_rules(books, one).await, 1);
     let posted = w
         .sql(
             books,
@@ -1188,6 +1204,66 @@ async fn auto_apply_posts_with_the_persons_authority_and_stops_without_it() {
     )
     .await;
     assert_eq!(w.count(books, "book_journals").await, 2);
+
+    // Switched off, it posts and suggests nothing and keeps its place. The
+    // person switching it on again is the one it posts as.
+    let set_paused = |paused: bool, version: &Value| json!({"rule_id": auto_rule["rule_id"], "expected_version": version, "paused": paused});
+    let off = w
+        .run(
+            books,
+            "banking.rule.set_paused",
+            set_paused(true, &taken_over["row_version"]),
+        )
+        .await;
+    assert_eq!(off["paused"], true);
+    assert_eq!(off["status"], "ACTIVE");
+    assert_eq!(off["priority"], taken_over["priority"]);
+    let four = w
+        .import(
+            books,
+            &worker,
+            books.bank,
+            mt940,
+            &statement("FOUR", &[(1500, "Account charges")]),
+        )
+        .await;
+    assert_eq!(w.posted_by_rules(books, four).await, 0);
+    assert_eq!(w.count(books, "book_journals").await, 2);
+    let queue = w.items(books, "banking/review_queue?limit=200").await;
+    assert!(queue
+        .iter()
+        .all(|i| i["rule_suggestion"]["rule_id"] != auto_rule["rule_id"]));
+    let (deputy, deputy_token) = w.member(books, "FINANCE_MANAGER").await;
+    let (status, body) = w
+        .command_as(
+            books,
+            &deputy_token,
+            "banking.rule.set_paused",
+            "resume",
+            set_paused(false, &off["row_version"]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let on = body["receipt"]["result"].clone();
+    assert_eq!(on["paused"], false);
+    assert_eq!(id(&on["auto_apply_set_by_id"]), deputy);
+    // Asking for what already is changes nothing, but needs the right version.
+    let same = w
+        .run(
+            books,
+            "banking.rule.set_paused",
+            set_paused(false, &on["row_version"]),
+        )
+        .await;
+    assert_eq!(same["row_version"], on["row_version"]);
+    let (status, body) = w
+        .try_run(
+            books,
+            "banking.rule.set_paused",
+            set_paused(true, &off["row_version"]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
 
     // Nobody but a person with the rights can switch it on.
     let draft = RuleDraft {
@@ -1380,6 +1456,17 @@ async fn previews_and_mixed_applies_say_what_happened_per_line() {
     let items = shown["items"].as_array().unwrap();
     assert_eq!(items.len(), 3);
     assert!(items.iter().all(|i| i["winner"]["rule_id"].is_null()));
+    // Nor does it need a name or an account yet: only what it matches.
+    let bare = urlencode(
+        &json!({"direction": "OUT", "text_op": "CONTAINS", "text_value": "tea",
+                "account_id": null})
+        .to_string(),
+    );
+    let shown = w
+        .items(books, &format!("banking/preview_rules?candidate={bare}"))
+        .await;
+    assert_eq!(shown.len(), 3);
+    assert!(shown.iter().all(|i| i["winner"]["account_id"].is_null()));
     // The walk pages over the lines, not the matches.
     let page = w
         .read(

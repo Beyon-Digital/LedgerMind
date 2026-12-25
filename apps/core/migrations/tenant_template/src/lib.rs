@@ -45,6 +45,7 @@ mod m20261225_000419_chart_account_parents;
 mod m20261225_000420_opening_balances;
 mod m20261225_000421_setup_choices;
 mod m20261225_000410_payment_runs;
+mod m20261225_000411_bank_rule_pause;
 
 mod m20260824_000101_create_tenant_template_tables;
 mod m20260824_000102_enforce_events_append_only;
@@ -205,6 +206,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_000429_dunning_policies::Migration),
             Box::new(m20261225_000431_ai_call_records::Migration),
             Box::new(m20261225_000410_payment_runs::Migration),
+            Box::new(m20261225_000411_bank_rule_pause::Migration),
         ]
     }
 }

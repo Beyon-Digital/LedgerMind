@@ -53,6 +53,7 @@ pub static DECISIONS: &[Row] = &[
     Row { op: "banking.rule.apply", decision: Decision::Always, reason: "Posts one entry per line for up to 100 lines; a model proposes bank.categorize_line per line instead." },
     Row { op: "banking.rule.archive", decision: Decision::Always, reason: "Ends a person's standing instruction for good; a model may read the rules, a person changes them." },
     Row { op: "banking.rule.reorder", decision: Decision::Always, reason: "Changes which rule decides every later line; a person sets the order." },
+    Row { op: "banking.rule.set_paused", decision: Decision::Always, reason: "Starts or stops a person's standing instruction, which may post without a click; a person decides." },
     Row { op: "banking.rule.upsert", decision: Decision::Always, reason: "Decides how later lines are filed and can switch on auto-apply, which posts without a click; a person only." },
     Row { op: "books.adjustment.post", decision: Decision::Always, reason: "Ledger write outside the one approval-bound path the gate supports (grounding::execute only runs journal.post). It ne..." },
     Row { op: "books.batch.post", decision: Decision::Always, reason: "Posts to the primary ledger as a synthetic journal.post with claim_id None and approval_id None (legs.rs:415-470), un..." },

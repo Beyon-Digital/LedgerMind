@@ -242,6 +242,8 @@ pub struct BankImportRow {
     pub assumptions: serde_json::Value,
     pub unmapped_fields: serde_json::Value,
     pub evidence_id: Option<Uuid>,
+    /// Lines a bank rule set to auto-apply posted right after the commit.
+    pub posted_by_rules: i64,
     pub row_version: i64,
 }
 
