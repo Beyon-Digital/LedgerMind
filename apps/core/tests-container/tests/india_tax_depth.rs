@@ -90,6 +90,7 @@ container_case!(expense_credit_p1_preview_equals_posting, "taxdepth-25");
 container_case!(an_expense_says_what_was_bought, "taxdepth-26");
 container_case!(a_bank_line_says_what_was_bought, "taxdepth-27");
 container_case!(a_vendor_advance_previews_what_it_withholds, "taxdepth-28");
+container_case!(a_tan_is_never_printed, "taxdepth-29");
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p24_tenant_isolation() {

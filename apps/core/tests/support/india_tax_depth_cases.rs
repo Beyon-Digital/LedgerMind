@@ -3784,3 +3784,74 @@ pub async fn a_vendor_advance_previews_what_it_withholds(reg: &DbRegistry, t: &T
         advance(reg, t, party, bank, cash, "C1").await.map(|_| ())
     );
 }
+
+// ---------------------------------------------------------------------------
+// What a customer is shown
+// ---------------------------------------------------------------------------
+
+/// A TAN names a deductor, never a seller. With only a withholding
+/// registration an invoice and a statement show no tax number and say it is
+/// missing; with a GST registration enabled after it, they show the GSTIN. An
+/// invoice that froze another number beside its tax is shown with its own.
+pub async fn a_tan_is_never_printed(reg: &DbRegistry, t: &Tenant) {
+    use core_lib::finance::documents_out::load;
+    enable_withholding(reg, t).await;
+    let june = ("2026-06-01", "2026-06-30");
+    let sell = || async move {
+        let line = base::tline(None, None);
+        let spec = base::tdraft(t, DocumentKind::Invoice, t.party_id, vec![line]);
+        let (header, version) = base::draft(reg, t, spec).await;
+        base::issue(reg, t, header, version, None).await;
+        header
+    };
+    let frozen = |header: Uuid| async move {
+        let facts = scalar(
+            reg,
+            &t.schema,
+            &format!(
+                "SELECT facts::text AS v FROM commercial_document_presentation \
+                 WHERE header_id = '{header}'"
+            ),
+        )
+        .await;
+        serde_json::from_str::<Json>(&facts).expect("facts")
+    };
+    let first = frozen(sell().await).await;
+    assert_eq!(first["seller"]["tax_id"], Json::Null);
+    let missing = first["missing"].as_array().expect("missing");
+    assert!(missing.contains(&json!("seller_tax_id")), "{first}");
+    let shown = base::statement_tax_id(reg, t, t.party_id, june).await;
+    assert_eq!(shown, (None, None));
+
+    enable_determining_india(reg, t).await;
+    let c = base::cast(reg, t).await;
+    let line = base::tline(Some(c.service_18), None);
+    let spec = base::tdraft(t, DocumentKind::Invoice, c.same_state, vec![line]);
+    let (header, version) = base::draft(reg, t, spec).await;
+    base::issue(reg, t, header, version, None).await;
+    let taxed = frozen(header).await;
+    assert_eq!(taxed["seller"]["tax_id"], base::HOME_GSTIN);
+    let gstin = (Some("GSTIN".into()), Some(base::HOME_GSTIN.to_string()));
+    let shown = base::statement_tax_id(reg, t, c.same_state, june).await;
+    assert_eq!(shown, gstin);
+
+    // As an earlier version froze it.
+    base::exec(
+        reg,
+        &t.schema,
+        &format!(
+            "ALTER TABLE commercial_document_presentation DISABLE TRIGGER USER; \
+             UPDATE commercial_document_presentation \
+             SET facts = jsonb_set(facts, '{{seller,tax_id}}', '\"MUMA12345B\"') \
+             WHERE header_id = '{header}'; \
+             ALTER TABLE commercial_document_presentation ENABLE TRIGGER USER"
+        ),
+    )
+    .await;
+    let (_conn, tx) = begin(reg, t).await;
+    let view = load::document(&tx, &t.ctx.entity_id(), &header)
+        .await
+        .expect("the document");
+    tx.rollback().await.ok();
+    assert_eq!((view.seller.tax_id_label, view.seller.tax_id), gstin);
+}

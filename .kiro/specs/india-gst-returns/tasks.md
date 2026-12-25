@@ -211,7 +211,7 @@ The portal takes payment in whole rupees and the computation keeps four decimals
 
 The design, its decisions and its slices are in `several-gstins-and-late-credit.md`.
 
-- **Several GSTINs.** `m20261225_000474`, `tax/several.rs`, `documents/tax_registration.rs`, `documents/printed_seller.rs`. Property 24 (unit) and `several_gstins_stay_apart` (DB). The tests no longer drop a constraint: a second GSTIN is enabled with the ordinary command.
+- **Several GSTINs.** `m20261225_000474`, `tax/several.rs`, `documents/tax_registration.rs`. Property 24 (unit) and `several_gstins_stay_apart` (DB). The tests no longer drop a constraint: a second GSTIN is enabled with the ordinary command.
 - **Late credit.** `returns/late_credit.rs`. Property 23 (unit), `a_waiting_bill_follows_the_review_and_an_invoice_is_claimed_once` (unit) and `late_credit_is_claimed_once` (DB). `BUILDER_VERSION = 6`. No migration.
 - Statements may be imported for a filed month, so 7.2 above no longer holds for them.
 - No task is ticked: no Rust was compiled or run here.

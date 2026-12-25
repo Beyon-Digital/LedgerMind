@@ -162,6 +162,7 @@ db_case!(expense_credit_p1_preview_equals_posting);
 db_case!(an_expense_says_what_was_bought);
 db_case!(a_bank_line_says_what_was_bought);
 db_case!(a_vendor_advance_previews_what_it_withholds);
+db_case!(a_tan_is_never_printed);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p24_tenant_isolation() {
