@@ -78,6 +78,22 @@ pub const OP_REVERSE: &str = "setup.opening.reverse";
 /// items.
 pub const MAX_LINES: usize = 600;
 pub const MAX_ITEMS: usize = 300;
+
+/// How much one batch may hold. [`Limits::PAYLOAD`] is what fits a command; an
+/// import read from stored files (`finance::client_import`) takes more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub lines: usize,
+    pub items: usize,
+}
+
+impl Limits {
+    pub const PAYLOAD: Limits = Limits {
+        lines: MAX_LINES,
+        items: MAX_ITEMS,
+    };
+}
+
 const MAX_REFERENCE: usize = 80;
 const MAX_REASON: usize = 500;
 
@@ -218,13 +234,14 @@ fn check_items(
     who: &str,
     as_of: NaiveDate,
     books: &Books,
+    most: usize,
     problems: &mut Vec<String>,
 ) -> Decimal {
     let mut total = Decimal::ZERO;
     let mut seen: HashSet<(Uuid, String)> = HashSet::new();
-    if items.len() > MAX_ITEMS {
+    if items.len() > most {
         problems.push(format!(
-            "There are {} open {what}s; the most one batch takes is {MAX_ITEMS}.",
+            "There are {} open {what}s; the most one batch takes is {most}.",
             items.len()
         ));
     }
@@ -271,15 +288,21 @@ fn check_items(
 /// Check a batch against the books. Pure: the same input and books always give
 /// the same problems, in the same order.
 pub fn check(input: &OpeningInput, books: &Books) -> Checked {
+    check_within(input, books, Limits::PAYLOAD)
+}
+
+/// [`check`] with other limits.
+pub fn check_within(input: &OpeningInput, books: &Books, limits: Limits) -> Checked {
     let mut problems = Vec::new();
     let mut totals = Totals::default();
     if input.lines.is_empty() && input.receivables.is_empty() && input.payables.is_empty() {
         problems.push("There is nothing to post: enter the trial balance.".to_string());
     }
-    if input.lines.len() > MAX_LINES {
+    if input.lines.len() > limits.lines {
         problems.push(format!(
-            "The trial balance has {} lines; the most one batch takes is {MAX_LINES}.",
-            input.lines.len()
+            "The trial balance has {} lines; the most one batch takes is {}.",
+            input.lines.len(),
+            limits.lines
         ));
     }
     match books.period_open {
@@ -353,6 +376,7 @@ pub fn check(input: &OpeningInput, books: &Books) -> Checked {
         "customer",
         input.as_of_date,
         books,
+        limits.items,
         &mut problems,
     );
     totals.payables = check_items(
@@ -361,6 +385,7 @@ pub fn check(input: &OpeningInput, books: &Books) -> Checked {
         "supplier",
         input.as_of_date,
         books,
+        limits.items,
         &mut problems,
     );
 
@@ -481,7 +506,7 @@ pub fn resulting_balances(input: &OpeningInput, books: &Books) -> BTreeMap<Strin
 // The books, read
 // ---------------------------------------------------------------------------
 
-async fn functional_currency(
+pub(crate) async fn functional_currency(
     tx: &DatabaseTransaction,
     entity_id: Uuid,
 ) -> Result<String, CommandError> {
@@ -493,7 +518,7 @@ async fn functional_currency(
         .to_string())
 }
 
-async fn role_number(
+pub(crate) async fn role_number(
     tx: &DatabaseTransaction,
     book_id: Uuid,
     role: AccountRole,
@@ -514,7 +539,7 @@ async fn role_number(
 /// The number the opening balance account has, or will be created with: the
 /// account already named so, else `3900` when it is free, else the next free
 /// number after it.
-fn clearing_number(accounts: &[ChartAccount]) -> String {
+pub(crate) fn clearing_number(accounts: &[ChartAccount]) -> String {
     if let Some(found) = accounts
         .iter()
         .filter(|a| a.active && a.name.trim().eq_ignore_ascii_case(CLEARING_NAME))
@@ -642,7 +667,7 @@ pub async fn preview(
     }))
 }
 
-async fn posted_batch(
+pub(crate) async fn posted_batch(
     tx: &DatabaseTransaction,
     book_id: Uuid,
 ) -> Result<Option<Uuid>, CommandError> {
@@ -882,11 +907,12 @@ async fn ensure_clearing(
     .await?)
 }
 
-async fn write_post(
+pub(crate) async fn write_post(
     tx: &DatabaseTransaction,
     inv: &Invocation,
     input: &OpeningInput,
     book_id: Uuid,
+    limits: Limits,
 ) -> Result<
     (
         Value,
@@ -909,7 +935,7 @@ async fn write_post(
     }
     let currency = functional_currency(tx, entity_id).await?;
     let books = load_books(tx, entity_id, book_id, &currency, input).await?;
-    let checked = check(input, &books);
+    let checked = check_within(input, &books, limits);
     if let Some(first) = checked.problems.first() {
         return Err(CommandError::new(
             "FORBIDDEN",
@@ -1153,7 +1179,8 @@ pub async fn post(
     env.book_id = Some(book_id);
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
-            let (result, ids, effects) = write_post(tx, &inv, &input, book_id).await?;
+            let (result, ids, effects) =
+                write_post(tx, &inv, &input, book_id, Limits::PAYLOAD).await?;
             Ok(uow::succeeded(result, ids, effects))
         })
     })
