@@ -72,7 +72,19 @@ A fixed set, checked by the table:
 
 ## Cross-client inbox (4.5)
 
-`GET /api/v2/firm/inbox` lists the caller's workspaces that carry a firm attachment, then reads `workflow/needs_you` in each through the ordinary membership-checked context (`wire::read_tx`), eight at a time, first page per workspace. A workspace whose read is refused is left out, never reported as empty. The answer is grouped by client with a count and the first items; the client opens an item by switching workspace and following the item's existing link.
+Built as `firms::inbox` behind `GET /api/v2/firm/firms/{firm}/inbox?limit=&cursor=` (the firm is named in the path like every other firm route; the first draft of this design had `/api/v2/firm/inbox`).
+
+A firm role opens no books (3.6), so the inbox is not a firm read of client data. It is the caller's own `workflow/needs_you` in each client workspace, read through the caller's own membership there, and put together.
+
+A workspace contributes when all of these hold at the moment it is read: the firm is ACTIVE-attached to it, the caller is an active member of the firm, the caller may see the client (every client for a PARTNER or MANAGER, the assigned ones for STAFF), and the caller holds an ACTIVE membership in the workspace, through the firm or of their own. A partner who is on no client therefore has an empty inbox.
+
+One read:
+
+1. `firm_role` (404 for anyone not in the firm), then one catalog statement lists the workspaces in scope.
+2. Each workspace, eight at a time: the same scope statement again for that workspace alone, then `authorization::resolve_context` for the caller (which checks the membership itself), then `needs_you::page` in a `REPEATABLE READ, READ ONLY` transaction opened through `db::routing` and bound to the entity, then the scope statement once more. The list from step 1 is never trusted: a client detached, or a membership ended, before or while it is read contributes nothing. A workspace that cannot be read is left out and logged, never reported as empty.
+3. The items are merged newest first, then by workspace id, then by item key, and cut to the page.
+
+Answer: `{items, next_cursor, count}`. Each item is a `workflow/needs_you` item as that read gives it, plus `workspace: {tenant_id, name}`; the client opens it by switching to that workspace and following the item as Needs you does. `count` is everything that waits in the workspaces that were read. `limit` is 1 to 100 (default 50); anything else is 400. `next_cursor` is opaque (the position `created_at | workspace | key`); a malformed one is 400. Each workspace is asked for one item more than the page from that position, so a page costs one read per workspace however deep it is. Needs you bounds each of its sources at its newest 500 rows, and so does the inbox.
 
 ## Routes (`apps/core/src/api/v2/firm.rs`, hand-written like `api/v2/suite/`)
 
@@ -85,7 +97,7 @@ A fixed set, checked by the table:
 | `GET /api/v2/firm/client-links/{token}`, `POST …/accept` | workspace owner (`entity:manage`), names the workspace |
 | `PATCH`/`DELETE …/firms/{id}/clients/{tenant}` | workspace owner; PARTNER may end |
 | `PUT`/`DELETE …/firms/{id}/clients/{tenant}/assignments/{user}` | PARTNER, MANAGER |
-| `GET /api/v2/firm/inbox` | any firm member |
+| `GET /api/v2/firm/firms/{id}/inbox` | any firm member; items only from clients they can open |
 
 These are catalog operations, like workspace membership: they are not finance commands, do not enter the action catalog or the Copilot reach table, and are never offered to the model.
 

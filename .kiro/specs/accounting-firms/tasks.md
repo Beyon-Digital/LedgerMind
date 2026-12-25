@@ -10,7 +10,7 @@
 - [x] 4. Clients: client links, attach, create for a firm, ceiling change, end (2.x)
 - [x] 5. Assignments with the ceiling rule (3.x); Property 1, Property 2
 - [x] 6. Client list (Property 3) and summary lane (Property 5) (4.1 to 4.4, 4.6)
-- [ ] 7. Cross-client inbox (4.5); Property 4
+- [ ] 7. Cross-client inbox (4.5); Property 4 (written; not yet compiled or run, see the log)
 - [ ] 8. Web: Clients, team, attach page, join page, Settings card and switcher search are done; the cross-client inbox waits on task 7 (6.x)
 - [ ] 9. Mobile: Clients, Join a firm and switcher search are done; the cross-client inbox waits on task 7 (6.x)
 - [ ] 10. Verification: core and container suites, clippy, web and mobile checks, walkthrough at 375 and 1280 px in both themes

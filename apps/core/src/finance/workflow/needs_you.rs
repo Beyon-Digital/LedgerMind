@@ -224,6 +224,16 @@ impl Position {
         }
     }
 
+    /// A position by its parts, for a caller that merges several lists into
+    /// one (the firm inbox reads one list per workspace). An empty `key` is
+    /// the position before every item created at `micros`.
+    pub fn at(micros: i64, key: impl Into<String>) -> Position {
+        Position {
+            micros,
+            key: key.into(),
+        }
+    }
+
     pub fn encode(&self) -> String {
         URL_SAFE_NO_PAD.encode(format!("{}|{}", self.micros, self.key))
     }
@@ -1209,6 +1219,20 @@ pub async fn expiring_items(
         .collect())
 }
 
+/// One page of what waits for the caller, with the count of everything that
+/// does. The typed form of [`needs_you`], for a caller that puts several
+/// workspaces' lists together.
+pub async fn page(
+    tx: &DatabaseTransaction,
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    limit: usize,
+    cursor: Option<Position>,
+) -> Result<Page, CommandError> {
+    let candidates = candidates(tx, registry, ctx, Utc::now()).await?;
+    Ok(merge(candidates, cursor.as_ref(), limit.clamp(1, MAX_PAGE)))
+}
+
 /// `reads/workflow/needs_you`: one page of what waits for the caller, with the
 /// count of everything that does. `{items, next_cursor, count}`.
 pub async fn needs_you(
@@ -1218,8 +1242,7 @@ pub async fn needs_you(
     limit: usize,
     cursor: Option<Position>,
 ) -> Result<Value, CommandError> {
-    let candidates = candidates(tx, registry, ctx, Utc::now()).await?;
-    let page = merge(candidates, cursor.as_ref(), limit.clamp(1, MAX_PAGE));
+    let page = page(tx, registry, ctx, limit, cursor).await?;
     Ok(json!({
         "items": page.items,
         "next_cursor": page.next.map(|p| p.encode()),

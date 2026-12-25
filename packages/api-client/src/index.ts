@@ -323,6 +323,8 @@ export type {
   FirmClientStatus,
   FirmClientSummary,
   FirmCloseState,
+  FirmInboxItem,
+  FirmInboxPage,
   FirmLink,
   FirmLinkKind,
   FirmMember,

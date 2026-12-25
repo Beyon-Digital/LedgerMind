@@ -37,6 +37,9 @@ use sea_orm::{
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+#[path = "support/accounting_firms_inbox_cases.rs"]
+mod inbox_cases;
+
 const ISSUER: &str = "https://issuer.test";
 
 struct World {

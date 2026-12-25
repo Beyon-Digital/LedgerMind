@@ -6,6 +6,7 @@
 import { apiFetch, requestJson } from "./http";
 import type { CallOptions } from "./http";
 import type { MoneyString } from "./finance-v2";
+import type { NeedItem } from "./needs-you";
 
 export type FirmRole = "PARTNER" | "MANAGER" | "STAFF";
 
@@ -155,6 +156,22 @@ export interface WorkspaceFirm {
   people: number;
 }
 
+/** One thing that waits for the caller in a client workspace: the workspace's
+ * own Needs you item, with the workspace it belongs to. Open it by switching
+ * to `workspace.tenant_id` and following the item as Needs you does. */
+export interface FirmInboxItem extends NeedItem {
+  workspace: { tenant_id: string; name: string };
+}
+
+/** One page of the inbox across a firm's clients, newest first. */
+export interface FirmInboxPage {
+  items: FirmInboxItem[];
+  /** Pass it back as `cursor` for the next page; `null` on the last one. */
+  next_cursor: string | null;
+  /** Everything that waits in the clients that were read, not only this page. */
+  count: number;
+}
+
 const ROOT = "/api/v2/firm";
 const seg = encodeURIComponent;
 const firmPath = (firm: string): string => `${ROOT}/firms/${seg(firm)}`;
@@ -220,6 +237,26 @@ export const firmApi = {
   /** The workspace's owner, or a partner of the firm. */
   endClient: (firm: string, tenant: string, options: CallOptions = {}) =>
     send(clientPath(firm, tenant), json("DELETE"), options),
+
+  /** What waits for the caller across the firm's clients they can open: every
+   * client they hold a membership in for a partner or manager, the assigned
+   * ones for staff. A client the caller cannot open contributes nothing.
+   * `limit` is 1 to 100 (50 when left out). */
+  inbox: (
+    firm: string,
+    page: { limit?: number; cursor?: string | null } = {},
+    options: CallOptions = {},
+  ) => {
+    const query = new URLSearchParams();
+    if (page.limit !== undefined) query.set("limit", String(page.limit));
+    if (page.cursor) query.set("cursor", page.cursor);
+    const suffix = query.toString();
+    return requestJson<FirmInboxPage>(
+      `${firmPath(firm)}/inbox${suffix ? `?${suffix}` : ""}`,
+      {},
+      options,
+    );
+  },
 
   /** Who from the firm is on a client. Partners and managers only. */
   assignments: async (

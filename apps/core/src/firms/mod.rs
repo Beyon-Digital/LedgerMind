@@ -17,6 +17,7 @@
 //! model.
 
 pub mod http;
+pub mod inbox;
 pub mod summary;
 
 use aes_gcm::aead::{rand_core::RngCore, OsRng};

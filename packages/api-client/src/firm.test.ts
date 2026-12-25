@@ -20,6 +20,8 @@ interface Sent {
 }
 
 let sent: Sent[];
+/** The query string of each call, in order (`sent` keeps the path only). */
+let queries: string[];
 let answers: Response[];
 
 function reply(data: unknown, status = 200): Response {
@@ -33,6 +35,7 @@ const empty = (): Response => new Response(null, { status: 204 });
 
 beforeEach(() => {
   sent = [];
+  queries = [];
   answers = [];
   configureClientEnvironment({
     apiBaseUrl: "https://ledger.example",
@@ -45,6 +48,7 @@ beforeEach(() => {
           path: new URL(String(input)).pathname,
           body: typeof init.body === "string" ? JSON.parse(init.body) : null,
         });
+        queries.push(new URL(String(input)).search);
         return answers.shift() ?? reply({});
       },
     ) as typeof fetch,
@@ -295,6 +299,49 @@ describe("firmApi", () => {
         body: { tenant_id: "t1", highest_role: "CA_PARTNER" },
       },
     ]);
+  });
+
+  it("reads the inbox across clients a page at a time", async () => {
+    const item = {
+      key: "work_item:w1",
+      kind: "work_item",
+      id: "w1",
+      title: "Look at this",
+      detail: null,
+      who: "Raised automatically",
+      created_at: "2026-12-25T06:00:00+00:00",
+      expires_at: null,
+      amount: null,
+      currency: null,
+      readable: null,
+      rule: null,
+      waiting_reason: { code: "work_item", words: "A person needs to look" },
+      decide: { kind: "open_record", href_kind: "work_item", id: "w1" },
+      open: { href_kind: "work_item", id: "w1" },
+      record: null,
+      workspace: { tenant_id: "t1", name: "Acme" },
+    };
+    answers = [
+      reply({ items: [item], next_cursor: "next page", count: 2 }),
+      reply({ items: [], next_cursor: null, count: 2 }),
+    ];
+    const first = await firmApi.inbox("f1");
+    expect(first.items[0]?.workspace).toEqual({
+      tenant_id: "t1",
+      name: "Acme",
+    });
+    expect(first.count).toBe(2);
+    const second = await firmApi.inbox("f1", {
+      limit: 25,
+      cursor: first.next_cursor,
+    });
+    expect(second.next_cursor).toBeNull();
+    expect(sent).toEqual([
+      { method: "GET", path: "/api/v2/firm/firms/f1/inbox", body: null },
+      { method: "GET", path: "/api/v2/firm/firms/f1/inbox", body: null },
+    ]);
+    // No query when nothing is asked for; the cursor is sent encoded.
+    expect(queries).toEqual(["", "?limit=25&cursor=next+page"]);
   });
 
   it("reads the firms attached to a workspace", async () => {
