@@ -84,6 +84,20 @@ pub async fn list(
     Ok(Json(page::envelope(items, next)))
 }
 
+/// 404 unless the person exists.
+pub(super) async fn require_user<C: ConnectionTrait>(
+    conn: &C,
+    user_id: Uuid,
+) -> Result<(), AdminError> {
+    conn.query_one(sql::stmt(
+        "SELECT 1 AS one FROM global_catalog.users WHERE id = $1::uuid",
+        vec![Value::from(user_id.to_string())],
+    ))
+    .await?
+    .map(|_| ())
+    .ok_or_else(|| AdminError::not_found("user not found"))
+}
+
 async fn load_user<C: ConnectionTrait>(conn: &C, user_id: Uuid) -> Result<JsonValue, AdminError> {
     let mut builder = SqlBuilder::new(USER_SELECT);
     let p = builder.bind(user_id.to_string());

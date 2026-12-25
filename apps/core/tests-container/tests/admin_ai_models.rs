@@ -452,10 +452,10 @@ async fn operators_manage_models_prices_and_credit_settings() {
     let fresh = Uuid::new_v4();
     let balance = metering::balance(&registry, fresh).await.unwrap();
     assert_eq!(metering::format_credits(&balance), "7.500000");
-    let blocked = metering::preflight(&registry, fresh, Some("acme"), Some("m-one")).await;
+    let blocked = metering::preflight(&registry, fresh, None, Some("acme"), Some("m-one")).await;
     assert!(blocked.is_err(), "7.5 is below the reserve of 8");
     fx.ok("PUT", "/settings/credits", json!({"value": {"enforce": false}})).await;
-    assert!(metering::preflight(&registry, fresh, Some("acme"), Some("m-one")).await.is_ok());
+    assert!(metering::preflight(&registry, fresh, None, Some("acme"), Some("m-one")).await.is_ok());
     fx.refused("PUT", "/settings/credits", json!({"value": {"signup_grant": 5}}), 422, "INVALID")
         .await;
     fx.ok("DELETE", "/settings/credits", json!({})).await;

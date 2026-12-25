@@ -570,6 +570,7 @@ async fn chat_completions(
     metering::preflight(
         registry,
         user,
+        None,
         Some(&config.provider_code),
         Some(&upstream_model),
     )

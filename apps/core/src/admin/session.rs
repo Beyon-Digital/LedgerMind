@@ -157,6 +157,7 @@ mod tests {
 
     fn principal(jti: Option<&str>, session: Option<&str>, exp: i64) -> AdminPrincipal {
         AdminPrincipal {
+            role: crate::admin::roles::Role::Owner,
             subject: "3f2b8c1e-5a47-4d0e-9b6a-1c2d3e4f5a6b".to_string(),
             scopes: vec!["platform:admin".to_string()],
             jti: jti.map(str::to_string),

@@ -100,6 +100,26 @@ there takes its environment variable (`AI_CREDITS_ENFORCE`,
 `AI_CREDITS_SIGNUP_GRANT`, `AI_CREDITS_MIN_RESERVE`), then its default (on, 100,
 0).
 
+## Firm credit pools
+
+An accounting firm can hold a shared balance that its people draw on for client
+work (`global_catalog.firm_credit_pools`). A call is client work when the
+person's membership of the workspace comes from the firm, and the firm, its
+attachment to the workspace and the pool all exist. Anything else, including the
+same person in their own workspace, is charged to the person.
+
+* A firm has a pool from the first time an operator funds it or sets its limits
+  (`docs/admin/api-contract.md`, "Firm credit pools").
+* Who pays is decided when the call is checked and again when it is settled. If
+  a person joins or leaves the firm while a run is going, the settle decides.
+  Late usage always goes to whoever paid the run's debit.
+* The pool is refused like a personal account, under the same switch and
+  reserve, and also once the calendar month's use (UTC) reaches `monthly_limit`.
+  As everywhere, nothing is held back, so runs in flight can pass the limit.
+* AI relay calls name no workspace and are always charged to the person.
+* `GET /api/v1/copilot/credits` shows the person's own balance and says
+  `paid_by: "firm"` when a pool pays in the workspace they are in.
+
 ## Accounts, grants and adjustments
 
 An account is created on first use with a `SIGNUP` ledger row of the signup grant
@@ -136,6 +156,7 @@ A person sees their own balance with `GET /api/v1/copilot/credits`.
 `model_id`, `prompt_tokens`, `completion_tokens`, `rate_input`, `rate_output`,
 `multiplier` (the rates used), `rate_cached_input` and `cached_prompt_tokens`
 (the part of `prompt_tokens` charged at the cached rate), `price_id` (the
-`ai_model_prices` row used; null for the provider's rates), `priced`, `memo`,
+`ai_model_prices` row used; null for the provider's rates), `pool_firm_id` (the
+firm whose pool paid; null for the person's own account), `priced`, `memo`,
 `created_by` (the admin for a grant), `created_at`. The table rejects updates
 and deletes.

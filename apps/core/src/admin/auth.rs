@@ -15,17 +15,29 @@
 //!   ("token revoked"), checked right after verification and BEFORE the scope
 //!   and allowlist gates, so a revoked token never sees a 403 either. A
 //!   failed lookup rejects the request (fail closed).
+//! * an operator whose role may not make the change → 403 with a sentence that
+//!   names the role it needs (see [`super::roles`]); only a verified, active
+//!   operator ever gets that far
 //! * no canonical verifier configured → fail closed (403), EXCEPT when
 //!   `CORE_DEV_AUTH=1`, where an HS256 token signed with `JWT_SIGNING_SECRET`
 //!   whose top-level `scopes`/`scope` claim contains `platform:admin` is
 //!   accepted (local development only; the same posture as `/dev/token`).
 
-use axum::{extract::FromRequestParts, http::request::Parts};
+use axum::{
+    extract::{FromRequestParts, MatchedPath},
+    http::request::Parts,
+};
 use sea_orm::{ConnectionTrait, Value as SqlValue};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{error::AdminError, registry, sql};
+use super::{
+    account_sessions,
+    error::AdminError,
+    registry,
+    roles::{self, Role},
+    sql, BASE,
+};
 use crate::{auth, errors::AuthError, AppState};
 
 pub const ADMIN_SCOPE: &str = "platform:admin";
@@ -43,20 +55,23 @@ pub fn gate_subject(scope_granted: bool, subject: &str) -> Result<Uuid, AdminErr
     Uuid::parse_str(subject.trim()).map_err(|_| AdminError::Forbidden(DENIED))
 }
 
-/// Require an active `platform_admins` row (`revoked_at IS NULL`). One indexed
-/// primary-key lookup per request; nothing is cached.
-async fn require_allowlisted(state: &AppState, user_id: Uuid) -> Result<(), AdminError> {
+/// Require an active `platform_admins` row (`revoked_at IS NULL`) and give its
+/// role. One indexed primary-key lookup per request; nothing is cached.
+async fn require_allowlisted(state: &AppState, user_id: Uuid) -> Result<Role, AdminError> {
     let registry = registry(state)?;
     let row = registry
         .catalog
         .query_one(sql::stmt(
-            "SELECT 1 AS one FROM global_catalog.platform_admins \
+            "SELECT role FROM global_catalog.platform_admins \
              WHERE user_id = $1::uuid AND revoked_at IS NULL",
             vec![SqlValue::from(user_id.to_string())],
         ))
         .await?;
     match row {
-        Some(_) => Ok(()),
+        // A role this build does not know may do nothing.
+        Some(row) => {
+            Role::parse(&sql::get::<String>(&row, "role")?).ok_or(AdminError::Forbidden(DENIED))
+        }
         None => Err(AdminError::Forbidden(DENIED)),
     }
 }
@@ -66,6 +81,7 @@ pub struct AdminPrincipal {
     /// Canonical identity of the operator; recorded as the audit actor.
     pub subject: String,
     pub scopes: Vec<String>,
+    pub role: Role,
     /// Identifiers of the presenting token, used by `POST /session/revoke`.
     /// Never serialised, logged or returned.
     pub jti: Option<String>,
@@ -153,9 +169,10 @@ pub async fn authenticate(state: &AppState, token: &str) -> Result<AdminPrincipa
             .map_err(revocation_error)?;
         let subject = user.central_identity_id().to_string();
         let user_id = gate_subject(user.has_scope(ADMIN_SCOPE), &subject)?;
-        require_allowlisted(state, user_id).await?;
+        let role = require_allowlisted(state, user_id).await?;
         return Ok(AdminPrincipal {
             subject,
+            role,
             scopes: user.scopes().to_vec(),
             jti: user.jti().map(str::to_string),
             session_id: user.session_id().map(str::to_string),
@@ -198,11 +215,19 @@ pub async fn authenticate(state: &AppState, token: &str) -> Result<AdminPrincipa
     auth::ensure_ids_not_revoked(registry(state)?, jti.as_deref(), session_id.as_deref())
         .await
         .map_err(revocation_error)?;
+    // The canonical path notes the session inside `ensure_not_revoked`.
+    account_sessions::seen(
+        registry(state)?,
+        &subject,
+        session_id.as_deref(),
+        claim_text("client_id").as_deref(),
+    );
     let scopes = claim_scopes(&claims);
     let user_id = gate_subject(scopes_grant(&scopes, ADMIN_SCOPE), &subject)?;
-    require_allowlisted(state, user_id).await?;
+    let role = require_allowlisted(state, user_id).await?;
     Ok(AdminPrincipal {
         subject,
+        role,
         scopes,
         jti,
         session_id,
@@ -218,7 +243,13 @@ impl FromRequestParts<AppState> for AdminPrincipal {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let token = bearer(parts).ok_or(AdminError::Unauthenticated("missing bearer token"))?;
-        authenticate(state, &token).await
+        let admin = authenticate(state, &token).await?;
+        let route = parts
+            .extensions
+            .get::<MatchedPath>()
+            .and_then(|path| path.as_str().strip_prefix(BASE));
+        roles::check(admin.role, &parts.method, route)?;
+        Ok(admin)
     }
 }
 
