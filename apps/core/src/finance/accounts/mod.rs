@@ -13,6 +13,7 @@
 //! projector wrote explicitly) and the HC11-A balance freeze owns every
 //! balance write from here.
 
+pub mod chart_plan;
 pub mod error;
 pub mod service;
 pub mod types;

@@ -34,6 +34,7 @@ pub mod reporting;
 pub mod revenue;
 pub mod sales;
 pub mod settlements;
+pub mod setup;
 pub mod simulation;
 pub mod temporal;
 pub mod treasury;

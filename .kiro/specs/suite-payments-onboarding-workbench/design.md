@@ -183,62 +183,84 @@ Each default is the safer option; changing one is a contained edit.
 
 **Web.** "Apply across currencies" dialog from a receipt or payment with unapplied cash and from a foreign-currency open item: settlement and item pickers, two amount inputs, a summary block from the preview read (implied rate, stored rate, variance, realised gain or loss, accounts), an acknowledgement checkbox and reason field only when the variance exceeds the tolerance.
 
-### 3.3 Starter chart, roles and chart import
+### 3.3 Starter chart and chart import
 
-**Charts as data.** `apps/core/src/accounting/charts/generic.json` (today's list, byte-for-byte equivalent) and `in.json`; each row `{number, name, type, business_types?, role?}` where `role` is a raw role string. `seed_starter_chart` takes the country, loads the country file or the generic one, filters by business type, inserts as today (`ON CONFLICT (account_number) DO NOTHING`), and returns role suggestions. Both call sites pass `preferences.country`.
+Refreshed 25 December 2026 against the tree after the standard-layout and accounting-firms work. Three things had moved: workspace defaults (`finance/identity/defaults.rs`, `workspace.defaults.apply`) now map the posting roles and create the numbering series for every workspace, so this stream seeds no roles; `journal.reverse` exists (`finance/posting/reverse.rs`) and refuses any journal a `journal.post` command did not post; and the default advance accounts are `1450` and `2200`, not the `1150` and `2050` of the earlier table.
 
-India additions (D11; none collide with `2110`-`2130`, `2150`, `2200`-`2300` or `4100`):
+**Charts as data.** `apps/core/src/accounting/charts/generic.json` is the chart every workspace has started with. `in.json` names `"extends": "generic"` and lists only what India adds, so a country chart is a superset by construction. `accounting/charts.rs` loads the files once, checks them (known types, no number twice, no cycle of `extends`) and answers `starter_accounts(country, business_type)`. `accounting::seed_starter_chart` takes the country and inserts with `ON CONFLICT (account_number) DO NOTHING`; both call sites (`workspaces/mod.rs`, `finance/identity/seed.rs`) pass `preferences.country`. A new local install, which is Indian, gets the India chart the first time its books are opened; an existing one is not touched.
 
-| Number | Name | Type | Suggested role |
-|---|---|---|---|
-| 1010 | Petty cash | ASSET | |
-| 1150 | Advances to suppliers | ASSET | VENDOR_ADVANCE |
-| 1160 | Employee advances | ASSET | |
-| 1500 | Prepaid expenses | ASSET | |
-| 1600 | Security deposits | ASSET | |
-| 1700 | Property, plant and equipment | ASSET | |
-| 1710 | Accumulated depreciation | ASSET | |
-| 1990 | Suspense | ASSET | SUSPENSE |
-| 2050 | Advances from customers | LIABILITY | CUSTOMER_ADVANCE |
-| 2400 | Accrued expenses | LIABILITY | |
-| 2410 | Salaries payable | LIABILITY | |
-| 2500 | Short-term borrowings | LIABILITY | |
-| 2600 | Long-term borrowings | LIABILITY | |
-| 3100 | Reserves and surplus | EQUITY | |
-| 3900 | Opening balance equity | EQUITY | |
-| 4200 | Other income | REVENUE | |
-| 4300 | Interest income | REVENUE | |
-| 4400 | Foreign exchange gain | REVENUE | FX_GAIN_REALIZED |
-| 6200 | Salaries and wages | EXPENSE | |
-| 6300 | Rent | EXPENSE | |
-| 6400 | Bank charges | EXPENSE | BANK_FEES |
-| 6500 | Depreciation | EXPENSE | |
-| 6600 | Professional fees | EXPENSE | |
-| 6700 | Travel | EXPENSE | |
-| 6800 | Utilities and telephone | EXPENSE | |
-| 6900 | Interest expense | EXPENSE | |
-| 6950 | Foreign exchange loss | EXPENSE | FX_LOSS_REALIZED |
+India additions (none equals a tax pack's `suggested_number`, `1450` or `2200`):
 
-Both charts suggest `AR_CONTROL 1100`, `AP_CONTROL 2000`, `REVENUE_DEFAULT 4000`, `EXPENSE_DEFAULT 6000`, `TAX_PAYABLE 2100`, `TAX_RECEIVABLE 1400`.
+| Number | Name | Type |
+|---|---|---|
+| 1010 | Petty cash | ASSET |
+| 1160 | Employee advances | ASSET |
+| 1500 | Prepaid expenses | ASSET |
+| 1600 | Security deposits | ASSET |
+| 1700 | Property, plant and equipment | ASSET |
+| 1710 | Accumulated depreciation | ASSET |
+| 1990 | Suspense | ASSET |
+| 2400 | Accrued expenses | LIABILITY |
+| 2410 | Salaries payable | LIABILITY |
+| 2500 | Short-term borrowings | LIABILITY |
+| 2600 | Long-term borrowings | LIABILITY |
+| 3100 | Reserves and surplus | EQUITY |
+| 3900 | Opening balance equity | EQUITY |
+| 4200 | Other income | REVENUE |
+| 4300 | Interest income | REVENUE |
+| 4400 | Foreign exchange gain | REVENUE |
+| 6200 | Salaries and wages | EXPENSE |
+| 6300 | Rent | EXPENSE |
+| 6400 | Bank charges | EXPENSE |
+| 6500 | Depreciation | EXPENSE |
+| 6600 | Professional fees | EXPENSE |
+| 6700 | Travel | EXPENSE |
+| 6800 | Utilities and telephone | EXPENSE |
+| 6900 | Interest expense | EXPENSE |
+| 6950 | Foreign exchange loss | EXPENSE |
 
-**Roles at provisioning.** `finance/setup/roles.rs` owns `insert_missing(tx, entity, book, suggestions)`: for each suggestion whose account exists, `INSERT INTO account_role_mappings ... SELECT ... WHERE NOT EXISTS (same book, role, NULL currency)`, the shape of `account_roles.rs:145-150`, but keyed by the raw role string so `FX_GAIN_REALIZED` and `FX_LOSS_REALIZED` (allowed by the FX lane's widened CHECK, `fx/migrations/tenant.sql:29-60`) map without an enum edit. A role string not in that CHECK fails the insert and the test catches it. Called after `seed_primary_calendar` creates the primary book (`identity/seed.rs:69`) and in `workspaces::seed_tenant` (`workspaces/mod.rs:299-308`) where it has a book. Existing workspaces: read `setup/suggested_role_mappings` and command `setup.account_roles.apply_suggested` (`entity:manage`, `Always`), which calls the same `insert_missing` and never updates.
+No GST or TDS accounts: the tax packs create those. Mapping the bank-fee, suspense and realised FX roles to these accounts is left to a later change to workspace defaults.
 
-**Chart import.** Read `accounts/preview_import` (POST read carrying rows, the pattern `preview_party_import` uses) and command `core.accounts.import_rows` (`journal:post`, `Always`) in `finance/accounts/import.rs`: pure `normalize` and `classify`, then `apply` re-checks every row inside one transaction (type change refused when `book_journal_lines` has any row for the account; deactivation refused when mapped in `account_role_mappings` or used by `bank_accounts.ledger_account_id`) and rolls back the whole file on any failure.
+**One chart planner.** `finance/accounts/chart_plan.rs` serves the starter chart on request, the CSV import and a firm's template. `plan(rows, existing, policy)` is pure: each row becomes `create`, `update` (with the changed fields), `unchanged`, `keep` (the chart's own account stays, with the reason) or `invalid` (with every problem in words). The three policies differ only in what happens to a number that already exists: `AddMissing` leaves it (starter chart), `ReplaceUnused` updates it unless it has entries or is used for posting, in which case it is kept untouched (starter chart with `replace_unused`, templates), and `Import` updates names and parents and changes a type only where nothing is posted and nothing posts to it, marking the row invalid otherwise. "Has entries" is any row in `book_journal_lines` or `projected_ledger_entries`; "used for posting" is a row in `account_role_mappings` or a bank account's ledger or clearing account. Parents are checked on the chart as it would be after the valid rows are applied: the parent exists, is of the same type, and the chain does not loop; a row whose parent is invalid is invalid too. `apply` writes the plan's creates and updates under `LOCK TABLE chart_of_accounts, chart_account_parents IN SHARE ROW EXCLUSIVE MODE`. `digest(plan)` is the fingerprint a preview returns and an apply sends back.
+
+**Parents.** `chart_of_accounts` is a frozen table both lanes share, so the grouping is a side table, `chart_account_parents (account_id PK, parent_account_id)` (migration `m20261225_000419`).
+
+**Starter chart on request.** `finance/setup/starter_chart.rs`: read `setup/starter_chart` (`country`, `replace_unused`) returns the plan; command `setup.chart.apply_starter` (`journal:post` or `entity:manage`, reach `Always`) applies it.
+
+**Chart import.** `finance/accounts/import.rs`: an RFC 4180 reader that finds columns by name; read `accounts/preview_import` (POST, body `{csv}`) returns file problems, rows, counts, `can_apply` and `digest`; command `core.accounts.import_csv` (`journal:post`, `Always`), payload `{csv, preview_digest}`, plans again under the chart lock and refuses `import_has_invalid_rows:<n>` or `preview_out_of_date`. Its envelope binds the file by SHA-256 and the digest, not the text.
 
 ### 3.4 Opening balances
 
-**Data (migration `opening_balances`).** `opening_batches` (`batch_id`, `entity_id`, `book_id`, `go_live_date`, `obe_account_id`, `status` `DRAFT|COMMITTED|REVERSED`, `journal_id`, `reversal_journal_id`, `committed_command_id`, `reversed_command_id`, `row_version`; partial unique index on `book_id` where `status IN ('DRAFT','COMMITTED')`); `opening_balance_lines` (`batch_id`, `account_id`, `debit`, `credit`, CHECK one side zero, unique per account); `opening_items` (`opening_item_id`, `batch_id`, `side` `AR|AP`, `party_id`, `original_number`, `original_date`, `due_date`, `currency`, `amount`, `header_id` nullable until committed). A trigger refuses any change to a `COMMITTED` batch or its rows except the single `COMMITTED → REVERSED` move with its reversal columns. `commercial_headers_v2.origin VARCHAR(15) NULL CHECK (origin IS NULL OR origin = 'OPENING')`. A per-entity series `OB` is created on first commit through the existing series table.
+**Data (migration `m20261225_000420_opening_balances`).** `opening_batches` (`batch_id`, `entity_id`, `book_id`, `as_of_date`, `currency`, `status` `POSTED|REVERSED`, `clearing_account_id`, `journal_id`, totals, who and which command posted it, and the reversal's date, journal, reason, command and person; partial unique index on `book_id` where `status = 'POSTED'`; a trigger allows only the one move to `REVERSED` and no delete). `opening_batch_lines` (the trial balance as entered) and `opening_batch_items` (`side` `RECEIVABLE|PAYABLE`, party, original number as `reference`, dates, amount, and the `header_id` and `open_item_id` it became); both frozen by trigger. No column is added to `commercial_headers_v2`: an opening document is one whose header is in `opening_batch_items`.
 
-**Commands (`finance/setup/opening.rs`).**
+**Checks (`finance/setup/opening.rs`, pure `check`).** Lines: an active account of the chart, once, a debit or a credit above zero with at most four decimals. Debits equal credits. Items: a number, a positive amount, dated on or before the opening date, due on or after its own date, a party of this workspace, no number twice for a party. The open invoices equal the receivables control account's debit balance in the trial balance and the open bills the payables control account's credit balance (the accounts behind `AR_CONTROL` and `AP_CONTROL` for the primary book). The date is in an open period. Every problem is a sentence.
 
-- `setup.opening.save` (`journal:post`, `Always`): validate account types (5.2) and upsert the draft with `expected_version`.
-- `setup.opening.commit` (boundary `journal:post`, `Always`; the handler also requires `bill:post` when the batch has AP items and `invoice:issue` when it has AR items, D23): refuse while a `COMMITTED` batch exists for the book (5.7); ensure the OBE account (`3900`, insert if missing); post the opening journal through the posting bridge under child invocation `opening-journal` (description "Opening balances", accounting date = go-live; the leg needs no claim, as document legs do not, `documents/posting.rs:326`, `:349`); then for each item, under child invocation `ob:<opening_item_id>`, draft and issue an opening document through `commercial/documents` with `accounting_date` = go-live, `issue_date` = the original date, explicit `due_date`, one line to the OBE account, no tax code and `origin = 'OPENING'` (a foreign-currency item binds a stored rate for the go-live date at issue through `fx/issue.rs` or refuses `RATE_REQUIRED`); the issue hooks materialize the open items; mark the batch committed. All in one `uow` transaction, so any failure leaves nothing.
-- `setup.opening.reverse` (boundary `journal:post`, `Always`; the handler also requires `bill:approve` when the batch has AP items and `invoice:correct` when it has AR items): refuse unless the batch is `COMMITTED`; refuse `opening_items_in_use:<ids>` while any opening open item has a standing allocation or a live reservation (the person reverses those first); post the mirror of the opening journal through the bridge with `reversal_of` set (child invocation `opening-journal-reversal`, dated the go-live date if its period is open, else a person-chosen open date); void every opening document through `void_document` (child invocation `ob-void:<opening_item_id>`) and close each AP item through `payables::lifecycle::close` (`VOID_ABSORB`); mark the batch `REVERSED`. A new batch can then be drafted and committed.
-- Read `setup/get_opening` returns the draft with totals, the OBE balancing figure and the AR and AP totals.
+**Posting (`setup.opening.post`, reach `Always`).** One `uow::execute` with a posting scope on the opening date. Refused while a posted batch exists for the book. The Opening balance equity account is the active account already named so, else `3900`, else the next free number after it, created when missing. Then:
 
-### 3.5 Guided setup
+1. each open item is drafted and issued through `commercial::documents` (`drafts::create_draft`, `issue::issue_document`) under a child invocation (idempotency key `opening:<command>:<side>:<n>`, derived command id), one line against the Opening balance equity account, explicit "no tax" with a reason, `accounting_date` the opening date, `issue_date` the original date, the original due date. Issuing posts control against Opening balance equity and the issue hooks make the open item;
+2. the trial balance is posted as one journal through `documents::posting::commit_journal` (the bridge every lane uses), with the two control lines booked to Opening balance equity instead, one line an account. When only control accounts were entered there is no journal.
 
-Read `setup/status` (`entity:manage` or `ledger:read`) computes each step from facts: profile (preferences present), chart (accounts exist), roles (every required role mapped for the primary book), bank (an `ACTIVE` bank account; "funding details" sub-state from `secret_ref`), tax (country `IN`: an enabled GST registration; other countries: any registration or "not needed"), opening (a committed batch or a mark), team (more than one member or a mark), autonomy (read-only: done when an active default policy set exists, `workflow/migrations/tenant.sql:40`; shows the preset name through `presets::label_for`, `copilot/presets.rs:105`). Marks: migration `workspace_setup_marks` (append-only `step`, `action` `MARK|CLEAR`, `reason`, actor, command id); command `setup.step.mark` (`entity:manage`, `Always`). Web: `/app/setup` page (list of steps, each row with state text and icon, one primary "Continue" on the first incomplete step), linked from Settings and from a dismissible Home notice while incomplete. Each step opens the existing dialog (`BankAccounts` open dialog, tax registration section, Team panel) or the new chart import and opening balance pages (`/app/setup/chart`, `/app/setup/opening`). The autonomy row shows the active preset and the sentence "Every AI action waits for a person until you change this"; its action link appears only when the Phase 3 autonomy screen route exists (D24). The opening page is a two-part form: a trial-balance grid (account picker, debit, credit; totals and the OBE balancing figure pinned) and AR/AP item lists with CSV import (reusing the RFC 4180 reader from `features/contacts/csv.ts`); a committed batch shows "Undo opening balances" (secondary, confirm dialog) for `setup.opening.reverse`.
+The documents put the control accounts at the totals of their items; the journal's Opening balance equity line is the control balances with the opposite sign; so that account nets to zero and every other account carries what was entered. Child invocations follow 3.0, written locally (`child`) until `commands::child::derive` lands with S2.
+
+**Reversal (`setup.opening.reverse`, reach `Always`).** The batch is read first to learn its date (the reversal's posting scope), then again under lock. Refused `opening_items_in_use:<numbers>` unless every opening open item is `OPEN` with `open_amount = original_amount` and nothing allocated. Each document is voided through `corrections::void_document` under its own child invocation (a voided invoice closes its receivable itself; a voided bill's payable is closed through `payables::lifecycle::close`, as the expense lane does), the journal's mirror is posted through `load_journal_mirror` and `commit_journal`, and the batch moves to `REVERSED`. Dated the batch's own date by default, so balances on every date return to what they were. When S2 adds reservation guards inside `void_document` and `payables::lifecycle::close`, this command inherits them.
+
+**Reads.** `setup/preview_opening` (POST, the batch in the body): problems, totals, the journal and the number of documents, writing nothing. `setup/opening`: the batch in force and earlier ones.
+
+**Capabilities.** Boundary `journal:post`; the handlers also require `invoice:issue` / `bill:post` to post and `invoice:correct` / `bill:approve` to reverse, by what the batch holds.
+
+### 3.5 Setup checklist
+
+`finance/setup/checklist.rs`. `load_facts` reads: the entity's legal name and currency and the workspace's country; active accounts; active tax registrations (`tenant_tax_registrations`); the posted opening batch's date; whether the primary book has a journal that is not part of an opening batch; active bank accounts; issued invoices and bills that are not opening documents. `derive(facts, not_needed)` is pure and returns the six items of requirement 6.1, each with `state`, `reason` (`skipped` or `not_needed` when done without its record), words and the screen's kind (`settings.company`, `setup.chart`, `settings.tax`, `setup.opening`, `banking.accounts`, `documents.new`). Read `setup/checklist` returns `{items, open_count, complete, needs_you}`; `needs_you` holds the open items with the fields of `workflow::needs_you::NeedItem` (`key` `setup:<item>`, `kind` `setup`, `decide` `open_record`).
+
+Choices (`finance/setup/choices.rs`, migration `m20261225_000421_setup_choices`): `setup_choices (step PK, not_needed, source PERSON|TEMPLATE, template_id, command and person)`, one row for each of the three optional steps; command `setup.checklist.choose` (`journal:post` or `entity:manage`, `Always`) with the whole list of steps not needed. The table is configuration, not progress: nothing in it records that anyone looked at the list.
+
+### 3.5a Firm templates
+
+Catalog migration `m20261225_000029_firm_templates`: `global_catalog.firm_templates` (`firm_id`, `name`, `description`, `accounts JSONB`, `not_needed TEXT[]`, `status ACTIVE|ARCHIVED`, `version`; unique active name a firm) and the append-only `firm_template_events` (`firm_audit` has a closed action list and belongs to the firm module). `apps/core/src/firm_templates/`: `checked` validates a template with the chart planner against an empty chart; `create`, `update` (with `expected_version`) and `archive` need a PARTNER or MANAGER, `list` and `get` any member, all through `firms::firm_role`; `for_apply` allows a template only for a workspace that `firms::clients` lists for the caller. Routes: `GET, POST /api/v2/firm/firms/{firm}/templates` and `GET, PUT, DELETE /api/v2/firm/firms/{firm}/templates/{template}`, acting as the signed-in person like the firm routes. The firm module itself is not changed.
+
+Applying is `setup.template.apply` in the client's workspace (`finance/setup/template.rs`, `journal:post` or `entity:manage`, `Always`): `{firm_id, template_id}`; the chart planner with `ReplaceUnused`, then the template's choices, one transaction; the receipt carries the firm, template and version. Read `setup/chart_template` exports a workspace's active chart and choices in the template shape.
+
+Web and mobile screens for sections 3 to 6 and 11 are built later from `packages/api-client/src/onboarding.ts`.
 
 ### 3.6 Journal reversal
 
@@ -313,17 +335,17 @@ Each property maps to exactly one property-based test (proptest, at least 100 ca
 
 **Property 11: Cross-currency reversal is exact and exclusive.** After apply then `fx.allocation.reverse`, the item's open amount and carry, the source residual and every account's functional balance equal their values before the apply; a second reverse is refused or converges on replay; every generic reverse, void and cancel-replace path, and reversal of the source receipt or payment, is refused while the link stands and changes nothing. Validates: Requirements 2.4, 2.8.
 
-**Property 12: Starter charts are supersets without collisions.** For every country and business type, the seeded chart contains today's generic chart with identical numbers, names and types; India adds exactly the listed accounts; no number equals any bundled tax pack's `suggested_number`; seeding twice changes nothing. Validates: Requirements 3.1, 3.2, 3.5.
+**Property 12: Starter charts are supersets without collisions.** For every country code and business type, the seeded chart contains the generic chart with identical numbers, names and types; a country without a file gets exactly the generic chart; no number repeats; no account a country adds takes a number a bundled tax pack would create, or `1450` or `2200`; the same inputs always give the same chart. Validates: Requirements 3.1, 3.2, 3.5.
 
-**Property 13: Seeded roles make a new workspace usable and never override.** A newly provisioned workspace issues an invoice, posts a bill and records a realised FX difference with no manual mapping; `apply_suggested` on a workspace with arbitrary existing mappings adds only missing roles and leaves every existing row byte-identical. Validates: Requirements 3.3, 3.4.
+**Property 13: The starter chart on request only adds, and never overwrites an account with entries.** For any existing chart (accounts renamed, retyped, posted to, mapped to a role), any country, business type and mode, the chart always applies; every account with entries and every account used for posting is exactly as it was; without `replace_unused` every existing account is exactly as it was; no account disappears; every starter number exists afterwards; and applying again changes nothing. Validates: Requirements 3.1, 3.4.
 
-**Property 14: Chart import is previewed truthfully.** Preview is deterministic and writes nothing; commit applies exactly the previewed create and update rows; an account with postings never changes type; a mapped or bank-linked account is never deactivated; re-import has nothing to commit. Validates: Requirements 4.1, 4.2, 4.3, 4.4.
+**Property 14: Chart import is previewed truthfully.** For any chart and any file (repeated codes, unknown types, missing and looping parents, parents of another type, accounts with entries), the plan is deterministic and so is its digest; a code on more than one row, an unknown type and a loop of parents each make their rows invalid with the reason on the row; a file read back from its CSV text gives the same rows; when no row is invalid, applying the plan gives a chart with no loop where every account with entries or used for posting keeps its type, no account is lost, accounts the file does not name are untouched, and planning the same file again finds nothing to write. Validates: Requirements 4.1, 4.2, 4.3, 4.4.
 
-**Property 15: Opening balances tie out.** For any valid batch, after commit: every entered account's balance at the go-live date equals its entered balance; the AR and AP control balances equal the totals of the opening items; the OBE account's credit balance equals `Σdebits(a) − Σcredits(a) + ΣAR(b) − ΣAP(b)` (a negative figure is a debit balance; it is the figure that balances the whole batch, and equals the one shown before commit); every opening journal line and opening document is dated the go-live date for accounting while each document keeps its original issue and due dates; opening documents have no tax rows and carry `origin = OPENING`. Validates: Requirements 5.2, 5.3, 5.4, 5.5, 5.8.
+**Property 15: An opening batch that passes its checks balances.** For any generated batch built to balance and reconcile, the checks pass; the opening journal's debits equal its credits; with the documents' postings every account carries exactly the balance entered, the control accounts equal the totals of their open items, and the Opening balance equity account is unchanged; and breaking the batch by any amount on a line or an item makes the checks name the trial balance or the control account. Validates: Requirements 5.1, 5.2, 5.3.
 
-**Property 16: Opening commit and reverse are atomic and single.** A failure at any step of commit or reverse (injected) leaves nothing changed; a replay returns the original receipt; a second commit while a committed batch exists is refused; reverse restores every opening account, control account and OBE balance to its pre-commit value and frees the book for a new batch; reverse is refused while any opening item is in use; a commit lacking `bill:post` or `invoice:issue` for its items is refused; no statement can change a committed batch except the move to `REVERSED`. Validates: Requirements 5.1, 5.6, 5.7, 5.10.
+**Property 16: Reversing a batch leaves the books as they were.** For generated batches posted to real books that already carry entries, after post then reverse every account's balance on every date, every open receivable and payable, and the opening read are what they were before the post; the batch is `REVERSED`, a second reverse is refused and a new batch can be posted. Validates: Requirements 5.6.
 
-**Property 17: Setup status is a function of the books.** For generated workspace states, each step's state equals the pure function of the recorded facts and marks, and marking then clearing returns the original state. Validates: Requirements 6.1, 6.2.
+**Property 17: The setup checklist is a function of the books.** For generated facts and choices, each item's state is exactly its rule (company details, a chart, a registration or a waiver, a posted batch or own entries or a waiver, a bank account or a waiver, a document); `reason` is present only on an item done without its record; the same facts and choices always give the same list; and the open items are exactly the Needs you rows. Validates: Requirements 6.1, 6.2, 6.3, 6.4.
 
 **Property 18: Journal reversal mirrors, once, only for manual journals.** For any `journal.post` journal, the reversal's lines mirror the original exactly and the two net to zero per account and currency; the original is unchanged; a second reversal and a reversal of a reversal are refused; every lane-posted journal type in the fixture set (document, payment, allocation, asset, FX, consolidation, opening, secondary-book adjustment) is refused naming its owner; a closed period is never posted to. Validates: Requirements 7.1, 7.2, 7.3, 7.4, 7.5.
 
@@ -345,6 +367,10 @@ Each property maps to exactly one property-based test (proptest, at least 100 ca
 
 **Property 27: Multi-line commands never collide.** For any generated run of 1 to 50 lines (and opening batch of 1 to 50 items), prepare, approve, export, record outcome, cancel, opening commit and opening reverse each succeed in one command with distinct intent, intent-event, payment, allocation and document identities per line; replaying the outer command yields the same identities and writes nothing new. Validates: Requirements 1.3, 1.5, 1.6, 1.13, 1.14, 5.4.
 
+**Property 28: Opening items reconcile to their control accounts in the books.** For generated batches of 0 to 6 open invoices and bills posted to real books, after the post the receivables control account's ledger balance has moved by exactly the total of the open invoices and equals the total of the batch's open receivable items, and likewise payables; every entered account has moved by its entered balance; each open item is an `OPEN` receivable or payable for its amount with its original dates; opening documents carry no tax rows; every document, journal and open item of the batch has its own identity; and replaying the command writes nothing new. Validates: Requirements 5.3, 5.4 (and the opening half of Property 27).
+
+**Property 29: A template only brings unused accounts in line.** For any workspace chart and any valid template, applying it leaves every account with entries or used for posting exactly as it was, loses no account, gives every other template account the template's name, type and parent, and finds nothing to write when applied again; a template that passes `checked` always plans without an invalid row against an empty chart. Validates: Requirements 11.1, 11.3.
+
 ## 5. Slice plan
 
 Sequentially mergeable; each slice is its own branch off `main` and passes the local gate before push (default suite, the slice's DB tests on a private Postgres, both clippy runs, web lint, typecheck and tests, and for UI slices screenshots at 375px and 1280px in light and dark plus the token check `rg -n '#[0-9a-fA-F]{3,8}\b|-\[(#|\d)[^\]]*\]' src --glob '!*.css'`). Migration numbers are taken at build time (next free after `main`); each new table is added to the `schema_diff.rs` extra-table list. Every slice that adds a command adds its `authority.rs` row (sorted), its `decisions.rs` row (sorted), regenerates `reach/catalog.txt`, and extends the `new_commands_are_registered_once` unit test.
@@ -359,13 +385,13 @@ Sequentially mergeable; each slice is its own branch off `main` and passes the l
 
 **S5. Cross-currency allocation UI.** Scope: 2.6. Files: `features/money-in/` and `features/money-out/` "Apply across currencies" dialog, preview read client. Tests: web tests for preview display, tolerance acknowledgement, refusal mapping. UI per the shared spec.
 
-**S6. Country starter charts and account roles.** Scope: 3.1 to 3.5. Files: `accounting/charts/{generic,in}.json`, `accounting/service.rs` (`seed_starter_chart` takes country, returns suggestions), `finance/identity/seed.rs`, `workspaces/mod.rs`, `finance/setup/{mod,roles}.rs` (string-keyed `insert_missing`), reads and command registration. Migrations: none. Tests: Property 12 (unit proptest plus DB), Property 13 in `tests/onboarding_db.rs` and `tests-container/tests/onboarding.rs`; `finance_identity_provisioning.rs`, `canonical_onboarding.rs` and every suite that relies on starter numbers stay green. UI: none.
+**S6. Country starter chart.** Scope: 3.1, 3.2, 3.4, 3.5. Files: `accounting/charts/{generic,in}.json`, `accounting/charts.rs`, `accounting/service.rs` (`seed_starter_chart` takes the country), `finance/identity/seed.rs`, `workspaces/mod.rs`, `finance/accounts/chart_plan.rs`, `finance/setup/{mod,starter_chart}.rs`, `api/v2/suite/onboarding.rs`, registration. Migration: `m20261225_000419_chart_account_parents`. Tests: Properties 12 and 13 in `tests/onboarding_props.rs`; DB cases in `tests/onboarding_db.rs`; `workspace_defaults_db.rs` stays green. UI: none.
 
-**S7. Chart import.** Scope: 4.1 to 4.4. Files: `finance/accounts/import.rs`, preview read, command registration, web `features/setup/ChartImportPage.tsx` (CSV reader reuse, preview table with per-row ticks). Migrations: none. Tests: Property 14 (unit proptest on classify plus DB), web tests. UI per the shared spec.
+**S7. Chart import.** Scope: 4.1 to 4.4. Files: `finance/accounts/import.rs`, the preview read and the command in `api/v2/suite/onboarding.rs`, registration. Migrations: none. Tests: Property 14 in `tests/onboarding_props.rs`; DB cases in `tests/onboarding_db.rs`. UI: none (later, from the client file).
 
-**S8. Opening balances backend.** Scope: 5.1 to 5.10. Files: `finance/setup/opening.rs` (save, commit, reverse, child invocations), `commercial/documents` (accept `origin`, explicit `issue_date` and `due_date`, OB series), `posting/{bridge,rows}.rs` (`reversal_of` from the invocation, shared with S10), reads and command registration. Migration: `opening_balances` (tables, `commercial_headers_v2.origin`). Tests: Properties 15 and 16 (fault injection at each step) and the opening half of Property 27 in `tests/onboarding_db.rs` and the container file. UI: none.
+**S8. Opening balances.** Scope: 5.1 to 5.8. Files: `finance/setup/opening.rs`, reads and commands in `api/v2/suite/onboarding.rs`, registration. Migration: `m20261225_000420_opening_balances`. Tests: Property 15 in `tests/onboarding_props.rs`; Properties 16 and 28 and the refusal cases in `tests/onboarding_db.rs`. UI: none.
 
-**S9. Guided setup UI and opening balances UI.** Scope: 5.3, 5.9, 6.1 to 6.4. Files: `finance/setup/status.rs`, `setup.step.mark`, web `features/setup/{SetupPage,OpeningBalancesPage,OpeningItemsImport}.tsx` (including "Undo opening balances"), Home notice, Settings link. Migration: `workspace_setup_marks`. Tests: Property 17 (DB), web tests for every step state (the autonomy row read-only, with and without the Phase 3 route) and the opening form totals. UI per the shared spec.
+**S9. Setup checklist, firm templates and the client.** Scope: 6.1 to 6.4, 11.1 to 11.5. Files: `finance/setup/{checklist,choices,template}.rs`, `firm_templates/{mod,http}.rs`, reads and commands in `api/v2/suite/onboarding.rs`, registration, `packages/api-client/src/onboarding.ts` with its tests. Migrations: `m20261225_000421_setup_choices` (tenant), `m20261225_000029_firm_templates` (catalog). Tests: Properties 17 and 29 in `tests/onboarding_props.rs`; DB cases in `tests/onboarding_db.rs`; `onboarding.test.ts`. UI: none.
 
 **S10. Journal reversal.** Scope: 7.1 to 7.5. Files: `finance/posting/{reverse,bridge}.rs`, wire handler with claim minting, `posting/get_journal` `reversed_by`, web `features/journal/{JournalDetailPage,ReverseJournalDialog}.tsx`. Migration: `journal_reversal_unique`. Tests: Property 18 in `tests/journal_reversal_db.rs` and `tests-container/tests/journal_reversal.rs`; golden parity and `finance_posting.rs` stay green; web tests. UI per the shared spec. (S8 lands the bridge's `reversal_of` plumbing first; S10 adds the command.)
 

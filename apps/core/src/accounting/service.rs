@@ -223,37 +223,24 @@ pub async fn insert_chart_account_scoped(
 /// commit path is gone; chart rows are the canonical account master on
 /// both lanes, so the observable outcome is identical and re-provision
 /// stays idempotent via ON CONFLICT DO NOTHING).
+///
+/// The accounts are data ([`super::charts`]): the country's chart when one is
+/// bundled, else the generic chart. An account number that already exists is
+/// left exactly as it is.
 pub async fn seed_starter_chart(
     tx: &sea_orm::DatabaseTransaction,
     tenant_id: &str,
+    country: &str,
     business_type: &str,
 ) -> Result<(), sea_orm::DbErr> {
-    let mut accounts = vec![
-        ("1000", "Cash", "ASSET"),
-        ("1100", "Accounts receivable", "ASSET"),
-        ("1200", "Bank", "ASSET"),
-        ("1400", "Recoverable tax", "ASSET"),
-        ("2000", "Accounts payable", "LIABILITY"),
-        ("2100", "Tax payable", "LIABILITY"),
-        ("3000", "Owner equity", "EQUITY"),
-        ("4000", "Sales revenue", "REVENUE"),
-        ("6000", "Operating expenses", "EXPENSE"),
-    ];
-    if business_type == "retail" {
-        accounts.extend([
-            ("1300", "Inventory", "ASSET"),
-            ("5000", "Cost of goods sold", "EXPENSE"),
-            ("6100", "Inventory adjustment", "EXPENSE"),
-        ]);
-    }
-    for (number, name, kind) in accounts {
+    for account in super::charts::starter_accounts(country, business_type) {
         insert_chart_account(
             tx,
             tenant_id,
             &AccountSpec {
-                account_number: number.to_string(),
-                account_name: name.to_string(),
-                account_type: kind.to_string(),
+                account_number: account.number.clone(),
+                account_name: account.name.clone(),
+                account_type: account.kind.clone(),
                 is_active: Some(true),
             },
         )

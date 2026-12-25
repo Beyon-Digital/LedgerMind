@@ -1,0 +1,32 @@
+{
+  "chart": "in",
+  "country": "IN",
+  "extends": "generic",
+  "accounts": [
+    { "number": "1010", "name": "Petty cash", "type": "ASSET" },
+    { "number": "1160", "name": "Employee advances", "type": "ASSET" },
+    { "number": "1500", "name": "Prepaid expenses", "type": "ASSET" },
+    { "number": "1600", "name": "Security deposits", "type": "ASSET" },
+    { "number": "1700", "name": "Property, plant and equipment", "type": "ASSET" },
+    { "number": "1710", "name": "Accumulated depreciation", "type": "ASSET" },
+    { "number": "1990", "name": "Suspense", "type": "ASSET" },
+    { "number": "2400", "name": "Accrued expenses", "type": "LIABILITY" },
+    { "number": "2410", "name": "Salaries payable", "type": "LIABILITY" },
+    { "number": "2500", "name": "Short-term borrowings", "type": "LIABILITY" },
+    { "number": "2600", "name": "Long-term borrowings", "type": "LIABILITY" },
+    { "number": "3100", "name": "Reserves and surplus", "type": "EQUITY" },
+    { "number": "3900", "name": "Opening balance equity", "type": "EQUITY" },
+    { "number": "4200", "name": "Other income", "type": "REVENUE" },
+    { "number": "4300", "name": "Interest income", "type": "REVENUE" },
+    { "number": "4400", "name": "Foreign exchange gain", "type": "REVENUE" },
+    { "number": "6200", "name": "Salaries and wages", "type": "EXPENSE" },
+    { "number": "6300", "name": "Rent", "type": "EXPENSE" },
+    { "number": "6400", "name": "Bank charges", "type": "EXPENSE" },
+    { "number": "6500", "name": "Depreciation", "type": "EXPENSE" },
+    { "number": "6600", "name": "Professional fees", "type": "EXPENSE" },
+    { "number": "6700", "name": "Travel", "type": "EXPENSE" },
+    { "number": "6800", "name": "Utilities and telephone", "type": "EXPENSE" },
+    { "number": "6900", "name": "Interest expense", "type": "EXPENSE" },
+    { "number": "6950", "name": "Foreign exchange loss", "type": "EXPENSE" }
+  ]
+}

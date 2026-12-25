@@ -94,59 +94,61 @@ Constraints that bind every requirement:
 
 2.8 WHILE a cross-currency allocation stands THEN every other path that would reverse it or its source (`receivables.allocation.reverse`, `payables.allocation.reverse`, `payments.allocation.reverse`, the corrections commands, `commercial.document.void` and `cancel_replace` of the item's document, and reversal of the receipt or payment) SHALL be refused naming `fx.allocation.reverse`, and SHALL write nothing.
 
-## 3. Country starter chart and account roles (F8)
+## 3. Country starter chart (F8)
 
-3.1 WHEN a workspace is provisioned with country `IN` THEN the system SHALL seed the India starter chart, which SHALL contain every account of today's generic chart with the same number, name and type, plus the India additions listed in the design; WHEN provisioned with any other country THEN the seeded chart SHALL be exactly today's chart. Re-provisioning SHALL remain idempotent.
+Refreshed 25 December 2026. Account roles and numbering series are no longer part of this stream: since the standard-layout work every workspace gets them from `workspace.defaults.apply` (`finance/identity/defaults.rs`), at provisioning and at start-up, so 3.3 and the suggested-mappings command of the earlier draft are withdrawn.
 
-3.2 No starter-chart account number SHALL equal a `suggested_number` declared by any bundled tax pack, so enabling a tax registration never collides with or renames a starter account. Tax accounts SHALL continue to be created by the tax registration (5b), not by the starter chart.
+3.1 WHEN a workspace is provisioned with country `IN` THEN the system SHALL seed the India starter chart, which SHALL contain every account of the generic chart with the same number, name and type, plus the India additions listed in the design; WHEN provisioned with any other country THEN the seeded chart SHALL be exactly the generic chart. Re-provisioning SHALL remain idempotent, and an account number that already exists SHALL be left as it is.
 
-3.3 WHEN a workspace is newly provisioned THEN the system SHALL map every account role that the starter chart suggests (AR control, AP control, customer and vendor advances, default revenue and expense, tax payable and receivable, bank fees, suspense, and the realised FX gain and loss roles `FX_GAIN_REALIZED` and `FX_LOSS_REALIZED` where present, mapped by their stored role strings) for the primary book, in the provisioning transaction, so a new workspace can issue an invoice and post a bill without manual mapping.
+3.2 No account a country chart adds SHALL take a number that a bundled tax pack declares as a `suggested_number`, or a number workspace defaults use for an advance account (`1450`, `2200`). Tax accounts SHALL continue to be created by the tax registration, not by the starter chart.
 
-3.4 WHEN an existing workspace has unmapped roles THEN the setup checklist SHALL list them and a person SHALL be able to apply the suggested mappings in one command, which SHALL only add missing mappings and SHALL never change an existing one.
+3.3 Withdrawn (see the note above).
 
-3.5 The starter charts and their role suggestions SHALL be data (one file per country plus a generic file), not code branches, so a new country's chart is added without changing the seeding code.
+3.4 WHEN a holder of `journal:post` or `entity:manage` asks for the starter chart on an existing workspace (`setup.chart.apply_starter`, for the workspace's own country or one they name) THEN the system SHALL add every starter account whose number is missing and SHALL change nothing else. WHEN they also ask to replace unused accounts THEN an existing account that differs from the chart SHALL take the chart's name and type only if it has no entries and no posting role or bank account points at it. An account with entries SHALL never be changed by this command. A read SHALL show, row by row, what the command would do before it is run.
+
+3.5 The starter charts SHALL be data (one file a country plus a generic file, a country file listing only what it adds), not code branches, so a new country's chart is added without changing the seeding code.
 
 ## 4. Chart import (F8)
 
-4.1 WHEN a person uploads a CSV of accounts (number, name, type, optional active flag) THEN the app SHALL show a preview classifying each row as `create`, `update` (with the fields that would change), `unchanged` or `invalid` (with the reason), and SHALL write nothing until the person confirms.
+4.1 WHEN a person uploads a CSV of accounts (code, name, type and optionally parent, found by column name) THEN the system SHALL return a preview classifying each row as `create`, `update` (with the fields that would change), `unchanged` or `invalid`, and SHALL write nothing. Every problem SHALL be reported on its row in plain words: a missing code, name or type; a type that is not one of the five; a code that appears on more than one row (naming the other rows); a parent that is not in the file or the chart; a parent of another type; and a loop of parents (naming the chain).
 
-4.2 An import SHALL never change the type of an account that has any posted journal line, and SHALL never deactivate an account mapped to an account role or used as a bank account's ledger account; such rows SHALL be `invalid` with the reason.
+4.2 An import SHALL never change the type of an account that has any entry, or of one a posting role or bank account points at; such a row SHALL be `invalid` with the reason. A name or a parent MAY change on any account. An import SHALL never delete or deactivate an account. A file with no parent column SHALL leave every parent as it is; an empty parent cell SHALL mean the account sits at the top.
 
-4.3 WHEN the person confirms THEN the commit SHALL apply exactly the previewed `create` and `update` rows in one atomic command; re-importing the same file SHALL classify every row as `unchanged` and SHALL have nothing to commit.
+4.3 WHEN the person confirms THEN one command (`core.accounts.import_csv`, `journal:post`) SHALL apply exactly the previewed `create` and `update` rows in one transaction, or nothing: it SHALL be refused when any row is invalid, and when the chart has changed since the preview so that the plan is no longer the one previewed (`preview_out_of_date`). Re-importing the same file SHALL classify every row as `unchanged` and write nothing.
 
-4.4 The preview SHALL be deterministic for the same file and chart, and SHALL accept at most 2,000 rows.
+4.4 The preview SHALL be deterministic for the same file and chart, and SHALL accept at most 2,000 rows and 512 KB.
 
 ## 5. Opening balances (F8)
 
-5.1 WHEN a person starts opening balances THEN they SHALL choose a go-live date inside an open fiscal period of the primary book, and the system SHALL keep one draft opening batch per book that the person can save and resume.
+Refreshed 25 December 2026. The earlier draft kept a saved draft batch, refused the control accounts in the trial balance and posted the difference to Opening balance equity. As built, a batch is entered and posted in one step, the trial balance is the whole trial balance including the two control accounts, and nothing is posted unless it balances and reconciles.
 
-5.2 The batch SHALL hold (a) a balance per balance-sheet account (asset, liability, equity) as an exact decimal debit or credit, and (b) one row per outstanding customer invoice and vendor bill at go-live (party, original number, original date, due date, currency, outstanding amount). Revenue and expense accounts SHALL be refused in (a), and the AR and AP control accounts SHALL be refused in (a) because their balances come from (b).
+5.1 A batch SHALL hold (a) a trial balance as of a date: one exact decimal debit or credit an account, for any active account of the chart, and (b) one row for each customer invoice and supplier bill still open on that date (party, original number, original date, due date, amount). The date SHALL be in an open period of the primary book.
 
-5.3 WHEN the batch is shown THEN the app SHALL show total debits, total credits, the difference that will post to the Opening balance equity account, and the AR and AP totals implied by (b); a non-zero difference SHALL be shown as a warning with its amount, not hidden.
+5.2 Before anything is written the system SHALL refuse the batch, naming every problem in plain words, unless total debits equal total credits, the open invoices add up to the balance of the receivables control account in the trial balance, and the open bills add up to the balance of the payables control account. A read SHALL return the same problems and the totals without writing (`reads/setup/preview_opening`).
 
-5.4 WHEN a person commits the batch THEN in one transaction the system SHALL post one opening journal dated the go-live date for (a) with the difference to Opening balance equity, and SHALL issue one opening document per row of (b), each under its own child invocation, with one line to Opening balance equity and no tax, so each materializes its AR or AP open item through the existing issue path. Opening documents SHALL be dated the go-live date for accounting and SHALL keep the original document date as their issue date and the original due date as their due date. They SHALL use a dedicated number series, keep the original number as their reference, and be marked as opening documents.
+5.3 WHEN a person posts the batch (`setup.opening.post`) THEN in one transaction the system SHALL issue one invoice or bill for each open item through the document kernel, each under its own child invocation, with one line against the Opening balance equity account and no tax, dated the opening date for accounting and keeping the original date as its issue date and the original due date; and SHALL post one journal through the posting bridge for the trial balance, with the two control balances booked to the Opening balance equity account. Afterwards every account's balance SHALL equal the balance entered, the control accounts SHALL equal the totals of their open items, and the Opening balance equity account SHALL be unchanged by the batch.
 
-5.5 Opening documents SHALL carry no tax rows and SHALL be distinguishable by a stored marker so that tax returns and tax reports (roadmap Phase 5e) can exclude them.
+5.4 Opening documents SHALL carry no tax rows and SHALL be identifiable as opening documents (they are the rows of `opening_batch_items`), so tax returns and the "first invoice or bill" setup item exclude them. They take their numbers from the workspace's own series; the original number is kept on the item and in the document's memo.
 
-5.6 A foreign-currency opening item SHALL be valued at a stored rate for the go-live date; with no stored rate the commit SHALL be refused with `RATE_REQUIRED`.
+5.5 Amounts SHALL be in the books' functional currency. A foreign-currency open item is deferred: its value depends on a rate the trial balance cannot be reconciled to exactly.
 
-5.7 A committed batch SHALL never be edited. WHILE a committed batch exists for a book THEN a second commit for the same book SHALL be refused. Correction is forward-only through one compensating command (`setup.opening.reverse`) that, in one transaction, posts the exact mirror of the opening journal, voids every opening document, and marks the batch reversed; it SHALL be refused while any opening item has a standing allocation or a live reservation. After it, a new batch MAY be committed. `journal.reverse` SHALL refuse the opening journal naming `setup.opening.reverse`.
+5.6 A book SHALL have at most one posted batch. A posted batch SHALL never be edited. Correction is one compensating command (`setup.opening.reverse`) that, in one transaction, voids every opening document and posts the exact mirror of the opening journal, dated the batch's own date unless the person names another open date, and marks the batch reversed. After it, every account balance on every date and every open receivable and payable SHALL be what it was before the batch, and a new batch MAY be posted. It SHALL be refused, changing nothing, while any opening item has been paid, allocated, written off or closed. `journal.reverse` already refuses the opening journal because no `journal.post` command posted it.
 
-5.8 WHEN the opening batch is committed THEN every entered account's balance at the go-live date SHALL equal its entered balance, the AR and AP control balances SHALL equal the totals of the opening customer and vendor items, and Opening balance equity SHALL hold the single figure that balances the whole batch (entered debits less entered credits, plus opening receivables, less opening payables, as a credit), which is the figure shown before commit.
+5.7 Posting SHALL require `journal:post`, plus `invoice:issue` when the batch has open invoices and `bill:post` when it has open bills; reversing SHALL require `journal:post`, plus `invoice:correct` and `bill:approve` respectively, the capabilities issuing and voiding those documents one by one take.
 
-5.9 WHEN a bank account's ledger account has an opening balance THEN the setup screen SHALL offer to use it as that account's first reconciliation opening balance.
+5.8 A read (`reads/setup/opening`) SHALL return the batch in force and the earlier ones, with their lines and items, money as text.
 
-5.10 Committing opening balances SHALL require `journal:post`, plus `bill:post` when the batch has vendor items and `invoice:issue` when it has customer items; reversing them SHALL require `journal:post`, plus `bill:approve` and `invoice:correct` respectively, the same capabilities as issuing and voiding those documents directly.
+## 6. Setup checklist (F8)
 
-## 6. Guided setup (F8)
+Refreshed 25 December 2026. The earlier draft stored "not needed" marks with reasons and had eight steps including team and the AI autonomy preset. As built the list has six items and stores no progress.
 
-6.1 WHEN a person who holds `entity:manage` opens the workspace after provisioning THEN the app SHALL offer a setup checklist with these steps, each showing done, not started, needs attention or not needed: business profile, chart of accounts (with import), account roles, bank accounts (with funding details for payment files), tax registration (only the steps the workspace's country needs), opening balances, team, and AI autonomy preset (read-only in this phase: it shows the active preset; changing it belongs to the roadmap Phase 3 autonomy settings screen).
+6.1 A read (`reads/setup/checklist`) SHALL return these items in order, each `done` or `open`, with words saying what the books show and the screen that does it: company details, chart of accounts, tax registration, opening balances, a bank account, and a first invoice or bill.
 
-6.2 Every step's state SHALL be derived from what is recorded in the books (not from a stored flag), except "not needed", which a person sets with a reason through an append-only command and can clear.
+6.2 Every item's state SHALL be derived from the books each time it is read. No record SHALL be kept of a person having seen, skipped or dismissed an item. Opening balances SHALL be `done` with reason `skipped` when no batch is posted and the books carry entries of their own. Opening documents SHALL not count as a first invoice or bill.
 
-6.3 Each step SHALL open the existing screen or dialog for it (`banking.account.open`, `tax.registration.enable`, team invites) rather than a copy, and SHALL return to the checklist. The autonomy step SHALL link to the autonomy settings screen only once that screen exists; no preset screen is built by this spec.
+6.3 A holder of `journal:post` or `entity:manage`, or a firm's template (section 11), MAY say that a tax registration, opening balances or a bank account is not needed for this company (`setup.checklist.choose`); such an item SHALL be `done` with reason `not_needed`. This is the workspace's standing configuration, written by a command with a receipt, and the other three items cannot be waived.
 
-6.4 The checklist SHALL never block using the product; it SHALL be reachable from Settings and from Home until every step is done or not needed.
+6.4 Each open item SHALL also be returned in the shape of a Needs you row (`needs_you`), so a client can list it beside approvals and work items. The checklist SHALL never block using the product.
 
 ## 7. Journal reversal (F7)
 
@@ -209,3 +211,17 @@ Constraints that bind every requirement:
 10.4 Every new read SHALL require the matching read capability, resolve the entity from the caller's binding, return money as text, and never return a secret or a sealed reference.
 
 10.5 Mobile screens for these features are out of scope for this phase; the API SHALL be usable by a later native client without change.
+
+## 11. Firm templates (F8, accounting firms)
+
+Added 25 December 2026. Builds on [accounting-firms](../accounting-firms/requirements.md) (ADR-0018): firms, their people and their clients are that spec's; this section only adds what a firm keeps to set clients up the same way.
+
+11.1 A partner or manager of a firm SHALL be able to save a template: a name, a chart of accounts (code, name, type, parent) and the optional setup steps the firm's clients do not need. The chart SHALL be checked when it is saved, by the same rules as a chart import, and refused with the problem in words. Any member of the firm MAY read its templates; someone outside the firm SHALL learn nothing about them (every lookup is `NotFound`). A template SHALL hold no client data.
+
+11.2 A template MAY be replaced (with the version the editor read, refused when it has changed) and archived. An archived template is kept and can no longer be applied. Every change SHALL be recorded in the transaction that makes it.
+
+11.3 WHEN a person applies a template to a workspace (`setup.template.apply`) THEN it SHALL be a command in that workspace, run under the person's own role there (`journal:post` or `entity:manage`), and allowed only when the person is in the firm and the workspace is a client of the firm that they can see there. It SHALL add the template's missing accounts, bring accounts nothing has used in line with the template (name, type and parent), leave every account with entries or used for posting exactly as it is, and record the template's setup choices, all in one transaction. The receipt SHALL name the firm, the template and its version.
+
+11.4 A read (`reads/setup/chart_template`) SHALL return a workspace's active chart and setup choices in the shape a template is saved in, so a client that is set up well can become the pattern for the next.
+
+11.5 An AI-originated call SHALL never apply a template, post or reverse opening balances, import a chart or change setup choices without a person: each is `Always` in the reach table.

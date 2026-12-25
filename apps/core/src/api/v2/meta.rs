@@ -116,6 +116,7 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
         .chain(inbox::READS.iter())
         .chain(suite::READS.iter())
         .chain(suite::members::READS.iter())
+        .chain(suite::onboarding::READS.iter())
         .map(|(dom, name, route)| {
             json!({
                 "domain": dom,

@@ -957,6 +957,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["invoice:draft"], false, &["SALES_ORDER"]),
     ),
     (
+        "setup.chart.apply_starter",
+        p(&["entity:manage", "journal:post"], false, &[]),
+    ),
+    (
         "simulation.scenario.apply",
         p(&["journal:post"], false, &[]),
     ),

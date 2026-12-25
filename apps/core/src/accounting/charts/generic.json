@@ -1,0 +1,17 @@
+{
+  "chart": "generic",
+  "accounts": [
+    { "number": "1000", "name": "Cash", "type": "ASSET" },
+    { "number": "1100", "name": "Accounts receivable", "type": "ASSET" },
+    { "number": "1200", "name": "Bank", "type": "ASSET" },
+    { "number": "1300", "name": "Inventory", "type": "ASSET", "business_types": ["retail"] },
+    { "number": "1400", "name": "Recoverable tax", "type": "ASSET" },
+    { "number": "2000", "name": "Accounts payable", "type": "LIABILITY" },
+    { "number": "2100", "name": "Tax payable", "type": "LIABILITY" },
+    { "number": "3000", "name": "Owner equity", "type": "EQUITY" },
+    { "number": "4000", "name": "Sales revenue", "type": "REVENUE" },
+    { "number": "5000", "name": "Cost of goods sold", "type": "EXPENSE", "business_types": ["retail"] },
+    { "number": "6000", "name": "Operating expenses", "type": "EXPENSE" },
+    { "number": "6100", "name": "Inventory adjustment", "type": "EXPENSE", "business_types": ["retail"] }
+  ]
+}

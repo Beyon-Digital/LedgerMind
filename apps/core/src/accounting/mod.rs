@@ -9,6 +9,7 @@
 //! (Monetary_Strings).
 
 pub mod canonical;
+pub mod charts;
 pub mod reports;
 pub mod service;
 pub mod types;

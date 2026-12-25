@@ -317,6 +317,7 @@ sales.order.confirm	ALWAYS
 sales.order.create	OFFER
 sales.order.invoice	OFFER
 sales.order.update	PLANNED
+setup.chart.apply_starter	ALWAYS
 simulation.scenario.apply	EXCLUDE
 simulation.scenario.open	PLANNED
 simulation.scenario.post	PLANNED

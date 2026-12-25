@@ -7179,6 +7179,45 @@ mod tax {
     }
 }
 
+mod suite_onboarding {
+    use super::prelude::*;
+    use crate::api::v2::wire::{self, ApiErr, ReadCtx};
+    use crate::finance::authorization::capability as cap;
+    use crate::finance::setup::starter_chart;
+    use crate::AppState;
+    use serde_json::{Map, Value};
+    /// Who may look at the chart and how setting it up would change it.
+    const CHART_READ: &[&str] = &[
+        cap::ENTITY_MANAGE,
+        cap::JOURNAL_POST,
+        cap::REPORT_EXPORT,
+        cap::PARTY_READ,
+    ];
+    /// Require at least one of `caps`.
+    fn need_any(r: &ReadCtx<'_>, caps: &[&str]) -> Result<(), ApiErr> {
+        if caps.iter().any(|c| r.ctx.has_capability(c)) {
+            return Ok(());
+        }
+        Err(ApiErr::new(
+            "FORBIDDEN",
+            format!("capability:{}", caps.join("|")),
+            "request the missing capability",
+        ))
+    }
+    // setup.starter_chart
+    pub(super) async fn read_setup_starter_chart<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, CHART_READ)?;
+        let spec = crate::finance::setup::starter_chart::StarterSpec {
+            country: r.q_string("country")?,
+            replace_unused: r.q_bool("replace_unused")?.unwrap_or(false),
+        };
+        Ok(crate::finance::setup::starter_chart::preview(tx, &spec).await?)
+    }
+}
+
 pub static READS: &[ReadSpec] = &[
     ReadSpec {
         name: "assets.current_version",
@@ -10779,6 +10818,21 @@ pub static READS: &[ReadSpec] = &[
         ],
     },
     ReadSpec {
+        name: "setup.starter_chart",
+        params: &[
+            ReadParam {
+                name: "country",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "replace_unused",
+                kind: "bool",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
         name: "simulation.get_diff_report",
         params: &[
             ReadParam {
@@ -12338,6 +12392,7 @@ pub static TX_READS: &[&str] = &[
     "settlements.get_payment_by_settlement",
     "settlements.get_source_event",
     "settlements.list_payments",
+    "setup.starter_chart",
     "tax.catalog",
     "tax.gst-draft",
     "tax.packs",
@@ -13805,6 +13860,11 @@ pub fn in_tx<'c>(
         }),
         "settlements.list_payments" => boxed(async move {
             suite_reads::read_settlements_list_payments(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "setup.starter_chart" => boxed(async move {
+            suite_onboarding::read_setup_starter_chart(r, tx)
                 .await
                 .map(into_value)
         }),
