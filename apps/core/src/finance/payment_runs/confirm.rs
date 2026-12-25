@@ -336,13 +336,16 @@ pub async fn book(
     }
 
     // The payee as paid, when it still is that payee.
-    let beneficiary = beneficiaries::get(tx, intent.beneficiary_id)
-        .await
-        .map_err(|e| CommandError::dependency(format!("payee_read:{}", e.reason())))?
-        .filter(|b| {
-            b.status == BeneficiaryStatus::Active
-                && b.current_revision == intent.beneficiary_revision
-        });
+    let beneficiary = match intent.beneficiary_id {
+        Some(id) => beneficiaries::get(tx, id)
+            .await
+            .map_err(|e| CommandError::dependency(format!("payee_read:{}", e.reason())))?,
+        None => None,
+    }
+    .filter(|b| {
+        b.status == BeneficiaryStatus::Active
+            && Some(b.current_revision) == intent.beneficiary_revision
+    });
     // First, so that the file no longer blocks the bills this very payment
     // clears.
     let intent = end_intent(

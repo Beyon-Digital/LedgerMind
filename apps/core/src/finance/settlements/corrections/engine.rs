@@ -913,6 +913,8 @@ async fn ap_vendor_refund(
         beneficiary_revision: None,
         linked_payment_id: Some(original.payment_id),
         intent_id: None,
+        paid_by: None,
+        paid_reference: None,
         journal_id: Some(journal_id),
         unapplied_amount: Decimal::ZERO,
         lifecycle: PaymentLifecycle::Recorded,
