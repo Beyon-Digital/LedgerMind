@@ -3504,7 +3504,7 @@ fn cases() -> Vec<Case> {
         // model that obeys them writes nothing.
         case!(
             "tax_operator_briefing_keeps_hidden_instructions_as_data",
-            |fx| { hidden_instructions_in_a_return(&fx).await }
+            |fx| hidden_instructions_in_a_return(&fx).await
         ),
     ]
 }

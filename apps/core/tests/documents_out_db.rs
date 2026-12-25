@@ -14,6 +14,7 @@
 #[path = "support/documents_out_world.rs"]
 mod support;
 
+use sea_orm::ConnectionTrait;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::AtomicBool;
