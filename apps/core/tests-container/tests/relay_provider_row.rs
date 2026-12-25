@@ -1,6 +1,7 @@
 //! The Copilot relay takes its upstream (address, key, model) from the provider
 //! row in the database, so a leaked key is replaced without a restart, a
-//! disabled provider stops being used, and the master key can be rotated.
+//! disabled provider stops being used, and the master key can be rotated. Each
+//! allowed name runs on its own upstream model at that model's price.
 //!
 //! One test function: it sets process environment.
 
@@ -36,7 +37,8 @@ async fn stub() -> (String, Seen) {
             .unwrap_or_default()
             .to_string();
         seen.lock().unwrap().push((auth, body));
-        Json(json!({"id": "s", "choices": [], "usage": {"prompt_tokens": 1, "completion_tokens": 1}}))
+        Json(json!({"id": "s", "choices": [], "usage": {"prompt_tokens": 1000,
+            "completion_tokens": 1000, "prompt_tokens_details": {"cached_tokens": 500}}}))
     }
     let seen: Seen = Arc::default();
     let app = Router::new()
@@ -76,6 +78,11 @@ async fn store_key(registry: &DbRegistry, id: Uuid, api_key: &str) {
 }
 
 async fn call(router: &Router, user: Uuid) -> StatusCode {
+    call_model(router, user, "ledgermind-copilot").await.0
+}
+
+/// One relay call for `model`: the status and the error code, if any.
+async fn call_model(router: &Router, user: Uuid, model: &str) -> (StatusCode, String) {
     let token = jsonwebtoken::encode(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
         &json!({"sub": user.to_string(), "exp": Utc::now().timestamp() + 3_600}),
@@ -91,7 +98,7 @@ async fn call(router: &Router, user: Uuid) -> StatusCode {
                 .header("content-type", "application/json")
                 .header("authorization", format!("Bearer {token}"))
                 .body(axum::body::Body::from(
-                    json!({"model": "ledgermind-copilot", "messages": [{"role": "user", "content": "hi"}]})
+                    json!({"model": model, "messages": [{"role": "user", "content": "hi"}]})
                         .to_string(),
                 ))
                 .unwrap(),
@@ -99,8 +106,10 @@ async fn call(router: &Router, user: Uuid) -> StatusCode {
         .await
         .expect("responds");
     let status = response.status();
-    response.into_body().collect().await.unwrap();
-    status
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let answer: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let code = answer["error"]["code"].as_str().unwrap_or_default();
+    (status, code.to_string())
 }
 
 #[tokio::test]
@@ -193,6 +202,84 @@ async fn relay_reads_its_upstream_from_the_provider_row() {
     std::env::remove_var(PREVIOUS_SECRETS_KEY_ENV);
     assert_eq!(call(&router, user).await, StatusCode::OK);
     assert_eq!(last().0, "Bearer db-key-two");
+
+    // each allowed name runs on its own upstream model, at that model's price
+    registry
+        .catalog
+        .execute_unprepared(&format!(
+            "UPDATE global_catalog.ai_providers SET model_ids = ARRAY['db-model','big'] \
+             WHERE id = '{id}'; \
+             INSERT INTO global_catalog.ai_models (id, provider_id, model_id, label, retired_at) \
+             VALUES (md5(random()::text)::uuid, '{id}', 'old', 'old', NOW()), \
+                    (md5(random()::text)::uuid, '{id}', 'draft', 'draft', NULL); \
+             INSERT INTO global_catalog.ai_model_prices (id, model_ref, provider_code, model_id, \
+               input_credits_per_1k, output_credits_per_1k, cached_input_credits_per_1k, \
+               effective_at, reason, set_by) \
+             SELECT md5(random()::text)::uuid, id, 'relay-db', model_id, 10, 20, 4, NOW(), 'test', 'test' \
+             FROM global_catalog.ai_models WHERE provider_id = '{id}' AND model_id = 'big'; \
+             INSERT INTO global_catalog.platform_settings (key, value, updated_by) VALUES \
+             ('relay', '{{\"model_allowlist\": [\"ledgermind-copilot\", \"big\", \"fast\", \
+               \"old\", \"draft\"], \"model_map\": {{\"fast\": \"big\"}}}}', 'test')"
+        ))
+        .await
+        .unwrap();
+    let charged = || async {
+        core_lib::copilot::metering::ledger(&registry, user, 1, None)
+            .await
+            .unwrap()
+            .0
+            .remove(0)
+    };
+    // (name, upstream model, credits): the provider's rates are 1 and 2 with no
+    // cached rate; the model's are 10, 20 and 4 for the 500 cached tokens.
+    for (name, model, credits) in [
+        ("ledgermind-copilot", "db-model", "-3.000000"),
+        ("big", "big", "-27.000000"),
+        ("fast", "big", "-27.000000"),
+    ] {
+        assert_eq!(call_model(&router, user, name).await.0, StatusCode::OK, "{name}");
+        assert_eq!(last().1["model"], model, "{name}");
+        let entry = charged().await;
+        assert_eq!(
+            core_lib::copilot::metering::format_credits(&entry.amount),
+            credits,
+            "{name}"
+        );
+        assert_eq!(entry.model_id.as_deref(), Some(name));
+        assert_eq!(entry.price_id.is_some(), model == "big");
+    }
+    // a hidden or retired model, or one not on the allow-list, is refused by name
+    let before = seen.lock().unwrap().len();
+    for (name, code) in [
+        ("old", "model_retired"),
+        ("draft", "model_not_published"),
+        ("other", "invalid_request"),
+    ] {
+        assert_eq!(
+            call_model(&router, user, name).await,
+            (StatusCode::UNPROCESSABLE_ENTITY, code.to_string())
+        );
+    }
+    // a provider set to another wire API is refused, not called the wrong way
+    let wire = |api: &'static str| {
+        let registry = registry.clone();
+        async move {
+            registry
+                .catalog
+                .execute_unprepared(&format!(
+                    "UPDATE global_catalog.ai_providers SET wire_api = '{api}' WHERE id = '{id}'"
+                ))
+                .await
+                .unwrap();
+        }
+    };
+    wire("responses").await;
+    assert_eq!(
+        call_model(&router, user, "big").await,
+        (StatusCode::SERVICE_UNAVAILABLE, "relay_wire_unsupported".to_string())
+    );
+    assert_eq!(seen.lock().unwrap().len(), before);
+    wire("chat_completions").await;
 
     // a stored key that cannot be opened refuses the call rather than falling back
     std::env::set_var(SECRETS_KEY_ENV, master_key(3));
