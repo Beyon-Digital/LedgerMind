@@ -146,15 +146,20 @@ const TEAM = {
 };
 
 async function workspace(client) {
-  const made = await call(client.owner, "POST", "/auth/workspaces", {
-    headers: { "idempotency-key": `live-seed-${client.slug}` },
-    body: { name: client.name, preferences: client.preferences },
+  const made = await call(client.owner, "POST", "/api/v2/finance/identity/provision-company", {
+    body: {
+      idempotency_key: `live-seed-${client.slug}`,
+      payload: {
+        organization: { kind: "new", name: client.name },
+        entity_display_name: client.name,
+        preferences: client.preferences,
+        accounting_timezone: "UTC",
+      },
+    },
   });
-  if (made.status !== "ACTIVE")
-    throw new Error(
-      `${client.name} is ${made.status} (${made.failure_code ?? "no reason given"}).`,
-    );
-  return made.id;
+  if (made.state !== "ACTIVE" || !made.result_tenant_id)
+    throw new Error(`${client.name} is ${made.state} (${made.failure_code ?? "no reason given"}).`);
+  return made.result_tenant_id;
 }
 
 async function firm() {
