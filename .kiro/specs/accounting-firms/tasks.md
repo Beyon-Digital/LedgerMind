@@ -58,3 +58,4 @@
   The `packages/api-client` changes (`firmApi.inbox`, `firmApi.links`, `FIRM_REFUSALS`, the
   summary types) pass Prettier; `tsc`, vitest and ESLint were not run in this worktree.
   Tasks 7 and 10 stay open until CI has run them.
+- 2026-12-25: 2.3.1, 2.3.2, 2.5.1 and the wider 3.2 (branch `claude/security-fixes`): ownership passes to the client once, in the transaction that makes them an owner; catalog migration 000045. Its SQL was applied to Postgres 16 and every changed query prepared there; the Rust is not compiled or run yet.
