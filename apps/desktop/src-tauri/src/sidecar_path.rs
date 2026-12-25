@@ -86,7 +86,10 @@ mod tests {
             };
             let binary = fixture.0.join(filename);
             fs::write(&binary, b"packaged sidecar").unwrap();
-            assert_eq!(find(&[fixture.0.clone()], triple, extension), Some(binary));
+            assert_eq!(
+                find(std::slice::from_ref(&fixture.0), triple, extension),
+                Some(binary)
+            );
         }
     }
 
@@ -101,7 +104,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            find(&[fixture.0.clone()], "x86_64-unknown-linux-gnu", ""),
+            find(
+                std::slice::from_ref(&fixture.0),
+                "x86_64-unknown-linux-gnu",
+                ""
+            ),
             Some(binary)
         );
     }
@@ -124,7 +131,11 @@ mod tests {
         let fixture = Fixture::new("missing");
         fs::create_dir(fixture.0.join("ledgermind-local")).unwrap();
         assert_eq!(
-            find(&[fixture.0.clone()], "x86_64-unknown-linux-gnu", ""),
+            find(
+                std::slice::from_ref(&fixture.0),
+                "x86_64-unknown-linux-gnu",
+                ""
+            ),
             None
         );
     }
