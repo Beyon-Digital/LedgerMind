@@ -9,7 +9,8 @@ import { formatAmount } from "@finops/api-client";
 import { DataCard, ListRow, Notice } from "@finops/ui-native";
 
 import { ScreenShell } from "../../components/shell";
-import { pickDocument, uploadDocument } from "../../lib/documents";
+import { useDocumentSource } from "../../components/document-source";
+import { uploadDocument } from "../../lib/documents";
 import { invalidateMediaWrites } from "../../lib/query";
 import { useBankSummaries } from "../../lib/standard-hooks";
 import { queryError } from "../../lib/ui-hooks";
@@ -19,9 +20,10 @@ export function BankingScreen(): React.JSX.Element {
   const router = useRouter();
   const queryClient = useQueryClient();
   const accounts = useBankSummaries();
+  const source = useDocumentSource("Import statement");
   const statement = useMutation({
     mutationFn: async () => {
-      const picked = await pickDocument();
+      const picked = await source.choose();
       return picked ? uploadDocument(picked) : null;
     },
     onSuccess: () =>
@@ -89,6 +91,7 @@ export function BankingScreen(): React.JSX.Element {
           />
         ))}
       </DataCard>
+      {source.sheet}
     </ScreenShell>
   );
 }

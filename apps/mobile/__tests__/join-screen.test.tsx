@@ -10,7 +10,6 @@ import {
 } from "../src/lib/settings";
 import { selectWorkspace } from "../src/lib/workspace";
 import { JoinScreen } from "../src/screens/settings/JoinScreen";
-import { WorkspaceScreen } from "../src/screens/workspace/WorkspaceScreen";
 import { mountScreen, stopQueries } from "../test-support/mount";
 
 const mockReplace = jest.fn();
@@ -97,10 +96,10 @@ describe("joining from an invite", () => {
   });
 });
 
-describe("the workspace switcher", () => {
-  it("offers a way to join with an invite", () => {
-    mountScreen(<WorkspaceScreen />);
-    fireEvent.press(screen.getByText("Join with an invite"));
-    expect(mockNavigate).toHaveBeenCalledWith("/join");
+describe("joining a firm instead", () => {
+  it("is one step from the invite screen", () => {
+    mountScreen(<JoinScreen />);
+    fireEvent.press(screen.getByText("Join a firm"));
+    expect(mockNavigate).toHaveBeenCalledWith("/firm/join");
   });
 });

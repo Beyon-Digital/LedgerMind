@@ -57,7 +57,8 @@ import type {
 import { workspaceKeys } from "../../lib/query";
 import { activeTenantId } from "../../lib/workspace";
 import { askRecordFromParams } from "../../lib/ask-context";
-import { pickDocument, uploadDocument } from "../../lib/documents";
+import { uploadDocument } from "../../lib/documents";
+import { useDocumentSource } from "../../components/document-source";
 import { queryError } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
 import { chooseChat, useChatChoice } from "../../lib/chat-choice";
@@ -339,9 +340,12 @@ export function CopilotScreen(): React.JSX.Element {
   >([]);
   const [attaching, setAttaching] = useState(false);
 
-  /** AIUX composerAttach — pick + upload, chip shown as context until sent. */
+  const source = useDocumentSource("Attach");
+
+  /** AIUX composerAttach — a photo, a library image or a file, uploaded and
+   * shown as a chip until sent. */
   const attach = async () => {
-    const picked = await pickDocument();
+    const picked = await source.choose();
     if (!picked) return;
     setAttaching(true);
     setSendError("");
@@ -970,6 +974,7 @@ export function CopilotScreen(): React.JSX.Element {
         }
         prompts={PROMPTS}
       />
+      {source.sheet}
     </ScreenShell>
   );
 }

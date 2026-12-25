@@ -14,14 +14,11 @@ import {
 import { Button, FormField, Notice, TextField } from "@finops/ui-native";
 
 import { DateField } from "../../components/date-field";
+import { useDocumentSource } from "../../components/document-source";
 import { SearchPicker } from "../../components/search-picker";
 import { ScreenShell } from "../../components/shell";
 import { attemptKey } from "../../lib/attempt-key";
-import {
-  pickDocument,
-  uploadDocument,
-  type PickedDocument,
-} from "../../lib/documents";
+import { uploadDocument, type PickedDocument } from "../../lib/documents";
 import { usePrimaryBook } from "../../lib/finance";
 import { registerEvidence } from "../../lib/money-out";
 import { accountOptions, useChart, usePartyOptions } from "../../lib/pickers";
@@ -169,8 +166,9 @@ export function QuickExpenseScreen(): React.JSX.Element {
     },
   });
 
+  const source = useDocumentSource("Receipt");
   const attach = async () => {
-    const file = await pickDocument();
+    const file = await source.choose();
     if (!file) return;
     receipt.current = { file };
     setReceiptName(file.name);
@@ -266,6 +264,7 @@ export function QuickExpenseScreen(): React.JSX.Element {
       >
         Save expense
       </Button>
+      {source.sheet}
     </ScreenShell>
   );
 }

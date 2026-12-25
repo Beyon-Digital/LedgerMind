@@ -26,6 +26,20 @@
       "expo-router",
       "expo-secure-store",
       "expo-document-picker",
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Take photos of bills, receipts and other documents to add to your books.",
+          "photosPermission": "Choose photos of bills, receipts and other documents to add to your books.",
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Unlock LedgerMind with Face ID."
+        }
+      ],
       "expo-web-browser",
       "@react-native-community/datetimepicker",
       [

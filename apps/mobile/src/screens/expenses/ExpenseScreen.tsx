@@ -14,7 +14,8 @@ import {
   useTheme,
 } from "@finops/ui-native";
 
-import { pickDocument, uploadDocument } from "../../lib/documents";
+import { uploadDocument } from "../../lib/documents";
+import { useDocumentSource } from "../../components/document-source";
 import { usePrimaryBook } from "../../lib/finance";
 import {
   moneyOutReads,
@@ -112,8 +113,9 @@ export function ExpenseScreen(): React.JSX.Element {
       prev.map((line, i) => (i === index ? { ...line, ...patch } : line)),
     );
 
+  const source = useDocumentSource("Receipt");
   const attachReceipt = async () => {
-    const picked = await pickDocument();
+    const picked = await source.choose();
     if (!picked) return;
     pickedRef.current = picked;
     setReceiptName(picked.name);
@@ -357,6 +359,7 @@ export function ExpenseScreen(): React.JSX.Element {
           </CardShell>
         </>
       )}
+      {source.sheet}
     </ScreenShell>
   );
 }

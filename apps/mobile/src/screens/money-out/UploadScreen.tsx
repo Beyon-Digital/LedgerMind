@@ -20,11 +20,8 @@ import {
   documentApi,
   type MediaObject,
 } from "@finops/api-client";
-import {
-  pickDocument,
-  uploadDocument,
-  type PickedDocument,
-} from "../../lib/documents";
+import { uploadDocument, type PickedDocument } from "../../lib/documents";
+import { DocumentSources } from "../../components/document-source";
 import { usePrimaryBook } from "../../lib/finance";
 import { registerEvidence } from "../../lib/money-out";
 import { ScreenShell } from "../../components/shell";
@@ -45,8 +42,9 @@ const STAGES = [
   "Preparing extraction…",
 ];
 
-/** screen.upload — "Add a document". Picks a file, uploads it to the media
- * vault, then records the evidence object — recording is not sending. */
+/** screen.upload — "Add a document". Takes a photo, or picks one from the
+ * photo library or a file, uploads it to the media vault, then records the
+ * evidence object — recording is not sending. */
 export function UploadScreen(): React.JSX.Element {
   const { colors } = useTheme();
   const router = useRouter();
@@ -67,14 +65,15 @@ export function UploadScreen(): React.JSX.Element {
     documentType: string;
   } | null>(null);
 
-  const upload = async () => {
+  /** Saves the document just chosen, or retries the one that did not save. */
+  const upload = async (chosen?: PickedDocument) => {
     if (inFlight.current) return;
+    const picked = pending.current?.picked ?? chosen;
+    if (!picked) return;
     inFlight.current = true;
     setBusy(true);
     setNotice("");
     try {
-      const picked = pending.current?.picked ?? (await pickDocument());
-      if (!picked) return;
       pending.current ??= { picked, bookId: book.data ?? null, documentType };
       setPickedName(picked.name);
       setStage("Uploading the original…");
@@ -123,7 +122,7 @@ export function UploadScreen(): React.JSX.Element {
       <CardShell
         icon="upload"
         title="Document"
-        subtitle={pickedName || "Choose a PDF, image, or statement"}
+        subtitle={pickedName || undefined}
       >
         <Illustration name="documents" width={180} />
         <FormField label="What is it?">
@@ -171,27 +170,30 @@ export function UploadScreen(): React.JSX.Element {
             })}
           </View>
         ) : null}
-        <Button
-          icon="upload"
-          onPress={() => void upload()}
-          loading={busy}
-          disabled={busy}
-          block
-        >
-          {pending.current ? "Retry saving this document" : "Pick a file"}
-        </Button>
-        {pending.current && !busy ? (
-          <Button
-            variant="secondary"
-            onPress={() => {
-              pending.current = null;
-              setPickedName("");
-              setNotice("");
-            }}
-          >
-            Choose a different file
-          </Button>
-        ) : null}
+        {busy ? null : (
+          <View style={{ gap: 10, marginTop: 14 }}>
+            {pending.current ? (
+              <>
+                <Button icon="upload" onPress={() => void upload()} block>
+                  Retry saving this document
+                </Button>
+                <Button
+                  variant="secondary"
+                  block
+                  onPress={() => {
+                    pending.current = null;
+                    setPickedName("");
+                    setNotice("");
+                  }}
+                >
+                  Choose a different file
+                </Button>
+              </>
+            ) : (
+              <DocumentSources onPicked={(document) => void upload(document)} />
+            )}
+          </View>
+        )}
       </CardShell>
     </ScreenShell>
   );

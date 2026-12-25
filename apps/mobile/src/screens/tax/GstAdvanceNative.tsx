@@ -15,7 +15,8 @@ import {
   NText,
   TextField,
 } from "@finops/ui-native";
-import { pickDocument, uploadDocument } from "../../lib/documents";
+import { useDocumentSource } from "../../components/document-source";
+import { uploadDocument } from "../../lib/documents";
 import { queryError } from "../../lib/ui-hooks";
 
 const REGISTRATION = {
@@ -115,6 +116,7 @@ export function GstAdvanceNative({
   const [selected, setSelected] = useState<number | null>(null);
   const [taxOpen, setTaxOpen] = useState(false);
   const [error, setError] = useState("");
+  const source = useDocumentSource("Document");
   const [sourceText, setSourceText] = useState("");
   const [textSource, setTextSource] = useState("");
   const live = useRef(true);
@@ -142,7 +144,7 @@ export function GstAdvanceNative({
     onBusyChange?.(true);
     setError("");
     try {
-      const file = await pickDocument();
+      const file = await source.choose();
       if (!file || !live.current) return;
       if (currentAdvances.current !== advances)
         throw new Error(
@@ -424,6 +426,7 @@ export function GstAdvanceNative({
         </CardShell>
       ))}
       {error && <NText accessibilityRole="alert">{error}</NText>}
+      {source.sheet}
     </View>
   );
 }

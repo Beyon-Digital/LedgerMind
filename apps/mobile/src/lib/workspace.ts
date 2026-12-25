@@ -7,6 +7,8 @@
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
+import { forgetWorkspaceOrder, recordOpened } from "./workspace-order";
+
 export interface WorkspaceRef {
   tenant_id: string;
   label: string;
@@ -127,6 +129,8 @@ export function resolveActiveWorkspace(
 export function selectWorkspace(tenantId: string): void {
   if (current?.tenant_id === tenantId) return;
   persistChoice(tenantId);
+  // Every way of opening a workspace counts for "recent first".
+  void recordOpened(tenantId);
   const mapping = knownMappings.find((m) => m.tenant_id === tenantId);
   current = {
     tenant_id: tenantId,
@@ -140,6 +144,7 @@ export function clearWorkspace(): void {
   knownMappings = [];
   persistedChoice = null;
   void AsyncStorage.removeItem(CHOICE_KEY).catch(() => undefined);
+  void forgetWorkspaceOrder();
   bump(true, true);
 }
 

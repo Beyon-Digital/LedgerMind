@@ -32,6 +32,7 @@ import { roleLabel } from "../../lib/settings";
 import { stale, workspaceKeys } from "../../lib/query";
 import { useActiveTenant, queryError } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
+import { AppLockCard } from "./AppLockCard";
 
 const MONTHS = [
   "January",
@@ -352,6 +353,7 @@ export function SettingsScreen(): React.JSX.Element {
         <CompanyProfileCard />
         <AccessCard />
         <PreferencesCard />
+        <AppLockCard />
         <CardShell
           icon="image"
           title="Appearance"

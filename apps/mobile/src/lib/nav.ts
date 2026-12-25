@@ -272,6 +272,9 @@ const OTHER_SCREENS: MobileNavItem[] = [
   item("bill-new", "Bill", "money-out", "/purchases/bills/new"),
   item("turnaround", "Turnaround", "clock", "/inventory/turnaround"),
   item("join", "Join a workspace", "link", "/join"),
+  // Shown in Menu only to a person who belongs to an accounting firm.
+  item("firm-clients", "Clients", "customers", "/firm"),
+  item("firm-join", "Join a firm", "link", "/firm/join"),
   item("outcome", "Checking the outcome", "clock", "/recovery/unknown"),
   item(
     "period-blocked",

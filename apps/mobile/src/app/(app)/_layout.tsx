@@ -10,6 +10,7 @@ import { useTheme } from "@finops/ui-native";
 
 import { WorkspaceGate } from "../../components/workspace-gate";
 import { onAuthChange, readAccessToken } from "../../lib/auth";
+import { rememberFirmLink, takeFirmLink } from "../../lib/firm";
 import { rememberInvite, takeInvite } from "../../lib/settings";
 
 /** The header is on from the start: an iOS modal that switches its header on
@@ -55,12 +56,19 @@ export default function AppLayout(): React.JSX.Element {
       // An invite link survives sign-in, as the web's return path does.
       const { pathname, invite } = opened.current;
       if (pathname === "/join" && invite) rememberInvite(invite);
+      if (pathname === "/firm/join" && invite) rememberFirmLink(invite);
       router.replace("/sign-in");
       return;
     }
     const waiting = takeInvite();
     if (waiting)
       router.push({ pathname: "/join", params: { token: waiting } } as never);
+    const firmLink = takeFirmLink();
+    if (firmLink)
+      router.push({
+        pathname: "/firm/join",
+        params: { token: firmLink },
+      } as never);
   }, [token, router]);
   if (!token)
     return <View style={{ flex: 1, backgroundColor: colors.bgBase }} />;
