@@ -17,8 +17,12 @@ use core_lib::finance::accounts::chart_plan::{
     self, after, Action, ChartRow, ExistingAccount, Policy,
 };
 use core_lib::finance::accounts::import::parse_csv;
+use core_lib::finance::setup::opening::{
+    self, BalanceLine, Books, ChartAccount, OpenItem, OpeningInput,
+};
 use core_lib::finance::setup::starter_chart;
 use proptest::prelude::*;
+use rust_decimal::Decimal;
 use uuid::Uuid;
 
 const KINDS: [&str; 5] = ["ASSET", "LIABILITY", "EQUITY", "REVENUE", "EXPENSE"];
@@ -504,5 +508,184 @@ proptest! {
                 again.iter().filter(|r| r.action != Action::Unchanged).collect::<Vec<_>>()
             );
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Property 15
+// ---------------------------------------------------------------------------
+
+const RECEIVABLES: &str = "1100";
+const PAYABLES: &str = "2000";
+const OPENING: &str = "3900";
+/// The account a generated batch is balanced on.
+const PLUG: &str = "3100";
+const OTHERS: [&str; 7] = ["1000", "1200", "1500", "3000", "4000", "6000", OPENING];
+
+fn money(ten_thousandths: i64) -> Decimal {
+    Decimal::new(ten_thousandths, 4)
+}
+
+fn signed_line(number: &str, net: i64) -> BalanceLine {
+    BalanceLine {
+        account_number: number.to_string(),
+        debit: money(net.max(0)),
+        credit: money((-net).max(0)),
+    }
+}
+
+fn opening_books(parties: &[Uuid]) -> Books {
+    let numbers = OTHERS.iter().copied().chain([RECEIVABLES, PAYABLES, PLUG]);
+    Books {
+        accounts: numbers
+            .map(|number| ChartAccount {
+                id: Uuid::new_v4(),
+                number: number.to_string(),
+                name: format!("Account {number}"),
+                active: true,
+            })
+            .collect(),
+        receivable_control: Some(RECEIVABLES.to_string()),
+        payable_control: Some(PAYABLES.to_string()),
+        clearing: OPENING.to_string(),
+        known_parties: parties.iter().copied().collect(),
+        period_open: Some(true),
+    }
+}
+
+/// A batch built to balance and reconcile: other accounts at any balance, the
+/// control accounts at the totals of their items, the rest on one account.
+fn sound_batch() -> impl Strategy<Value = (OpeningInput, Vec<Uuid>)> {
+    let items = || prop::collection::vec((0usize..3, 1i64..=5_000_000_000, 0i64..400), 0..5);
+    let others = prop::collection::btree_map(
+        prop::sample::select(OTHERS.to_vec()),
+        (1i64..=9_000_000_000, any::<bool>()),
+        0..6,
+    );
+    (others, items(), items()).prop_map(|(others, receivables, payables)| {
+        let parties: Vec<Uuid> = (0..3).map(|_| Uuid::new_v4()).collect();
+        let as_of = chrono::NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
+        let item = |index: usize, (party, amount, age): (usize, i64, i64)| OpenItem {
+            party_id: parties[party],
+            reference: format!("OLD-{index}"),
+            document_date: as_of - chrono::Duration::days(age),
+            due_date: as_of - chrono::Duration::days(age) + chrono::Duration::days(30),
+            amount: money(amount),
+        };
+        let owed: i64 = receivables.iter().map(|r| r.1).sum();
+        let owing: i64 = payables.iter().map(|p| p.1).sum();
+        let mut nets: Vec<(String, i64)> = others
+            .into_iter()
+            .map(|(number, (amount, debit))| {
+                (number.to_string(), if debit { amount } else { -amount })
+            })
+            .collect();
+        if owed > 0 {
+            nets.push((RECEIVABLES.to_string(), owed));
+        }
+        if owing > 0 {
+            nets.push((PAYABLES.to_string(), -owing));
+        }
+        let gap: i64 = nets.iter().map(|(_, net)| net).sum();
+        if gap != 0 {
+            nets.push((PLUG.to_string(), -gap));
+        }
+        if nets.is_empty() {
+            nets.push(("1200".to_string(), 10_000));
+            nets.push((PLUG.to_string(), -10_000));
+        }
+        let input = OpeningInput {
+            as_of_date: as_of,
+            lines: nets
+                .iter()
+                .map(|(number, net)| signed_line(number, *net))
+                .collect(),
+            receivables: receivables
+                .into_iter()
+                .enumerate()
+                .map(|(i, r)| item(i, r))
+                .collect(),
+            payables: payables
+                .into_iter()
+                .enumerate()
+                .map(|(i, p)| item(i, p))
+                .collect(),
+        };
+        (input, parties)
+    })
+}
+
+proptest! {
+    #![proptest_config(config(256))]
+
+    /// Property 15: an opening batch that passes its checks balances. For any
+    /// batch built to balance and reconcile: the checks pass, and give the
+    /// same answer twice; the opening journal's debits equal its credits and
+    /// no line has both; with what issuing the documents posts, every account
+    /// carries exactly the balance entered, so the control accounts equal the
+    /// totals of their open items and the opening balance account is where it
+    /// was; and changing any one line or item by any amount makes the checks
+    /// name the trial balance or the control account.
+    /// Validates: Requirements 5.1, 5.2, 5.3.
+    #[test]
+    fn p15_an_opening_batch_that_passes_its_checks_balances(
+        (input, parties) in sound_batch(),
+        pick in any::<prop::sample::Index>(),
+        delta in prop_oneof![1i64..=1_000_000, -1_000_000i64..=-1],
+    ) {
+        let books = opening_books(&parties);
+        let checked = opening::check(&input, &books);
+        prop_assert_eq!(&checked.problems, &Vec::<String>::new());
+        prop_assert_eq!(&checked, &opening::check(&input, &books));
+        prop_assert_eq!(checked.totals.debit, checked.totals.credit);
+        prop_assert_eq!(checked.totals.receivables, checked.totals.receivable_control);
+        prop_assert_eq!(checked.totals.payables, checked.totals.payable_control);
+
+        let journal = opening::journal_lines(&input, &books);
+        let debits: Decimal = journal.iter().map(|l| l.debit).sum();
+        let credits: Decimal = journal.iter().map(|l| l.credit).sum();
+        prop_assert_eq!(debits, credits, "the opening journal does not balance");
+        for line in &journal {
+            prop_assert!(line.debit.is_zero() != line.credit.is_zero());
+            prop_assert!(line.account_number != RECEIVABLES && line.account_number != PAYABLES,
+                "a control account is posted by its documents, not the journal");
+        }
+
+        let entered: BTreeMap<String, Decimal> = input
+            .lines
+            .iter()
+            .map(|l| (l.account_number.clone(), l.debit - l.credit))
+            .collect();
+        prop_assert_eq!(&opening::resulting_balances(&input, &books), &entered);
+        let owed: Decimal = input.receivables.iter().map(|i| i.amount).sum();
+        let owing: Decimal = input.payables.iter().map(|i| i.amount).sum();
+        prop_assert_eq!(entered.get(RECEIVABLES).copied().unwrap_or_default(), owed);
+        prop_assert_eq!(entered.get(PAYABLES).copied().unwrap_or_default(), -owing);
+
+        // Break one figure.
+        let mut broken = input.clone();
+        let figures = broken.lines.len() + broken.receivables.len() + broken.payables.len();
+        let at = pick.index(figures);
+        let wanted = if at < broken.lines.len() {
+            let line = &mut broken.lines[at];
+            let net = line.debit - line.credit + money(delta);
+            line.debit = net.max(Decimal::ZERO);
+            line.credit = (-net).max(Decimal::ZERO);
+            "The trial balance is out by"
+        } else {
+            let at = at - broken.lines.len();
+            let item = if at < broken.receivables.len() {
+                &mut broken.receivables[at]
+            } else {
+                &mut broken.payables[at - input.receivables.len()]
+            };
+            item.amount += money(delta.abs());
+            "add up to"
+        };
+        let problems = opening::check(&broken, &books).problems;
+        prop_assert!(
+            problems.iter().any(|p| p.contains(wanted) || p.contains("enter an amount")),
+            "{:?}", problems
+        );
     }
 }

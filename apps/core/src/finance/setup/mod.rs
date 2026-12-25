@@ -6,9 +6,11 @@
 //! and an audit row in the transaction that makes the change. Reads are plain
 //! functions over the caller's read transaction.
 
+pub mod opening;
 pub mod starter_chart;
 
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement};
+use uuid::Uuid;
 
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::commands::envelope::{CommandEnvelope, CommandTarget, PostingScope};
@@ -17,6 +19,17 @@ use crate::finance::commands::types::BusinessId;
 
 pub(crate) fn stmt(sql: &str, values: Vec<sea_orm::Value>) -> Statement {
     Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values)
+}
+
+pub(crate) fn require(
+    ctx: &ResolvedExecutionContext,
+    capability: &str,
+) -> Result<(), CommandError> {
+    if ctx.has_capability(capability) {
+        Ok(())
+    } else {
+        Err(CommandError::forbidden(format!("capability:{capability}")))
+    }
 }
 
 /// Require at least one of `capabilities`.
@@ -84,4 +97,22 @@ pub(crate) async fn preferences(
         row.try_get("", "country")?,
         row.try_get("", "business_type")?,
     )))
+}
+
+/// A UUID a command derives for a row it writes, so a replay names the same
+/// row.
+pub(crate) fn derived_id(namespace: &str, command_id: &Uuid, slot: &str) -> Uuid {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(namespace.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(command_id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(slot.as_bytes());
+    let digest = hasher.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
 }

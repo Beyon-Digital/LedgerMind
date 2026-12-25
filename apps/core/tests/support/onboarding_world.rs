@@ -363,4 +363,84 @@ impl World {
             .map(|a| a["account_number"].as_str().unwrap().to_string())
             .collect()
     }
+
+    /// Draft and issue an invoice dated today; its header id.
+    pub async fn invoice(&self, party: Uuid, amount: &str) -> Uuid {
+        let currency = self
+            .sql("SELECT functional_currency FROM legal_entity_profile")
+            .await[0]["functional_currency"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let draft = self
+            .command(
+                "commercial.document.draft",
+                json!({"kind": "INVOICE", "party_id": party, "book_id": self.book,
+                       "series_id": null, "currency": currency, "payment_terms_id": null,
+                       "due_date": today(), "original_header_id": null,
+                       "independent_credit_reason": null, "doc_discount_percent": null,
+                       "doc_discount_amount": null, "memo": "Work", "source_channel": "WEB",
+                       "lines": [{"catalog_item_id": null, "description": "Work", "quantity": "1",
+                                  "unit_price": amount, "uom_code": null,
+                                  "discount_percent": null, "tax_code": null, "tax_mode": null,
+                                  "account_id": null, "dimension_set_id": null,
+                                  "source_line_ref": null}]}),
+            )
+            .await;
+        let header = id(&draft["header_id"]);
+        self.command(
+            "commercial.document.issue",
+            json!({"header_id": header, "expected_version": draft["row_version"],
+                   "series_id": null, "book_id": self.book, "accounting_date": today(),
+                   "issue_date": today(), "approval_id": null, "rate_version_id": null}),
+        )
+        .await;
+        header
+    }
+
+    /// Every account's ledger balance (debits less credits) on every date it
+    /// has one.
+    pub async fn balances_by_date(&self) -> Vec<Value> {
+        self.sql(&format!(
+            "SELECT account_number, accounting_date::text AS on_date, \
+                    SUM(functional_debit - functional_credit)::text AS net \
+             FROM book_journal_lines WHERE book_id = '{}' \
+             GROUP BY account_number, accounting_date \
+             HAVING SUM(functional_debit - functional_credit) <> 0 \
+             ORDER BY account_number, accounting_date",
+            self.book
+        ))
+        .await
+    }
+
+    /// Every account's ledger balance (debits less credits), as text.
+    pub async fn balances(&self) -> std::collections::BTreeMap<String, String> {
+        self.sql(&format!(
+            "SELECT account_number, SUM(functional_debit - functional_credit)::text AS net \
+             FROM book_journal_lines WHERE book_id = '{}' GROUP BY account_number",
+            self.book
+        ))
+        .await
+        .into_iter()
+        .map(|row| {
+            (
+                row["account_number"].as_str().unwrap().to_string(),
+                row["net"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+    }
+
+    /// The receivables and payables still open: side, id and open amount.
+    pub async fn open_items(&self) -> Vec<Value> {
+        self.sql(
+            "SELECT 'AR' AS side, open_item_id::text AS id, open_amount::text AS open_amount \
+             FROM ar_open_items WHERE lifecycle = 'OPEN' \
+             UNION ALL \
+             SELECT 'AP', open_item_id::text, open_amount::text \
+             FROM ap_open_items WHERE lifecycle = 'OPEN' \
+             ORDER BY 1, 2",
+        )
+        .await
+    }
 }

@@ -12,13 +12,20 @@
 //! ```
 //!
 //! With the host unset every database test prints a notice and passes. The
-//! properties that need no database are in `onboarding_props.rs`.
+//! properties that need no database are in `onboarding_props.rs`; Properties
+//! 16 and 28 are driven here by proptest over one workspace each.
 
 #[path = "support/onboarding_world.rs"]
 mod world;
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use proptest::prelude::*;
+use proptest::test_runner::{Config, TestRunner};
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
-use world::world;
+use uuid::Uuid;
+use world::{id, today, world, World};
 
 // ---------------------------------------------------------------------------
 // S6: country starter chart
@@ -346,5 +353,536 @@ async fn a_chart_csv_is_previewed_then_imported_whole_or_not_at_all() {
         )
         .await;
     assert_eq!(receipts.len(), 3);
+    world.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// S8: opening balances
+// ---------------------------------------------------------------------------
+
+/// Receivables and payables control, the opening balance account, and the
+/// account a generated batch is balanced on (the India chart).
+const RECEIVABLES: &str = "1100";
+const PAYABLES: &str = "2000";
+const OPENING: &str = "3900";
+const PLUG: &str = "3100";
+const OTHERS: [&str; 9] = [
+    "1000", "1200", "1500", "1700", "2400", "3000", "4200", "6000", "6200",
+];
+
+/// Ten-thousandths as money text.
+fn money(ten_thousandths: i64) -> String {
+    format!(
+        "{}.{:04}",
+        ten_thousandths / 10_000,
+        ten_thousandths % 10_000
+    )
+}
+
+fn dec(text: &str) -> Decimal {
+    text.parse().unwrap_or_else(|_| panic!("decimal: {text}"))
+}
+
+#[derive(Debug, Clone)]
+struct OldItem {
+    party: usize,
+    amount: i64,
+    days_ago: i64,
+    terms: i64,
+}
+
+/// A generated opening batch: signed balances by account (debit positive) and
+/// the open items behind the two control accounts.
+#[derive(Debug, Clone)]
+struct Batch {
+    nets: Vec<(String, i64)>,
+    receivables: Vec<OldItem>,
+    payables: Vec<OldItem>,
+}
+
+fn batch_strategy() -> impl Strategy<Value = Batch> {
+    let item = (0usize..2, 1i64..=50_000_000, 0i64..90, 0i64..60).prop_map(
+        |(party, amount, days_ago, terms)| OldItem {
+            party,
+            amount,
+            days_ago,
+            terms,
+        },
+    );
+    let others = prop::collection::btree_map(
+        prop::sample::select(OTHERS.to_vec()),
+        (1i64..=90_000_000, any::<bool>()),
+        0..6,
+    );
+    (
+        others,
+        prop::collection::vec(item.clone(), 0..=3),
+        prop::collection::vec(item, 0..=3),
+    )
+        .prop_map(|(others, receivables, payables)| {
+            let mut nets: Vec<(String, i64)> = others
+                .into_iter()
+                .map(|(number, (amount, debit))| {
+                    (number.to_string(), if debit { amount } else { -amount })
+                })
+                .collect();
+            let owed: i64 = receivables.iter().map(|i| i.amount).sum();
+            let owing: i64 = payables.iter().map(|i| i.amount).sum();
+            if owed > 0 {
+                nets.push((RECEIVABLES.to_string(), owed));
+            }
+            if owing > 0 {
+                nets.push((PAYABLES.to_string(), -owing));
+            }
+            let gap: i64 = nets.iter().map(|(_, net)| net).sum();
+            if gap != 0 {
+                nets.push((PLUG.to_string(), -gap));
+            }
+            if nets.is_empty() {
+                nets.push(("1200".to_string(), 10_000));
+                nets.push((PLUG.to_string(), -10_000));
+            }
+            Batch {
+                nets,
+                receivables,
+                payables,
+            }
+        })
+}
+
+/// The people a batch's open items belong to.
+struct People {
+    customers: Vec<Uuid>,
+    suppliers: Vec<Uuid>,
+}
+
+async fn people(world: &World) -> People {
+    People {
+        customers: vec![
+            world.party("Lumen Tea", "CUSTOMER").await,
+            world.party("Northwind Stores", "CUSTOMER").await,
+        ],
+        suppliers: vec![
+            world.party("Marigold Print", "VENDOR").await,
+            world.party("Sable Freight", "VENDOR").await,
+        ],
+    }
+}
+
+fn days_ago(days: i64) -> chrono::NaiveDate {
+    chrono::Utc::now().date_naive() - chrono::Duration::days(days)
+}
+
+fn batch_payload(batch: &Batch, people: &People, tag: &str) -> Value {
+    let items = |items: &[OldItem], parties: &[Uuid], prefix: &str| -> Vec<Value> {
+        items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                json!({
+                    "party_id": parties[item.party],
+                    "reference": format!("{prefix}-{tag}-{index}"),
+                    "document_date": days_ago(item.days_ago).to_string(),
+                    "due_date": (days_ago(item.days_ago) + chrono::Duration::days(item.terms))
+                        .to_string(),
+                    "amount": money(item.amount),
+                })
+            })
+            .collect()
+    };
+    json!({
+        "as_of_date": today(),
+        "lines": batch.nets.iter().map(|(number, net)| json!({
+            "account_number": number,
+            "debit": money((*net).max(0)),
+            "credit": money((-*net).max(0)),
+        })).collect::<Vec<_>>(),
+        "receivables": items(&batch.receivables, &people.customers, "INV"),
+        "payables": items(&batch.payables, &people.suppliers, "BILL"),
+    })
+}
+
+/// Reverse whatever batch is in force, so a case starts from a free book even
+/// after an earlier case failed half way.
+async fn free_the_book(world: &World) {
+    let opening = world.read("setup/opening").await;
+    if let Some(batch_id) = opening["posted"]["batch_id"].as_str() {
+        world
+            .command(
+                "setup.opening.reverse",
+                json!({"batch_id": batch_id, "reason": "Start the next case from a free book"}),
+            )
+            .await;
+    }
+}
+
+fn runner() -> TestRunner {
+    TestRunner::new(Config {
+        cases: 100,
+        max_shrink_iters: 8,
+        failure_persistence: None,
+        ..Config::default()
+    })
+}
+
+async fn p28_case(world: &World, people: &People, batch: &Batch) {
+    free_the_book(world).await;
+    let tag = Uuid::new_v4().simple().to_string()[..8].to_string();
+    let payload = batch_payload(batch, people, &tag);
+    let before = world.balances().await;
+    let journals_before = world.sql("SELECT id FROM book_journals").await.len();
+
+    let key = Uuid::new_v4().to_string();
+    let (status, body) = world
+        .submit_keyed("setup.opening.post", &key, payload.clone())
+        .await;
+    assert!(status.is_success(), "{status} {body}");
+    assert_eq!(body["receipt"]["state"], "SUCCEEDED", "{body}");
+    let result = body["receipt"]["result"].clone();
+    let batch_id = result["batch_id"].as_str().expect("batch id").to_string();
+
+    // Every entered account moved by exactly its entered balance, and no
+    // other account moved.
+    let after = world.balances().await;
+    let entered: BTreeMap<&str, i64> = batch.nets.iter().map(|(n, v)| (n.as_str(), *v)).collect();
+    let numbers: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+    for number in numbers {
+        let moved = dec(after.get(number).map(String::as_str).unwrap_or("0"))
+            - dec(before.get(number).map(String::as_str).unwrap_or("0"));
+        let expected = Decimal::new(entered.get(number.as_str()).copied().unwrap_or(0), 4);
+        assert_eq!(moved, expected, "account {number} moved by {moved}");
+    }
+
+    // The control accounts moved by the totals of their open items, which are
+    // real open receivables and payables with their original dates.
+    let owed: i64 = batch.receivables.iter().map(|i| i.amount).sum();
+    let owing: i64 = batch.payables.iter().map(|i| i.amount).sum();
+    let items = world
+        .sql(&format!(
+            "SELECT i.side, i.ordinal, i.amount::text AS amount, i.due_date::text AS due_date, \
+                    i.document_date::text AS document_date, i.header_id::text AS header_id, \
+                    i.open_item_id::text AS open_item_id, \
+                    h.status, h.document_number, h.issue_date::text AS issue_date, \
+                    h.accounting_date::text AS accounting_date, h.journal_id::text AS journal_id, \
+                    COALESCE(ar.lifecycle, ap.lifecycle) AS lifecycle, \
+                    COALESCE(ar.open_amount, ap.open_amount)::text AS open_amount, \
+                    COALESCE(ar.original_amount, ap.original_amount)::text AS original_amount, \
+                    COALESCE(ar.due_date, ap.due_date)::text AS item_due_date, \
+                    (SELECT COUNT(*) FROM commercial_line_taxes t \
+                      WHERE t.header_id = i.header_id) AS tax_rows \
+             FROM opening_batch_items i \
+             JOIN commercial_headers_v2 h ON h.header_id = i.header_id \
+             LEFT JOIN ar_open_items ar ON ar.open_item_id = i.open_item_id \
+             LEFT JOIN ap_open_items ap ON ap.open_item_id = i.open_item_id \
+             WHERE i.batch_id = '{batch_id}' ORDER BY i.side DESC, i.ordinal"
+        ))
+        .await;
+    assert_eq!(items.len(), batch.receivables.len() + batch.payables.len());
+    let mut open_receivables = Decimal::ZERO;
+    let mut open_payables = Decimal::ZERO;
+    for item in &items {
+        assert_eq!(item["status"], "ISSUED", "{item}");
+        assert_eq!(item["lifecycle"], "OPEN", "{item}");
+        assert_eq!(item["open_amount"], item["amount"], "{item}");
+        assert_eq!(item["original_amount"], item["amount"], "{item}");
+        assert_eq!(item["issue_date"], item["document_date"], "{item}");
+        assert_eq!(item["item_due_date"], item["due_date"], "{item}");
+        assert_eq!(item["accounting_date"], today(), "{item}");
+        assert_eq!(item["tax_rows"], 0, "{item}");
+        if item["side"] == "RECEIVABLE" {
+            open_receivables += dec(item["open_amount"].as_str().unwrap());
+        } else {
+            open_payables += dec(item["open_amount"].as_str().unwrap());
+        }
+    }
+    assert_eq!(open_receivables, dec(&money(owed)));
+    assert_eq!(open_payables, dec(&money(owing)));
+
+    // Each document, journal, number and open item is its own.
+    for field in ["header_id", "open_item_id", "journal_id", "document_number"] {
+        let distinct: BTreeSet<&str> = items.iter().filter_map(|i| i[field].as_str()).collect();
+        assert_eq!(distinct.len(), items.len(), "{field} repeats");
+    }
+    let tax_lines = world
+        .sql(&format!(
+            "SELECT 1 AS one FROM book_journal_lines l \
+             JOIN opening_batch_items i ON i.journal_id = l.journal_id \
+             WHERE i.batch_id = '{batch_id}' AND l.tax_snapshot IS NOT NULL"
+        ))
+        .await;
+    assert!(tax_lines.is_empty(), "an opening document posted tax");
+    let journals_posted = world.sql("SELECT id FROM book_journals").await.len();
+    assert!(journals_posted >= journals_before + items.len());
+
+    // The same request again is the same receipt and writes nothing.
+    let (status, replay) = world
+        .submit_keyed("setup.opening.post", &key, payload)
+        .await;
+    assert!(status.is_success(), "{status} {replay}");
+    assert_eq!(replay["receipt"]["result"]["batch_id"], batch_id.as_str());
+    assert_eq!(
+        world.sql("SELECT id FROM book_journals").await.len(),
+        journals_posted
+    );
+    assert_eq!(world.balances().await, after);
+}
+
+/// Property 28: opening items reconcile to their control accounts in the
+/// books. For generated batches of 0 to 3 open invoices and 0 to 3 open bills
+/// posted to real books, after the post every entered account has moved by
+/// exactly its entered balance and no other account has moved, so the
+/// receivables and payables control accounts have moved by the totals of the
+/// open invoices and bills; each open item is an `OPEN` receivable or payable
+/// for its amount with its original date and due date, issued on the opening
+/// date; opening documents carry no tax; every document, number, journal and
+/// open item of the batch has its own identity; and replaying the command
+/// returns the same batch and writes nothing new.
+/// Validates: Requirements 5.3, 5.4.
+#[test]
+fn p28_opening_items_reconcile_to_their_control_accounts() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let Some(world) = runtime.block_on(world("IN", "service")) else {
+        return;
+    };
+    let people = runtime.block_on(people(&world));
+    let outcome = runner().run(&batch_strategy(), |batch| {
+        runtime.block_on(p28_case(&world, &people, &batch));
+        Ok(())
+    });
+    runtime.block_on(world.finish());
+    if let Err(failure) = outcome {
+        panic!("{failure}");
+    }
+}
+
+async fn p16_case(world: &World, people: &People, batch: &Batch) {
+    free_the_book(world).await;
+    let tag = Uuid::new_v4().simple().to_string()[..8].to_string();
+    let balances = world.balances_by_date().await;
+    let open_items = world.open_items().await;
+    assert_eq!(world.read("setup/opening").await["posted"], Value::Null);
+
+    let posted = world
+        .command("setup.opening.post", batch_payload(batch, people, &tag))
+        .await;
+    let batch_id = posted["batch_id"].as_str().expect("batch id").to_string();
+    assert_eq!(
+        world.read("setup/opening").await["posted"]["batch_id"],
+        batch_id.as_str()
+    );
+
+    let reversed = world
+        .command(
+            "setup.opening.reverse",
+            json!({"batch_id": batch_id, "reason": "Entered against the wrong year"}),
+        )
+        .await;
+    assert_eq!(reversed["status"], "REVERSED");
+    assert_eq!(
+        reversed["documents_voided"],
+        batch.receivables.len() + batch.payables.len()
+    );
+
+    assert_eq!(
+        world.balances_by_date().await,
+        balances,
+        "a balance differs after the reversal"
+    );
+    assert_eq!(
+        world.open_items().await,
+        open_items,
+        "an open item differs after the reversal"
+    );
+    let opening = world.read("setup/opening").await;
+    assert_eq!(opening["posted"], Value::Null);
+    assert_eq!(opening["batches"][0]["status"], "REVERSED");
+
+    // Reversed once: a second reversal is refused and changes nothing.
+    let reason = world
+        .refused(
+            "setup.opening.reverse",
+            json!({"batch_id": batch_id, "reason": "Again"}),
+        )
+        .await;
+    assert_eq!(reason, "opening_already_reversed");
+    assert_eq!(world.balances_by_date().await, balances);
+}
+
+/// Property 16: reversing a batch leaves the books as they were. For
+/// generated batches posted to books that already carry entries and an open
+/// invoice of their own, after post then reverse every account's balance on
+/// every date, every open receivable and payable, and the batch in force are
+/// what they were before the post; the batch is `REVERSED`; a second reversal
+/// is refused and changes nothing; and the book is free for the next batch
+/// (every case posts one).
+/// Validates: Requirements 5.6.
+#[test]
+fn p16_reversing_a_batch_leaves_the_books_as_they_were() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let Some(world) = runtime.block_on(world("IN", "service")) else {
+        return;
+    };
+    let people = runtime.block_on(async {
+        let people = people(&world).await;
+        // Books that are not empty: a manual entry and an open invoice.
+        world.journal("1200", "3000", "5000.0000").await;
+        world.invoice(people.customers[0], "1250.5000").await;
+        people
+    });
+    let outcome = runner().run(&batch_strategy(), |batch| {
+        runtime.block_on(p16_case(&world, &people, &batch));
+        Ok(())
+    });
+    runtime.block_on(world.finish());
+    if let Err(failure) = outcome {
+        panic!("{failure}");
+    }
+}
+
+#[tokio::test]
+async fn an_opening_batch_must_balance_and_reconcile_before_it_posts() {
+    let Some(world) = world("IN", "service").await else {
+        return;
+    };
+    let people = people(&world).await;
+    let item = |party: Uuid, reference: &str, amount: &str| {
+        json!({"party_id": party, "reference": reference, "document_date": days_ago(40).to_string(),
+               "due_date": days_ago(10).to_string(), "amount": amount})
+    };
+    let before = world.balances().await;
+
+    // Out of balance, and the open invoices do not add up to receivables.
+    let wrong = json!({
+        "as_of_date": today(),
+        "lines": [
+            {"account_number": "1100", "debit": "700.0000"},
+            {"account_number": "1200", "debit": "500.0000"},
+            {"account_number": "3000", "credit": "1100.0000"},
+        ],
+        "receivables": [item(people.customers[0], "INV-7", "450.0000")],
+    });
+    let preview = world
+        .read_post("setup/preview_opening", wrong.clone())
+        .await;
+    assert_eq!(preview["can_post"], false, "{preview}");
+    assert_eq!(
+        preview["problems"],
+        json!([
+            "The trial balance is out by 100.0000: debits are 1200.0000 and credits are \
+             1100.0000.",
+            "Open invoices add up to 450.0000, but Accounts receivable (1100) is 700.0000 in the \
+             trial balance.",
+        ])
+    );
+    let reason = world.refused("setup.opening.post", wrong).await;
+    assert!(
+        reason.starts_with("opening_has_problems:2:The trial balance is out by 100.0000"),
+        "{reason}"
+    );
+    assert_eq!(
+        world.balances().await,
+        before,
+        "a refused batch posts nothing"
+    );
+    assert!(world
+        .sql("SELECT 1 AS one FROM opening_batches")
+        .await
+        .is_empty());
+
+    // Sound: an overdue invoice, a bill, cash and capital.
+    let sound = json!({
+        "as_of_date": today(),
+        "lines": [
+            {"account_number": "1100", "debit": "700.0000"},
+            {"account_number": "1200", "debit": "500.0000"},
+            {"account_number": "2000", "credit": "300.0000"},
+            {"account_number": "3000", "credit": "900.0000"},
+        ],
+        "receivables": [
+            item(people.customers[0], "INV-7", "450.0000"),
+            item(people.customers[1], "INV-9", "250.0000"),
+        ],
+        "payables": [item(people.suppliers[0], "MP/22", "300.0000")],
+    });
+    let preview = world
+        .read_post("setup/preview_opening", sound.clone())
+        .await;
+    assert_eq!(preview["can_post"], true, "{preview}");
+    assert_eq!(preview["documents"], 3);
+    assert_eq!(preview["opening_balance_account"], OPENING);
+    assert_eq!(
+        preview["journal"],
+        json!([
+            {"account_number": "1200", "debit": "500.0000", "credit": "0.0000"},
+            {"account_number": "3000", "debit": "0.0000", "credit": "900.0000"},
+            {"account_number": "3900", "debit": "400.0000", "credit": "0.0000"},
+        ])
+    );
+    let posted = world.command("setup.opening.post", sound.clone()).await;
+    let batch_id = posted["batch_id"].as_str().unwrap().to_string();
+    let balances = world.balances().await;
+    assert_eq!(dec(&balances["1100"]), dec("700"));
+    assert_eq!(dec(&balances["1200"]), dec("500"));
+    assert_eq!(dec(&balances["2000"]), dec("-300"));
+    assert_eq!(dec(&balances["3000"]), dec("-900"));
+    assert_eq!(
+        dec(balances.get(OPENING).map(String::as_str).unwrap_or("0")),
+        Decimal::ZERO,
+        "the opening balance account nets to zero"
+    );
+    let opening = world.read("setup/opening").await;
+    assert_eq!(opening["posted"]["items"].as_array().unwrap().len(), 3);
+    assert_eq!(opening["posted"]["lines"].as_array().unwrap().len(), 4);
+    assert_eq!(opening["posted"]["receivables_total"], "700.0000");
+
+    // One batch a book, and a plain journal reversal does not undo it.
+    let reason = world.refused("setup.opening.post", sound).await;
+    assert_eq!(reason, format!("opening_already_posted:{batch_id}"));
+    let journal_id = posted["journal_id"].as_str().unwrap();
+    let reason = world
+        .refused("journal.reverse", json!({ "journal_id": journal_id }))
+        .await;
+    assert_eq!(reason, "journal_not_directly_posted");
+
+    // The customer pays one opening invoice: the batch can no longer be
+    // reversed, and the refusal names the invoice.
+    let paid = opening["posted"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["reference"] == "INV-7")
+        .unwrap()
+        .clone();
+    world
+        .command(
+            "payments.receipt.record",
+            json!({"source_ref": Uuid::new_v4().to_string(), "amount": "450.0000",
+                   "currency": "INR", "party_id": people.customers[0], "book_id": world.book,
+                   "funding_account_id": id(&world.sql(
+                       "SELECT id FROM chart_of_accounts WHERE account_number = '1200'").await[0]["id"]),
+                   "accounting_date": today(), "channel": "MANUAL", "evidence_id": null,
+                   "provider_source": null, "beneficiary_id": null,
+                   "targets": [{"open_item_id": paid["open_item_id"], "amount": "450.0000"}]}),
+        )
+        .await;
+    let settled = world.balances().await;
+    let reason = world
+        .refused(
+            "setup.opening.reverse",
+            json!({"batch_id": batch_id, "reason": "Wrong figures"}),
+        )
+        .await;
+    assert_eq!(reason, "opening_items_in_use:INV-7");
+    assert_eq!(world.balances().await, settled);
+    assert_eq!(
+        world.read("setup/opening").await["posted"]["batch_id"],
+        batch_id.as_str()
+    );
     world.finish().await;
 }

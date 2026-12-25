@@ -329,6 +329,8 @@ pub static DECISIONS: &[Row] = &[
     Row { op: "sales.order.invoice", decision: Decision::Offer, reason: "tool sales.invoice_order: drafts an invoice for delivered goods, posts nothing, held for a person" },
     Row { op: "sales.order.update", decision: Decision::Planned, reason: "Edits a draft with no ledger effect; not offered this phase." },
     Row { op: "setup.chart.apply_starter", decision: Decision::Always, reason: "Adds the country starter accounts; with replace_unused it renames unused accounts. A person decides." },
+    Row { op: "setup.opening.post", decision: Decision::Always, reason: "Posts the opening journal and issues an invoice or bill for every open item; a person reviews the preview." },
+    Row { op: "setup.opening.reverse", decision: Decision::Always, reason: "Voids every opening document and posts the mirror of the opening journal; a person decides." },
     Row { op: "simulation.scenario.apply", decision: Decision::Exclude, reason: "floor candidate or config/approval op; excluded until ADR-0011 is amended" },
     Row { op: "simulation.scenario.open", decision: Decision::Planned, reason: "Isolated by type, registration and storage guard triggers (service.rs:15-30). Reads only the pinned manifest, never l..." },
     Row { op: "simulation.scenario.post", decision: Decision::Planned, reason: "Runs the real posting validator but cannot write real financial tables: the guard trigger raises. It is the natural w..." },

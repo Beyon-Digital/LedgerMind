@@ -961,6 +961,8 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         "setup.chart.apply_starter",
         p(&["entity:manage", "journal:post"], false, &[]),
     ),
+    ("setup.opening.post", p(&["journal:post"], false, &[])),
+    ("setup.opening.reverse", p(&["journal:post"], false, &[])),
     (
         "simulation.scenario.apply",
         p(&["journal:post"], false, &[]),

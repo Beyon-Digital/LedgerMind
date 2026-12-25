@@ -24,7 +24,7 @@ use serde_json::{Map, Value};
 use crate::api::v2::wire::{self, ApiErr, ReadCtx};
 use crate::finance::accounts::import;
 use crate::finance::authorization::capability as cap;
-use crate::finance::setup::starter_chart;
+use crate::finance::setup::{opening, starter_chart};
 use crate::AppState;
 
 pub static READS: &[(&str, &str, &str)] = &[
@@ -38,6 +38,12 @@ pub static READS: &[(&str, &str, &str)] = &[
         "preview_import",
         "/api/v2/finance/reads/accounts/preview_import",
     ),
+    (
+        "setup",
+        "preview_opening",
+        "/api/v2/finance/reads/setup/preview_opening",
+    ),
+    ("setup", "opening", "/api/v2/finance/reads/setup/opening"),
 ];
 
 /// Who may look at how the books are set up: anyone who keeps or reads them.
@@ -162,6 +168,122 @@ async fn import_chart_csv(
     .await
 }
 
+fn decode_open_item(v: &Value) -> Result<opening::OpenItem, ApiErr> {
+    Ok(opening::OpenItem {
+        party_id: wire::uuid_field(v, "party_id")?,
+        reference: wire::string_field(v, "reference")?,
+        document_date: wire::naive_date_field(v, "document_date")?,
+        due_date: wire::naive_date_field(v, "due_date")?,
+        amount: wire::money_field(v, "amount")?,
+    })
+}
+
+/// The rows of an array field, at most `max` of them. An opening batch has
+/// more rows than `wire::list_field` allows a command.
+fn rows_field<T>(
+    v: &Value,
+    field: &str,
+    max: usize,
+    decode: impl Fn(&Value) -> Result<T, ApiErr>,
+) -> Result<Vec<T>, ApiErr> {
+    match v.get(field) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) if items.len() > max => Err(ApiErr::invalid_field(
+            field,
+            format!("batch_too_large:max:{max}"),
+        )),
+        Some(Value::Array(items)) => items.iter().map(decode).collect(),
+        Some(_) => Err(ApiErr::invalid_field(field, "expected_array")),
+    }
+}
+
+/// An opening batch: `{as_of_date, lines: [{account_number, debit?, credit?}],
+/// receivables?: [item], payables?: [item]}` with an item
+/// `{party_id, reference, document_date, due_date, amount}`.
+fn decode_opening(v: &Value) -> Result<opening::OpeningInput, ApiErr> {
+    let zero = rust_decimal::Decimal::ZERO;
+    let lines = rows_field(v, "lines", opening::MAX_LINES, |x| {
+        Ok(opening::BalanceLine {
+            account_number: wire::string_field(x, "account_number")?,
+            debit: wire::opt_money_field(x, "debit")?.unwrap_or(zero),
+            credit: wire::opt_money_field(x, "credit")?.unwrap_or(zero),
+        })
+    })?;
+    Ok(opening::OpeningInput {
+        as_of_date: wire::naive_date_field(v, "as_of_date")?,
+        lines,
+        receivables: rows_field(v, "receivables", opening::MAX_ITEMS, decode_open_item)?,
+        payables: rows_field(v, "payables", opening::MAX_ITEMS, decode_open_item)?,
+    })
+}
+
+/// `setup/preview_opening` — an opening batch in the body: every reason it
+/// cannot be posted yet, in words, its totals, and the journal and documents
+/// posting it would make. A read: it writes nothing.
+async fn preview_opening(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let input = match read_body(&body).and_then(|v| decode_opening(&v)) {
+        Ok(input) => input,
+        Err(e) => return e.into_response(),
+    };
+    wire::read_tx(state, headers, Map::new(), move |r, tx| {
+        Box::pin(async move {
+            need_any(r, SETUP_READ)?;
+            Ok(opening::preview(tx, r.ctx, &input).await?)
+        })
+    })
+    .await
+}
+
+/// `setup/opening` — the opening batch in force (`posted`) and the earlier
+/// ones, each with its trial-balance lines and open items.
+async fn read_opening(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, SETUP_READ)?;
+            Ok(crate::finance::setup::opening::read(tx, r.ctx).await?)
+        })
+    })
+    .await
+}
+
+/// `setup.opening.post` — an opening batch (see [`decode_opening`]).
+async fn post_opening(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(state, headers, body, opening::OP_POST, |c| {
+        Box::pin(async move {
+            let input = decode_opening(c.payload)?;
+            Ok(opening::post(c.registry, c.ctx, c.key(), input).await?)
+        })
+    })
+    .await
+}
+
+/// `setup.opening.reverse` — `{batch_id, reason, accounting_date?}`.
+async fn reverse_opening(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, opening::OP_REVERSE, |c| {
+        Box::pin(async move {
+            let spec = opening::ReverseSpec {
+                batch_id: c.uuid("batch_id")?,
+                reason: c.string("reason")?,
+                accounting_date: c.opt_date("accounting_date")?,
+            };
+            Ok(opening::reverse(c.registry, c.ctx, c.key(), spec).await?)
+        })
+    })
+    .await
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(
@@ -179,5 +301,18 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/commands/core.accounts.import_csv",
             post(import_chart_csv),
+        )
+        .route(
+            "/api/v2/finance/reads/setup/preview_opening",
+            post(preview_opening),
+        )
+        .route("/api/v2/finance/reads/setup/opening", get(read_opening))
+        .route(
+            "/api/v2/finance/commands/setup.opening.post",
+            post(post_opening),
+        )
+        .route(
+            "/api/v2/finance/commands/setup.opening.reverse",
+            post(reverse_opening),
         )
 }

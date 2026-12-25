@@ -7184,7 +7184,7 @@ mod suite_onboarding {
     use crate::api::v2::wire::{self, ApiErr, ReadCtx};
     use crate::finance::accounts::import;
     use crate::finance::authorization::capability as cap;
-    use crate::finance::setup::starter_chart;
+    use crate::finance::setup::{opening, starter_chart};
     use crate::AppState;
     use serde_json::{Map, Value};
     /// Who may look at how the books are set up: anyone who keeps or reads them.
@@ -7216,6 +7216,14 @@ mod suite_onboarding {
             replace_unused: r.q_bool("replace_unused")?.unwrap_or(false),
         };
         Ok(crate::finance::setup::starter_chart::preview(tx, &spec).await?)
+    }
+    // setup.opening
+    pub(super) async fn read_setup_opening<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, SETUP_READ)?;
+        Ok(crate::finance::setup::opening::read(tx, r.ctx).await?)
     }
 }
 
@@ -10819,6 +10827,10 @@ pub static READS: &[ReadSpec] = &[
         ],
     },
     ReadSpec {
+        name: "setup.opening",
+        params: &[],
+    },
+    ReadSpec {
         name: "setup.starter_chart",
         params: &[
             ReadParam {
@@ -12393,6 +12405,7 @@ pub static TX_READS: &[&str] = &[
     "settlements.get_payment_by_settlement",
     "settlements.get_source_event",
     "settlements.list_payments",
+    "setup.opening",
     "setup.starter_chart",
     "tax.catalog",
     "tax.gst-draft",
@@ -13861,6 +13874,11 @@ pub fn in_tx<'c>(
         }),
         "settlements.list_payments" => boxed(async move {
             suite_reads::read_settlements_list_payments(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "setup.opening" => boxed(async move {
+            suite_onboarding::read_setup_opening(r, tx)
                 .await
                 .map(into_value)
         }),
