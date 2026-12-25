@@ -41,7 +41,8 @@ import {
   type RuleErrors,
   type RuleForm,
 } from "./model";
-import { GstToCostNotice } from "../../india/GstToCostNotice";
+import { BoughtFields } from "../../india/PurchaseCredit";
+import { useIndia } from "../../india/useIndia";
 import { RulePreview } from "./RulePreview";
 
 const RULES = "/app/money/bank/rules";
@@ -57,6 +58,8 @@ const FIELD_OF: ReadonlyArray<[RegExp, keyof RuleErrors]> = [
   [/account_(not_active|is_the_bank_account)/, "account"],
   [/contact_not_active|(vendor|customer)_required_for_tax/, "contact"],
   [/tax_code_not_active/, "tax"],
+  [/item_(not_active|or_code_not_both)|hsn_sac|sac_unknown|hsn_heading_unknown/, "bought"],
+  [/party_role_required/, "contact"],
   [/auto_apply|capability:journal:adjust/, "autoApply"],
 ];
 
@@ -76,6 +79,7 @@ function RuleFields({
     queryFn: ({ signal }) => listBankAccounts({ signal }),
   });
   const codes = useTaxCodes(form.contact != null);
+  const india = useIndia();
   const incoming = form.direction === "IN";
   const refusal = autoApplyRefusal(form);
   // The server's own list, plus one the rule already names that is closed.
@@ -233,7 +237,13 @@ function RuleFields({
           <EntityPicker<PickerItem>
             {...control}
             value={form.contact}
-            onChange={(contact) => set(contact ? { contact } : { contact, taxCode: null })}
+            onChange={(contact) =>
+              set(
+                contact
+                  ? { contact }
+                  : { contact, taxCode: null, bought: { item: null, code: "" } },
+              )
+            }
             search={async (q, signal) => {
               const page = await searchParties(
                 { role: incoming ? "CUSTOMER" : "VENDOR", q: q || undefined, limit: 25 },
@@ -260,7 +270,13 @@ function RuleFields({
           )}
         </Field>
       ) : null}
-      {!incoming && form.taxCode ? <GstToCostNotice taxed /> : null}
+      {!incoming && form.contact && india.gst ? (
+        <BoughtFields
+          value={form.bought}
+          onChange={(bought) => set({ bought })}
+          error={errors.bought}
+        />
+      ) : null}
       <Field label="Memo">
         {(control) => (
           <Input

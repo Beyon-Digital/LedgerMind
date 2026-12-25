@@ -4,7 +4,8 @@
 //! posts `payments.approve {intent_id, decision:"APPROVE"|"REJECT", reason?}`.
 //! Self-approval is a designed blocked path — the server returns
 //! `command:workflow:self_approval` FORBIDDEN and this screen renders that
-//! reason verbatim (never a fabricated message).
+//! reason in words. The approver sees the account and, for a bank file, the name
+//! the file will state, from the approval itself: that is what they approve.
 //!
 //! Route: `/app/money/payments/approve?intent=<id>&approval=<id>`; with no
 //! params it renders the requested-approval queue for the approver to pick.
@@ -12,10 +13,10 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Button,
   EmptyState,
   FormField,
   MoneyText,
+  Notice,
   PageHeader,
   RowSkeleton,
   TaskRow,
@@ -28,6 +29,7 @@ import { useAttempt } from "../../lib/attempt";
 import { formatDate } from "../../lib/dates";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
+import { useActiveTenant } from "../../lib/ui-hooks";
 import { Card, ErrorState } from "../common/States";
 import { DecisionKv, DecisionScaffold } from "../common/DecisionScaffold";
 import {
@@ -40,17 +42,26 @@ import {
 } from "../paying/names";
 import {
   approvePayload,
-  commandErrorText,
   getApproval,
   getPaymentIntent,
   intentStage,
   isPaymentApproval,
-  lifecycleLabel,
   listApprovals,
   parseTargets,
   runV2Command,
   type ApprovalRow,
 } from "./paymentsLib";
+import {
+  differsWords,
+  nextStep,
+  payeeShown,
+  stateWords,
+  stepRefusal,
+  WAY_WORDS,
+  wayOf,
+} from "../paying/paymentWords";
+import { runKeys } from "../payment-runs/parts";
+import { reasonWords } from "../payment-runs/words";
 
 function params(): URLSearchParams {
   return new URLSearchParams(window.location.search);
@@ -131,13 +142,13 @@ function QueueRow({
 
 export function ApprovePaymentPage(): React.JSX.Element {
   const qc = useQueryClient();
+  const tenant = useActiveTenant();
   const p = params();
   const intentId = p.get("intent");
-  const approvalId = p.get("approval");
   const [reason, setReason] = useState("");
   const [rejecting, setRejecting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [decided, setDecided] = useState<string | null>(null);
+  const [decided, setDecided] = useState<"APPROVE" | "REJECT" | null>(null);
 
   const intentQ = useQuery({
     queryKey: workspaceKeys.paymentIntent(intentId ?? ""),
@@ -145,6 +156,8 @@ export function ApprovePaymentPage(): React.JSX.Element {
     enabled: !!intentId,
     staleTime: stale.feed,
   });
+  // A link from the prepare screen names only the payment.
+  const approvalId = p.get("approval") ?? intentQ.data?.approval_id ?? null;
   const approvalQ = useQuery({
     queryKey: workspaceKeys.approval(approvalId ?? ""),
     queryFn: ({ signal }) => getApproval(approvalId!, { signal }),
@@ -169,22 +182,30 @@ export function ApprovePaymentPage(): React.JSX.Element {
       await Promise.all([
         qc.invalidateQueries({ queryKey: workspaceKeys.books() }),
         qc.invalidateQueries({ queryKey: workspaceKeys.approvals("requested") }),
+        // An approved file payment is one a run can take now.
+        qc.invalidateQueries({ queryKey: runKeys.all(tenant) }),
       ]);
-      if (decision === "APPROVE") {
+      // A file payment stays here, which says that it now waits for a run.
+      if (decision === "APPROVE" && wayOf(intentQ.data?.connector) === "self") {
         navigate(`/app/money/payments/release?intent=${intentId}`);
       }
     },
-    onError: (e) => setSubmitError(commandErrorText(e)),
+    onError: (e) => setSubmitError(stepRefusal(e)),
   });
 
   const intent = intentQ.data;
   const targets = parseTargets(intent?.targets);
-  const vendor = useVendorNames([intent?.party_id]).get(intent?.party_id ?? "");
+  const approval = approvalQ.data;
+  const shown = payeeShown(approval);
+  const named = useVendorNames([intent?.party_id]).get(intent?.party_id ?? "");
+  const vendor = named ?? shown.vendor ?? undefined;
   const bills = useBillNumbers(
     targets.map((target) => target.open_item_id),
     intent?.book_id,
   );
-  const account = useBankAccountWords(intent?.party_id, intent?.beneficiary_id);
+  // An approval asked for before it kept the account has only the payee's own.
+  const payeeAccount = useBankAccountWords(intent?.party_id, intent?.beneficiary_id);
+  const account = shown.account ?? payeeAccount;
 
   if (!intentId) {
     return (
@@ -196,9 +217,6 @@ export function ApprovePaymentPage(): React.JSX.Element {
       </div>
     );
   }
-
-  const stage = intentStage(intent?.lifecycle);
-  const approval = approvalQ.data;
 
   if (intentQ.error || approvalQ.error) {
     return (
@@ -214,7 +232,7 @@ export function ApprovePaymentPage(): React.JSX.Element {
       </div>
     );
   }
-  if (intentQ.isLoading || !intent) {
+  if (intentQ.isLoading || approvalQ.isLoading || !intent) {
     return (
       <div className="lm-page">
         <PageHeader title="Approve a payment" />
@@ -225,7 +243,13 @@ export function ApprovePaymentPage(): React.JSX.Element {
     );
   }
 
-  const canDecide = stage === "prepared" && !decide.isPending && !decided;
+  const way = wayOf(intent.connector);
+  const lifecycle =
+    decided === "APPROVE" ? "APPROVED" : decided === "REJECT" ? "REJECTED" : intent.lifecycle;
+  const stage = intentStage(lifecycle);
+  const next = stage === "prepared" ? null : nextStep({ ...intent, lifecycle });
+  // The server refuses a file whose name nobody was shown, so it is not offered.
+  const unseen = stage === "prepared" && way === "file" && approvalQ.isSuccess && !shown.name;
 
   return (
     <div className="lm-page">
@@ -234,56 +258,63 @@ export function ApprovePaymentPage(): React.JSX.Element {
         title={
           vendor ? paidTo(vendor) : `Pay ${targets.length} bill${targets.length === 1 ? "" : "s"}`
         }
-        body={
-          decided === "REJECT"
-            ? undefined
-            : stage === "prepared"
-              ? undefined
-              : lifecycleLabel(intent.lifecycle)
-        }
+        body={next?.words ?? undefined}
         amount={intent.total}
         currency={intent.currency}
-        status={decided === "REJECT" ? "Rejected" : lifecycleLabel(intent.lifecycle)}
-        statusTone={
-          decided === "REJECT" || stage === "closed"
-            ? "danger"
-            : stage === "approved" || stage === "released"
-              ? "success"
-              : "accent"
-        }
+        status={stateWords(lifecycle, way)}
+        statusTone={stage === "closed" ? "danger" : stage === "prepared" ? "accent" : "success"}
         notice={
           submitError ? { tone: "danger", title: "Decision not recorded", body: submitError } : null
         }
-        actions={[
-          {
-            label: "Reject",
-            onPress: () => (rejecting ? decide.mutate("REJECT") : setRejecting(true)),
-            variant: "danger",
-            disabled: !canDecide,
-            loading: rejecting && decide.isPending,
-          },
-          {
-            label: "Approve payment",
-            onPress: () => decide.mutate("APPROVE"),
-            variant: "primary",
-            disabled: !canDecide,
-            loading: !rejecting && decide.isPending,
-          },
-        ]}
+        actions={
+          stage === "prepared"
+            ? [
+                {
+                  label: "Reject",
+                  onPress: () => (rejecting ? decide.mutate("REJECT") : setRejecting(true)),
+                  variant: "danger",
+                  disabled: decide.isPending,
+                  loading: rejecting && decide.isPending,
+                },
+                {
+                  label: "Approve payment",
+                  onPress: () => decide.mutate("APPROVE"),
+                  variant: "primary",
+                  disabled: decide.isPending || unseen,
+                  loading: !rejecting && decide.isPending,
+                },
+              ]
+            : next
+              ? [{ label: next.label, onPress: () => navigate(next.href), variant: "primary" }]
+              : []
+        }
       >
         <div style={{ display: "flex", gap: 24, flexWrap: "wrap", marginTop: 14 }}>
           {account ? <DecisionKv label="Bank account" value={account} /> : null}
+          {shown.name ? <DecisionKv label="Name in the bank file" value={shown.name} /> : null}
+          <DecisionKv label="How it’s paid" value={WAY_WORDS[way].fact} />
           <DecisionKv
             label="Date"
             value={formatDate(intent.value_date, { dateStyle: "medium" }) ?? "—"}
           />
-          {approval?.expires_at ? (
+          {stage === "prepared" && approval?.expires_at ? (
             <DecisionKv
               label="Approve by"
               value={formatDate(approval.expires_at, { dateStyle: "medium" }) ?? "—"}
             />
           ) : null}
         </div>
+        {stage === "prepared" && shown.name && shown.differs ? (
+          <Notice tone="warning" title="The names don’t match" style={{ marginTop: 14 }}>
+            {differsWords(shown.name, shown.vendor ?? vendor ?? null)} Check that this is the
+            vendor’s account before you approve.
+          </Notice>
+        ) : null}
+        {unseen ? (
+          <Notice tone="warning" style={{ marginTop: 14 }}>
+            {reasonWords("payee_name_not_shown")}
+          </Notice>
+        ) : null}
         <div style={{ marginTop: 14 }}>
           <SectionTitle icon="receipt" as="h3" className="mb-2">
             Bills
@@ -310,7 +341,7 @@ export function ApprovePaymentPage(): React.JSX.Element {
             </div>
           ))}
         </div>
-        {rejecting && !decided ? (
+        {rejecting && stage === "prepared" ? (
           <FormField label="Reason" style={{ marginTop: 12 }}>
             <TextField
               value={reason}
@@ -319,22 +350,6 @@ export function ApprovePaymentPage(): React.JSX.Element {
               aria-label="Rejection reason"
             />
           </FormField>
-        ) : null}
-        {stage !== "prepared" && !decided ? (
-          <EmptyState
-            icon={stage === "approved" ? "check" : "warning"}
-            title={stage === "approved" ? "Already approved" : lifecycleLabel(intent.lifecycle)}
-            action={
-              stage === "approved" ? (
-                <Button
-                  size="sm"
-                  onClick={() => navigate(`/app/money/payments/release?intent=${intentId}`)}
-                >
-                  Record payment
-                </Button>
-              ) : undefined
-            }
-          />
         ) : null}
       </DecisionScaffold>
     </div>

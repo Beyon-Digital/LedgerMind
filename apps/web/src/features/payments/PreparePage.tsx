@@ -5,6 +5,10 @@
 //! DIFFERENT principal approves it later (`requester_neq_approver` SoD is
 //! enforced server-side); this screen only prepares, it never approves.
 //!
+//! The person says how it will be paid. A bank file is offered first; it needs a
+//! payee whose details are stored, a bank account and the books' own currency,
+//! or no payment run would ever take it.
+//!
 //! Deep-link contract: `?party=<contact-or-party-id>` preselects the vendor;
 //! `?open_item=<id>` adds that open item as a payment target (money-out bill
 //! detail links here).
@@ -25,14 +29,21 @@ import {
   TextField,
 } from "@finops/ui";
 import type { JsonRecord } from "@finops/api-client";
-import { Disclosure, SectionTitle } from "@finops/ui/primitives";
+import { RadioGroup, RadioOption, SectionTitle } from "@finops/ui/primitives";
 
 import { useAttempt } from "../../lib/attempt";
+import { useBaseCurrency } from "../../lib/base-currency";
 import { formatDate } from "../../lib/dates";
 import { navigate } from "../../lib/router";
 import { displayMoney, usePrimaryBook } from "../../lib/finance";
+import { lastPayWay, rememberPayWay, type PayWay } from "../../lib/pay-way";
 import { stale, workspaceKeys } from "../../lib/query";
+import { useActiveTenant } from "../../lib/ui-hooks";
 import { Card, ErrorState } from "../common/States";
+import { reasonWords } from "../payment-runs/words";
+import { listBankAccounts, listBeneficiaries, suiteKeys, type BankAccount } from "../suite/api";
+import { payeeOption, PayeePicker, type PayeeOption } from "../suite/PayeePicker";
+import { stepRefusal, WAY_WORDS } from "../paying/paymentWords";
 import {
   commandErrorText,
   listContacts,
@@ -70,8 +81,24 @@ function useVendorOpenItems(partyId: string | null, bookId: string | null, enabl
   });
 }
 
+/** The account a payment from this bank account is posted to, as the server
+ * matches it when it looks for payments a file can hold. */
+const postsTo = (bank: BankAccount) =>
+  bank.posting_role === "CLEARING"
+    ? (bank.clearing_account_id ?? bank.ledger_account_id)
+    : (bank.ledger_account_id ?? bank.clearing_account_id);
+
+/** Today on the person's own clock: a run refuses a day that has passed. */
+function today(): string {
+  const now = new Date();
+  const two = (part: number) => String(part).padStart(2, "0");
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+}
+
 export function PreparePaymentPage(): React.JSX.Element {
   const qc = useQueryClient();
+  const tenant = useActiveTenant();
+  const baseCurrency = useBaseCurrency();
   const bookQuery = usePrimaryBook();
   const bookId = bookQuery.data ?? null;
   const bookLoading = bookQuery.isLoading;
@@ -82,7 +109,10 @@ export function PreparePaymentPage(): React.JSX.Element {
     return oi ? { [oi]: { amount: "", picked: true } } : {};
   });
   const [chosenFundingAccountId, setFundingAccountId] = useState("");
-  const [valueDate, setValueDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [valueDate, setValueDate] = useState(today);
+  /** The account chosen here. Until one is, the bills' own is paid. */
+  const [chosenPayee, setChosenPayee] = useState<PayeeOption | null>(null);
+  const [chosenWay, setChosenWay] = useState<PayWay | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   // Deep-link `?open_item=<id>` without `?party=` needs the unfiltered open
@@ -94,6 +124,19 @@ export function PreparePaymentPage(): React.JSX.Element {
     queryKey: workspaceKeys.cashAccounts(),
     queryFn: ({ signal }) => listCashAccounts(bookId, { signal }),
     staleTime: stale.feed,
+  });
+
+  const payees = useQuery({
+    queryKey: suiteKeys.beneficiaries(partyId ?? "none"),
+    queryFn: ({ signal }) => listBeneficiaries(partyId!, { signal }),
+    staleTime: stale.feed,
+    enabled: !!partyId,
+  });
+  const banks = useQuery({
+    queryKey: suiteKeys.bankAccounts(),
+    queryFn: ({ signal }) => listBankAccounts({ signal }),
+    staleTime: stale.feed,
+    retry: false,
   });
 
   // With one account to pay from there is nothing to choose.
@@ -118,8 +161,16 @@ export function PreparePaymentPage(): React.JSX.Element {
   }, [partyId, deepLinkedItem, openItems.data]);
   const pickedItems = items.filter((i) => picked[i.open_item_id]?.picked);
   const beneficiaryIds = [...new Set(pickedItems.map((i) => i.beneficiary_id))];
-  const beneficiaryId = beneficiaryIds.length === 1 ? beneficiaryIds[0] : null;
-  const beneficiaryMixed = beneficiaryIds.length > 1;
+  const billsPayee = beneficiaryIds.length === 1 ? (beneficiaryIds[0] ?? null) : null;
+  const known = payees.data?.find((one) => one.beneficiary_id === billsPayee);
+  const payee: PayeeOption | null =
+    chosenPayee ??
+    (known
+      ? payeeOption(known)
+      : // Only when the vendor's accounts can't be read; the server checks it.
+        billsPayee && payees.isError
+        ? { id: billsPayee, label: "The account on the bill", currency: "" }
+        : null);
 
   const currency = pickedItems[0]?.currency ?? items[0]?.currency ?? null;
   const targets = pickedItems
@@ -129,15 +180,30 @@ export function PreparePaymentPage(): React.JSX.Element {
     })
     .map((i) => ({ open_item_id: i.open_item_id, amount: picked[i.open_item_id]!.amount.trim() }));
 
-  const missingBeneficiary = pickedItems.some((i) => !i.beneficiary_id);
+  // Unknown never blocks: the server decides.
+  const fileBlocked =
+    currency && baseCurrency && currency !== baseCurrency
+      ? reasonWords("foreign_currency_not_supported")
+      : fundingAccountId &&
+          banks.data &&
+          !banks.data.some(
+            (bank) =>
+              bank.status === "ACTIVE" &&
+              bank.currency === currency &&
+              postsTo(bank) === fundingAccountId,
+          )
+        ? "The account you pay from isn’t one of your bank accounts."
+        : null;
+  const way: PayWay = fileBlocked ? "self" : (chosenWay ?? lastPayWay(tenant) ?? "file");
+  const datePassed = way === "file" && !!valueDate && valueDate < today();
+
   const canSubmit =
     !!partyId &&
     !!bookId &&
-    !!beneficiaryId &&
-    !beneficiaryMixed &&
-    !missingBeneficiary &&
+    !!payee &&
     !!fundingAccountId &&
     !!valueDate &&
+    !datePassed &&
     targets.length === pickedItems.length &&
     targets.length > 0;
 
@@ -148,9 +214,10 @@ export function PreparePaymentPage(): React.JSX.Element {
         party_id: partyId!,
         book_id: bookId!,
         targets,
-        beneficiary_id: beneficiaryId!,
+        beneficiary_id: payee!.id,
         funding_account_id: fundingAccountId,
         value_date: valueDate,
+        way,
       });
       return runV2Command("payments.prepare", payload, attempt, {
         bookId,
@@ -164,7 +231,7 @@ export function PreparePaymentPage(): React.JSX.Element {
       // Preparer hands off: the approval lands in the approver's queue.
       navigate(intentId ? `/app/money/payments/approve?intent=${intentId}` : "/app/tools/payments");
     },
-    onError: (e) => setSubmitError(commandErrorText(e)),
+    onError: (e) => setSubmitError(stepRefusal(e)),
   });
 
   if (!bookLoading && !bookId) {
@@ -193,7 +260,10 @@ export function PreparePaymentPage(): React.JSX.Element {
           <Select
             size="lg"
             value={partyId ?? ""}
-            onChange={(e) => setPartyId(e.target.value || null)}
+            onChange={(e) => {
+              setPartyId(e.target.value || null);
+              setChosenPayee(null);
+            }}
             aria-label="Vendor"
           >
             <option value="">Choose a vendor…</option>
@@ -264,7 +334,6 @@ export function PreparePaymentPage(): React.JSX.Element {
                     Due {formatDate(item.due_date, { dateStyle: "medium" })} · open{" "}
                     <MoneyText amount={item.open_amount} currency={item.currency} variant="small" />
                     {item.hold_state.toUpperCase() === "ON_HOLD" ? " · on hold" : ""}
-                    {!item.beneficiary_id ? " · no bank account" : ""}
                   </Text>
                 </div>
                 {sel?.picked ? (
@@ -289,32 +358,28 @@ export function PreparePaymentPage(): React.JSX.Element {
               </div>
             );
           })}
-          {beneficiaryMixed ? (
-            <Notice tone="warning" style={{ marginTop: 10 }}>
-              Bills pay into different bank accounts.
-            </Notice>
-          ) : null}
-          {missingBeneficiary ? (
-            <Notice
-              tone="warning"
-              title="No payee bank account"
-              style={{ marginTop: 10 }}
-              action={
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  icon="plus"
-                  onClick={() => navigate("/app/money/documents/new")}
-                >
-                  Add a bill
-                </Button>
-              }
-            />
-          ) : null}
         </Card>
       ) : null}
 
       <Card style={{ marginTop: 12 }}>
+        {pickedItems.length > 0 ? (
+          <div className="mb-4">
+            <PayeePicker
+              label="Pay to"
+              partyId={partyId}
+              currency={currency ?? undefined}
+              value={payee}
+              onChange={setChosenPayee}
+              error={
+                payee || payees.isLoading
+                  ? null
+                  : beneficiaryIds.length > 1
+                    ? "These bills name different accounts. Choose the one to pay."
+                    : "Choose or add the vendor’s bank account."
+              }
+            />
+          </div>
+        ) : null}
         <div
           style={{
             display: "grid",
@@ -341,26 +406,46 @@ export function PreparePaymentPage(): React.JSX.Element {
               ))}
             </Select>
           </FormField>
-        </div>
-        <Disclosure summary="More details" className="mt-3">
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
-              gap: 14,
-            }}
+          <FormField
+            label="Pay on"
+            required
+            hint={datePassed ? "A bank file needs today or a later day." : undefined}
           >
-            <FormField label="Value date" required>
-              <TextField
-                type="date"
-                size="lg"
-                value={valueDate}
-                onChange={(e) => setValueDate(e.target.value)}
-                aria-label="Value date"
+            <TextField
+              type="date"
+              size="lg"
+              value={valueDate}
+              onChange={(e) => setValueDate(e.target.value)}
+              error={datePassed}
+              aria-label="Pay on"
+            />
+          </FormField>
+        </div>
+        {payee ? (
+          <fieldset className="m-0 mt-5 min-w-0 border-0 p-0">
+            <legend className="mb-2 p-0 text-sm font-medium text-text">How it’s paid</legend>
+            <RadioGroup
+              value={way}
+              onValueChange={(next) => {
+                setChosenWay(next as PayWay);
+                rememberPayWay(tenant, next as PayWay);
+              }}
+              className="sm:grid sm:grid-cols-2"
+            >
+              <RadioOption
+                value="file"
+                title={WAY_WORDS.file.title}
+                description={fileBlocked ?? WAY_WORDS.file.description}
+                disabled={fileBlocked !== null}
               />
-            </FormField>
-          </div>
-        </Disclosure>
+              <RadioOption
+                value="self"
+                title={WAY_WORDS.self.title}
+                description={WAY_WORDS.self.description}
+              />
+            </RadioGroup>
+          </fieldset>
+        ) : null}
         {pickedItems.length ? (
           <div style={{ marginTop: 14 }}>
             <Text variant="small" color="tertiary" style={{ display: "block" }}>

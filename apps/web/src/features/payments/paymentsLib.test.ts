@@ -1,3 +1,4 @@
+import { ApiError } from "@finops/api-client";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -5,24 +6,29 @@ import {
   extractUuid,
   intentStage,
   isPaymentApproval,
-  lifecycleLabel,
   parseTargets,
   preparePayload,
 } from "./paymentsLib";
+import { reasonWords, runRefusal } from "../payment-runs/words";
+import { nextStep, payeeShown, stateWords, stepRefusal } from "../paying/paymentWords";
 
 describe("payments.prepare payload", () => {
-  it("keeps spec fields flat, and names the one way that can complete", () => {
-    const payload = preparePayload({
-      party_id: "p1",
-      book_id: "b1",
-      targets: [{ open_item_id: "o1", amount: "10.0000" }],
-      beneficiary_id: "ben",
-      funding_account_id: "fa",
-      value_date: "2026-10-06",
-    });
-    expect(payload.connector).toBe("SANDBOX");
+  const input = {
+    party_id: "p1",
+    book_id: "b1",
+    targets: [{ open_item_id: "o1", amount: "10.0000" }],
+    beneficiary_id: "ben",
+    funding_account_id: "fa",
+    value_date: "2026-10-06",
+  };
+
+  it("keeps spec fields flat, and names the way the person chose", () => {
+    const payload = preparePayload({ ...input, way: "file" });
+    expect(payload.connector).toBe("LIVE");
+    expect(preparePayload({ ...input, way: "self" }).connector).toBe("SANDBOX");
     expect(payload.targets).toEqual([{ open_item_id: "o1", amount: "10.0000" }]);
     expect(payload).not.toHaveProperty("spec");
+    expect(payload).not.toHaveProperty("way");
   });
 });
 
@@ -46,20 +52,68 @@ describe("intentStage", () => {
     expect(intentStage("PREPARED")).toBe("prepared");
     expect(intentStage("APPROVED")).toBe("approved");
     expect(intentStage("RELEASED_SANDBOX")).toBe("released");
+    expect(intentStage("RELEASED_TO_FILE")).toBe("filed");
+    expect(intentStage("PAID")).toBe("released");
     expect(intentStage("RELEASE_DISABLED")).toBe("parked");
     expect(intentStage("REJECTED")).toBe("closed");
     expect(intentStage(undefined)).toBe("closed");
   });
 
   it("is said without the server's own words, and never claims money was sent", () => {
-    const words = ["PREPARED", "APPROVED", "RELEASED_SANDBOX", "RELEASE_DISABLED", "SOMETHING_NEW"];
-    expect(words.map(lifecycleLabel)).toEqual([
-      "Awaiting approval",
-      "Approved",
+    const states = [
+      "PREPARED",
+      "APPROVED",
+      "RELEASED_SANDBOX",
+      "RELEASED_TO_FILE",
+      "PAID",
+      "FILE_RETURNED",
+      "RELEASE_DISABLED",
+      "SOMETHING_NEW",
+    ];
+    expect(states.map((state) => stateWords(state, "self"))).toEqual([
+      "Waiting for approval",
+      "To record",
       "Recorded",
-      "Not recorded",
+      "In a bank file",
+      "Paid",
+      "Returned by the bank",
+      "Not paid",
       "Unknown",
     ]);
+    expect(stateWords("APPROVED", "file")).toBe("Waiting for a payment run");
+  });
+
+  it("sends an approved payment where its way can finish it", () => {
+    const at = (connector: string) =>
+      nextStep({ intent_id: "i1", lifecycle: "APPROVED", connector }).href;
+    expect(at("LIVE")).toBe("/app/money/payments/runs");
+    expect(at("SANDBOX")).toBe("/app/money/payments/release?intent=i1");
+  });
+});
+
+describe("a refused payee", () => {
+  it.each([
+    ["payee_details_not_in_vault", /Add their bank details, then prepare/],
+    ["payee_account_mismatch", /Don’t pay it\. Add their bank details again/],
+    ["payee_name_not_shown", /Prepare the payment again/],
+    ["payee_name_changed", /Check their bank details, then prepare/],
+    ["beneficiary_moved", /Check them, then prepare/],
+  ])("%s says what to do next, on the payment and in a run", (code, words) => {
+    const error = new ApiError(403, "forbidden", `command:settlements:${code}`, "FORBIDDEN");
+    expect(stepRefusal(error)).toMatch(words);
+    expect(runRefusal(error)).toBe(stepRefusal(error));
+    expect(reasonWords(code)).toBe(stepRefusal(error));
+    expect(stepRefusal(error)).not.toMatch(/_|vault|beneficiary/);
+  });
+
+  it("reads who is paid from what the approval kept", () => {
+    expect(payeeShown({ impact_preview: { payee_account: "****1", payee_name: null } })).toEqual({
+      vendor: null,
+      account: "****1",
+      name: null,
+      differs: false,
+    });
+    expect(payeeShown(null).account).toBeNull();
   });
 });
 

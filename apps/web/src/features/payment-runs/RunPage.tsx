@@ -38,7 +38,7 @@ import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { Facts } from "../money-in/shared";
 import { LoadFailed, Loading } from "../setup/parts";
 import { AccountDetailsDialog } from "./AccountDetailsDialog";
-import { runKeys, useMay, VendorTotals } from "./parts";
+import { PayeeWords, runKeys, useMay, VendorTotals } from "./parts";
 import {
   FORMAT_WORDS,
   LINE_WORDS,
@@ -207,6 +207,7 @@ function RunView({ run }: { run: PaymentRun }): React.JSX.Element {
   const filed = run.status === "EXPORTED" || run.status === "CLOSED";
   const mayRelease = may("payment:release");
   const live = run.lines.filter((line) => line.state !== "REMOVED");
+  const otherNames = live.filter((line) => line.payee_name !== null && line.payee_name_differs);
   const total = money(run.control_total, run.currency);
 
   const download = useMutation({
@@ -350,10 +351,9 @@ function RunView({ run }: { run: PaymentRun }): React.JSX.Element {
                       {line.party_name}
                     </span>
                     <span className="break-words text-sm text-text-2">
-                      {[line.bills, line.payee_account, line.payment_reference]
-                        .filter(Boolean)
-                        .join(" · ")}
+                      {[line.bills, line.payment_reference].filter(Boolean).join(" · ")}
                     </span>
+                    <PayeeWords payee={line} />
                     {problem ? (
                       <span className="text-sm text-danger">{reasonWords(problem)}</span>
                     ) : null}
@@ -412,6 +412,11 @@ function RunView({ run }: { run: PaymentRun }): React.JSX.Element {
           }}
         >
           <ul className="m-0 flex list-disc flex-col gap-2 pl-5 text-sm text-text">
+            {otherNames.map((line) => (
+              <li key={line.line_id} className="font-medium">
+                {`${line.party_name} is paid as “${line.payee_name}”${line.payee_account ? `, ${line.payee_account}` : ""}. Check that this is their account.`}
+              </li>
+            ))}
             <li>This makes a file for you to upload at your bank. LedgerMind sends no money.</li>
             <li>The file holds full account numbers. Keep it private.</li>
             <li>Its payments can’t be changed or paid another way afterwards.</li>

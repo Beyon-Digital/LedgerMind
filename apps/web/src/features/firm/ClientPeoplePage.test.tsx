@@ -1,10 +1,10 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetClientEnvironment, type Firm } from "@finops/api-client";
 import { toast } from "@finops/ui/primitives";
 
-import { clearWorkspace } from "../../lib/active-workspace";
+import { activeTenantId, clearWorkspace, resolveActiveWorkspace } from "../../lib/active-workspace";
 import { ClientPeoplePage } from "./ClientPeoplePage";
 import {
   client,
@@ -12,6 +12,7 @@ import {
   member,
   mount,
   onPhone,
+  OPEN_TENANT,
   serve,
   writes,
   type World,
@@ -66,6 +67,26 @@ describe("ClientPeoplePage", () => {
     expect(screen.getByText("Highest role").nextElementSibling).toHaveTextContent(
       "Accountant (CA)",
     );
+  });
+
+  it("opens the client's workspace at importing its books, only where the person has a role", async () => {
+    const user = userEvent.setup();
+    seed();
+    show();
+    await screen.findByRole("table", { name: "People on Acme Traders" });
+    expect(screen.queryByRole("button", { name: "Import their books" })).toBeNull();
+    cleanup();
+
+    world.clients.f1![0]!.your_role = "FINANCE_MANAGER";
+    world.tenants.push({ tenant_id: "t-acme", name: "Acme Traders", role: "FINANCE_MANAGER" });
+    resolveActiveWorkspace({
+      tenant_mappings: world.tenants,
+      active_tenant_context: OPEN_TENANT,
+    });
+    show();
+    await user.click(await screen.findByRole("button", { name: "Import their books" }));
+    expect(window.location.pathname).toBe("/app/setup/import");
+    expect(activeTenantId()).toBe("t-acme");
   });
 
   it("assigns a member, offering only people not on the client and roles within its highest", async () => {

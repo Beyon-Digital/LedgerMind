@@ -570,6 +570,53 @@ describe("place of supply and tax date", () => {
     });
   });
 
+  const GSTINS = [
+    { registration_id: "reg-1", registration_number: "27AAACM5586C1Z6", is_default: true },
+    { registration_id: "reg-2", registration_number: "29AAACM5586C1Z2", is_default: false },
+  ];
+  const belonging = (source: "default" | "stated" | "original") => ({
+    registration: { chosen: { ...GSTINS[0]!, source }, options: GSTINS },
+  });
+
+  it("says nothing of GSTINs in a workspace with one", () => {
+    section({ query: query(one()) });
+    expect(screen.queryByText(/Your GSTIN/)).toBeNull();
+  });
+
+  it("moves a draft to another of the workspace's GSTINs", async () => {
+    section({ query: query(draftPreview([taxLine()], belonging("default"))) });
+    expect(screen.getByText(/Your GSTIN/)).toHaveTextContent(
+      "Your GSTIN: 27AAACM5586C1Z6, your default",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Change which GSTIN it belongs to" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.queryByRole("radio", { name: /automatically/ })).toBeNull();
+    await userEvent.click(dialog.getByRole("radio", { name: /29AAACM5586C1Z2.*Karnataka/ }));
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]?.payload).toEqual({
+      header_id: "header-1",
+      expected_version: 7,
+      tax_registration_id: "reg-2",
+    });
+  });
+
+  it("takes a choice back, and leaves a correction with its document", async () => {
+    const { unmount } = section({
+      query: query(draftPreview([taxLine()], belonging("original"))),
+    });
+    expect(screen.queryByRole("button", { name: "Change which GSTIN it belongs to" })).toBeNull();
+    unmount();
+    section({ query: query(draftPreview([taxLine()], belonging("stated"))) });
+    await userEvent.click(screen.getByRole("button", { name: "Change which GSTIN it belongs to" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    await userEvent.click(dialog.getByRole("radio", { name: /automatically/ }));
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(sent.at(-1)?.payload).toMatchObject({ tax_registration_id: "auto" }),
+    );
+  });
+
   it("says when the lines differ and when the place is unknown", () => {
     const { unmount } = section({
       query: query(

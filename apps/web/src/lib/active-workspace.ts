@@ -9,6 +9,7 @@
  */
 
 import { forgetListViews } from "./list-views";
+import { forgetPayWays } from "./pay-way";
 import { forgetWorkspaceOrder } from "./workspace-order";
 
 export interface WorkspaceRef {
@@ -177,6 +178,7 @@ export function clearWorkspace(): void {
   }
   forgetWorkspaceOrder();
   forgetListViews();
+  forgetPayWays();
   bump(true, /* sessionEnded */ true);
 }
 

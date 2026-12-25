@@ -422,7 +422,8 @@ function AddClient({
         </p>
         <div className="flex justify-end gap-2">
           <Button onClick={() => importBooksOf(attached)}>Import their books</Button>
-          <Button variant="primary" onClick={onDone}>
+          {/* The button that was pressed is gone, so focus needs a place. */}
+          <Button variant="primary" autoFocus onClick={onDone}>
             Done
           </Button>
         </div>

@@ -145,7 +145,7 @@ describe("making a run", () => {
     mount(<NewRunPage />);
     const blocked = await screen.findByRole("checkbox", { name: "Held Ltd" });
     expect(blocked).toBeDisabled();
-    expect(blocked).toHaveAccessibleDescription("A bill it pays is on hold.");
+    expect(blocked).toHaveAccessibleDescription(/A bill it pays is on hold\.$/);
     expect(screen.getByRole("region", { name: "Totals per vendor" })).toHaveTextContent(
       "Dune Logistics2 payments₹10,00,00,00,00,00,00,00,04,199.62",
     );

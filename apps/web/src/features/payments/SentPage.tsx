@@ -1,7 +1,7 @@
-//! screen.payment-sent — "Payment recorded".
+//! screen.payment-sent — where one payment stands, and where it goes next.
 //!
-//! Reads `settlements/get_intent` until the payment is recorded, and says only
-//! what the server reports: recorded or not yet. Nothing here says it was sent.
+//! Says only what the server reports: recorded, waiting for a payment run, in a
+//! bank file, paid. Nothing here says it was sent.
 //!
 //! Route: `/app/money/payments/sent?intent=<id>`.
 
@@ -14,8 +14,15 @@ import { navigate } from "../../lib/router";
 import { workspaceKeys } from "../../lib/query";
 import { CompletionSkeleton } from "../common/CompletionSkeleton";
 import { Card, ErrorState } from "../common/States";
-import { billName, useBankAccountWords, useBillNumbers, useVendorNames } from "../paying/names";
-import { getPaymentIntent, intentStage, lifecycleLabel, parseTargets } from "./paymentsLib";
+import {
+  billName,
+  paidTo,
+  useBankAccountWords,
+  useBillNumbers,
+  useVendorNames,
+} from "../paying/names";
+import { getPaymentIntent, intentStage, parseTargets, type PaymentIntent } from "./paymentsLib";
+import { nextStep, stateWords, WAY_WORDS, wayOf } from "../paying/paymentWords";
 import { formatAmount } from "@finops/api-client";
 
 function params(): URLSearchParams {
@@ -29,10 +36,10 @@ export function PaymentSentPage(): React.JSX.Element {
     queryKey: workspaceKeys.paymentIntent(intentId ?? ""),
     queryFn: ({ signal }) => getPaymentIntent(intentId!, { signal }),
     enabled: !!intentId,
-    // Keep it fresh until it is recorded.
+    // Just recorded, it may still read as approved. A file payment waits for days.
     refetchInterval: (q) => {
-      const stage = intentStage((q.state.data as { lifecycle?: string } | null)?.lifecycle);
-      return stage === "released" ? false : 3000;
+      const now = q.state.data as PaymentIntent | null | undefined;
+      return now?.lifecycle === "APPROVED" && wayOf(now.connector) === "self" ? 3000 : false;
     },
     staleTime: 0,
   });
@@ -65,8 +72,6 @@ export function PaymentSentPage(): React.JSX.Element {
     );
   }
 
-  const stage = intentStage(intent?.lifecycle);
-
   if (intentQ.error) {
     return (
       <div className="lm-page">
@@ -81,9 +86,6 @@ export function PaymentSentPage(): React.JSX.Element {
     );
   }
 
-  const paymentId = intent?.payment_id ?? null;
-  const settled = stage === "released" && !!paymentId;
-
   if (!intent) {
     return (
       <div className="lm-page">
@@ -92,30 +94,44 @@ export function PaymentSentPage(): React.JSX.Element {
     );
   }
 
-  const title = settled ? "Payment recorded" : lifecycleLabel(intent.lifecycle);
+  const way = wayOf(intent.connector);
+  const state = stateWords(intent.lifecycle, way);
+  const step = nextStep(intent);
+  const done = intentStage(intent.lifecycle) === "released";
   const detail = [vendor, formatDate(intent.value_date, { dateStyle: "medium" })]
     .filter(Boolean)
     .join(" · ");
-  const next =
-    settled && paymentId ? (
-      <Button
-        variant="primary"
-        onClick={() => navigate(`/app/money/payments/settled?intent=${intentId}`)}
-      >
-        View payment
-      </Button>
-    ) : (
-      <Button variant="primary" onClick={() => navigate("/app/tools/payments")}>
-        Open payments
-      </Button>
-    );
+  const next = (
+    <Button variant="primary" onClick={() => navigate(step.href)}>
+      {step.label}
+    </Button>
+  );
 
   return (
     <div className="lm-page">
-      <CompletionHero as="h1" title={title} detail={detail} primary={next} />
+      {done ? (
+        <CompletionHero
+          as="h1"
+          title={intent.lifecycle === "PAID" ? "Payment made" : "Payment recorded"}
+          detail={detail}
+          primary={next}
+        />
+      ) : (
+        <>
+          <PageHeader title={paidTo(vendor)} subtitle={state} />
+          <Card>
+            {step.words ? (
+              <Text variant="body" color="secondary" style={{ display: "block", marginBottom: 12 }}>
+                {step.words}
+              </Text>
+            ) : null}
+            {next}
+          </Card>
+        </>
+      )}
 
       <Card style={{ marginTop: 8 }}>
-        <Kv label="Status" value={lifecycleLabel(intent.lifecycle)} />
+        <Kv label="How it’s paid" value={WAY_WORDS[way].fact} />
         <Kv
           label="Amount"
           value={

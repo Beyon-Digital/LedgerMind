@@ -5,6 +5,7 @@ import { resetClientEnvironment } from "@finops/api-client";
 
 import { clearWorkspace } from "../../lib/active-workspace";
 import { data, done, json, mount, page, receipt, serve, type Call } from "../lists/testTransport";
+import { gstRegistration } from "../suite/lineTaxFixtures";
 import { BankingPage } from "./BankingPage";
 import { ReviewQueuePage } from "./ReviewQueuePage";
 
@@ -460,6 +461,64 @@ describe("a line a bank rule covers", () => {
     expect(sent[1]!.body!.payload).toEqual(sent[2]!.body!.payload);
     expect(sent[1]!.body!.idempotency_key).not.toBe(sent[2]!.body!.idempotency_key);
   }, 30_000);
+});
+
+describe("GST on a bank line", () => {
+  it("shows what is claimed for the vendor's bill, puts a refusal in words, and sends what was bought", async () => {
+    let refuse = true;
+    const server = world([line()], (call) => {
+      if (call.url.pathname === "/api/v1/preferences")
+        return json({ base_currency: "INR", country: "IN" });
+      if (call.name === "tax/registrations")
+        return data({ registrations: [gstRegistration()], can_configure: true });
+      if (call.name === "tax/profile")
+        return data({ profile: { codes: [{ code: "GST18", name: "GST 18%", is_active: true }] } });
+      if (call.name === "commercial/search_parties")
+        return page([{ party_id: "v-1", display_name: "Harbour Lane" }]);
+      if (call.name === "commercial/list_catalog_items")
+        return page([
+          { catalog_item_id: "i-1", label: "Office rent", sku: "RENT", hsn_sac: "997212" },
+        ]);
+      if (call.name === "banking/preview_line") {
+        if (refuse)
+          return json({ error: { code: "FORBIDDEN", message: "party_role_required:VENDOR" } }, 403);
+        return data({
+          makes: "BILL",
+          currency: "INR",
+          amount: "118.0000",
+          net: "100.0000",
+          tax_code: "GST18",
+          tax: "18.0000",
+          self_assessed: "0.0000",
+          components: [],
+          claimed: "18.0000",
+          to_cost: "0.0000",
+          cost: "100.0000",
+          why: "NO_RULE_BLOCKS",
+          input_credit: null,
+        });
+      }
+      return call.name === "banking.line.categorize" ? done({ journal_id: "j1" }) : undefined;
+    });
+    const user = userEvent.setup();
+    mount(<ReviewQueuePage />);
+    const dialog = within(await categorize(user));
+    expect(dialog.getByText(/Any GST in this goes to cost/)).toBeVisible();
+    await user.click(dialog.getByRole("combobox", { name: "Vendor" }));
+    await user.click(await screen.findByRole("option", { name: "Harbour Lane" }));
+    await user.click(await dialog.findByRole("combobox", { name: "Tax code" }));
+    await user.click(await screen.findByRole("option", { name: /GST18/ }));
+    expect(await dialog.findByText(/That contact is not a vendor/)).toBeVisible();
+    refuse = false;
+    await user.click(dialog.getByRole("combobox", { name: "What was bought" }));
+    await user.click(await screen.findByRole("option", { name: /Office rent/ }));
+    expect(await dialog.findByText("Claimed as input credit.")).toBeVisible();
+    await user.click(dialog.getByRole("button", { name: "Post" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const payload = server.commands()[0]!.body!.payload!;
+    expect(payload).toMatchObject({ party_id: "v-1", tax_code: "GST18", catalog_item_id: "i-1" });
+    expect(payload).not.toHaveProperty("itc_override");
+  });
 });
 
 describe("the order of the lines", () => {

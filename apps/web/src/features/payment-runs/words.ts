@@ -68,6 +68,31 @@ export const FORMAT_WORDS: Record<PaymentRunFormat, string> = {
 export const formatsFor = (currency: string): PaymentRunFormat[] =>
   currency === "INR" ? ["IN_NEFT_RTGS_CSV", "PAIN_001_001_03"] : ["PAIN_001_001_03"];
 
+/** Why a payee cannot be paid as it stands, and what to do next. The approval and
+ * record screens say the same. */
+export const PAYEE_REASONS: ReadonlyArray<readonly [RegExp, string]> = [
+  [
+    /payee_details_not_in_vault/,
+    "The payee’s account number is not stored. Add their bank details, then prepare the payment again.",
+  ],
+  [
+    /payee_account_mismatch/,
+    "The account shown for this payee is not the one stored. Don’t pay it. Add their bank details again, then prepare the payment again.",
+  ],
+  [
+    /payee_name_not_shown/,
+    "Nobody was shown the name the bank file will state. Prepare the payment again.",
+  ],
+  [
+    /payee_name_changed/,
+    "The name on the payee’s account is not the one that was approved. Check their bank details, then prepare the payment again.",
+  ],
+  [
+    /beneficiary_moved/,
+    "The payee’s bank details changed since this was prepared. Check them, then prepare the payment again.",
+  ],
+];
+
 /** Why a payment or a run cannot go on, by the server's reason. */
 const REASONS: ReadonlyArray<readonly [RegExp, string]> = [
   [/approval_expired/, "The approval has lapsed. Prepare it again."],
@@ -75,11 +100,8 @@ const REASONS: ReadonlyArray<readonly [RegExp, string]> = [
   [/no_bank_account/, "It names no bank account to pay from."],
   [/foreign_currency_not_supported/, "Only your books’ currency can go in a file."],
   [/payee_retired/, "The payee’s bank details are no longer in use."],
+  ...PAYEE_REASONS,
   [/payee_changed/, "The payee’s bank details changed after approval. Prepare it again."],
-  [
-    /payee_details_not_in_vault/,
-    "The payee’s account number is not stored. Add their bank details.",
-  ],
   [/payee_name_unreadable/, "The payee’s name has no letters a bank file can hold."],
   [/bill_on_hold/, "A bill it pays is on hold."],
   [/bill_not_open/, "A bill it pays is no longer open."],

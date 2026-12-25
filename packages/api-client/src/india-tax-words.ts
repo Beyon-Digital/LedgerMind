@@ -26,14 +26,24 @@ export const INDIA_WITHHOLDING_PACK = "in-tds";
 /** The first version of India's GST rules that decides input credit. */
 const CREDIT_RULES_SINCE = "2026.3.0";
 
-/** The workspace's active GST registration, or `null`. */
+/** The workspace's active GST registrations, its default first. */
+export function activeGstRegistrations(
+  registrations: readonly TaxRegistration[] | undefined,
+): TaxRegistration[] {
+  const active = (registrations ?? []).filter(
+    (r) => r.is_active && r.pack_id === INDIA_GST_PACK,
+  );
+  return [
+    ...active.filter((r) => r.is_default),
+    ...active.filter((r) => !r.is_default),
+  ];
+}
+
+/** The one documents use when nothing on them says otherwise, or `null`. */
 export function activeGstRegistration(
   registrations: readonly TaxRegistration[] | undefined,
 ): TaxRegistration | null {
-  return (
-    registrations?.find((r) => r.is_active && r.pack_id === INDIA_GST_PACK) ??
-    null
-  );
+  return activeGstRegistrations(registrations)[0] ?? null;
 }
 
 /** Whether India's controls show: an India registration is active, and the
@@ -124,7 +134,7 @@ export function creditView(
         label: "Not reviewed: posted to cost",
         icon: "alert",
         toCost: true,
-        missing: "This line has no HSN or SAC code to check.",
+        missing: "Its HSN or SAC code is missing, or too short to tell.",
         reason: null,
       };
   }
@@ -334,6 +344,15 @@ const REFUSALS: Record<string, (first?: string, second?: string) => string> = {
   gst_uqc_unknown: () => "Choose a unit from the GST list.",
   too_many_certificates: () => "Too many certificates.",
   quarter_invalid: () => "Choose a quarter.",
+  tax_code_of_another_registration: (n, code) =>
+    `${lineOf(n)}: ${code ? `${code} is` : "that is"} a code of another of your GSTINs. Choose one of this document’s.`,
+  tax_registration_not_active: () =>
+    "That GSTIN is turned off. Choose another.",
+  tax_registration_invalid: () => "That is not one of your GSTINs.",
+  tax_registration_of_original: () =>
+    "It belongs to the GSTIN of the document it corrects.",
+  series_of_another_registration: () =>
+    "That number series belongs to another of your GSTINs.",
 };
 
 /** The sentence for a refusal of these rules found anywhere in `text`, or

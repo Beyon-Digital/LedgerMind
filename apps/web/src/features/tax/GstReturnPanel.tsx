@@ -12,6 +12,8 @@ import {
   type GstDraft,
   type GstDraftInput,
   type GstRecord,
+  type CallOptions,
+  type TaxRegistration,
   formatMoney,
 } from "@finops/api-client";
 import {
@@ -19,9 +21,11 @@ import {
   ChoiceTiles,
   Disclosure,
   EmptyState,
+  Field,
   FilePicker,
   IconChip,
   SectionTitle,
+  Select,
   Skeleton,
 } from "@finops/ui/primitives";
 import { queryError } from "../../lib/ui-hooks";
@@ -32,6 +36,7 @@ import {
   GstEvidenceSummary,
   downloadGstSchedules,
 } from "./GstEvidence";
+import { useIndia } from "../india/useIndia";
 import { StatementReview } from "./StatementReview";
 import { GstAdvanceAdd, GstAdvanceEditor, GstAdvanceSummary } from "./GstAdvanceEditor";
 import { SourceReview } from "./SourceReview";
@@ -59,6 +64,8 @@ const amountLabel = (
   field === "taxable_amount"
     ? `Taxable value (${currency})`
     : `${field.toUpperCase()} (${currency})`;
+/** Papers of the month that name no GSTIN: those made before there were several. */
+const SHARED = "shared";
 function currentMonth(): string {
   return new Date()
     .toLocaleDateString("en-CA", { year: "numeric", month: "2-digit", timeZone: "Asia/Kolkata" })
@@ -98,8 +105,31 @@ function Stepper({ step }: { step: number }): React.JSX.Element {
 export function GstReturnPanel({ tenant }: { tenant: string }): React.JSX.Element {
   const [period, setPeriod] = useState(currentMonth);
   const [monthLocked, setMonthLocked] = useState(false);
+  // Papers for one of several GSTINs; the rest are the papers of the period.
+  const { gstins } = useIndia();
+  const [chosen, setChosen] = useState<string | null>(null);
+  const registration =
+    gstins.length > 1 && chosen !== SHARED
+      ? (gstins.find((entry) => entry.id === chosen) ?? gstins[0]!)
+      : null;
   return (
-    <section>
+    <section className="flex flex-col gap-4">
+      {gstins.length > 1 ? (
+        <Field label="GSTIN" className="w-full sm:max-w-sm">
+          {(control) => (
+            <Select
+              id={control.id}
+              value={registration?.id ?? SHARED}
+              onValueChange={setChosen}
+              disabled={monthLocked}
+              options={[
+                ...gstins.map((entry) => ({ value: entry.id, label: entry.registration_number })),
+                { value: SHARED, label: "Papers not kept by GSTIN" },
+              ]}
+            />
+          )}
+        </Field>
+      ) : null}
       <label className="lm-tax-field">
         Return month
         <input
@@ -113,9 +143,10 @@ export function GstReturnPanel({ tenant }: { tenant: string }): React.JSX.Elemen
       {monthLocked && <p>Save or discard changes first.</p>}
       {/^\d{4}-\d{2}$/.test(period) && (
         <GstEditor
-          key={`${tenant}:${period}`}
+          key={`${tenant}:${period}:${registration?.id ?? ""}`}
           tenant={tenant}
           period={period}
+          registration={registration}
           onDirtyChange={setMonthLocked}
         />
       )}
@@ -125,19 +156,29 @@ export function GstReturnPanel({ tenant }: { tenant: string }): React.JSX.Elemen
 function GstEditor({
   tenant,
   period,
+  registration,
   onDirtyChange,
 }: {
   tenant: string;
   period: string;
+  /** The GSTIN these papers are for, when there are several. */
+  registration: TaxRegistration | null;
   onDirtyChange: (dirty: boolean) => void;
 }): React.JSX.Element {
   const client = useQueryClient();
+  const read = (options: CallOptions = {}) =>
+    registration ? gstApi.draftOf(registration.id, period, options) : gstApi.draft(period, options);
   const query = useQuery({
-    queryKey: ["lm", tenant, "gst-draft", period],
-    queryFn: ({ signal }) => gstApi.draft(period, { signal }),
+    queryKey: ["lm", tenant, "gst-draft", period, ...(registration ? [registration.id] : [])],
+    queryFn: ({ signal }) => read({ signal }),
     staleTime: 0,
   });
-  const [input, setInput] = useState<GstDraftInput>(() => blankGstDraft(period));
+  const [input, setInput] = useState<GstDraftInput>(() => ({
+    ...blankGstDraft(period),
+    ...(registration
+      ? { registration_id: registration.id, gstin: registration.registration_number }
+      : {}),
+  }));
   const entryCount = input.records.length + (input.advances?.length ?? 0);
   const [saved, setSaved] = useState<GstDraft | null>(null);
   // Copilot can be asked about this return once a revision is saved: the server
@@ -208,7 +249,7 @@ function GstEditor({
         throw new Error(
           "The draft was not saved. Check your access and reload the latest revision.",
         );
-      const latest = await gstApi.draft(period);
+      const latest = await read();
       if (!latest) throw new Error("The saved revision could not be read. Retry to recover it.");
       if (mounted.current) {
         setSaved(latest);

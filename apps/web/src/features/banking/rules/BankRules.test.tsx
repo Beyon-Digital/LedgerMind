@@ -5,6 +5,7 @@ import { resetClientEnvironment } from "@finops/api-client";
 
 import { clearWorkspace } from "../../../lib/active-workspace";
 import { data, done, json, mount, page, serve, type Call } from "../../lists/testTransport";
+import { gstRegistration } from "../../suite/lineTaxFixtures";
 import { RuleEditorPage } from "./RuleEditorPage";
 import { RulesPage } from "./RulesPage";
 
@@ -210,6 +211,10 @@ describe("the rule editor", () => {
       amount_min: null,
       amount_max: null,
       bank_account_id: null,
+      tax_code: null,
+      party_id: null,
+      catalog_item_id: null,
+      hsn_sac: null,
     });
     await user.click(screen.getByRole("combobox", { name: /^Account/ }));
     await user.click(await screen.findByRole("option", { name: /Bank fees/ }));
@@ -311,6 +316,62 @@ describe("the rule editor", () => {
     );
     expect(server.commands("banking.rule.upsert")[0]!.body!.payload).toMatchObject({
       expected_version: 3,
+    });
+  });
+
+  it("carries what was bought, for a rule that makes a bill, and says what becomes of its GST", async () => {
+    const server = world({
+      extra: (call) => {
+        if (call.url.pathname === "/api/v1/preferences")
+          return json({ base_currency: "INR", country: "IN" });
+        if (call.name === "tax/registrations")
+          return data({ registrations: [gstRegistration()], can_configure: true });
+        if (call.name === "commercial/list_catalog_items")
+          return page([
+            {
+              catalog_item_id: "i-1",
+              label: "Toner",
+              sku: "TON",
+              hsn_sac: "8443",
+              status: "ACTIVE",
+            },
+          ]);
+        if (call.name === "banking/preview_rules")
+          return data({
+            items: [match()],
+            scanned: 12,
+            next_cursor: null,
+            input_credit: /i-1/.test(call.url.searchParams.get("candidate")!)
+              ? { makes: "BILL", why: "NO_RULE_BLOCKS", input_credit: null }
+              : { makes: "BILL", why: "UNDECIDED", input_credit: null },
+          });
+        return undefined;
+      },
+    });
+    const user = userEvent.setup();
+    at("/app/money/bank/rules/new");
+    mount(<RuleEditorPage mode="new" />);
+    await user.type(screen.getByRole("textbox", { name: /^Name/ }), "Toner");
+    await user.type(screen.getByRole("textbox", { name: /Text to look for/ }), "charges");
+    await user.click(screen.getByRole("combobox", { name: /^Account/ }));
+    await user.click(await screen.findByRole("option", { name: /Bank fees/ }));
+    expect(screen.queryByRole("combobox", { name: "What was bought" })).toBeNull();
+    await user.click(screen.getByRole("combobox", { name: "Vendor" }));
+    await user.click(await screen.findByRole("option", { name: "Landlord" }));
+    expect(await screen.findByText(/^GST: Added to the cost until you say what/)).toBeVisible();
+    expect(screen.getByRole("combobox", { name: "HSN or SAC code" })).toBeVisible();
+    await user.click(await screen.findByRole("combobox", { name: "What was bought" }));
+    await user.click(await screen.findByRole("option", { name: /Toner/ }));
+    expect(await screen.findByText("GST: Claimed as input credit.")).toBeVisible();
+    // The item says its own code, and a rule never decides the credit.
+    expect(screen.queryByRole("combobox", { name: "HSN or SAC code" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Decide it myself" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Save rule" }));
+    await waitFor(() => expect(server.commands("banking.rule.upsert")).toHaveLength(1));
+    expect(server.commands("banking.rule.upsert")[0]!.body!.payload).toMatchObject({
+      party_id: "p1",
+      catalog_item_id: "i-1",
+      hsn_sac: null,
     });
   });
 });

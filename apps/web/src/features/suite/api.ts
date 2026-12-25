@@ -706,6 +706,7 @@ export interface BankAccount {
   connector: string;
   posting_role: string;
   ledger_account_id: string | null;
+  clearing_account_id?: string | null;
   status: string;
   row_version: number;
   /** Whether our own number is stored for payment files. Never the number. */

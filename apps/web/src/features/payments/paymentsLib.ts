@@ -24,6 +24,7 @@ import {
 
 import type { Attempt } from "../../lib/attempt";
 import { routeCommandError } from "../common/RecoveryPages";
+import { WIRE_WAY, type PayWay } from "../paying/paymentWords";
 
 // ---------------------------------------------------------------------------
 // Wire row types (mirroring api/v2/rows.rs RowJson shapes)
@@ -419,13 +420,6 @@ async function sendUnder(
 // Pure helpers (unit-tested)
 // ---------------------------------------------------------------------------
 
-/** How a payment is carried out. The server has two ways and neither sends
- * money: SANDBOX records the payment, posting it and settling its bills, and
- * LIVE is always parked as unavailable. So there is nothing to choose, and the
- * screens say "recorded", never "sent". Revisit both when a bank connection
- * ships. */
-const CONNECTOR = "SANDBOX";
-
 /** payments.prepare payload — flat spec fields, UPPER_SNAKE connector. */
 export function preparePayload(input: {
   party_id: string;
@@ -434,6 +428,7 @@ export function preparePayload(input: {
   beneficiary_id: string;
   funding_account_id: string;
   value_date: string;
+  way: PayWay;
   ttl_secs?: number | null;
 }): JsonRecord {
   return {
@@ -443,7 +438,7 @@ export function preparePayload(input: {
     beneficiary_id: input.beneficiary_id,
     funding_account_id: input.funding_account_id,
     value_date: input.value_date,
-    connector: CONNECTOR,
+    connector: WIRE_WAY[input.way],
     ttl_secs: input.ttl_secs ?? null,
   };
 }
@@ -465,7 +460,7 @@ export function releasePayload(
 }
 
 /** Intent lifecycle → where the record sits in the three-role flow. */
-export type IntentStage = "prepared" | "approved" | "released" | "parked" | "closed";
+export type IntentStage = "prepared" | "approved" | "filed" | "released" | "parked" | "closed";
 
 export function intentStage(lifecycle: string | null | undefined): IntentStage {
   switch (lifecycle) {
@@ -473,32 +468,15 @@ export function intentStage(lifecycle: string | null | undefined): IntentStage {
       return "prepared";
     case "APPROVED":
       return "approved";
+    case "RELEASED_TO_FILE":
+      return "filed";
     case "RELEASED_SANDBOX":
+    case "PAID":
       return "released";
     case "RELEASE_DISABLED":
       return "parked";
     default:
-      return "closed"; // REJECTED / CANCELLED / unknown
-  }
-}
-
-/** Human label for the intent lifecycle — workspace badges. */
-export function lifecycleLabel(lifecycle: string | null | undefined): string {
-  switch (lifecycle) {
-    case "PREPARED":
-      return "Awaiting approval";
-    case "APPROVED":
-      return "Approved";
-    case "RELEASED_SANDBOX":
-      return "Recorded";
-    case "RELEASE_DISABLED":
-      return "Not recorded";
-    case "REJECTED":
-      return "Rejected";
-    case "CANCELLED":
-      return "Cancelled";
-    default:
-      return "Unknown";
+      return "closed"; // REJECTED / CANCELLED / FILE_RETURNED / unknown
   }
 }
 

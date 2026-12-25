@@ -20,7 +20,7 @@ import { stale } from "../../lib/query";
 import { navigate, useSearch } from "../../lib/router";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { LoadFailed, Loading } from "../setup/parts";
-import { runKeys, VendorTotals } from "./parts";
+import { PayeeWords, runKeys, VendorTotals } from "./parts";
 import {
   FORMAT_WORDS,
   formatsFor,
@@ -107,10 +107,14 @@ function Choose({ group }: { group: PaymentRunGroup }): React.JSX.Element {
                   <label htmlFor={id} className="break-words text-base font-medium text-text">
                     {intent.party_name}
                   </label>
-                  <span id={`${id}-more`} className="break-words text-sm text-text-2">
-                    {intent.problem
-                      ? reasonWords(intent.problem)
-                      : [intent.bills, intent.payee_account].filter(Boolean).join(" · ")}
+                  <span id={`${id}-more`} className="flex flex-col gap-1 text-sm text-text-2">
+                    {intent.bills ? <span className="break-words">{intent.bills}</span> : null}
+                    <PayeeWords payee={intent} />
+                    {intent.problem ? (
+                      <span className="break-words font-medium text-text">
+                        {reasonWords(intent.problem)}
+                      </span>
+                    ) : null}
                   </span>
                 </span>
                 <span className="shrink-0 text-base font-medium tabular-nums text-text">

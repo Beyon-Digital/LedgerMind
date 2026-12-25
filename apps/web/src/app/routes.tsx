@@ -2,6 +2,7 @@ import { Suspense, useEffect } from "react";
 import { Skeleton } from "@finops/ui/primitives";
 
 import { NotFoundPage } from "../features/common/NotFoundPage";
+import { returnRoute } from "../features/gst-returns/api";
 import { HomePage } from "../features/home/HomePage";
 import { useActiveTenant } from "../lib/ui-hooks";
 import { replace } from "../lib/router";
@@ -210,6 +211,12 @@ const SettingsPage = lazyPage(() =>
   import("../features/settings/SettingsPage").then((m) => m.SettingsPage),
 );
 const TasksPage = lazyPage(() => import("../features/tasks/TasksPage").then((m) => m.TasksPage));
+const ReturnPage = lazyPage(() =>
+  import("../features/gst-returns/ReturnPage").then((m) => m.ReturnPage),
+);
+const StatementPage = lazyPage(() =>
+  import("../features/gst-returns/StatementPage").then((m) => m.StatementPage),
+);
 const TaxPage = lazyPage(() => import("../features/tax/TaxPage").then((m) => m.TaxPage));
 const TreasuryPage = lazyPage(() =>
   import("../features/treasury/TreasuryPage").then((m) => m.TreasuryPage),
@@ -402,6 +409,15 @@ function OpenPage({ path }: { path: string }): React.JSX.Element {
   if (expenseSubmitted) {
     return <ExpenseSubmittedPage claimId={decodeURIComponent(expenseSubmitted[1] ?? "")} />;
   }
+  // One GST return, or one month's GSTR-2B. Its own key: nothing typed for one
+  // period may reach another.
+  const gst = returnRoute(path);
+  if (gst)
+    return gst.kind === "return" ? (
+      <ReturnPage key={path} returnRef={gst.ref} />
+    ) : (
+      <StatementPage key={path} registrationId={gst.registrationId} month={gst.month} />
+    );
   // A firm's own screens (ADR-0018): one client's people sits under Clients.
   const firmClient = path.match(/^\/app\/firm\/clients\/([^/]+)$/);
   if (firmClient) return <ClientPeoplePage tenantId={decodeURIComponent(firmClient[1] ?? "")} />;

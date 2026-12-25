@@ -3,6 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  financeV2Api,
+  gstReturnsApi,
   taxV2Api,
   type ExecutionResult,
   type TaxPack,
@@ -119,7 +121,8 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("enableOptions", () => {
   it("offers only jurisdictions of the country that are not already on", () => {
-    expect(enableOptions(PACKS, [GST], "IN")).toEqual([]);
+    const sales = { ...GST, pack_id: "sg-gst", jurisdiction: "SG" };
+    expect(enableOptions(PACKS, [sales], "SG")).toEqual([]);
     expect(enableOptions(PACKS, [], "IN").map((o) => o.value)).toEqual(["in-gst:IN"]);
     expect(enableOptions(PACKS, [{ ...GST, is_active: false }], "IN")).toHaveLength(1);
     expect(enableOptions(PACKS, [], "SG").map((o) => o.label)).toEqual([
@@ -311,5 +314,103 @@ describe("TaxRegistrations", () => {
     expect(
       await screen.findByText("Tax profile saved and its registration is on."),
     ).toBeInTheDocument();
+  });
+});
+
+describe("several GSTINs", () => {
+  const KARNATAKA: TaxRegistration = {
+    ...GST,
+    id: "reg-2",
+    registration_number: "29AAAPL1234C1ZR",
+    code_suffix: "-29",
+    is_default: false,
+  };
+  const both = [{ ...GST, is_default: true }, KARNATAKA];
+
+  it("offers another GSTIN of the company, and nothing else twice", () => {
+    const options = enableOptions(PACKS, [GST], "IN");
+    expect(options.map(({ label, another }) => [label, another])).toEqual([
+      ["India GST · another GSTIN", true],
+    ]);
+    expect(enableOptions(PACKS, [{ ...GST, pack_id: "sg-gst", jurisdiction: "SG" }], "SG")).toEqual(
+      [],
+    );
+  });
+
+  it("says nothing about defaults or numbers while there is one", async () => {
+    vi.spyOn(taxV2Api, "registrations").mockResolvedValue({
+      registrations: [{ ...GST, is_default: true }],
+      can_configure: true,
+    });
+    mount();
+    await screen.findByText(/GSTIN: 27AAAPL1234C1ZV/);
+    expect(screen.queryByText("Default")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Document numbers|default/ })).toBeNull();
+  });
+
+  it("changes the default after a yes", async () => {
+    vi.spyOn(taxV2Api, "registrations").mockResolvedValue({
+      registrations: both,
+      can_configure: true,
+    });
+    const change = vi
+      .spyOn(gstReturnsApi, "setDefaultRegistration")
+      .mockResolvedValue({ registration_id: "reg-2", is_default: true });
+    const user = userEvent.setup();
+    mount();
+    expect(await screen.findByText("Default")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Make 29AAAPL1234C1ZR the default" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(change).not.toHaveBeenCalled();
+    await user.click(dialog.getByRole("button", { name: "Make default" }));
+    await waitFor(() => expect(change).toHaveBeenCalledWith("reg-2", expect.any(String)));
+    expect(
+      await screen.findByText("Documents use 29AAAPL1234C1ZR unless you choose another."),
+    ).toBeVisible();
+  });
+
+  it("gives a GSTIN its own numbers, never live before they are its own", async () => {
+    vi.spyOn(taxV2Api, "registrations").mockResolvedValue({
+      registrations: both,
+      can_configure: true,
+    });
+    const steps: unknown[] = [];
+    vi.spyOn(financeV2Api, "commandWithRecovery").mockImplementation(async (_op, payload) => {
+      const { kind, prefix, is_active } = payload as Record<string, unknown>;
+      steps.push([kind, prefix, is_active]);
+      return {
+        receipt: { state: "SUCCEEDED", result: { series_id: `s-${String(kind)}` } },
+        effects: [],
+      } as unknown as ExecutionResult;
+    });
+    vi.spyOn(gstReturnsApi, "assignSeries").mockImplementation(async (input) => {
+      steps.push(input);
+      return input;
+    });
+    const user = userEvent.setup();
+    mount();
+    await user.click(
+      await screen.findByRole("button", { name: "Document numbers for 29AAAPL1234C1ZR" }),
+    );
+    const dialog = within(await screen.findByRole("dialog", { name: "Document numbers" }));
+    const notes = dialog.getByRole("textbox", { name: /Credit notes start with/ });
+    expect(dialog.getByText("First: INV-29-1")).toBeVisible();
+    await user.clear(notes);
+    await user.type(notes, "INV-29-");
+    await user.click(dialog.getByRole("button", { name: "Save" }));
+    expect(dialog.getByText("Use a different start from invoices.")).toBeVisible();
+    expect(steps).toEqual([]);
+    await user.clear(notes);
+    await user.type(notes, "CN/29/");
+    await user.click(dialog.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(steps).toEqual([
+      ["INVOICE", "INV-29-", false],
+      { series_id: "s-INVOICE", registration_id: "reg-2" },
+      ["INVOICE", "INV-29-", true],
+      ["CREDIT_NOTE", "CN/29/", false],
+      { series_id: "s-CREDIT_NOTE", registration_id: "reg-2" },
+      ["CREDIT_NOTE", "CN/29/", true],
+    ]);
   });
 });

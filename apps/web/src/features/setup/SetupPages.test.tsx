@@ -76,6 +76,16 @@ describe("SetupPage", () => {
     expect(screen.queryByRole("button", { name: "Apply a template" })).toBeNull();
   });
 
+  it("leads to bringing books in from another product", async () => {
+    const user = userEvent.setup();
+    show();
+    const link = await screen.findByRole("link", { name: "Import books" });
+    expect(screen.getByText("Moving from Tally, Zoho Books or QuickBooks?")).toBeVisible();
+    expect(link).toHaveAttribute("href", "/app/setup/import");
+    await user.click(link);
+    expect(window.location.pathname).toBe("/app/setup/import");
+  });
+
   it("marks a step as not needed and needed again, sending the whole list", async () => {
     const user = userEvent.setup();
     world.notNeeded = ["bank_account"];

@@ -5,6 +5,7 @@ import { formatAmount, scaledMoney, type JsonRecord } from "@finops/api-client";
 import type { PickerItem } from "@finops/ui/primitives";
 
 import { trimPrice } from "../../items/itemModel";
+import type { Bought } from "../../india/PurchaseCredit";
 import type { BankRule, Direction, TextOp } from "./api";
 
 export type AmountKind = "ANY" | "EXACT" | "MIN" | "MAX" | "RANGE";
@@ -23,6 +24,8 @@ export interface RuleForm {
   account: PickerItem | null;
   contact: PickerItem | null;
   taxCode: string | null;
+  /** What was bought, for a rule that makes a bill: an item or a code. */
+  bought: Bought;
   memo: string;
   autoApply: boolean;
 }
@@ -53,6 +56,7 @@ export const emptyRule = (): RuleForm => ({
   account: null,
   contact: null,
   taxCode: null,
+  bought: { item: null, code: "" },
   memo: "",
   autoApply: false,
 });
@@ -79,6 +83,12 @@ export function formOf(rule: BankRule): RuleForm {
     },
     contact: rule.party_id ? { id: rule.party_id, label: rule.party_name ?? "Contact" } : null,
     taxCode: rule.tax_code,
+    bought: {
+      item: rule.catalog_item_id
+        ? { id: rule.catalog_item_id, label: rule.catalog_item_label ?? "Item" }
+        : null,
+      code: rule.hsn_sac ?? "",
+    },
     memo: rule.memo ?? "",
     autoApply: rule.auto_apply,
   };
@@ -104,7 +114,16 @@ const needsMax = (kind: AmountKind) => kind === "MAX" || kind === "RANGE";
 
 export type RuleErrors = Partial<
   Record<
-    "name" | "text" | "min" | "max" | "bankAccount" | "account" | "contact" | "tax" | "autoApply",
+    | "name"
+    | "text"
+    | "min"
+    | "max"
+    | "bankAccount"
+    | "account"
+    | "contact"
+    | "tax"
+    | "bought"
+    | "autoApply",
     string
   >
 >;
@@ -136,6 +155,15 @@ export function ruleErrors(form: RuleForm): RuleErrors {
 
 export const hasErrors = (errors: RuleErrors): boolean => Object.values(errors).some(Boolean);
 
+/** What was bought says anything only where a bill is made. */
+const boughtPayload = (form: RuleForm): JsonRecord => {
+  const bill = form.direction === "OUT" && form.contact !== null;
+  return {
+    catalog_item_id: bill ? (form.bought.item?.id ?? null) : null,
+    hsn_sac: bill && !form.bought.item ? form.bought.code || null : null,
+  };
+};
+
 /** The body of `banking.rule.upsert`. An edit sends every field, so what is
  * left out here would be cleared. */
 export function rulePayload(form: RuleForm, saved: BankRule | null): JsonRecord {
@@ -153,21 +181,31 @@ export function rulePayload(form: RuleForm, saved: BankRule | null): JsonRecord 
     account_id: form.account?.id ?? null,
     tax_code: form.taxCode,
     party_id: form.contact?.id ?? null,
+    ...boughtPayload(form),
     memo: form.memo.trim() || null,
     priority: null,
     auto_apply: form.autoApply && autoApplyRefusal(form) === null,
   };
 }
 
-/** The unsaved rule to preview, or null while it says too little to match. Only
- * what decides which lines match is in it, so the rest asks nothing new. */
+/** The unsaved rule to preview, or null while it says too little to match. It
+ * holds only what decides which lines match and what becomes of their tax, so
+ * the rest asks nothing new. */
 export function previewCandidate(form: RuleForm): string | null {
   const { text, min, max } = ruleErrors(form);
   if (text || min || max) return null;
-  const { direction, text_op, text_value, amount_min, amount_max, bank_account_id } = rulePayload(
-    form,
-    null,
-  );
+  const {
+    direction,
+    text_op,
+    text_value,
+    amount_min,
+    amount_max,
+    bank_account_id,
+    tax_code,
+    party_id,
+    catalog_item_id,
+    hsn_sac,
+  } = rulePayload(form, null);
   return JSON.stringify({
     direction,
     text_op,
@@ -175,6 +213,10 @@ export function previewCandidate(form: RuleForm): string | null {
     amount_min,
     amount_max,
     bank_account_id,
+    tax_code,
+    party_id,
+    catalog_item_id,
+    hsn_sac,
   });
 }
 
@@ -205,4 +247,11 @@ export function conditionWords(rule: BankRule): string {
 
 /** Where a rule sends a line, in one line. */
 export const outcomeWords = (rule: BankRule): string =>
-  [rule.account_name, rule.party_name, rule.tax_code].filter(Boolean).join(" · ");
+  [
+    rule.account_name,
+    rule.party_name,
+    rule.tax_code,
+    rule.catalog_item_label ?? (rule.hsn_sac ? `HSN or SAC ${rule.hsn_sac}` : null),
+  ]
+    .filter(Boolean)
+    .join(" · ");
