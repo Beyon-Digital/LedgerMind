@@ -411,6 +411,7 @@ pub async fn request_approval(
     idempotency_key: &str,
     input: NewApproval,
 ) -> Result<Execution, CommandError> {
+    refuse_asked_elsewhere(&input.operation)?;
     let echo = serde_json::json!({
         "operation": input.operation,
         "contract_version": input.contract_version,
@@ -478,7 +479,16 @@ pub async fn request_approval(
 /// Operations whose own command decides their approval, together with the record
 /// it is about: payroll keeps who may see it, and why it was sent back, to itself
 /// (spec payroll-india, requirement 5.2).
-const DECIDED_ELSEWHERE: &[&str] = &[crate::finance::payroll::runs::OP_POST];
+pub(crate) const DECIDED_ELSEWHERE: &[&str] = &["payroll.run.post"];
+
+/// Nor may anybody but that command ask for one: whoever asks sets who may
+/// decide.
+fn refuse_asked_elsewhere(operation: &str) -> Result<(), CommandError> {
+    if DECIDED_ELSEWHERE.contains(&operation.trim()) {
+        return Err(CommandError::forbidden("approval_asked_for_elsewhere"));
+    }
+    Ok(())
+}
 
 async fn refuse_decided_elsewhere(
     tx: &DatabaseTransaction,

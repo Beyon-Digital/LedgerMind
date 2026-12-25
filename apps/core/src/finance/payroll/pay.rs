@@ -146,9 +146,10 @@ pub async fn create_run(
             if spec.pay_date < today(tx, entity_id).await? {
                 return Err(CommandError::forbidden("pay_date_passed"));
             }
+            // What is owed first, then the bank account: `record` does the same.
+            lock_owed(tx, entity_id).await?;
             let (funding_account_id, _) =
                 paying_account(tx, entity_id, spec.bank_account_id).await?;
-            lock_owed(tx, entity_id).await?;
             let all = owed(tx, entity_id).await?;
             let mut payees = Vec::new();
             let mut left_out = false;

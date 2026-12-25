@@ -613,7 +613,7 @@ pub async fn export(
             // salary has none, payroll's own approval is behind it.
             let mut going: Vec<(&Line, Option<&PaymentIntent>)> = Vec::with_capacity(lines.len());
             if run.salary {
-                let found = salaries::problems(tx, entity_id, &lines).await?;
+                let found = salaries::problems(tx, entity_id, run_id, &lines).await?;
                 going.extend(
                     lines
                         .iter()

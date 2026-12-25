@@ -150,9 +150,19 @@ pub(crate) async fn insert(
 pub(super) async fn problems(
     tx: &DatabaseTransaction,
     entity_id: Uuid,
+    run_id: Uuid,
     lines: &[Line],
 ) -> Result<Vec<(Uuid, &'static str)>, CommandError> {
     pay::lock_owed(tx, entity_id).await?;
+    // Nor can the bank details, between this check and the file.
+    tx.execute(stmt(
+        "SELECT 1 FROM beneficiary_details WHERE beneficiary_id IN \
+           (SELECT l.beneficiary_id FROM payment_run_lines l WHERE l.run_id = $1::uuid) \
+         ORDER BY beneficiary_id FOR SHARE",
+        vec![run_id.to_string().into()],
+    ))
+    .await
+    .map_err(CommandError::storage)?;
     let owed = pay::owed(tx, entity_id).await?;
     Ok(lines
         .iter()

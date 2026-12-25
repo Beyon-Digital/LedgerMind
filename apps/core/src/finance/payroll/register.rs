@@ -276,7 +276,7 @@ pub fn check_columns(grid: &Grid, heading_row: usize, columns: &Columns) -> Resu
             }
         }
     }
-    match Field::REQUIRED.iter().find(|f| !columns.contains_key(f)) {
+    match Field::REQUIRED.iter().find(|f| !columns.contains_key(*f)) {
         Some(missing) => Err(format!("column_required:{}", missing.as_str())),
         None => Ok(()),
     }
