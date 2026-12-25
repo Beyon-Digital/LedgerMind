@@ -291,7 +291,8 @@ pub async fn update(
         ));
     }
     name_free(&tx, tenant_id, &input.name, Some(id)).await?;
-    firms::ensure_role_fits_ceilings(&tx, tenant_id, id, &input.capabilities).await?;
+    firms::ensure_role_fits_ceilings(&tx, tenant_id, id, &input.capabilities, &input.extra_scopes)
+        .await?;
     tx.execute(sql(
         "UPDATE global_catalog.workspace_roles \
             SET name = $2, description = $3, capabilities = $4, extra_scopes = $5, \

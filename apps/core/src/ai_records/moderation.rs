@@ -25,9 +25,12 @@ pub const ANSWER: &str = "answer";
 /// The AI provider row asked when the settings name none.
 pub const DEFAULT_PROVIDER: &str = "moderation";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
-/// The most text one check sends; longer text is checked in pieces.
+/// The most text one piece holds; longer text is checked in pieces.
 const PIECE_CHARS: usize = 8_000;
-const MAX_PIECES: usize = 16;
+/// Pieces one request to the provider holds.
+const BATCH_PIECES: usize = 16;
+/// The most pieces one check reads: more than the largest relayed request.
+const MAX_PIECES: usize = 160;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Direction {
@@ -185,25 +188,39 @@ impl Checks {
         if pieces.len() > MAX_PIECES {
             return Err(CheckError::TooLong);
         }
-        let mut body = json!({ "input": pieces });
-        if let Some(model) = model {
-            body["model"] = json!(model);
+        let client = reqwest::Client::new();
+        let ask = |batch: &[String]| {
+            let mut body = json!({ "input": batch });
+            if let Some(model) = &model {
+                body["model"] = json!(model);
+            }
+            let asked = client
+                .post(format!("{base_url}/moderations"))
+                .bearer_auth(api_key.expose())
+                .timeout(CHECK_TIMEOUT)
+                .json(&body)
+                .send();
+            let count = batch.len();
+            async move {
+                let answer: Value = asked
+                    .await
+                    .and_then(reqwest::Response::error_for_status)
+                    // The error names the address only, never the text.
+                    .map_err(|error| CheckError::Provider(error.without_url().to_string()))?
+                    .json()
+                    .await
+                    .map_err(|_| CheckError::Provider("the answer is not JSON".to_string()))?;
+                read_scores(&answer, count)
+                    .ok_or_else(|| CheckError::Provider("the answer has no scores".to_string()))
+            }
+        };
+        let answers = futures::future::try_join_all(pieces.chunks(BATCH_PIECES).map(ask)).await?;
+        let mut highest: BTreeMap<String, Decimal> = BTreeMap::new();
+        for (name, score) in answers.into_iter().flatten() {
+            let held = highest.entry(name).or_insert(score);
+            *held = (*held).max(score);
         }
-        let answer: Value = reqwest::Client::new()
-            .post(format!("{base_url}/moderations"))
-            .bearer_auth(api_key.expose())
-            .timeout(CHECK_TIMEOUT)
-            .json(&body)
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            // The error names the address only, never the text.
-            .map_err(|error| CheckError::Provider(error.without_url().to_string()))?
-            .json()
-            .await
-            .map_err(|_| CheckError::Provider("the answer is not JSON".to_string()))?;
-        read_scores(&answer, pieces.len())
-            .ok_or_else(|| CheckError::Provider("the answer has no scores".to_string()))
+        Ok(highest)
     }
 }
 

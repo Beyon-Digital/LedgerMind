@@ -212,7 +212,7 @@ impl Staged {
 }
 
 /// What reading a file gave.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Read {
     pub rows: Vec<Staged>,
     /// Rows that hold something and could not be used, in words.

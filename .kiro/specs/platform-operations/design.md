@@ -216,9 +216,10 @@ A record left at `ASKED` is a call that never finished: the process stopped, or 
 
 - **Property 16**: a record opens only with its own workspace's key, its own id and its own side (request or answer), and gives back exactly what was stored. Validates 14.1, 14.4.
 - **Property 17**: recording is skipped only when an operator chose so or no key was ever set up; with a broken key, or `required` and no key, calls are refused. Validates 14.5, 14.6.
-- **Property 18**: after files are taken out, no file content remains and every other text is unchanged. Validates 14.1, 14.3.
+- **Property 18**: after files are taken out, no file content remains and every other text is unchanged, text that only looks like a file included. Validates 14.1, 14.3.
 - **Property 19**: the period used is never below the platform's minimum, and is the workspace's own when that is allowed. Validates 15.1, 15.2.
 - **Property 20**: a person sees another person's record exactly when their role is owner or external auditor. Validates 16.1.
 - **Property 21**: a check flags exactly the categories that have a threshold and a score at or above it. Validates 17.2.
+- **Property 22**: a check of a relayed request reads every text of every message, whatever role the message claims. Validates 17.5.
 
 The database trigger, the relay, the routes, the audit rows, the purge and the queue are proved in `apps/core/tests-container/tests/ai_records.rs`; the relay's own test asserts that its text is stored sealed.

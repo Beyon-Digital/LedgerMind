@@ -15,7 +15,7 @@
 #[path = "support/onboarding_world.rs"]
 mod world;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -38,6 +38,11 @@ struct Client {
     ctx: ResolvedExecutionContext,
     media: Arc<MediaBackend>,
     folder: PathBuf,
+}
+
+/// The program whose isolated mode reads files: this test's own has none.
+fn reader() -> Option<&'static Path> {
+    Some(Path::new(env!("CARGO_BIN_EXE_core")))
 }
 
 impl Client {
@@ -135,7 +140,7 @@ impl Client {
     /// Let the worker do everything that waits.
     async fn work(&self) {
         let mut steps = 0;
-        while work::step(&self.world.registry, &self.ctx, &self.media)
+        while work::step(&self.world.registry, &self.ctx, &self.media, reader())
             .await
             .expect("a step")
         {
@@ -316,6 +321,44 @@ async fn a_tally_client_comes_over_and_goes_back() {
     assert_eq!(client.post(&again).await["state"], "posted");
     assert_eq!(client.counts().await, after);
     assert_eq!(client.world.balances().await, held);
+    client.finish().await;
+}
+
+#[tokio::test]
+async fn a_file_that_stops_its_reader_is_given_up() {
+    let Some(client) = Client::start().await else {
+        return;
+    };
+    let import = client.new_import("zoho").await;
+    client
+        .add(
+            &import,
+            "accounts",
+            "Account Name,Account Type\nTill,Cash\n",
+        )
+        .await;
+    let stops = Some(Path::new("/usr/bin/false"));
+    let mut tries = 0;
+    while work::step(&client.world.registry, &client.ctx, &client.media, stops)
+        .await
+        .expect("a step")
+    {
+        tries += 1;
+        assert!(tries < 10, "it is tried for ever");
+    }
+    assert_eq!(tries, 3);
+    let file = client.ok("GET", &import, Value::Null).await["files"][0].clone();
+    assert_eq!(file["state"], "failed", "{file}");
+    assert!(file["problems"][0].as_str().unwrap().contains("3 tries"));
+
+    // Asked for again, it is read again.
+    let at = format!("{import}/files/{}", file["id"].as_str().unwrap());
+    client
+        .ok("POST", &at, json!({"settings": {}, "confirmed": false}))
+        .await;
+    client.work().await;
+    let file = client.ok("GET", &import, Value::Null).await["files"][0].clone();
+    assert_eq!((&file["state"], &file["rows"]), (&json!("read"), &json!(1)));
     client.finish().await;
 }
 

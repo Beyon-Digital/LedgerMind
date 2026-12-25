@@ -5,7 +5,7 @@ Single source of truth shared by `apps/core` (`src/admin/`) and `apps/admin` (SP
 ## Conventions
 
 - Base path: `/api/v2/admin`. Every route requires a bearer token whose verified scopes include **`platform:admin`**. No tenant header; the caller is a platform operator, not a tenant member.
-- 401 `UNAUTHENTICATED` for a missing/invalid token. 403 `FORBIDDEN` when the token lacks `platform:admin` **or** its subject is not an active row of `global_catalog.platform_admins` (the response never says which; see "Granting platform admin"). Error body everywhere: `{"error":{"code":"...","message":"..."}}`. Other codes: `NOT_FOUND` (404), `INVALID` (422), `CONFLICT` (409), `DEPENDENCY_UNAVAILABLE` (503, a workspace database did not answer within 5 seconds; retry). A refusal a console has to act on has its own code and adds `"details": object` to the error (the codes are listed with their routes).
+- 401 `UNAUTHENTICATED` for a missing/invalid token. 403 `FORBIDDEN` when the token lacks `platform:admin` **or** its subject is not an active row of `global_catalog.platform_admins`, or the account is deactivated (the response never says which; see "Granting platform admin"). Error body everywhere: `{"error":{"code":"...","message":"..."}}`. Other codes: `NOT_FOUND` (404), `INVALID` (422), `CONFLICT` (409), `DEPENDENCY_UNAVAILABLE` (503, a workspace database did not answer within 5 seconds; retry). A refusal a console has to act on has its own code and adds `"details": object` to the error (the codes are listed with their routes).
 - Money is an exact decimal **string with exactly 4 fractional digits** (`"499.0000"`), never a JSON number. Timestamps are ISO-8601 UTC with `+00:00`.
 - Lists are cursor-paged: `?limit=` (default 50, max 200) and `?cursor=` (opaque string); response `{ "items": [...], "next_cursor": string | null }`.
 - Every mutation writes one row to `global_catalog.admin_audit_log` (actor, action, target, redacted payload) in the same transaction. Secrets are never logged or returned.
@@ -74,7 +74,7 @@ A change the role may not make is 403 `FORBIDDEN` with a sentence to show and `d
 ### Users
 - `GET /users?search=&is_active=&limit=&cursor=` → items `{ "id", "email", "first_name", "last_name", "is_active", "created_at", "tenant_count" }`
 - `GET /users/{id}` → item plus `"memberships": [ { "tenant_id", "tenant_name", "role", "granted_scopes": string[] } ]`
-- `POST /users/{id}/deactivate` / `POST /users/{id}/activate` `{ "reason": string }` → user item. Platform operators cannot deactivate themselves (409).
+- `POST /users/{id}/deactivate` / `POST /users/{id}/activate` `{ "reason": string }` → user item. Platform operators cannot deactivate themselves (409). Deactivating an operator also ends their operator access until they are activated again, so only an `owner` may do it (403), and the last owner who can act cannot be deactivated (409).
 
 ### A person's credits
 - `GET /users/{id}/credits?limit=&cursor=` → `{ "balance", "unit": "credits", "enforced": boolean, "recent": CreditEntry[], "next_cursor" }`. `CreditEntry = { "id", "at", "kind": "GRANT"|"DEBIT"|"REFUND"|"ADJUST"|"SIGNUP", "amount" (signed), "balance_after", "run_id", "conversation_id", "purpose", "model_id", "prompt_tokens", "completion_tokens", "cached_prompt_tokens", "priced", "memo" }`; credits have six places. What a firm's pool paid for is not in this list.

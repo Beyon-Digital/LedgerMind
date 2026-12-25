@@ -581,9 +581,9 @@ pub async fn workspace_memberships(
 /// Refuse an account an operator has deactivated.
 ///
 /// The workspace paths check this in their membership query. A path that
-/// serves an account without a workspace (the AI relay, the checkout link) has
-/// no such query, so it must call this, or a deactivated person keeps using it
-/// until their token expires. An account with no catalog row yet is active, as
+/// serves an account without a workspace (the AI relay, firms, making or joining
+/// a workspace) has no such query, so it must call this, or a deactivated person
+/// keeps using it until their token expires. An account with no catalog row yet is active, as
 /// in the membership query.
 pub async fn ensure_account_active(
     registry: &crate::db::DbRegistry,

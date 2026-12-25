@@ -231,6 +231,16 @@ async fn operators_run_the_platform() {
     let admins = fx.ok(&owner, "GET", "/admins", Value::Null).await;
     assert_eq!(admins["items"].as_array().unwrap().len(), 5);
 
+    // A deactivated account has no operator access, so only an owner takes an
+    // operator's away like that, and never the last owner's.
+    let off = |id: Uuid| format!("/users/{id}/deactivate");
+    assert_eq!(fx.status(support, "POST", &off(*operator_id), why.clone()).await, 403);
+    assert_eq!(fx.status(&owner, "POST", &off(*operator_id), why.clone()).await, 200);
+    assert_eq!(fx.status(operator, "GET", "/users", Value::Null).await, 403);
+    let on = format!("/users/{operator_id}/activate");
+    assert_eq!(fx.status(&owner, "POST", &on, why.clone()).await, 200);
+    assert_eq!(fx.status(operator, "GET", "/users", Value::Null).await, 200);
+
     // --- Settings say what the environment gives, never the value -------------
     let listed = fx.ok(&owner, "GET", "/settings", Value::Null).await;
     assert_eq!(listed["secrets_key"], json!({"set": false, "usable": false}));

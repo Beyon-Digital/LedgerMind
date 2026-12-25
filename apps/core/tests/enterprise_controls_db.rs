@@ -288,6 +288,11 @@ async fn a_firms_ceiling_holds_for_custom_roles() {
     )
     .await;
     let (within, above) = (id(&within["role"]["id"]), id(&above["role"]["id"]));
+    // Tax work is a scope with no capability: it counts against the ceiling too.
+    let tax = json!({"name": "Tax work", "capabilities": ["bill:draft", "party:read"],
+                     "extra_scopes": ["tax:write"]});
+    let tax = done(&world, "POST", roles, tax).await;
+    let tax = id(&tax["role"]["id"]);
 
     let offered = firms::custom_roles(reg, partner, firm, world.tenant)
         .await
@@ -299,10 +304,48 @@ async fn a_firms_ceiling_holds_for_custom_roles() {
             .await
             .is_err()
     );
+    assert!(
+        firms::assign_custom(reg, partner, firm, world.tenant, staff, tax)
+            .await
+            .is_err()
+    );
     firms::assign_custom(reg, partner, firm, world.tenant, staff, within)
         .await
         .expect("within the ceiling");
     assert_eq!(context(&world, staff).await.role(), "CUSTOM");
+
+    // Nor may the owner lift one of the firm's people above it by hand: the
+    // ceiling is what the owner raises.
+    let held = members::list_members(reg, world.tenant, world.entity, world.owner)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|m| m["user_id"] == json!(staff))
+        .expect("the member");
+    let version = i32::try_from(held["version"].as_i64().unwrap()).unwrap();
+    let scopes: Vec<String> = OWNER_SCOPES.iter().map(|s| s.to_string()).collect();
+    for (role, extra) in [
+        ("COMPANY_OWNER", None),
+        ("FINANCE_MANAGER", None),
+        (
+            "DATA_ENTRY",
+            Some(vec!["ledger:read".into(), "tax:write".into()]),
+        ),
+    ] {
+        let raised = members::change_role(
+            reg,
+            world.tenant,
+            world.entity,
+            world.owner,
+            &scopes,
+            id(&held["membership_id"]),
+            version,
+            role,
+            extra,
+        )
+        .await;
+        assert!(raised.is_err(), "{role} is above the ceiling");
+    }
 
     // The role cannot grow past the ceiling while the firm's people hold it.
     let grow = json!({"expected_version": 1, "role": new("Drafts", json!(["bill:draft", "bill:approve"]))});
@@ -314,6 +357,11 @@ async fn a_firms_ceiling_holds_for_custom_roles() {
         grow,
     )
     .await;
+    assert_eq!(status, 409, "{body}");
+    let grow = json!({"expected_version": 1, "role": {"name": "Drafts",
+        "capabilities": ["bill:draft", "party:read"], "extra_scopes": ["copilot:write"]}});
+    let path = format!("{roles}/{within}");
+    let (status, body) = call(&world, &world.token, "POST", &path, grow).await;
     assert_eq!(status, 409, "{body}");
     // A lower ceiling takes the role away from whoever no longer fits.
     let lowered = firms::set_highest_role(reg, world.owner, firm, world.tenant, "EXTERNAL_AUDITOR")
@@ -479,6 +527,7 @@ async fn a_workspace_is_exported_whole_and_without_secrets() {
     });
     let ctx = context(&world, world.owner).await;
     world.party("Quoted \"Name\", Ltd", "CUSTOMER").await;
+    world.party("=1+1", "CUSTOMER").await;
     world.journal("1000", "3000", "750.0000").await;
     // Two documents: one is there, one has lost its file.
     let (kept, lost) = (Uuid::from_u128(1), Uuid::from_u128(2));
@@ -552,6 +601,8 @@ async fn a_workspace_is_exported_whole_and_without_secrets() {
             .1
     };
     assert!(csv("data/parties.csv").contains("\"Quoted \"\"Name\"\", Ltd\""));
+    let parties = csv("data/parties.csv");
+    assert!(parties.contains("'=1+1") && !parties.contains(",=1+1"));
     assert!(csv("data/book_journal_lines.csv").contains("750.0000"));
     assert!(!books
         .iter()
@@ -568,6 +619,7 @@ async fn a_workspace_is_exported_whole_and_without_secrets() {
     );
     let manifest: Value = serde_json::from_slice(&file("manifest.json").await.unwrap()).unwrap();
     assert_eq!(manifest["contents"]["documents"], 1);
+    assert!(manifest["format"].as_str().unwrap().contains("formula"));
     assert_eq!(
         manifest["contents"]["documents_left_out"][0]["id"],
         json!(lost)

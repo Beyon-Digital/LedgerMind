@@ -102,7 +102,8 @@ fn element(
         ..Element::default()
     };
     let mut declared = Vec::new();
-    for attribute in start.attributes() {
+    let attributes = crate::xml_limits::attributes(start).ok_or(XmlError::TooLarge)?;
+    for attribute in attributes {
         let attribute = attribute.map_err(|_| XmlError::Malformed)?;
         let value = attribute
             .unescape_value()

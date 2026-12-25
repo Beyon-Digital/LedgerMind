@@ -10,12 +10,12 @@ use proptest::sample::subsequence;
 use super::zip::{crc32, csv_line, Zip};
 use super::{api_keys, choose_capabilities, duties, exports, webhooks};
 use crate::finance::authorization::roles::{
-    capabilities_for, scopes_allow, scopes_for, Source, ALL_CAPABILITIES, NEVER_FOR_KEYS,
-    OWNER_ONLY,
+    capabilities_for, scopes_allow, scopes_for, Source, ALL_CAPABILITIES, EXTRA_SCOPES,
+    NEVER_FOR_KEYS, OWNER_ONLY,
 };
 use crate::finance::commands::authority;
 use crate::finance::copilot::act_gate::{excluded_reason, is_floor_operation};
-use crate::firms::{capabilities_within, CLIENT_ROLES};
+use crate::firms::{custom_within, CLIENT_ROLES};
 use crate::workspaces::members::default_scopes;
 use crate::workspaces::OWNER_SCOPES;
 
@@ -162,19 +162,22 @@ proptest! {
     }
 
     /// Property 3: a custom role is within a firm's ceiling exactly when its
-    /// capabilities are a subset of the ceiling role's.
+    /// capabilities, and the scopes it adds, are among the ceiling role's.
     /// Validates: Requirements 1.7
     #[test]
     fn property_3_the_ceiling_is_containment(
         chosen in some_capabilities(),
+        extra in subsequence(EXTRA_SCOPES.to_vec(), 0..=EXTRA_SCOPES.len()),
         highest in prop::sample::select(CLIENT_ROLES.to_vec()),
     ) {
-        let ceiling = capabilities_for(highest, &default_scopes(highest));
+        let scopes = default_scopes(highest);
+        let ceiling = capabilities_for(highest, &scopes);
+        let extra = text(&extra);
         prop_assert_eq!(
-            capabilities_within(&chosen, highest),
-            chosen.iter().all(|c| ceiling.contains(c))
+            custom_within(&chosen, &extra, highest),
+            chosen.iter().all(|c| ceiling.contains(c)) && extra.iter().all(|s| scopes.contains(s))
         );
-        prop_assert!(!capabilities_within(&chosen, "COMPANY_OWNER"));
+        prop_assert!(!custom_within(&chosen, &extra, "COMPANY_OWNER"));
     }
 
     /// Property 5: the duty report names exactly the rules whose capabilities
@@ -244,13 +247,19 @@ proptest! {
     }
 
     /// Property 7: an archive gives back every file with its bytes, and a CSV
-    /// record parses back to the same values, missing apart from empty.
-    /// Validates: Requirements 3.2
+    /// record parses back to the same values once one leading `'` is taken off,
+    /// missing apart from empty; no field of it would run as a formula, and an
+    /// amount is written as it is.
+    /// Validates: Requirements 3.2, 3.7
     #[test]
     fn property_7_files_read_back(
         files in prop::collection::btree_map(
             "[a-zA-Z0-9é_/.-]{1,40}", prop::collection::vec(any::<u8>(), 0..300), 0..12),
-        fields in prop::collection::vec(prop::option::of("[ -~é\r\n\",]{0,20}"), 1..8),
+        fields in prop::collection::vec(prop::option::of(prop_oneof![
+            "[ -~é\r\n\",]{0,20}",
+            "[=+@'\t\r-][ -~]{0,12}",
+            "-?[0-9]{1,12}\\.[0-9]{4}",
+        ]), 1..8),
     ) {
         let mut zip = Zip::default();
         for (name, bytes) in &files {
@@ -261,7 +270,21 @@ proptest! {
         prop_assert_eq!(read, expected);
 
         let line = csv_line(fields.iter().map(Option::as_deref));
-        prop_assert_eq!(parse_line(&line), fields);
+        let written = parse_line(&line);
+        for (cell, stored) in written.iter().zip(&fields) {
+            let (Some(cell), Some(stored)) = (cell, stored) else { continue };
+            let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+            let unsigned = stored.strip_prefix('-').unwrap_or(stored);
+            let (whole, rest) = unsigned.split_once('.').unwrap_or((unsigned, "0"));
+            let amount = digits(whole) && digits(rest);
+            prop_assert!(amount || !cell.starts_with(['=', '+', '-', '@', '\t', '\r']));
+            prop_assert!(!amount || cell == stored);
+        }
+        let read: Vec<Option<String>> = written
+            .into_iter()
+            .map(|cell| cell.map(|c| c.strip_prefix('\'').map(str::to_string).unwrap_or(c)))
+            .collect();
+        prop_assert_eq!(read, fields);
     }
 
     /// Property 8: a signature holds for its own time, body and secret only.

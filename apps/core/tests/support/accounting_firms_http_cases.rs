@@ -662,3 +662,63 @@ async fn a_firm_lives_its_life_over_http() {
     drop(router);
     world.finish().await;
 }
+
+/// Someone an operator has deactivated is refused where no workspace is named,
+/// with a token that is still good: firms, templates, new workspaces, invites.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deactivated_person_is_refused_where_no_workspace_is_named() {
+    let _env = core_lib::tests_env_lock().await;
+    let Some(world) = World::create().await else {
+        return;
+    };
+    let Some(issuer) = Issuer::start() else {
+        eprintln!("accounting_firms_db: Node is not available, skipping the firm HTTP test");
+        world.finish().await;
+        return;
+    };
+    let jwks = format!("{}/.well-known/jwks.json", issuer.url);
+    let _environment = Environment::set(&[
+        (core_lib::auth::AUTH_SERVICE_ISSUER_ENV, &issuer.url),
+        (core_lib::auth::AUTH_SERVICE_AUDIENCE_ENV, &issuer.audience),
+        (core_lib::auth::AUTH_SERVICE_JWKS_ENV, &jwks),
+    ]);
+    let router = core_lib::app_router_with(Some(world.registry.clone()));
+    let partner = world.person().await;
+    let token = issuer.token(partner);
+    let firms = "/api/v2/firm/firms";
+    let (status, firm) = call(
+        &router,
+        "POST",
+        firms,
+        Some(&token),
+        Some(json!({ "name": "Birch" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{firm}");
+    let firm = firm["id"].as_str().unwrap().to_string();
+
+    world
+        .registry
+        .catalog
+        .execute_unprepared(&format!(
+            "UPDATE global_catalog.users SET is_active = FALSE WHERE id = '{partner}'"
+        ))
+        .await
+        .expect("deactivate");
+    let workspace = json!({ "name": "Next", "preferences": { "base_currency": "INR",
+        "country": "IN", "fiscal_year_start_month": 4, "business_type": "service" } });
+    for (method, path, body) in [
+        ("GET", firms.to_string(), None),
+        ("POST", firms.to_string(), Some(json!({ "name": "Elm" }))),
+        ("GET", format!("{firms}/{firm}/clients"), None),
+        ("GET", format!("{firms}/{firm}/templates"), None),
+        ("POST", "/auth/workspaces".to_string(), Some(workspace)),
+        ("POST", "/auth/invitations/lmi_any/accept".to_string(), None),
+        ("GET", "/api/v2/finance/identity/entities".to_string(), None),
+    ] {
+        let (status, answer) = call(&router, method, &path, Some(&token), body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {answer}");
+        assert_eq!(answer["error"]["code"], "FORBIDDEN", "{method} {path}");
+    }
+    world.finish().await;
+}

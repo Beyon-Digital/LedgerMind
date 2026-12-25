@@ -560,7 +560,7 @@ impl host::PerEntityLane for ClientImports {
             let started = due
                 && self.beside.start(ctx.tenant_id(), async move {
                     loop {
-                        match work::step(&registry, &ctx, &media).await {
+                        match work::step(&registry, &ctx, &media, None).await {
                             Ok(true) => {}
                             Ok(false) => break,
                             Err(error) => {

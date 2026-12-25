@@ -2,8 +2,9 @@
 //! only (see [`super::roles`]). The first owner is made with SQL, as
 //! `docs/admin/api-contract.md` ("Granting platform admin") describes.
 //!
-//! There is always an owner: the last one can be neither revoked nor given a
-//! lower role. Every change holds a table lock while it is judged, so two
+//! There is always an owner who can act: the last one can be neither revoked,
+//! given a lower role nor deactivated. A deactivated account has no operator
+//! access and does not count. Every change holds a table lock while it is judged, so two
 //! owners who revoke each other at the same moment cannot both succeed.
 
 use axum::{
@@ -26,6 +27,8 @@ use crate::AppState;
 pub struct Active {
     pub user_id: Uuid,
     pub role: Role,
+    /// Whether the account itself is active.
+    pub able: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +39,10 @@ pub enum Change {
         role: Role,
     },
     Revoke {
+        user_id: Uuid,
+    },
+    /// Deactivate the account, whoever it belongs to.
+    Deactivate {
         user_id: Uuid,
     },
 }
@@ -50,7 +57,9 @@ pub enum Refusal {
 /// May `actor` make this change? `active` holds every active operator.
 pub fn decide(active: &[Active], actor: Uuid, change: Change) -> Result<(), Refusal> {
     let last_owner = |user_id: Uuid| {
-        let mut owners = active.iter().filter(|admin| admin.role == Role::Owner);
+        let mut owners = active
+            .iter()
+            .filter(|admin| admin.role == Role::Owner && admin.able);
         owners.clone().count() == 1 && owners.any(|admin| admin.user_id == user_id)
     };
     match change {
@@ -63,7 +72,8 @@ pub fn decide(active: &[Active], actor: Uuid, change: Change) -> Result<(), Refu
             Err(Refusal::NotActive)
         }
         Change::Revoke { user_id } if last_owner(user_id) => Err(Refusal::LastOwner),
-        Change::Revoke { .. } => Ok(()),
+        Change::Deactivate { user_id } if last_owner(user_id) => Err(Refusal::LastOwner),
+        Change::Revoke { .. } | Change::Deactivate { .. } => Ok(()),
     }
 }
 
@@ -107,13 +117,15 @@ async fn load<C: ConnectionTrait>(conn: &C, user_id: Uuid) -> Result<JsonValue, 
 
 /// Every active operator, with changes to the table held off until the
 /// transaction ends.
-async fn lock_active(tx: &DatabaseTransaction) -> Result<Vec<Active>, AdminError> {
+pub(super) async fn lock_active(tx: &DatabaseTransaction) -> Result<Vec<Active>, AdminError> {
     tx.execute_unprepared("LOCK TABLE global_catalog.platform_admins IN SHARE ROW EXCLUSIVE MODE")
         .await?;
     let rows = tx
         .query_all(sql::stmt(
-            "SELECT user_id::text AS user_id, role FROM global_catalog.platform_admins \
-             WHERE revoked_at IS NULL",
+            "SELECT a.user_id::text AS user_id, a.role, COALESCE(u.is_active, TRUE) AS able \
+             FROM global_catalog.platform_admins a \
+             LEFT JOIN global_catalog.users u ON u.id = a.user_id \
+             WHERE a.revoked_at IS NULL",
             vec![],
         ))
         .await?;
@@ -124,6 +136,7 @@ async fn lock_active(tx: &DatabaseTransaction) -> Result<Vec<Active>, AdminError
                 user_id: sql::uuid_col(row, "user_id")?,
                 role: Role::parse(&role)
                     .ok_or_else(|| AdminError::Internal("unknown operator role".to_string()))?,
+                able: sql::get(row, "able")?,
             })
         })
         .collect()
@@ -250,10 +263,11 @@ mod tests {
     use proptest::prelude::*;
 
     fn change() -> impl Strategy<Value = (u128, Change)> {
-        (0_u128..5, 0_u128..5, 0_usize..5).prop_map(|(actor, target, kind)| {
+        (0_u128..5, 0_u128..5, 0_usize..6).prop_map(|(actor, target, kind)| {
             let user_id = Uuid::from_u128(target);
             let change = match kind {
                 4 => Change::Revoke { user_id },
+                5 => Change::Deactivate { user_id },
                 role => Change::Grant {
                     user_id,
                     role: Role::ALL[role],
@@ -267,12 +281,12 @@ mod tests {
         #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
 
         /// Property 11: from any set of operators with an owner, any sequence of
-        /// accepted changes leaves at least one active owner, and no accepted
+        /// accepted changes leaves at least one owner who can act, and no accepted
         /// change is a self-revoke.
         /// Validates: Requirements 8.8
         #[test]
         fn property_11_there_is_always_an_owner(changes in prop::collection::vec(change(), 0..40)) {
-            let mut active = vec![Active { user_id: Uuid::from_u128(0), role: Role::Owner }];
+            let mut active = vec![Active { user_id: Uuid::from_u128(0), role: Role::Owner, able: true }];
             for (actor, change) in changes {
                 let actor = Uuid::from_u128(actor);
                 if decide(&active, actor, change).is_err() {
@@ -280,15 +294,21 @@ mod tests {
                 }
                 match change {
                     Change::Grant { user_id, role } => {
+                        let able = active.iter().all(|a| a.user_id != user_id || a.able);
                         active.retain(|admin| admin.user_id != user_id);
-                        active.push(Active { user_id, role });
+                        active.push(Active { user_id, role, able });
                     }
                     Change::Revoke { user_id } => {
                         prop_assert_ne!(user_id, actor);
                         active.retain(|admin| admin.user_id != user_id);
                     }
+                    Change::Deactivate { user_id } => {
+                        for admin in active.iter_mut().filter(|a| a.user_id == user_id) {
+                            admin.able = false;
+                        }
+                    }
                 }
-                prop_assert!(active.iter().any(|admin| admin.role == Role::Owner));
+                prop_assert!(active.iter().any(|a| a.role == Role::Owner && a.able));
             }
         }
     }
@@ -300,10 +320,12 @@ mod tests {
             Active {
                 user_id: a,
                 role: Role::Owner,
+                able: true,
             },
             Active {
                 user_id: b,
                 role: Role::Viewer,
+                able: true,
             },
         ];
         let revoke = |user_id| Change::Revoke { user_id };

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use aes_gcm::aead::{rand_core::RngCore, OsRng};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, Utc};
-use sea_orm::{ConnectionTrait, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -270,11 +270,44 @@ pub async fn revoke(
     id: Uuid,
 ) -> Result<(), WorkspaceError> {
     let tx = registry.catalog.begin().await?;
+    end(&tx, tenant_id, owner.id, id).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Revoke every key somebody made in a workspace, as they leave it: a key keeps
+/// working for whoever has it.
+pub(crate) async fn end_made_by(
+    tx: &DatabaseTransaction,
+    tenant_id: Uuid,
+    maker: Uuid,
+    by: Uuid,
+) -> Result<u64, WorkspaceError> {
+    let keys = tx
+        .query_all(sql(
+            "SELECT id FROM global_catalog.api_keys \
+             WHERE tenant_id = $1 AND created_by = $2 AND revoked_at IS NULL ORDER BY id",
+            vec![tenant_id.into(), maker.into()],
+        ))
+        .await?;
+    for key in &keys {
+        end(tx, tenant_id, by, key.try_get("", "id")?).await?;
+    }
+    Ok(keys.len() as u64)
+}
+
+/// Revoke one key in the caller's transaction.
+async fn end(
+    tx: &DatabaseTransaction,
+    tenant_id: Uuid,
+    by: Uuid,
+    id: Uuid,
+) -> Result<(), WorkspaceError> {
     let done = tx
         .execute(sql(
             "UPDATE global_catalog.api_keys SET revoked_at = NOW(), revoked_by = $3 \
              WHERE id = $1 AND tenant_id = $2 AND revoked_at IS NULL",
-            vec![id.into(), tenant_id.into(), owner.id.into()],
+            vec![id.into(), tenant_id.into(), by.into()],
         ))
         .await?;
     if done.rows_affected() == 0 {
@@ -296,16 +329,14 @@ pub async fn revoke(
     ))
     .await?;
     audit(
-        &tx,
+        tx,
         tenant_id,
-        Some(owner.id),
+        Some(by),
         None,
         "API_KEY_REVOKED",
         json!({ "key_id": id.to_string() }),
     )
-    .await?;
-    tx.commit().await?;
-    Ok(())
+    .await
 }
 
 /// The key's id and workspace, when it works. A wrong, revoked or expired key

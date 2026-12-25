@@ -346,7 +346,8 @@ pub async fn set_file(
             let settings = serde_json::to_value(&settings).map_err(|_| WorkspaceError::Storage)?;
             tx.execute(sql(
                 "UPDATE client_import_files SET settings = $2::jsonb, confirmed = $3, \
-                        state = 'WAITING', lease_until = NULL WHERE file_id = $1",
+                        state = 'WAITING', attempts = 0, lease_until = NULL \
+                  WHERE file_id = $1",
                 vec![file.into(), settings.to_string().into(), confirmed.into()],
             ))
             .await?;
