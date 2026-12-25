@@ -480,13 +480,17 @@ fn grouped(whole: &str) -> Option<String> {
     (shaped && groups.iter().all(|g| digits(g))).then(|| groups.concat())
 }
 
+/// A cell whose amount we cannot be certain of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotAnAmount;
+
 /// Read an amount exactly. `Ok(None)`: the cell is empty or a dash. `Err`: it
 /// is not an amount we can be certain of.
 ///
 /// Understood: a point for decimals, grouping commas, a currency sign or
 /// three-letter code in front, a minus sign on either side, brackets for a
 /// negative, and `Dr` (above zero) or `Cr` (below zero) after it.
-pub fn amount(cell: &str) -> Result<Option<Decimal>, ()> {
+pub fn amount(cell: &str) -> Result<Option<Decimal>, NotAnAmount> {
     let mut text: String = cell
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '\u{a0}')
@@ -529,9 +533,9 @@ pub fn amount(cell: &str) -> Result<Option<Decimal>, ()> {
         .to_string();
     let mark = &text[..text.len() - bare.len()];
     if mark.chars().count() > 3 {
-        return Err(());
+        return Err(NotAnAmount);
     }
-    text = if mark.to_ascii_lowercase() == "rs" {
+    text = if mark.eq_ignore_ascii_case("rs") {
         bare.strip_prefix('.').unwrap_or(&bare).to_string()
     } else {
         bare
@@ -542,13 +546,13 @@ pub fn amount(cell: &str) -> Result<Option<Decimal>, ()> {
     }
     let (whole, part) = match text.split_once('.') {
         Some((whole, part)) if digits(part) => (whole, part),
-        Some(_) => return Err(()),
+        Some(_) => return Err(NotAnAmount),
         None => (text.as_str(), ""),
     };
     let whole = if whole.is_empty() && !part.is_empty() {
         "0".to_string()
     } else {
-        grouped(whole).ok_or(())?
+        grouped(whole).ok_or(NotAnAmount)?
     };
     let plain = if part.is_empty() {
         whole
@@ -556,9 +560,9 @@ pub fn amount(cell: &str) -> Result<Option<Decimal>, ()> {
         format!("{whole}.{part}")
     };
     // `from_str_exact` refuses what it would have to round.
-    let value = Decimal::from_str_exact(&plain).map_err(|_| ())?;
+    let value = Decimal::from_str_exact(&plain).map_err(|_| NotAnAmount)?;
     if value.normalize().scale() > 4 || value >= Decimal::from(10_i128.pow(20)) {
-        return Err(());
+        return Err(NotAnAmount);
     }
     Ok(Some(if negative { -value } else { value }))
 }
@@ -847,7 +851,7 @@ pub fn read(grid: &Grid, role: Role, heading_row: usize, settings: &Settings) ->
         }
         let text = |field: Field| some(cell(field));
         let money = |field: Field| {
-            amount(cell(field)).map_err(|()| {
+            amount(cell(field)).map_err(|_| {
                 format!(
                     "Row {line}: \"{}\" is not an amount that can be read.",
                     cell(field)
@@ -983,7 +987,7 @@ pub fn read(grid: &Grid, role: Role, heading_row: usize, settings: &Settings) ->
 /// Text in the encodings exports come in: UTF-8, or UTF-16 with its mark.
 pub fn decode(bytes: &[u8]) -> Option<String> {
     let wide = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
-        if rest.len() % 2 != 0 {
+        if !rest.len().is_multiple_of(2) {
             return None;
         }
         let units: Vec<u16> = rest.chunks_exact(2).map(|p| unit([p[0], p[1]])).collect();

@@ -42,11 +42,13 @@ pub fn intent_identity(entity_id: &Uuid, command_id: &Uuid) -> Uuid {
     )
 }
 
-/// `payment_intent_events.event_id` — deterministic per command and slot.
-pub fn intent_event_identity(command_id: &Uuid, key: &str) -> Uuid {
+/// `payment_intent_events.event_id` — deterministic per command, intent and
+/// slot. One command can move many intents: a payment run's export releases
+/// every payment in its file.
+pub fn intent_event_identity(command_id: &Uuid, intent_id: &Uuid, key: &str) -> Uuid {
     derive_uuid(
-        "ledgermind/finance/settlements/intent-event/v1",
-        &format!("{command_id}:{key}"),
+        "ledgermind/finance/settlements/intent-event/v2",
+        &format!("{command_id}:{intent_id}:{key}"),
     )
 }
 

@@ -9,7 +9,7 @@ use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use super::plan::{account_key, plan, AccountChoice, Books, Input, KnownParty, PartyChoice, Plan};
-use super::table::{amount, date, grid, look, BadDate, DateOrder, Field, Settings};
+use super::table::{amount, date, grid, look, BadDate, DateOrder, Field, NotAnAmount, Settings};
 use super::work::understand;
 use super::{
     fold, Kind, Role, Side, SourceAccount, SourceBalance, SourceItem, SourceParty, Staged,
@@ -438,7 +438,7 @@ fn what_is_not_an_amount_is_refused() {
     for text in [
         "1,5", "1.234,50", "12,34", "1,2345", "abc", "1.2.3", "1.23456", "--5", "TOTALS 5",
     ] {
-        assert_eq!(amount(text), Err(()), "{text}");
+        assert_eq!(amount(text), Err(NotAnAmount), "{text}");
     }
     for text in ["", " ", "-", "\u{2013}"] {
         assert_eq!(amount(text), Ok(None), "{text:?}");

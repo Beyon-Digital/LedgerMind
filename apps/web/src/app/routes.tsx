@@ -174,7 +174,7 @@ const PaymentsPage = lazyPage(() =>
   import("../features/payments/PaymentsPage").then((m) => m.PaymentsPage),
 );
 const AdvancePage = lazyPage(() =>
-  import("../features/payments/AdvancePage").then((m) => m.AdvancePage),
+  import("../features/paying/AdvancePage").then((m) => m.AdvancePage),
 );
 const PreparePaymentPage = lazyPage(() =>
   import("../features/payments/PreparePage").then((m) => m.PreparePaymentPage),

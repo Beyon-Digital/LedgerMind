@@ -627,7 +627,7 @@ pub async fn append_intent_event(
          (event_id, entity_id, intent_id, seq, kind, detail, command_id) \
          VALUES ($1::uuid,$2::uuid,$3::uuid,$4::bigint,$5,$6::jsonb,$7::uuid)",
         vec![
-            digest::intent_event_identity(command_id, kind.as_str())
+            digest::intent_event_identity(command_id, &i.intent_id, kind.as_str())
                 .to_string()
                 .into(),
             i.entity_id.to_string().into(),

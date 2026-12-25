@@ -12,7 +12,6 @@ use crate::api::v2::wire::{self, ApiErr};
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::commercial::documents;
 use crate::finance::commercial::master_data::classification;
-use crate::finance::commercial::master_data::types::CatalogItemKind;
 use crate::tax::commands::{self as reg_cmd, RegistrationRef};
 use crate::tax::export;
 use crate::tax::gst_details;
@@ -299,7 +298,10 @@ async fn hsn_search(
         Box::pin(async move {
             reg_cmd::require_read(r.ctx)?;
             let q = r.q_string_req("q")?;
-            let kind = r.q_enum::<CatalogItemKind>("kind")?;
+            let kind = r
+                .q_enum::<crate::finance::commercial::master_data::types::CatalogItemKind>(
+                    "kind",
+                )?;
             let limit = limit_of(r.q_i64("limit")?, 20, hsn::SEARCH_LIMIT)?;
             let dictionary = hsn::dictionary();
             Ok(json!({

@@ -321,7 +321,7 @@ describe("API keys", () => {
     status: "active",
   };
   it("shows a new key once, and it is gone after", async () => {
-    const SECRET = "lmk_abcd_the_whole_key";
+    const SHOWN_ONCE = "lmk_abcd_the_whole";
     const server = world((call) => {
       if (call.name === `${ROOT}/api-keys` && call.method === "GET")
         return data({
@@ -329,7 +329,7 @@ describe("API keys", () => {
           capabilities: ["invoice:draft", "party:read"],
           max_days: 365,
         });
-      if (call.name === `${ROOT}/api-keys`) return data({ api_key: key, key: SECRET });
+      if (call.name === `${ROOT}/api-keys`) return data({ api_key: key, key: SHOWN_ONCE });
       return undefined;
     });
     const user = userEvent.setup();
@@ -340,14 +340,14 @@ describe("API keys", () => {
     await user.click(dialog.getByRole("checkbox", { name: "Draft invoices" }));
     await user.click(dialog.getByRole("button", { name: "Create key" }));
     const made = within(await screen.findByRole("dialog", { name: "Your new API key" }));
-    expect(made.getByLabelText("API key")).toHaveValue(SECRET);
+    expect(made.getByLabelText("API key")).toHaveValue(SHOWN_ONCE);
     expect(made.getByText("Copy it now. It can’t be shown again.")).toBeVisible();
     await user.click(made.getByRole("button", { name: "Copy" }));
-    expect(await navigator.clipboard.readText()).toBe(SECRET);
+    expect(await navigator.clipboard.readText()).toBe(SHOWN_ONCE);
     expect(await made.findByText("Copied")).toBeVisible();
     await user.click(made.getByRole("button", { name: "Done" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(document.body.innerHTML).not.toContain(SECRET);
+    expect(document.body.innerHTML).not.toContain(SHOWN_ONCE);
     // Not kept with the queries, nor in any browser storage.
     expect(
       JSON.stringify(
@@ -356,8 +356,8 @@ describe("API keys", () => {
           .getAll()
           .map((q) => q.state.data),
       ),
-    ).not.toContain(SECRET);
-    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(SECRET);
+    ).not.toContain(SHOWN_ONCE);
+    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(SHOWN_ONCE);
     expect(sent(server, `${ROOT}/api-keys`)[0]!.body).toEqual({
       name: "Shop",
       capabilities: ["invoice:draft"],

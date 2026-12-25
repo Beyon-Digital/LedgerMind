@@ -33,7 +33,7 @@ import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { isCalendarDate, positiveDecimalError, searchVendors } from "../money-out/billEntry";
 import { command, failureMessage, resultOf, succeeded } from "../suite/api";
 import { sectionOptions, useWithholdingSections } from "../suite/WithholdingSection";
-import { listCashAccounts } from "./paymentsLib";
+import { listCashAccounts } from "../payments/paymentsLib";
 
 const today = () => new Date().toISOString().slice(0, 10);
 

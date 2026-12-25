@@ -18,7 +18,7 @@ import {
   serve,
   type Call,
 } from "../lists/testTransport";
-import { AdvancePage } from "../payments/AdvancePage";
+import { AdvancePage } from "../paying/AdvancePage";
 import { ReceiptPage } from "../money-in/ReceiptPage";
 import { gstRegistration } from "../suite/lineTaxFixtures";
 import { IndiaSetup, quarterLabel, recentQuarters } from "../tax/IndiaSetup";

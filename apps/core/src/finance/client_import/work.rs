@@ -8,7 +8,7 @@ use sea_orm::ConnectionTrait;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::store::{self, Import};
+use super::store::Import;
 use super::table::{self, Layout, Settings};
 use super::{post, tally, Read, Role};
 use crate::db::DbRegistry;
