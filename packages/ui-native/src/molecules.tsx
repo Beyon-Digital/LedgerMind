@@ -1192,14 +1192,17 @@ export function Choice({
   title,
   subtitle,
   selected = false,
+  disabled = false,
   onPress,
   style,
 }: {
   icon?: IconName;
   initials?: string;
   title: string;
+  /** Why it is off, when it is. */
   subtitle?: string;
   selected?: boolean;
+  disabled?: boolean;
   onPress?: () => void;
   style?: StyleProp<ViewStyle>;
 }): React.JSX.Element {
@@ -1207,7 +1210,8 @@ export function Choice({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityState={{ selected }}
+      accessibilityState={{ selected, disabled }}
+      disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [
         styles.choice,
@@ -1215,7 +1219,9 @@ export function Choice({
           borderColor: selected ? colors.accentStrong : colors.borderDefault,
           backgroundColor: selected
             ? colors.accentSubtle
-            : colors.surfacePrimary,
+            : disabled
+              ? colors.surfaceSecondary
+              : colors.surfacePrimary,
           opacity: pressed ? 0.92 : 1,
         },
         style,
@@ -1242,24 +1248,34 @@ export function Choice({
         </View>
       ) : null}
       <View style={{ flex: 1, minWidth: 0 }}>
-        <NText variant="strong" color={colors.textPrimary} numberOfLines={1}>
+        <NText
+          variant="strong"
+          color={disabled ? colors.textSecondary : colors.textPrimary}
+          numberOfLines={1}
+        >
           {title}
         </NText>
         {subtitle ? (
-          <NText variant="small" color={colors.textSecondary} numberOfLines={1}>
+          <NText
+            variant="small"
+            color={colors.textSecondary}
+            numberOfLines={disabled ? undefined : 1}
+          >
             {subtitle}
           </NText>
         ) : null}
       </View>
-      <View
-        style={{
-          width: 20,
-          height: 20,
-          borderRadius: 10,
-          borderWidth: selected ? 6 : 2,
-          borderColor: selected ? colors.accentStrong : colors.borderStrong,
-        }}
-      />
+      {disabled ? null : (
+        <View
+          style={{
+            width: 20,
+            height: 20,
+            borderRadius: 10,
+            borderWidth: selected ? 6 : 2,
+            borderColor: selected ? colors.accentStrong : colors.borderStrong,
+          }}
+        />
+      )}
     </Pressable>
   );
 }

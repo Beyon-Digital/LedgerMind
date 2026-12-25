@@ -1,12 +1,14 @@
 //! screen.payment-prepare (native) — "Prepare a payment" (decision, preparer
-//! role). Vendor → bills → who it is paid to → how → the account it leaves.
+//! role). Vendor → bills → how, and to which account or by what → the account it
+//! leaves. A bank file needs a payee whose details are stored; a person paying it
+//! themselves needs none, and says how.
 //! Submits `payments.prepare` (book-scoped via x-book-id) then hands off to
 //! the approver's queue — a preparer can never approve their own payment.
 
 import React, { useState } from "react";
-import { ScrollView, View } from "react-native";
+import { View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
   CardShell,
@@ -23,7 +25,7 @@ import {
 
 import { stale, workspaceKeys } from "../../lib/query";
 import { shortDate, useActiveTenant } from "../../lib/ui-hooks";
-import { listBeneficiaries } from "../../lib/contacts";
+import { listBeneficiaries, type Beneficiary } from "../../lib/contacts";
 import {
   WAY_WORDS,
   WIRE_WAY,
@@ -39,32 +41,79 @@ import {
   listOpenItems,
   preparePayload,
   runV2Command,
+  type OpenItem,
 } from "../../lib/payments";
 import { DateField } from "../../components/date-field";
 import { ScreenShell } from "../../components/shell";
 import { useEntryKey } from "../../lib/attempt-key";
+import {
+  HandFields,
+  NO_HAND,
+  handLacks,
+  handReference,
+  type Hand,
+} from "../paying/HandFields";
 
 const MONEY_RE = /^-?\d+(\.\d{1,4})?$/;
+
+/** The bills ticked, and an amount once one is typed: all that is open until
+ * then. */
+type Picked = Record<string, { amount?: string; picked: boolean }>;
+const amountOf = (item: OpenItem, picked: Picked): string =>
+  picked[item.open_item_id]?.amount ?? item.open_amount;
+
+/** The account a bank file would pay, or why it cannot: the one the bills name,
+ * else the only one the vendor has whose number is stored. */
+function filePayee(
+  bills: readonly OpenItem[],
+  payees: { data?: Beneficiary[]; isLoading: boolean; error: Error | null },
+): { payee: Beneficiary | null; problem: string | null; canAdd: boolean } {
+  const no = (problem: string | null, canAdd = false) => ({
+    payee: null,
+    problem,
+    canAdd,
+  });
+  if (payees.isLoading) return no(null);
+  if (payees.error) return no("Couldn’t check the bank details");
+  const named = [
+    ...new Set(bills.flatMap((bill) => bill.beneficiary_id ?? [])),
+  ];
+  if (named.length > 1) return no("These bills name different accounts");
+  const all = payees.data ?? [];
+  const own = all.find((each) => each.beneficiary_id === named[0]);
+  if (own && own.details_stored !== false)
+    return { payee: own, problem: null, canAdd: false };
+  const stored = all.filter(
+    (each) =>
+      each.details_stored !== false && each.currency === bills[0]?.currency,
+  );
+  if (stored.length === 1)
+    return { payee: stored[0]!, problem: null, canAdd: false };
+  if (stored.length > 1) return no("The bill names no account");
+  return own
+    ? no("Account number not stored", true)
+    : no("No bank details", true);
+}
 
 export function PreparePaymentScreen(): React.JSX.Element {
   const { colors } = useTheme();
   const router = useRouter();
+  const qc = useQueryClient();
   const params = useLocalSearchParams<{ party?: string; open_item?: string }>();
   const tenant = useActiveTenant();
   const book = usePrimaryBook();
   const bookId = book.data ?? null;
 
   const [partyId, setPartyId] = useState<string | null>(params.party ?? null);
-  const [picked, setPicked] = useState<
-    Record<string, { amount: string; picked: boolean }>
-  >(
-    params.open_item
-      ? { [params.open_item]: { amount: "", picked: true } }
-      : {},
+  const [picked, setPicked] = useState<Picked>(
+    params.open_item ? { [params.open_item]: { picked: true } } : {},
   );
+  // From a bill the vendor is known: the others wait until asked for.
+  const [anyVendor, setAnyVendor] = useState(!params.party);
   const [chosenFunding, setFundingAccountId] = useState("");
   const [valueDate, setValueDate] = useState(() => today());
   const [chosenWay, setWay] = useState<PayWay | null>(null);
+  const [hand, setHand] = useState<Hand>(NO_HAND);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const contacts = useQuery({
@@ -72,7 +121,9 @@ export function PreparePaymentScreen(): React.JSX.Element {
     queryFn: ({ signal }) => listContacts("VENDOR", { signal }),
     staleTime: stale.accounts,
   });
-  const vendors = (contacts.data?.items ?? []).filter((c) => c.party_id);
+  const everyVendor = (contacts.data?.items ?? []).filter((c) => c.party_id);
+  const known = everyVendor.filter((c) => c.party_id === partyId);
+  const vendors = anyVendor || known.length === 0 ? everyVendor : known;
 
   const openItems = useQuery({
     queryKey: [
@@ -93,20 +144,12 @@ export function PreparePaymentScreen(): React.JSX.Element {
   );
 
   const pickedItems = items.filter((i) => picked[i.open_item_id]?.picked);
-  const beneficiaryIds = [
-    ...new Set(pickedItems.map((i) => i.beneficiary_id).filter(Boolean)),
-  ];
-  const beneficiaryId = beneficiaryIds.length === 1 ? beneficiaryIds[0]! : null;
-  const beneficiaryMixed = beneficiaryIds.length > 1;
   const targets = pickedItems
-    .filter((i) => {
-      const amount = picked[i.open_item_id]?.amount;
-      return !!amount && MONEY_RE.test(amount.trim());
-    })
     .map((i) => ({
       open_item_id: i.open_item_id,
-      amount: picked[i.open_item_id]!.amount.trim(),
-    }));
+      amount: amountOf(i, picked).trim(),
+    }))
+    .filter((target) => MONEY_RE.test(target.amount));
   const cashAccounts = useQuery({
     queryKey: workspaceKeys.cashAccounts(tenant, bookId),
     queryFn: ({ signal }) => listCashAccounts(bookId, { signal }),
@@ -117,7 +160,7 @@ export function PreparePaymentScreen(): React.JSX.Element {
   const fundingAccountId =
     chosenFunding || (funding.length === 1 ? funding[0]!.account_id : "");
 
-  // Both ways need the payee's stored account; only a file sends money to it.
+  // Only a file sends money to an account.
   const payees = useQuery({
     queryKey: [...workspaceKeys.contacts(tenant), "payees", partyId ?? "none"],
     enabled: !!partyId,
@@ -129,9 +172,8 @@ export function PreparePaymentScreen(): React.JSX.Element {
     staleTime: stale.tenants,
     queryFn: ({ signal }) => getEntityProfile({ signal }),
   });
-  const payee = payees.data?.find((p) => p.beneficiary_id === beneficiaryId);
-  const payeeGone = !!beneficiaryId && !!payees.data && !payee;
   const currency = pickedItems[0]?.currency ?? null;
+  const { payee, problem, canAdd } = filePayee(pickedItems, payees);
   // A bank file holds only the books' own currency.
   const fileFits =
     !currency ||
@@ -139,18 +181,20 @@ export function PreparePaymentScreen(): React.JSX.Element {
     profile.data.functional_currency === currency;
   const way: PayWay | null = !fileFits
     ? "self"
-    : (chosenWay ??
-      (payees.isLoading ? null : payee?.account_display ? "file" : "self"));
+    : payees.isLoading
+      ? null
+      : payee
+        ? (chosenWay ?? "file")
+        : "self";
+  const lacks = way === "self" ? handLacks(hand) : null;
 
   const canSubmit =
     !!partyId &&
     !!bookId &&
-    !!beneficiaryId &&
-    !beneficiaryMixed &&
     !!fundingAccountId &&
     !!valueDate &&
     way !== null &&
-    !payeeGone &&
+    lacks === null &&
     targets.length === pickedItems.length &&
     targets.length > 0;
 
@@ -163,10 +207,19 @@ export function PreparePaymentScreen(): React.JSX.Element {
           party_id: partyId!,
           book_id: bookId!,
           targets,
-          beneficiary_id: beneficiaryId!,
           funding_account_id: fundingAccountId,
           value_date: valueDate,
-          connector: WIRE_WAY[way!],
+          pay:
+            way === "file"
+              ? {
+                  connector: WIRE_WAY.file,
+                  beneficiary_id: payee!.beneficiary_id,
+                }
+              : {
+                  connector: WIRE_WAY.self,
+                  paid_by: hand.paidBy!,
+                  paid_reference: handReference(hand),
+                },
         }),
         {
           bookId,
@@ -180,6 +233,11 @@ export function PreparePaymentScreen(): React.JSX.Element {
     onSuccess: (out) => {
       entry.settle();
       setSubmitError(null);
+      void qc.invalidateQueries({ queryKey: workspaceKeys.payments(tenant) });
+      void qc.invalidateQueries({
+        queryKey: [...workspaceKeys.tenant(tenant), "approvals"],
+      });
+      void qc.invalidateQueries({ queryKey: workspaceKeys.needsYou(tenant) });
       const intentId =
         typeof out.result.intent_id === "string" ? out.result.intent_id : null;
       router.replace(
@@ -224,14 +282,26 @@ export function PreparePaymentScreen(): React.JSX.Element {
               title={v.name}
               selected={partyId === v.party_id}
               onPress={() => {
+                if (v.party_id === partyId) return;
                 setPartyId(v.party_id!);
                 setPicked({});
+                setWay(null);
               }}
               style={{ marginTop: 6 }}
             />
           ))}
           {!contacts.isLoading && !contacts.error && vendors.length === 0 ? (
             <EmptyState icon="vendors" title="No vendors yet" />
+          ) : null}
+          {vendors.length < everyVendor.length ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              style={{ marginTop: 6 }}
+              onPress={() => setAnyVendor(true)}
+            >
+              Another vendor
+            </Button>
           ) : null}
         </CardShell>
 
@@ -264,7 +334,7 @@ export function PreparePaymentScreen(): React.JSX.Element {
                       setPicked((p) => ({
                         ...p,
                         [item.open_item_id]: {
-                          amount: sel?.amount ?? item.open_amount,
+                          ...sel,
                           picked: !on,
                         },
                       }))
@@ -275,7 +345,7 @@ export function PreparePaymentScreen(): React.JSX.Element {
                       accessibilityLabel={`Amount for ${item.document_number ?? "this bill"}`}
                       inputMode="decimal"
                       placeholder="0.0000"
-                      value={sel?.amount ?? item.open_amount}
+                      value={amountOf(item, picked)}
                       onChangeText={(v) =>
                         setPicked((p) => ({
                           ...p,
@@ -287,64 +357,56 @@ export function PreparePaymentScreen(): React.JSX.Element {
                 </View>
               );
             })}
-            {beneficiaryMixed ? (
-              <Notice tone="warning" style={{ marginTop: 10 }}>
-                These bills are paid to different bank accounts. Pay them
-                separately.
-              </Notice>
-            ) : null}
-            {pickedItems.some((i) => !i.beneficiary_id) ? (
-              <Notice
-                tone="warning"
-                style={{ marginTop: 10 }}
-                action={
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onPress={() => router.push(`/contacts/${partyId}` as never)}
-                  >
-                    Open the vendor
-                  </Button>
-                }
-              >
-                A bill names no bank account to pay into.
-              </Notice>
-            ) : null}
           </CardShell>
         ) : null}
 
-        {partyId && pickedItems.length > 0 && !beneficiaryMixed ? (
-          <CardShell icon="payments" title="How to pay">
-            {payeeGone ? (
-              <Notice tone="warning">
-                {stepRefusal(new Error("beneficiary_inactive"))}
-              </Notice>
-            ) : null}
-            {payee ? (
-              <Kv
-                label="Pay to"
-                value={`${payee.label} · ${payee.account_display}`}
+        {partyId && pickedItems.length > 0 ? (
+          <CardShell icon="payments" title="How it’s paid">
+            {fileFits ? (
+              <Choice
+                icon="documents"
+                title={WAY_WORDS.file.title}
+                subtitle={problem ?? WAY_WORDS.file.next}
+                disabled={!payee}
+                selected={way === "file"}
+                onPress={() => setWay("file")}
+                style={{ marginTop: 6 }}
               />
             ) : null}
-            {(fileFits ? (["file", "self"] as const) : (["self"] as const)).map(
-              (each) => (
-                <Choice
-                  key={each}
-                  icon={each === "file" ? "documents" : "bank"}
-                  title={WAY_WORDS[each].title}
-                  subtitle={WAY_WORDS[each].next}
-                  selected={way === each}
-                  onPress={() => setWay(each)}
-                  style={{ marginTop: 6 }}
+            {fileFits && canAdd ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                icon="plus"
+                onPress={() => router.push(`/contacts/${partyId}` as never)}
+              >
+                Add bank details
+              </Button>
+            ) : null}
+            <Choice
+              icon="wallet"
+              title={WAY_WORDS.self.title}
+              subtitle={WAY_WORDS.self.next}
+              selected={way === "self"}
+              onPress={() => setWay("self")}
+              style={{ marginTop: 6 }}
+            />
+            <View style={{ marginTop: 14 }}>
+              {way === "self" ? (
+                <HandFields value={hand} onChange={setHand} />
+              ) : way === "file" && payee ? (
+                <Kv
+                  label="Pay to"
+                  value={`${payee.label} · ${payee.account_display}`}
                 />
-              ),
-            )}
+              ) : null}
+            </View>
           </CardShell>
         ) : null}
 
         {partyId ? (
           <CardShell icon="bank" title="Pay from">
-            <FormField label="Bank account">
+            <FormField label="Account">
               <View style={{ gap: 6 }}>
                 {funding.map((a) => (
                   <Choice
@@ -384,18 +446,18 @@ export function PreparePaymentScreen(): React.JSX.Element {
             Prepare payment
           </Button>
         ) : null}
+        {partyId && pickedItems.length > 0 && lacks ? (
+          <NText variant="caption" color={colors.warningDefault}>
+            Still needed: {lacks}
+          </NText>
+        ) : null}
       </View>
     );
   })();
 
   return (
-    <ScreenShell route="/payments" title="Prepare a payment" scroll={false}>
-      <ScrollView
-        contentContainerStyle={{ paddingBottom: 16 }}
-        showsVerticalScrollIndicator={false}
-      >
-        {content}
-      </ScrollView>
+    <ScreenShell route="/payments" title="Prepare a payment">
+      {content}
     </ScreenShell>
   );
 }

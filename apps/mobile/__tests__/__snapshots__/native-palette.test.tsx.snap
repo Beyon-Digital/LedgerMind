@@ -719,7 +719,9 @@ exports[`dark theme renders the shared components in the specification's palette
               "letterSpacing": 0,
               "lineHeight": 20,
             },
-            undefined,
+            {
+              "textAlign": "center",
+            },
           ]
         }
       >
@@ -789,7 +791,9 @@ exports[`dark theme renders the shared components in the specification's palette
               "letterSpacing": 0,
               "lineHeight": 20,
             },
-            undefined,
+            {
+              "textAlign": "center",
+            },
           ]
         }
       >
@@ -1519,7 +1523,9 @@ exports[`light theme renders the shared components in the specification's palett
               "letterSpacing": 0,
               "lineHeight": 20,
             },
-            undefined,
+            {
+              "textAlign": "center",
+            },
           ]
         }
       >
@@ -1589,7 +1595,9 @@ exports[`light theme renders the shared components in the specification's palett
               "letterSpacing": 0,
               "lineHeight": 20,
             },
-            undefined,
+            {
+              "textAlign": "center",
+            },
           ]
         }
       >

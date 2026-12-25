@@ -1,21 +1,27 @@
 //! Paying a vendor both ways, from prepare to the end, in the person's words:
 //! a bank file waits for a payment run and is never recorded by hand; a payment
-//! they make themselves is recorded here. Whoever approves is first shown the
-//! account and, for a file, the name it will state.
+//! they make themselves goes to no account we know, says how it is paid, and is
+//! recorded here. Whoever approves is first shown the account and the name a
+//! file will state, or how it is paid and the reference.
 
 import React from "react";
 import { fireEvent, screen, waitFor } from "@testing-library/react-native";
+import { QueryClient } from "@tanstack/react-query";
+import { PAID_BY } from "@finops/api-client";
 
 import {
+  HAND_REFUSALS,
   givenReference,
   methodWords,
   stateWords,
   stepRefusal,
 } from "../src/lib/payment-words";
+import { purchaseKeys } from "../src/lib/purchases";
 import { ApprovePaymentScreen } from "../src/screens/payments/ApprovePaymentScreen";
 import { PaymentSentScreen } from "../src/screens/payments/PaymentSentScreen";
 import { PaymentSettledScreen } from "../src/screens/payments/PaymentSettledScreen";
 import { PaymentsScreen } from "../src/screens/payments/PaymentsScreen";
+import { BillApprovedScreen } from "../src/screens/money-out/BillApprovedScreen";
 import { PreparePaymentScreen } from "../src/screens/payments/PreparePaymentScreen";
 import { ReleasePaymentScreen } from "../src/screens/payments/ReleasePaymentScreen";
 import { mountScreen, stopQueries } from "../test-support/mount";
@@ -76,12 +82,17 @@ const approval = () => ({
 const obey = ({ operation, payload }: Sent) => {
   if (operation === "payments.prepare") {
     const file = payload.connector === "LIVE";
+    const hand = {
+      paid_by: payload.paid_by ?? null,
+      paid_reference: payload.paid_reference ?? null,
+    };
     payment = {
       intent_id: "in-1",
       book_id: "book-1",
       party_id: "v1",
-      beneficiary_id: "ben-1",
+      beneficiary_id: payload.beneficiary_id ?? null,
       connector: payload.connector,
+      ...hand,
       value_date: payload.value_date,
       targets: payload.targets,
       total: "96000.0000",
@@ -93,11 +104,12 @@ const obey = ({ operation, payload }: Sent) => {
     };
     preview = {
       vendor_name: "Acme Supplies",
-      payee_account: "****9911",
+      payee_account: file ? "****9911" : null,
       payee_name: file ? "Acme Supplies Pvt Ltd" : null,
       payee_name_differs: false,
       connector: payload.connector,
       value_date: payload.value_date,
+      ...hand,
       ...shown,
     };
     return receipt("SUCCEEDED", { result: { intent_id: "in-1" } });
@@ -108,6 +120,7 @@ const obey = ({ operation, payload }: Sent) => {
   if (operation === "payments.release") {
     payment!.lifecycle = "RELEASED_SANDBOX";
     payment!.payment_id = "pay-1";
+    payment!.paid_reference ??= payload.paid_reference ?? null;
   }
   return receipt("SUCCEEDED", { result: { lifecycle: payment!.lifecycle } });
 };
@@ -146,6 +159,7 @@ beforeEach(() => {
           label: "Main",
           currency: "INR",
           account_display: "****9911",
+          details_stored: true,
         },
       ],
     },
@@ -167,7 +181,9 @@ beforeEach(() => {
           ? [approval()]
           : [],
       ),
-    "settlements/get_payment": {
+    "settlements/get_payment": () => ({
+      method: payment?.paid_by ?? "MANUAL",
+      reference: payment?.paid_reference ?? null,
       payment_id: "pay-1",
       settlement_id: "set-1",
       book_id: "book-1",
@@ -178,7 +194,7 @@ beforeEach(() => {
       amount: "96000.0000",
       currency: "INR",
       accounting_date: "2026-12-25",
-    },
+    }),
     "payables/list_allocations_for_settlement": page([
       {
         allocation_id: "al-1",
@@ -239,7 +255,9 @@ const pickBill = async () => {
   show(PreparePaymentScreen);
   fireEvent.press(await screen.findByText("Acme Supplies"));
   fireEvent.press(await screen.findByText("VB-1"));
-  await screen.findByText("Main · ****9911");
+  await screen.findByText(
+    mockCurrency === "INR" ? "Main · ****9911" : "Paid by",
+  );
 };
 const isChosen = (title: string) =>
   screen.getByRole("button", { name: new RegExp(`^${title}|${title}`) }).props
@@ -316,15 +334,37 @@ describe("paying it myself", () => {
     await pickBill();
     fireEvent.press(screen.getByText("I’ll pay it myself"));
     expect(isChosen("I’ll pay it myself")).toBe(true);
+    // It goes to no account, and nobody has said how yet.
+    expect(screen.queryByText("Main · ****9911") === null).toBe(true);
+    expect(screen.getByText("Still needed: how it’s paid")).toBeTruthy();
+    expect(button("Prepare payment")).toBeDisabled();
+    fireEvent.press(screen.getByText("Cheque"));
+    expect(screen.getByText("Still needed: cheque number")).toBeTruthy();
+    expect(button("Prepare payment")).toBeDisabled();
+    fireEvent.changeText(screen.getByLabelText("Cheque number"), " 000412 ");
     await waitFor(() => expect(button("Prepare payment")).toBeEnabled());
+    plain();
     await press("Prepare payment");
     await waitFor(() => expect(mockReplace).toHaveBeenCalled());
-    expect(server.sent[0]!.payload.connector).toBe("SANDBOX");
+    expect(server.sent[0]!.payload).toMatchObject({
+      connector: "SANDBOX",
+      paid_by: "CHEQUE",
+      paid_reference: "000412",
+    });
+    expect(server.sent[0]!.payload).not.toHaveProperty("beneficiary_id");
+
+    show(PaymentsScreen);
+    expect(await screen.findByText(/Cheque 000412/)).toBeTruthy();
 
     show(ApprovePaymentScreen, THIS);
-    expect(await screen.findByText("****9911")).toBeTruthy();
-    // No file, so no name in one.
+    expect(await screen.findByText("Pay Acme Supplies")).toBeTruthy();
+    expect(screen.getByText("Cheque")).toBeTruthy();
+    expect(screen.getByText("Cheque number")).toBeTruthy();
+    expect(screen.getByText("000412")).toBeTruthy();
+    // No file, so no account and no name in one.
+    expect(screen.queryByText("Pay to") === null).toBe(true);
     expect(screen.queryByText("Name in the bank file") === null).toBe(true);
+    plain();
     await press("Approve");
     await waitFor(() =>
       expect(mockReplace).toHaveBeenLastCalledWith(
@@ -339,6 +379,8 @@ describe("paying it myself", () => {
 
     show(ReleasePaymentScreen, THIS);
     expect(await screen.findByText(/No money is sent/)).toBeTruthy();
+    // It was given once, and is not asked for again.
+    expect(screen.queryByPlaceholderText("Optional") === null).toBe(true);
     plain();
     await press("Record payment");
     await waitFor(() =>
@@ -354,14 +396,103 @@ describe("paying it myself", () => {
         accounting_date: "2026-12-25",
       },
     });
+    expect(server.sent.at(-1)!.payload).not.toHaveProperty("paid_reference");
 
     show(PaymentSentScreen, THIS);
     expect(await screen.findByText("Payment recorded")).toBeTruthy();
+    expect(screen.getByText("000412")).toBeTruthy();
     plain();
     show(PaymentSettledScreen, THIS);
     expect(await screen.findByText("What it settled")).toBeTruthy();
     expect(await screen.findByText("VB-1")).toBeTruthy();
+    expect(screen.getByText("Cheque")).toBeTruthy();
+    expect(screen.getByText("000412")).toBeTruthy();
     plain();
+  });
+
+  it("takes a reference when it is recorded, if it had none", async () => {
+    await pickBill();
+    fireEvent.press(screen.getByText("I’ll pay it myself"));
+    // A cheque's number is no transfer's reference.
+    fireEvent.press(screen.getByText("Cheque"));
+    fireEvent.changeText(screen.getByLabelText("Cheque number"), "000412");
+    fireEvent.press(screen.getByText("UPI"));
+    expect(screen.getByLabelText("UPI reference").props.value).toBe("");
+    await waitFor(() => expect(button("Prepare payment")).toBeEnabled());
+    await press("Prepare payment");
+    await waitFor(() => expect(mockReplace).toHaveBeenCalled());
+    expect(server.sent[0]!.payload).toMatchObject({
+      paid_by: "UPI",
+      paid_reference: null,
+    });
+    payment!.lifecycle = "APPROVED";
+    show(ReleasePaymentScreen, THIS);
+    const field = await screen.findByLabelText("UPI reference");
+    expect(field.props.maxLength).toBe(64);
+    fireEvent.changeText(field, " 4521 ");
+    await press("Record payment");
+    await waitFor(() =>
+      expect(server.sent.at(-1)!.payload.paid_reference).toBe("4521"),
+    );
+    show(PaymentSettledScreen, THIS);
+    expect(await screen.findByText("UPI reference")).toBeTruthy();
+    expect(screen.getByText("4521")).toBeTruthy();
+  });
+
+  it("refreshes what waits, the bills and the payments made", async () => {
+    const stale = jest.spyOn(QueryClient.prototype, "invalidateQueries");
+    const refreshed = () =>
+      stale.mock.calls.map(([filters]) => JSON.stringify(filters?.queryKey));
+    await pickBill();
+    fireEvent.press(screen.getByText("I’ll pay it myself"));
+    fireEvent.press(screen.getByText("Cash"));
+    await waitFor(() => expect(button("Prepare payment")).toBeEnabled());
+    await press("Prepare payment");
+    await waitFor(() => expect(mockReplace).toHaveBeenCalled());
+    expect(refreshed().join()).toContain('"approvals"]');
+    stale.mockClear();
+    payment!.lifecycle = "APPROVED";
+    show(ReleasePaymentScreen, THIS);
+    await press("Record payment");
+    await waitFor(() => expect(mockReplace).toHaveBeenCalledTimes(2));
+    expect(refreshed()).toContain(JSON.stringify(purchaseKeys.moneyOut("t1")));
+    expect(JSON.stringify(purchaseKeys.payments("t1"))).toContain(
+      JSON.stringify(purchaseKeys.moneyOut("t1")).slice(0, -1),
+    );
+    stale.mockRestore();
+  });
+
+  it("reads a payment again when another reference was given first", async () => {
+    obey({
+      operation: "payments.prepare",
+      key: "k",
+      payload: {
+        connector: "SANDBOX",
+        paid_by: "CASH",
+        value_date: "2026-12-25",
+        targets: [],
+      },
+    });
+    payment!.lifecycle = "APPROVED";
+    show(ReleasePaymentScreen, THIS);
+    fireEvent.changeText(await screen.findByLabelText("Reference"), "V-2");
+    server.answer = () => {
+      payment!.paid_reference = "V-1";
+      return receipt("DENIED", {
+        error_reason: "paid_reference_already_given",
+      });
+    };
+    await press("Record payment");
+    expect(
+      await screen.findByText(HAND_REFUSALS.paid_reference_already_given),
+    ).toBeTruthy();
+    expect(await screen.findByText("V-1")).toBeTruthy();
+    expect(screen.queryByLabelText("Reference") === null).toBe(true);
+    // What is on screen now is what is sent.
+    server.answer = obey;
+    await press("Record payment");
+    await waitFor(() => expect(mockReplace).toHaveBeenCalled());
+    expect(server.sent.at(-1)!.payload).not.toHaveProperty("paid_reference");
   });
 
   it("is the only way in another currency", async () => {
@@ -371,6 +502,130 @@ describe("paying it myself", () => {
       expect(screen.queryByText("Pay with a bank file") === null).toBe(true),
     );
     expect(isChosen("I’ll pay it myself")).toBe(true);
+  });
+});
+
+describe("a vendor with no bank details", () => {
+  const payees = (...items: Record<string, unknown>[]) => {
+    server.reads["commercial/list_beneficiaries"] = {
+      items: items.map((each, at) => ({
+        beneficiary_id: `ben-${at + 1}`,
+        label: `Account ${at + 1}`,
+        currency: "INR",
+        account_display: `****000${at + 1}`,
+        ...each,
+      })),
+    };
+  };
+  const billNames = (beneficiary_id: string | null) => {
+    const bills = server.reads["payables/list_open_items"] as {
+      items: Record<string, unknown>[];
+    };
+    bills.items[0]!.beneficiary_id = beneficiary_id;
+  };
+  const posted = () => {
+    server.reads["payables/get_bill"] = {
+      bill: {
+        bill_id: "b1",
+        header_id: "h1",
+        party_id: "v1",
+        book_id: "book-1",
+        open_item_id: "oi-1",
+        vendor_reference: "VB-1",
+        vendor_invoice_date: "2026-12-01",
+        currency: "INR",
+        declared_total: "96000.0000",
+        lifecycle: "POSTED",
+      },
+      events: [],
+    };
+    server.reads["payables/get_schedule"] = null;
+  };
+  const fromBill = async () => {
+    show(PreparePaymentScreen, { party: "v1", open_item: "oi-1" });
+    await screen.findByText("How it’s paid");
+    await screen.findByText("Paid by");
+  };
+
+  it("is paid from the bill, in cash", async () => {
+    payees();
+    billNames(null);
+    posted();
+    server.reads["payables/get_open_item"] = {
+      open_item_id: "oi-1",
+      document_number: "VB-1",
+      lifecycle: "OPEN",
+      hold_state: "NONE",
+    };
+    show(BillApprovedScreen, { id: "b1" });
+    await press("Pay this bill");
+    expect(mockPush).toHaveBeenLastCalledWith(
+      "/payments/prepare?party=v1&open_item=oi-1",
+    );
+
+    await fromBill();
+    // The whole amount is there, and the reason a file cannot pay it.
+    expect(screen.getByLabelText("Amount for VB-1").props.value).toBe(
+      "96000.0000",
+    );
+    expect(isChosen("I’ll pay it myself")).toBe(true);
+    expect(screen.getByText("No bank details")).toBeTruthy();
+    fireEvent.press(screen.getByText("Pay with a bank file"));
+    expect(isChosen("I’ll pay it myself")).toBe(true);
+    fireEvent.press(screen.getByText("Cash"));
+    await waitFor(() => expect(button("Prepare payment")).toBeEnabled());
+    await press("Prepare payment");
+    await waitFor(() => expect(mockReplace).toHaveBeenCalled());
+    expect(server.sent[0]!.payload).toMatchObject({
+      connector: "SANDBOX",
+      paid_by: "CASH",
+      paid_reference: null,
+      targets: [{ open_item_id: "oi-1", amount: "96000.0000" }],
+    });
+  });
+
+  it("is not offered to pay a bill that is settled or on hold", async () => {
+    posted();
+    for (const item of [
+      { lifecycle: "SETTLED", hold_state: "NONE" },
+      { lifecycle: "OPEN", hold_state: "HELD" },
+    ]) {
+      server.reads["payables/get_open_item"] = item;
+      show(BillApprovedScreen, { id: "b1" });
+      expect(
+        await screen.findByRole("button", { name: "Go to payments" }),
+      ).toBeTruthy();
+      expect(button("Pay this bill")).toBeNull();
+    }
+  });
+
+  it("says up front that an account's number is not stored", async () => {
+    payees({ details_stored: false });
+    await fromBill();
+    expect(screen.getByText("Account number not stored")).toBeTruthy();
+    await press("Add bank details");
+    expect(mockPush).toHaveBeenLastCalledWith("/contacts/v1");
+  });
+
+  it("is paid with a file once the details are added", async () => {
+    payees({ details_stored: false }, { details_stored: true });
+    show(PreparePaymentScreen, { party: "v1", open_item: "oi-1" });
+    // The approver sees this account too.
+    expect(await screen.findByText("Account 2 · ****0002")).toBeTruthy();
+    expect(isChosen("Pay with a bank file")).toBe(true);
+    await waitFor(() => expect(button("Prepare payment")).toBeEnabled());
+    await press("Prepare payment");
+    await waitFor(() =>
+      expect(server.sent[0]?.payload.beneficiary_id).toBe("ben-2"),
+    );
+  });
+
+  it("is never given one of two accounts by guess", async () => {
+    payees({ details_stored: true }, { details_stored: true });
+    billNames(null);
+    await fromBill();
+    expect(screen.getByText("The bill names no account")).toBeTruthy();
+    expect(button("Add bank details")).toBeNull();
   });
 });
 
@@ -471,6 +726,16 @@ describe("the words", () => {
       expect(words).toMatch(/^[A-Z].*\.$/);
     }
     expect(stepRefusal(new Error("Something else"))).toBe("Something else");
+  });
+
+  it("cover every refusal of a payment made by hand", () => {
+    for (const [reason, words] of Object.entries(HAND_REFUSALS)) {
+      expect(stepRefusal(new Error(`command:forbidden:${reason}`))).toBe(words);
+      expect(words).toMatch(/^[A-Z][^_]*\.$/);
+    }
+    for (const each of PAID_BY)
+      expect(methodWords(each)).toMatch(/^(UPI|[A-Z][a-z ]+)$/);
+    expect(methodWords("UPI")).toBe("UPI");
   });
 
   it("never name the server's own", () => {

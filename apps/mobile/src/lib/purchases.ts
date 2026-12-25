@@ -13,6 +13,7 @@ import {
   type ExecutionResult,
   type JsonRecord,
   type JsonValue,
+  type PayeeDetailsStored,
   type SortParams,
 } from "@finops/api-client";
 
@@ -525,7 +526,7 @@ export async function createVendor(
   return out.party_id;
 }
 
-export interface Beneficiary {
+export interface Beneficiary extends PayeeDetailsStored {
   beneficiary_id: string;
   label: string;
   currency: string;

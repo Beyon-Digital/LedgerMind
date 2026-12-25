@@ -37,6 +37,7 @@ import { matchRefusal } from "../../lib/bill-match";
 import { BillMatchCard, useBillMatch } from "./BillMatch";
 import { useIndia, useIssuedCharges } from "../../lib/india-tax";
 import { TaxCharges } from "../money/LineTaxCard";
+import { PayBillButton } from "../paying/PayBillButton";
 import { BillFacts, LIFECYCLE_WORDS } from "./BillFacts";
 import { BillTax } from "./BillTax";
 
@@ -362,14 +363,18 @@ export function BillReviewScreen(): React.JSX.Element {
           </>
         ) : null}
         {bill.lifecycle === "POSTED" ? (
-          <Button
-            onPress={() =>
-              router.push(`/money/bills/${bill.bill_id}/approved` as never)
-            }
-            block
-          >
-            Open the approved bill
-          </Button>
+          <View style={{ gap: 10 }}>
+            <PayBillButton bill={bill} />
+            <Button
+              variant="secondary"
+              onPress={() =>
+                router.push(`/money/bills/${bill.bill_id}/approved` as never)
+              }
+              block
+            >
+              Open the approved bill
+            </Button>
+          </View>
         ) : null}
         {terminal && bill.lifecycle !== "POSTED" ? (
           <NText variant="small" color={colors.textSecondary}>

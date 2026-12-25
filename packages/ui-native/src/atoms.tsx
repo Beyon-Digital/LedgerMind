@@ -671,6 +671,7 @@ export function Segmented<T extends string>({
               variant="label"
               color={selected ? colors.textPrimary : colors.textTertiary}
               numberOfLines={1}
+              style={{ textAlign: "center" }}
             >
               {opt.label}
             </NText>

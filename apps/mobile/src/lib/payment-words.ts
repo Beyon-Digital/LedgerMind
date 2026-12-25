@@ -1,7 +1,13 @@
 //! A payment to a vendor in the person's words, the same as the web's: the two
 //! ways it can be paid, where it stands, who it goes to, and why it was refused.
 
-import { ApiError } from "@finops/api-client";
+import {
+  ApiError,
+  PAID_BY,
+  type HandPaymentRefusal,
+  type PaidBy,
+} from "@finops/api-client";
+import type { IconName } from "@finops/icons";
 
 import { commandErrorText, type ApprovalRow } from "./payments";
 
@@ -16,13 +22,58 @@ export const WIRE_WAY = { file: "LIVE", self: "SANDBOX" } as const;
 export const wayOf = (wire: string | null | undefined): PayWay =>
   wire === WIRE_WAY.file ? "file" : "self";
 
-export const WAY_WORDS: Record<PayWay, { title: string; next: string }> = {
+/** `title` and `next` offer the choice; `fact` tells anybody else of it. */
+export const WAY_WORDS: Record<
+  PayWay,
+  { title: string; next: string; fact: string }
+> = {
   file: {
     title: "Pay with a bank file",
     next: "In a payment run, on the web",
+    fact: "With a bank file",
   },
-  self: { title: "I’ll pay it myself", next: "Then Record payment" },
+  self: {
+    title: "I’ll pay it myself",
+    next: "Then Record payment",
+    fact: "By hand",
+  },
 };
+
+/** How a payment made by hand is paid, and what its reference is called. */
+export const PAID_BY_WORDS: Record<
+  PaidBy,
+  { label: string; icon: IconName; reference: string }
+> = {
+  CASH: { label: "Cash", icon: "money", reference: "Reference" },
+  CHEQUE: { label: "Cheque", icon: "document", reference: "Cheque number" },
+  BANK_TRANSFER: {
+    label: "Bank transfer",
+    icon: "bank",
+    reference: "Bank reference",
+  },
+  UPI: { label: "UPI", icon: "send", reference: "UPI reference" },
+  OTHER: { label: "Other", icon: "more", reference: "Reference" },
+};
+
+/** The most characters a reference may have. */
+export const MAX_REFERENCE = 64;
+
+const paidByOf = (code: unknown): PaidBy | null =>
+  PAID_BY.find((each) => each === code) ?? null;
+
+/** What a reference is called for the way it was paid. */
+export const referenceLabel = (code: string | null | undefined): string =>
+  PAID_BY_WORDS[paidByOf(code) ?? "OTHER"].reference;
+
+/** How a payment is paid, for anybody reading it: "Cheque", "With a bank file". */
+export function paidHow(payment: {
+  connector: string;
+  paid_by?: string | null;
+}): string {
+  const way = wayOf(payment.connector);
+  const by = way === "self" ? paidByOf(payment.paid_by) : null;
+  return by ? PAID_BY_WORDS[by].label : WAY_WORDS[way].fact;
+}
 
 export function stateWords(
   lifecycle: string | null | undefined,
@@ -60,6 +111,9 @@ export interface PayeeShown {
   /** The name the bank file will state; only a file states one. */
   name: string | null;
   differs: boolean;
+  /** By hand: how it is paid, and the person's own reference. */
+  paidBy: PaidBy | null;
+  reference: string | null;
 }
 
 const text = (value: unknown): string | null =>
@@ -74,18 +128,47 @@ export function payeeShown(
     account: text(preview.payee_account),
     name: text(preview.payee_name),
     differs: preview.payee_name_differs === true,
+    paidBy: paidByOf(preview.paid_by),
+    reference: text(preview.paid_reference),
   };
 }
 
 /** Whether a person has been shown all they approve. The server refuses a file
- * payment whose name nobody was shown. */
+ * payment whose name nobody was shown; one made by hand goes to no account we
+ * know, only to a vendor. */
 export const payeeKnown = (payee: PayeeShown, way: PayWay): boolean =>
-  payee.account !== null && (way === "self" || payee.name !== null);
+  way === "self"
+    ? payee.vendor !== null
+    : payee.account !== null && payee.name !== null;
+
+/** "Cheque 000412", for a row; nothing for a bank file. */
+export const byHand = ({ paidBy, reference }: PayeeShown): string | null =>
+  paidBy
+    ? [PAID_BY_WORDS[paidBy].label, reference].filter(Boolean).join(" ")
+    : null;
 
 export const paidTo = (vendor: string | null | undefined): string =>
   vendor ? `Pay ${vendor}` : "Payment";
 
+/** Every refusal of a payment made by hand: a new one does not compile until it
+ * has words. */
+export const HAND_REFUSALS: Record<HandPaymentRefusal, string> = {
+  paid_by_required:
+    "Choose how it’s paid: cash, cheque, bank transfer, UPI or other.",
+  cheque_number_required: "Enter the cheque number.",
+  paid_reference_invalid: `Use up to ${MAX_REFERENCE} characters for the reference, on one line.`,
+  paid_reference_already_given:
+    "This payment already has another reference. Open it again.",
+  paid_by_is_for_hand_payments:
+    "A bank file pays this, so it takes no cheque number or reference. Open it again.",
+  beneficiary_required:
+    "A bank file needs the vendor’s bank account. Add it, or pay it yourself.",
+};
+
 const REFUSALS: ReadonlyArray<readonly [RegExp, string]> = [
+  ...Object.entries(HAND_REFUSALS).map(
+    ([code, words]) => [new RegExp(code), words] as const,
+  ),
   [
     /self_approval/,
     "You prepared this payment, so somebody else has to approve it.",
@@ -145,15 +228,18 @@ export function stepRefusal(error: unknown): string {
   );
 }
 
-/** How a payment got into the books. */
+/** How a payment not made by hand here got into the books. */
 const METHODS: Record<string, string> = {
   [WIRE_WAY.self]: "Recorded by hand",
   MANUAL: "Recorded by hand",
   BANK_IMPORT: "From a bank statement",
 };
 
-export const methodWords = (method: string | null): string | null =>
-  method ? (METHODS[method] ?? titled(method)) : null;
+export function methodWords(method: string | null | undefined): string | null {
+  if (!method) return null;
+  const by = paidByOf(method);
+  return by ? PAID_BY_WORDS[by].label : (METHODS[method] ?? titled(method));
+}
 
 const titled = (code: string) => {
   const plain = code.replace(/_/g, " ").toLowerCase();
@@ -161,7 +247,9 @@ const titled = (code: string) => {
 };
 
 /** A reference somebody gave; one the server made of an id says nothing. */
-export const givenReference = (reference: string | null): string | null =>
+export const givenReference = (
+  reference: string | null | undefined,
+): string | null =>
   reference && !/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-/i.test(reference)
     ? reference
     : null;

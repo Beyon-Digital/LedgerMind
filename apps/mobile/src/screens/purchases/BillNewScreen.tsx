@@ -751,7 +751,10 @@ export function BillNewScreen(): React.JSX.Element {
                     .map((p) => ({
                       value: p.beneficiary_id,
                       label: p.label,
-                      subtitle: p.account_display,
+                      subtitle:
+                        p.details_stored === false
+                          ? `${p.account_display} · Account number not stored`
+                          : p.account_display,
                     }))}
                   onChange={setPayeeId}
                 />
