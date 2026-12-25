@@ -713,6 +713,70 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["payment:record"], false, &[]),
     ),
     (
+        "payroll.employee.enroll",
+        p(&["payroll:manage"], false, &["PAYROLL_EMPLOYEES"]),
+    ),
+    (
+        "payroll.employee.revise",
+        p(&["payroll:manage"], false, &["PAYROLL_EMPLOYEES"]),
+    ),
+    (
+        "payroll.pay_run.create",
+        p(&["payroll:prepare"], false, &["PAYMENT_RUN"]),
+    ),
+    (
+        "payroll.register.accept",
+        p(&["payroll:prepare"], false, &["PAYROLL_RUN"]),
+    ),
+    (
+        "payroll.register.discard",
+        p(&["payroll:prepare"], false, &["PAYROLL_REGISTER"]),
+    ),
+    (
+        "payroll.register.map",
+        p(&["payroll:prepare"], false, &["PAYROLL_REGISTER"]),
+    ),
+    (
+        "payroll.register.read",
+        p(&["payroll:prepare"], false, &["PAYROLL_REGISTER"]),
+    ),
+    (
+        "payroll.run.decide",
+        p(&["payroll:approve"], false, &["PAYROLL_RUN"]),
+    ),
+    (
+        "payroll.run.discard",
+        p(&["payroll:prepare"], false, &["PAYROLL_RUN"]),
+    ),
+    (
+        "payroll.run.post",
+        p(&["payroll:approve"], false, &["PAYROLL_RUN"]),
+    ),
+    (
+        "payroll.run.reverse",
+        p(&["payroll:approve"], false, &["PAYROLL_RUN"]),
+    ),
+    (
+        "payroll.run.submit",
+        p(&["payroll:prepare"], false, &["PAYROLL_RUN"]),
+    ),
+    (
+        "payroll.run.withdraw",
+        p(&["payroll:prepare"], false, &["PAYROLL_RUN"]),
+    ),
+    (
+        "payroll.salary.record_payment",
+        p(&["payment:record"], false, &["SALARY_PAYMENT"]),
+    ),
+    (
+        "payroll.salary.reverse_payment",
+        p(&["payment:record"], false, &["SALARY_PAYMENT"]),
+    ),
+    (
+        "payroll.settings.save",
+        p(&["payroll:manage"], false, &["PAYROLL_SETTINGS"]),
+    ),
+    (
         "procurement.budget.close",
         p(&["policy:manage"], false, &[]),
     ),

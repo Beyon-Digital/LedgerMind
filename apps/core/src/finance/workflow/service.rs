@@ -475,6 +475,24 @@ pub async fn request_approval(
     .await
 }
 
+/// Operations whose own command decides their approval, together with the record
+/// it is about: payroll keeps who may see it, and why it was sent back, to itself
+/// (spec payroll-india, requirement 5.2).
+const DECIDED_ELSEWHERE: &[&str] = &[crate::finance::payroll::runs::OP_POST];
+
+async fn refuse_decided_elsewhere(
+    tx: &DatabaseTransaction,
+    approval_id: &Uuid,
+) -> Result<(), CommandError> {
+    let elsewhere = approval::get(tx, approval_id)
+        .await?
+        .is_some_and(|a| DECIDED_ELSEWHERE.contains(&a.operation.as_str()));
+    if elsewhere {
+        return Err(CommandError::forbidden("approval_decided_elsewhere"));
+    }
+    Ok(())
+}
+
 /// `workflow.approval.decide` — append an APPROVE/REJECT step under the
 /// row lock; terminal transitions resolve the approver WorkItem in the
 /// same UoW. A decide-on-expired request marks EXPIRED and records a
@@ -506,6 +524,7 @@ pub async fn decide_approval(
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
+            refuse_decided_elsewhere(tx, &approval_id).await?;
             let outcome = approval::decide(
                 tx,
                 &inv.context,
@@ -617,6 +636,7 @@ pub async fn decide_approval_by_policy(
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
+            refuse_decided_elsewhere(tx, &approval_id).await?;
             let decision = policy::get_decision(tx, &decision_id)
                 .await
                 .map_err(CommandError::from)?

@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::api::v2::wire::ApiErr;
-use crate::api::v2::{activity, autonomy, inbox, needs_you, ops, specs, suite, tax, wire};
+use crate::api::v2::{activity, autonomy, inbox, needs_you, ops, payroll, specs, suite, tax, wire};
 use crate::errors::AuthError;
 use crate::finance::authorization;
 use crate::finance::commands::{authority, uow};
@@ -37,6 +37,10 @@ fn also_needs(op: &str) -> &'static [&'static str] {
     use crate::tax::returns::settle;
     if op == settle::SETTLE_OPERATION || op == settle::REVERSE_OPERATION {
         &["entity:manage"]
+    } else if op.starts_with("payroll.salary.") {
+        &["payroll:read"]
+    } else if op == crate::finance::payroll::pay::OP_CREATE_RUN {
+        &["payment:prepare"]
     } else {
         &[]
     }
@@ -114,6 +118,7 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
     let mut operations: Vec<Value> = ops::OPS
         .iter()
         .chain(tax::OPS.iter())
+        .chain(payroll::OPS.iter())
         .chain(activity::OPS.iter())
         .chain(needs_you::OPS.iter())
         .chain(autonomy::OPS.iter())
@@ -130,6 +135,7 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
     let reads: Vec<Value> = ops::READS
         .iter()
         .chain(tax::READS.iter())
+        .chain(payroll::READS.iter())
         .chain(activity::READS.iter())
         .chain(needs_you::READS.iter())
         .chain(autonomy::READS.iter())

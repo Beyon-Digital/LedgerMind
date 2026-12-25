@@ -8,7 +8,9 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use super::files::{Format, Method};
-use crate::finance::banking::rowutil::{opt_str, req_i32, req_i64, req_str, req_uuid, stmt};
+use crate::finance::banking::rowutil::{
+    opt_str, opt_uuid, req_i32, req_i64, req_str, req_uuid, stmt,
+};
 use crate::finance::banking::BankingError;
 use crate::finance::commands::error::CommandError;
 use crate::render::format_money;
@@ -100,7 +102,7 @@ SELECT r.run_id::text AS run_id, r.status, r.format, r.pay_date::text AS pay_dat
          WHERE l.run_id = r.run_id AND l.state = 'RETURNED') AS returned_count
 FROM payment_runs r
 JOIN bank_accounts b ON b.bank_account_id = r.bank_account_id
-WHERE r.entity_id = $1::uuid
+WHERE r.entity_id = $1::uuid AND r.purpose = 'BILLS'
   AND ($2::text IS NULL OR r.status = $2::text)
   AND ($3::text IS NULL OR r.run_id = $3::uuid)
 ORDER BY r.created_at DESC, r.run_id
@@ -128,7 +130,7 @@ JOIN payment_runs r ON r.run_id = l.run_id
 JOIN payment_intents i ON i.intent_id = l.intent_id
 JOIN bank_accounts b ON b.bank_account_id = r.bank_account_id
 JOIN parties p ON p.party_id = l.party_id
-WHERE l.entity_id = $1::uuid AND l.state = 'IN_FILE'
+WHERE l.entity_id = $1::uuid AND l.state = 'IN_FILE' AND r.purpose = 'BILLS'
   AND ($2::text IS NULL OR r.bank_account_id = $2::uuid)
   AND ($3::text IS NULL OR (r.pay_date, l.line_id) > ($3::date, $4::uuid))
 ORDER BY r.pay_date, l.line_id
@@ -166,6 +168,8 @@ pub struct Run {
     pub pay_date: NaiveDate,
     pub format: Format,
     pub status: String,
+    /// It pays employees, not bills.
+    pub salary: bool,
     pub line_count: i32,
     pub control_total: Decimal,
     pub payer_name: Option<String>,
@@ -182,7 +186,12 @@ pub struct Run {
 pub struct Line {
     pub line_id: Uuid,
     pub run_id: Uuid,
-    pub intent_id: Uuid,
+    /// The approved payment it makes; `None` for a salary.
+    pub intent_id: Option<Uuid>,
+    /// The employee it pays, and with which bank details.
+    pub employee_id: Option<Uuid>,
+    pub beneficiary_id: Option<Uuid>,
+    pub beneficiary_revision: Option<i64>,
     pub party_id: Uuid,
     pub amount: Decimal,
     pub method: Method,
@@ -208,7 +217,7 @@ fn id(row: &QueryResult, column: &str) -> Result<Uuid, CommandError> {
 const RUN_COLUMNS: &str = "run_id::text, book_id::text, bank_account_id::text, currency, \
      pay_date::text, format, status, line_count::text, control_total::text, payer_name, \
      payer_secret_ref, writer_version, message_id, file_created_at, file_name, \
-     file_sha256::text, row_version::text";
+     file_sha256::text, row_version::text, purpose";
 
 /// A run of this workspace; `lock` takes its row lock.
 pub async fn run(
@@ -239,6 +248,7 @@ pub async fn run(
             .map_err(|_| bad("pay_date"))?,
         format: Format::parse(&req_str(&row, "format")?).ok_or_else(|| bad("format"))?,
         status: req_str(&row, "status")?,
+        salary: req_str(&row, "purpose")? == "SALARY",
         line_count: req_i32(&row, "line_count")?,
         control_total: decimal(&row, "control_total")?,
         payer_name: opt_str(&row, "payer_name")?,
@@ -257,13 +267,18 @@ pub async fn run(
 }
 
 const LINE_COLUMNS: &str = "line_id::text, run_id::text, intent_id::text, party_id::text, \
-     amount::text, method, payment_reference, state, payee_name, payee_secret_ref, remittance";
+     employee_id::text, beneficiary_id::text, beneficiary_revision, amount::text, method, payment_reference, state, payee_name, payee_secret_ref, remittance";
 
 fn line_of(row: &QueryResult) -> Result<Line, CommandError> {
     Ok(Line {
         line_id: id(row, "line_id")?,
         run_id: id(row, "run_id")?,
-        intent_id: id(row, "intent_id")?,
+        intent_id: opt_uuid(opt_str(row, "intent_id")?, "intent_id")?,
+        employee_id: opt_uuid(opt_str(row, "employee_id")?, "employee_id")?,
+        beneficiary_id: opt_uuid(opt_str(row, "beneficiary_id")?, "beneficiary_id")?,
+        beneficiary_revision: row
+            .try_get("", "beneficiary_revision")
+            .map_err(CommandError::storage)?,
         party_id: id(row, "party_id")?,
         amount: decimal(row, "amount")?,
         method: Method::parse(&req_str(row, "method")?).ok_or_else(|| bad("method"))?,
@@ -284,7 +299,7 @@ pub async fn lines_in(
     tx.query_all(stmt(
         &format!(
             "SELECT {LINE_COLUMNS} FROM payment_run_lines WHERE run_id = $1::uuid \
-               AND state = ANY(string_to_array($2, ',')) ORDER BY intent_id"
+               AND state = ANY(string_to_array($2, ',')) ORDER BY intent_id, line_id"
         ),
         vec![run_id.to_string().into(), states.join(",").into()],
     ))

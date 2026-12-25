@@ -12,6 +12,7 @@ pub mod inbox;
 pub mod meta;
 pub mod needs_you;
 mod ops;
+pub mod payroll;
 mod public_documents;
 #[cfg(test)]
 mod reach_coverage;
@@ -36,6 +37,7 @@ pub fn v2_router() -> Router<AppState> {
         .merge(readmodels::router())
         .merge(extraction::router())
         .merge(tax::router())
+        .merge(payroll::router())
         .merge(activity::router())
         .merge(needs_you::router())
         .merge(autonomy::router())

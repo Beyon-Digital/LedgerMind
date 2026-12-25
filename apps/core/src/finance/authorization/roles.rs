@@ -37,6 +37,11 @@ pub mod capability {
     pub const POLICY_MANAGE: &str = "policy:manage";
     pub const REPORT_EXPORT: &str = "report:export";
     pub const AUDIT_READ: &str = "audit:read";
+    /// What people are paid (spec payroll-india, requirement 14).
+    pub const PAYROLL_READ: &str = "payroll:read";
+    pub const PAYROLL_PREPARE: &str = "payroll:prepare";
+    pub const PAYROLL_APPROVE: &str = "payroll:approve";
+    pub const PAYROLL_MANAGE: &str = "payroll:manage";
 }
 
 use capability::*;
@@ -70,6 +75,10 @@ pub const ALL_CAPABILITIES: &[&str] = &[
     POLICY_MANAGE,
     REPORT_EXPORT,
     AUDIT_READ,
+    PAYROLL_READ,
+    PAYROLL_PREPARE,
+    PAYROLL_APPROVE,
+    PAYROLL_MANAGE,
 ];
 
 const FINANCE_MANAGER_CAPABILITIES: &[&str] = &[
@@ -144,12 +153,18 @@ fn role_capabilities(role: &str) -> &'static [&'static str] {
 /// nothing loses visibility too.
 fn required_scopes(capability: &str) -> &'static [&'static str] {
     match capability {
-        ORGANIZATION_MANAGE | ENTITY_MANAGE | POLICY_MANAGE => &["workspace:write"],
-        PARTY_READ | EVIDENCE_READ | REPORT_EXPORT | AUDIT_READ => &["ledger:read"],
+        ORGANIZATION_MANAGE | ENTITY_MANAGE | POLICY_MANAGE | PAYROLL_MANAGE => {
+            &["workspace:write"]
+        }
+        PARTY_READ | EVIDENCE_READ | REPORT_EXPORT | AUDIT_READ | PAYROLL_READ => &["ledger:read"],
         PARTY_WRITE | INVOICE_DRAFT | BILL_DRAFT | PAYMENT_RECORD | PAYMENT_PREPARE
         | BANK_IMPORT | BANK_MATCH | JOURNAL_POST | JOURNAL_ADJUST | BILL_POST
-        | PAYMENT_RELEASE | PAYMENT_RECONCILE | PERIOD_CLOSE | PERIOD_REOPEN => &["ledger:write"],
-        INVOICE_ISSUE | INVOICE_CORRECT | BILL_APPROVE | PAYMENT_APPROVE => &["invoice:approve"],
+        | PAYMENT_RELEASE | PAYMENT_RECONCILE | PERIOD_CLOSE | PERIOD_REOPEN | PAYROLL_PREPARE => {
+            &["ledger:write"]
+        }
+        INVOICE_ISSUE | INVOICE_CORRECT | BILL_APPROVE | PAYMENT_APPROVE | PAYROLL_APPROVE => {
+            &["invoice:approve"]
+        }
         EVIDENCE_MANAGE => &["media:write"],
         _ => &[],
     }
@@ -184,7 +199,7 @@ pub const BASE_OF_CHOSEN: &str = "DATA_ENTRY";
 pub const OWNER_ONLY: &[&str] = &[ORGANIZATION_MANAGE];
 
 /// Capabilities no API key may hold: managing the workspace, approving, and
-/// releasing money need a person.
+/// releasing money need a person, and what people are paid is for people only.
 pub const NEVER_FOR_KEYS: &[&str] = &[
     ORGANIZATION_MANAGE,
     ENTITY_MANAGE,
@@ -192,6 +207,10 @@ pub const NEVER_FOR_KEYS: &[&str] = &[
     BILL_APPROVE,
     PAYMENT_APPROVE,
     PAYMENT_RELEASE,
+    PAYROLL_READ,
+    PAYROLL_PREPARE,
+    PAYROLL_APPROVE,
+    PAYROLL_MANAGE,
 ];
 
 /// Scopes a custom role may add by name. Tax work and Copilot are gated by

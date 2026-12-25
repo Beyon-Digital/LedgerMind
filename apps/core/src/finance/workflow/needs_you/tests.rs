@@ -655,6 +655,11 @@ fn each_kind_of_approval_is_decided_where_its_record_lives() {
             (Some("payment_intents"), Some("pi-1")),
             "payment_approval",
         ),
+        (
+            "payroll.run.post",
+            (Some("payroll_runs"), Some("run-1")),
+            "payroll_run",
+        ),
         ("expenses.claim.approve", (None, None), "expense_claims"),
         ("procurement.order.approve", (None, None), "procurement"),
     ] {

@@ -40,6 +40,11 @@ pub const RULES: &[Rule] = &[
         capabilities: &[PARTY_WRITE, PAYMENT_RELEASE],
         reason: "Can change a vendor's bank details and release a payment to that vendor, so money could be sent to another account.",
     },
+    Rule {
+        code: "prepare_and_approve_payroll",
+        capabilities: &[PAYROLL_PREPARE, PAYROLL_APPROVE],
+        reason: "Can prepare a month's payroll and approve it, so no second person checks who is paid or how much.",
+    },
 ];
 
 /// The rules these capabilities break.

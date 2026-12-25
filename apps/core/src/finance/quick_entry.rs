@@ -941,6 +941,13 @@ async fn categorize(
                 "confirm the exported payment with it, or say it is a separate payment",
             ));
         }
+        if confirm::salary_expected(tx, entity_id, &line).await? {
+            return Err(CommandError::new(
+                "FORBIDDEN",
+                "confirms_salary_payment",
+                "record the salary payment in payroll first, or say it is a separate payment",
+            ));
+        }
     }
 
     let account_id = spec

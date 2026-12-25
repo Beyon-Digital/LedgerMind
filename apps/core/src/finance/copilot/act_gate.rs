@@ -215,6 +215,11 @@ pub const EXCLUDED_IN_WORDS: &[Excluded] = &[
         reason: "bank account numbers are entered by a person",
         in_words: "Enter or change your own bank account numbers",
     },
+    Excluded {
+        covers: Covers::Prefix("payroll."),
+        reason: "what people are paid is kept from the assistant",
+        in_words: "See or change anything in payroll",
+    },
 ];
 
 /// Operations an AI-originated call may never perform, whatever any policy set

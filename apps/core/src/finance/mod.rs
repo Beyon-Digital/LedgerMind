@@ -27,6 +27,7 @@ pub mod jobs;
 pub mod migration;
 pub mod payables;
 pub mod payment_runs;
+pub mod payroll;
 pub mod posting;
 pub mod procurement;
 pub mod projects;
