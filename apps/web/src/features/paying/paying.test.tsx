@@ -9,12 +9,12 @@ import { resetClientEnvironment } from "@finops/api-client";
 
 import { clearWorkspace } from "../../lib/active-workspace";
 import { data, done, json, mount, page, serve, type Call } from "../lists/testTransport";
-import { ApprovePaymentPage } from "./ApprovePage";
-import { PaymentsPage } from "./PaymentsPage";
-import { PreparePaymentPage } from "./PreparePage";
-import { ReleasePaymentPage } from "./ReleasePage";
-import { PaymentSentPage } from "./SentPage";
-import { PaymentSettledPage } from "./SettledPage";
+import { ApprovePaymentPage } from "../payments/ApprovePage";
+import { PaymentsPage } from "../payments/PaymentsPage";
+import { PreparePaymentPage } from "../payments/PreparePage";
+import { ReleasePaymentPage } from "../payments/ReleasePage";
+import { PaymentSentPage } from "../payments/SentPage";
+import { PaymentSettledPage } from "../payments/SettledPage";
 
 const id = (n: number) => `${String(n).repeat(8)}-1111-4111-8111-111111111111`;
 const INTENT = id(1);

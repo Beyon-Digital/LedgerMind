@@ -16,7 +16,7 @@ import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { Card, ErrorState } from "../common/States";
 import { PaymentApprovalQueue, usePaymentApprovals } from "./ApprovePage";
-import { paidTo, useVendorNames } from "./names";
+import { paidTo, useVendorNames } from "../paying/names";
 import {
   getPaymentIntent,
   intentStage,

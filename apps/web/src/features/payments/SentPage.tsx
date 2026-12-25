@@ -14,7 +14,7 @@ import { navigate } from "../../lib/router";
 import { workspaceKeys } from "../../lib/query";
 import { CompletionSkeleton } from "../common/CompletionSkeleton";
 import { Card, ErrorState } from "../common/States";
-import { billName, useBankAccountWords, useBillNumbers, useVendorNames } from "./names";
+import { billName, useBankAccountWords, useBillNumbers, useVendorNames } from "../paying/names";
 import { getPaymentIntent, intentStage, lifecycleLabel, parseTargets } from "./paymentsLib";
 import { formatAmount } from "@finops/api-client";
 

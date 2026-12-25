@@ -36,7 +36,7 @@ import {
   useBillNumbers,
   useIntents,
   useVendorNames,
-} from "./names";
+} from "../paying/names";
 import {
   approvePayload,
   commandErrorText,

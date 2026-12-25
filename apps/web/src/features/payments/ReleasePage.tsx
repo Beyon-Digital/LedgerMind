@@ -27,7 +27,7 @@ import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { Card, ErrorState } from "../common/States";
 import { DecisionKv, DecisionScaffold } from "../common/DecisionScaffold";
-import { paidTo, useBankAccountWords, useBillNumbers, useVendorNames } from "./names";
+import { paidTo, useBankAccountWords, useBillNumbers, useVendorNames } from "../paying/names";
 import {
   commandErrorText,
   getPaymentIntent,

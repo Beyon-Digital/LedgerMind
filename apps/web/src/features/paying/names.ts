@@ -6,7 +6,7 @@ import { useQueries, useQuery } from "@tanstack/react-query";
 
 import { workspaceKeys, stale } from "../../lib/query";
 import { getParty, listBeneficiaries, suiteKeys } from "../suite/api";
-import { getOpenItem, getPaymentIntent, type PaymentIntent } from "./paymentsLib";
+import { getOpenItem, getPaymentIntent, type PaymentIntent } from "../payments/paymentsLib";
 
 const known = (ids: ReadonlyArray<string | null | undefined>): string[] => [
   ...new Set(ids.filter((id): id is string => !!id)),
