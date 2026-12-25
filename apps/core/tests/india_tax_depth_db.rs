@@ -136,6 +136,7 @@ macro_rules! db_case {
 db_case!(p5_classification_history_covers_both_writers);
 db_case!(classification_refuses_what_it_cannot_stand_behind);
 db_case!(unclassified_items_and_history_read_back);
+db_case!(p6_ai_classification_never_runs_on_its_own);
 db_case!(tax_that_is_not_a_credit_becomes_cost);
 db_case!(an_older_pack_decides_no_input_credit);
 db_case!(p20_gst_facts_are_frozen);
@@ -148,6 +149,7 @@ db_case!(a_party_withholding_profile_is_kept_by_revision);
 db_case!(p15_bill_withholding_keeps_the_ledgers_equal);
 db_case!(p16_replay_withholds_once);
 db_case!(thresholds_catch_up_and_certificates);
+db_case!(an_assistant_names_a_bills_section);
 db_case!(p17_customer_tds_on_receipts_balances);
 db_case!(p18_no_base_is_withheld_twice);
 db_case!(an_advances_tax_moves_to_the_bill);

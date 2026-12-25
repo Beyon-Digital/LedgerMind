@@ -308,3 +308,12 @@ Nothing in this entry has been compiled or run: Rust runs on GitHub CI only. The
 ### 2026-12-25: a cancelled document is not exported, written, awaiting CI
 
 - A voided document was already refused, with the code of a draft. It now has its own, `cancelled`, and says to cancel an uploaded file on the portal too. The e-way bill answers the same.
+
+### 2026-12-25: slice 3 and 9.6, what the assistant may propose, written, awaiting CI
+
+- **`items.classify`** (`reach/tools/classify.rs`) runs `commercial.catalog.classify`, always held for a person. The person reads the item, the old and new codes with their descriptions, the category, the tax a sale would carry today, the confidence and the reason. The item's version is read by the tool and bound to the approval. A code of the wrong kind, a category no active GST registration can use and a change that changes nothing are refused in words.
+- **Granted to the general chat profile only** (deviation from 3.2, which names the receivables and payables desks). Both desks' capability ceilings lack `party:write`, which the command needs, and desks also run without a person present. Widening them is the owner's decision.
+- **`undo`** is a sentence, not "classify the item again": the registry refuses a tool whose undo is its own command.
+- **3.3** needs no new tool: the generated read `tax.hsn-search` is already offered.
+- **9.6**: `ap.draft_bill` takes `withholding_section`, a name only, checked against the sections in force when it is staged, with the policy fact `withholding_chosen`.
+- **Tests**: Property 6 (database: six policy sets, held, refused and approved), Property 25 (`api/v2/reach_coverage.rs`), Property 10 extended to the section, a database case for the section, the tool's own unit tests, and one eval case for bad arguments. The eval workspace has no GST registration, so the held, approved and denied evals of 3.6 are Property 6 instead of eval cases.

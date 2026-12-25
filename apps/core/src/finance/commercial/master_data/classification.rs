@@ -27,7 +27,7 @@ use crate::tax::hsn;
 use crate::tax::registrations::{RegistrationSelector, Resolver};
 
 /// The longest rationale kept with a model's proposal.
-const RATIONALE_MAX_CHARS: usize = 500;
+pub const RATIONALE_MAX_CHARS: usize = 500;
 /// The most fractional digits a confidence may have.
 const CONFIDENCE_SCALE: u32 = 4;
 

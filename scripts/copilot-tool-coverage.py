@@ -48,6 +48,7 @@ COVERED = {
     "payments.unapplied.apply": "payments.apply_to_open_items",
     "commercial.party.update": "party.update_details",
     "commercial.catalog.upsert": "catalog.update_item",
+    "commercial.catalog.classify": "items.classify",
     "payments.payment.record": "sme.preview_record_payment",
     "payments.receipt.record": "sme.preview_record_receipt",
     "recon.match.confirm": "sme.preview_confirm_match",

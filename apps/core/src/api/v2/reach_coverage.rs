@@ -109,6 +109,7 @@ fn only_the_reviewed_commands_are_offered() {
         "agent.memory.record",
         "banking.account.open",
         "banking.line.categorize",
+        "commercial.catalog.classify",
         "commercial.catalog.upsert",
         "commercial.document.issue",
         "commercial.party.update",
@@ -561,6 +562,14 @@ fn offered_services_never_spawn_tasks() {
             "commercial.catalog.upsert",
             include_str!("../../finance/commercial/master_data/catalog.rs"),
         ),
+        (
+            "commercial.catalog.classify",
+            include_str!("../../finance/commercial/master_data/service.rs"),
+        ),
+        (
+            "commercial.catalog.classify",
+            include_str!("../../finance/commercial/master_data/classification.rs"),
+        ),
     ];
     for r in DECISIONS.iter().filter(|r| r.decision == Decision::Offer) {
         // One op may name several source files (a service and the module it calls).
@@ -582,6 +591,60 @@ fn offered_services_never_spawn_tasks() {
                     r.op
                 );
             }
+        }
+    }
+}
+
+/// The commands India tax depth adds (`.kiro/specs/india-tax-depth/`).
+const PHASE_5D_COMMANDS: &[&str] = &[
+    "commercial.catalog.classify",
+    "commercial.uom.set_gst_uqc",
+    "tax.registration.save_details",
+    "tax.registration.set_scheme",
+    "tax.withholding.party_profile.save",
+];
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
+
+    /// Property 25: Reach coverage and governance. Every command this spec adds
+    /// has exactly one decision row; the configuration ones are `Exclude` and no
+    /// tool runs them; classifying is reachable only through `items.classify`,
+    /// only from an Act run of a profile with the `items` group, and always
+    /// needs a person; and no registered copilot tool, which REST and MCP can
+    /// call, names one of them.
+    /// Validates: Requirements 3.5, 14.1, 14.2, 14.3.
+    #[test]
+    fn p25_every_new_command_is_decided_once_and_governed(
+        op in proptest::sample::select(PHASE_5D_COMMANDS.to_vec()),
+        grant in proptest::sample::select(
+            crate::finance::copilot::reach::grants::GRANTS.to_vec()
+        ),
+        act in proptest::bool::ANY,
+    ) {
+        use crate::copilot::conversations::types::RunMode;
+        use crate::finance::copilot::reach::gate::{check, ReachBinding};
+        use crate::finance::copilot::reach::registry::{all_tools, review_for_op};
+        use crate::finance::copilot::reach::tool::Review;
+
+        let rows: Vec<_> = DECISIONS.iter().filter(|r| r.op == op).collect();
+        proptest::prop_assert_eq!(rows.len(), 1, "{} has {} rows", op, rows.len());
+        let tools: Vec<_> = all_tools().iter().filter(|t| t.op() == op).collect();
+        if op == "commercial.catalog.classify" {
+            proptest::prop_assert_eq!(rows[0].decision, Decision::Offer);
+            proptest::prop_assert_eq!(tools.len(), 1);
+            proptest::prop_assert_eq!(tools[0].name(), "items.classify");
+            proptest::prop_assert_eq!(review_for_op(op), Review::Always);
+            let mode = if act { RunMode::Act } else { RunMode::Ask };
+            let offered = ReachBinding::from_run(Some(grant.profile_id), mode)
+                .is_some_and(|b| check(&b, *tools[0]).is_ok());
+            proptest::prop_assert_eq!(offered, act && grant.groups.contains(&"items"));
+        } else {
+            proptest::prop_assert_eq!(rows[0].decision, Decision::Exclude);
+            proptest::prop_assert!(tools.is_empty(), "a tool runs {}", op);
+        }
+        for spec in crate::copilot::tools::tool_specs() {
+            proptest::prop_assert!(spec.name != op && spec.name != "items.classify");
         }
     }
 }
