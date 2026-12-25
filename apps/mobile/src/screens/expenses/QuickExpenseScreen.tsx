@@ -33,6 +33,8 @@ import { MEMO_MAX, recordExpense, type ExpenseInput } from "../../lib/standard";
 import { useBankSummaries } from "../../lib/standard-hooks";
 import { useActiveTenant } from "../../lib/ui-hooks";
 import { RefusalNotice } from "../banking/RefusalNotice";
+import { useGstRegistered } from "../../lib/india-tax";
+import { handBill } from "../../lib/purchases";
 
 const AMOUNT = /^\d{1,24}(\.\d{1,4})?$/;
 
@@ -122,6 +124,17 @@ export function QuickExpenseScreen(): React.JSX.Element {
     !!date &&
     !!bank &&
     !!account;
+
+  const gst = useGstRegistered();
+  const asBill = () => {
+    handBill({
+      vendorId,
+      date,
+      accountId,
+      memo: memo.trim(),
+    });
+    router.push("/purchases/bills/new" as never);
+  };
 
   const phone = useDeviceDrafts("expense");
   const typed: ExpenseDraft = {
@@ -284,6 +297,18 @@ export function QuickExpenseScreen(): React.JSX.Element {
           onChangeText={setMemo}
         />
       </FormField>
+      {gst ? (
+        <Notice
+          tone="neutral"
+          action={
+            <Button variant="ghost" size="sm" onPress={asBill}>
+              Enter as a bill
+            </Button>
+          }
+        >
+          GST not claimed: posted to cost. An expense has no tax lines.
+        </Notice>
+      ) : null}
       <Button
         variant="secondary"
         icon="upload"

@@ -1,7 +1,9 @@
 import { Illustration } from "./illustration";
 import type { IllustrationName } from "@finops/icons";
-import React from "react";
+import React, { useEffect } from "react";
 import {
+  AccessibilityInfo,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -22,6 +24,7 @@ import {
   Skeleton,
   type BadgeTone,
 } from "./atoms";
+import { FieldNameProvider, slopFor, useLargeText } from "./access";
 import { PressableScale } from "./motion";
 import { Symbol } from "./native/symbol";
 import { SuccessMark } from "./success-mark";
@@ -526,6 +529,8 @@ export function ListRow({
     <Badge tone={status.tone}>{status.label}</Badge>
   ) : null;
   const trailing = Boolean(amount || trailingTop || trailingBottom);
+  // Beside large text there is no room: the figure goes under the name.
+  const large = useLargeText();
   const content = (
     <>
       {icon || initials ? (
@@ -545,10 +550,25 @@ export function ListRow({
             {subtitle}
           </NText>
         ) : null}
+        {large ? (
+          <View style={styles.under}>
+            {amount ? (
+              <MoneyText
+                amount={amount}
+                variant="strong"
+                color={colors.textPrimary}
+              />
+            ) : (
+              <TrailingNode value={trailingTop} />
+            )}
+            <TrailingNode value={trailingBottom} />
+            {badge}
+          </View>
+        ) : null}
       </View>
-      {trailing ? null : badge}
-      {trailing ? (
-        <View style={{ alignItems: "flex-end", marginLeft: 8, gap: 2 }}>
+      {trailing || large ? null : badge}
+      {trailing && !large ? (
+        <View style={styles.trailing}>
           {amount ? (
             <MoneyText
               amount={amount}
@@ -621,6 +641,7 @@ export function EmptyState({
         </View>
       )}
       <NText
+        accessibilityRole="header"
         variant="heading"
         color={colors.textPrimary}
         style={{ marginTop: 10, textAlign: "center" }}
@@ -659,6 +680,7 @@ export function ErrorState({
         <NIcon name="close" size={20} color={colors.dangerDefault} />
       </View>
       <NText
+        accessibilityRole="header"
         variant="heading"
         color={colors.textPrimary}
         style={{ marginTop: 10, textAlign: "center" }}
@@ -706,7 +728,7 @@ export function FormField({
       >
         {label}
       </NText>
-      {children}
+      <FieldNameProvider value={{ label, hint }}>{children}</FieldNameProvider>
       {hint ? (
         <NText
           variant="small"
@@ -730,6 +752,8 @@ export function PromptChip({
   const { colors } = useTheme();
   return (
     <Pressable
+      accessibilityRole="button"
+      hitSlop={slopFor(30)}
       onPress={onPress}
       style={({ pressed }) => [
         styles.chip,
@@ -761,6 +785,36 @@ export function RowSkeleton(): React.JSX.Element {
 }
 
 /* ── v2.0.1 molecules (Figma `LM / Components`, file ow2pqKhjHANUgc2VLe4C7g) ── */
+
+/** The end of a row: its status and its figure, one above the other when text
+ * is large so that neither squeezes the name out. */
+function RowEnd({
+  status,
+  amount,
+}: {
+  status?: { label: string; tone: BadgeTone };
+  amount?: string;
+}): React.JSX.Element {
+  const { colors } = useTheme();
+  const large = useLargeText();
+  const badge = status ? (
+    <Badge tone={status.tone}>{status.label}</Badge>
+  ) : null;
+  const figure = amount ? (
+    <MoneyText amount={amount} variant="strong" color={colors.textPrimary} />
+  ) : null;
+  return large ? (
+    <View style={styles.trailing}>
+      {figure}
+      {badge}
+    </View>
+  ) : (
+    <>
+      {badge}
+      {figure}
+    </>
+  );
+}
 
 export function TaskRow({
   title,
@@ -815,14 +869,8 @@ export function TaskRow({
           </NText>
         ) : null}
       </View>
-      {status ? <Badge tone={status.tone}>{status.label}</Badge> : null}
-      {amount ? (
-        <MoneyText
-          amount={amount}
-          variant="strong"
-          color={colors.textPrimary}
-        />
-      ) : (
+      <RowEnd status={status} amount={amount} />
+      {amount ? null : (
         <NIcon name="chevron" size={16} color={colors.textTertiary} />
       )}
     </Pressable>
@@ -890,8 +938,7 @@ export function MoneyRow({
           </NText>
         ) : null}
       </View>
-      {status ? <Badge tone={status.tone}>{status.label}</Badge> : null}
-      <MoneyText amount={amount} variant="strong" color={colors.textPrimary} />
+      <RowEnd status={status} amount={amount} />
     </Pressable>
   );
 }
@@ -943,7 +990,7 @@ export function EvidenceRow({
           </NText>
         ) : null}
       </View>
-      {status ? <Badge tone={status.tone}>{status.label}</Badge> : null}
+      <RowEnd status={status} />
       <NIcon name="chevron" size={14} color={colors.textTertiary} />
     </Pressable>
   );
@@ -975,15 +1022,35 @@ export function Notice({
     neutral: [colors.surfaceSecondary, colors.textSecondary, "document"],
   };
   const [bg, fg, defaultIcon] = palette[tone];
+  const large = useLargeText();
+  const wrong = tone === "danger" || tone === "warning";
+  const said = [title, typeof children === "string" ? children : null]
+    .filter(Boolean)
+    .join(". ");
+  // Android speaks a live region; iOS has to be told. What went wrong is said
+  // as it appears, wherever the person's finger is.
+  useEffect(() => {
+    if (tone === "danger" && said && Platform.OS === "ios")
+      AccessibilityInfo.announceForAccessibility(said);
+  }, [tone, said]);
   return (
-    <View style={[styles.notice, { backgroundColor: bg }, style]}>
+    <View
+      accessibilityLiveRegion={wrong ? "polite" : undefined}
+      style={[
+        styles.notice,
+        // Beside large text a button would leave the words no width.
+        large && action ? styles.noticeStacked : null,
+        { backgroundColor: bg },
+        style,
+      ]}
+    >
       <NIcon
         name={icon ?? defaultIcon}
         size={16}
         color={fg}
         style={{ marginTop: 2 }}
       />
-      <View style={{ flex: 1, minWidth: 0 }}>
+      <View style={large && action ? null : { flex: 1, minWidth: 0 }}>
         {title ? (
           <NText variant="label" color={fg}>
             {title}
@@ -1001,7 +1068,7 @@ export function Notice({
 export function Kv({
   label,
   value,
-  stacked = false,
+  stacked: asked = false,
   style,
 }: {
   label: string;
@@ -1010,6 +1077,8 @@ export function Kv({
   style?: StyleProp<ViewStyle>;
 }): React.JSX.Element {
   const { colors } = useTheme();
+  const large = useLargeText();
+  const stacked = asked || large;
   return (
     <View
       style={[
@@ -1210,7 +1279,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
-    height: 44,
+    minHeight: 44,
     borderRadius: radius.sm,
     paddingHorizontal: 12,
     marginBottom: 2,
@@ -1227,6 +1296,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     gap: 2,
+    minHeight: 44,
     minWidth: 64,
     paddingHorizontal: 8,
   },
@@ -1290,7 +1360,8 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
-    height: 30,
+    minHeight: 30,
+    paddingVertical: 4,
     borderRadius: radius.full,
     paddingHorizontal: 10,
   },
@@ -1326,6 +1397,15 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     borderRadius: radius.card,
   },
+  noticeStacked: { flexDirection: "column" },
+  trailing: {
+    alignItems: "flex-end",
+    marginLeft: 8,
+    gap: 2,
+    flexShrink: 1,
+    maxWidth: "60%",
+  },
+  under: { alignItems: "flex-start", gap: 4, marginTop: 4 },
   choice: {
     flexDirection: "row",
     alignItems: "center",

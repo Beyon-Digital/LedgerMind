@@ -21,6 +21,7 @@ import {
   type JsonValue,
 } from "@finops/api-client";
 import { decide } from "../../lib/attempt-key";
+import { keepingCredit } from "../../lib/india-tax";
 
 // ---------------------------------------------------------------------------
 // Wire rows (reads/commercial.* + reads/receivables.* + reads/reporting.*)
@@ -78,6 +79,8 @@ export interface DocumentLine {
   dimension_set_id: string | null;
   /** Where the line came from; a correction names the original's line here. */
   source_line_ref: string | null;
+  /** What a person said about the line beyond its fields. */
+  detail?: { itc_override?: { outcome: string; reason: string } } | null;
 }
 
 /** receivables OpenItem — one issued receivable waiting on money. */
@@ -633,11 +636,14 @@ export async function saveLineTaxChoice(
   const payload: JsonRecord = {
     header_id: input.header_id,
     expected_version: input.expected_version,
-    lines: lineSetPayload(input.lines, input.preview, {
-      ordinal: input.ordinal,
-      choice: { kind: "code", code: input.code },
-      reason: "",
-    }),
+    lines: keepingCredit(
+      lineSetPayload(input.lines, input.preview, {
+        ordinal: input.ordinal,
+        choice: { kind: "code", code: input.code },
+        reason: "",
+      }),
+      input.lines,
+    ),
   };
   return decide("commercial.document.update", [tenantId, payload], (key) =>
     financeV2Api.commandWithRecovery(

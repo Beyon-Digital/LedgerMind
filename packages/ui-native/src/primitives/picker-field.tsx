@@ -10,6 +10,7 @@ import type { IconName } from "@finops/icons";
 
 import { NIcon, NText } from "../atoms";
 import { useTheme } from "../theme";
+import { useFieldName } from "../access";
 
 /** The closed face of a `Combobox` or `DatePicker`: what is chosen, or the
  * placeholder, and the picture of what opens. */
@@ -17,7 +18,7 @@ export function PickerField({
   text,
   filled,
   icon,
-  accessibilityLabel,
+  label,
   disabled,
   invalid,
   onPress,
@@ -26,17 +27,20 @@ export function PickerField({
   text: string;
   filled: boolean;
   icon: IconName;
-  accessibilityLabel: string;
+  /** What the field is for; the field around it names it when left out. */
+  label?: string;
   disabled?: boolean;
   invalid?: boolean;
   onPress: () => void;
   style?: StyleProp<ViewStyle>;
 }): React.JSX.Element {
   const { colors } = useTheme();
+  const field = useFieldName();
+  const name = label ?? field?.label;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel}
+      accessibilityLabel={name ? `${name}: ${text}` : text}
       accessibilityState={{ disabled }}
       disabled={disabled}
       onPress={onPress}
@@ -71,7 +75,8 @@ const styles = StyleSheet.create({
     borderRadius: radius.control,
     borderWidth: 1,
     paddingHorizontal: 16,
-    height: 44,
+    minHeight: 44,
+    paddingVertical: 8,
   },
   text: { flex: 1 },
 });

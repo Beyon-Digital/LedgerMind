@@ -6,6 +6,7 @@
 export { Checkbox, type CheckboxProps, type CheckedState } from "./checkbox";
 export { Combobox, type ComboboxOption, type ComboboxProps } from "./combobox";
 export { DatePicker, type DatePickerProps } from "./date-picker";
+export { PickerField } from "./picker-field";
 export {
   Pagination,
   PaginationLoadMore,

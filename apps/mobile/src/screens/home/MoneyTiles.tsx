@@ -280,6 +280,8 @@ const styles = StyleSheet.create({
   grid: { flexDirection: "row", flexWrap: "wrap", margin: -6 },
   cell: { width: "50%", padding: 6 },
   tile: {
+    // As tall as its neighbour.
+    flexGrow: 1,
     minHeight: 170,
     borderRadius: radius.card,
     overflow: "hidden",
@@ -296,7 +298,8 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(255,255,255,0.2)",
   },
   name: { flex: 1 },
-  picture: { flex: 1, justifyContent: "flex-end", minHeight: 24 },
+  // Grows from its own height: from nothing, a second line of the note is cut.
+  picture: { flexGrow: 1, justifyContent: "flex-end", minHeight: 24 },
   spark: { flexDirection: "row", alignItems: "flex-end", gap: 4, height: 32 },
   sparkBar: { flex: 1, borderRadius: 3 },
   meter: {

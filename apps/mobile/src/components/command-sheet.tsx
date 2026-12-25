@@ -92,6 +92,7 @@ export function ReasonAndDate({
   locked,
   optionalReason = false,
   maxLength = REASON_MAX,
+  placeholder,
 }: {
   reason: string;
   onReason: (text: string) => void;
@@ -101,6 +102,7 @@ export function ReasonAndDate({
   locked: boolean;
   optionalReason?: boolean;
   maxLength?: number;
+  placeholder?: string;
 }): React.JSX.Element {
   return (
     <>
@@ -110,7 +112,7 @@ export function ReasonAndDate({
           multiline
           maxLength={maxLength}
           editable={!locked}
-          placeholder={optionalReason ? "Optional" : undefined}
+          placeholder={placeholder ?? (optionalReason ? "Optional" : undefined)}
           value={reason}
           onChangeText={onReason}
         />

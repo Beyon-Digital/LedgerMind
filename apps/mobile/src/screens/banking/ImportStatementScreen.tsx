@@ -37,7 +37,9 @@ import {
   firstLine,
   formatFromHead,
   formatFromName,
-  guessColumns,
+  columnValues,
+  provenDateFormat,
+  readCsvSetup,
   guessOfxVersion,
   importNotes,
   loadStagedRows,
@@ -199,7 +201,7 @@ export function ImportStatementScreen(): React.JSX.Element {
       setCsv({
         ...defaultCsvSetup(),
         delimiter,
-        ...guessColumns(parseHeaders(firstLine(next.head), delimiter)),
+        ...readCsvSetup(next.head, delimiter),
       });
     },
   });
@@ -481,9 +483,7 @@ export function ImportStatementScreen(): React.JSX.Element {
                     setCsv((now) => ({
                       ...now,
                       delimiter,
-                      ...guessColumns(
-                        parseHeaders(firstLine(file.head), delimiter),
-                      ),
+                      ...readCsvSetup(file.head, delimiter),
                     }));
                   }}
                 />
@@ -495,7 +495,24 @@ export function ImportStatementScreen(): React.JSX.Element {
               <ColumnPickers
                 csv={csv}
                 headers={headers}
-                onChange={(patch) => setCsv((now) => ({ ...now, ...patch }))}
+                onChange={(patch) =>
+                  setCsv((now) => ({
+                    ...now,
+                    // Another date column may be written another way.
+                    ...(patch.columns && patch.columns.date !== now.columns.date
+                      ? {
+                          dateFormat: provenDateFormat(
+                            columnValues(
+                              file.head,
+                              now.delimiter,
+                              patch.columns.date,
+                            ),
+                          ),
+                        }
+                      : {}),
+                    ...patch,
+                  }))
+                }
               />
             </CardShell>
           ) : null}

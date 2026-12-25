@@ -28,6 +28,8 @@ import {
   useTheme,
   IconChip,
   PaginationLoadMore,
+  Beside,
+  MoneyText,
 } from "@finops/ui-native";
 
 import { Disclosure } from "../../components/disclosure";
@@ -66,7 +68,18 @@ export function DoneRow({
           style={{ flexDirection: "row", gap: 12, alignItems: "flex-start" }}
         >
           <IconChip icon={doneIcon(item)} />
-          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+          <Beside
+            end={
+              <>
+                {amount ? (
+                  <MoneyText amount={amount} color={colors.textPrimary} />
+                ) : null}
+                <Badge tone={settled ? "success" : "neutral"}>
+                  {item.state_words}
+                </Badge>
+              </>
+            }
+          >
             <NText variant="strong" color={colors.textPrimary}>
               {title}
             </NText>
@@ -75,17 +88,7 @@ export function DoneRow({
                 .filter(Boolean)
                 .join(" · ")}
             </NText>
-          </View>
-          <View style={{ alignItems: "flex-end", gap: 4 }}>
-            {amount ? (
-              <NText variant="strong" color={colors.textPrimary}>
-                {amount}
-              </NText>
-            ) : null}
-            <Badge tone={settled ? "success" : "neutral"}>
-              {item.state_words}
-            </Badge>
-          </View>
+          </Beside>
         </View>
 
         {item.rule ? (

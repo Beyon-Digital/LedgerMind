@@ -24,6 +24,14 @@ exports[`dark theme renders the shared components in the specification's palette
     accessible={true}
     collapsable={false}
     focusable={true}
+    hitSlop={
+      {
+        "bottom": 2,
+        "left": 0,
+        "right": 0,
+        "top": 2,
+      }
+    }
     onBlur={[Function]}
     onClick={[Function]}
     onFocus={[Function]}
@@ -114,6 +122,14 @@ exports[`dark theme renders the shared components in the specification's palette
     accessible={true}
     collapsable={false}
     focusable={true}
+    hitSlop={
+      {
+        "bottom": 2,
+        "left": 0,
+        "right": 0,
+        "top": 2,
+      }
+    }
     onBlur={[Function]}
     onClick={[Function]}
     onFocus={[Function]}
@@ -204,6 +220,14 @@ exports[`dark theme renders the shared components in the specification's palette
     accessible={true}
     collapsable={false}
     focusable={true}
+    hitSlop={
+      {
+        "bottom": 2,
+        "left": 0,
+        "right": 0,
+        "top": 2,
+      }
+    }
     onBlur={[Function]}
     onClick={[Function]}
     onFocus={[Function]}
@@ -663,9 +687,10 @@ exports[`dark theme renders the shared components in the specification's palette
             "flexBasis": "30%",
             "flexGrow": 1,
             "justifyContent": "center",
-            "minHeight": 28,
+            "minHeight": 40,
             "paddingVertical": 4,
           },
+          false,
           {
             "backgroundColor": "#232220",
             "shadowColor": "#000",
@@ -741,9 +766,10 @@ exports[`dark theme renders the shared components in the specification's palette
             "flexBasis": "30%",
             "flexGrow": 1,
             "justifyContent": "center",
-            "minHeight": 28,
+            "minHeight": 40,
             "paddingVertical": 4,
           },
+          false,
           false,
         ]
       }
@@ -798,6 +824,14 @@ exports[`light theme renders the shared components in the specification's palett
     accessible={true}
     collapsable={false}
     focusable={true}
+    hitSlop={
+      {
+        "bottom": 2,
+        "left": 0,
+        "right": 0,
+        "top": 2,
+      }
+    }
     onBlur={[Function]}
     onClick={[Function]}
     onFocus={[Function]}
@@ -888,6 +922,14 @@ exports[`light theme renders the shared components in the specification's palett
     accessible={true}
     collapsable={false}
     focusable={true}
+    hitSlop={
+      {
+        "bottom": 2,
+        "left": 0,
+        "right": 0,
+        "top": 2,
+      }
+    }
     onBlur={[Function]}
     onClick={[Function]}
     onFocus={[Function]}
@@ -978,6 +1020,14 @@ exports[`light theme renders the shared components in the specification's palett
     accessible={true}
     collapsable={false}
     focusable={true}
+    hitSlop={
+      {
+        "bottom": 2,
+        "left": 0,
+        "right": 0,
+        "top": 2,
+      }
+    }
     onBlur={[Function]}
     onClick={[Function]}
     onFocus={[Function]}
@@ -1437,9 +1487,10 @@ exports[`light theme renders the shared components in the specification's palett
             "flexBasis": "30%",
             "flexGrow": 1,
             "justifyContent": "center",
-            "minHeight": 28,
+            "minHeight": 40,
             "paddingVertical": 4,
           },
+          false,
           {
             "backgroundColor": "#ffffff",
             "shadowColor": "#000",
@@ -1515,9 +1566,10 @@ exports[`light theme renders the shared components in the specification's palett
             "flexBasis": "30%",
             "flexGrow": 1,
             "justifyContent": "center",
-            "minHeight": 28,
+            "minHeight": 40,
             "paddingVertical": 4,
           },
+          false,
           false,
         ]
       }

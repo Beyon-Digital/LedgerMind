@@ -246,6 +246,7 @@ export function PreparePaymentScreen(): React.JSX.Element {
                   />
                   {on ? (
                     <TextField
+                      accessibilityLabel={`Amount for ${item.document_number ?? "this bill"}`}
                       inputMode="decimal"
                       placeholder="0.0000"
                       value={sel?.amount ?? item.open_amount}

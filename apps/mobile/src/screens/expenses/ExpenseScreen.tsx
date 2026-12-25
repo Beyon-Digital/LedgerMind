@@ -32,6 +32,7 @@ import { ScreenShell } from "../../components/shell";
 import { expenseCategoryIcon } from "../../lib/row-icons";
 import { useEntryKey } from "../../lib/attempt-key";
 import { recorded } from "../../lib/finance";
+import { useGstRegistered } from "../../lib/india-tax";
 
 const CATEGORIES = ["TRAVEL", "MEALS", "SUPPLIES", "SOFTWARE", "OTHER"];
 
@@ -50,6 +51,7 @@ function today(): string {
 /** screen.expense — "Submit an expense". One register + one submit command;
  * the claim's totals arrive from the server — the screen never sums lines. */
 export function ExpenseScreen(): React.JSX.Element {
+  const gst = useGstRegistered();
   const { colors } = useTheme();
   const router = useRouter();
   const tenant = useActiveTenant();
@@ -354,6 +356,11 @@ export function ExpenseScreen(): React.JSX.Element {
               The claim registers as a draft, then submits for policy check —
               nothing posts to the books here.
             </NText>
+            {gst ? (
+              <NText variant="small" color={colors.warningDefault}>
+                GST not claimed: posted to cost. A claim has no tax lines.
+              </NText>
+            ) : null}
             <Button
               onPress={() => void submit()}
               loading={busy}

@@ -13,6 +13,7 @@ import {
   ErrorState,
   NText,
   useTheme,
+  Beside,
 } from "@finops/ui-native";
 
 import { invalidateMoneyInWrites, stale, workspaceKeys } from "../../lib/query";
@@ -39,6 +40,8 @@ import {
 } from "./shared";
 import { openDocumentPdf } from "../../lib/documents";
 import { sendingRefusal } from "../../lib/sending";
+import { useIssuedCharges } from "../../lib/india-tax";
+import { TaxCharges } from "./LineTaxCard";
 
 const STATE_TONE = {
   draft: { label: "Draft", tone: "neutral" as const },
@@ -83,6 +86,10 @@ export function InvoiceDetailScreen(): React.JSX.Element {
     queryFn: ({ signal }) => getSchedule(headerId, { signal }),
   });
   const party = documentWords(headerQuery.data?.kind).party;
+  const charges = useIssuedCharges(
+    headerId,
+    headerQuery.data?.status === "ISSUED",
+  );
   const pdf = useMutation({
     mutationFn: () => openDocumentPdf(headerId, documentRef(headerQuery.data!)),
   });
@@ -285,6 +292,9 @@ export function InvoiceDetailScreen(): React.JSX.Element {
           </Fact>
           {header.memo ? <Fact label="Memo">{header.memo}</Fact> : null}
         </View>
+        {charges.length > 0 ? (
+          <TaxCharges charges={charges} currency={header.currency} />
+        ) : null}
       </DataCard>
 
       {item ? (
@@ -342,7 +352,16 @@ export function InvoiceDetailScreen(): React.JSX.Element {
       <DataCard icon="tasks" title="Lines" loading={linesQuery.isLoading}>
         {(linesQuery.data ?? []).map((line) => (
           <View key={line.line_id} style={styles.lineRow}>
-            <View style={{ flex: 1, minWidth: 0 }}>
+            <Beside
+              align="center"
+              end={
+                <Money
+                  amount={line.gross_amount}
+                  currency={header.currency}
+                  variant="smallMedium"
+                />
+              }
+            >
               <NText
                 variant="smallMedium"
                 color={colors.textPrimary}
@@ -368,12 +387,7 @@ export function InvoiceDetailScreen(): React.JSX.Element {
                   variant="caption"
                 />
               </NText>
-            </View>
-            <Money
-              amount={line.gross_amount}
-              currency={header.currency}
-              variant="smallMedium"
-            />
+            </Beside>
           </View>
         ))}
       </DataCard>

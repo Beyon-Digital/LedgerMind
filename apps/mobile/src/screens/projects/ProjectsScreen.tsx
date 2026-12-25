@@ -107,6 +107,11 @@ export function ProjectsScreen(): React.JSX.Element {
       >
         <View>
           <TextField
+            accessibilityLabel={
+              kind === "cost-center"
+                ? "Cost-center code"
+                : `${titleCase(kind)} id`
+            }
             value={input}
             onChangeText={(v) => {
               setInput(v);

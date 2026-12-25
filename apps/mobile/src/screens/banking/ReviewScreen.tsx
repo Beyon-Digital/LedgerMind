@@ -26,6 +26,7 @@ import {
   RowSkeleton,
   useTheme,
   PaginationLoadMore,
+  Beside,
 } from "@finops/ui-native";
 
 import { ScreenShell } from "../../components/shell";
@@ -154,23 +155,26 @@ function LineCard({
           style={{ flexDirection: "row", gap: 12, alignItems: "flex-start" }}
         >
           <IconChip icon={out ? "money-out" : "money-in"} />
-          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+          <Beside
+            end={
+              <>
+                <MoneyText
+                  variant="strong"
+                  amount={formatAmount(line.amount, line.currency)}
+                />
+                <NText variant="small" color={colors.textSecondary}>
+                  {out ? "Money out" : "Money in"}
+                </NText>
+              </>
+            }
+          >
             <NText variant="strong" color={colors.textPrimary}>
               {title}
             </NText>
             <NText variant="small" color={colors.textTertiary}>
               {`${shortDate(line.booking_date)} · ${line.bank_account_name}`}
             </NText>
-          </View>
-          <View style={{ alignItems: "flex-end", gap: 2 }}>
-            <MoneyText
-              variant="strong"
-              amount={formatAmount(line.amount, line.currency)}
-            />
-            <NText variant="small" color={colors.textSecondary}>
-              {out ? "Money out" : "Money in"}
-            </NText>
-          </View>
+          </Beside>
         </View>
         {recorded ? (
           <NText variant="label" color={colors.textSecondary}>

@@ -146,6 +146,7 @@ export function UndoSheet({
                 </NText>
                 <DateField
                   value={date}
+                  label="Date of the reversal"
                   placeholder="Original date"
                   required={false}
                   disabled={undo.isPending}

@@ -294,9 +294,79 @@ export function guessColumns(
   return { columns, amountStyle };
 }
 
+const DAY_STYLES: readonly {
+  format: string;
+  test: RegExp;
+  /** Which of its parts are the month and the day. */
+  month: number;
+  day: number;
+}[] = [
+  { format: "%Y-%m-%d", test: /^(\d{4})-(\d{2})-(\d{2})$/, month: 2, day: 3 },
+  { format: "%d/%m/%Y", test: /^(\d{2})\/(\d{2})\/(\d{4})$/, month: 2, day: 1 },
+  { format: "%m/%d/%Y", test: /^(\d{2})\/(\d{2})\/(\d{4})$/, month: 1, day: 2 },
+  { format: "%d-%m-%Y", test: /^(\d{2})-(\d{2})-(\d{4})$/, month: 2, day: 1 },
+];
+
+/** The date layout these values prove, or "" when they do not: 20/12/2026 can
+ * only be a day first, 01/02/2026 could be either, and then a person says. */
+export function provenDateFormat(values: readonly string[]): string {
+  const read = values.flatMap((value) => {
+    const fits = DAY_STYLES.filter(({ test, month, day }) => {
+      const parts = test.exec(value.trim());
+      return parts && Number(parts[month]) <= 12 && Number(parts[day]) <= 31;
+    }).map((style) => style.format);
+    return fits.length > 0 ? [{ value: value.trim(), fits }] : [];
+  });
+  const [first] = read;
+  if (!first) return "";
+  const all = first.fits.filter((format) =>
+    read.every((row) => row.fits.includes(format)),
+  );
+  if (all.length !== 1) return "";
+  // Day first with dashes has no rival here, but could be month first: it needs
+  // a day past twelve all the same.
+  return all[0] === "%d-%m-%Y" &&
+    !read.some((row) => Number(row.value.slice(0, 2)) > 12)
+    ? ""
+    : all[0]!;
+}
+
+/** The values of one column, from the part of the file read so far. */
+export function columnValues(
+  head: string,
+  delimiter: Delimiter,
+  column: string,
+): string[] {
+  const [header = "", ...rows] = head
+    .replace(/^\uFEFF/, "")
+    .split(/\r\n|\r|\n/);
+  const at = splitCsvLine(header, delimiter).indexOf(column);
+  return at === -1
+    ? []
+    : rows
+        .slice(0, 500)
+        .map((row) => splitCsvLine(row, delimiter)[at] ?? "")
+        .filter(Boolean);
+}
+
+/** Everything the file itself says about how to read it. */
+export function readCsvSetup(
+  head: string,
+  delimiter: Delimiter,
+): Pick<CsvSetup, "columns" | "amountStyle" | "dateFormat"> {
+  const guessed = guessColumns(parseHeaders(firstLine(head), delimiter));
+  return {
+    ...guessed,
+    dateFormat: provenDateFormat(
+      columnValues(head, delimiter, guessed.columns.date),
+    ),
+  };
+}
+
 /** What still needs choosing before the file can be checked, or null. */
 export function csvSetupProblem(setup: CsvSetup): string | null {
   if (!setup.columns.date) return "Choose the date column.";
+  if (!setup.dateFormat) return "Choose how the dates look.";
   if (setup.amountStyle === "SIGNED") {
     return setup.columns.amount ? null : "Choose the amount column.";
   }

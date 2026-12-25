@@ -100,7 +100,7 @@ export function DatePicker({
         text={text}
         filled={Boolean(value)}
         icon="calendar"
-        accessibilityLabel={label ? `${label}: ${text}` : text}
+        label={label}
         disabled={disabled}
         invalid={invalid}
         onPress={() => {

@@ -165,6 +165,30 @@ export interface BillLineDraft {
   sourceLineRef: string | null;
 }
 
+/** What an expense already held when the person chose to enter it as a bill. Not
+ * its amount: that is what was paid, tax included, and a bill's price is not. */
+export interface BillStart {
+  vendorId: string;
+  date: string;
+  accountId: string;
+  memo: string;
+}
+
+let started: BillStart | null = null;
+
+/** Hands an expense's values to the bill form about to open. Not in its link:
+ * a link loses an "&" in a memo. */
+export function handBill(start: BillStart): void {
+  started = start;
+}
+
+export const heldBill = (): BillStart | null => started;
+
+/** The form has taken them: the next bill starts empty. */
+export function dropBill(): void {
+  started = null;
+}
+
 export interface BillForm {
   vendorId: string;
   vendorReference: string;

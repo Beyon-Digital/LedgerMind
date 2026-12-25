@@ -469,8 +469,12 @@ describe("a statement file", () => {
       });
     mountScreen(<ImportStatementScreen />);
     expect(await screen.findByText("december.csv")).toBeTruthy();
-    fireEvent.press(await screen.findByLabelText(/^Dates look like/));
-    fireEvent.press(screen.getByText("31/03/2026 (day/month/year)"));
+    // The 20th can only be a day, so the file has said how its dates look.
+    expect(
+      await screen.findByLabelText(
+        "Dates look like: 31/03/2026 (day/month/year)",
+      ),
+    ).toBeTruthy();
     fireEvent.press(screen.getByText("Check file"));
     const go = await screen.findByText("Import 1 line");
     expect(server.sent.map((c) => c.operation)).toEqual([

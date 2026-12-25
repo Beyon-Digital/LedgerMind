@@ -13,6 +13,7 @@ import {
   Button,
   ErrorState,
   haptic,
+  Kv,
   NText,
   Notice,
   TextField,
@@ -26,6 +27,7 @@ import { SearchPicker } from "../../components/search-picker";
 import { ScreenShell } from "../../components/shell";
 import { Sheet } from "../../components/sheet";
 import { usePrimaryBook } from "../../lib/finance";
+import { useIndia } from "../../lib/india-tax";
 import { accountOptions, useChart, usePartyOptions } from "../../lib/pickers";
 import { getCapabilityScope, getPreferences } from "../../lib/preferences";
 import {
@@ -43,7 +45,9 @@ import {
   CURRENCIES,
   createVendor,
   draftManualBill,
+  dropBill,
   hasBillErrors,
+  heldBill,
   isRefusal,
   listBeneficiaries,
   listCatalogItems,
@@ -55,91 +59,13 @@ import {
   type BillLineDraft,
 } from "../../lib/purchases";
 import { invalidateMoneyInWrites, stale, workspaceKeys } from "../../lib/query";
-import { queryError, useActiveTenant } from "../../lib/ui-hooks";
-import {
-  documentResultId,
-  getDocumentHeader,
-  getDraftTaxPreview,
-  listDocumentLines,
-  receiptError,
-  receiptSucceeded,
-  saveLineTaxChoice,
-} from "../money/api";
-import { LineTaxCard } from "../money/LineTaxCard";
-import { taxView, type LineTaxRow } from "../money/lineTaxView";
+import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
+import { documentResultId, receiptError, receiptSucceeded } from "../money/api";
+import { BillTax, hasUnclaimedGst } from "../money-out/BillTax";
 import { confirm, Field, Loading } from "./shared";
 import { uuid } from "../../lib/attempt-key";
 
 const BILLABLE: PoLifecycle[] = ["PARTIALLY_RECEIVED", "RECEIVED", "CLOSED"];
-
-/** The saved draft's tax by line, open to choosing after the tax rules refused
- * to register it. */
-function DraftTax({
-  headerId,
-  onChanged,
-}: {
-  headerId: string;
-  onChanged: () => void;
-}): React.JSX.Element {
-  const tenant = useActiveTenant();
-  const client = useQueryClient();
-  const key = workspaceKeys.moneyDocument(headerId, tenant);
-  const header = useQuery({
-    queryKey: [...key, "header"],
-    queryFn: ({ signal }) => getDocumentHeader(headerId, { signal }),
-  });
-  const lines = useQuery({
-    queryKey: [...key, "lines"],
-    queryFn: ({ signal }) => listDocumentLines(headerId, { signal }),
-  });
-  const preview = useQuery({
-    queryKey: [...key, "tax"],
-    queryFn: ({ signal }) => getDraftTaxPreview(headerId, { signal }),
-  });
-  const save = useMutation({
-    mutationFn: async ({ row, code }: { row: LineTaxRow; code: string }) => {
-      const result = await saveLineTaxChoice(
-        tenant,
-        {
-          header_id: headerId,
-          expected_version: header.data!.row_version,
-          lines: lines.data!,
-          preview: preview.data!,
-          ordinal: row.ordinal,
-          code,
-        },
-        header.data!.book_id,
-      );
-      if (!receiptSucceeded(result)) throw new Error(receiptError(result));
-    },
-    onSuccess: onChanged,
-    onSettled: () => client.invalidateQueries({ queryKey: key }),
-  });
-  const error = header.error ?? lines.error ?? preview.error;
-  return (
-    <>
-      <LineTaxCard
-        view={
-          preview.data && lines.data ? taxView(lines.data, preview.data) : null
-        }
-        currency={header.data?.currency ?? ""}
-        loading={header.isLoading || lines.isLoading || preview.isLoading}
-        error={error ? queryError(error) : null}
-        onRetry={() => {
-          void header.refetch();
-          void lines.refetch();
-          void preview.refetch();
-        }}
-        savingLineId={save.isPending ? save.variables.row.lineId : null}
-        disabled={header.isFetching || preview.isFetching}
-        onSave={(row, code) => save.mutate({ row, code })}
-      />
-      {save.error ? (
-        <Notice tone="danger">{queryError(save.error)}</Notice>
-      ) : null}
-    </>
-  );
-}
 
 function AddVendorSheet({
   onClose,
@@ -236,6 +162,8 @@ export function BillNewScreen(): React.JSX.Element {
   const tenant = useActiveTenant();
   const client = useQueryClient();
   const { po } = useLocalSearchParams<{ po?: string }>();
+  const [start] = useState(heldBill);
+  useEffect(dropBill, []);
   const book = usePrimaryBook();
   const bookId = book.data ?? null;
   const chart = useChart();
@@ -257,16 +185,22 @@ export function BillNewScreen(): React.JSX.Element {
   });
 
   const rowIds = useRef(1);
-  const [vendorId, setVendorId] = useState("");
+  const [vendorId, setVendorId] = useState(start?.vendorId ?? "");
   /** The vendor's name before the contacts list has it. */
   const [vendorName, setVendorName] = useState("");
   const [payeeId, setPayeeId] = useState("");
   const [vendorReference, setVendorReference] = useState("");
-  const [invoiceDate, setInvoiceDate] = useState("");
+  const [invoiceDate, setInvoiceDate] = useState(start?.date ?? "");
   const [dueDate, setDueDate] = useState("");
   const [chosenCurrency, setCurrency] = useState<string | null>(null);
   const [memo, setMemo] = useState("");
-  const [lines, setLines] = useState<BillLineDraft[]>(() => [blankLine(0)]);
+  const [lines, setLines] = useState<BillLineDraft[]>(() => [
+    {
+      ...blankLine(0),
+      description: start?.memo ?? "",
+      accountId: start?.accountId ?? "",
+    },
+  ]);
   const [grni, setGrni] = useState<{ value: string; label: string } | null>(
     null,
   );
@@ -281,6 +215,11 @@ export function BillNewScreen(): React.JSX.Element {
   /** The saved draft, once the document is drafted. */
   const [draftId, setDraftId] = useState<string | null>(null);
   const [showTax, setShowTax] = useState(false);
+  /** Saving waits: some GST on the draft will not be claimed. */
+  const [gstInCost, setGstInCost] = useState(false);
+  const [gstSeen, setGstSeen] = useState(false);
+  const seenTaxOf = useRef<string | null>(null);
+  const india = useIndia();
   /** The registered bill: the form then only waits on approval. */
   const [savedBill, setSavedBill] = useState<string | null>(null);
   // Two equal bills are two bills: every key is this form's own.
@@ -368,6 +307,8 @@ export function BillNewScreen(): React.JSX.Element {
   /** The draft's own fields freeze once it is saved. */
   const locked = draftId != null || busy;
   const fixed = savedBill != null || busy;
+  /** The fields are saved and only the GST waits: they fold into a summary. */
+  const reviewing = showTax && gstSeen && draftId != null && !savedBill;
   const canApprove = APPROVE_CAPABILITIES.every((capability) =>
     scope.data?.granted_capabilities.includes(capability),
   );
@@ -430,6 +371,17 @@ export function BillNewScreen(): React.JSX.Element {
       });
     let result;
     try {
+      // GST that would become cost is shown once before the bill is saved.
+      if (india !== false && seenTaxOf.current !== headerId) {
+        const look = await hasUnclaimedGst(client, tenant, headerId);
+        seenTaxOf.current = headerId;
+        if (look) {
+          setShowTax(true);
+          setGstInCost(true);
+          setGstSeen(true);
+          return;
+        }
+      }
       result = await registerManualBill(
         {
           headerId,
@@ -578,266 +530,298 @@ export function BillNewScreen(): React.JSX.Element {
       title={title}
       scrollProps={{ keyboardShouldPersistTaps: "handled" }}
     >
-      {(orders.data ?? []).length > 0 ? (
-        <Field label="Purchase order" disabled={locked}>
-          <SearchPicker
-            label="Purchase order"
-            placeholder="Bill from purchase order"
-            value={orderId}
-            options={(orders.data ?? []).map((order) => ({
-              value: order.po_id,
-              label: [order.po_ref, order.vendor_name]
-                .filter(Boolean)
-                .join(" · "),
-              subtitle: formatMoney(order.committed_total, order.currency),
-            }))}
-            onChange={(next) => {
-              setFilledFrom(null);
-              setOrderId(next);
-            }}
-          />
-        </Field>
-      ) : null}
-      {orderId && fromOrder.error ? (
-        <Notice
-          tone="danger"
-          action={
+      {reviewing ? (
+        <View>
+          <Kv label="Vendor" value={vendorLabel} />
+          <Kv label="Vendor invoice number" value={vendorReference.trim()} />
+          <Kv label="Invoice date" value={shortDate(invoiceDate)} />
+        </View>
+      ) : (
+        <>
+          {(orders.data ?? []).length > 0 ? (
+            <Field label="Purchase order" disabled={locked}>
+              <SearchPicker
+                label="Purchase order"
+                placeholder="Bill from purchase order"
+                value={orderId}
+                options={(orders.data ?? []).map((order) => ({
+                  value: order.po_id,
+                  label: [order.po_ref, order.vendor_name]
+                    .filter(Boolean)
+                    .join(" · "),
+                  subtitle: formatMoney(order.committed_total, order.currency),
+                }))}
+                onChange={(next) => {
+                  setFilledFrom(null);
+                  setOrderId(next);
+                }}
+              />
+            </Field>
+          ) : null}
+          {orderId && fromOrder.error ? (
+            <Notice
+              tone="danger"
+              action={
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onPress={() => void fromOrder.refetch()}
+                >
+                  Try again
+                </Button>
+              }
+            >
+              {`Couldn’t fill in the bill from the order. ${queryError(fromOrder.error)}`}
+            </Notice>
+          ) : null}
+          {fromOrder.data && fromOrder.data.lines.length === 0 ? (
+            <Notice tone="neutral">Order fully billed</Notice>
+          ) : null}
+
+          <Field label="Vendor" error={errors.vendor} disabled={locked}>
+            <SearchPicker
+              label="Vendor"
+              placeholder="Choose a vendor"
+              value={vendorId}
+              options={vendorOptions}
+              onChange={(next) => {
+                setVendorId(next);
+                setPayeeId("");
+              }}
+            />
             <Button
               variant="ghost"
               size="sm"
-              onPress={() => void fromOrder.refetch()}
+              icon="plus"
+              onPress={() => setAddingVendor(true)}
             >
-              Try again
+              Add vendor
             </Button>
-          }
-        >
-          {`Couldn’t fill in the bill from the order. ${queryError(fromOrder.error)}`}
-        </Notice>
-      ) : null}
-      {fromOrder.data && fromOrder.data.lines.length === 0 ? (
-        <Notice tone="neutral">Order fully billed</Notice>
-      ) : null}
-
-      <Field label="Vendor" error={errors.vendor} disabled={locked}>
-        <SearchPicker
-          label="Vendor"
-          placeholder="Choose a vendor"
-          value={vendorId}
-          options={vendorOptions}
-          onChange={(next) => {
-            setVendorId(next);
-            setPayeeId("");
-          }}
-        />
-        <Button
-          variant="ghost"
-          size="sm"
-          icon="plus"
-          onPress={() => setAddingVendor(true)}
-        >
-          Add vendor
-        </Button>
-      </Field>
-      <Field
-        label="Vendor invoice number"
-        error={errors.vendorReference}
-        disabled={fixed}
-      >
-        <TextField
-          accessibilityLabel="Vendor invoice number"
-          autoCorrect={false}
-          editable={!fixed}
-          value={vendorReference}
-          onChangeText={setVendorReference}
-        />
-      </Field>
-      <Field label="Invoice date" error={errors.invoiceDate} disabled={fixed}>
-        <DateField
-          value={invoiceDate}
-          onChange={setInvoiceDate}
-          disabled={fixed}
-        />
-      </Field>
-
-      {lines.map((line, index) => {
-        const n = index + 1;
-        const lineErrors = submitted ? found.lines[index] : undefined;
-        return (
-          <View key={line.rowId} accessibilityLabel={`Line ${n}`}>
-            <NText variant="heading" color={colors.textPrimary}>
-              {`Line ${n}`}
-            </NText>
-            <Field
-              label="Description"
-              error={lineErrors?.description}
-              disabled={locked}
-            >
-              <TextField
-                accessibilityLabel={`Description, line ${n}`}
-                editable={!locked}
-                value={line.description}
-                onChangeText={(description) =>
-                  change(line.rowId, { description })
-                }
-              />
-            </Field>
-            <Field
-              label="Quantity"
-              error={lineErrors?.quantity}
-              disabled={locked}
-            >
-              <TextField
-                accessibilityLabel={`Quantity, line ${n}`}
-                inputMode="decimal"
-                editable={!locked}
-                value={line.quantity}
-                onChangeText={(quantity) => change(line.rowId, { quantity })}
-              />
-            </Field>
-            <Field
-              label={currency ? `Unit price (${currency})` : "Unit price"}
-              error={lineErrors?.unitPrice}
-              disabled={locked}
-            >
-              <TextField
-                accessibilityLabel={`Unit price, line ${n}`}
-                inputMode="decimal"
-                editable={!locked}
-                value={line.unitPrice}
-                onChangeText={(unitPrice) => change(line.rowId, { unitPrice })}
-              />
-            </Field>
-            <Field label="Expense account" disabled={locked}>
-              <SearchPicker
-                label={`Expense account, line ${n}`}
-                placeholder={chart.isLoading ? "Loading…" : "Choose an account"}
-                clearLabel="No account"
-                value={line.accountId}
-                options={accounts}
-                onChange={(accountId) => change(line.rowId, { accountId })}
-              />
-            </Field>
-            {lines.length > 1 && !locked ? (
-              <Button
-                variant="ghost"
-                size="sm"
-                icon="close"
-                onPress={() =>
-                  setLines((prev) => prev.filter((l) => l.rowId !== line.rowId))
-                }
-              >
-                {`Remove line ${n}`}
-              </Button>
-            ) : null}
-          </View>
-        );
-      })}
-      <Button
-        variant="secondary"
-        icon="plus"
-        disabled={locked}
-        onPress={() =>
-          setLines((prev) => [...prev, blankLine(rowIds.current++)])
-        }
-      >
-        Add line
-      </Button>
-
-      <Disclosure
-        key={detailsOpen ? "open" : "folded"}
-        label="More details"
-        defaultOpen={detailsOpen}
-      >
-        <Field label="Due date" error={errors.dueDate} disabled={locked}>
-          <DateField
-            value={dueDate}
-            onChange={setDueDate}
-            disabled={locked}
-            required={false}
-          />
-        </Field>
-        <Field label="Currency" error={errors.currency} disabled={locked}>
-          <SearchPicker
-            label="Currency"
-            placeholder="Choose a currency"
-            value={currency ?? ""}
-            options={[
-              ...new Set([...CURRENCIES, ...(currency ? [currency] : [])]),
-            ].map((code) => ({ value: code, label: code }))}
-            onChange={setCurrency}
-          />
-        </Field>
-        {vendorId ? (
-          <Field label="Payee bank account" disabled={fixed}>
-            <SearchPicker
-              label="Payee bank account"
-              placeholder="No payee chosen"
-              clearLabel="No payee"
-              value={payeeId}
-              options={(payees.data ?? [])
-                .filter((p) => !currency || p.currency === currency)
-                .map((p) => ({
-                  value: p.beneficiary_id,
-                  label: p.label,
-                  subtitle: p.account_display,
-                }))}
-              onChange={setPayeeId}
+          </Field>
+          <Field
+            label="Vendor invoice number"
+            error={errors.vendorReference}
+            disabled={fixed}
+          >
+            <TextField
+              accessibilityLabel="Vendor invoice number"
+              autoCorrect={false}
+              editable={!fixed}
+              value={vendorReference}
+              onChangeText={setVendorReference}
             />
           </Field>
-        ) : null}
-        <Field label="Memo" disabled={locked}>
-          <TextField
-            accessibilityLabel="Memo"
-            editable={!locked}
-            value={memo}
-            onChangeText={setMemo}
-          />
-        </Field>
-        {(items.data ?? []).length > 0
-          ? lines.map((line, index) => (
-              <Field
-                key={line.rowId}
-                label={lines.length > 1 ? `Item for line ${index + 1}` : "Item"}
+          <Field
+            label="Invoice date"
+            error={errors.invoiceDate}
+            disabled={fixed}
+          >
+            <DateField
+              value={invoiceDate}
+              onChange={setInvoiceDate}
+              disabled={fixed}
+            />
+          </Field>
+
+          {lines.map((line, index) => {
+            const n = index + 1;
+            const lineErrors = submitted ? found.lines[index] : undefined;
+            return (
+              <View key={line.rowId} accessibilityLabel={`Line ${n}`}>
+                <NText variant="heading" color={colors.textPrimary}>
+                  {`Line ${n}`}
+                </NText>
+                <Field
+                  label="Description"
+                  error={lineErrors?.description}
+                  disabled={locked}
+                >
+                  <TextField
+                    accessibilityLabel={`Description, line ${n}`}
+                    editable={!locked}
+                    value={line.description}
+                    onChangeText={(description) =>
+                      change(line.rowId, { description })
+                    }
+                  />
+                </Field>
+                <Field
+                  label="Quantity"
+                  error={lineErrors?.quantity}
+                  disabled={locked}
+                >
+                  <TextField
+                    accessibilityLabel={`Quantity, line ${n}`}
+                    inputMode="decimal"
+                    editable={!locked}
+                    value={line.quantity}
+                    onChangeText={(quantity) =>
+                      change(line.rowId, { quantity })
+                    }
+                  />
+                </Field>
+                <Field
+                  label={currency ? `Unit price (${currency})` : "Unit price"}
+                  error={lineErrors?.unitPrice}
+                  disabled={locked}
+                >
+                  <TextField
+                    accessibilityLabel={`Unit price, line ${n}`}
+                    inputMode="decimal"
+                    editable={!locked}
+                    value={line.unitPrice}
+                    onChangeText={(unitPrice) =>
+                      change(line.rowId, { unitPrice })
+                    }
+                  />
+                </Field>
+                <Field label="Expense account" disabled={locked}>
+                  <SearchPicker
+                    label={`Expense account, line ${n}`}
+                    placeholder={
+                      chart.isLoading ? "Loading…" : "Choose an account"
+                    }
+                    clearLabel="No account"
+                    value={line.accountId}
+                    options={accounts}
+                    onChange={(accountId) => change(line.rowId, { accountId })}
+                  />
+                </Field>
+                {lines.length > 1 && !locked ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    icon="close"
+                    onPress={() =>
+                      setLines((prev) =>
+                        prev.filter((l) => l.rowId !== line.rowId),
+                      )
+                    }
+                  >
+                    {`Remove line ${n}`}
+                  </Button>
+                ) : null}
+              </View>
+            );
+          })}
+          <Button
+            variant="secondary"
+            icon="plus"
+            disabled={locked}
+            onPress={() =>
+              setLines((prev) => [...prev, blankLine(rowIds.current++)])
+            }
+          >
+            Add line
+          </Button>
+
+          <Disclosure
+            key={detailsOpen ? "open" : "folded"}
+            label="More details"
+            defaultOpen={detailsOpen}
+          >
+            <Field label="Due date" error={errors.dueDate} disabled={locked}>
+              <DateField
+                value={dueDate}
+                onChange={setDueDate}
                 disabled={locked}
-              >
+                required={false}
+              />
+            </Field>
+            <Field label="Currency" error={errors.currency} disabled={locked}>
+              <SearchPicker
+                label="Currency"
+                placeholder="Choose a currency"
+                value={currency ?? ""}
+                options={[
+                  ...new Set([...CURRENCIES, ...(currency ? [currency] : [])]),
+                ].map((code) => ({ value: code, label: code }))}
+                onChange={setCurrency}
+              />
+            </Field>
+            {vendorId ? (
+              <Field label="Payee bank account" disabled={fixed}>
                 <SearchPicker
-                  label={
-                    lines.length > 1 ? `Item for line ${index + 1}` : "Item"
-                  }
-                  placeholder="No item"
-                  clearLabel="No item"
-                  value={line.itemId}
-                  options={(items.data ?? []).map((item) => ({
-                    value: item.catalog_item_id,
-                    label: item.label,
-                    subtitle: item.sku,
-                  }))}
-                  onChange={(itemId) => {
-                    const item = items.data?.find(
-                      (i) => i.catalog_item_id === itemId,
-                    );
-                    const price = item?.prices.find(
-                      (p) => p.currency === currency,
-                    )?.unit_price;
-                    change(line.rowId, {
-                      itemId,
-                      uomCode: item?.uom_code ?? null,
-                      ...(item && !line.description.trim()
-                        ? { description: item.label }
-                        : {}),
-                      ...(price && !line.unitPrice.trim()
-                        ? { unitPrice: price }
-                        : {}),
-                    });
-                  }}
+                  label="Payee bank account"
+                  placeholder="No payee chosen"
+                  clearLabel="No payee"
+                  value={payeeId}
+                  options={(payees.data ?? [])
+                    .filter((p) => !currency || p.currency === currency)
+                    .map((p) => ({
+                      value: p.beneficiary_id,
+                      label: p.label,
+                      subtitle: p.account_display,
+                    }))}
+                  onChange={setPayeeId}
                 />
               </Field>
-            ))
-          : null}
-      </Disclosure>
+            ) : null}
+            <Field label="Memo" disabled={locked}>
+              <TextField
+                accessibilityLabel="Memo"
+                editable={!locked}
+                value={memo}
+                onChangeText={setMemo}
+              />
+            </Field>
+            {(items.data ?? []).length > 0
+              ? lines.map((line, index) => (
+                  <Field
+                    key={line.rowId}
+                    label={
+                      lines.length > 1 ? `Item for line ${index + 1}` : "Item"
+                    }
+                    disabled={locked}
+                  >
+                    <SearchPicker
+                      label={
+                        lines.length > 1 ? `Item for line ${index + 1}` : "Item"
+                      }
+                      placeholder="No item"
+                      clearLabel="No item"
+                      value={line.itemId}
+                      options={(items.data ?? []).map((item) => ({
+                        value: item.catalog_item_id,
+                        label: item.label,
+                        subtitle: item.sku,
+                      }))}
+                      onChange={(itemId) => {
+                        const item = items.data?.find(
+                          (i) => i.catalog_item_id === itemId,
+                        );
+                        const price = item?.prices.find(
+                          (p) => p.currency === currency,
+                        )?.unit_price;
+                        change(line.rowId, {
+                          itemId,
+                          uomCode: item?.uom_code ?? null,
+                          ...(item && !line.description.trim()
+                            ? { description: item.label }
+                            : {}),
+                          ...(price && !line.unitPrice.trim()
+                            ? { unitPrice: price }
+                            : {}),
+                        });
+                      }}
+                    />
+                  </Field>
+                ))
+              : null}
+          </Disclosure>
+        </>
+      )}
 
       {showTax && draftId && !savedBill ? (
-        <DraftTax headerId={draftId} onChanged={() => setFailure(null)} />
+        <BillTax
+          headerId={draftId}
+          onChanged={() => {
+            setFailure(null);
+            void hasUnclaimedGst(client, tenant, draftId)
+              .then(setGstInCost)
+              .catch(() => undefined);
+          }}
+        />
       ) : null}
 
       {!bookId ? <Notice tone="danger">No accounting book yet.</Notice> : null}
@@ -869,7 +853,7 @@ export function BillNewScreen(): React.JSX.Element {
         loading={busy}
         onPress={() => void save(draftId != null && approving.current)}
       >
-        {draftId && failure ? "Try again" : "Save"}
+        {draftId && failure ? "Try again" : gstInCost ? "Save anyway" : "Save"}
       </Button>
       {canApprove && !draftId ? (
         <Button
@@ -890,6 +874,8 @@ export function BillNewScreen(): React.JSX.Element {
             setDraftId(null);
             setFailure(null);
             setShowTax(false);
+            setGstInCost(false);
+            setGstSeen(false);
           }}
         >
           Edit details

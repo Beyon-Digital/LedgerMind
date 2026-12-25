@@ -19,6 +19,7 @@ import { moneyOutReads } from "../../lib/money-out";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
+import { BillFacts, LIFECYCLE_WORDS } from "./BillFacts";
 
 /** screen.bill-approved — "Bill approved, not paid". The payment CTA opens the
  * payments lane (`/payments`). */
@@ -84,29 +85,16 @@ export function BillApprovedScreen(): React.JSX.Element {
           </Button>
         }
       >
-        <Badge tone="success">{bill.lifecycle}</Badge>
+        <Badge tone="success">
+          {LIFECYCLE_WORDS[bill.lifecycle] ?? bill.lifecycle}
+        </Badge>
       </CompletionHero>
       <CardShell
         icon="receipt"
         title="Approved bill"
         subtitle={bill.document_number ?? undefined}
       >
-        <ListRow title="Vendor reference" subtitle={bill.vendor_reference} />
-        <ListRow
-          title="Invoice date"
-          subtitle={shortDate(bill.vendor_invoice_date)}
-        />
-        <ListRow title="Document" subtitle={bill.document_number ?? "—"} />
-        <ListRow
-          title="Declared total"
-          trailingTop={
-            <MoneyText
-              amount={bill.declared_total}
-              currency={bill.currency}
-              variant="smallMedium"
-            />
-          }
-        />
+        <BillFacts bill={bill} />
       </CardShell>
       <CardShell
         icon="calendar"

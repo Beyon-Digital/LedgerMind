@@ -17,6 +17,7 @@ import {
   ErrorState,
   NText,
   useTheme,
+  Beside,
 } from "@finops/ui-native";
 
 import { invalidateMoneyInWrites, stale, workspaceKeys } from "../../lib/query";
@@ -90,8 +91,11 @@ export function InvoiceReviewScreen(): React.JSX.Element {
   const lines = linesQuery.data ?? [];
   const preview = taxQuery.data ?? null;
   const tax = useMemo(
-    () => (preview ? taxView(linesQuery.data ?? [], preview) : null),
-    [preview, linesQuery.data],
+    () =>
+      preview
+        ? taxView(linesQuery.data ?? [], preview, header?.currency)
+        : null,
+    [preview, linesQuery.data, header?.currency],
   );
   const refreshing =
     headerQuery.isFetching || linesQuery.isFetching || taxQuery.isFetching;
@@ -274,28 +278,29 @@ export function InvoiceReviewScreen(): React.JSX.Element {
             }}
           >
             {lines.map((line) => (
-              <View key={line.line_id} style={styles.lineRow}>
+              <Beside
+                key={line.line_id}
+                align="center"
+                style={styles.lineRow}
+                end={
+                  <Money
+                    amount={line.gross_amount || line.extended}
+                    currency={header.currency}
+                    variant="smallMedium"
+                  />
+                }
+              >
                 <NText
                   variant="smallMedium"
                   color={colors.textPrimary}
-                  style={{ flex: 1 }}
                   numberOfLines={2}
                 >
                   {line.description}
                 </NText>
-                <NText
-                  variant="small"
-                  color={colors.textTertiary}
-                  style={styles.lineQty}
-                >
-                  {line.quantity} ×{" "}
+                <NText variant="small" color={colors.textTertiary}>
+                  {`Quantity ${line.quantity}`}
                 </NText>
-                <Money
-                  amount={line.gross_amount || line.extended}
-                  currency={header.currency}
-                  variant="smallMedium"
-                />
-              </View>
+              </Beside>
             ))}
           </DataCard>
 
@@ -409,11 +414,5 @@ export function InvoiceReviewScreen(): React.JSX.Element {
 const styles = StyleSheet.create({
   body: { paddingBottom: 20, gap: 14 },
   facts: { flexDirection: "row", flexWrap: "wrap" },
-  lineRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingVertical: 6,
-  },
-  lineQty: { maxWidth: 90 },
+  lineRow: { paddingVertical: 6 },
 });

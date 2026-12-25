@@ -84,6 +84,14 @@ export {
   useReducedMotion,
 } from "./motion";
 export type { PressableScaleProps, SpringName } from "./motion";
+export {
+  Beside,
+  FieldNameProvider,
+  TARGET,
+  slopFor,
+  useFieldName,
+  useLargeText,
+} from "./access";
 export { SuccessMark } from "./success-mark";
 export type { SuccessMarkProps } from "./success-mark";
 export { CompletionHero } from "./completion-hero";

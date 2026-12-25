@@ -37,6 +37,8 @@ import {
   useTheme,
   type BadgeTone,
   type FilterChip,
+  Beside,
+  MoneyText,
 } from "@finops/ui-native";
 
 import { ScreenShell } from "../../components/shell";
@@ -103,14 +105,14 @@ function Figure({
 }): React.JSX.Element {
   const { colors } = useTheme();
   return (
-    <View style={styles.figure}>
-      <NText variant="small" color={colors.textSecondary} style={styles.grow}>
+    <Beside
+      align="baseline"
+      end={<MoneyText amount={value} color={colors.textPrimary} />}
+    >
+      <NText variant="small" color={colors.textSecondary}>
         {label}
       </NText>
-      <NText variant="strong" color={colors.textPrimary} style={styles.tabular}>
-        {value}
-      </NText>
-    </View>
+    </Beside>
   );
 }
 
@@ -136,15 +138,17 @@ function ClientCard({
   const head = (
     <>
       <IconChip initials={initials(client.name)} tone="muted" />
-      <View style={styles.grow}>
+      <Beside
+        align="center"
+        end={<Badge tone={STATUS_TONE[status]}>{STATUS_WORDS[status]}</Badge>}
+      >
         <NText variant="strong" color={colors.textPrimary} numberOfLines={1}>
           {client.name}
         </NText>
         <NText variant="small" color={colors.textTertiary} numberOfLines={1}>
           {client.your_role ? roleLabel(client.your_role) : "No access"}
         </NText>
-      </View>
-      <Badge tone={STATUS_TONE[status]}>{STATUS_WORDS[status]}</Badge>
+      </Beside>
     </>
   );
   return (
@@ -416,9 +420,6 @@ const styles = StyleSheet.create({
     gap: 12,
     minHeight: 48,
   },
-  grow: { flex: 1, minWidth: 0 },
   figures: { gap: 6 },
-  figure: { flexDirection: "row", alignItems: "baseline", gap: 12 },
-  tabular: { fontVariant: ["tabular-nums"] },
   firms: { gap: 6, paddingBottom: 4 },
 });

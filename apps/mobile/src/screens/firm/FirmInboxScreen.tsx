@@ -7,12 +7,7 @@ import React from "react";
 import { RefreshControl, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  firmApi,
-  formatAmount,
-  needWhen,
-  type FirmInboxItem,
-} from "@finops/api-client";
+import { firmApi, needWhen, type FirmInboxItem } from "@finops/api-client";
 import {
   Badge,
   Card,
@@ -26,6 +21,8 @@ import {
   RowSkeleton,
   haptic,
   useTheme,
+  Beside,
+  MoneyText,
 } from "@finops/ui-native";
 
 import { ScreenShell } from "../../components/shell";
@@ -56,7 +53,13 @@ function Waiting({
       <Card>
         <View style={{ flexDirection: "row", gap: 12 }}>
           <IconChip icon={needIcon(item)} />
-          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+          <Beside
+            end={
+              item.amount ? (
+                <MoneyText amount={item.amount} currency={item.currency} />
+              ) : null
+            }
+          >
             <NText variant="label" color={colors.textSecondary}>
               {item.workspace.name}
             </NText>
@@ -74,16 +77,7 @@ function Waiting({
             <NText variant="small" color={colors.textTertiary}>
               {[item.who, needWhen(item)].filter(Boolean).join(" · ")}
             </NText>
-          </View>
-          {item.amount ? (
-            <NText
-              variant="strong"
-              color={colors.textPrimary}
-              style={{ fontVariant: ["tabular-nums"] }}
-            >
-              {formatAmount(item.amount, item.currency)}
-            </NText>
-          ) : null}
+          </Beside>
         </View>
       </Card>
     </PressableScale>

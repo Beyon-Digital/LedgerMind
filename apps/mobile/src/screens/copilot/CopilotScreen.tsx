@@ -27,6 +27,7 @@ import {
   haptic,
   useTheme,
   type ApprovalDecision,
+  slopFor,
 } from "@finops/ui-native";
 import { radius } from "@finops/design-tokens";
 import {
@@ -772,6 +773,9 @@ export function CopilotScreen(): React.JSX.Element {
             </NText>
             {liveRunId ? (
               <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Stop this answer"
+                hitSlop={16}
                 onPress={() => cancelRun.mutate()}
                 disabled={cancelRun.isPending}
               >
@@ -856,6 +860,7 @@ export function CopilotScreen(): React.JSX.Element {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={`Remove ${contextRecord.label} from this question`}
+            hitSlop={slopFor(32)}
             onPress={() =>
               setRemovedContext(`${contextRecord.kind}:${contextRecord.id}`)
             }
@@ -895,6 +900,7 @@ export function CopilotScreen(): React.JSX.Element {
               key={a.id}
               accessibilityRole="button"
               accessibilityLabel={`Remove ${a.name}`}
+              hitSlop={slopFor(32)}
               onPress={() =>
                 setAttachments((prev) => prev.filter((x) => x.id !== a.id))
               }

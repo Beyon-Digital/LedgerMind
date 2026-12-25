@@ -9,7 +9,10 @@ module.exports = {
   preset: "jest-expo",
   // The native kit has no runner of its own; its tests sit beside its parts.
   roots: ["<rootDir>", "<rootDir>/../../packages/ui-native/src"],
-  setupFiles: ["react-native-gesture-handler/jestSetup"],
+  setupFiles: [
+    "react-native-gesture-handler/jestSetup",
+    "<rootDir>/test-support/usual-text.js",
+  ],
   transformIgnorePatterns: [
     "/node_modules/(?!(.pnpm|react-native|@react-native|@react-native-community|expo|@expo|@expo-google-fonts|react-navigation|@react-navigation|@sentry/react-native|native-base|standard-navigation|react-native-svg|react-native-drawer-layout|@tanstack/react-query))",
     "/node_modules/react-native-reanimated/plugin/",

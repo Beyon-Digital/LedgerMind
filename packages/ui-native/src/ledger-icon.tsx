@@ -1,7 +1,7 @@
 //! LedgerMind's own icons on the phone: two tones of one colour, and the tile
 //! that puts one in white on its area's colour.
 
-import React, { useId } from "react";
+import React, { useId, useState } from "react";
 import { StyleSheet, View, type ColorValue } from "react-native";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import { areas, type AreaName } from "@finops/design-tokens";
@@ -32,14 +32,29 @@ export function LedgerIcon({
 export function AreaFill({ area }: { area: AreaName }): React.JSX.Element {
   const id = useId().replace(/:/g, "");
   const { from, to } = areas[area];
+  // Percentages are taken once: a tile that grows later, as its words arrive,
+  // would leave white words on nothing.
+  const [size, setSize] = useState<{ width: number; height: number }>();
   return (
     <View
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
       pointerEvents="none"
+      onLayout={({ nativeEvent: { layout } }) =>
+        setSize((was) =>
+          was?.width === layout.width && was.height === layout.height
+            ? was
+            : { width: layout.width, height: layout.height },
+        )
+      }
       style={StyleSheet.absoluteFill}
     >
-      <Svg width="100%" height="100%">
+      <Svg
+        // Drawn anew at each size: iOS keeps the first drawing otherwise.
+        key={size ? `${size.width}x${size.height}` : "first"}
+        width={size?.width ?? "100%"}
+        height={size?.height ?? "100%"}
+      >
         <Defs>
           <LinearGradient id={id} x1="0" y1="0" x2="1" y2="1">
             <Stop offset="0" stopColor={from} />

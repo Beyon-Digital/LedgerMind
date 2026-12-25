@@ -2,14 +2,7 @@ import React, { useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
-import {
-  CardShell,
-  DataCard,
-  Kv,
-  ListRow,
-  NText,
-  Segmented,
-} from "@finops/ui-native";
+import { CardShell, DataCard, Kv, ListRow, Segmented } from "@finops/ui-native";
 
 import { usePrimaryBook } from "../../lib/finance";
 import { stale, workspaceKeys } from "../../lib/query";
@@ -21,14 +14,15 @@ import {
   listStockBalances,
   listStockMovements,
   listTransfers,
-  money,
-  pick,
-  shortId,
   statusTone,
   titleCase,
 } from "../../lib/workbench";
 import { ScreenShell } from "../../components/shell";
+import { SearchPicker } from "../../components/search-picker";
+import { trimZeros } from "../../lib/items";
 import { movementIcon } from "../../lib/row-icons";
+import { isPositive } from "../../lib/stock-moves";
+import { useStockNames } from "../../lib/stock-names";
 
 type Tab = "balances" | "movements" | "reservations" | "transfers";
 
@@ -42,7 +36,10 @@ export function InventoryScreen(): React.JSX.Element {
   const [itemFilter, setItemFilter] = useState("");
   const book = usePrimaryBook();
   const bookId = book.data ?? null;
-  const itemId = itemFilter.trim() || undefined;
+  const itemId = itemFilter || undefined;
+  const names = useStockNames();
+  const amount = (qty: string, item: string) =>
+    `${trimZeros(qty)} ${names.unit(item)}`.trim();
 
   const costing = useQuery({
     queryKey: [...workspaceKeys.ledger(tenant), "inv-costing", bookId],
@@ -110,6 +107,18 @@ export function InventoryScreen(): React.JSX.Element {
           ]}
         />
       </View>
+      <SearchPicker
+        label="Item"
+        placeholder={tab === "movements" ? "Choose an item" : "All items"}
+        clearLabel={tab === "movements" ? undefined : "All items"}
+        value={itemFilter}
+        options={names.items.map((item) => ({
+          value: item.item_id,
+          label: item.name,
+          subtitle: item.sku,
+        }))}
+        onChange={setItemFilter}
+      />
       {policy ? (
         <CardShell
           icon="settings"
@@ -124,12 +133,6 @@ export function InventoryScreen(): React.JSX.Element {
         <DataCard
           icon="package"
           title="On hand"
-          subtitle="Physical vs reserved stock per item and warehouse."
-          filter={{
-            search: itemFilter,
-            onSearchChange: setItemFilter,
-            searchPlaceholder: "Filter by item id…",
-          }}
           loading={balances.isLoading}
           error={
             balances.error ? { message: queryError(balances.error) } : null
@@ -142,11 +145,19 @@ export function InventoryScreen(): React.JSX.Element {
         >
           {(balances.data?.items ?? []).map((b) => (
             <ListRow
-              key={`${b.item_id}-${b.warehouse_id}`}
+              key={`${b.item_id}-${b.warehouse_id}-${b.location_id ?? ""}`}
               icon="package"
-              title={shortId(b.item_id)}
-              subtitle={`${shortId(b.warehouse_id)} · reserved ${money(b.qty_reserved)}`}
-              amount={b.qty_physical}
+              title={names.item(b.item_id)}
+              subtitle={[
+                names.warehouse(b.warehouse_id),
+                names.place(b.location_id),
+                isPositive(b.qty_reserved)
+                  ? `${trimZeros(b.qty_reserved)} reserved`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+              amount={amount(b.qty_physical, b.item_id)}
               onPress={() =>
                 router.push(`/inventory/items/${b.item_id}` as never)
               }
@@ -158,22 +169,13 @@ export function InventoryScreen(): React.JSX.Element {
         <DataCard
           icon="refresh"
           title="Movement journal"
-          subtitle="Movements are item-scoped — enter an item id to read the journal."
-          filter={{
-            search: itemFilter,
-            onSearchChange: setItemFilter,
-            searchPlaceholder: "Item id…",
-          }}
           loading={movements.isLoading}
           error={
             movements.error ? { message: queryError(movements.error) } : null
           }
           onRetry={() => void movements.refetch()}
           empty={{
-            title: itemId ? "No movements" : "Item id needed",
-            body: itemId
-              ? "This item has no stock movements."
-              : "The movement read is scoped to an item — filter by an item id above.",
+            title: itemId ? "No movements" : "Choose an item",
           }}
         >
           {(movements.data?.items ?? []).map((m) => (
@@ -181,8 +183,8 @@ export function InventoryScreen(): React.JSX.Element {
               key={m.movement_id}
               icon={movementIcon(m.qty_delta)}
               title={titleCase(m.kind)}
-              subtitle={`${fmtDateTime(m.created_at)} · seq ${m.seq}`}
-              amount={m.qty_delta}
+              subtitle={fmtDateTime(m.created_at)}
+              amount={amount(m.qty_delta, itemFilter)}
             />
           ))}
         </DataCard>
@@ -191,11 +193,6 @@ export function InventoryScreen(): React.JSX.Element {
         <DataCard
           icon="clock"
           title="Reservations"
-          filter={{
-            search: itemFilter,
-            onSearchChange: setItemFilter,
-            searchPlaceholder: "Filter by item id…",
-          }}
           loading={reservations.isLoading}
           error={
             reservations.error
@@ -212,10 +209,9 @@ export function InventoryScreen(): React.JSX.Element {
             <ListRow
               key={r.reservation_id}
               icon="clock"
-              title={shortId(r.item_id)}
-              subtitle={`${shortId(r.reservation_id)} · ${pick(r.source_document_id)}`}
+              title={names.item(r.item_id)}
               status={{ label: titleCase(r.state), tone: statusTone(r.state) }}
-              amount={r.qty_outstanding}
+              amount={amount(r.qty_outstanding, r.item_id)}
             />
           ))}
         </DataCard>
@@ -224,11 +220,6 @@ export function InventoryScreen(): React.JSX.Element {
         <DataCard
           icon="arrow"
           title="Transfers"
-          filter={{
-            search: itemFilter,
-            onSearchChange: setItemFilter,
-            searchPlaceholder: "Filter by item id…",
-          }}
           loading={transfers.isLoading}
           error={
             transfers.error ? { message: queryError(transfers.error) } : null
@@ -243,18 +234,14 @@ export function InventoryScreen(): React.JSX.Element {
             <ListRow
               key={t.transfer_id}
               icon="arrow"
-              title={`${shortId(t.from_warehouse_id)} → ${shortId(t.to_warehouse_id)}`}
-              subtitle={shortId(t.item_id)}
+              title={names.item(t.item_id)}
+              subtitle={`${names.warehouse(t.from_warehouse_id)} to ${names.warehouse(t.to_warehouse_id)}`}
               status={{ label: titleCase(t.state), tone: statusTone(t.state) }}
-              amount={t.qty_shipped}
+              amount={amount(t.qty_shipped, t.item_id)}
             />
           ))}
         </DataCard>
       ) : null}
-      <NText variant="small" color="tertiary" style={{ marginTop: 4 }}>
-        Stock counts and values come straight from the ledger — nothing is
-        computed on device.
-      </NText>
     </ScreenShell>
   );
 }

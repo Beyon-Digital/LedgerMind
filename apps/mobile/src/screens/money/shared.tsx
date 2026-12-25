@@ -1,7 +1,7 @@
 //! UX v2 money-in lane — shared screen primitives (ui-native).
 
 import React, { useState } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   Badge,
@@ -9,6 +9,7 @@ import {
   MoneyText,
   NIcon,
   NText,
+  PickerField,
   RowSkeleton,
   Surface,
   useTheme,
@@ -193,28 +194,13 @@ export function FieldPicker({
   const selected = options.find((o) => o.value === value);
   return (
     <>
-      <Pressable
-        accessibilityRole="button"
+      <PickerField
+        text={selected?.label ?? placeholder}
+        filled={selected !== undefined}
+        icon="chevron-down"
         disabled={disabled}
         onPress={() => setOpen(true)}
-        style={[
-          styles.pickerField,
-          {
-            backgroundColor: colors.surfaceSecondary,
-            opacity: disabled ? 0.5 : 1,
-          },
-        ]}
-      >
-        <NText
-          variant="body"
-          color={selected ? colors.textPrimary : colors.textTertiary}
-          style={{ flex: 1 }}
-          numberOfLines={1}
-        >
-          {selected?.label ?? placeholder}
-        </NText>
-        <NIcon name="chevron-down" size={16} color={colors.textTertiary} />
-      </Pressable>
+      />
       <Sheet open={open} title={placeholder} onClose={() => setOpen(false)}>
         {options.length === 0 ? (
           <NText
@@ -262,12 +248,4 @@ const styles = StyleSheet.create({
   },
   decisionNote: { marginBottom: 8 },
   decisionRow: { flexDirection: "row", gap: 10 },
-  pickerField: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    borderRadius: radius.control,
-    paddingHorizontal: 16,
-    height: 44,
-  },
 });

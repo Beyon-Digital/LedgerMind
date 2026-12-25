@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { View } from "react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocalSearchParams, useRouter } from "expo-router";
 
@@ -9,7 +10,6 @@ import {
   ErrorState,
   FormField,
   ListRow,
-  MoneyText,
   NText,
   Surface,
   TextField,
@@ -35,6 +35,10 @@ import { AskCopilotButton } from "../../components/ask-copilot-button";
 import { ScreenShell } from "../../components/shell";
 import { matchRefusal } from "../../lib/bill-match";
 import { BillMatchCard, useBillMatch } from "./BillMatch";
+import { useIndia, useIssuedCharges } from "../../lib/india-tax";
+import { TaxCharges } from "../money/LineTaxCard";
+import { BillFacts, LIFECYCLE_WORDS } from "./BillFacts";
+import { BillTax } from "./BillTax";
 
 function today(): string {
   return new Date().toISOString().slice(0, 10);
@@ -60,16 +64,6 @@ const EVENT_ICONS: Record<string, IconName> = {
   CANCELLED: "close",
   DUPLICATE_CONFIRMED: "copy",
   DUPLICATE_CLEARED: "success",
-};
-
-const LIFECYCLE_WORDS: Record<string, string> = {
-  RECEIVED: "Received",
-  SUBMITTED: "Waiting for approval",
-  APPROVED: "Approved",
-  POSTED: "Posted",
-  REJECTED: "Rejected",
-  CANCELLED: "Cancelled",
-  DUPLICATE: "Duplicate",
 };
 
 const LIFECYCLE_TONES: Record<
@@ -106,6 +100,11 @@ export function BillReviewScreen(): React.JSX.Element {
     staleTime: stale.accounts,
   });
   const bill = detail.data?.bill ?? null;
+  const india = useIndia();
+  const charges = useIssuedCharges(
+    bill?.header_id ?? "",
+    bill?.lifecycle === "POSTED",
+  );
   const match = useBillMatch(billId);
   const matchWaits = match.data?.status === "PENDING_TOLERANCE";
   const vendorName =
@@ -215,29 +214,7 @@ export function BillReviewScreen(): React.JSX.Element {
         title="Bill"
         subtitle={bill.document_number ?? "Not posted yet"}
       >
-        {[
-          ["Vendor", vendorName],
-          ["Vendor reference", bill.vendor_reference],
-          ["Invoice date", shortDate(bill.vendor_invoice_date)],
-          [
-            "Accounting date",
-            bill.planned_accounting_date
-              ? shortDate(bill.planned_accounting_date)
-              : "—",
-          ],
-        ].map(([label, value]) => (
-          <ListRow key={label} title={label} subtitle={value} />
-        ))}
-        <ListRow
-          title="Declared total"
-          trailingTop={
-            <MoneyText
-              amount={bill.declared_total}
-              currency={bill.currency}
-              variant="smallMedium"
-            />
-          }
-        />
+        <BillFacts bill={bill} vendor={vendorName} />
         {bill.evidence_id ? (
           <Button
             variant="ghost"
@@ -251,6 +228,19 @@ export function BillReviewScreen(): React.JSX.Element {
           </Button>
         ) : null}
       </CardShell>
+      {bill.lifecycle === "POSTED" ? (
+        charges.length > 0 ? (
+          <CardShell icon="tax" title="Tax">
+            <TaxCharges charges={charges} currency={bill.currency} />
+          </CardShell>
+        ) : null
+      ) : india && !terminal ? (
+        // An approval is for this exact draft, so its tax is fixed once asked.
+        <BillTax
+          headerId={bill.header_id}
+          editable={bill.lifecycle === "RECEIVED"}
+        />
+      ) : null}
       <BillMatchCard bill={bill} bookId={bill.book_id ?? book.data ?? null} />
       <CardShell icon="arrow" title="Next step">
         {bill.lifecycle === "RECEIVED" ? (
@@ -387,7 +377,7 @@ export function BillReviewScreen(): React.JSX.Element {
           </NText>
         ) : null}
         {!terminal ? (
-          <>
+          <View style={{ marginTop: 14 }}>
             <FormField label="Note / reason">
               <TextField
                 value={reason}
@@ -412,7 +402,7 @@ export function BillReviewScreen(): React.JSX.Element {
             >
               Cancel bill
             </Button>
-          </>
+          </View>
         ) : null}
       </CardShell>
       <CardShell icon="clock" title="History">

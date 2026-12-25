@@ -13,6 +13,7 @@ import { PressableScale } from "../motion";
 import { useTheme } from "../theme";
 import { Checkbox, type CheckedState } from "./checkbox";
 import { useControllable } from "./use-controllable";
+import { useLargeText } from "../access";
 
 export type TableSort = "ascending" | "descending" | "none";
 
@@ -68,7 +69,9 @@ export function RecordTable<Row>({
 }: RecordTableProps<Row>): React.JSX.Element {
   const { colors } = useTheme();
   const wide = useWideLayout();
-  const inColumns = layout ? layout === "columns" : wide;
+  const large = useLargeText();
+  // Columns have no room for large text: the rows stack instead.
+  const inColumns = layout ? layout === "columns" : wide && !large;
   const rule = { borderBottomColor: colors.borderDefault };
   // On a wide table a column with nothing in it only takes room from the rest.
   const shown = columns.filter(
@@ -121,25 +124,19 @@ export function RecordTable<Row>({
     ) : (
       <>
         <View style={styles.stack}>
-          <NText variant="strong" color={colors.textPrimary} numberOfLines={1}>
+          <NText variant="strong" color={colors.textPrimary} numberOfLines={2}>
             {first?.cell(row) ?? ""}
           </NText>
           <NText variant="small" color={colors.textSecondary} numberOfLines={2}>
             {under
               .map((column) => column.cell(row))
-              .filter(Boolean)
+              // A dash holds a column's place; in a sentence it says nothing.
+              .filter((text) => text && text !== "—")
               .join(" · ")}
           </NText>
+          {figure && large ? <Figure text={figure.cell(row)} /> : null}
         </View>
-        {figure ? (
-          <NText
-            variant="strong"
-            color={colors.textPrimary}
-            style={styles.figure}
-          >
-            {figure.cell(row) ?? ""}
-          </NText>
-        ) : null}
+        {figure && !large ? <Figure text={figure.cell(row)} /> : null}
       </>
     );
 
@@ -212,6 +209,22 @@ export function RecordTable<Row>({
         );
       })}
     </View>
+  );
+}
+
+/** A row's one figure. It keeps its size as long as it fits its place, and is
+ * never cut. */
+function Figure({ text }: { text?: string | null }): React.JSX.Element {
+  const { colors } = useTheme();
+  return (
+    <NText
+      variant="strong"
+      color={colors.textPrimary}
+      style={styles.figure}
+      adjustsFontSizeToFit
+    >
+      {text ?? ""}
+    </NText>
   );
 }
 

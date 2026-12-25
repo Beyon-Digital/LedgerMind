@@ -100,7 +100,7 @@ export function Combobox({
         text={chosen?.label ?? placeholder}
         filled={chosen !== null}
         icon="chevron-down"
-        accessibilityLabel={`${label}: ${chosen?.label ?? placeholder}`}
+        label={label}
         disabled={disabled}
         invalid={invalid}
         onPress={() => setOpen(true)}

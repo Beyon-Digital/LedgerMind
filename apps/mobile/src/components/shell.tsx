@@ -59,7 +59,8 @@ function HeaderButton({
   label,
   onPress,
   count,
-}: HeaderAction): React.JSX.Element {
+  color,
+}: HeaderAction & { color?: string }): React.JSX.Element {
   const { colors } = useTheme();
   return (
     <Pressable
@@ -71,7 +72,11 @@ function HeaderButton({
         pressed && { opacity: 0.6 },
       ]}
     >
-      <Symbol name={icon as IconName} size={22} color={colors.accentDefault} />
+      <Symbol
+        name={icon as IconName}
+        size={22}
+        color={color ?? colors.accentDefault}
+      />
       {count ? (
         <NText variant="strong" color={colors.textPrimary}>
           {count}
@@ -145,6 +150,7 @@ export function ScreenShell({
               <HeaderButton
                 icon="back"
                 label="Back"
+                color={colors.textPrimary}
                 onPress={() => router.replace("/home" as never)}
               />
             )

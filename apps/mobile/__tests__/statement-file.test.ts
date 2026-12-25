@@ -8,7 +8,9 @@ import {
   firstLine,
   formatFromHead,
   formatFromName,
+  columnValues,
   guessColumns,
+  provenDateFormat,
   guessOfxVersion,
   parseHeaders,
   reviewCounts,
@@ -241,5 +243,28 @@ describe("appendNewlines", () => {
 
   it("allows twenty column changes per file", () => {
     expect(MAX_COLUMN_CHANGES).toBe(20);
+  });
+});
+
+describe("how a file's dates look", () => {
+  it("is read when the values prove it, and asked when they do not", () => {
+    expect(provenDateFormat(["01/02/2026", "20/12/2026"])).toBe("%d/%m/%Y");
+    expect(provenDateFormat(["12/20/2026"])).toBe("%m/%d/%Y");
+    expect(provenDateFormat(["2026-12-20", ""])).toBe("%Y-%m-%d");
+    expect(provenDateFormat(["20-12-2026"])).toBe("%d-%m-%Y");
+    // Either way round, so a person says.
+    expect(provenDateFormat(["01/02/2026", "03/04/2026"])).toBe("");
+    expect(provenDateFormat(["01-02-2026"])).toBe("");
+    // Two styles in one file prove nothing, and neither does no date at all.
+    expect(provenDateFormat(["20/12/2026", "12/20/2026"])).toBe("");
+    expect(provenDateFormat(["Closing balance"])).toBe("");
+  });
+
+  it("comes from the date column only", () => {
+    const file =
+      '\uFEFFPosted,"Narration, full",Amount\r\n20/12/2026,"a,b",1\r\n';
+    expect(columnValues(file, ",", "Posted")).toEqual(["20/12/2026"]);
+    expect(columnValues(file, ",", "Narration, full")).toEqual(["a,b"]);
+    expect(columnValues(file, ",", "Nope")).toEqual([]);
   });
 });

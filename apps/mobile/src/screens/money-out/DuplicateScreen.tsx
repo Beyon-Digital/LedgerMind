@@ -8,7 +8,6 @@ import {
   EmptyState,
   ErrorState,
   ListRow,
-  MoneyText,
   Notice,
   NText,
   Surface,
@@ -19,34 +18,11 @@ import {
   moneyOutReads,
   resolveBillDuplicate,
   submissionKey,
-  type Bill,
 } from "../../lib/money-out";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
-
-function BillFacts({ bill }: { bill: Bill }): React.JSX.Element {
-  return (
-    <>
-      <ListRow title="Vendor reference" subtitle={bill.vendor_reference} />
-      <ListRow
-        title="Invoice date"
-        subtitle={shortDate(bill.vendor_invoice_date)}
-      />
-      <ListRow title="Lifecycle" subtitle={bill.lifecycle} />
-      <ListRow
-        title="Declared total"
-        trailingTop={
-          <MoneyText
-            amount={bill.declared_total}
-            currency={bill.currency}
-            variant="smallMedium"
-          />
-        }
-      />
-    </>
-  );
-}
+import { BillFacts } from "./BillFacts";
 
 /** screen.duplicate — "Possible duplicate". Candidates come only from
  * `payables/list_duplicate_candidates`; CONFIRM terminalizes, LEGITIMATE
@@ -158,7 +134,7 @@ export function DuplicateScreen(): React.JSX.Element {
             : "Awaiting review"
         }
       >
-        <BillFacts bill={bill} />
+        <BillFacts status bill={bill} />
         {bill.duplicate_of_bill_id ? (
           <NText variant="caption" color={colors.textTertiary}>
             Matched against bill {bill.duplicate_of_bill_id.slice(0, 8)}…

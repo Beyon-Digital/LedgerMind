@@ -11,7 +11,14 @@ import {
   type SetupHrefKind,
   type SetupNeed,
 } from "@finops/api-client";
-import { Button, Card, IconChip, NText, useTheme } from "@finops/ui-native";
+import {
+  Button,
+  Card,
+  IconChip,
+  NText,
+  useTheme,
+  Beside,
+} from "@finops/ui-native";
 import type { IconName } from "@finops/icons";
 
 import { stale, workspaceKeys } from "../../lib/query";
@@ -59,7 +66,20 @@ export function SetupNeeds({
           <Card key={need.key}>
             <View style={{ flexDirection: "row", gap: 12 }}>
               <IconChip icon={place?.icon ?? "tasks"} />
-              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+              <Beside
+                end={
+                  route ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      accessibilityLabel={`Start: ${need.title}`}
+                      onPress={() => router.push(route as never)}
+                    >
+                      Start
+                    </Button>
+                  ) : null
+                }
+              >
                 <NText
                   variant="strong"
                   color={colors.textPrimary}
@@ -75,17 +95,7 @@ export function SetupNeeds({
                     On the web
                   </NText>
                 )}
-              </View>
-              {route ? (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  accessibilityLabel={`Start: ${need.title}`}
-                  onPress={() => router.push(route as never)}
-                >
-                  Start
-                </Button>
-              ) : null}
+              </Beside>
             </View>
           </Card>
         );

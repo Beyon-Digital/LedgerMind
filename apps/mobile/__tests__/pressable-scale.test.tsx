@@ -44,8 +44,10 @@ describe("PressableScale", () => {
     let change: (value: boolean) => void = () => {};
     jest
       .spyOn(AccessibilityInfo, "addEventListener")
-      .mockImplementation((_name, listener) => {
-        change = listener as unknown as (value: boolean) => void;
+      .mockImplementation((name, listener) => {
+        // The theme listens too, for stronger contrast.
+        if ((name as string) === "reduceMotionChanged")
+          change = listener as unknown as (value: boolean) => void;
         return { remove: () => {} } as never;
       });
     mount();
