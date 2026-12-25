@@ -10,3 +10,8 @@
 - [ ] 8. Web and mobile forms (their sessions)
 
 ## Progress log
+
+- 2026-12-25: tasks 1 to 7 written. **No Rust in them has been compiled, linted or tested**; their boxes stay open until CI passes. Migration 000414 and every new statement ran on Postgres 16 with psql, and the client type-checks, lints and passes its tests.
+- 2026-12-25: bill lines had no way to state a code either, only an item. They now take `hsn_sac` when they name no item, because the expense's bill line needed it.
+- 2026-12-25: task 1 changes bills. A code that begins a credit rule's code and is shorter than it used to count as not matching, so its tax was claimed.
+- 2026-12-25: a typed code decides credit and is frozen for the returns. It does not choose the tax code: on these entries a person states that.
