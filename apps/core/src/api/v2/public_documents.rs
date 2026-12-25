@@ -1,8 +1,8 @@
 //! What a customer opens from a link: one document or statement, read only and
 //! without signing in (spec suite-docs-email-reports, section 14).
 //!
-//! A malformed, forged, unknown, revoked or expired link, and one whose document
-//! was voided, all get [`closed`]: the same status, headers and body.
+//! A malformed, forged, unknown, revoked or expired link, one whose document was
+//! voided, and one of a workspace that is suspended or closed, all get [`closed`]: the same status, headers and body.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -26,6 +26,7 @@ use crate::finance::commands::error::CommandError;
 use crate::finance::documents_out::links::{self, Signer};
 use crate::finance::documents_out::preferences::Scope;
 use crate::finance::documents_out::{self, load, pay, preferences, profile, view};
+use crate::finance::identity::{self, EntityStatus};
 use crate::AppState;
 
 const WINDOW: Duration = Duration::from_secs(60);
@@ -106,6 +107,11 @@ where
     let (Some((tenant_id, link_id)), Some(registry)) = (opened, state.registry) else {
         return closed();
     };
+    match identity::entity_by_tenant(&registry, tenant_id).await {
+        Ok(Some(entity)) if entity.status == EntityStatus::Active => {}
+        Ok(_) => return closed(),
+        Err(_) => return failure(StatusCode::SERVICE_UNAVAILABLE, "try_again_later"),
+    }
     // Only the tenant is read from this: there is no user and no scope.
     let tenant = TenantContext {
         user_id: String::new(),
