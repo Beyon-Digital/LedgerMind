@@ -265,6 +265,21 @@ impl World {
 
     /// A posted journal in whole rupees, debit positive: on `day`, in `book`.
     async fn journal(&self, entity: Uuid, book: Uuid, day: NaiveDate, lines: &[(&str, i64)]) {
+        self.entered(entity, book, day, 0, 1, lines).await;
+    }
+
+    /// A journal entered `days_ago`, each unit of its own currency worth `rate`
+    /// rupees (dollars when that is not one).
+    async fn entered(
+        &self,
+        entity: Uuid,
+        book: Uuid,
+        day: NaiveDate,
+        days_ago: i64,
+        rate: i64,
+        lines: &[(&str, i64)],
+    ) {
+        let currency = if rate == 1 { "INR" } else { "USD" };
         assert_eq!(lines.iter().map(|(_, v)| v).sum::<i64>(), 0);
         let (journal, event) = (Uuid::new_v4(), Uuid::new_v4());
         let seq = 1_000_000 + self.next();
@@ -282,9 +297,11 @@ impl World {
             script.push_str(&format!(
                 "INSERT INTO book_journal_lines (id, journal_id, book_id, ordinal, account_id, \
                  account_number, accounting_date, debit_amount, credit_amount, currency, \
-                 functional_debit, functional_credit, functional_currency, source_event_id) \
+                 functional_debit, functional_credit, functional_currency, source_event_id, \
+                 posted_at) \
                  SELECT '{}','{journal}','{book}',{ordinal},id,account_number,'{day}', \
-                        {debit},{credit},'INR',{debit},{credit},'INR','{event}' \
+                        {debit},{credit},'{currency}',{debit}*{rate},{credit}*{rate},'INR', \
+                        '{event}',NOW() - INTERVAL '{days_ago} days' \
                    FROM chart_of_accounts WHERE id = '{}';",
                 Uuid::new_v4(),
                 self.accounts[key]
@@ -963,6 +980,95 @@ fn property_21_a_budgets_history_never_changes() {
             for (at, seen) in history.iter().enumerate() {
                 assert_eq!(&w.revision(&budget, at + 1).await, seen);
             }
+        });
+        Ok(())
+    });
+    runtime.block_on(w.finish());
+    result.unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// Property 15: for any balanced journals, with accounting dates and posting
+/// times in any order and any transaction currencies, the income statement for a
+/// range is the functional movement of the lines dated in it, whenever they were
+/// posted, and the balances beside it are functional too.
+///
+/// Validates: Requirements 8.1
+#[test]
+fn property_15_statements_go_by_accounting_date_and_functional_amounts() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let Some(w) = runtime.block_on(world()) else {
+        return;
+    };
+    let days = (w.periods[2].1 - w.periods[0].0).num_days();
+    let journal = (
+        0..=days,
+        0i64..2_000,
+        prop::sample::select(vec![1i64, 83, 90]),
+        prop::sample::select(vec![("bank", "sales"), ("rent", "bank"), ("sales", "bank")]),
+        1i64..100_000,
+    );
+    let mut runner = TestRunner::new(Config {
+        cases: CASES,
+        failure_persistence: None,
+        ..Config::default()
+    });
+    let strategy = (prop::collection::vec(journal, 1..5), 0..=days, 0..=days);
+    // The books only grow, so every case is also checked against all before it.
+    let posted = std::sync::Mutex::new(Vec::<(NaiveDate, &'static str, i64)>::new());
+    let result = runner.run(&strategy, |(journals, one, other)| {
+        runtime.block_on(async {
+            let on = |offset: i64| w.periods[0].0 + chrono::Duration::days(offset);
+            for (offset, days_ago, rate, (debit, credit), amount) in journals {
+                let lines = [(debit, amount), (credit, -amount)];
+                w.entered(w.entity, w.book, on(offset), days_ago, rate, &lines)
+                    .await;
+                let mut posted = posted.lock().unwrap();
+                posted.push((on(offset), debit, amount * rate));
+                posted.push((on(offset), credit, -amount * rate));
+            }
+            let (from, to) = (on(one.min(other)), on(one.max(other)));
+            let moved = |key: &str, from: NaiveDate, to: NaiveDate| -> i64 {
+                let posted = posted.lock().unwrap();
+                let lines = posted
+                    .iter()
+                    .filter(|(d, k, _)| *k == key && (from..=to).contains(d));
+                lines.map(|(_, _, v)| v).sum()
+            };
+            let shown = |section: &Value, number: &str| {
+                let rows = section["rows"].as_array().unwrap();
+                let row = rows.iter().find(|r| r["account_number"] == number);
+                row.map(|r| r["net_balance"].clone())
+            };
+            let income = w
+                .read(&format!("income_statement?start={from}&end={to}"))
+                .await;
+            assert_eq!(
+                shown(&income["revenue"], "4991"),
+                Some(json!(money(-moved("sales", from, to))))
+            );
+            assert_eq!(
+                shown(&income["expenses"], "6991"),
+                Some(json!(money(moved("rent", from, to))))
+            );
+            // As at a day, and as it stands now.
+            let at = w.read(&format!("balance_sheet?as_of={to}")).await;
+            let bank = moved("bank", NaiveDate::MIN, to);
+            assert_eq!(shown(&at["assets"], "1991"), Some(json!(money(bank))));
+            assert_eq!(at["balanced"], true);
+            let now = w.read("balance_sheet").await;
+            let bank = json!(money(moved("bank", NaiveDate::MIN, NaiveDate::MAX)));
+            assert_eq!(shown(&now["assets"], "1991"), Some(bank.clone()));
+            let accounts = w
+                .sql(&format!(
+                    "SELECT {} AS balance FROM chart_of_accounts a WHERE account_number = '1991'",
+                    core_lib::accounting::canonical::balance_expr(w.book, "a")
+                ))
+                .await;
+            let balance: Decimal = accounts[0]["balance"].to_string().parse().unwrap();
+            assert_eq!(json!(core_lib::render::format_money(&balance)), bank);
         });
         Ok(())
     });

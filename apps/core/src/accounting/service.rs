@@ -421,6 +421,14 @@ pub fn journal_payload(spec: &JournalEntrySpec) -> serde_json::Value {
     })
 }
 
+/// The amount columns a statement sums on a lane.
+fn statement_columns(lane: &canonical::LaneScope) -> (&'static str, &'static str) {
+    match lane {
+        canonical::LaneScope::Legacy => ("debit_amount", "credit_amount"),
+        canonical::LaneScope::Canonical { .. } => ("functional_debit", "functional_credit"),
+    }
+}
+
 fn bound_clauses(
     range: &ReportRange,
     values: &mut Vec<sea_orm::Value>,
@@ -449,22 +457,41 @@ fn bound_clauses(
     Ok(clause)
 }
 
-/// Aggregate per-account activity over the period (all accounts, any type).
+/// [`bound_clauses`] for a statement on the canonical lane, where a period is
+/// the days things happened on, not the moments they were entered.
+fn accounting_date_clauses(
+    range: &ReportRange,
+    values: &mut Vec<sea_orm::Value>,
+) -> Result<String, AccountingError> {
+    let mut clause = String::new();
+    for (field, bound, compare) in [("start", &range.start, ">="), ("end", &range.end, "<=")] {
+        let Some(raw) = bound else { continue };
+        let at = reports::parse_date_bound(raw, false).map_err(|message| {
+            AccountingError::Validation(JournalValidationError {
+                field: field.to_string(),
+                message,
+            })
+        })?;
+        values.push(at.date_naive().into());
+        clause.push_str(&format!(
+            " AND e.accounting_date {compare} ${}",
+            values.len()
+        ));
+    }
+    Ok(clause)
+}
+
+/// Aggregate per-account activity over the period (all accounts, any type). The
+/// canonical lane goes by accounting date and functional amounts; the legacy
+/// projection has neither and stays on posting time.
 async fn account_activity(
     registry: &DbRegistry,
     ctx: &TenantContext,
     range: &ReportRange,
     type_filter: Option<&str>,
 ) -> Result<Vec<reports::AccountTotals>, AccountingError> {
-    let mut values: Vec<sea_orm::Value> = Vec::new();
-    let bounds = bound_clauses(range, &mut values)?;
-    let type_clause = match type_filter {
-        Some(_) => {
-            values.push(type_filter.unwrap().to_string().into());
-            format!(" AND a.account_type = ${}", values.len())
-        }
-        None => String::new(),
-    };
+    let range = range.clone();
+    let type_filter = type_filter.map(str::to_string);
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
             // Lane split (HC03): activated tenants read book-scoped lines;
@@ -473,6 +500,19 @@ async fn account_activity(
             let lane = super::canonical::scope(tx)
                 .await
                 .map_err(AccountingError::storage)?;
+            let mut values: Vec<sea_orm::Value> = Vec::new();
+            let bounds = match lane {
+                super::canonical::LaneScope::Legacy => bound_clauses(&range, &mut values)?,
+                _ => accounting_date_clauses(&range, &mut values)?,
+            };
+            let type_clause = match type_filter {
+                Some(account_type) => {
+                    values.push(account_type.into());
+                    format!(" AND a.account_type = ${}", values.len())
+                }
+                None => String::new(),
+            };
+            let (debit_col, credit_col) = statement_columns(&lane);
             let (entries_from, balance_col) = match lane {
                 super::canonical::LaneScope::Legacy => (
                     "projected_ledger_entries e ON e.account_id = a.id".to_string(),
@@ -489,8 +529,8 @@ async fn account_activity(
             let sql = format!(
                 "SELECT a.id::text AS id, a.account_number, a.account_name, \
                  a.account_type, a.is_active, \
-                 COALESCE(SUM(e.debit_amount), 0)::text AS debit_total, \
-                 COALESCE(SUM(e.credit_amount), 0)::text AS credit_total, \
+                 COALESCE(SUM(e.{debit_col}), 0)::text AS debit_total, \
+                 COALESCE(SUM(e.{credit_col}), 0)::text AS credit_total, \
                  {balance_col}::text AS current_balance \
                  FROM chart_of_accounts a \
                  LEFT JOIN {entries_from} {bounds} \
@@ -577,14 +617,15 @@ async fn current_balances(
         Box::pin(async move {
             // Lane split (HC03): the canonical lane sums book-scoped
             // journal lines on the primary book.
-            let entries_from = match super::canonical::scope(tx)
+            let lane = super::canonical::scope(tx)
                 .await
-                .map_err(AccountingError::storage)?
-            {
+                .map_err(AccountingError::storage)?;
+            let (debit_col, credit_col) = statement_columns(&lane);
+            let entries_from = match lane {
                 super::canonical::LaneScope::Legacy => {
                     "projected_ledger_entries".to_string()
                 }
-                lane => format!(
+                _ => format!(
                     "book_journal_lines WHERE book_id = '{}'",
                     lane.canonical_book()
                 ),
@@ -599,8 +640,8 @@ async fn current_balances(
                          COALESCE(s.credit_total, 0)::text AS credit_total \
                          FROM chart_of_accounts c \
                          LEFT JOIN ( \
-                             SELECT account_id, SUM(debit_amount) AS debit_total, \
-                                    SUM(credit_amount) AS credit_total \
+                             SELECT account_id, SUM({debit_col}) AS debit_total, \
+                                    SUM({credit_col}) AS credit_total \
                              FROM {entries_from} GROUP BY account_id \
                          ) s ON s.account_id = c.id \
                          WHERE c.is_active \
