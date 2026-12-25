@@ -27,6 +27,7 @@ import {
 
 import { Disclosure, SectionTitle } from "@finops/ui/primitives";
 
+import { useAttempt } from "../../lib/attempt";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { ErrorState } from "../common/States";
@@ -74,6 +75,7 @@ function OpenSessionForm({ onOpened }: { onOpened: (sessionId: string) => void }
   const soleAccount = bankAccounts.length === 1 ? bankAccounts[0]! : null;
   const accountId = chosenAccountId || soleAccount?.bank_account_id || "";
 
+  const attempt = useAttempt("BankSessionPanel");
   const open = useMutation({
     mutationFn: async () =>
       runV2Command(
@@ -86,6 +88,7 @@ function OpenSessionForm({ onOpened }: { onOpened: (sessionId: string) => void }
           closing_balance: closing,
           statement_reference: reference.trim() || null,
         }),
+        attempt,
         { back: "/app/money/bank" },
       ),
     onSuccess: (out) => {
@@ -245,9 +248,10 @@ function SessionDashboard({ sessionId }: { sessionId: string }) {
     ]);
   };
 
+  const attempt = useAttempt("recon.session");
   const generate = useMutation({
     mutationFn: () =>
-      runV2Command("recon.candidates.generate", candidatesPayload(sessionId), {
+      runV2Command("recon.candidates.generate", candidatesPayload(sessionId), attempt, {
         back: `/app/money/bank?session=${sessionId}`,
       }),
     onSuccess: async () => {
@@ -261,6 +265,7 @@ function SessionDashboard({ sessionId }: { sessionId: string }) {
       runV2Command(
         "recon.session.close",
         sessionClosePayload(sessionId, session.data?.row_version),
+        attempt,
         {
           back: `/app/money/bank?session=${sessionId}`,
         },

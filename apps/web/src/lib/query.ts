@@ -97,6 +97,8 @@ export const workspaceKeys = {
   autonomy: (t: string = tenant()) => [...workspaceKeys.tenant(t), "autonomy"] as const,
   /** The AI activity log: every page of every filter. */
   aiActivity: (t: string = tenant()) => [...workspaceKeys.tenant(t), "ai-activity"] as const,
+  /** Every call to an AI model, with its own filters. */
+  aiRecords: (t: string = tenant()) => [...workspaceKeys.tenant(t), "ai-records"] as const,
   copilotConversations: (t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "copilot", "conversations"] as const,
   copilotConversation: (conversationId: string, t: string = tenant()) =>

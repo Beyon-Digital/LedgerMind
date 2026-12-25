@@ -28,6 +28,7 @@ import {
 import { SectionTitle } from "@finops/ui/primitives";
 
 import { useCopilotRecord } from "../../app/copilot-context";
+import { useAttempt } from "../../lib/attempt";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { Card, ErrorState } from "../common/States";
@@ -91,26 +92,32 @@ function MatchDecision({ matchId }: { matchId: string }): React.JSX.Element {
     await Promise.all(tasks);
   };
 
+  const attempt = useAttempt("BankMatchPage");
   const decide = useMutation({
     mutationFn: async (op: "confirm_commit" | "reject") => {
-      const m = matchQ.data!;
       if (op === "reject") {
         return { kind: "reject" as const };
       }
+      // Read where it is now: an earlier press may have confirmed it and then
+      // lost the commit's answer.
+      const m = (await fetchMatch(matchId)) ?? matchQ.data!;
+      if (m.state === "COMMITTED") return { kind: "commit" as const };
+      let v: number | null = m.row_version;
       // Confirm, then commit — two bounded commands, never one silent write.
-      const confirmed = await runV2Command(
-        "recon.match.confirm",
-        matchConfirmPayload(matchId, m.row_version),
-        { back: `/app/money/bank/match?match=${matchId}` },
-      );
-      const v =
-        typeof (confirmed.result as { row_version?: unknown }).row_version === "number"
-          ? (confirmed.result as { row_version: number }).row_version
-          : null;
-      const committed = await runV2Command("recon.match.commit", matchCommitPayload(matchId, v), {
+      if (m.state === "PROPOSED") {
+        const confirmed = await runV2Command(
+          "recon.match.confirm",
+          matchConfirmPayload(matchId, v),
+          attempt,
+          { back: `/app/money/bank/match?match=${matchId}` },
+        );
+        const next = (confirmed.result as { row_version?: unknown }).row_version;
+        v = typeof next === "number" ? next : null;
+      }
+      await runV2Command("recon.match.commit", matchCommitPayload(matchId, v), attempt, {
         back: `/app/money/bank/match?match=${matchId}`,
       });
-      return { kind: "commit" as const, out: committed };
+      return { kind: "commit" as const };
     },
     onSuccess: async (res, op) => {
       setError(null);
@@ -123,9 +130,14 @@ function MatchDecision({ matchId }: { matchId: string }): React.JSX.Element {
 
   const reject = useMutation({
     mutationFn: async () =>
-      runV2Command("recon.match.reject", matchRejectPayload(matchId, reason.trim() || null), {
-        back: `/app/money/bank/match?match=${matchId}`,
-      }),
+      runV2Command(
+        "recon.match.reject",
+        matchRejectPayload(matchId, reason.trim() || null),
+        attempt,
+        {
+          back: `/app/money/bank/match?match=${matchId}`,
+        },
+      ),
     onSuccess: async () => {
       await invalidate(matchQ.data?.session_id);
       navigate(`/app/money/bank?session=${matchQ.data?.session_id ?? ""}`);
@@ -288,11 +300,17 @@ function LineDecision({
     ]);
   };
 
+  const attempt = useAttempt("recon.line");
   const park = useMutation({
     mutationFn: () =>
-      runV2Command("recon.line.park", lineParkPayload(sessionId, lineId, reason.trim() || null), {
-        back: `/app/money/bank/match?session=${sessionId}&line=${lineId}`,
-      }),
+      runV2Command(
+        "recon.line.park",
+        lineParkPayload(sessionId, lineId, reason.trim() || null),
+        attempt,
+        {
+          back: `/app/money/bank/match?session=${sessionId}&line=${lineId}`,
+        },
+      ),
     onSuccess: async () => {
       await invalidate();
       navigate(`/app/money/bank?session=${sessionId}`);
@@ -301,9 +319,14 @@ function LineDecision({
   });
   const ignore = useMutation({
     mutationFn: () =>
-      runV2Command("recon.line.ignore", lineIgnorePayload(sessionId, lineId, reason.trim()), {
-        back: `/app/money/bank/match?session=${sessionId}&line=${lineId}`,
-      }),
+      runV2Command(
+        "recon.line.ignore",
+        lineIgnorePayload(sessionId, lineId, reason.trim()),
+        attempt,
+        {
+          back: `/app/money/bank/match?session=${sessionId}&line=${lineId}`,
+        },
+      ),
     onSuccess: async () => {
       await invalidate();
       navigate(`/app/money/bank?session=${sessionId}`);

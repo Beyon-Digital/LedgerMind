@@ -18,6 +18,7 @@ import {
   Textarea,
 } from "@finops/ui/primitives";
 
+import { useAttempt } from "../../lib/attempt";
 import { invalidateMoneyInWrites } from "../../lib/query";
 import { changeErrorMessage, reverseReceipt } from "./invoice-changes";
 import { todayIsoDate } from "./model";
@@ -49,14 +50,17 @@ export function ReverseReceiptDialog({
     trimmed.length > REASON_MAX ? `Keep the reason to ${REASON_MAX} characters or fewer.` : null;
   const dateError = ISO_DATE.test(date) ? null : "Pick the date the reversal is booked.";
 
+  const attempt = useAttempt("corrections.payment.reverse");
   const reverse = useMutation({
-    mutationFn: () =>
-      reverseReceipt({
+    mutationFn: () => {
+      const input = {
         payment_id: paymentId,
         book_id: bookId,
         accounting_date: date,
         reason: trimmed || null,
-      }),
+      };
+      return attempt.hold(input, (key) => reverseReceipt(input, key));
+    },
     onSuccess: () => setDone(true),
     onError: (error) => setFailure(changeErrorMessage(error)),
   });

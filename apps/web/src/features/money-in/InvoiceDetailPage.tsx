@@ -5,7 +5,7 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { FileCheck, Receipt } from "@finops/ui/icons";
+import { FileCheck, Receipt, Send } from "@finops/ui/icons";
 
 import { PageHeader } from "@finops/ui";
 import { Button } from "@finops/ui/primitives";
@@ -165,6 +165,13 @@ export function InvoiceDetailPage({
             ) : null}
             {isIssued ? (
               <>
+                {words.party === "CUSTOMER" ? (
+                  <HeaderAction
+                    icon={Send}
+                    label="Send"
+                    href={`/app/money/invoices/${encodeURIComponent(headerId)}/send`}
+                  />
+                ) : null}
                 {compact ? null : <PrintInvoiceButton inHeader />}
                 {isInvoice ? (
                   <InvoiceChangeDialog

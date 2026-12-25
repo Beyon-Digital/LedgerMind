@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetClientEnvironment } from "@finops/api-client";
 
 import { clearWorkspace } from "../../lib/active-workspace";
-import { done, mount, page, receipt, serve, type Call } from "../lists/testTransport";
+import { done, json, mount, page, receipt, serve, type Call } from "../lists/testTransport";
 import { JournalEntryDialog } from "./JournalEntryDialog";
 
 const HUGE = "99999999999999999999.1234";
@@ -67,8 +67,8 @@ describe("the journal entry form", () => {
     await user.click(within(dialog).getByRole("button", { name: "Post entry" }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     const [post] = server.commands("journal.post");
-    expect(JSON.stringify(post!.body)).toMatchInlineSnapshot(
-      `"{"idempotency_key":"journal.post:layout-tenant-457455b5d26bbee3072f331c8de6c7accb257315cd8798ace5340c373bbe9735","payload":{"book_id":"book-7","accounting_date":"2026-12-20","description":"December sales","lines":[{"account_number":"1000","debit":"99999999999999999999.1234","credit":"0.0000"},{"account_number":"4000","debit":"0.0000","credit":"99999999999999999999.12"},{"account_number":"2100","debit":"0.0000","credit":"0.0034"}]}}"`,
+    expect(JSON.stringify(post!.body!.payload)).toMatchInlineSnapshot(
+      `"{"book_id":"book-7","accounting_date":"2026-12-20","description":"December sales","lines":[{"account_number":"1000","debit":"99999999999999999999.1234","credit":"0.0000"},{"account_number":"4000","debit":"0.0000","credit":"99999999999999999999.12"},{"account_number":"2100","debit":"0.0000","credit":"0.0034"}]}"`,
     );
   });
 
@@ -115,5 +115,48 @@ describe("the journal entry form", () => {
     await user.click(screen.getByRole("button", { name: "Post entry" }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(server.commands("journal.post")[0]!.body!.payload!.lines).toHaveLength(2);
+  });
+
+  /** A small balanced entry, typed the same way each time. */
+  async function fee(user: User) {
+    await user.type(screen.getByLabelText(/^Description/), "Fee");
+    await setDate(user, "2026-12-20");
+    await chooseAccount(user, 0, "1000");
+    await user.type(debit(0), "5");
+    await chooseAccount(user, 1, "4000");
+    await user.type(credit(1), "5");
+    await user.click(screen.getByRole("button", { name: "Post entry" }));
+  }
+
+  it("posts the same entry twice when it is entered twice", async () => {
+    const seen: Call[] = [];
+    for (let i = 0; i < 2; i += 1) {
+      const { server, onClose } = open();
+      await fee(userEvent.setup());
+      await waitFor(() => expect(onClose).toHaveBeenCalled());
+      seen.push(...server.commands("journal.post"));
+      cleanup();
+    }
+    expect(seen).toHaveLength(2);
+    expect(seen[1]!.body!.payload).toEqual(seen[0]!.body!.payload);
+    expect(seen[1]!.body!.idempotency_key).not.toBe(seen[0]!.body!.idempotency_key);
+  });
+
+  it("posts once when the answer is lost and it is sent again", async () => {
+    let answers = 0;
+    const { server, onClose } = open((call) => {
+      if (call.name !== "journal.post") return undefined;
+      answers += 1;
+      return answers <= 2 ? json({ error: { message: "gateway" } }, 502) : undefined;
+    });
+    const user = userEvent.setup();
+    await fee(user);
+    await screen.findByRole("alert");
+    expect(onClose).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Post entry" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    const keys = server.commands("journal.post").map((c) => c.body!.idempotency_key);
+    expect(keys).toHaveLength(3);
+    expect(new Set(keys).size).toBe(1);
   });
 });

@@ -22,6 +22,7 @@ import {
   Textarea,
 } from "@finops/ui/primitives";
 
+import { useAttempt } from "../../lib/attempt";
 import { getCapabilityScope } from "../../lib/preferences";
 import { stale, workspaceKeys } from "../../lib/query";
 import { getApproval } from "../../lib/workbench";
@@ -97,13 +98,18 @@ export function ReopenPeriodDialog({
     ]);
   }
 
+  const requests = useAttempt("close.period.request_reopen");
+  const decisions = useAttempt("workflow.approval.decide");
+  const reopens = useAttempt("close.period.reopen");
   const request$ = useMutation({
-    mutationFn: () =>
-      requestReopen(bookId, {
+    mutationFn: () => {
+      const input = {
         fiscal_period_id: period.id,
         reason: reason.trim(),
         request_nonce: nonce,
-      }),
+      };
+      return requests.hold(input, (key) => requestReopen(bookId, input, key));
+    },
     onSuccess: (result) => {
       setError(null);
       setRequest(result);
@@ -121,15 +127,18 @@ export function ReopenPeriodDialog({
     mutationFn: async (req: ReopenRequest) => {
       // The reason and version are the ones the request returned, unchanged.
       if (!decided) {
-        await decideApproval(req.approval_id, "APPROVE", null);
+        await decisions.hold(req.approval_id, (key) =>
+          decideApproval(req.approval_id, "APPROVE", null, key),
+        );
         setDecided(true);
       }
-      await reopenPeriod(bookId, {
+      const input = {
         fiscal_period_id: period.id,
         reason: req.reason,
         expected_version: req.expected_version,
         approval_id: req.approval_id,
-      });
+      };
+      await reopens.hold(input, (key) => reopenPeriod(bookId, input, key));
     },
     onSuccess: async () => {
       setError(null);

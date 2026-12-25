@@ -7,7 +7,7 @@
 import { useMemo, useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, MoreHorizontal } from "@finops/ui/icons";
-import { formatAmount } from "@finops/api-client";
+import { formatAmount, type PaymentSuggestion } from "@finops/api-client";
 import { PageHeader } from "@finops/ui";
 import {
   Button,
@@ -31,6 +31,7 @@ import {
   type PickerItem,
 } from "@finops/ui/primitives";
 
+import { wasRefused } from "../../lib/attempt";
 import { usePrimaryBook } from "../../lib/finance";
 import {
   invalidateLedgerWrites,
@@ -68,6 +69,7 @@ const ALL = "all";
 
 type Pending =
   | { kind: "match"; line: ReviewLine }
+  | { kind: "payment"; line: ReviewLine }
   | { kind: "separate"; line: ReviewLine }
   | { kind: "categorize"; line: ReviewLine; separate?: boolean }
   | { kind: "aside"; line: ReviewLine }
@@ -78,7 +80,7 @@ const lineName = (line: ReviewLine) =>
   line.payee ?? line.description ?? line.reference ?? "Bank line";
 
 /** Confirm then commit the suggested match, from whichever step it has reached. */
-async function matchLine(matchId: string, attempt?: string): Promise<void> {
+async function matchLine(matchId: string, attempt: string): Promise<void> {
   const match = await fetchMatch(matchId);
   if (!match) throw new Error("That suggestion is gone. Reload and try again.");
   if (match.state === "COMMITTED") return;
@@ -97,7 +99,7 @@ async function matchLine(matchId: string, attempt?: string): Promise<void> {
 }
 
 /** Points the line at the entry already in the books: nothing is posted. */
-const matchEntry = (line: ReviewLine, journalId: string, bookId: string, attempt?: string) =>
+const matchEntry = (line: ReviewLine, journalId: string, bookId: string, attempt: string) =>
   send(
     "banking.line.categorize",
     { bank_line_id: line.bank_line_id, book_id: bookId, match_journal_id: journalId },
@@ -105,9 +107,35 @@ const matchEntry = (line: ReviewLine, journalId: string, bookId: string, attempt
     attempt,
   );
 
+/** The exported payment this line most likely is. A payment is recorded only
+ * from here, when the bank shows it. */
+const paymentOf = (line: ReviewLine): PaymentSuggestion | null =>
+  line.recorded_entry ? null : (line.payment_suggestions?.[0] ?? null);
+
+const paymentLabel = (payment: PaymentSuggestion): string =>
+  `Payment to ${payment.party_name} · ${shortDate(payment.pay_date)}`;
+
+const confirmPayment = (
+  line: ReviewLine,
+  payment: PaymentSuggestion,
+  bookId: string,
+  attempt: string,
+) =>
+  send(
+    "banking.line.categorize",
+    {
+      bank_line_id: line.bank_line_id,
+      book_id: bookId,
+      payment_run_line_id: payment.payment_run_line_id,
+    },
+    bookId,
+    attempt,
+  );
+
 /** The bank rule to go by: only for a line nothing in the books explains. */
 const ruleOf = (line: ReviewLine): (RuleSuggestion & { rule_id: string }) | null => {
-  const rule = line.recorded_entry || line.suggestion ? null : line.rule_suggestion;
+  const rule =
+    line.recorded_entry || line.suggestion || paymentOf(line) ? null : line.rule_suggestion;
   return rule?.rule_id ? { ...rule, rule_id: rule.rule_id } : null;
 };
 
@@ -189,7 +217,14 @@ function ConfirmDialog({
   const money = formatAmount(line.amount, line.currency);
   const { bookId } = useLineBook(line);
   const recorded = kind === "match" ? line.recorded_entry : null;
+  const payment = paymentOf(line);
   const words = {
+    payment: {
+      title: "Is this the payment?",
+      description: payment ? `${money} · ${paymentLabel(payment)}. It is recorded as paid.` : money,
+      confirm: "Confirm payment",
+      done: "Payment confirmed",
+    },
     match: {
       title: "Match this line?",
       description: `${money} to ${recorded?.label ?? line.suggestion?.label ?? "the suggestion"}`,
@@ -209,24 +244,39 @@ function ConfirmDialog({
       done: "Excluded",
     },
   }[kind];
+  // This dialog's own mark: a line set aside, put back and set aside again is
+  // three acts, not the first one answered twice.
+  const [attempt, setAttempt] = useState(() => globalThis.crypto.randomUUID());
   const run = useMutation({
     mutationFn: async () => {
       if (recorded) {
-        await matchEntry(line, recorded.journal_id, bookId!);
+        await matchEntry(line, recorded.journal_id, bookId!, attempt);
+        return;
+      }
+      if (kind === "payment") {
+        await confirmPayment(line, payment!, bookId!, attempt);
         return;
       }
       if (kind === "match") {
-        await matchLine(line.suggestion!.match_id);
+        await matchLine(line.suggestion!.match_id, attempt);
         return;
       }
-      await send(kind === "aside" ? "recon.line.park" : "recon.line.ignore", {
-        session_id: line.open_session_id!,
-        bank_line_id: line.bank_line_id,
-        reason: reason.trim() || null,
-      });
+      await send(
+        kind === "aside" ? "recon.line.park" : "recon.line.ignore",
+        {
+          session_id: line.open_session_id!,
+          bank_line_id: line.bank_line_id,
+          reason: reason.trim() || null,
+        },
+        null,
+        attempt,
+      );
     },
     meta: { success: words.done },
     onSuccess: onDone,
+    onError: (error) => {
+      if (wasRefused(error)) setAttempt(globalThis.crypto.randomUUID());
+    },
   });
   const confirm = () => {
     setSubmitted(true);
@@ -247,7 +297,7 @@ function ConfirmDialog({
             <Button
               variant="primary"
               pending={run.isPending}
-              disabled={recorded != null && !bookId}
+              disabled={(recorded != null || kind === "payment") && !bookId}
               onClick={confirm}
             >
               {words.confirm}
@@ -286,7 +336,7 @@ function LineActions({
   const ruled = ruleOf(line) !== null;
   return (
     <div className="flex flex-wrap items-center justify-end gap-2">
-      {line.recorded_entry ? (
+      {line.recorded_entry || paymentOf(line) ? (
         <Button
           variant="ghost"
           size="compact"
@@ -297,7 +347,16 @@ function LineActions({
           Not the same payment
         </Button>
       ) : null}
-      {line.recorded_entry || line.suggestion ? (
+      {paymentOf(line) ? (
+        <Button
+          size="compact"
+          aria-label={`Confirm payment ${name}`}
+          onClick={() => onAct({ kind: "payment", line })}
+        >
+          <Check aria-hidden="true" />
+          Confirm payment
+        </Button>
+      ) : line.recorded_entry || line.suggestion ? (
         <Button
           size="compact"
           aria-label={`Match ${name}`}
@@ -347,7 +406,8 @@ function LineActions({
   );
 }
 
-const canMatch = (line: ReviewLine) => line.recorded_entry != null || line.suggestion != null;
+const canMatch = (line: ReviewLine) =>
+  paymentOf(line) === null && (line.recorded_entry != null || line.suggestion != null);
 
 function lineColumns(
   onAct: (pending: Pending) => void,
@@ -357,8 +417,10 @@ function lineColumns(
 ): ListColumn<ReviewLine>[] {
   const suggestionOf = (line: ReviewLine): string | null => {
     const rule = ruleOf(line);
+    const payment = paymentOf(line);
     return (
       line.recorded_entry?.label ??
+      (payment ? paymentLabel(payment) : null) ??
       line.suggestion?.label ??
       (rule ? [rule.name, ruleAccounts.get(rule.rule_id)].filter(Boolean).join(" · ") : null)
     );
@@ -461,6 +523,15 @@ function useLineActions(): BulkAction<ReviewLine>[] {
     );
   return [
     {
+      id: "payment",
+      label: "Confirm",
+      done: "confirmed",
+      consequence: "Each is recorded as the payment beside it.",
+      applies: (line) => paymentOf(line) !== null,
+      run: async (line, { attempt }) =>
+        confirmPayment(line, paymentOf(line)!, await bookOf(line), attempt),
+    },
+    {
       id: "match",
       label: "Match",
       done: "matched",
@@ -503,7 +574,7 @@ function useLineActions(): BulkAction<ReviewLine>[] {
       id: "categorize",
       label: "Categorize",
       done: "posted",
-      applies: (line) => !canMatch(line),
+      applies: (line) => !canMatch(line) && paymentOf(line) === null,
       missing: account ? null : "Choose an account.",
       fields: (
         <Field label="Account" required>
@@ -719,7 +790,11 @@ export function ReviewQueuePage(): React.JSX.Element {
         <Dialog open onOpenChange={(open) => !open && setPending(null)}>
           <DialogContent
             title="Post a second entry?"
-            description={`${formatAmount(pending.line.amount, pending.line.currency)} is already in the books once.`}
+            description={
+              paymentOf(pending.line)
+                ? `An exported payment has this amount: ${paymentLabel(paymentOf(pending.line)!)}.`
+                : `${formatAmount(pending.line.amount, pending.line.currency)} is already in the books once.`
+            }
             size="sm"
             footer={
               <>

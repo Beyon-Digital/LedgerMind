@@ -5,7 +5,7 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { LogOut } from "@finops/ui/icons";
+import { ChevronRight, LogOut } from "@finops/ui/icons";
 
 import {
   Badge,
@@ -38,13 +38,14 @@ import {
 } from "../../lib/preferences";
 import { signOut } from "../../lib/auth";
 import { stale, workspaceKeys } from "../../lib/query";
-import { replace, useSearch } from "../../lib/router";
+import { Link, replace, useSearch } from "../../lib/router";
 import { isLocalRuntime } from "../../lib/runtime-config";
 import { useTheme, type ThemeMode } from "../../design-system/theme";
 import { useActiveTenant, queryError } from "../../lib/ui-hooks";
 import { HeaderAction } from "../../app/HeaderAction";
 import { SETTINGS_TABS, settingsHref, type AiView, type SettingsTab } from "../../app/nav";
 import { AiActivityPage } from "../ask/AiActivityPage";
+import { AiRecordsPage } from "../ai-records/AiRecordsPage";
 import { AiSettingsPage } from "../ask/AiSettingsPage";
 import { AuditLog } from "../audit/AuditPage";
 import { AutomationsPage } from "../automations/AutomationsPage";
@@ -73,15 +74,41 @@ const MONTHS = [
   "December",
 ] as const;
 
-const CURRENCIES: ReadonlyArray<[code: string, name: string]> = [
-  ["INR", "Indian rupee"],
-  ["USD", "US dollar"],
-  ["EUR", "Euro"],
-  ["GBP", "Pound sterling"],
-  ["AUD", "Australian dollar"],
-  ["AED", "UAE dirham"],
-  ["SGD", "Singapore dollar"],
+type Known = ReadonlyArray<[code: string, label: string]>;
+
+const CURRENCIES: Known = [
+  ["INR", "INR · Indian rupee"],
+  ["USD", "USD · US dollar"],
+  ["EUR", "EUR · Euro"],
+  ["GBP", "GBP · Pound sterling"],
+  ["AUD", "AUD · Australian dollar"],
+  ["AED", "AED · UAE dirham"],
+  ["SGD", "SGD · Singapore dollar"],
 ];
+
+const COUNTRIES: Known = [
+  ["IN", "India"],
+  ["US", "United States"],
+  ["GB", "United Kingdom"],
+  ["AU", "Australia"],
+  ["AE", "United Arab Emirates"],
+  ["SG", "Singapore"],
+];
+
+/** The options of a preference. A stored value that is not on the list shows as
+ * itself: a select would otherwise show its first option, which is not true. */
+function Choices({ stored, known }: { stored: string; known: Known }): React.JSX.Element {
+  return (
+    <>
+      {known.some(([code]) => code === stored) ? null : <option value={stored}>{stored}</option>}
+      {known.map(([code, label]) => (
+        <option key={code} value={code}>
+          {label}
+        </option>
+      ))}
+    </>
+  );
+}
 
 /** Company profile — the legal entity this workspace's books belong to: its
  * name up front, the rest of what is on file one tap away. */
@@ -215,16 +242,7 @@ function PreferencesCard(): React.JSX.Element {
                   onChange={(e) => field({ base_currency: e.currentTarget.value })}
                   aria-label="Base currency"
                 >
-                  {/* A stored code that is not on the list shows as itself, never as
-                      the first one on it. */}
-                  {CURRENCIES.some(([code]) => code === current.base_currency) ? null : (
-                    <option value={current.base_currency}>{current.base_currency}</option>
-                  )}
-                  {CURRENCIES.map(([code, name]) => (
-                    <option key={code} value={code}>
-                      {code} · {name}
-                    </option>
-                  ))}
+                  <Choices stored={current.base_currency} known={CURRENCIES} />
                 </Select>
               </FormField>
               <FormField label="Country">
@@ -233,12 +251,7 @@ function PreferencesCard(): React.JSX.Element {
                   onChange={(e) => field({ country: e.currentTarget.value })}
                   aria-label="Country"
                 >
-                  <option value="IN">India</option>
-                  <option value="US">United States</option>
-                  <option value="GB">United Kingdom</option>
-                  <option value="AU">Australia</option>
-                  <option value="AE">United Arab Emirates</option>
-                  <option value="SG">Singapore</option>
+                  <Choices stored={current.country} known={COUNTRIES} />
                 </Select>
               </FormField>
             </div>
@@ -400,6 +413,17 @@ function BusinessTab({ tenant }: { tenant: string }): React.JSX.Element {
       <section aria-label="Company" className="flex flex-col gap-4">
         <CompanyProfile />
         <PreferencesCard key={tenant} />
+        {/* What customers see on documents: name, address, logo, how to pay. */}
+        <Link
+          href="/app/settings/sender"
+          className="flex min-h-11 items-center justify-between gap-3 border-y border-border py-2 text-text no-underline"
+        >
+          <span className="flex min-w-0 items-center gap-3">
+            <IconChip icon="document" size="sm" />
+            <span className="text-base font-medium">Sender details</span>
+          </span>
+          <ChevronRight aria-hidden="true" className="size-4 shrink-0 stroke-icon text-text-3" />
+        </Link>
       </section>
       {isLocalRuntime() ? (
         <section aria-labelledby="settings-connections" className="flex flex-col gap-4">
@@ -435,12 +459,16 @@ function AppearanceTab(): React.JSX.Element {
   );
 }
 
-const AI_VIEWS: Array<{ value: AiView; label: string; icon: "settings" | "clock" | "automation" }> =
-  [
-    { value: "settings", label: "Settings", icon: "settings" },
-    { value: "activity", label: "Activity", icon: "clock" },
-    { value: "automations", label: "Automations", icon: "automation" },
-  ];
+const AI_VIEWS: Array<{
+  value: AiView;
+  label: string;
+  icon: "settings" | "clock" | "ask" | "automation";
+}> = [
+  { value: "settings", label: "Settings", icon: "settings" },
+  { value: "activity", label: "Activity", icon: "clock" },
+  { value: "requests", label: "Requests", icon: "ask" },
+  { value: "automations", label: "Automations", icon: "automation" },
+];
 
 function AiTab({ view }: { view: AiView }): React.JSX.Element {
   return (
@@ -455,6 +483,8 @@ function AiTab({ view }: { view: AiView }): React.JSX.Element {
       <EmbeddedPage key={view}>
         {view === "activity" ? (
           <AiActivityPage />
+        ) : view === "requests" ? (
+          <AiRecordsPage />
         ) : view === "automations" ? (
           <AutomationsPage />
         ) : (

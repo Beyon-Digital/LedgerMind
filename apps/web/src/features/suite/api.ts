@@ -6,7 +6,6 @@
 //! Contract: docs/finance-os/contracts/v1/usable-core-endpoints.md.
 
 import {
-  commandIdempotencyKey,
   financeV2Api,
   requestJson,
   unwrapV2Read,
@@ -15,6 +14,7 @@ import {
   type JsonRecord,
 } from "@finops/api-client";
 
+import { Refused } from "../../lib/attempt";
 import { workspaceKeys } from "../../lib/query";
 
 // ---------------------------------------------------------------------------
@@ -384,7 +384,7 @@ export async function updateParty(
     payload.remove_tax_identities = patch.remove_tax_identities as unknown as JsonRecord[];
   if (patch.acknowledge_duplicates) payload.acknowledge_duplicates = true;
   const result = await command("commercial.party.update", payload, attemptKey, options);
-  if (!succeeded(result)) throw new Error(failureMessage(result));
+  if (!succeeded(result)) throw new Refused(failureMessage(result));
   return result;
 }
 
@@ -417,7 +417,7 @@ export async function mergeParties(
     expected_target_version: target.row_version,
   };
   const result = await command("commercial.party.merge", payload, attemptKey, options);
-  if (!succeeded(result)) throw new Error(failureMessage(result));
+  if (!succeeded(result)) throw new Refused(failureMessage(result));
   return result;
 }
 
@@ -484,7 +484,7 @@ export async function importParties(
 ): Promise<ImportResult> {
   const payload: JsonRecord = { rows: rows as unknown as JsonRecord[] };
   const result = await command("commercial.party.import_rows", payload, attemptKey, options);
-  if (!succeeded(result)) throw new Error(failureMessage(result));
+  if (!succeeded(result)) throw new Refused(failureMessage(result));
   const out = resultOf(result);
   return {
     created: Number(out.created ?? 0),
@@ -520,7 +520,7 @@ export async function bulkUpdateParties(
     ...(patch as unknown as JsonRecord),
   };
   const result = await command("commercial.party.bulk_update", payload, attemptKey, options);
-  if (!succeeded(result)) throw new Error(failureMessage(result));
+  if (!succeeded(result)) throw new Refused(failureMessage(result));
   const out = resultOf(result);
   return {
     updated: (out.updated as string[] | undefined) ?? [],
@@ -598,7 +598,7 @@ export async function upsertCatalogItem(
     ...(input.tax_category !== undefined ? { tax_category: input.tax_category } : {}),
   };
   const result = await command("commercial.catalog.upsert", payload, attemptKey, options);
-  if (!succeeded(result)) throw new Error(failureMessage(result));
+  if (!succeeded(result)) throw new Refused(failureMessage(result));
   const out = resultOf(result);
   return {
     catalog_item_id: String(out.catalog_item_id ?? ""),
@@ -615,7 +615,7 @@ export async function linkStockItem(
 ): Promise<void> {
   const payload: JsonRecord = { ...input };
   const result = await command("commercial.catalog.link_stock", payload, attemptKey, options);
-  if (!succeeded(result)) throw new Error(failureMessage(result));
+  if (!succeeded(result)) throw new Refused(failureMessage(result));
 }
 
 /** `commercial.terms.upsert`: terms are keyed by code. */
@@ -626,7 +626,7 @@ export async function upsertPaymentTerms(
 ): Promise<PaymentTerms> {
   const payload: JsonRecord = { ...input, discount_percent: null, discount_days: null };
   const result = await command("commercial.terms.upsert", payload, attemptKey, options);
-  if (!succeeded(result)) throw new Error(failureMessage(result));
+  if (!succeeded(result)) throw new Refused(failureMessage(result));
   const out = resultOf(result);
   return {
     payment_terms_id: String(out.payment_terms_id ?? ""),
@@ -655,7 +655,7 @@ export async function storeBankDetail(
   if (input.routing_code) payload.routing_code = input.routing_code;
   if (input.account_holder) payload.account_holder = input.account_holder;
   const result = await command("commercial.bank_detail.store", payload, attemptKey, options);
-  if (!succeeded(result)) throw new Error(failureMessage(result));
+  if (!succeeded(result)) throw new Refused(failureMessage(result));
   const out = resultOf(result);
   return {
     secret_ref: String(out.secret_ref ?? ""),
@@ -672,12 +672,12 @@ export async function registerBeneficiary(
     account_display: string;
     secret_ref: string;
   },
+  key: string,
   options: CallOptions = {},
 ): Promise<Beneficiary & { adopted: boolean }> {
   const payload: JsonRecord = { ...input };
-  const key = commandIdempotencyKey("commercial.beneficiary.register", payload);
   const result = await command("commercial.beneficiary.register", payload, key, options);
-  if (!succeeded(result)) throw new Error(failureMessage(result));
+  if (!succeeded(result)) throw new Refused(failureMessage(result));
   const out = resultOf(result);
   return {
     beneficiary_id: String(out.beneficiary_id ?? ""),
@@ -708,6 +708,8 @@ export interface BankAccount {
   ledger_account_id: string | null;
   status: string;
   row_version: number;
+  /** Whether our own number is stored for payment files. Never the number. */
+  bank_details_stored?: boolean;
 }
 
 export async function listBankAccounts(options: CallOptions = {}): Promise<BankAccount[]> {
@@ -725,6 +727,7 @@ export async function openBankAccount(
     connector: "CSV" | "OFX" | "QFX" | "MT940" | "CAMT053" | "MANUAL";
     ledger_account_id?: string | null;
   },
+  key: string,
   options: CallOptions = {},
 ): Promise<{ bank_account_id: string }> {
   const accountKey = `${input.display_name}`
@@ -742,9 +745,8 @@ export async function openBankAccount(
   };
   if (input.institution) payload.institution = input.institution;
   if (input.ledger_account_id) payload.ledger_account_id = input.ledger_account_id;
-  const key = commandIdempotencyKey("banking.account.open", payload);
   const result = await command("banking.account.open", payload, key, options);
-  if (!succeeded(result)) throw new Error(failureMessage(result));
+  if (!succeeded(result)) throw new Refused(failureMessage(result));
   return { bank_account_id: String(resultOf(result).bank_account_id ?? "") };
 }
 
@@ -895,6 +897,7 @@ export const STARTER_CHECKLIST: readonly ChecklistCheck[] = [
 export async function createAndActivateChecklist(
   bookId: string,
   input: { name: string; checks: readonly ChecklistCheck[]; requiredSignoffs: number },
+  key: string,
   options: CallOptions = {},
 ): Promise<void> {
   const payload: JsonRecord = {
@@ -913,9 +916,8 @@ export async function createAndActivateChecklist(
       waivable: c.level === "SOFT",
     })),
   };
-  const key = commandIdempotencyKey("close.definition.create", payload);
   const result = await command("close.definition.create", payload, key, options, bookId);
-  if (!succeeded(result)) throw new Error(failureMessage(result));
+  if (!succeeded(result)) throw new Refused(failureMessage(result));
 }
 
 export interface ReopenRequest {
@@ -931,6 +933,7 @@ export interface ReopenRequest {
 export async function requestReopen(
   bookId: string,
   input: { fiscal_period_id: string; reason: string; request_nonce?: number },
+  key: string,
   options: CallOptions = {},
 ): Promise<ReopenRequest> {
   const payload: JsonRecord = {
@@ -938,9 +941,8 @@ export async function requestReopen(
     reason: input.reason,
     request_nonce: input.request_nonce ?? 1,
   };
-  const key = commandIdempotencyKey("close.period.request_reopen", payload);
   const result = await command("close.period.request_reopen", payload, key, options, bookId);
-  if (!succeeded(result)) throw new Error(failureMessage(result));
+  if (!succeeded(result)) throw new Refused(failureMessage(result));
   const out = resultOf(result);
   return {
     approval_id: String(out.approval_id ?? ""),
@@ -957,12 +959,12 @@ export async function decideApproval(
   approvalId: string,
   decision: "APPROVE" | "REJECT",
   reason: string | null,
+  key: string,
   options: CallOptions = {},
 ): Promise<string> {
   const payload: JsonRecord = { approval_id: approvalId, decision, reason };
-  const key = commandIdempotencyKey("workflow.approval.decide", payload);
   const result = await command("workflow.approval.decide", payload, key, options);
-  if (!succeeded(result)) throw new Error(failureMessage(result));
+  if (!succeeded(result)) throw new Refused(failureMessage(result));
   return String(resultOf(result).state ?? "");
 }
 
@@ -976,24 +978,24 @@ export async function reopenPeriod(
     expected_version: number;
     approval_id: string;
   },
+  key: string,
   options: CallOptions = {},
 ): Promise<void> {
   const payload: JsonRecord = { ...input };
-  const key = commandIdempotencyKey("close.period.reopen", payload);
   const result = await command("close.period.reopen", payload, key, options, bookId);
-  if (!succeeded(result)) throw new Error(failureMessage(result));
+  if (!succeeded(result)) throw new Refused(failureMessage(result));
 }
 
 /** `close.fiscal_year.open`: the next year, starting where the latest ends. */
 export async function openNextFiscalYear(
   bookId: string,
   expectedStartDate: string,
+  key: string,
   options: CallOptions = {},
 ): Promise<{ code: string; start_date: string; end_date: string }> {
   const payload: JsonRecord = { expected_start_date: expectedStartDate };
-  const key = commandIdempotencyKey("close.fiscal_year.open", payload);
   const result = await command("close.fiscal_year.open", payload, key, options, bookId);
-  if (!succeeded(result)) throw new Error(failureMessage(result));
+  if (!succeeded(result)) throw new Refused(failureMessage(result));
   const out = resultOf(result);
   return {
     code: String(out.code ?? ""),

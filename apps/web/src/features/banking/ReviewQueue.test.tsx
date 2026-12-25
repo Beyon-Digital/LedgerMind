@@ -461,3 +461,60 @@ describe("a line a bank rule covers", () => {
     expect(sent[1]!.body!.idempotency_key).not.toBe(sent[2]!.body!.idempotency_key);
   }, 30_000);
 });
+
+describe("a line that is an exported payment", () => {
+  const paid = () =>
+    suggested({
+      payment_suggestions: [
+        {
+          payment_run_line_id: "rl-1",
+          run_id: "run-1",
+          party_name: "Dune Logistics",
+          pay_date: "2026-11-19",
+          payment_reference: "LM1",
+          by_reference: true,
+        },
+      ],
+    });
+
+  it("records the payment only after a yes, ahead of any bank rule", async () => {
+    const server = world([paid()], (call) =>
+      call.name === "banking.line.categorize" ? done({ journal_id: "j1" }) : undefined,
+    );
+    const user = userEvent.setup();
+    mount(<ReviewQueuePage />);
+    expect((await screen.findAllByText("Payment to Dune Logistics · Nov 19"))[0]).toBeVisible();
+    expect(screen.queryByRole("button", { name: /^Accept/ })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Confirm payment NEFT charges" }));
+    const dialog = await screen.findByRole("dialog", { name: "Is this the payment?" });
+    expect(server.commands()).toHaveLength(0);
+    await waitFor(() =>
+      expect(within(dialog).getByRole("button", { name: "Confirm payment" })).toBeEnabled(),
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Confirm payment" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(server.commands()[0]!.body!.payload).toEqual({
+      bank_line_id: "line-1",
+      book_id: "book-1",
+      payment_run_line_id: "rl-1",
+    });
+  });
+
+  it("can be posted to an account when it is another payment", async () => {
+    const server = world([paid()], (call) =>
+      call.name === "banking.line.categorize" ? done({ journal_id: "j1" }) : undefined,
+    );
+    const user = userEvent.setup();
+    mount(<ReviewQueuePage />);
+    await user.click(
+      await screen.findByRole("button", { name: "Not the same payment: NEFT charges" }),
+    );
+    await user.click(await screen.findByRole("button", { name: "Continue" }));
+    const dialog = await screen.findByRole("dialog", { name: "Categorize" });
+    await user.click(within(dialog).getByRole("combobox", { name: /Account/ }));
+    await user.click(await screen.findByRole("option", { name: /Rent/ }));
+    await user.click(within(dialog).getByRole("button", { name: "Post" }));
+    await waitFor(() => expect(server.commands()).toHaveLength(1));
+    expect(server.commands()[0]!.body!.payload).toMatchObject({ confirm_separate_entry: true });
+  });
+});

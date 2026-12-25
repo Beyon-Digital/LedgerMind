@@ -47,6 +47,7 @@ describe("the standard menu", () => {
       "Purchase orders",
       "Payments made",
       "Pay bills",
+      "Payment runs",
       "Vendor credits",
       "Documents",
     ]);

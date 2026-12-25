@@ -3,7 +3,7 @@
 //! the invoice, the funding account, the reference + date. On success the
 //! settlement id from the receipt routes to `receipt-recorded`.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { Plus } from "@finops/ui/icons";
@@ -20,6 +20,7 @@ import {
   type PickerItem,
 } from "@finops/ui/primitives";
 
+import { useAttempt } from "../../lib/attempt";
 import { navigate } from "../../lib/router";
 import { listBookAccounts, usePrimaryBook } from "../../lib/finance";
 import { invalidateMoneyInWrites, stale, workspaceKeys } from "../../lib/query";
@@ -79,7 +80,7 @@ export function ReceiptPage({
   const [accountingDate, setAccountingDate] = useState(todayIsoDate());
   const [error, setError] = useState("");
   const [submitted, setSubmitted] = useState(false);
-  const refusals = useRef(0);
+  const attempt = useAttempt("payments.receipt.record");
   /** A save found a problem with the date, which starts folded: open it and keep it open. */
   const [detailsOpen, setDetailsOpen] = useState(false);
   const queryClient = useQueryClient();
@@ -105,22 +106,19 @@ export function ReceiptPage({
   }, [selectedItem]);
 
   const record = useMutation({
-    mutationFn: () =>
-      recordReceipt(
-        tenant,
-        {
-          source_ref: sourceRef.trim(),
-          amount: amount.trim(),
-          currency: selectedItem?.currency ?? "",
-          party_id: selectedItem?.party_id ?? "",
-          book_id: selectedItem?.book_id ?? bookId ?? "",
-          funding_account_id: fundingAccountId,
-          accounting_date: accountingDate,
-          targets: [{ open_item_id: selectedItem?.open_item_id ?? "", amount: amount.trim() }],
-        },
-        {},
-        refusals.current,
-      ),
+    mutationFn: () => {
+      const input = {
+        source_ref: sourceRef.trim(),
+        amount: amount.trim(),
+        currency: selectedItem?.currency ?? "",
+        party_id: selectedItem?.party_id ?? "",
+        book_id: selectedItem?.book_id ?? bookId ?? "",
+        funding_account_id: fundingAccountId,
+        accounting_date: accountingDate,
+        targets: [{ open_item_id: selectedItem?.open_item_id ?? "", amount: amount.trim() }],
+      };
+      return attempt.hold(input, (key) => recordReceipt(input, key));
+    },
     onSuccess: () => void invalidateMoneyInWrites(queryClient, tenant),
   });
 
@@ -143,7 +141,6 @@ export function ReceiptPage({
     try {
       const result = await record.mutateAsync();
       if (!receiptSucceeded(result)) {
-        refusals.current += 1;
         setError(receiptError(result));
         return;
       }

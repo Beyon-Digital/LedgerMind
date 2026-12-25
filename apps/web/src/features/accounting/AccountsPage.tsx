@@ -1,13 +1,12 @@
 import { useRef, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { IconName } from "@finops/icons";
 import { BookOpen, ListPlus, Plus } from "@finops/ui/icons";
 
-import { Button, FormField, Modal, MoneyText, Surface, Text, TextField } from "@finops/ui";
+import { MoneyText } from "@finops/ui";
 import {
   Badge,
-  Button as QuietButton,
-  ChoiceTiles,
+  Button,
   EmptyState,
   IconChip,
   InlineError,
@@ -16,122 +15,19 @@ import {
 } from "@finops/ui/primitives";
 import { HeaderAction } from "../../app/HeaderAction";
 import { useNewParam } from "../../lib/new-param";
-import { accountingApi } from "../../lib/accounting-api";
-import { activeTenantId } from "../../lib/active-workspace";
 import { listBookAccounts } from "../../lib/finance";
-import { invalidateLedgerWrites, stale, workspaceKeys } from "../../lib/query";
+import { stale, workspaceKeys } from "../../lib/query";
 import { Link } from "../../lib/router";
 import { useActiveTenant, queryError } from "../../lib/ui-hooks";
 import { BookScopeSelect, Workbench, titleCase, useBookScope } from "../workbench/Workbench";
 import { useBaseCurrency } from "../../lib/base-currency";
 import { formatAmount } from "@finops/api-client";
+import { ACCOUNT_TYPES } from "./accountTypes";
 import { JournalEntryDialog } from "./JournalEntryDialog";
-
-const ACCOUNT_TYPES = [
-  { value: "ASSET", label: "Asset", icon: "wallet" },
-  { value: "LIABILITY", label: "Liability", icon: "payments" },
-  { value: "EQUITY", label: "Equity", icon: "users" },
-  { value: "REVENUE", label: "Revenue", icon: "money-in" },
-  { value: "EXPENSE", label: "Expense", icon: "money-out" },
-] as const satisfies ReadonlyArray<{ value: string; label: string; icon: IconName }>;
+import { NewAccountDialog } from "./NewAccountDialog";
 
 function accountIcon(type: string): IconName {
   return ACCOUNT_TYPES.find((entry) => entry.value === type)?.icon ?? "accounting";
-}
-
-function NewAccountModal({
-  open,
-  onClose,
-  onSaved,
-  returnFocusRef,
-}: {
-  open: boolean;
-  onClose: () => void;
-  onSaved: () => void;
-  returnFocusRef?: React.RefObject<HTMLElement | null>;
-}): React.JSX.Element {
-  const [number, setNumber] = useState("");
-  const [name, setName] = useState("");
-  const [type, setType] = useState("ASSET");
-  const [error, setError] = useState("");
-  const queryClient = useQueryClient();
-  const save = useMutation({
-    mutationFn: (spec: { account_number: string; account_name: string; account_type: string }) =>
-      accountingApi.upsertAccount(spec),
-    onSuccess: () => invalidateLedgerWrites(queryClient, activeTenantId() ?? "default"),
-  });
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setError("");
-    try {
-      await save.mutateAsync({
-        account_number: number.trim(),
-        account_name: name.trim(),
-        account_type: type,
-      });
-      onSaved();
-      onClose();
-      setNumber("");
-      setName("");
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Account could not be saved.");
-    }
-  };
-  return (
-    <Modal
-      open={open}
-      title="New account"
-      onClose={onClose}
-      returnFocusRef={returnFocusRef}
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button type="submit" form="new-account-form" loading={save.isPending}>
-            Create account
-          </Button>
-        </>
-      }
-    >
-      <form id="new-account-form" className="lm-form" onSubmit={submit}>
-        <div className="flex flex-col gap-2">
-          <span className="text-sm font-medium text-text">Type</span>
-          <ChoiceTiles<string>
-            label="Type"
-            value={type}
-            options={ACCOUNT_TYPES}
-            onChange={setType}
-            className="md:grid-cols-3 lg:grid-cols-3"
-          />
-        </div>
-        <FormField label="Account number" required>
-          <TextField
-            required
-            value={number}
-            onChange={(e) => setNumber(e.currentTarget.value)}
-            placeholder="1000"
-            autoFocus
-          />
-        </FormField>
-        <FormField label="Account name" required>
-          <TextField
-            required
-            value={name}
-            onChange={(e) => setName(e.currentTarget.value)}
-            placeholder="Operating cash"
-          />
-        </FormField>
-        {error ? (
-          <Surface tone="secondary" radius="md" style={{ padding: 10 }} role="alert">
-            <Text variant="small" style={{ color: "var(--lm-danger-default)" }}>
-              {error}
-            </Text>
-          </Surface>
-        ) : null}
-      </form>
-    </Modal>
-  );
 }
 
 /** AccountsPage — `screen.accounting` (expert-workbench): the book-scoped
@@ -208,9 +104,9 @@ export function AccountsPage(): React.JSX.Element {
           <InlineError
             message={`The accounts could not be loaded. ${loadError}`}
             action={
-              <QuietButton size="compact" onClick={() => void accountsQuery.refetch()}>
+              <Button size="compact" onClick={() => void accountsQuery.refetch()}>
                 Try again
-              </QuietButton>
+              </Button>
             }
           />
         ) : scope.loading || accountsQuery.isLoading ? (
@@ -227,10 +123,10 @@ export function AccountsPage(): React.JSX.Element {
               icon="accounting"
               message="Your chart is empty."
               action={
-                <QuietButton variant="secondary" onClick={openNewAccount}>
+                <Button variant="secondary" onClick={openNewAccount}>
                   <Plus aria-hidden="true" />
                   New account
-                </QuietButton>
+                </Button>
               }
             />
           )
@@ -262,14 +158,13 @@ export function AccountsPage(): React.JSX.Element {
           </ul>
         )}
       </div>
-      <NewAccountModal
-        returnFocusRef={newAccountTrigger}
-        open={newAccountOpen}
-        onClose={() => setNewAccountOpen(false)}
-        onSaved={() =>
-          void queryClient.invalidateQueries({ queryKey: workspaceKeys.accounts(tenant) })
-        }
-      />
+      {newAccountOpen ? (
+        <NewAccountDialog
+          taken={(accountsQuery.data ?? []).map((account) => account.account_number)}
+          returnFocusRef={newAccountTrigger}
+          onClose={() => setNewAccountOpen(false)}
+        />
+      ) : null}
       {entryOpen && bookId != null ? (
         <JournalEntryDialog
           returnFocusRef={entryTrigger}

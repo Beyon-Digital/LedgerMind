@@ -20,12 +20,13 @@ import {
 } from "@finops/ui/primitives";
 
 import { activeTenantId } from "../../lib/active-workspace";
+import { useAttempt, wasRefused } from "../../lib/attempt";
 import { useBaseCurrency } from "../../lib/base-currency";
 import { journalTotals, postJournalEntry } from "../../lib/finance";
 import { invalidateLedgerWrites } from "../../lib/query";
 import { queryError } from "../../lib/ui-hooks";
 import { inWords } from "../common/list";
-import { failureMessage, searchAccounts, succeeded } from "../suite/api";
+import { searchAccounts } from "../suite/api";
 
 /** The books know an account by its number, which is what is sent. */
 interface AccountItem extends PickerItem {
@@ -47,11 +48,12 @@ const REASONS: ReadonlyArray<[RegExp, string]> = [
   [/account_(missing|inactive|not_active)/, "One of these accounts can’t be used. Choose another."],
 ];
 
-const reasonWords = (text: string): string =>
-  REASONS.find(([pattern]) => pattern.test(text))?.[1] ?? inWords(new Error(text));
-
-/** The server answered and said no, so nothing was posted. */
-class Refused extends Error {}
+/** Why nothing was posted; a lost answer keeps its own words. */
+function refusalOf(error: unknown): string {
+  if (!wasRefused(error)) return queryError(error);
+  const text = error instanceof ApiError ? `${error.code ?? ""} ${error.message}` : "";
+  return REASONS.find(([pattern]) => pattern.test(text))?.[1] ?? inWords(error);
+}
 
 const isBlank = (line: EntryLine) => !line.account && !line.debit.trim() && !line.credit.trim();
 
@@ -79,45 +81,25 @@ export function JournalEntryDialog({
   });
   const [lines, setLines] = useState<EntryLine[]>(() => [newLine(), newLine()]);
   const [submitted, setSubmitted] = useState(false);
-  /** Refusals so far: the entry's key holds until the server says no. */
-  const refusals = useRef(0);
+  const attempt = useAttempt("journal.post");
 
   const post = useMutation({
-    // Money-affecting: no optimistic balances. The key comes from the content,
-    // so a retry after a lost answer replays the entry instead of doubling it.
-    mutationFn: async () => {
-      const tenant = activeTenantId() ?? "default";
-      let result;
-      try {
-        result = await postJournalEntry(
-          tenant,
-          bookId,
-          {
-            description: description.trim(),
-            accounting_date: date!,
-            lines: lines
-              .filter((line) => line.account)
-              .map((line) => ({
-                account_number: line.account!.number,
-                debit: line.debit.trim() || "0.0000",
-                credit: line.credit.trim() || "0.0000",
-              })),
-          },
-          {},
-          refusals.current,
-        );
-      } catch (error) {
-        if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
-          refusals.current += 1;
-          throw new Refused(reasonWords(error.message));
-        }
-        throw error;
-      }
-      // A refusal can come back as an ordinary answer.
-      if (!succeeded(result)) {
-        refusals.current += 1;
-        throw new Refused(reasonWords(failureMessage(result)));
-      }
+    // Money-affecting: no optimistic balances. The key is this form's own, so a
+    // retry after a lost answer records the entry once, and the same entry made
+    // again later is another entry.
+    mutationFn: () => {
+      const entry = {
+        description: description.trim(),
+        accounting_date: date!,
+        lines: lines
+          .filter((line) => line.account)
+          .map((line) => ({
+            account_number: line.account!.number,
+            debit: line.debit.trim() || "0.0000",
+            credit: line.credit.trim() || "0.0000",
+          })),
+      };
+      return attempt.run(entry, (key) => postJournalEntry(bookId, entry, key));
     },
     meta: { success: "Entry posted" },
     onSuccess: async () => {
@@ -305,7 +287,7 @@ export function JournalEntryDialog({
             Debits {shown(totals.debitTotal)} · Credits {shown(totals.creditTotal)}
             {!totals.balanced ? ` · Difference ${shown(totals.difference)}` : ""}
           </p>
-          {post.isError ? <InlineError message={queryError(post.error)} /> : null}
+          {post.isError ? <InlineError message={refusalOf(post.error)} /> : null}
         </form>
       </DialogContent>
     </Dialog>

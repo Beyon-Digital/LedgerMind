@@ -2,18 +2,13 @@
 //! each thing a person does, where a checklist item is done, and the sentence
 //! for each refusal.
 
-import { useMemo, useRef } from "react";
-import {
-  ApiError,
-  commandIdempotencyKey,
-  commandResult,
-  type ExecutionResult,
-  type SetupHrefKind,
-} from "@finops/api-client";
+import { ApiError, type SetupHrefKind } from "@finops/api-client";
 
 import { settingsHref } from "../../app/nav";
 import { workspaceKeys } from "../../lib/query";
 import { firmKeys } from "../firm/api";
+
+export { useAttempt } from "../../lib/attempt";
 
 export const SETUP_HREF = "/app/setup";
 export const CHART_HREF = "/app/setup/chart";
@@ -47,60 +42,6 @@ const ITEM_HREFS: Record<SetupHrefKind, string> = {
 /** The screen that does a checklist item; `null` for one this app has not got. */
 export function setupHref(kind: string): string | null {
   return ITEM_HREFS[kind as SetupHrefKind] ?? null;
-}
-
-// ---------------------------------------------------------------------------
-// one key for each attempt
-// ---------------------------------------------------------------------------
-
-/** The server answered and did nothing, so the next try is a new attempt. Any
- * other failure may have happened after the work was done. */
-function refused(error: unknown): boolean {
-  return (
-    error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 429
-  );
-}
-
-export interface Attempt {
-  /** Do one thing under one key. The same payload keeps its key until the
-   * server answers, so a retry after a dropped connection is recorded once;
-   * after an answer the same payload is a new act (posting again what was
-   * reversed). */
-  hold: <T>(payload: unknown, send: (key: string) => Promise<T>) => Promise<T>;
-  /** `hold`, for a call that answers with its receipt. */
-  run: <T>(payload: unknown, send: (key: string) => Promise<ExecutionResult>) => Promise<T>;
-}
-
-export function useAttempt(operation: string): Attempt {
-  const open = useRef<{ digest: string; key: string } | null>(null);
-  return useMemo(() => {
-    const hold = async <T>(payload: unknown, send: (key: string) => Promise<T>): Promise<T> => {
-      const digest = commandIdempotencyKey(operation, payload);
-      if (open.current?.digest !== digest) {
-        open.current = { digest, key: `${operation}-${globalThis.crypto.randomUUID()}` };
-      }
-      try {
-        const done = await send(open.current.key);
-        open.current = null;
-        return done;
-      } catch (error) {
-        if (refused(error)) open.current = null;
-        throw error;
-      }
-    };
-    return {
-      hold,
-      run: <T>(payload: unknown, send: (key: string) => Promise<ExecutionResult>) =>
-        hold(payload, async (key) => {
-          const done = await send(key);
-          if (done.receipt.state !== "SUCCEEDED") {
-            const { error_code: code, error_reason: reason } = done.receipt;
-            throw new ApiError(409, "conflict", reason ?? "", code ?? undefined);
-          }
-          return commandResult<T>(done);
-        }),
-    };
-  }, [operation]);
 }
 
 // ---------------------------------------------------------------------------

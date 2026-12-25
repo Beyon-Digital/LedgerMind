@@ -24,6 +24,7 @@ import {
 } from "@finops/ui";
 import { SectionTitle } from "@finops/ui/primitives";
 
+import { useAttempt } from "../../lib/attempt";
 import { formatDate } from "../../lib/dates";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
@@ -151,11 +152,17 @@ export function ApprovePaymentPage(): React.JSX.Element {
     staleTime: stale.feed,
   });
 
+  const attempt = useAttempt("ApprovePage");
   const decide = useMutation({
     mutationFn: async (decision: "APPROVE" | "REJECT") =>
-      runV2Command("payments.approve", approvePayload(intentId!, decision, reason.trim() || null), {
-        back: `/app/money/payments/approve?intent=${intentId}`,
-      }),
+      runV2Command(
+        "payments.approve",
+        approvePayload(intentId!, decision, reason.trim() || null),
+        attempt,
+        {
+          back: `/app/money/payments/approve?intent=${intentId}`,
+        },
+      ),
     onSuccess: async (out, decision) => {
       setSubmitError(null);
       setDecided(decision);

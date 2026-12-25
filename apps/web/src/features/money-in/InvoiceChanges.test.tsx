@@ -258,6 +258,10 @@ it("offers the change and print actions only on an issued invoice", async () => 
   wrap(<InvoiceDetailPage tenant={TENANT} headerId={HEADER_ID} />);
   expect(await screen.findByRole("button", { name: "Change this invoice" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Print or save as PDF" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Send" })).toHaveAttribute(
+    "href",
+    `/app/money/invoices/${HEADER_ID}/send`,
+  );
 });
 
 it("shows neither void, credit nor print on a voided invoice", async () => {

@@ -239,7 +239,8 @@ export async function listFiscalPeriods(
 // ---------------------------------------------------------------------------
 
 /** `close.run.open` — the run id is server-derived from
- * (entity, book, period, key); a stable content key replays the same run.
+ * (entity, book, period, key). The key belongs to one visit: after a period is
+ * reopened, a key made from the period alone would answer with its old run.
  * When another open run already covers the period the server answers
  * IDEMPOTENCY_CONFLICT with reason `close_runs:<run_id>` — the caller adopts
  * that run rather than fabricating a second one. */
@@ -247,13 +248,13 @@ export async function openCloseRun(
   bookId: string,
   definitionId: string,
   fiscalPeriodId: string,
+  key: string,
   options: CallOptions = {},
 ): Promise<CloseRun> {
   const payload: JsonRecord = {
     definition_id: definitionId,
     fiscal_period_id: fiscalPeriodId,
   };
-  const key = commandIdempotencyKey("close.run.open", payload);
   const exec: ExecutionResult = await financeV2Api.commandWithRecovery(
     "close.run.open",
     payload,
@@ -303,16 +304,15 @@ export async function evaluateReadiness(
   return decodeReadiness(exec.receipt.result);
 }
 
-/** `close.period.commit` — content-keyed: retries replay the same decision,
- * never double-commit. Scopes stay SHORT: the server caps idempotency keys
- * at 128 chars, and `scope-bookid-state` + the 64-char payload hash would
- * overflow it. A gate denial comes back as FORBIDDEN (403); the caller
+/** `close.period.commit` — a retry under the same key replays the decision,
+ * never commits twice. A gate denial comes back as FORBIDDEN (403); the caller
  * re-evaluates to render the recorded blocker set. */
 export async function commitClosePeriod(
   bookId: string,
   runId: string,
   toState: CloseStage,
   expectedVersion: number,
+  key: string,
   options: CallOptions = {},
 ): Promise<CommitResult> {
   const payload: JsonRecord = {
@@ -321,7 +321,6 @@ export async function commitClosePeriod(
     expected_version: expectedVersion,
     waiver_note: null,
   };
-  const key = commandIdempotencyKey(`close.period.commit:${toState}`, payload);
   const exec = await financeV2Api.commandWithRecovery("close.period.commit", payload, key, {
     ...options,
     headers: { "x-book-id": bookId, ...options.headers },
