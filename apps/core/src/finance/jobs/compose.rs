@@ -366,6 +366,41 @@ impl host::PerEntityLane for MigrationBackfill {
     }
 }
 
+/// `firms.client_summary`: for a workspace a firm is attached to, read what
+/// the firm may see of it (counts, dates, states and totals) and write its
+/// `firm_client_summary` row. A workspace no firm is attached to costs one
+/// catalog read and is never opened; a summary younger than
+/// `firms::summary::REFRESH_EVERY_SECS` is left alone.
+struct FirmClientSummaries;
+
+impl host::PerEntityLane for FirmClientSummaries {
+    fn name(&self) -> &'static str {
+        "firms.client_summary"
+    }
+    fn drive<'a>(
+        &'a self,
+        registry: &'a DbRegistry,
+        ctx: &'a ResolvedExecutionContext,
+        _spec: &'a ClaimSpec,
+        _stop: &'a AtomicBool,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<host::LaneReport, JobsError>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let done = crate::firms::summary::refresh_due(registry, ctx)
+                .await
+                .map_err(|e| JobsError::dependency(format!("firm_client_summary:{e}")))?;
+            let refreshed = usize::from(done == crate::firms::summary::Refresh::Refreshed);
+            Ok(host::LaneReport {
+                processed: refreshed,
+                completed: refreshed,
+                detail: (refreshed > 0).then(|| "refreshed".to_string()),
+                ..Default::default()
+            })
+        })
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Composition
 // ---------------------------------------------------------------------------
@@ -603,6 +638,7 @@ fn compose_host(
         .lane(Arc::new(RecurringScan))
         .lane(Arc::new(BankingImports))
         .lane(Arc::new(MigrationBackfill))
+        .lane(Arc::new(FirmClientSummaries))
         .lane(Arc::new(AgentRuns::new(registry, runner, &agent_runs)));
     for connector in disabled_connectors {
         builder = builder.disabled_connector(connector);

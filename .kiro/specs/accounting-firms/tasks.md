@@ -9,7 +9,7 @@
 - [x] 3. Firms and people: create, member links, roles, removal (1.x)
 - [x] 4. Clients: client links, attach, create for a firm, ceiling change, end (2.x)
 - [x] 5. Assignments with the ceiling rule (3.x); Property 1, Property 2
-- [ ] 6. Client list (done, with Property 3) and summary lane (open) (4.1 to 4.4, 4.6)
+- [x] 6. Client list (Property 3) and summary lane (Property 5) (4.1 to 4.4, 4.6)
 - [ ] 7. Cross-client inbox (4.5); Property 4
 - [ ] 8. Web: Clients, team, attach page, join page, Settings card and switcher search are done; the cross-client inbox waits on task 7 (6.x)
 - [ ] 9. Mobile: Clients, Join a firm and switcher search are done; the cross-client inbox waits on task 7 (6.x)

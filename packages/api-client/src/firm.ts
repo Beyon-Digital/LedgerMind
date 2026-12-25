@@ -42,17 +42,46 @@ export interface FirmMembership {
   firm_role: FirmRole;
 }
 
-/** What the firm sees of a client without opening its books: counts, states
- * and totals only. Totals are exact four-decimal text. */
-export interface FirmClientSummary {
-  needs_you: number;
-  bank_lines_to_review: number;
+/** Overdue receivables and payables in one currency. Totals are exact
+ * four-decimal text and are never converted to another currency. */
+export interface FirmClientCurrencyTotals {
+  currency: string;
   receivables_overdue_count: number;
   receivables_overdue_total: MoneyString;
   payables_overdue_count: number;
   payables_overdue_total: MoneyString;
+}
+
+/** How far a client's books are closed: `OPEN` when no period is closed, or
+ * `CLOSED_TO:<YYYY-MM-DD>` with the last closed day. */
+export type FirmCloseState = "OPEN" | `CLOSED_TO:${string}`;
+
+/** What the firm sees of a client without opening its books: counts, states
+ * and totals only. Totals are exact four-decimal text. */
+export interface FirmClientSummary {
+  /** What waits for a person in the workspace, whoever that is. */
+  needs_you: number;
+  bank_lines_to_review: number;
+  /** Overdue receivables in every currency. */
+  receivables_overdue_count: number;
+  /** What is still owed on them in `currency` only; see `by_currency`. */
+  receivables_overdue_total: MoneyString;
+  /** Overdue payables in every currency. */
+  payables_overdue_count: number;
+  /** What is still to pay on them in `currency` only; see `by_currency`. */
+  payables_overdue_total: MoneyString;
+  /** The workspace's functional currency. */
   currency: string | null;
+  /** Overdue totals per currency that has any, the functional currency first.
+   * The server always sends it; optional for summaries built before it did. */
+  by_currency?: FirmClientCurrencyTotals[];
+  /** `OPEN` or `CLOSED_TO:<YYYY-MM-DD>` (`FirmCloseState`). */
   close_state: string | null;
+  /** When the next return is due, `YYYY-MM-DD`. `null` until the workspace has
+   * a filing calendar. */
+  next_filing_date?: string | null;
+  /** When a person last changed the books. */
+  last_activity_at?: string | null;
   refreshed_at: string;
 }
 

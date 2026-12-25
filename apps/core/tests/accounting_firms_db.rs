@@ -17,14 +17,24 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::Arc;
 
+use chrono::{Duration, NaiveDate};
 use core_lib::config::{DbTarget, Settings};
 use core_lib::db::DbRegistry;
+use core_lib::finance::authorization::{
+    self, Principal, RequestChannel, ResolvedExecutionContext, Selection,
+};
 use core_lib::finance::identity::{self, OrganizationTarget, ProvisionCompanyRequest};
+use core_lib::firms::summary::{self, Refresh};
 use core_lib::firms::{self, LinkKind, CLIENT_ROLES};
-use core_lib::workspaces::{Preferences, WorkspaceError};
+use core_lib::render::format_money;
+use core_lib::workspaces::{schema_name, Preferences, WorkspaceError};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestCaseError, TestRunner};
-use sea_orm::{ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, Statement};
+use rust_decimal::Decimal;
+use sea_orm::{
+    ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait,
+};
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 const ISSUER: &str = "https://issuer.test";
@@ -166,6 +176,75 @@ impl World {
             .await
             .expect("direct member");
         id
+    }
+
+    /// The context of a person who may open the workspace, resolved the way a
+    /// request resolves it.
+    async fn context(&self, person: Uuid, tenant: Uuid) -> ResolvedExecutionContext {
+        authorization::resolve_context(
+            &self.registry,
+            RequestChannel::Rest,
+            Principal::User(person),
+            tenant,
+            &Selection::default(),
+        )
+        .await
+        .expect("context")
+    }
+
+    /// Run SQL in the workspace's own schema with triggers and foreign keys
+    /// off: the rows the summary counts are written without building the
+    /// documents behind them.
+    async fn seed(&self, tenant: Uuid, statements: &str) {
+        let tx = self.registry.tenant_pool.begin().await.expect("begin");
+        tx.execute_unprepared(&format!(
+            "SET LOCAL session_replication_role = replica; \
+             SET LOCAL search_path TO \"{}\", public",
+            schema_name(tenant)
+        ))
+        .await
+        .expect("scope");
+        tx.execute_unprepared(statements)
+            .await
+            .unwrap_or_else(|e| panic!("{statements}: {e}"));
+        tx.commit().await.expect("commit");
+    }
+
+    /// Rows read from the workspace's own schema.
+    async fn in_workspace(&self, tenant: Uuid, query: &str) -> Vec<Value> {
+        let tx = self.registry.tenant_pool.begin().await.expect("begin");
+        tx.execute_unprepared(&format!(
+            "SET LOCAL search_path TO \"{}\", public",
+            schema_name(tenant)
+        ))
+        .await
+        .expect("scope");
+        let rows = tx
+            .query_all(Statement::from_string(
+                DatabaseBackend::Postgres,
+                format!("SELECT to_jsonb(t)::text AS j FROM ({query}) t"),
+            ))
+            .await
+            .unwrap_or_else(|e| panic!("{query}: {e}"));
+        tx.commit().await.expect("commit");
+        rows.iter()
+            .map(|r| serde_json::from_str(&r.try_get::<String>("", "j").unwrap()).unwrap())
+            .collect()
+    }
+
+    /// Rows read from the catalog.
+    async fn in_catalog(&self, query: &str) -> Vec<Value> {
+        self.registry
+            .catalog
+            .query_all(Statement::from_string(
+                DatabaseBackend::Postgres,
+                format!("SELECT to_jsonb(t)::text AS j FROM ({query}) t"),
+            ))
+            .await
+            .unwrap_or_else(|e| panic!("{query}: {e}"))
+            .iter()
+            .map(|r| serde_json::from_str(&r.try_get::<String>("", "j").unwrap()).unwrap())
+            .collect()
     }
 
     /// Who can open the workspace now: (person, role, firm it comes from).
@@ -654,6 +733,563 @@ async fn p3_each_person_sees_only_the_clients_they_should() {
             firms::end_client(reg, partner, firm, *tenant)
                 .await
                 .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    });
+    scratch.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// the client summary (task 6)
+// ---------------------------------------------------------------------------
+
+/// A firm of `partner`'s attached to a workspace `partner` owns: the firm.
+async fn own_firm(world: &World, partner: Uuid, tenant: Uuid) -> Uuid {
+    let firm: Uuid = firms::create_firm(&world.registry, partner, ISSUER, "Birch & Co")
+        .await
+        .expect("firm")["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    firms::attach_own(&world.registry, partner, firm, tenant)
+        .await
+        .expect("attach");
+    firm
+}
+
+/// The summary the firm's client list gives for a workspace.
+async fn listed_summary(world: &World, firm: Uuid, viewer: Uuid, tenant: Uuid) -> Value {
+    firms::clients(&world.registry, firm, viewer)
+        .await
+        .expect("clients")
+        .into_iter()
+        .find(|c| c["tenant_id"] == tenant.to_string())
+        .map(|c| c["summary"].clone())
+        .unwrap_or(Value::Null)
+}
+
+fn money(ten_thousandths: i64) -> String {
+    format_money(&Decimal::new(ten_thousandths, 4))
+}
+
+/// An open item as a test writes it. Amounts are in ten-thousandths.
+#[derive(Debug, Clone)]
+struct Item {
+    payable: bool,
+    currency: &'static str,
+    original: i64,
+    /// How much of it is allocated, in hundredths of the original.
+    allocated: i64,
+    /// Days from today to the due date; negative is past due.
+    due_in: i64,
+    lifecycle: &'static str,
+}
+
+impl Item {
+    fn allocated_amount(&self) -> i64 {
+        if self.lifecycle == "SETTLED" {
+            self.original
+        } else {
+            self.original / 100 * self.allocated
+        }
+    }
+    fn open(&self) -> i64 {
+        self.original - self.allocated_amount()
+    }
+    /// The rule the summary must follow: still open, something left to pay,
+    /// due before today.
+    fn overdue(&self) -> bool {
+        self.lifecycle == "OPEN" && self.open() > 0 && self.due_in < 0
+    }
+    fn insert(&self, entity: Uuid, book: Uuid, today: NaiveDate, n: usize) -> String {
+        let table = if self.payable {
+            "ap_open_items"
+        } else {
+            "ar_open_items"
+        };
+        format!(
+            "INSERT INTO {table} (open_item_id, entity_id, origin_header_id, party_id, book_id, \
+             document_number, currency, original_amount, posted_date, due_date, \
+             control_account_id, control_account_number, issue_journal_id, snapshot_digest, \
+             lifecycle, allocated_total, open_amount, created_command_id) \
+             VALUES (uuid_generate_v4(), '{entity}', uuid_generate_v4(), uuid_generate_v4(), \
+             '{book}', 'DOC-{n}', '{}', {}, DATE '{today}', DATE '{}', uuid_generate_v4(), \
+             '1200', uuid_generate_v4(), 'digest', '{}', {}, {}, uuid_generate_v4());",
+            self.currency,
+            money(self.original),
+            today + Duration::days(self.due_in),
+            self.lifecycle,
+            money(self.allocated_amount()),
+            money(self.open()),
+        )
+    }
+}
+
+fn item() -> impl Strategy<Value = Item> {
+    (
+        any::<bool>(),
+        proptest::sample::select(&["INR", "USD", "EUR"][..]),
+        1i64..=9_000_000_000_000,
+        0i64..=100,
+        -40i64..=40,
+        proptest::sample::select(&["OPEN", "OPEN", "OPEN", "SETTLED", "WRITTEN_OFF"][..]),
+    )
+        .prop_map(
+            |(payable, currency, original, allocated, due_in, lifecycle)| Item {
+                payable,
+                currency,
+                original,
+                allocated,
+                due_in,
+                lifecycle,
+            },
+        )
+}
+
+/// What waits in a workspace, as a test writes it.
+#[derive(Debug, Clone)]
+struct Waiting {
+    /// (state, already expired, has its own work item)
+    approvals: Vec<(&'static str, bool, bool)>,
+    /// (status, snoozed: 0 never, 1 until tomorrow, 2 until yesterday)
+    work_items: Vec<(&'static str, u8)>,
+    suggestions: Vec<&'static str>,
+    bank_lines: Vec<&'static str>,
+}
+
+impl Waiting {
+    fn needs_you(&self) -> usize {
+        self.approvals
+            .iter()
+            .filter(|(state, expired, _)| *state == "REQUESTED" && !expired)
+            .count()
+            + self
+                .work_items
+                .iter()
+                .filter(|(status, snoozed)| matches!(*status, "OPEN" | "BLOCKED") && *snoozed != 1)
+                .count()
+            + self.suggestions.iter().filter(|s| **s == "PENDING").count()
+    }
+    fn bank_lines_to_review(&self) -> usize {
+        self.bank_lines.iter().filter(|s| **s == "QUEUED").count()
+    }
+    fn insert(&self, entity: Uuid) -> String {
+        let mut sql = String::new();
+        for (state, expired, with_item) in &self.approvals {
+            // An approval's own work item is the same thing waiting: it must
+            // not be counted a second time.
+            let work_item = if *with_item {
+                let id = Uuid::new_v4();
+                sql.push_str(&format!(
+                    "INSERT INTO work_items (work_item_id, entity_id, item_type, title_key, \
+                     dedupe_key, status) VALUES ('{id}', '{entity}', 'approval', 'test', '{id}', 'OPEN');"
+                ));
+                format!("'{id}'")
+            } else {
+                "NULL".to_string()
+            };
+            sql.push_str(&format!(
+                "INSERT INTO approvals (approval_id, entity_id, operation, contract_version, \
+                 bound_digest, approver_spec, expires_at, requester, state, work_item_id) \
+                 VALUES (uuid_generate_v4(), '{entity}', 'test.operation', 1, \
+                 md5(random()::text) || md5(random()::text), '{{\"kind\":\"any_member\"}}', \
+                 NOW() {} INTERVAL '1 day', '{{\"kind\":\"USER\"}}', '{state}', {work_item});",
+                if *expired { "-" } else { "+" },
+            ));
+        }
+        for (status, snoozed) in &self.work_items {
+            let id = Uuid::new_v4();
+            let until = match snoozed {
+                1 => "NOW() + INTERVAL '1 day'",
+                2 => "NOW() - INTERVAL '1 day'",
+                _ => "NULL",
+            };
+            sql.push_str(&format!(
+                "INSERT INTO work_items (work_item_id, entity_id, item_type, title_key, \
+                 dedupe_key, status, snoozed_until) \
+                 VALUES ('{id}', '{entity}', 'test', 'test', '{id}', '{status}', {until});"
+            ));
+        }
+        for status in &self.suggestions {
+            sql.push_str(&format!(
+                "INSERT INTO ai_suggestions (capability, suggestion_type, created_by_user_id, \
+                 payload, status) VALUES ('test', 'test', uuid_generate_v4(), '{{}}', '{status}');"
+            ));
+        }
+        for status in &self.bank_lines {
+            sql.push_str(&format!(
+                "INSERT INTO bank_statement_lines (bank_line_id, import_id, staged_row_id, \
+                 entity_id, bank_account_id, source_row_key, line_fingerprint, booking_date, \
+                 amount, currency, direction, raw, recon_status, commit_command_id) \
+                 VALUES (uuid_generate_v4(), uuid_generate_v4(), uuid_generate_v4(), '{entity}', \
+                 uuid_generate_v4(), md5(random()::text) || md5(random()::text), repeat('a', 64), \
+                 CURRENT_DATE, 10, 'INR', 'DEBIT', '{{}}', '{status}', uuid_generate_v4());"
+            ));
+        }
+        sql
+    }
+}
+
+fn waiting() -> impl Strategy<Value = Waiting> {
+    (
+        proptest::collection::vec(
+            (
+                proptest::sample::select(&["REQUESTED", "REQUESTED", "APPROVED", "REJECTED"][..]),
+                any::<bool>(),
+                any::<bool>(),
+            ),
+            0..4,
+        ),
+        proptest::collection::vec(
+            (
+                proptest::sample::select(
+                    &["OPEN", "BLOCKED", "IN_PROGRESS", "RESOLVED", "DISMISSED"][..],
+                ),
+                0u8..3,
+            ),
+            0..4,
+        ),
+        proptest::collection::vec(
+            proptest::sample::select(&["PENDING", "ACCEPTED", "REJECTED"][..]),
+            0..3,
+        ),
+        proptest::collection::vec(
+            proptest::sample::select(&["QUEUED", "QUEUED", "MATCHED", "EXCLUDED", "IGNORED"][..]),
+            0..5,
+        ),
+    )
+        .prop_map(|(approvals, work_items, suggestions, bank_lines)| Waiting {
+            approvals,
+            work_items,
+            suggestions,
+            bank_lines,
+        })
+}
+
+const CLEAR: &str = "DELETE FROM ar_open_items; DELETE FROM ap_open_items; \
+     DELETE FROM approvals; DELETE FROM work_items; DELETE FROM ai_suggestions; \
+     DELETE FROM bank_statement_lines; DELETE FROM fiscal_periods;";
+
+/// Replace the primary book's periods with consecutive 30-day ones starting
+/// 2025-04-01, closed as given.
+fn periods_sql(book: Uuid, closed: &[bool]) -> String {
+    let first = NaiveDate::from_ymd_opt(2025, 4, 1).unwrap();
+    closed
+        .iter()
+        .enumerate()
+        .map(|(i, closed)| {
+            format!(
+                "INSERT INTO fiscal_periods (fiscal_year_id, book_id, seq, name, start_date, \
+                 end_date, state) VALUES (uuid_generate_v4(), '{book}', {i}, 'P{i}', \
+                 DATE '{}', DATE '{}', '{}');",
+                first + Duration::days(30 * i as i64),
+                first + Duration::days(30 * (i as i64 + 1)),
+                if *closed { "CLOSED" } else { "OPEN" },
+            )
+        })
+        .collect()
+}
+
+fn expected_close_state(closed: &[bool]) -> String {
+    let leading = closed.iter().take_while(|c| **c).count();
+    if leading == 0 {
+        return "OPEN".to_string();
+    }
+    let first = NaiveDate::from_ymd_opt(2025, 4, 1).unwrap();
+    format!(
+        "CLOSED_TO:{}",
+        first + Duration::days(30 * leading as i64 - 1)
+    )
+}
+
+/// The summary by example: nothing is read until a firm is attached, the
+/// worker's lane leaves a young summary alone, a workspace with overdue items
+/// in two currencies reports each exactly, and ending the attachment removes
+/// the summary.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_summary_follows_the_attachment() {
+    let Some(world) = World::create().await else {
+        return;
+    };
+    let reg = &world.registry;
+    let partner = Uuid::new_v4();
+    let tenant = world.workspace(partner, "Aster Studio").await;
+    let ctx = world.context(partner, tenant).await;
+    let entity = ctx.entity_id();
+    let book: Uuid = world
+        .in_workspace(
+            tenant,
+            "SELECT primary_book_id::text AS id FROM legal_entity_profile",
+        )
+        .await[0]["id"]
+        .as_str()
+        .expect("primary book")
+        .parse()
+        .unwrap();
+    let today: NaiveDate = world
+        .in_workspace(tenant, "SELECT (NOW() AT TIME ZONE 'UTC')::date::text AS d")
+        .await[0]["d"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // No firm is attached: the workspace is not read and has no summary.
+    assert_eq!(
+        summary::refresh(reg, &ctx).await.unwrap(),
+        Refresh::NotAttached
+    );
+    assert!(world
+        .in_catalog("SELECT tenant_id FROM global_catalog.firm_client_summary")
+        .await
+        .is_empty());
+
+    let firm = own_firm(&world, partner, tenant).await;
+    assert_eq!(
+        listed_summary(&world, firm, partner, tenant).await,
+        Value::Null,
+        "no summary until the worker has read the workspace"
+    );
+
+    let items = [
+        // Two overdue invoices in the functional currency, one part paid.
+        (false, "INR", 10_000_000, 0, -3, "OPEN"),
+        (false, "INR", 5_005_000, 50, -1, "OPEN"),
+        // Due today is not overdue; neither is a settled one.
+        (false, "INR", 700_000, 0, 0, "OPEN"),
+        (false, "INR", 800_000, 0, -9, "SETTLED"),
+        // An overdue invoice and an overdue bill in another currency.
+        (false, "USD", 999_900, 0, -2, "OPEN"),
+        (true, "USD", 100_001, 0, -2, "OPEN"),
+    ]
+    .map(
+        |(payable, currency, original, allocated, due_in, lifecycle)| Item {
+            payable,
+            currency,
+            original,
+            allocated,
+            due_in,
+            lifecycle,
+        },
+    );
+    let mut sql = CLEAR.to_string();
+    for (n, item) in items.iter().enumerate() {
+        sql.push_str(&item.insert(entity, book, today, n));
+    }
+    sql.push_str(&periods_sql(book, &[true, true, false, true]));
+    sql.push_str(
+        &Waiting {
+            approvals: vec![("REQUESTED", false, true), ("REQUESTED", true, false)],
+            work_items: vec![("OPEN", 0), ("OPEN", 1)],
+            suggestions: vec!["PENDING"],
+            bank_lines: vec!["QUEUED", "QUEUED", "MATCHED"],
+        }
+        .insert(entity),
+    );
+    world.seed(tenant, &sql).await;
+
+    assert_eq!(
+        summary::refresh_due(reg, &ctx).await.unwrap(),
+        Refresh::Refreshed
+    );
+    let seen = listed_summary(&world, firm, partner, tenant).await;
+    let refreshed_at = seen["refreshed_at"].clone();
+    assert!(refreshed_at
+        .as_str()
+        .is_some_and(|at| at.ends_with("+00:00")));
+    let mut shown = seen.clone();
+    shown.as_object_mut().unwrap().remove("refreshed_at");
+    assert_eq!(
+        shown,
+        json!({
+            // One live approval (with its work item), one open work item, one
+            // suggestion; the expired approval and the snoozed item do not wait.
+            "needs_you": 3,
+            "bank_lines_to_review": 2,
+            "receivables_overdue_count": 3,
+            "receivables_overdue_total": "1250.2500",
+            "payables_overdue_count": 1,
+            "payables_overdue_total": "0.0000",
+            "currency": "INR",
+            "by_currency": [
+                { "currency": "INR", "receivables_overdue_count": 2,
+                  "receivables_overdue_total": "1250.2500",
+                  "payables_overdue_count": 0, "payables_overdue_total": "0.0000" },
+                { "currency": "USD", "receivables_overdue_count": 1,
+                  "receivables_overdue_total": "99.9900",
+                  "payables_overdue_count": 1, "payables_overdue_total": "10.0001" },
+            ],
+            "close_state": "CLOSED_TO:2025-05-30",
+            "next_filing_date": null,
+            "last_activity_at": null,
+        })
+    );
+
+    // The lane leaves a young summary alone; a forced refresh rewrites it.
+    world.seed(tenant, "DELETE FROM bank_statement_lines").await;
+    assert_eq!(
+        summary::refresh_due(reg, &ctx).await.unwrap(),
+        Refresh::Fresh
+    );
+    assert_eq!(
+        listed_summary(&world, firm, partner, tenant).await["bank_lines_to_review"],
+        2
+    );
+    assert_eq!(
+        summary::refresh(reg, &ctx).await.unwrap(),
+        Refresh::Refreshed
+    );
+    assert_eq!(
+        listed_summary(&world, firm, partner, tenant).await["bank_lines_to_review"],
+        0
+    );
+
+    // Ending the attachment removes the summary and its currency rows, and a
+    // later pass writes nothing back.
+    firms::end_client(reg, partner, firm, tenant)
+        .await
+        .expect("end");
+    for table in ["firm_client_summary", "firm_client_summary_currencies"] {
+        assert!(
+            world
+                .in_catalog(&format!("SELECT tenant_id FROM global_catalog.{table}"))
+                .await
+                .is_empty(),
+            "{table}"
+        );
+    }
+    assert_eq!(
+        summary::refresh(reg, &ctx).await.unwrap(),
+        Refresh::NotAttached
+    );
+    // A summary read just before the attachment ended is not written after it.
+    let stale = summary::read(reg, &ctx).await.expect("read");
+    assert!(!summary::store(reg, tenant, &stale).await.expect("store"));
+    assert!(world
+        .in_catalog("SELECT tenant_id FROM global_catalog.firm_client_summary")
+        .await
+        .is_empty());
+    world.finish().await;
+}
+
+/// Property 5 (summary is exact): for any open items in any currencies, things
+/// waiting, bank lines and period states in a workspace, the stored summary's
+/// counts equal the rows that qualify, each currency's total is the exact sum
+/// of what is still open on its overdue items, the single-currency totals are
+/// the functional currency's own, and the summary carries no other field.
+///
+/// Validates: Requirements 4.2, 4.3, 4.4.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn p5_the_summary_counts_and_totals_are_exact() {
+    let Some(world) = World::create().await else {
+        return;
+    };
+    let partner = Uuid::new_v4();
+    let tenant = world.workspace(partner, "Aster Studio").await;
+    let firm = own_firm(&world, partner, tenant).await;
+    let ctx = world.context(partner, tenant).await;
+    let entity = ctx.entity_id();
+    let book: Uuid = world
+        .in_workspace(
+            tenant,
+            "SELECT primary_book_id::text AS id FROM legal_entity_profile",
+        )
+        .await[0]["id"]
+        .as_str()
+        .expect("primary book")
+        .parse()
+        .unwrap();
+    let scratch = world;
+    let (world, ctx) = (&scratch, &ctx);
+
+    let strategy = (
+        proptest::collection::vec(item(), 0..12),
+        waiting(),
+        proptest::collection::vec(any::<bool>(), 0..6),
+    );
+    check(100, strategy, |(items, waiting, closed)| async move {
+        let today: NaiveDate = world
+            .in_workspace(tenant, "SELECT (NOW() AT TIME ZONE 'UTC')::date::text AS d")
+            .await[0]["d"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut sql = CLEAR.to_string();
+        for (n, item) in items.iter().enumerate() {
+            sql.push_str(&item.insert(entity, book, today, n));
+        }
+        sql.push_str(&periods_sql(book, &closed));
+        sql.push_str(&waiting.insert(entity));
+        world.seed(tenant, &sql).await;
+
+        let done = summary::refresh(&world.registry, ctx)
+            .await
+            .map_err(|e| e.to_string())?;
+        if done != Refresh::Refreshed {
+            return Err(format!("refresh: {done:?}"));
+        }
+        let mut seen = listed_summary(world, firm, partner, tenant).await;
+
+        // The model: exact integer sums per currency, functional first.
+        let mut currencies: Vec<&str> = items
+            .iter()
+            .filter(|i| i.overdue())
+            .map(|i| i.currency)
+            .collect();
+        currencies.sort_by_key(|c| (*c != "INR", *c));
+        currencies.dedup();
+        let side = |currency: &str, payable: bool| -> (usize, i64) {
+            let overdue: Vec<&Item> = items
+                .iter()
+                .filter(|i| i.overdue() && i.currency == currency && i.payable == payable)
+                .collect();
+            (overdue.len(), overdue.iter().map(|i| i.open()).sum())
+        };
+        let by_currency: Vec<Value> = currencies
+            .iter()
+            .map(|currency| {
+                let (receivables, payables) = (side(currency, false), side(currency, true));
+                json!({
+                    "currency": currency,
+                    "receivables_overdue_count": receivables.0,
+                    "receivables_overdue_total": money(receivables.1),
+                    "payables_overdue_count": payables.0,
+                    "payables_overdue_total": money(payables.1),
+                })
+            })
+            .collect();
+        let overdue = |payable: bool| {
+            items
+                .iter()
+                .filter(|i| i.overdue() && i.payable == payable)
+                .count()
+        };
+        let expected = json!({
+            "needs_you": waiting.needs_you(),
+            "bank_lines_to_review": waiting.bank_lines_to_review(),
+            "receivables_overdue_count": overdue(false),
+            "receivables_overdue_total": money(side("INR", false).1),
+            "payables_overdue_count": overdue(true),
+            "payables_overdue_total": money(side("INR", true).1),
+            "currency": "INR",
+            "by_currency": by_currency,
+            "close_state": expected_close_state(&closed),
+            "next_filing_date": null,
+            "last_activity_at": null,
+        });
+        // `refreshed_at` is the one field the model cannot predict; with it
+        // removed the summary must be the model and nothing more.
+        if seen
+            .as_object_mut()
+            .and_then(|o| o.remove("refreshed_at"))
+            .is_none()
+        {
+            return Err("no refreshed_at".into());
+        }
+        if seen != expected {
+            return Err(format!("summary {seen}, expected {expected}"));
         }
         Ok(())
     });

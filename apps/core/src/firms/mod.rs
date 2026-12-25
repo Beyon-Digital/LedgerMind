@@ -17,6 +17,7 @@
 //! model.
 
 pub mod http;
+pub mod summary;
 
 use aes_gcm::aead::{rand_core::RngCore, OsRng};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -1070,7 +1071,8 @@ pub async fn unassign(
 /// The firm's clients as the caller may see them: every attached client for a
 /// PARTNER or MANAGER, the clients they are assigned to for STAFF. Each row
 /// has the caller's own workspace role there (if any), who from the firm is on
-/// it, and the worker's summary: counts, dates, states and totals only.
+/// it, and the worker's summary ([`summary`]): counts, dates, states and
+/// totals only, `null` until the worker has read the workspace once.
 pub async fn clients(
     registry: &DbRegistry,
     firm_id: Uuid,
@@ -1078,24 +1080,13 @@ pub async fn clients(
 ) -> Result<Vec<Value>, FirmError> {
     let role = firm_role(&registry.catalog, firm_id, viewer).await?;
     let all = role != "STAFF";
-    rows_json(
+    let mut clients = rows_json(
         &registry.catalog,
         "SELECT c.tenant_id::text AS tenant_id, t.name, c.highest_role, c.attached_at, \
                 (SELECT ta.assigned_role::text FROM global_catalog.tenant_assignments ta \
                   WHERE ta.tenant_id = c.tenant_id AND ta.user_id = $2) AS your_role, \
                 (SELECT count(*) FROM global_catalog.tenant_assignments ta \
-                  WHERE ta.tenant_id = c.tenant_id AND ta.firm_id = c.firm_id)::int AS people, \
-                (SELECT to_jsonb(s) - 'tenant_id' FROM ( \
-                    SELECT s.tenant_id, s.needs_you, s.bank_lines_to_review, \
-                           s.receivables_overdue_count, \
-                           to_char(s.receivables_overdue_total, 'FM999999999999999999999990.0000') \
-                             AS receivables_overdue_total, \
-                           s.payables_overdue_count, \
-                           to_char(s.payables_overdue_total, 'FM999999999999999999999990.0000') \
-                             AS payables_overdue_total, \
-                           s.currency, s.close_state, s.refreshed_at \
-                    FROM global_catalog.firm_client_summary s \
-                    WHERE s.tenant_id = c.tenant_id) s) AS summary \
+                  WHERE ta.tenant_id = c.tenant_id AND ta.firm_id = c.firm_id)::int AS people \
          FROM global_catalog.firm_clients c \
          JOIN global_catalog.tenants t ON t.id = c.tenant_id \
          WHERE c.firm_id = $1 AND c.status = 'ACTIVE' \
@@ -1105,7 +1096,17 @@ pub async fn clients(
          ORDER BY t.name, c.tenant_id",
         vec![firm_id.into(), viewer.into(), all.into()],
     )
-    .await
+    .await?;
+    // Only the rows the caller may see are given a summary.
+    let mut summaries = summary::for_firm(&registry.catalog, firm_id).await?;
+    for client in &mut clients {
+        let found = client["tenant_id"]
+            .as_str()
+            .and_then(|tenant| summaries.remove(tenant))
+            .unwrap_or(Value::Null);
+        client["summary"] = found;
+    }
+    Ok(clients)
 }
 
 /// Who from the firm is on one client, for a PARTNER or MANAGER.
