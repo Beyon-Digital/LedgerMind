@@ -297,12 +297,12 @@ export {
 } from "./surface-words";
 export type { DescribedField } from "./surface-words";
 export * from "./gst";
+export * from "./enterprise";
 export * from "./gmail";
 
 export * from "./gst-import";
 export * from "./statement-import";
 export * from "./payment-runs";
-export * from "./enterprise";
 export { runErrorText } from "./run-error";
 export {
   CLIENT_STATUS_LABELS,
