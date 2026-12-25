@@ -441,8 +441,12 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "treasury_suggestion_events",
             "treasury_suggestions",
             "units_of_measure",
+            "webhook_attempts",
+            "webhook_deliveries",
+            "webhook_endpoints",
             "work_items",
             "worker_heartbeats",
+            "workspace_exports",
             "workspace_preferences",
         ]
     );
