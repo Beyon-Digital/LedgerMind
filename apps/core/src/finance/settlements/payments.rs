@@ -314,7 +314,7 @@ pub async fn reclass_reverse_for_settlement(
 
 /// The party must exist in this entity and hold the live role the kind
 /// demands (CUSTOMER for receipts, VENDOR for payments).
-async fn require_party_role(
+pub(crate) async fn require_party_role(
     tx: &DatabaseTransaction,
     ctx_entity: &Uuid,
     party_id: &Uuid,

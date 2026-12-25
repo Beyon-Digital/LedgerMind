@@ -100,10 +100,13 @@ export interface IssuedCreditLine {
   input_credit: LineInputCredit | null;
 }
 
-/** Frozen when the bill or debit note was issued; in the books' currency. */
+/** Frozen when the bill or debit note was issued. */
 export interface IssuedCredit {
   header_id: UuidString;
+  /** Of `tax`, `claimed` and `to_cost`: the books' own. */
   currency: string;
+  /** Of `net`. */
+  document_currency: string;
   input_credit_checked: boolean;
   claimed: MoneyString;
   to_cost: MoneyString;

@@ -3657,6 +3657,23 @@ pub async fn an_expense_says_what_was_bought(reg: &DbRegistry, t: &Tenant) {
         refused(vendor, Some("GST18"), stranger).await,
         "item_not_active"
     );
+
+    // Someone who is not a vendor is refused before anything is saved, alike.
+    base::exec(
+        reg,
+        &t.schema,
+        &format!(
+            "UPDATE party_roles SET closed_at = NOW() \
+              WHERE party_id = '{}' AND role = 'VENDOR'",
+            p.vendor
+        ),
+    )
+    .await;
+    let nothing = PurchaseFacts::default();
+    let said = preview_expense(reg, t, vendor, amount, Some("GST18"), &nothing).await;
+    let done = refused(vendor, Some("GST18"), nothing).await;
+    assert!(done.contains("party_role_required:VENDOR"), "{done}");
+    assert_eq!(said, Err(done));
 }
 
 /// Requirements 2.1 and 3.1 for a bank line: previewed, filed with a code, and

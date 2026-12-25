@@ -6794,18 +6794,12 @@ LIMIT 5
         tx: &'c DatabaseTransaction,
     ) -> Result<impl Into<Value>, ApiErr> {
         need_any(r, PAYMENT_RUN_READ)?;
-        let required = |field: &str| {
-            r.q_string(field)?
-                .ok_or_else(|| ApiErr::invalid_field(field, "required"))
-        };
         let party = r.q_uuid_req("party_id")?;
-        let section = required("section")?;
-        let currency = required("currency")?;
-        let amount =
-            wire::money_v(&Value::String(required("amount")?)).map_err(|e| e.field("amount"))?;
-        let date = r
-            .q_date("accounting_date")?
-            .ok_or_else(|| ApiErr::invalid_field("accounting_date", "required"))?;
+        let section = r.q_string_req("section")?;
+        let currency = r.q_string_req("currency")?;
+        let amount = wire::money_v(&Value::String(r.q_string_req("amount")?))
+            .map_err(|e| e.field("amount"))?;
+        let date = r.q_date_req("accounting_date")?;
         Ok(crate::finance::settlements::withholding::preview_advance(
             tx,
             &r.entity(),
@@ -6930,14 +6924,9 @@ LIMIT 5
         tx: &'c DatabaseTransaction,
     ) -> Result<impl Into<Value>, ApiErr> {
         need_any(r, &[cap::REPORT_EXPORT])?;
-        let day = |field: &str| {
-            r.q_date(field)?
-                .map(|d| d.naive())
-                .ok_or_else(|| ApiErr::invalid_field(field, "required"))
-        };
         let period = crate::finance::reporting::cash_flow::Period {
-            start: day("start")?,
-            end: day("end")?,
+            start: r.q_date_req("start")?.naive(),
+            end: r.q_date_req("end")?.naive(),
         };
         Ok(crate::finance::reporting::cash_flow::read(tx, r.entity(), period).await?)
     }
@@ -10447,6 +10436,21 @@ pub static READS: &[ReadSpec] = &[
                 required: true,
             },
             ReadParam {
+                name: "section",
+                kind: "string",
+                required: true,
+            },
+            ReadParam {
+                name: "currency",
+                kind: "string",
+                required: true,
+            },
+            ReadParam {
+                name: "amount",
+                kind: "string",
+                required: true,
+            },
+            ReadParam {
                 name: "accounting_date",
                 kind: "date",
                 required: true,
@@ -11380,7 +11384,18 @@ pub static READS: &[ReadSpec] = &[
     },
     ReadSpec {
         name: "reporting.cash_flow",
-        params: &[],
+        params: &[
+            ReadParam {
+                name: "start",
+                kind: "date",
+                required: true,
+            },
+            ReadParam {
+                name: "end",
+                kind: "date",
+                required: true,
+            },
+        ],
     },
     ReadSpec {
         name: "reporting.cash_flow_monthly",

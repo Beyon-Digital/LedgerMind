@@ -49,7 +49,7 @@ use crate::finance::commercial::documents::{
     calc::ChargeBasis, drafts, issue, posting, rows as doc_rows, unsaved,
 };
 use crate::finance::commercial::master_data::parties;
-use crate::finance::commercial::master_data::types::Party;
+use crate::finance::commercial::master_data::types::{Party, PartyRoleKind};
 use crate::finance::context::{self, AccountingDate};
 use crate::finance::evidence::links;
 use crate::finance::evidence::types::{LinkInput, LinkKind, TargetKind};
@@ -273,6 +273,14 @@ async fn check(
         }));
     }
     let as_document = entry.tax_code.is_some() || (!entry.money_in && party.is_some());
+    // The money is recorded against a party that holds the role.
+    if let (Some(party), true) = (&party, as_document) {
+        let role = match entry.money_in {
+            true => PartyRoleKind::Customer,
+            false => PartyRoleKind::Vendor,
+        };
+        payments::require_party_role(tx, &ctx.entity_id(), &party.party_id, role).await?;
+    }
     // Nothing stated about a purchase is dropped in silence.
     if !entry.purchase.is_empty() && (entry.money_in || !as_document) {
         return Err(CommandError::forbidden("purchase_facts_need_a_bill"));
@@ -826,6 +834,13 @@ async fn categorize(
         );
         sessions::attach_in_window(tx, session, Some(inv.command_id), Some(&kind), Some(id))
             .await?;
+    }
+
+    // Nothing is made on these two paths, so nothing could hold the facts.
+    if (spec.payment_run_line_id.is_some() || spec.match_journal_id.is_some())
+        && !spec.purchase.is_empty()
+    {
+        return Err(CommandError::forbidden("purchase_facts_need_a_bill"));
     }
 
     let funding_id = account.funding_account_id()?;

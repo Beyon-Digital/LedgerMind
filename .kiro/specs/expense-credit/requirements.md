@@ -18,7 +18,7 @@
 ## 3. Preview
 
 3.1 Before saving, a read SHALL say for an expense or a bank line: what will be made (a bill, an invoice or a journal), the net, the tax, how much of the tax will be claimed and how much goes to cost, the whole cost, and why.
-3.2 The preview and the command SHALL build the same line with the same function and decide it with the same rule, and SHALL refuse the same inputs for the same reasons.
+3.2 The preview and the command SHALL build the same line with the same function and decide it with the same rule, and SHALL refuse the same entry for the same reasons. What depends on the moment and not on the entry (a closed period, a missing capability or number series, a second approver) is checked only on saving.
 3.3 `banking/preview_rules` SHALL say what credit the rule under test would lead to.
 3.4 The preview writes nothing.
 

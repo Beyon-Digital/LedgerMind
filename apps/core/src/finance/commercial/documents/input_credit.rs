@@ -110,7 +110,7 @@ pub const ISSUED: &str = r#"
 SELECT l.line_id::text AS line_id, l.ordinal::text AS ordinal, l.description,
        l.catalog_item_id::text AS catalog_item_id, l.account_id::text AS account_id,
        l.net_amount::text AS net, t.tax_code, t.hsn_sac, t.charge_basis,
-       COALESCE(t.book_currency, h.currency) AS currency,
+       h.currency AS document_currency, t.book_currency,
        SUM(COALESCE(t.book_tax_amount, t.tax_amount))::text AS tax,
        MIN(t.itc_eligibility) AS itc_eligibility, BOOL_OR(t.itc_blocked) AS itc_blocked,
        MIN(t.itc_rule_key) AS itc_rule_key, MIN(t.itc_reason) AS itc_reason,
@@ -123,7 +123,7 @@ LEFT JOIN commercial_line_taxes t ON t.line_id = l.line_id
 WHERE h.entity_id = $1::uuid AND h.header_id = $2::uuid
   AND h.document_kind IN ('BILL', 'DEBIT_NOTE') AND h.status <> 'DRAFT'
 GROUP BY l.line_id, l.ordinal, l.description, l.catalog_item_id, l.account_id, l.net_amount,
-         t.tax_code, t.hsn_sac, t.charge_basis, COALESCE(t.book_currency, h.currency)
+         t.tax_code, t.hsn_sac, t.charge_basis, h.currency, t.book_currency
 ORDER BY l.ordinal
 "#;
 
@@ -144,7 +144,8 @@ pub async fn issued(
         return Err(DocumentError::not_found("issued_purchase", *header_id));
     }
     let (mut lines, mut claimed, mut to_cost) = (Vec::new(), Decimal::ZERO, Decimal::ZERO);
-    let mut currency = String::new();
+    // The tax is in the books' currency, the net in the document's own.
+    let (mut currency, mut document_currency) = (None, String::new());
     let mut checked = false;
     for row in &rows {
         let credit = frozen(row)?;
@@ -158,7 +159,8 @@ pub async fn issued(
         claimed += split.claimed;
         to_cost += split.to_cost;
         checked |= credit.is_some();
-        currency = ru::req_str(row, "currency")?;
+        currency = currency.or(ru::opt_str(row, "book_currency")?);
+        document_currency = ru::req_str(row, "document_currency")?;
         let net: Decimal = ru::req_str(row, "net")?
             .parse()
             .map_err(|_| DocumentError::dependency("net_decode"))?;
@@ -181,7 +183,8 @@ pub async fn issued(
     }
     Ok(json!({
         "header_id": header_id.to_string(),
-        "currency": currency,
+        "document_currency": document_currency,
+        "currency": currency.unwrap_or(document_currency),
         "input_credit_checked": checked,
         "claimed": format_money(&claimed),
         "to_cost": format_money(&to_cost),

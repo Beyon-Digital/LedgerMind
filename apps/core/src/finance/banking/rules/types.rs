@@ -112,7 +112,6 @@ impl RuleDraft {
     pub fn checked(self) -> Result<Self, BankingError> {
         let mut rule = self.checked_condition()?;
         rule.name = rule.name.trim().to_string();
-        rule.tax_code = blank_to_none(rule.tax_code);
         rule.memo = blank_to_none(rule.memo);
         if rule.name.is_empty() {
             return Err(BankingError::forbidden("rule_name_required"));
@@ -132,7 +131,6 @@ impl RuleDraft {
                 Direction::Out => "vendor_required_for_tax",
             }));
         }
-        rule.hsn_sac = blank_to_none(rule.hsn_sac);
         check_code(rule.catalog_item_id, rule.hsn_sac.as_deref())
             .map_err(BankingError::forbidden)?;
         if rule.states_the_purchase()
@@ -150,6 +148,8 @@ impl RuleDraft {
     /// a person sees the lines before they have chosen where to file them.
     pub fn checked_condition(mut self) -> Result<Self, BankingError> {
         self.text_value = self.text_value.trim().to_string();
+        self.tax_code = blank_to_none(self.tax_code);
+        self.hsn_sac = blank_to_none(self.hsn_sac);
         if fold(&self.text_value).is_empty() {
             return Err(BankingError::forbidden("rule_text_required"));
         }
