@@ -116,3 +116,93 @@ Rules that span slices:
 - [ ] 14. Update `docs/roadmap/2026-11-ai-run-suite.md` with a Phase 5e/5f progress section and `AGENTS.md` with the new commands, the `agent.tax_preparer` profile and env-free operator notes.
 
 ## Progress Log
+
+Nothing below has been compiled or run by CI yet: Rust is only built there. A task is ticked when its checks have passed.
+
+### 25 December 2026: slice 1, written, awaiting CI
+
+- **1.1, 1.2** `in-gst 2026.4.0` with four due rules and three pinned file formats; `RETURN_FORM` rows and the `RETURN_PREPARATION` capability. The previous revision is kept as a fixture, and a test shows no code, role or rule changed.
+- **1.3** `m20261225_000469_tax_filing_preferences`.
+- **1.4** `tax.filing.preferences.save` and `GET reads/tax/calendar?from&to&registration_id`. A change to or from quarterly filing must start with a quarter.
+- **1.5** Property 10 (unit), Property 13 (its list grows with each slice), preferences and the calendar per registration (DB).
+- **1.6** Web: not done here.
+
+### 25 December 2026: slice 2, written, awaiting CI
+
+- **2.1** `review::section_of` takes explicit facts; the draft lane calls it through its old function, and its tests are unchanged. `key` and `offline_export` are widened in the slices that use them (4 and 6).
+- **2.2, 2.3** `books.rs` (loader and records) and `classify.rs` (tables, HSN, document series). A document names its registration through its facts or its tax rows; one that names another India registration is not loaded.
+- **2.4** `GET reads/tax/return-preview?registration_id&form&period_start&period_months&offset&limit`.
+- **2.5** Properties 1, 2 and 3 (unit), and issued documents previewed with exact values (DB).
+- The working-paper draft holds up to 10,000 rows of each kind instead of 100 (`tax::gst::MAX_ROWS`). A command still carries at most 64 KB, which is reached at roughly 130 full rows, so a client with more documents than that uses the returns prepared from the books.
+
+### 25 December 2026: slice 3, written, awaiting CI
+
+- **3.1** `m20261225_000470_tax_return_versions` (versions and reviews).
+- **3.2** `tax.return.prepare`: `BUILDER_VERSION = 1`, everything the builder is given is hashed, an unchanged return adds nothing. Also refused: a disabled or composition registration, and a month of a quarterly filer.
+- **3.3** `tax.return.review`: sends changes (`null` takes a decision back), stores the whole set.
+- **3.4** `tieout.rs`. Output tax posted outside documents blocks; input tax posted outside documents is a warning and a named item, because it is never claimed (an expense claim with GST would otherwise stop every GSTR-3B).
+- **3.5** `GET reads/tax/return` with `conditions`, `review`, `ready_to_export` and `not_ready`.
+- **3.6** Authority rows, decisions (`prepare` `Planned`, `review` `Exclude`), catalog.
+- **3.7** Property 14 and the tie-out over generated postings (unit); Properties 4 and 15 and the version life cycle (DB); Property 13 covers the new tables.
+- **3.8** Web: not done here.
+
+### 25 December 2026: slice 4, written, awaiting CI
+
+- **4.1** The published GSTR-2B response schema v4.3 is pinned in the pack; the parser reads that version only and refuses when the pack pins another. A quarterly filer needs the statement of each month of the quarter (the portal keeps issuing them monthly).
+- **4.2** `m20261225_000471_gstr2b_statements`.
+- **4.3** `gstr2b.rs` and `tax.gst.gstr2b.import`. The file is an evidence object of type `GSTR2B_STATEMENT`, as a bank statement is, so the bytes never travel in a command. Documents the recipient rejected on the portal (`docRejdata`) give no credit and are not read.
+- **4.4** `reconcile.rs`, `BUILDER_VERSION = 2`, `GET reads/tax/gstr2b?registration_id&period&version`. Totals are compared per document at two decimals and the smaller side is claimed. Blocked credit goes to 4(B)(1), unreviewed credit is not claimed, and credit on reverse charge waits for a person.
+- **4.5** Properties 5, 6 and 7 (unit); import, refusals and matching (DB); Property 13 covers `gstr2b_statements`.
+- **4.6** Web: not done here.
+
+### 25 December 2026: slice 5, written, awaiting CI
+
+- **5.1** `liability.rs`, `BUILDER_VERSION = 3`, tables 3.2 and 6 in the payload. Tax on reverse charge is computed and always cash. A credit-ledger balance is a review decision (`opening_credit`); without one the credit is zero with `opening_credit_unknown`. Credit taken back beyond what there is warns (`negative_credit`) and is not carried.
+- **5.2** `GET reads/tax/liability?registration_id&period_start&period_months`.
+- **5.3** Property 8 with the brute-force minimum (unit) and a recorded balance (DB). The algorithm was also checked outside Rust against 6,000 random cases on a 0 to 6 grid with a Python brute force.
+- **5.4** Web: not done here.
+
+### 25 December 2026: slice 6, written, awaiting CI
+
+- **6.1** Both formats are pinned in the pack since slice 1. The exporters write GSTR-1 v4.1 and GSTR-3B v7.0, and refuse (`format_not_supported`) when the active pack pins another version. v5.0 (GSTR-1) and v7.1 (GSTR-3B) are listed by the portal but could not be opened.
+- **6.2** The e-invoice work's `J` writer is reused; formula prefixes are refused in every text field.
+- **6.3** `returns/export/{gstr1,gstr3b,offline}.rs`, `GET reads/tax/return-export?registration_id&form&period_start&period_months&version&format=json|csv|worksheet`. A refused file answers with every reason (`not_ready`, `exceptions`, `file_refusals`) and no content. Rounding is accepted by its digest (`rounding_accepted`).
+- **6.4** Property 11 with the source scan, exact GSTR-3B text, the gate condition by condition (unit); acceptance and staleness on real documents (DB).
+- **6.5** Web: not done here.
+
+Written differently from the design, or left to the portal, for an accountant to look at:
+
+- A GSTR-3B row whose credit notes exceed its sales is not written: the file is refused and the row is entered on the portal.
+- 4(C) is the sum of the rounded rows above it, so the table adds up; a difference from the exact net is listed with the rounding.
+- Services without a unit code are reported under `OTH` in the HSN summary. No official page was found that names another code for them.
+- Table 5 of GSTR-3B (inward supplies without tax), interest and late fee are not in the file.
+- Exports carry no shipping bill; the return warns about it.
+- The offline tool's CSV files cover one month and only the tables the working papers' exporter supports.
+
+### 25 December 2026: slice 7, written, awaiting CI
+
+- **7.1** `m20261225_000472_tax_return_filings`. The row also keeps the ids of the documents the filed version reported and of the cancellations it accounted for (`document_ids`, `correction_ids`). What is late is decided by those lists and not by comparing times, so a document that issued while a return was being filed cannot fall between two returns.
+- **7.2** `filing.rs`, `tax.return.mark_filed`. Preparing, reviewing and importing GSTR-2B are refused for a filed period (`period_filed`; the review and the statement by the GSTR-3B), and so is a filing frequency that would start inside or before one.
+- **7.3** Late documents and cancellations go to the first period of the form that is not filed, and a cancellation not before the period its void journal is dated in ends. A filed version is held against the books by its figures and not by its fingerprint, because it cannot be prepared again: a later app or pack version, or a hand-posted journal that was taken back, does not put it out of date. `BUILDER_VERSION = 4`.
+- **7.4** Authority row and decision `Floor`.
+- **7.5** Property 12 (DB), with every principal and channel in `only_a_person_on_the_app_itself_acts_directly` (unit); Property 21 (DB); a cancelled bill's credit reversed in the next return (DB); Properties 13 and 15 cover filings. The refusals through chat approval, `tools/invoke` and MCP rest on the reach suites, which hold for every `Floor` operation; no case of its own was added there.
+- **7.6** Web: not done here.
+
+Not covered by the specification and left as it is: a bill that is in the books of one month and in GSTR-2B of a later one claims no credit in either, because a bill is compared only in the month it is booked.
+
+### 25 December 2026: slice 8, written, awaiting CI
+
+- **8.1** `m20261225_000473_tax_return_settlements`. `cash_account_id` and `journal_id` may be empty: when credit covers all of the tax nothing is paid, and when there is no tax at all there is nothing to post, but the credit still has to be carried.
+- **8.2** `settle.rs`, `tax.return.settle` and `tax.return.settlement.reverse`. Tax on reverse charge is debited to its own payable account, before the ordinary one. The bank account is an active asset account that is neither a tax account nor a sub-ledger's control account. A payment can be recorded in the caller's book only when that is the book the returns are compared with.
+- **8.3** The next GSTR-3B opens with the live settlement's carry, or with the smaller per head when a person recorded another balance. A filed return keeps the opening credit it was filed with, so recording an earlier payment late does not put it out of date. `BUILDER_VERSION = 5`.
+- **8.4** `credit_ledger_differs`, a warning on the next GSTR-3B. It is given only when the registration has its own input-credit accounts and is the only one that could use them.
+- **8.5** Property 9 (unit); the refusals (either capability missing, an AI's channel, no open period, a second settlement, another amount without a reason), the replay, the carry and the mirror (DB); Properties 13 and 15 cover settlements.
+- **8.6** Web: not done here.
+
+The portal takes payment in whole rupees and the computation keeps four decimals, so the two usually differ and a reason is then needed (requirement 8.4 as written). A screen can fill it in.
+
+### 25 December 2026: across slices 1 to 8
+
+- Property 19 (`p19_every_return_command_is_covered_and_gated`, `api/v2/reach_coverage.rs`) for the seven new commands. The capabilities read says a settlement needs `entity:manage` as well as `journal:post`.
+- Client: `packages/api-client/src/gst-returns.ts` with its tests; `tsc`, `vitest` and ESLint pass.
+- No task is ticked: no Rust was compiled or run here. Web tasks (1.x, 3.8, 4.6, 5.4, 6.5, 7.6, 8.6) are open.

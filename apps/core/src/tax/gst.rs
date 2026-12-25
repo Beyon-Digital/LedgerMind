@@ -21,6 +21,7 @@ use std::str::FromStr;
 mod advance;
 mod review;
 pub use advance::{AdvanceDisposition, GstAdvance, RegistrationStatus, SupplyKind};
+pub(in crate::tax) use review::{label as section_label, offline_export, section_of, SectionFacts};
 pub use review::{
     Gstr2b, Gstr2bRecord, InrValuation, ItcConditions, ItcEligibility, OutwardTreatment,
     PurchaseCategory,
@@ -30,6 +31,10 @@ fn inr() -> String {
     "INR".into()
 }
 pub const SAVE_OPERATION: &str = "tax.gst.draft.save";
+/// The most rows of one kind a draft holds, the same as a return prepared from
+/// the books. What a draft can really carry is set by the size of a command
+/// (`commands::envelope::MAX_PAYLOAD_BYTES`), which is reached first.
+pub const MAX_ROWS: usize = 10_000;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GstRecord {
@@ -191,10 +196,10 @@ pub fn validate(input: &SaveDraft) -> Result<(), CommandError> {
     if input.registration_confirmed && input.gstin.is_empty() {
         return Err(invalid("gstin", "needed before confirming registration"));
     }
-    if input.records.len() > 100 {
+    if input.records.len() > MAX_ROWS {
         return Err(invalid(
             "records",
-            "save at most 100 working-paper rows per draft",
+            "save at most 10,000 working-paper rows per draft",
         ));
     }
     let mut seen = BTreeSet::new();
@@ -440,7 +445,7 @@ pub async fn save(
 pub fn input_schema() -> Value {
     let mut schema = json!({"type":"object","additionalProperties":false,"required":["period","expected_version","business_name"],"properties":{
         "period":{"type":"string","pattern":"^[0-9]{4}-[0-9]{2}$"},"expected_version":{"type":"integer","minimum":0},"business_name":{"type":"string","maxLength":200},"gstin":{"type":"string","maxLength":15},"registration_confirmed":{"type":"boolean"},"sales_complete":{"type":"boolean"},"purchases_complete":{"type":"boolean"},
-        "records":{"type":"array","maxItems":100,"items":{"type":"object","additionalProperties":false,"required":["source_ref","invoice_number","document_date","counterparty","kind","taxable_amount","cgst","sgst","igst","cess"],"properties":{
+        "records":{"type":"array","maxItems":MAX_ROWS,"items":{"type":"object","additionalProperties":false,"required":["source_ref","invoice_number","document_date","counterparty","kind","taxable_amount","cgst","sgst","igst","cess"],"properties":{
             "source_ref":{"type":"string","maxLength":512},"origin_ref":{"type":"string","maxLength":512},"invoice_number":{"type":"string","maxLength":100},"document_date":{"type":"string"},"counterparty":{"type":"string","maxLength":200},"kind":{"type":"string","enum":["SALE","PURCHASE","SALE_CREDIT","PURCHASE_CREDIT"]},"currency":{"type":"string","pattern":"^[A-Z]{3}$"},"reverse_charge":{"type":"boolean"},"taxable_amount":{"type":"string"},"cgst":{"type":"string"},"sgst":{"type":"string"},"igst":{"type":"string"},"cess":{"type":"string"},"reviewed":{"type":"boolean"},"excluded":{"type":"boolean"},"notes":{"type":"string","maxLength":1000}
         }}}
     }});

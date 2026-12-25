@@ -23,6 +23,25 @@ use crate::finance::commands::{authority, uow};
 use crate::finance::identity;
 use crate::AppState;
 
+/// Whether a command also asks for the tax write scope, beside its capability.
+fn needs_tax_write(op: &str) -> bool {
+    op.starts_with("tax.return.")
+        || op.starts_with("tax.filing.")
+        || op.starts_with("tax.gst.")
+        || op == crate::tax::profile::service::SAVE_OPERATION
+}
+
+/// The capabilities an operation's handler asks for beside its authority row,
+/// which grants on any one of its own.
+fn also_needs(op: &str) -> &'static [&'static str] {
+    use crate::tax::returns::settle;
+    if op == settle::SETTLE_OPERATION || op == settle::REVERSE_OPERATION {
+        &["entity:manage"]
+    } else {
+        &[]
+    }
+}
+
 /// Whether an operation is available to the caller, and if not, why. Reason
 /// precedence: internal worker op, missing capability, missing scope, then the
 /// vault key (only for the operations that seal or open bank details). Pure, so
@@ -55,23 +74,22 @@ fn capability_row(
     vault: crate::finance::vault::VaultReadiness,
 ) -> Value {
     let pol = authority::policy_for(op);
-    let caps: Vec<&str> = pol.map(|p| p.capabilities.to_vec()).unwrap_or_default();
+    let mut caps: Vec<&str> = pol.map(|p| p.capabilities.to_vec()).unwrap_or_default();
+    caps.extend(also_needs(op));
     let missing: Vec<&str> = caps
         .iter()
         .copied()
         .filter(|c| !ctx.has_capability(c))
         .collect();
-    let missing_tax_scope = matches!(
-        op,
-        crate::tax::profile::service::SAVE_OPERATION | crate::tax::gst::SAVE_OPERATION
-    ) && !ctx.has_scope("tax:write");
+    let tax_scope = needs_tax_write(op);
+    let missing_tax_scope = tax_scope && !ctx.has_scope("tax:write");
     let (available, reason) =
         availability(op, internal, !missing.is_empty(), missing_tax_scope, vault);
     json!({
         "operation": op,
         "contract_version": pol.map(|p| p.contract_version).unwrap_or(1),
         "required_capabilities": caps,
-        "required_scopes": if matches!(op, crate::tax::profile::service::SAVE_OPERATION | crate::tax::gst::SAVE_OPERATION) {
+        "required_scopes": if tax_scope {
             vec!["tax:write"]
         } else {
             vec![]

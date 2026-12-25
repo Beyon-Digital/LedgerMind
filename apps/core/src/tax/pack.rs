@@ -15,6 +15,7 @@ use std::collections::HashMap;
 
 use crate::tax::itc::{self, ItcRule};
 use crate::tax::rcm::{self, RcmRule};
+use crate::tax::returns::rules::{self as return_rules, DueRule, ReturnFile};
 use crate::tax::types::{TaxCode, TaxCodeSpec, TaxComponentSpec};
 use crate::tax::withholding::{validate_sections, Section};
 
@@ -221,6 +222,13 @@ pub struct PackDescriptor {
     /// version does not know it, and an export says nothing about it.
     #[serde(default)]
     pub ewaybill_threshold: Option<EwaybillThreshold>,
+    /// When each return form is due. Absent: the version knows no due dates,
+    /// and a calendar shows none.
+    #[serde(default)]
+    pub return_due_rules: Vec<DueRule>,
+    /// The published file formats returns are read and written in.
+    #[serde(default)]
+    pub return_files: Vec<ReturnFile>,
     /// What the pack holds: tax codes, or withholding sections.
     #[serde(default)]
     pub pack_type: PackType,
@@ -288,6 +296,11 @@ impl PackDescriptor {
     /// The jurisdiction entry for `id`, e.g. `"DE"` or `"US-CA"`.
     pub fn jurisdiction(&self, id: &str) -> Option<&JurisdictionSpec> {
         self.jurisdictions.iter().find(|j| j.id == id)
+    }
+
+    /// The file format pinned under `key`, when the version pins one.
+    pub fn return_file(&self, key: &str) -> Option<&ReturnFile> {
+        self.return_files.iter().find(|f| f.key == key)
     }
 
     pub fn role(&self, role: &str) -> Option<&AccountRole> {
@@ -475,6 +488,8 @@ pub fn validate_pack(pack: &PackDescriptor) -> Result<(), PackError> {
                 || !pack.itc_rules.is_empty()
                 || !pack.composition_rates.is_empty()
                 || pack.ewaybill_threshold.is_some()
+                || !pack.return_due_rules.is_empty()
+                || !pack.return_files.is_empty()
             {
                 return Err(PackError(format!(
                     "pack {}: a withholding pack holds sections only",
@@ -615,6 +630,7 @@ pub fn validate_pack(pack: &PackDescriptor) -> Result<(), PackError> {
     if let Some(threshold) = &pack.ewaybill_threshold {
         threshold.validate(&pack.pack_id)?;
     }
+    return_rules::validate(&pack.pack_id, &pack.return_due_rules, &pack.return_files)?;
     Ok(())
 }
 
@@ -809,6 +825,16 @@ mod tests {
         .unwrap()
     }
 
+    /// `in-gst 2026.3.0`, the revision before return due dates and file
+    /// formats, as it shipped.
+    fn revision_2026_3() -> PackDescriptor {
+        parse_pack(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/in-gst-2026.3.0.json"
+        )))
+        .unwrap()
+    }
+
     #[test]
     fn every_bundled_pack_parses_and_validates() {
         let packs = builtin_packs();
@@ -919,7 +945,7 @@ mod tests {
             );
         }
         let bundled = packs.iter().find(|p| p.pack_id == "in-gst").unwrap();
-        assert_eq!(bundled.version, "2026.3.0");
+        assert_eq!(bundled.version, "2026.4.0");
         assert!(declares_rate_selection(&revision_2026_2()));
         assert!(!declares_rate_selection(&previous_india()));
 
@@ -962,7 +988,7 @@ mod tests {
         let packs = builtin_packs();
         for p in &packs {
             let version = if p.pack_id == "in-gst" {
-                "2026.3.0"
+                "2026.4.0"
             } else {
                 "2026.2.0"
             };
@@ -1529,11 +1555,8 @@ mod tests {
         assert!(previous.composition_rates.is_empty() && !previous.approximate);
         // Everything 2026.3.0 changes is the version, the notes, the flag, the
         // three roles, the two keys on each supplier code, the six new codes
-        // and the data: with those undone, the bundled pack is the previous.
-        let mut bundled = builtin_packs()
-            .into_iter()
-            .find(|p| p.pack_id == "in-gst")
-            .unwrap();
+        // and the data: with those undone, that revision is the previous.
+        let mut bundled = revision_2026_3();
         bundled.version = previous.version.clone();
         bundled.notes = previous.notes.clone();
         bundled.approximate = false;
@@ -1561,6 +1584,31 @@ mod tests {
             rule.home_scheme = None;
         }
         assert_eq!(bundled, previous);
+    }
+
+    /// `2026.4.0` adds return data and nothing else: no code, role or rule of
+    /// a registration changes when it is upgraded.
+    #[test]
+    fn the_return_revision_changes_no_code() {
+        let previous = revision_2026_3();
+        assert_eq!(previous.version, "2026.3.0");
+        assert!(previous.return_due_rules.is_empty() && previous.return_files.is_empty());
+        let mut bundled = builtin_packs()
+            .into_iter()
+            .find(|p| p.pack_id == "in-gst")
+            .unwrap();
+        assert_eq!(bundled.return_due_rules.len(), 4);
+        for key in return_rules::FILE_KEYS {
+            assert!(bundled.return_file(key).is_some(), "{key}");
+        }
+        bundled.version = previous.version.clone();
+        bundled.notes = previous.notes.clone();
+        bundled.return_due_rules.clear();
+        bundled.return_files.clear();
+        assert_eq!(bundled, previous);
+        for p in builtin_packs().iter().filter(|p| p.pack_id != "in-gst") {
+            assert!(p.return_due_rules.is_empty() && p.return_files.is_empty());
+        }
     }
 
     use proptest::prelude::*;

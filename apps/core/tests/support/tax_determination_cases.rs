@@ -534,7 +534,7 @@ pub async fn correct(reg: &DbRegistry, t: &Tenant, original: Uuid) -> Uuid {
 }
 
 /// [`correct`] with the note's accounting date `on` (`YYYY-MM-DD`).
-async fn correct_on(reg: &DbRegistry, t: &Tenant, original: Uuid, on: &str) -> Uuid {
+pub async fn correct_on(reg: &DbRegistry, t: &Tenant, original: Uuid, on: &str) -> Uuid {
     let version = header_version(reg, t, original).await;
     let out = committed(
         service::correct_document(
@@ -2726,7 +2726,7 @@ pub const HOME_GSTIN: &str = "27AAPFU0939F1ZV";
 /// case depends on the clock.
 pub const TAX_DATE: &str = "2026-06-15";
 
-/// Enable the India registration on the bundled `in-gst 2026.3.0`: from then
+/// Enable the India registration on the bundled `in-gst 2026.4.0`: from then
 /// on the entity has a determining registration (home state `27`).
 pub async fn enable_determining_india(reg: &DbRegistry, t: &Tenant) -> String {
     p4_enable(reg, t, "in-gst", "IN", HOME_GSTIN).await
@@ -3145,7 +3145,7 @@ pub async fn drafts_determine_every_supply_case(reg: &DbRegistry, t: &Tenant) {
         );
         assert_eq!(
             record_text(line, &["pack_version"]).as_deref(),
-            Some("2026.3.0")
+            Some("2026.4.0")
         );
         assert!(record_text(line, &["registration_id"]).is_some());
     }
@@ -6344,7 +6344,7 @@ pub async fn issue_stamps_freezes_and_checks_choices(reg: &DbRegistry, t: &Tenan
 }
 
 /// Requirements 4.1 to 4.7, 5.1 to 5.4, 6.4 and 6.5 end to end against the
-/// bundled `in-gst 2026.3.0`, the acceptance scenario of the slices: a
+/// bundled `in-gst 2026.4.0`, the acceptance scenario of the slices: a
 /// Maharashtra registration pinned to `2026.1.0` is upgraded after a bill was
 /// posted under it; sales to a Maharashtra and a Karnataka customer settle to
 /// CGST + SGST and IGST with no code chosen, stamped with the registration,
@@ -6456,7 +6456,7 @@ pub async fn acceptance_against_the_bundled_pack(reg: &DbRegistry, t: &Tenant) {
                 row.registration_id.map(|r| r.to_string()),
                 Some(registration.clone())
             );
-            assert_eq!(row.pack_version.as_deref(), Some("2026.3.0"));
+            assert_eq!(row.pack_version.as_deref(), Some("2026.4.0"));
             assert_eq!(row.hsn_sac.as_deref(), Some("998314"));
             assert_eq!(row.tax_category.as_deref(), Some("gst-18"));
             assert_eq!(
@@ -6475,7 +6475,7 @@ pub async fn acceptance_against_the_bundled_pack(reg: &DbRegistry, t: &Tenant) {
             assert_eq!(tax["tax_source"], "DETERMINED");
             assert_eq!(tax["supply"], supply);
             assert_eq!(tax["place_of_supply"], place);
-            assert_eq!(tax["pack_version"], "2026.3.0");
+            assert_eq!(tax["pack_version"], "2026.4.0");
             assert_eq!(tax["reverses"], false);
         }
         entries.extend(p4_entries(reg, t, id, 1, day, true, None).await);
@@ -6648,7 +6648,7 @@ pub async fn posted_digest(reg: &DbRegistry, t: &Tenant, header_id: Uuid) -> Str
     .await
 }
 
-/// Requirements 6.4 and 6.5: the bundled `in-gst 2026.3.0` changes nothing
+/// Requirements 6.4 and 6.5: the bundled `in-gst 2026.4.0` changes nothing
 /// until a person upgrades, and the upgrade turns determination on without
 /// touching history.
 ///
@@ -6676,7 +6676,7 @@ pub async fn an_upgrade_turns_determination_on_and_leaves_history(reg: &DbRegist
         .find(|r| r.id == registration)
         .expect("the registration is listed");
     assert_eq!(mine.pack_version, "2026.1.0");
-    assert!(mine.update_available, "the bundled 2026.3.0 is on offer");
+    assert!(mine.update_available, "the bundled 2026.4.0 is on offer");
 
     // Not determining: no code chosen is no tax, and nothing is refused.
     let (unchosen, unchosen_version) = draft(
@@ -6750,7 +6750,7 @@ pub async fn an_upgrade_turns_determination_on_and_leaves_history(reg: &DbRegist
     assert_eq!(upgraded["registration"]["action"], "upgraded");
     assert_eq!(
         upgraded["registration"]["registration"]["pack_version"],
-        "2026.3.0"
+        "2026.4.0"
     );
     assert_eq!(
         upgraded["registration"]["registration"]["upgraded_from_version"],
@@ -6821,7 +6821,7 @@ pub async fn an_upgrade_turns_determination_on_and_leaves_history(reg: &DbRegist
 }
 
 /// Turning a disabled registration back on keeps it on the pack version it
-/// held (requirement 6.4): the move to 2026.3.0 stays a person's decision made
+/// held (requirement 6.4): the move to 2026.4.0 stays a person's decision made
 /// through the Update dialog, so neither the enable command nor the tax
 /// profile's ensure path switches determination on or creates the input
 /// accounts, and the registration still offers the update afterwards.
@@ -8032,7 +8032,7 @@ pub async fn p3_pinned_registrations_survive_a_new_india_version(reg: &DbRegistr
         .iter()
         .find(|p| p.pack_id == "in-gst")
         .expect("in-gst");
-    assert_eq!(india.version, "2026.3.0");
+    assert_eq!(india.version, "2026.4.0");
     assert!(india.approximate, "its rates are bundled defaults");
 
     // Nothing the registration owns or has issued changed.
@@ -8121,7 +8121,7 @@ pub async fn the_depth_upgrade_names_its_accounts_and_chooses_reverse_charge(
     );
     let change = &upgraded["registration"];
     assert_eq!(change["action"], "upgraded");
-    assert_eq!(change["registration"]["pack_version"], "2026.3.0");
+    assert_eq!(change["registration"]["pack_version"], "2026.4.0");
     assert_eq!(change["registration"]["upgraded_from_version"], "2026.2.0");
     assert_eq!(change["registration"]["update_available"], false);
     let mut created: Vec<String> = change["accounts_created"]
@@ -8251,7 +8251,7 @@ pub async fn the_depth_upgrade_names_its_accounts_and_chooses_reverse_charge(
         assert_eq!(got_code.as_deref(), code, "{label}");
         assert_eq!(
             record_text(&line, &["pack_version"]).as_deref(),
-            Some("2026.3.0"),
+            Some("2026.4.0"),
             "{label}"
         );
     }

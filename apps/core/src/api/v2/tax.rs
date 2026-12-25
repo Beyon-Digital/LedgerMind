@@ -18,6 +18,7 @@ use crate::tax::gst_details;
 use crate::tax::hsn;
 use crate::tax::profile::{self, service, EntityKind, SaveTaxProfile};
 use crate::tax::registrations::{self, EnableRequest, ResolveRequest};
+use crate::tax::returns;
 use crate::tax::scheme;
 use crate::tax::withholding;
 use crate::tax::{tax_report_tx, TaxReportFilters};
@@ -33,6 +34,13 @@ pub static OPS: &[&str] = &[
     gst_details::SET_UQC_OPERATION,
     scheme::SET_SCHEME_OPERATION,
     withholding::party::SAVE_PROFILE_OPERATION,
+    returns::preferences::SAVE_OPERATION,
+    returns::prepare::PREPARE_OPERATION,
+    returns::review::REVIEW_OPERATION,
+    returns::statement::IMPORT_OPERATION,
+    returns::filing::MARK_FILED_OPERATION,
+    returns::settle::SETTLE_OPERATION,
+    returns::settle::REVERSE_OPERATION,
 ];
 /// The commands of this file that the capabilities inventory lists as
 /// implemented (the working-paper commands have a state of their own).
@@ -44,6 +52,13 @@ pub static CONFIGURATION_OPS: &[&str] = &[
     gst_details::SET_UQC_OPERATION,
     scheme::SET_SCHEME_OPERATION,
     withholding::party::SAVE_PROFILE_OPERATION,
+    returns::preferences::SAVE_OPERATION,
+    returns::prepare::PREPARE_OPERATION,
+    returns::review::REVIEW_OPERATION,
+    returns::statement::IMPORT_OPERATION,
+    returns::filing::MARK_FILED_OPERATION,
+    returns::settle::SETTLE_OPERATION,
+    returns::settle::REVERSE_OPERATION,
 ];
 pub static READS: &[(&str, &str, &str)] = &[
     ("tax", "gst-draft", "/api/v2/finance/reads/tax/gst-draft"),
@@ -117,6 +132,20 @@ pub static READS: &[(&str, &str, &str)] = &[
         "/api/v2/finance/reads/tax/einvoice-batch",
     ),
     ("tax", "ewaybill", "/api/v2/finance/reads/tax/ewaybill"),
+    ("tax", "calendar", "/api/v2/finance/reads/tax/calendar"),
+    (
+        "tax",
+        "return-preview",
+        "/api/v2/finance/reads/tax/return-preview",
+    ),
+    ("tax", "return", "/api/v2/finance/reads/tax/return"),
+    ("tax", "gstr2b", "/api/v2/finance/reads/tax/gstr2b"),
+    ("tax", "liability", "/api/v2/finance/reads/tax/liability"),
+    (
+        "tax",
+        "return-export",
+        "/api/v2/finance/reads/tax/return-export",
+    ),
 ];
 
 pub fn can_configure(ctx: &ResolvedExecutionContext) -> bool {
@@ -528,6 +557,187 @@ async fn einvoice(
     .await
 }
 
+/// Every GST return each registration files between two months, when it is due
+/// and where it stands (`from` and `to`, `YYYY-MM`; `registration_id` limits it
+/// to one). Without a range: the last three months and the next one.
+async fn filing_calendar(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx_prepared(state, headers, query, seed, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let today = returns::calendar::today_ist();
+            let (first, last) = returns::calendar::default_range(today);
+            let from = match r.q_string("from")? {
+                Some(month) => returns::parse_month("from", &month)?,
+                None => first,
+            };
+            let to = match r.q_string("to")? {
+                Some(month) => returns::parse_month("to", &month)?,
+                None => last,
+            };
+            let only = r.q_uuid("registration_id")?;
+            let entity_id = r.ctx.entity_id();
+            Ok(returns::calendar::read(tx, &entity_id, only, from, to, today).await?)
+        })
+    })
+    .await
+}
+
+/// The return a read is about: `registration_id`, `form`, `period_start`
+/// (`YYYY-MM`) and `period_months` (1, or 3 for a quarter).
+fn return_of(
+    r: &wire::ReadCtx<'_>,
+) -> Result<(uuid::Uuid, returns::ReturnForm, returns::TaxPeriod), ApiErr> {
+    let registration = r.q_uuid_req("registration_id")?;
+    let form = returns::ReturnForm::parse(&r.q_string_req("form")?)?;
+    let start = r.q_string_req("period_start")?;
+    let months = r.q_i64("period_months")?.unwrap_or(1);
+    Ok((
+        registration,
+        form,
+        returns::TaxPeriod::parse(&start, months)?,
+    ))
+}
+
+fn page_of(r: &wire::ReadCtx<'_>) -> Result<returns::reads::Page, ApiErr> {
+    let offset = match r.q_i64("offset")? {
+        Some(v) => usize::try_from(v)
+            .map_err(|_| ApiErr::invalid_field("offset", "must not be negative"))?,
+        None => 0,
+    };
+    let limit = limit_of(r.q_i64("limit")?, 200, returns::reads::PAGE_MAX)?;
+    Ok(returns::reads::Page { offset, limit })
+}
+
+/// What the books give one return right now, without keeping it: its tables,
+/// HSN and document summaries, and what is wrong.
+async fn return_preview(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let (registration, form, period) = return_of(r)?;
+            let page = page_of(r)?;
+            let entity_id = r.ctx.entity_id();
+            Ok(returns::reads::preview(tx, &entity_id, &registration, form, period, page).await?)
+        })
+    })
+    .await
+}
+
+/// One prepared return, with whether the books moved since, what was decided
+/// and what still stops its export. `version` picks an older one.
+async fn return_detail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx_prepared(state, headers, query, seed, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let (registration, form, period) = return_of(r)?;
+            let wanted = version(r, "version")?;
+            let page = page_of(r)?;
+            let entity_id = r.ctx.entity_id();
+            let today = returns::calendar::today_ist();
+            Ok(returns::reads::detail(
+                tx,
+                &entity_id,
+                &registration,
+                form,
+                period,
+                wanted,
+                page,
+                today,
+            )
+            .await?)
+        })
+    })
+    .await
+}
+
+/// A month's GSTR-2B statement (`period`, `YYYY-MM`) and what became of each
+/// purchase and each of its rows.
+async fn gstr2b(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let registration = r.q_uuid_req("registration_id")?;
+            let month = returns::parse_month("period", &r.q_string_req("period")?)?;
+            let wanted = version(r, "version")?;
+            let page = page_of(r)?;
+            let entity_id = r.ctx.entity_id();
+            Ok(returns::reads::gstr2b(tx, &entity_id, &registration, month, wanted, page).await?)
+        })
+    })
+    .await
+}
+
+/// The tax a period makes payable: output tax, credit set against it in the
+/// lawful order, and the cash left to pay.
+async fn return_liability(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx_prepared(state, headers, query, seed, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let registration = r.q_uuid_req("registration_id")?;
+            let start = r.q_string_req("period_start")?;
+            let months = r.q_i64("period_months")?.unwrap_or(1);
+            let period = returns::TaxPeriod::parse(&start, months)?;
+            let entity_id = r.ctx.entity_id();
+            let today = returns::calendar::today_ist();
+            Ok(returns::reads::liability(tx, &entity_id, &registration, period, today).await?)
+        })
+    })
+    .await
+}
+
+/// The files of a prepared return, or everything that stops them. `format` is
+/// `json` (the portal's own), `csv` (GSTR-1, for the offline tool) or
+/// `worksheet` (GSTR-3B). Nothing is sent anywhere.
+async fn return_export(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx_prepared(state, headers, query, seed, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let (registration, form, period) = return_of(r)?;
+            let wanted = version(r, "version")?;
+            let format = r.q_string("format")?.unwrap_or_else(|| "json".into());
+            let format = returns::reads::Format::parse(&format, form)?;
+            let entity_id = r.ctx.entity_id();
+            let today = returns::calendar::today_ist();
+            Ok(returns::reads::export(
+                tx,
+                &entity_id,
+                &registration,
+                form,
+                period,
+                wanted,
+                format,
+                today,
+            )
+            .await?)
+        })
+    })
+    .await
+}
+
 fn export_body(body: &Bytes, known: &[&str]) -> Result<Value, ApiErr> {
     let v: Value =
         serde_json::from_slice(body).map_err(|_| ApiErr::invalid("body_must_be_json"))?;
@@ -622,6 +832,154 @@ async fn save_registration_details(
                 let input: gst_details::SaveDetails = serde_json::from_value(c.payload.clone())
                     .map_err(|e| ApiErr::invalid(format!("invalid seller details: {e}")))?;
                 Ok(gst_details::save_details(c.registry, c.ctx, c.key(), input).await?)
+            })
+        },
+    )
+    .await
+}
+
+async fn import_gstr2b(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(
+        state,
+        headers,
+        body,
+        returns::statement::IMPORT_OPERATION,
+        |c| {
+            Box::pin(async move {
+                let input: returns::statement::Import =
+                    serde_json::from_value(c.payload.clone())
+                        .map_err(|e| ApiErr::invalid(format!("invalid import: {e}")))?;
+                let media = c.media.as_deref();
+                Ok(returns::statement::import(c.registry, c.ctx, c.key(), input, media).await?)
+            })
+        },
+    )
+    .await
+}
+
+/// `tax.return.mark_filed`: a person says they filed this version on the
+/// portal. Nothing is filed from here.
+async fn mark_return_filed(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(
+        state,
+        headers,
+        body,
+        returns::filing::MARK_FILED_OPERATION,
+        |c| {
+            Box::pin(async move {
+                let input: returns::filing::MarkFiled =
+                    serde_json::from_value(c.payload.clone())
+                        .map_err(|e| ApiErr::invalid(format!("invalid filing: {e}")))?;
+                let today = returns::calendar::today_ist();
+                Ok(returns::filing::mark_filed(c.registry, c.ctx, c.key(), input, today).await?)
+            })
+        },
+    )
+    .await
+}
+
+/// `tax.return.settle`: a person says the tax of a filed GSTR-3B was paid; one
+/// journal clears it.
+async fn settle_return(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(
+        state,
+        headers,
+        body,
+        returns::settle::SETTLE_OPERATION,
+        |c| {
+            Box::pin(async move {
+                let input: returns::settle::Settle = serde_json::from_value(c.payload.clone())
+                    .map_err(|e| ApiErr::invalid(format!("invalid settlement: {e}")))?;
+                let today = returns::calendar::today_ist();
+                Ok(returns::settle::settle(c.registry, c.ctx, c.key(), input, today).await?)
+            })
+        },
+    )
+    .await
+}
+
+/// `tax.return.settlement.reverse`: take a settlement back with its mirror
+/// journal.
+async fn reverse_settlement(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(
+        state,
+        headers,
+        body,
+        returns::settle::REVERSE_OPERATION,
+        |c| {
+            Box::pin(async move {
+                let input: returns::settle::Reverse = serde_json::from_value(c.payload.clone())
+                    .map_err(|e| ApiErr::invalid(format!("invalid reversal: {e}")))?;
+                let today = returns::calendar::today_ist();
+                Ok(returns::settle::reverse(c.registry, c.ctx, c.key(), input, today).await?)
+            })
+        },
+    )
+    .await
+}
+
+async fn prepare_return(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(
+        state,
+        headers,
+        body,
+        returns::prepare::PREPARE_OPERATION,
+        |c| {
+            Box::pin(async move {
+                let input: returns::prepare::Prepare = serde_json::from_value(c.payload.clone())
+                    .map_err(|e| ApiErr::invalid(format!("invalid return: {e}")))?;
+                Ok(returns::prepare::prepare(c.registry, c.ctx, c.key(), input).await?)
+            })
+        },
+    )
+    .await
+}
+
+async fn review_return(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(
+        state,
+        headers,
+        body,
+        returns::review::REVIEW_OPERATION,
+        |c| {
+            Box::pin(async move {
+                let input: returns::review::SaveReview = serde_json::from_value(c.payload.clone())
+                    .map_err(|e| ApiErr::invalid(format!("invalid review: {e}")))?;
+                Ok(returns::review::save(c.registry, c.ctx, c.key(), input).await?)
+            })
+        },
+    )
+    .await
+}
+
+async fn save_filing_preferences(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(
+        state,
+        headers,
+        body,
+        returns::preferences::SAVE_OPERATION,
+        |c| {
+            Box::pin(async move {
+                let input: returns::preferences::SavePreferences =
+                    serde_json::from_value(c.payload.clone())
+                        .map_err(|e| ApiErr::invalid(format!("invalid preferences: {e}")))?;
+                Ok(returns::preferences::save(c.registry, c.ctx, c.key(), input).await?)
             })
         },
     )
@@ -841,6 +1199,18 @@ pub fn router() -> Router<AppState> {
             post(einvoice_batch),
         )
         .route("/api/v2/finance/reads/tax/ewaybill", post(ewaybill))
+        .route("/api/v2/finance/reads/tax/calendar", get(filing_calendar))
+        .route(
+            "/api/v2/finance/reads/tax/return-preview",
+            get(return_preview),
+        )
+        .route("/api/v2/finance/reads/tax/return", get(return_detail))
+        .route("/api/v2/finance/reads/tax/gstr2b", get(gstr2b))
+        .route("/api/v2/finance/reads/tax/liability", get(return_liability))
+        .route(
+            "/api/v2/finance/reads/tax/return-export",
+            get(return_export),
+        )
         .route(
             "/api/v2/finance/commands/tax.withholding.party_profile.save",
             post(save_party_withholding),
@@ -868,6 +1238,34 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/commands/tax.registration.upgrade",
             post(upgrade_registration),
+        )
+        .route(
+            "/api/v2/finance/commands/tax.filing.preferences.save",
+            post(save_filing_preferences),
+        )
+        .route(
+            "/api/v2/finance/commands/tax.return.prepare",
+            post(prepare_return),
+        )
+        .route(
+            "/api/v2/finance/commands/tax.return.review",
+            post(review_return),
+        )
+        .route(
+            "/api/v2/finance/commands/tax.gst.gstr2b.import",
+            post(import_gstr2b),
+        )
+        .route(
+            "/api/v2/finance/commands/tax.return.mark_filed",
+            post(mark_return_filed),
+        )
+        .route(
+            "/api/v2/finance/commands/tax.return.settle",
+            post(settle_return),
+        )
+        .route(
+            "/api/v2/finance/commands/tax.return.settlement.reverse",
+            post(reverse_settlement),
         )
         .route(
             "/api/v2/finance/commands/tax.profile.save",

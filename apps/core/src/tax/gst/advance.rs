@@ -240,10 +240,10 @@ fn linked_invoice<'a>(a: &GstAdvance, input: &'a SaveDraft) -> Result<&'a GstRec
     Ok(invoice)
 }
 pub(super) fn validate(input: &SaveDraft) -> Result<(), CommandError> {
-    if input.records.len().saturating_add(input.advances.len()) > 100 {
+    if input.records.len().saturating_add(input.advances.len()) > MAX_ROWS {
         return Err(invalid(
             "advances",
-            "save at most 100 documents and advances combined",
+            "save at most 10,000 documents and advances combined",
         ));
     }
     let mut sources = BTreeSet::new();
@@ -543,7 +543,7 @@ pub(super) fn extend_schema(schema: &mut Value) {
         "disposition".into(),
         json!({"type":"string","enum":["UNREVIEWED","OUTSTANDING","SAME_PERIOD_INVOICE"]}),
     );
-    schema["properties"]["advances"] = json!({"type":"array","maxItems":100,"items":{"type":"object","additionalProperties":false,"required":["source_ref"],"properties":properties}});
+    schema["properties"]["advances"] = json!({"type":"array","maxItems":MAX_ROWS,"items":{"type":"object","additionalProperties":false,"required":["source_ref"],"properties":properties}});
 }
 
 #[cfg(test)]

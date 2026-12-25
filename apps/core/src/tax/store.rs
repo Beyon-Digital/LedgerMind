@@ -21,7 +21,9 @@
 //!   (composition rates, one row per window), each with its own order and the
 //!   source it restates. Row keys are registry slugs, so the separator is a
 //!   dot. One `REPORTING_MAP` row `ewb-threshold` holds the e-way bill
-//!   threshold when the pack states one.
+//!   threshold when the pack states one;
+//! * `RETURN_FORM` rows `due.<form>.<frequency>` (when a return is due, one row
+//!   per window) and `file.<key>` (the published file format it follows).
 //!
 //! Rates stay decimal strings end to end.
 
@@ -42,6 +44,7 @@ use crate::tax::pack::{
 };
 use crate::tax::provider::{provider_for, TaxProvider};
 use crate::tax::rcm::RcmRule;
+use crate::tax::returns::rules::{DueRule, ReturnFile};
 use crate::tax::service::db_err;
 use crate::tax::withholding::Section;
 use crate::tax::TaxError;
@@ -62,6 +65,8 @@ const RCM_ROW_PREFIX: &str = "rcm-rule.";
 const ITC_ROW_PREFIX: &str = "itc-rule.";
 const COMPOSITION_ROW_PREFIX: &str = "composition-rate.";
 const EWAYBILL_ROW_KEY: &str = "ewb-threshold";
+const DUE_ROW_PREFIX: &str = "due.";
+const FILE_ROW_PREFIX: &str = "file.";
 
 /// Extension pack id for a (family, jurisdiction).
 pub fn ext_pack_id(family: &str, jurisdiction: &str) -> String {
@@ -240,6 +245,40 @@ struct CompositionPayload {
     rate: String,
     source_ref: String,
     order: u32,
+}
+
+/// A return due rule's row payload; the window is the row's.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DuePayload {
+    #[serde(rename = "definition")]
+    rule: DueRule,
+    order: u32,
+}
+
+/// A pinned file format's row payload.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FilePayload {
+    #[serde(rename = "definition")]
+    file: ReturnFile,
+    order: u32,
+}
+
+/// A stored row's window, from the inclusive window of a descriptor entry.
+fn stored_window(
+    from: &Option<String>,
+    to: &Option<String>,
+) -> Result<(String, Option<String>), PackError> {
+    let from = match from {
+        Some(d) => fmt_date(parse_date("effective_from", d)?),
+        None => OPEN_FROM.to_string(),
+    };
+    let to = match to {
+        Some(d) => Some(fmt_date(parse_date("effective_to", d)? + Duration::days(1))),
+        None => None,
+    };
+    Ok((from, to))
 }
 
 fn parse_date(field: &str, s: &str) -> Result<NaiveDate, PackError> {
@@ -455,6 +494,37 @@ pub fn export_manifest(
             serde_json::to_value(threshold).map_err(|e| err(e.to_string()))?,
         ));
     }
+    for (order, r) in pack.return_due_rules.iter().enumerate() {
+        let (from, to) = stored_window(&r.effective_from, &r.effective_to)?;
+        let payload = DuePayload {
+            rule: DueRule {
+                effective_from: None,
+                effective_to: None,
+                ..r.clone()
+            },
+            order: order_of(order)?,
+        };
+        config_rows.push(row(
+            &row_key_for(&format!("{DUE_ROW_PREFIX}{}.{}", r.form, r.frequency))?,
+            "RETURN_FORM",
+            &from,
+            to,
+            serde_json::to_value(&payload).map_err(|e| err(e.to_string()))?,
+        ));
+    }
+    for (order, f) in pack.return_files.iter().enumerate() {
+        let payload = FilePayload {
+            file: f.clone(),
+            order: order_of(order)?,
+        };
+        config_rows.push(row(
+            &row_key_for(&format!("{FILE_ROW_PREFIX}{}", f.key))?,
+            "RETURN_FORM",
+            OPEN_FROM,
+            None,
+            serde_json::to_value(&payload).map_err(|e| err(e.to_string()))?,
+        ));
+    }
     let display = {
         let full = format!("{} ({})", pack.display_name, spec.name);
         if full.chars().count() <= 128 {
@@ -463,6 +533,28 @@ pub fn export_manifest(
             pack.display_name.chars().take(128).collect()
         }
     };
+    let mut capabilities = vec![json!({
+        "key": format!("tax.calculate.{}.{}", pack.pack_id, spec.id.to_ascii_lowercase()),
+        "level": "CALCULATION_SUPPORT",
+        "effect_types": [],
+        "required_scopes": ["tax:read"],
+        "input_schema": {},
+        "output_schema": {},
+        "accounting_adapters": [],
+    })];
+    // A pack that knows its return forms can prepare them. It never declares
+    // that it can submit one.
+    if !pack.return_due_rules.is_empty() {
+        capabilities.push(json!({
+            "key": format!("tax.return.{}.{}", pack.pack_id, spec.id.to_ascii_lowercase()),
+            "level": "RETURN_PREPARATION",
+            "effect_types": [],
+            "required_scopes": ["tax:read"],
+            "input_schema": {},
+            "output_schema": {},
+            "accounting_adapters": [],
+        }));
+    }
     Ok(json!({
         "manifest_version": 1,
         "pack_id": id,
@@ -470,15 +562,7 @@ pub fn export_manifest(
         "version": pack.version,
         "display_name": display,
         "jurisdiction": spec.id,
-        "capabilities": [{
-            "key": format!("tax.calculate.{}.{}", pack.pack_id, spec.id.to_ascii_lowercase()),
-            "level": "CALCULATION_SUPPORT",
-            "effect_types": [],
-            "required_scopes": ["tax:read"],
-            "input_schema": {},
-            "output_schema": {},
-            "accounting_adapters": [],
-        }],
+        "capabilities": capabilities,
         "schema_ownership": [],
         "migration_ownership": [],
         "resources": {"max_rows_per_read": 500, "max_payload_bytes": 65536, "max_eval_ms": 1000},
@@ -646,6 +730,32 @@ pub fn assemble(stored: &StoredPack) -> Result<PackDescriptor, PackError> {
             ewaybill_threshold = Some(serde_json::from_value(r.payload.clone()).map_err(bad)?);
         }
     }
+    let mut due_rules: Vec<(u32, DueRule)> = Vec::new();
+    let mut files: Vec<(u32, ReturnFile)> = Vec::new();
+    for r in stored
+        .rows
+        .iter()
+        .filter(|r| r.kind == ConfigRowKind::ReturnForm)
+    {
+        let bad = |e: serde_json::Error| err(format!("row {}: {e}", r.row_key));
+        if r.row_key.starts_with(DUE_ROW_PREFIX) {
+            let p: DuePayload = serde_json::from_value(r.payload.clone()).map_err(bad)?;
+            due_rules.push((
+                p.order,
+                DueRule {
+                    effective_from: (fmt_date(r.effective_from) != OPEN_FROM)
+                        .then(|| fmt_date(r.effective_from)),
+                    effective_to: r.effective_to.map(|d| fmt_date(d - Duration::days(1))),
+                    ..p.rule
+                },
+            ));
+        } else if r.row_key.starts_with(FILE_ROW_PREFIX) {
+            let p: FilePayload = serde_json::from_value(r.payload.clone()).map_err(bad)?;
+            files.push((p.order, p.file));
+        }
+    }
+    due_rules.sort_by_key(|(order, _)| *order);
+    files.sort_by_key(|(order, _)| *order);
     rcm_rules.sort_by_key(|(order, _)| *order);
     itc_rules.sort_by_key(|(order, _)| *order);
     composition_rates.sort_by_key(|(order, _)| *order);
@@ -663,6 +773,8 @@ pub fn assemble(stored: &StoredPack) -> Result<PackDescriptor, PackError> {
         itc_rules: itc_rules.into_iter().map(|(_, r)| r).collect(),
         composition_rates: composition_rates.into_iter().map(|(_, r)| r).collect(),
         ewaybill_threshold,
+        return_due_rules: due_rules.into_iter().map(|(_, r)| r).collect(),
+        return_files: files.into_iter().map(|(_, f)| f).collect(),
         pack_type: meta.pack_type,
         withholding_sections: sections.into_iter().map(|(_, s)| s).collect(),
         jurisdictions: vec![JurisdictionSpec {
@@ -1254,6 +1366,8 @@ mod tests {
                 itc_rules: Vec::new(),
                 composition_rates: Vec::new(),
                 ewaybill_threshold: None,
+                return_due_rules: Vec::new(),
+                return_files: Vec::new(),
                 jurisdictions: vec![JurisdictionSpec {
                     id: "XX".into(),
                     name: "Testland".into(),
@@ -1275,7 +1389,7 @@ mod tests {
         /// suggested number), and an input role that is undeclared or not an
         /// `ASSET` is refused with a named reason, in the descriptor and in
         /// the stored rows. Every bundled pack is `2026.2.0`, `in-gst` being
-        /// `2026.3.0`; of them only `in-gst` declares rate selection (and it
+        /// `2026.4.0`; of them only `in-gst` declares rate selection (and it
         /// declares input roles),
         /// each VAT and GST pack names its one recoverable `ASSET` role as the
         /// input role of every component, `us-sales-tax` names none and limits
@@ -1336,7 +1450,7 @@ mod tests {
             }
 
             for bundled in builtin_packs() {
-                let version = if bundled.pack_id == "in-gst" { "2026.3.0" } else { "2026.2.0" };
+                let version = if bundled.pack_id == "in-gst" { "2026.4.0" } else { "2026.2.0" };
                 prop_assert_eq!(bundled.version.as_str(), version, "{}", bundled.pack_id);
                 let determining = bundled.pack_id == "in-gst";
                 let input_roles: Vec<Option<&str>> = bundled.jurisdictions.iter()

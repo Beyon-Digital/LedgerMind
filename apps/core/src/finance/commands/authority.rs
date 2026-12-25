@@ -1110,7 +1110,15 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["report:export"], false, &[]),
     ),
     ("simulation.scenario.run", p(&["report:export"], false, &[])),
+    (
+        "tax.filing.preferences.save",
+        p(&["entity:manage"], false, &["TAX_FILING_PREFERENCES"]),
+    ),
     ("tax.gst.draft.save", p(&["entity:manage"], false, &[])),
+    (
+        "tax.gst.gstr2b.import",
+        p(&["entity:manage"], false, &["GSTR2B_STATEMENT"]),
+    ),
     (
         "tax.profile.save",
         p(&["entity:manage"], false, &["TAX_PROFILE_DRAFT"]),
@@ -1134,6 +1142,34 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     (
         "tax.registration.upgrade",
         p(&["entity:manage"], false, &["TAX_REGISTRATION"]),
+    ),
+    (
+        "tax.return.mark_filed",
+        p(&["entity:manage"], false, &["TAX_RETURN_FILING"]),
+    ),
+    (
+        "tax.return.prepare",
+        p(&["report:export"], false, &["TAX_RETURN_VERSION"]),
+    ),
+    (
+        "tax.return.review",
+        p(&["entity:manage"], false, &["TAX_RETURN_REVIEW"]),
+    ),
+    (
+        "tax.return.settle",
+        p(
+            &["journal:post"],
+            false,
+            &["TAX_SETTLEMENT", "BOOK_JOURNAL"],
+        ),
+    ),
+    (
+        "tax.return.settlement.reverse",
+        p(
+            &["journal:post"],
+            false,
+            &["TAX_SETTLEMENT", "BOOK_JOURNAL"],
+        ),
     ),
     (
         "tax.withholding.party_profile.save",

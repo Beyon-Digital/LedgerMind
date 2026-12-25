@@ -1726,7 +1726,7 @@ mod tests {
         assert!(resolver.determining().is_empty());
 
         let bundled = descriptor("in-gst");
-        assert_eq!(bundled.version, "2026.3.0");
+        assert_eq!(bundled.version, "2026.4.0");
         let resolver = Resolver::new(
             vec![
                 (

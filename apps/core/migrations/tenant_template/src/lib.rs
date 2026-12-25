@@ -113,6 +113,11 @@ mod m20261225_000439_tax_registration_schemes;
 mod m20261225_000440_party_withholding_profiles;
 mod m20261225_000441_document_withholdings;
 mod m20261225_000442_payment_withholdings;
+mod m20261225_000469_tax_filing_preferences;
+mod m20261225_000470_tax_return_versions;
+mod m20261225_000471_gstr2b_statements;
+mod m20261225_000472_tax_return_filings;
+mod m20261225_000473_tax_return_settlements;
 
 use m20260824_000101_create_tenant_template_tables::Migration as M20260824_000101;
 use m20260824_000102_enforce_events_append_only::Migration as M20260824_000102;
@@ -231,6 +236,11 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_000411_bank_rule_pause::Migration),
             Box::new(m20261225_000412_cash_flow_classes::Migration),
             Box::new(m20261225_000413_gl_budgets::Migration),
+            Box::new(m20261225_000469_tax_filing_preferences::Migration),
+            Box::new(m20261225_000470_tax_return_versions::Migration),
+            Box::new(m20261225_000471_gstr2b_statements::Migration),
+            Box::new(m20261225_000472_tax_return_filings::Migration),
+            Box::new(m20261225_000473_tax_return_settlements::Migration),
         ]
     }
 }
