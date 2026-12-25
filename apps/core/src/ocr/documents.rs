@@ -163,8 +163,11 @@ pub(super) fn office_content_type(bytes: &[u8]) -> Result<Option<&'static str>, 
     }
 }
 
+/// A sheet's name and its XML.
+type Sheet = (String, String);
+
 /// Every sheet's name and XML, and the strings they share.
-fn workbook(bytes: &[u8]) -> Result<(Vec<(String, String)>, Vec<String>), OcrError> {
+fn workbook(bytes: &[u8]) -> Result<(Vec<Sheet>, Vec<String>), OcrError> {
     let mut archive = office_archive(bytes)?;
     let workbook = part(&mut archive, "xl/workbook.xml")?;
     let rels = part(&mut archive, "xl/_rels/workbook.xml.rels")?;

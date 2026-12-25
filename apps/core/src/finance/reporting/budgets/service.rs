@@ -21,7 +21,6 @@ use crate::finance::commands::error::CommandError;
 use crate::finance::commands::types::HandlerOutcome;
 use crate::finance::commands::uow::{self, Execution};
 use crate::finance::documents_out::{changed, envelope, require, text};
-use crate::finance::reporting::cash_flow::functional_currency;
 use crate::render::format_money;
 
 pub const OP_CREATE: &str = "reporting.budget.create";

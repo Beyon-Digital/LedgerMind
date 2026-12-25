@@ -241,7 +241,7 @@ pub fn read(bytes: &[u8], settings: &Settings) -> Result<Read, String> {
     };
     // As a debit above zero.
     let turn = settings.negative_is_debit.unwrap_or(true);
-    let signed = |raw: &str| -> Result<Decimal, ()> {
+    let signed = |raw: &str| -> Result<Decimal, table::NotAnAmount> {
         // An amount in another currency is written with its rate: `USD 5 @ 80 = 400`.
         let own = raw.rsplit('=').next().unwrap_or(raw);
         let value = table::amount(own)?.unwrap_or_default();
@@ -261,7 +261,7 @@ pub fn read(bytes: &[u8], settings: &Settings) -> Result<Read, String> {
         let opening = match record.first(&["OPENINGBALANCE"]).map(|raw| signed(&raw)) {
             None => Decimal::ZERO,
             Some(Ok(value)) => value,
-            Some(Err(())) => {
+            Some(Err(table::NotAnAmount)) => {
                 problems.push(format!(
                     "Ledger {name}: its opening balance cannot be read."
                 ));
