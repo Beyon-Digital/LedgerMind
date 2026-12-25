@@ -1,0 +1,156 @@
+{
+  "version": "2026.12.1",
+  "accessed_on": "2026-12-25",
+  "rows": [
+    {
+      "key": "pf",
+      "effective_from": "2026-09-17",
+      "source": "S.O. 3582(E) of 1 July 2026 (12 per cent), egazette.gov.in 2026/274112; S.O. 5109(E) (ceiling of 25,000 from 17 September 2026), EPFO circular of 28 September 2026; EPF, Pension and EDLI Schemes 2026, G.S.R. 525(E), 527(E), 526(E); EDLI rate from epfo.gov.in/insurance-scheme-edli",
+      "note": "The administrative charge is not in any official page that opened, so it is left out.",
+      "payload": {
+        "employee_rate": "0.12",
+        "employer_rate": "0.12",
+        "wage_ceiling": "25000",
+        "allow_actual_wage": true,
+        "eps_rate": "0.0833",
+        "eps_ceiling": "25000",
+        "edli_rate": "0.005",
+        "edli_ceiling": "25000",
+        "admin_rate": null,
+        "rounding": "NEAREST_RUPEE"
+      }
+    },
+    {
+      "key": "esi",
+      "effective_from": "2026-11-21",
+      "source": "Social Security (Central) Rules 2026, G.S.R. 344(E), rule 19 (rates, rounding); S.O. 6339(E) (ceiling of 21,000 from 21 November 2026), egazette.gov.in 2026/278112; esic.gov.in/contribution (periods and the 176 a day exemption)",
+      "note": "No notification under the Code was found for the 176 a day exemption.",
+      "payload": {
+        "employee_rate": "0.0075",
+        "employer_rate": "0.0325",
+        "wage_ceiling": "21000",
+        "exempt_daily_wage": "176",
+        "period_starts": [4, 10],
+        "rounding": "CEIL_RUPEE"
+      }
+    },
+    {
+      "key": "pt.mh",
+      "effective_from": "2023-04-01",
+      "source": "Rate Schedules under the Maharashtra Professions Tax Act, 1975, mahagst.gov.in; cap: Constitution, Article 276(2)",
+      "payload": {
+        "annual_cap": "2500",
+        "categories": {
+          "DEFAULT": [
+            { "above": "0", "amount": "0" },
+            { "above": "7500", "amount": "175" },
+            { "above": "10000", "amount": "200", "months": { "2": "300" } }
+          ],
+          "WOMEN": [
+            { "above": "0", "amount": "0" },
+            { "above": "25000", "amount": "200", "months": { "2": "300" } }
+          ],
+          "EXEMPT": [{ "above": "0", "amount": "0" }]
+        }
+      }
+    },
+    {
+      "key": "pt.ka",
+      "effective_from": "2025-04-01",
+      "source": "Karnataka Tax on Professions, Trades, Callings and Employments Act 1976 as amended by Act 33 of 2025, dpal.karnataka.gov.in; cap: Constitution, Article 276(2)",
+      "payload": {
+        "annual_cap": "2500",
+        "categories": {
+          "DEFAULT": [
+            { "above": "0", "amount": "0" },
+            { "above": "24999.99", "amount": "200", "months": { "2": "300" } }
+          ],
+          "EXEMPT": [{ "above": "0", "amount": "0" }]
+        }
+      }
+    },
+    {
+      "key": "salary.new.2026-27",
+      "effective_from": "2026-04-01",
+      "effective_to": "2027-04-01",
+      "source": "Income-tax Act 2025, sections 19, 156, 202, 392, 397(2)(b) and 516, egazette.gov.in 2025/265620; Finance Act 2026, section 3 and First Schedule, egazette.gov.in 2026/271439",
+      "payload": {
+        "regime": "NEW",
+        "default": true,
+        "slabs": [
+          { "above": "0", "rate": "0" },
+          { "above": "400000", "rate": "0.05" },
+          { "above": "800000", "rate": "0.10" },
+          { "above": "1200000", "rate": "0.15" },
+          { "above": "1600000", "rate": "0.20" },
+          { "above": "2000000", "rate": "0.25" },
+          { "above": "2400000", "rate": "0.30" }
+        ],
+        "standard_deduction": "75000",
+        "rebate": {
+          "max_income": "1200000",
+          "max_rebate": "60000",
+          "marginal_relief": true
+        },
+        "surcharge": [
+          { "above": "5000000", "rate": "0.10" },
+          { "above": "10000000", "rate": "0.15" },
+          { "above": "20000000", "rate": "0.25" }
+        ],
+        "cess_rate": "0.04",
+        "no_pan_rate": "0.20",
+        "round_to": "10"
+      }
+    },
+    {
+      "key": "salary.old.2026-27",
+      "effective_from": "2026-04-01",
+      "effective_to": "2027-04-01",
+      "source": "Income-tax Act 2025, sections 19, 156, 392, 397(2)(b) and 516, egazette.gov.in 2025/265620; Finance Act 2026, First Schedule, egazette.gov.in 2026/271439",
+      "note": "The higher nil slabs of residents aged 60 and over are not applied: payroll does not keep dates of birth.",
+      "payload": {
+        "regime": "OLD",
+        "default": false,
+        "slabs": [
+          { "above": "0", "rate": "0" },
+          { "above": "250000", "rate": "0.05" },
+          { "above": "500000", "rate": "0.20" },
+          { "above": "1000000", "rate": "0.30" }
+        ],
+        "standard_deduction": "50000",
+        "rebate": {
+          "max_income": "500000",
+          "max_rebate": "12500",
+          "marginal_relief": false
+        },
+        "surcharge": [
+          { "above": "5000000", "rate": "0.10" },
+          { "above": "10000000", "rate": "0.15" },
+          { "above": "20000000", "rate": "0.25" },
+          { "above": "50000000", "rate": "0.37" }
+        ],
+        "cess_rate": "0.04",
+        "no_pan_rate": "0.20",
+        "round_to": "10"
+      }
+    },
+    {
+      "key": "due.pf",
+      "effective_from": "2026-06-29",
+      "source": "EPF Scheme 2026, G.S.R. 525(E), paragraphs 20 and 28, egazette.gov.in 2026/273957",
+      "payload": { "day": 15 }
+    },
+    {
+      "key": "due.esi",
+      "effective_from": "2026-11-21",
+      "source": "esic.gov.in/contribution",
+      "payload": { "day": 15 }
+    },
+    {
+      "key": "due.tds",
+      "effective_from": "2026-04-01",
+      "source": "Income-tax Rules 2026, rule 218(2), incometax.gov.in",
+      "payload": { "day": 7, "wage_months": { "3": 30 } }
+    }
+  ]
+}
