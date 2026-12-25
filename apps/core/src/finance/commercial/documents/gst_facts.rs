@@ -61,12 +61,53 @@ fn supply_type(facts: &SupplyFacts<'_>) -> &'static str {
     }
 }
 
-/// The first place of supply a line states, as the schemas write it: a state
-/// code, `96` outside India, or none when no line says.
-fn place_code(stamps: &[LineTaxStamp]) -> Option<String> {
+/// What a correction or a replacement takes from the document it follows. Its
+/// lines keep the original's code and say only that they do, so the place and
+/// the registration are the ones the original was issued with.
+#[derive(Debug, Clone, Default)]
+struct Original {
+    place: Option<String>,
+    registration_id: Option<Uuid>,
+}
+
+async fn load_original(
+    tx: &DatabaseTransaction,
+    header_id: Option<Uuid>,
+) -> Result<Original, DocumentError> {
+    let Some(header_id) = header_id else {
+        return Ok(Original::default());
+    };
+    let row = tx
+        .query_one(ru::stmt(
+            "SELECT f.registration_id::text AS registration_id, \
+                    COALESCE(f.place_of_supply, \
+                             (SELECT t.place_of_supply FROM commercial_line_taxes t \
+                              WHERE t.header_id = h.header_id AND t.place_of_supply IS NOT NULL \
+                              ORDER BY t.line_id LIMIT 1)) AS place \
+             FROM commercial_headers_v2 h \
+             LEFT JOIN commercial_document_gst_facts f ON f.header_id = h.header_id \
+             WHERE h.header_id = $1::uuid",
+            vec![header_id.to_string().into()],
+        ))
+        .await
+        .map_err(DocumentError::storage)?;
+    match row {
+        Some(row) => Ok(Original {
+            place: ru::opt_str(&row, "place")?,
+            registration_id: ru::opt_uuid(&row, "registration_id")?,
+        }),
+        None => Ok(Original::default()),
+    }
+}
+
+/// The first place of supply a line states, else the original's, as the
+/// schemas write it: a state code, `96` outside India, or none when nothing
+/// says.
+fn place_code(stamps: &[LineTaxStamp], original: &Original) -> Option<String> {
     stamps
         .iter()
         .filter_map(|s| s.place_of_supply.as_deref())
+        .chain(original.place.as_deref())
         .map(|place| {
             if state_name(place).is_some() {
                 place.to_string()
@@ -272,7 +313,8 @@ pub async fn write_at_issue(
     if !header.kind.posts() {
         return Ok(());
     }
-    let Some(registration_id) = registration_of(lines, stamps) else {
+    let original = load_original(tx, header.original_header_id).await?;
+    let Some(registration_id) = registration_of(lines, stamps).or(original.registration_id) else {
         return Ok(());
     };
     let registration = tx
@@ -305,12 +347,15 @@ pub async fn write_at_issue(
             .filter_map(|code| code.strip_prefix(OUTWARD_REVERSE_CHARGE_CODE))
             // A further registration's codes end with its suffix.
             .any(|rest| rest.is_empty() || rest.starts_with('-'));
+    let place = place_code(stamps, &original);
     let supply = SupplyFacts {
         treatment: party.treatment.as_deref(),
         has_gstin: party.gstin.is_some(),
         export: stamps
             .iter()
-            .any(|s| s.supply.as_deref() == Some("export") && s.place_of_supply.is_some()),
+            .any(|s| s.supply.as_deref() == Some("export") && s.place_of_supply.is_some())
+            || (header.original_header_id.is_some()
+                && place.as_deref() == Some(OUTSIDE_INDIA_CODE)),
         with_payment: calc
             .lines
             .iter()
@@ -335,7 +380,7 @@ pub async fn write_at_issue(
                 .into(),
             gstin.into(),
             supply_type(&supply).into(),
-            place_code(stamps).into(),
+            place.into(),
             reverse_charge.into(),
             title(header.kind, scheme, party.treatment.as_deref()).into(),
             party.gstin.clone().into(),
@@ -360,7 +405,8 @@ pub async fn write_at_issue(
 }
 
 /// The frozen facts of a document, or `null` with a note when it issued before
-/// facts were kept (requirement 11.4) or has none to keep.
+/// facts were kept (requirement 11.4) or has none to keep. A correction that
+/// froze no place of supply, as they did at first, has its original's.
 pub async fn read(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
@@ -369,12 +415,17 @@ pub async fn read(
     let row = tx
         .query_one(ru::stmt(
             "SELECT row_to_json(f)::text AS facts FROM ( \
-                 SELECT header_id, registration_id, seller_detail_id, seller_gstin, \
-                        supply_type, place_of_supply, reverse_charge, document_title, \
-                        counterparty_gstin, counterparty_treatment, counterparty_snapshot, \
-                        line_facts, einvoice_applicable, facts_version \
-                 FROM commercial_document_gst_facts \
-                 WHERE entity_id = $1::uuid AND header_id = $2::uuid) f",
+                 SELECT d.header_id, d.registration_id, d.seller_detail_id, d.seller_gstin, \
+                        d.supply_type, \
+                        COALESCE(d.place_of_supply, o.place_of_supply) AS place_of_supply, \
+                        d.reverse_charge, d.document_title, d.counterparty_gstin, \
+                        d.counterparty_treatment, d.counterparty_snapshot, d.line_facts, \
+                        d.einvoice_applicable, d.facts_version \
+                 FROM commercial_document_gst_facts d \
+                 JOIN commercial_headers_v2 h ON h.header_id = d.header_id \
+                 LEFT JOIN commercial_document_gst_facts o \
+                        ON o.header_id = h.original_header_id \
+                 WHERE d.entity_id = $1::uuid AND d.header_id = $2::uuid) f",
             vec![entity_id.to_string().into(), header_id.to_string().into()],
         ))
         .await
@@ -396,6 +447,30 @@ mod tests {
             export,
             with_payment: paid,
         })
+    }
+
+    #[test]
+    fn a_correction_keeps_the_place_of_its_original() {
+        let stamp = |place: Option<&str>| LineTaxStamp {
+            place_of_supply: place.map(str::to_string),
+            ..LineTaxStamp::default()
+        };
+        let original = Original {
+            place: Some("29".into()),
+            registration_id: None,
+        };
+        let none = Original::default();
+        assert_eq!(place_code(&[stamp(None)], &original).as_deref(), Some("29"));
+        assert_eq!(
+            place_code(&[stamp(None), stamp(Some("27"))], &original).as_deref(),
+            Some("27"),
+            "a line that says one comes first"
+        );
+        assert_eq!(
+            place_code(&[stamp(Some("ZZ"))], &none).as_deref(),
+            Some("96")
+        );
+        assert_eq!(place_code(&[stamp(None)], &none), None);
     }
 
     #[test]
