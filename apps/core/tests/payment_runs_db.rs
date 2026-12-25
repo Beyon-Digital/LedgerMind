@@ -1075,6 +1075,242 @@ async fn a_run_goes_from_approved_payments_to_confirmed_ones() {
     w.finish().await;
 }
 
+/// Seal an account: `(secret_ref, account_display)`.
+async fn seal(w: &World, account: &str, holder: Option<&str>) -> (Value, Value) {
+    let sealed = w
+        .run(
+            "commercial.bank_detail.store",
+            json!({"account_number": account, "routing_code": VENDOR_IFSC,
+                   "account_holder": holder}),
+        )
+        .await;
+    (
+        sealed["secret_ref"].clone(),
+        sealed["account_display"].clone(),
+    )
+}
+
+/// Make a payee say what the commands would refuse, as a row written before
+/// they compared it might.
+async fn force(w: &World, script: &str) {
+    w.exec(&format!(
+        "ALTER TABLE beneficiary_details DISABLE TRIGGER USER; \
+         ALTER TABLE parties DISABLE TRIGGER USER; {script}; \
+         ALTER TABLE beneficiary_details ENABLE TRIGGER USER; \
+         ALTER TABLE parties ENABLE TRIGGER USER"
+    ))
+    .await;
+}
+
+/// A payee shows the account sealed behind it, whoever saves it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_payee_shows_only_the_account_sealed_behind_it() {
+    let _vault = VAULT.read().await;
+    let Some(w) = world().await else { return };
+    let (one, one_shown) = seal(&w, "50100000001234", None).await;
+    let (two, two_shown) = seal(&w, "50100000009876", None).await;
+    let payee = |shown: &Value, secret_ref: &Value| {
+        json!({"party_id": w.vendors[0].party, "label": "Second", "currency": "INR",
+               "account_display": shown, "secret_ref": secret_ref, "evidence_id": null})
+    };
+    let register = "commercial.beneficiary.register";
+    let reason = w.refused(register, payee(&one_shown, &two)).await;
+    assert_eq!(reason, "payee_account_mismatch");
+    let unknown = json!(format!("bds_{:032x}", 7));
+    for nothing in [unknown, json!("vault:elsewhere")] {
+        let reason = w.refused(register, payee(&one_shown, &nothing)).await;
+        assert_eq!(reason, "payee_details_not_in_vault");
+    }
+    let made = w.run(register, payee(&one_shown, &one)).await;
+
+    let id = made["beneficiary_id"].as_str().unwrap().to_string();
+    let change = |shown: Value, secret_ref: Value| {
+        json!({"beneficiary_id": id, "expected_revision": 1, "label": null, "currency": null,
+               "account_display": shown, "secret_ref": secret_ref, "status": null,
+               "reason": "New bank", "evidence_id": null})
+    };
+    let revise = "commercial.beneficiary.revise";
+    for wrong in [
+        change(two_shown.clone(), Value::Null),
+        change(one_shown.clone(), two.clone()),
+    ] {
+        assert_eq!(w.refused(revise, wrong).await, "payee_account_mismatch");
+    }
+    // Only the new details: what it shows follows them.
+    w.run(revise, change(Value::Null, two)).await;
+    let shown = w
+        .sql(&format!(
+            "SELECT account_display FROM beneficiary_details WHERE beneficiary_id = '{id}'"
+        ))
+        .await;
+    assert_eq!(shown[0]["account_display"], two_shown);
+    w.finish().await;
+}
+
+/// The approver is shown the account and the name the file will state, and a
+/// payee that says something else is stopped at every step.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_approver_saw_is_what_the_file_pays() {
+    let _vault = VAULT.read().await;
+    let Some(w) = world().await else { return };
+    let vendor = &w.vendors[0];
+    let prepare = |bill: Uuid| {
+        json!({"party_id": vendor.party, "book_id": w.book,
+               "targets": [{"open_item_id": bill, "amount": money(10_000)}],
+               "beneficiary_id": vendor.payee, "funding_account_id": w.funding,
+               "value_date": today(), "connector": "LIVE"})
+    };
+    let approve =
+        |intent: &Value| json!({"intent_id": intent, "decision": "APPROVE", "reason": null});
+
+    // The same name in other letters is no difference; another name is said.
+    let bill = w.bill(vendor, 10_000).await;
+    let prepared = w.run("payments.prepare", prepare(bill)).await;
+    let preview = &prepared["preview"];
+    assert_eq!(preview["payee_account"], "****0011");
+    assert_eq!(preview["payee_name"], "Supply Co");
+    assert_eq!(preview["payee_name_differs"], false);
+    let (other, _) = seal(&w, "50100000004321", Some("Somebody Else")).await;
+    w.run(
+        "commercial.beneficiary.revise",
+        json!({"beneficiary_id": vendor.payee, "expected_revision": 1, "label": null,
+               "currency": null, "account_display": null, "secret_ref": other, "status": null,
+               "reason": "New bank", "evidence_id": null}),
+    )
+    .await;
+    // Prepared for the old account: not approved for the new one.
+    let reason = w
+        .refused("payments.approve", approve(&prepared["intent_id"]))
+        .await;
+    assert_eq!(reason, "beneficiary_moved");
+    let bill = w.bill(vendor, 10_000).await;
+    let prepared = w.run("payments.prepare", prepare(bill)).await;
+    let preview = &prepared["preview"];
+    assert_eq!(preview["payee_account"], "****4321");
+    assert_eq!(preview["payee_name"], "Somebody Else");
+    assert_eq!(preview["vendor_name"], "Supply Co");
+    assert_eq!(preview["payee_name_differs"], true);
+
+    // A row that shows another account than it pays: refused at approval...
+    let shows = |account: &str| {
+        format!(
+            "UPDATE beneficiary_details SET account_display = '{account}' \
+             WHERE beneficiary_id = '{}'",
+            vendor.payee
+        )
+    };
+    force(&w, &shows("****0011")).await;
+    let payload = approve(&prepared["intent_id"]);
+    let reason = w.refused("payments.approve", payload.clone()).await;
+    assert_eq!(reason, "payee_account_mismatch");
+    let reason = w.refused("payments.prepare", prepare(bill)).await;
+    assert_eq!(reason, "payee_account_mismatch");
+    force(&w, &shows("****4321")).await;
+    w.run("payments.approve", payload).await;
+    let intent = id(&prepared["intent_id"]);
+
+    // ...when candidates are listed and a run is made...
+    force(&w, &shows("****0011")).await;
+    let listed = w.read("payments/run_candidates").await["groups"][0]["intents"][0].clone();
+    assert_eq!(listed["problem"], "payee_account_mismatch", "{listed}");
+    let payload = w.create_payload(&[intent], "PAIN_001_001_03");
+    let reason = w.refused("payments.run.create", payload).await;
+    assert_eq!(reason, format!("payee_account_mismatch:{intent}"));
+    force(&w, &shows("****4321")).await;
+    let run = w.create(&[intent], "PAIN_001_001_03").await;
+    assert_eq!(line_for(&run, intent)["payee_name"], "Somebody Else");
+    assert_eq!(line_for(&run, intent)["payee_name_differs"], true);
+
+    // ...and at export.
+    force(&w, &shows("****0011")).await;
+    let reason = w.refused("payments.run.export", at(&run)).await;
+    assert!(reason.contains("payee_account_mismatch"), "{reason}");
+    force(&w, &shows("****4321")).await;
+    let exported = w.export(&run).await;
+    let (_, file) = w.download(&exported).await;
+    assert!(String::from_utf8(file).unwrap().contains("Somebody Else"));
+
+    // With no holder sealed the file uses the vendor's name, as approved.
+    let (plain, _) = seal(&w, "50100000005555", None).await;
+    let second = &w.vendors[1];
+    w.run(
+        "commercial.beneficiary.revise",
+        json!({"beneficiary_id": second.payee, "expected_revision": 1, "label": null,
+               "currency": null, "account_display": null, "secret_ref": plain, "status": null,
+               "reason": "New bank", "evidence_id": null}),
+    )
+    .await;
+    let (_, intent) = w.payment(1, 20_000).await;
+    let run = w.create(&[intent], "PAIN_001_001_03").await;
+    force(
+        &w,
+        &format!(
+            "UPDATE parties SET display_name = 'Renamed Since' WHERE party_id = '{}'",
+            second.party
+        ),
+    )
+    .await;
+    let reason = w.refused("payments.run.export", at(&run)).await;
+    assert!(reason.contains("payee_name_changed"), "{reason}");
+    w.finish().await;
+}
+
+/// From the check of a payee until its file is written, the payee stays as it
+/// was: a change waits for the export.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_payee_cannot_change_while_its_file_is_written() {
+    let _vault = VAULT.read().await;
+    let Some(w) = world().await else { return };
+    let (bill, intent) = w.payment(0, 10_000).await;
+    let run = w.create(&[intent], "PAIN_001_001_03").await;
+    let (moved, _) = seal(&w, "50100000007777", Some("Supply Co")).await;
+    let change = json!({"beneficiary_id": w.vendors[0].payee, "expected_revision": 1,
+        "label": null, "currency": null, "account_display": null, "secret_ref": moved,
+        "status": null, "reason": "New bank", "evidence_id": null});
+
+    // Hold the bill, so that the export stops after it has checked the payee.
+    let hold = w.scoped().await;
+    hold.execute_unprepared(&format!(
+        "SELECT 1 FROM ap_open_items WHERE open_item_id = '{bill}' FOR UPDATE"
+    ))
+    .await
+    .unwrap();
+    let meanwhile = async {
+        let mut waiting = 0;
+        for _ in 0..200 {
+            waiting = w
+                .sql(
+                    "SELECT COUNT(*) AS n FROM pg_stat_activity \
+                     WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                )
+                .await[0]["n"]
+                .as_i64()
+                .unwrap();
+            if waiting > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(waiting > 0, "the export never reached the bill");
+        let early = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            w.try_run("commercial.beneficiary.revise", change.clone()),
+        )
+        .await;
+        assert!(
+            early.is_err(),
+            "the payee changed under the export: {early:?}"
+        );
+        hold.commit().await.unwrap();
+    };
+    let (exported, ()) = tokio::join!(w.export(&run), meanwhile);
+    let (_, file) = w.download(&exported).await;
+    let text = String::from_utf8(file).unwrap();
+    assert!(text.contains(&w.vendors[0].account) && !text.contains("50100000007777"));
+    w.run("commercial.beneficiary.revise", change).await;
+    w.finish().await;
+}
+
 /// Requirement 2.2: export names every payment that cannot go, and changes
 /// nothing at all.
 #[tokio::test(flavor = "multi_thread")]

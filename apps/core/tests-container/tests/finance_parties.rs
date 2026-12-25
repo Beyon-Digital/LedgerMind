@@ -15,6 +15,8 @@
 //!
 //! No sleeps: races use `RaceGate`.
 
+#[path = "common/bank_details.rs"]
+mod bank_details;
 mod common;
 mod finance_harness;
 
@@ -49,6 +51,9 @@ mod tax {
     }
 }
 mod finance {
+    pub mod vault {
+        pub use core_lib::finance::vault::*;
+    }
     pub mod context {
         pub use core_lib::finance::context::*;
     }
@@ -251,6 +256,19 @@ async fn fixture(label: &str) -> Option<Fx> {
     ht.exec(commercial_ddl::TENANT_DDL)
         .await
         .expect("commercial ddl");
+    ht.exec(&bank_details::setup(
+        mapped.entity_id,
+        &[
+            ("vault:bank/acct-v1", "3000"),
+            ("vault:bank/acct-v2", "4411"),
+            ("vault:bank/orig-v1", "3000"),
+            ("vault:bank/orig-v2", "9876"),
+            ("vault:bank/ret-1", "3000"),
+            ("vault:bank/replay-1", "3000"),
+        ],
+    ))
+    .await
+    .expect("sealed accounts");
     ht.commit().await.expect("fixture ddl commit");
 
     let owner_ctx = authorization::resolve_rest(
@@ -467,7 +485,7 @@ fn beneficiary_spec(party_id: Uuid, label: &str, secret_ref: &str) -> Beneficiar
         label: label.to_string(),
         currency: "USD".to_string(),
         account_display: "****3000".to_string(),
-        secret_ref: secret_ref.to_string(),
+        secret_ref: bank_details::reference(secret_ref),
         evidence_id: None,
     }
 }
@@ -1012,7 +1030,7 @@ async fn beneficiary_revision_chain_is_append_only() {
             label: None,
             currency: None,
             account_display: Some("****4411".to_string()),
-            secret_ref: Some("vault:bank/acct-v2".to_string()),
+            secret_ref: Some(bank_details::reference("vault:bank/acct-v2")),
             status: None,
             reason: Some("bank account rotated".to_string()),
             evidence_id: None,
@@ -1198,7 +1216,7 @@ async fn bank_detail_change_invalidates_pending_approval() {
             label: None,
             currency: None,
             account_display: Some("****9876".to_string()),
-            secret_ref: Some("vault:bank/orig-v2".to_string()),
+            secret_ref: Some(bank_details::reference("vault:bank/orig-v2")),
             status: None,
             reason: Some("new bank account".to_string()),
             evidence_id: None,
@@ -1341,7 +1359,7 @@ async fn beneficiary_retire_invalidates_too() {
             label: None,
             currency: None,
             account_display: None,
-            secret_ref: Some("vault:bank/ret-2".to_string()),
+            secret_ref: Some(bank_details::reference("vault:bank/ret-2")),
             status: None,
             reason: None,
             evidence_id: None,

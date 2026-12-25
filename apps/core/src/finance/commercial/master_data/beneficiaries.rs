@@ -2,10 +2,11 @@
 //! revision lifecycle (§10.1, §19.2, §25 C01).
 //!
 //! Security contract:
-//!  * `account_display` carries the masked form ONLY (must contain '*') —
-//!    raw bank detail is rejected before it can persist.
-//!  * `secret_ref` is an opaque vault/payment-token reference; the raw
-//!    material lives outside this schema.
+//!  * `account_display` is the masked account sealed behind `secret_ref`, read
+//!    from the vault row of the same entity. What the caller states is only
+//!    compared with it; an unmasked value is rejected before anything is read.
+//!  * `secret_ref` is a vault reference (`finance::vault`); the raw material
+//!    lives behind it.
 //!  * Every change appends a `beneficiary_revisions` link and bumps
 //!    `current_revision` exactly once (guard trigger) — the chain is the
 //!    audit of record, and the revision is what payment approvals bind.
@@ -30,6 +31,7 @@ use super::types::{
 };
 use crate::finance::commands::uow::Invocation;
 use crate::finance::evidence::{links, LinkInput, LinkKind, TargetKind};
+use crate::finance::vault;
 use crate::finance::workflow::types::NewWorkItem;
 use crate::finance::workflow::workitem;
 
@@ -86,6 +88,21 @@ async fn get_for_update(
 ) -> Result<Option<BeneficiaryDetail>, MasterDataError> {
     tx.query_one(rowutil::stmt(
         &format!("{DETAIL_SELECT} WHERE beneficiary_id = $1::uuid FOR UPDATE"),
+        vec![beneficiary_id.to_string().into()],
+    ))
+    .await?
+    .map(detail_from_row)
+    .transpose()
+}
+
+/// Fetch a payee and keep it from changing until the transaction ends: money is
+/// about to move on what it says.
+pub async fn get_for_share(
+    tx: &DatabaseTransaction,
+    beneficiary_id: Uuid,
+) -> Result<Option<BeneficiaryDetail>, MasterDataError> {
+    tx.query_one(rowutil::stmt(
+        &format!("{DETAIL_SELECT} WHERE beneficiary_id = $1::uuid FOR SHARE"),
         vec![beneficiary_id.to_string().into()],
     ))
     .await?
@@ -202,6 +219,23 @@ fn validate_protected_fields(
     Ok(())
 }
 
+/// The masked account sealed behind `secret_ref` for this entity. Refused when
+/// nothing is, or when `stated` is another account.
+async fn sealed_display(
+    tx: &DatabaseTransaction,
+    entity_id: Uuid,
+    secret_ref: &str,
+    stated: Option<&str>,
+) -> Result<String, MasterDataError> {
+    let sealed = vault::sealed_display(tx, entity_id, secret_ref)
+        .await?
+        .ok_or_else(|| MasterDataError::forbidden(vault::NOT_IN_VAULT))?;
+    if stated.is_some_and(|stated| stated != sealed) {
+        return Err(MasterDataError::forbidden(vault::ACCOUNT_MISMATCH));
+    }
+    Ok(sealed)
+}
+
 fn validate_label(label: &str) -> Result<(), MasterDataError> {
     if label.trim().is_empty() || label.len() > 127 {
         return Err(MasterDataError::forbidden("invalid_beneficiary_label"));
@@ -249,17 +283,19 @@ pub async fn register(
     })?;
 
     let entity_id = inv.context.entity_id();
+    let account_display =
+        sealed_display(tx, entity_id, &spec.secret_ref, Some(&spec.account_display)).await?;
     if let Some(existing) = get_by_label(tx, spec.party_id, &spec.label).await? {
         // Deterministic business key (party,label): identical material is
         // an idempotent adopt; different material under the key conflicts.
         let expect = digest::detail_hash(
             &spec.currency.to_uppercase(),
-            &spec.account_display,
+            &account_display,
             &spec.secret_ref,
         );
         if existing.entity_id == entity_id
             && existing.currency == spec.currency.to_uppercase()
-            && existing.account_display == spec.account_display
+            && existing.account_display == account_display
             && existing.secret_ref == spec.secret_ref
             && existing.detail_hash == expect
         {
@@ -279,7 +315,7 @@ pub async fn register(
     let beneficiary_id = digest::beneficiary_identity(&entity_id, &spec.party_id, &spec.label);
     let detail_hash = digest::detail_hash(
         &spec.currency.to_uppercase(),
-        &spec.account_display,
+        &account_display,
         &spec.secret_ref,
     );
     let revision_id = digest::revision_identity(&beneficiary_id, 1);
@@ -294,7 +330,7 @@ pub async fn register(
             spec.party_id.to_string().into(),
             spec.label.clone().into(),
             spec.currency.to_uppercase().into(),
-            spec.account_display.clone().into(),
+            account_display.into(),
             spec.secret_ref.clone().into(),
             detail_hash.clone().into(),
         ],
@@ -448,14 +484,16 @@ pub async fn revise(
         .clone()
         .unwrap_or_else(|| current.currency.clone())
         .to_uppercase();
-    let new_display = spec
-        .account_display
-        .clone()
-        .unwrap_or_else(|| current.account_display.clone());
     let new_secret = spec
         .secret_ref
         .clone()
         .unwrap_or_else(|| current.secret_ref.clone());
+    let new_display = if spec.secret_ref.is_some() || spec.account_display.is_some() {
+        let entity_id = inv.context.entity_id();
+        sealed_display(tx, entity_id, &new_secret, spec.account_display.as_deref()).await?
+    } else {
+        current.account_display.clone()
+    };
     let new_status = spec.status.unwrap_or(current.status);
     let new_hash = digest::detail_hash(&new_currency, &new_display, &new_secret);
 

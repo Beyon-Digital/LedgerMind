@@ -1300,6 +1300,15 @@ pub fn all_capabilities() -> Vec<&'static str> {
     out
 }
 
+/// Saying where a vendor's money goes needs a person: no API key may do it,
+/// whatever it holds.
+pub const PAYEE_OPERATIONS: &[&str] = &[
+    "banking.account.store_details",
+    "commercial.bank_detail.store",
+    "commercial.beneficiary.register",
+    "commercial.beneficiary.revise",
+];
+
 /// The service-boundary authorization check (LM-PAR-02) — run inside
 /// [`uow::execute`] before any transaction opens: unmapped operations,
 /// missing capabilities, wrong contract versions, and mandatory-claim
@@ -1321,9 +1330,12 @@ pub fn authorize(
             "contract_version_unsupported:{operation}"
         )));
     }
-    // A floor operation needs a person. The route refuses a key first; this
-    // holds for any path that reaches the unit of work.
-    if ctx.is_api_key() && crate::finance::copilot::act_gate::is_floor_operation(&operation) {
+    // Releasing money and saying where it goes need a person. The route refuses
+    // a key first; this holds for any path that reaches the unit of work.
+    if ctx.is_api_key()
+        && (crate::finance::copilot::act_gate::is_floor_operation(&operation)
+            || PAYEE_OPERATIONS.contains(&operation.as_str()))
+    {
         return Err(super::error::CommandError::forbidden("person_required"));
     }
     // A bound approval replaces the manual-invocation gates for the
