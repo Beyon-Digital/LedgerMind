@@ -972,6 +972,35 @@ async fn a_run_goes_from_approved_payments_to_confirmed_ones() {
     );
     assert_eq!(suggestions(plain)[0]["by_reference"], false);
 
+    // The same seen from the payments: what is waiting, and the line for each.
+    let waiting = w.read("payments/list_waiting").await["items"].clone();
+    let waiting = waiting.as_array().unwrap();
+    assert_eq!(waiting.len(), 3, "{waiting:#?}");
+    let lines_for = |intent: Uuid| {
+        let found = waiting
+            .iter()
+            .find(|i| i["intent_id"] == json!(intent))
+            .unwrap();
+        assert_eq!(found["run_id"], exported["run_id"]);
+        assert_eq!(found["bank_account_name"], "Test bank");
+        found["bank_lines"].as_array().unwrap().clone()
+    };
+    assert_eq!(lines_for(small).len(), 1);
+    assert_eq!(lines_for(small)[0]["bank_line_id"], json!(named));
+    assert_eq!(lines_for(small)[0]["by_reference"], true);
+    assert_eq!(lines_for(large)[0]["bank_line_id"], json!(plain));
+    assert!(lines_for(twin).is_empty(), "the line names another payment");
+    let first = w.read("payments/list_waiting?limit=2").await;
+    let rest = w
+        .read(&format!(
+            "payments/list_waiting?limit=2&cursor={}",
+            first["next_cursor"].as_str().unwrap()
+        ))
+        .await;
+    assert_eq!(first["items"].as_array().unwrap().len(), 2);
+    assert_eq!(rest["items"].as_array().unwrap().len(), 1);
+    assert!(rest["next_cursor"].is_null());
+
     // Filing it as an expense would record the money twice: refused by hand, and
     // for a bank rule.
     let filed = json!({"bank_line_id": plain, "book_id": w.book, "account_id": w.fees,
@@ -1019,6 +1048,9 @@ async fn a_run_goes_from_approved_payments_to_confirmed_ones() {
     );
     let open = w.read(&run_path).await;
     assert_eq!(open["status"], "EXPORTED");
+    let waiting = w.read("payments/list_waiting").await["items"].clone();
+    assert_eq!(waiting.as_array().unwrap().len(), 1, "{waiting}");
+    assert_eq!(waiting[0]["intent_id"], json!(twin));
     assert_eq!(open["paid_count"], 2);
     let closed = w
         .run(

@@ -62,6 +62,21 @@ describe("payment runs client", () => {
     expect(sent(mock, 2).url).toBe(`${reads}/get_run?run_id=r-1`);
   });
 
+  it("pages the payments waiting to be recorded", async () => {
+    const page = { items: [{ payment_run_line_id: "l-1" }], next_cursor: "n" };
+    const mock = serve(
+      json(200, { ok: true, data: page }),
+      json(200, { ok: true, data: { items: [], next_cursor: null } }),
+    );
+    expect(await paymentRuns.waiting()).toEqual(page);
+    await paymentRuns.waiting({ bankAccountId: "b", cursor: "n", limit: 20 });
+    const url = `${BASE}/api/v2/finance/reads/payments/list_waiting`;
+    expect(sent(mock, 0).url).toBe(url);
+    expect(sent(mock, 1).url).toBe(
+      `${url}?bank_account_id=b&cursor=n&limit=20`,
+    );
+  });
+
   it("creates a run with the caller's key and returns the run", async () => {
     const mock = serve(committed(RUN));
     const input = {

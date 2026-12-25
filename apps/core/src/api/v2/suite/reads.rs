@@ -255,6 +255,11 @@ pub static READS: &[(&str, &str, &str)] = &[
         "/api/v2/finance/reads/payments/get_run",
     ),
     (
+        "payments",
+        "list_waiting",
+        "/api/v2/finance/reads/payments/list_waiting",
+    ),
+    (
         "commercial",
         "list_with_status",
         "/api/v2/finance/reads/commercial/list_with_status",
@@ -3623,6 +3628,44 @@ const PAYMENT_RUN_READ: &[&str] = &[
     cap::AUDIT_READ,
 ];
 
+/// `payments/list_waiting` — payments sent to a bank in a file and not recorded
+/// yet, oldest pay date first, each with the statement lines that could confirm
+/// it (`bank_lines`, best first).
+async fn list_waiting(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PAYMENT_RUN_READ)?;
+            let account = uuid_text(r.q_uuid("bank_account_id")?);
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let mut params = vec![s(r.entity().to_string()), opt(account)];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(
+                tx,
+                crate::finance::payment_runs::store::WAITING,
+                crate::finance::payment_runs::store::WAITING_ORDER,
+                params,
+            )
+            .await?;
+            let mut page = finish(items, limit, &["pay_date", "payment_run_line_id"]);
+            if let Some(items) = page["items"].as_array_mut() {
+                // What a statement says is the bank readers' to see.
+                if need_any(r, BANK_READ).is_ok() {
+                    crate::finance::payment_runs::confirm::suggest_lines(tx, r.entity(), items)
+                        .await?;
+                }
+            }
+            Ok(page)
+        })
+    })
+    .await
+}
+
 /// `payments/run_candidates` — approved payments in no run, grouped by pay
 /// date, bank account and currency, with totals per vendor and the reason
 /// beside each payment that cannot go in a file.
@@ -4046,6 +4089,16 @@ pub fn all_queries() -> Vec<(String, String, String)> {
             crate::finance::payment_runs::store::RUNS_ORDER,
         ),
         (
+            "list_waiting",
+            crate::finance::payment_runs::store::WAITING.to_string(),
+            crate::finance::payment_runs::store::WAITING_ORDER,
+        ),
+        (
+            "list_waiting_lines",
+            crate::finance::payment_runs::confirm::WAITING_LINES.to_string(),
+            "booking_date, bank_line_id",
+        ),
+        (
             "get_run_lines",
             crate::finance::payment_runs::store::LINES.to_string(),
             crate::finance::payment_runs::store::LINES_ORDER,
@@ -4253,6 +4306,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v2/finance/reads/payments/list_runs", get(list_runs))
         .route("/api/v2/finance/reads/payments/get_run", get(get_run))
+        .route(
+            "/api/v2/finance/reads/payments/list_waiting",
+            get(list_waiting),
+        )
         .route(
             "/api/v2/finance/reads/commercial/list_with_status",
             get(list_with_status),

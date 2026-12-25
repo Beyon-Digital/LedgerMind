@@ -108,6 +108,34 @@ LIMIT 200
 "#;
 pub const RUNS_ORDER: &str = "created_at DESC, run_id";
 
+/// Payments in an exported file that no statement line has confirmed, oldest
+/// pay date first. `$1` entity, `$2` bank account or null, `$3`/`$4` cursor,
+/// `$5` limit.
+pub const WAITING: &str = r#"
+SELECT l.line_id::text AS payment_run_line_id, l.run_id::text AS run_id,
+       l.intent_id::text AS intent_id, l.party_id::text AS party_id,
+       p.display_name AS party_name, l.amount::text AS amount, r.currency,
+       r.pay_date::text AS pay_date, r.exported_at, l.payment_reference,
+       r.book_id::text AS book_id, r.bank_account_id::text AS bank_account_id,
+       b.display_name AS bank_account_name,
+       (SELECT string_agg(o.document_number, ', ' ORDER BY o.document_number)
+          FROM ap_open_items o
+         WHERE i.targets @> jsonb_build_array(
+                   jsonb_build_object('open_item_id', o.open_item_id::text))) AS bills,
+       l.row_version
+FROM payment_run_lines l
+JOIN payment_runs r ON r.run_id = l.run_id
+JOIN payment_intents i ON i.intent_id = l.intent_id
+JOIN bank_accounts b ON b.bank_account_id = r.bank_account_id
+JOIN parties p ON p.party_id = l.party_id
+WHERE l.entity_id = $1::uuid AND l.state = 'IN_FILE'
+  AND ($2::text IS NULL OR r.bank_account_id = $2::uuid)
+  AND ($3::text IS NULL OR (r.pay_date, l.line_id) > ($3::date, $4::uuid))
+ORDER BY r.pay_date, l.line_id
+LIMIT $5
+"#;
+pub const WAITING_ORDER: &str = "pay_date, payment_run_line_id";
+
 /// A run's lines. `$1` entity, `$2` run.
 pub const LINES: &str = r#"
 SELECT l.line_id::text AS line_id, l.intent_id::text AS intent_id,

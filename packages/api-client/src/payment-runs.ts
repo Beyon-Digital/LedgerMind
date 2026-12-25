@@ -147,6 +147,43 @@ export interface PaymentSuggestion {
   by_reference: boolean;
 }
 
+/** A statement line that could confirm a waiting payment. */
+export interface WaitingBankLine {
+  bank_line_id: UuidString;
+  booking_date: string;
+  description: string | null;
+  reference: string | null;
+  payee: string | null;
+  /** The line's text holds the payment reference. */
+  by_reference: boolean;
+}
+
+/** A payment sent to the bank in a file and not recorded yet. */
+export interface WaitingPayment {
+  payment_run_line_id: UuidString;
+  run_id: UuidString;
+  intent_id: UuidString;
+  party_id: UuidString;
+  party_name: string;
+  amount: MoneyString;
+  currency: string;
+  pay_date: string;
+  exported_at: string;
+  payment_reference: string;
+  book_id: UuidString;
+  bank_account_id: UuidString;
+  bank_account_name: string;
+  bills: string | null;
+  row_version: number;
+  /** Best first; absent when the person may not read bank lines. */
+  bank_lines?: WaitingBankLine[];
+}
+
+export interface WaitingPaymentsPage {
+  items: WaitingPayment[];
+  next_cursor: string | null;
+}
+
 export interface CreatePaymentRunInput {
   book_id: UuidString;
   bank_account_id: UuidString;
@@ -233,6 +270,26 @@ export const paymentRuns = {
 
   get: (runId: UuidString, options: CallOptions = {}): Promise<PaymentRun> =>
     read<PaymentRun>("get_run", { run_id: runId }, options),
+
+  /** Payments in exported files that no statement line has confirmed, oldest
+   * pay date first. Record one with `confirmPayment`. */
+  waiting: (
+    params: {
+      bankAccountId?: UuidString;
+      cursor?: string;
+      limit?: number;
+    } = {},
+    options: CallOptions = {},
+  ): Promise<WaitingPaymentsPage> =>
+    read<WaitingPaymentsPage>(
+      "list_waiting",
+      {
+        bank_account_id: params.bankAccountId,
+        cursor: params.cursor,
+        limit: params.limit?.toString(),
+      },
+      options,
+    ),
 
   create: (
     input: CreatePaymentRunInput,

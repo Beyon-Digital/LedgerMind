@@ -6789,6 +6789,34 @@ LIMIT 5
         let id = r.q_uuid_req("run_id")?;
         Ok(crate::finance::payment_runs::store::shown(tx, r.entity(), id).await?)
     }
+    // payments.list_waiting
+    pub(super) async fn read_payments_list_waiting<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, PAYMENT_RUN_READ)?;
+        let account = uuid_text(r.q_uuid("bank_account_id")?);
+        let limit = r.limit(50)?;
+        let after = decode_cursor(r.cursor()?, 2)?;
+        let mut params = vec![s(r.entity().to_string()), opt(account)];
+        params.extend(cursor_values(&after, 2));
+        params.push(DbValue::BigInt(Some(limit + 1)));
+        let items = rows(
+            tx,
+            crate::finance::payment_runs::store::WAITING,
+            crate::finance::payment_runs::store::WAITING_ORDER,
+            params,
+        )
+        .await?;
+        let mut page = finish(items, limit, &["pay_date", "payment_run_line_id"]);
+        if let Some(items) = page["items"].as_array_mut() {
+            // What a statement says is the bank readers' to see.
+            if need_any(r, BANK_READ).is_ok() {
+                crate::finance::payment_runs::confirm::suggest_lines(tx, r.entity(), items).await?;
+            }
+        }
+        Ok(page)
+    }
     // commercial.list_with_status
     pub(super) async fn read_commercial_list_with_status<'c>(
         r: &'c ReadCtx<'c>,
@@ -10093,6 +10121,26 @@ pub static READS: &[ReadSpec] = &[
         }],
     },
     ReadSpec {
+        name: "payments.list_waiting",
+        params: &[
+            ReadParam {
+                name: "bank_account_id",
+                kind: "uuid",
+                required: false,
+            },
+            ReadParam {
+                name: "limit",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "cursor",
+                kind: "string",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
         name: "payments.run_candidates",
         params: &[],
     },
@@ -12815,6 +12863,7 @@ pub static TX_READS: &[&str] = &[
     "payables.list_settlements_for_party",
     "payments.get_run",
     "payments.list_runs",
+    "payments.list_waiting",
     "payments.run_candidates",
     "posting.get_journal",
     "posting.journal_lines",
@@ -14049,6 +14098,11 @@ pub fn in_tx<'c>(
         }),
         "payments.list_runs" => boxed(async move {
             suite_reads::read_payments_list_runs(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "payments.list_waiting" => boxed(async move {
+            suite_reads::read_payments_list_waiting(r, tx)
                 .await
                 .map(into_value)
         }),
