@@ -46,7 +46,14 @@ on:
       - 'scripts/local-lan-gateway*.mjs'
       - 'scripts/*suite*counted*'
       - '.github/workflows/desktop-*.yml'
+  # A manual run can be narrowed. Pushes, pull requests and releases run it all.
   workflow_dispatch:
+    inputs:
+      scope:
+        description: 'all, or shell: compile, lint and test the Rust on one Linux machine, with no installers'
+        type: choice
+        options: [all, shell]
+        default: all
   workflow_call:
     inputs:
       source_sha:
@@ -76,7 +83,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-build-${{ github.workflow }}-${{ inputs.source_sha || github.ref }}
+  # A shell run and a full one on the same branch do not wait for each other.
+  group: desktop-build-${{ github.workflow }}-${{ inputs.source_sha || github.ref }}${{ inputs.scope == 'shell' && '-shell' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -87,6 +95,7 @@ env:
 jobs:
   contracts:
     name: Desktop packaging contracts
+    if: inputs.scope != 'shell'
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     steps:
@@ -151,8 +160,79 @@ jobs:
         working-directory: packages/ui
         run: npx --no-install vitest run
 
+  shell:
+    name: Desktop Rust on Linux, no installers
+    if: inputs.scope == 'shell'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          components: rustfmt, clippy
+      - name: Install what the shell and the runtime compile against
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev \
+            libayatana-appindicator3-dev librsvg2-dev \
+            libssl-dev pkg-config
+      # Kept with the branch that made it, so a second run after a fix is short.
+      - name: Restore the shell's dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-desktop-shell
+          shared-key: linux
+          workspaces: apps/desktop/src-tauri -> target
+      # The settings of rust-release.yml, whose builds on main fill this one.
+      - name: Restore the runtime's dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-complete-core
+          shared-key: core-build
+          workspaces: apps/core -> ../../target
+          cache-workspace-crates: true
+          save-if: 'false'
+      # The build script wants every bundled file to be there. Nothing here is
+      # run or packaged, so empty ones do; the bundle jobs prove the real ones.
+      - name: Stand in for the bundled files
+        working-directory: apps/desktop/src-tauri
+        run: |
+          mkdir -p binaries web agent-host books
+          for name in ledgermind-local ledgermind-agent-node agent-browser; do
+            touch "binaries/$name-x86_64-unknown-linux-gnu"
+          done
+          touch web/index.html agent-host/agent-host.mjs books/books.mjs
+      - name: Check formatting
+        run: |
+          cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml --check
+          cargo fmt --manifest-path apps/core/Cargo.toml --check
+      # One failure must not hide the others: each part costs a run to see.
+      - name: Lint the shell
+        if: ${{ !cancelled() }}
+        working-directory: apps/desktop/src-tauri
+        run: cargo clippy --locked --keep-going --all-targets -- -D warnings
+      - name: Test the shell (counted)
+        if: ${{ !cancelled() }}
+        working-directory: apps/desktop/src-tauri
+        run: >-
+          python3 ../../../scripts/run-suite-counted.py
+          --min-executed 20 --max-ignored 0 --timeout-seconds 1500
+          -- cargo test --locked
+      # `local/embedded.rs` and the two programs that use it exist only with this
+      # feature, which rust-release.yml never turns on.
+      - name: Compile the local runtime
+        if: ${{ !cancelled() }}
+        working-directory: apps/core
+        run: >-
+          cargo check --locked --keep-going --features local
+          --bin ledgermind-local --bin ledgermind-mcp
+
   bundle:
     name: Bundle desktop (${{ matrix.platform }})
+    if: inputs.scope != 'shell'
     needs: contracts
     runs-on: ${{ matrix.os }}
     # A run with no build cache compiles from scratch: about 106 minutes on the

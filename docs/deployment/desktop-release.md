@@ -6,15 +6,30 @@ it exists. Nothing here has been published.
 
 ## What the owner supplies
 
-| What | Why | Where it goes |
+| Needed | From | Without it |
 |---|---|---|
-| The link `ledgermind://auth/callback` registered as a redirect of the sign-in client the desktop app uses | Without it the sign-in service refuses the request, and signing in for LedgerMind AI fails | the sign-in service's client list |
-| `LEDGERMIND_AUTH_ISSUER_URL`, `LEDGERMIND_AUTH_CLIENT_ID`, `LEDGERMIND_AUTH_AUDIENCE` | An installed app has no environment of its own; without these it offers no sign-in. They are public values, not secrets | variables of the release build; the environment at launch still wins |
-| Apple Developer ID certificate, its password and signing identity | Without them macOS warns at first launch, and asks again for the keychain after every update, because each ad-hoc build looks like another app | `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` |
-| Apple ID, app-specific password and team ID | Notarization | `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` |
-| A Windows code-signing certificate or signing service | Without it SmartScreen warns. The workflow has no step for it yet | to be decided with the certificate |
-| An update key pair | The app installs only updates signed with it. Lose the private half and no installed app can be updated again | public half: `plugins.updater.pubkey` in `tauri.conf.json`; private half and its password: `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` |
-| An https address that answers with the newest version | Where the app looks | `plugins.updater.endpoints` in `tauri.conf.json` |
+| Register the link `ledgermind://auth/callback` for the desktop sign-in client | our sign-in service | Signing in for LedgerMind AI fails |
+| The sign-in address, client ID and audience for the release build (public values) | our sign-in service | The installed app offers no sign-in |
+| Apple Developer ID certificate, its password and identity | Apple Developer Program | macOS warns at first launch and asks for the keychain again after each update |
+| Apple ID, app-specific password and team ID | the same Apple account | macOS still warns: the app is signed but not notarized |
+| A Windows code-signing certificate or signing service | a certificate provider | Windows warns at install |
+| An update key pair, with a safe place for the private half and its password | made once, with the command below | No automatic updates. If it is lost later, installed apps can never be updated again |
+| An https address for update information | our hosting | No automatic updates |
+| A yes to the first release, `desktop-v0.1.0`, once the code is on `main` | the owner | Nothing is published |
+
+Only the first two are needed for a release that works. The rest remove warnings and
+turn updates on.
+
+### Where each goes
+
+| Value | Name |
+|---|---|
+| Sign-in | variables of the release build: `LEDGERMIND_AUTH_ISSUER_URL`, `LEDGERMIND_AUTH_CLIENT_ID`, `LEDGERMIND_AUTH_AUDIENCE`. `desktop-ci.yml` does not pass them to the build yet. The environment at launch still wins |
+| Apple certificate | secrets `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` |
+| Apple notarization | secrets `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` |
+| Windows certificate | the workflow has no step for it yet; it depends on the provider |
+| Update key | public half in `plugins.updater.pubkey` of `tauri.conf.json`; secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, which the workflow does not pass on yet |
+| Update address | `plugins.updater.endpoints` of `tauri.conf.json` |
 
 The update key is made with the command line tool the repository already has. Run it
 outside the repository, and keep the private file out of it:
@@ -42,35 +57,28 @@ An update is offered, never forced. It is downloaded and its signature checked f
 then the books are closed properly, the update installed and the app opened again. It
 waits for a backup or a restore to finish.
 
-## Checking the shell without building seven installers
+## Checking the Rust without building seven installers
 
-`desktop-ci.yml` compiles the shell only while it builds every installer, on four
-machines. The shell's own tests (`src/*.rs`) are run by no workflow. A proposal, not
-made here:
+A manual run of `desktop-ci.yml` takes a `scope`. `all`, the default, is what pushes,
+pull requests and releases always run. `shell` runs one Linux job and no other:
 
-- give `desktop-ci.yml` a `workflow_dispatch` input `scope` with `shell` and `all`
-  (default `all`, so pushes, pull requests and releases stay as they are);
-- with `shell`, skip `bundle` and run one new job on `ubuntu-22.04`: the Linux packages
-  `bundle` already installs, `npm ci`, `npm -w @finops/desktop run build:agent-ui`,
-  empty stand-ins for the files the bundle names (`binaries/*-x86_64-unknown-linux-gnu`,
-  `web/index.html`, `agent-host/agent-host.mjs`), then
+```bash
+gh workflow run desktop-ci.yml --ref <branch> -f scope=shell
+```
 
-  ```bash
-  cargo clippy --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
-  ```
+It checks the formatting, lints the shell, runs the shell's own tests, which no other
+workflow does, and compiles `ledgermind-local` and `ledgermind-mcp` with the `local`
+feature, which `rust-release.yml` never turns on. A failure in one part does not hide
+the next. It packages nothing: the files the bundle names are empty stand-ins.
 
-  ```bash
-  cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
-  ```
+What it cannot show:
 
-That proves the shell on Linux. The parts written for macOS and Windows (window
-handling, the keychain's own back ends, the console flags) are still proven only by
-`bundle` on those machines. The local runtime's changes are covered by
-`rust-release.yml` with `suite=clippy` and `suite=core`, except `embedded.rs` and the
-`ledgermind-local` program, which need the `local` feature that only the desktop build
-turns on.
-
-The round trip of a backup is tested here against PostgreSQL 16 with a stand-in for the
-runtime. The bundled PostgreSQL 18 and the real runtime are best proven in
-`scripts/smoke-desktop-runtime.mjs`, which already boots them: back up its temporary
-database, restore the file into a second folder, and compare.
+- the parts written for macOS and Windows (window handling, the keychain's own back
+  ends, the console flags): only `bundle` compiles those;
+- the unit tests inside `local/embedded.rs`, which no workflow runs. The rest of
+  `src/local` is tested by `rust-release.yml` with `suite=core`;
+- a real backup. The round trip is tested in `apps/desktop/books/test` against any
+  PostgreSQL on the `PATH`, with a stand-in for the runtime. The bundled PostgreSQL 18
+  and the real runtime are best proven in `scripts/smoke-desktop-runtime.mjs`, which
+  already boots them: back up its temporary database, restore the file into a second
+  folder, and compare.
