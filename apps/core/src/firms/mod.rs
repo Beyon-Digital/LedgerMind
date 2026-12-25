@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::db::DbRegistry;
-use crate::finance::authorization::roles::capabilities_for;
+use crate::finance::authorization::roles::{capabilities_for, BASE_OF_CHOSEN};
 use crate::workspaces::members::default_scopes;
 use crate::workspaces::{bind_profile, sql, token_hash, WorkspaceError};
 
@@ -96,6 +96,88 @@ pub fn role_within(role: &str, highest: &str) -> bool {
     capabilities_for(role, &default_scopes(role))
         .iter()
         .all(|capability| allowed.contains(capability))
+}
+
+/// [`role_within`] for a role the workspace defined: every capability it gives
+/// is among those of the firm's highest role.
+pub fn capabilities_within(capabilities: &[String], highest: &str) -> bool {
+    if !CLIENT_ROLES.contains(&highest) {
+        return false;
+    }
+    let allowed = capabilities_for(highest, &default_scopes(highest));
+    capabilities.iter().all(|c| allowed.contains(c))
+}
+
+const ABOVE_CEILING: FirmError =
+    FirmError::Conflict("this role can do more than the firm's highest role allows");
+
+/// Refuse a custom role for a member who is here through a firm, when it can do
+/// more than that firm may. Anybody else passes.
+pub(crate) async fn ensure_within_ceiling(
+    tx: &DatabaseTransaction,
+    tenant_id: Uuid,
+    membership_id: Uuid,
+    capabilities: &[String],
+) -> Result<(), FirmError> {
+    let highest = tx
+        .query_one(sql(
+            "SELECT c.highest_role FROM global_catalog.entity_memberships m \
+             JOIN global_catalog.firm_clients c \
+               ON c.firm_id = m.firm_id AND c.tenant_id = $2 AND c.status = 'ACTIVE' \
+             WHERE m.id = $1 FOR SHARE OF c",
+            vec![membership_id.into(), tenant_id.into()],
+        ))
+        .await?;
+    let Some(row) = highest else {
+        return Ok(());
+    };
+    let highest: String = row.try_get("", "highest_role")?;
+    if capabilities_within(capabilities, &highest) {
+        Ok(())
+    } else {
+        Err(ABOVE_CEILING)
+    }
+}
+
+/// Hold every ceiling of the workspace still. A change to a custom role takes
+/// this before the role itself: assigning takes the two in the same order.
+pub(crate) async fn hold_ceilings(
+    tx: &DatabaseTransaction,
+    tenant_id: Uuid,
+) -> Result<(), FirmError> {
+    tx.query_all(sql(
+        "SELECT 1 AS one FROM global_catalog.firm_clients \
+         WHERE tenant_id = $1 AND status = 'ACTIVE' FOR SHARE",
+        vec![tenant_id.into()],
+    ))
+    .await?;
+    Ok(())
+}
+
+/// Refuse a change to a custom role that a firm's people hold, when it would
+/// give them more than their firm may have. After [`hold_ceilings`].
+pub(crate) async fn ensure_role_fits_ceilings(
+    tx: &DatabaseTransaction,
+    tenant_id: Uuid,
+    role_id: Uuid,
+    capabilities: &[String],
+) -> Result<(), FirmError> {
+    let ceilings = tx
+        .query_all(sql(
+            "SELECT c.highest_role FROM global_catalog.firm_clients c \
+             WHERE c.tenant_id = $1 AND c.status = 'ACTIVE' AND EXISTS ( \
+                   SELECT 1 FROM global_catalog.entity_memberships m \
+                    WHERE m.firm_id = c.firm_id AND m.custom_role_id = $2 \
+                      AND m.status = 'ACTIVE')",
+            vec![tenant_id.into(), role_id.into()],
+        ))
+        .await?;
+    for row in ceilings {
+        if !capabilities_within(capabilities, &row.try_get::<String>("", "highest_role")?) {
+            return Err(ABOVE_CEILING);
+        }
+    }
+    Ok(())
 }
 
 fn check_client_role(role: &str) -> Result<(), FirmError> {
@@ -860,7 +942,7 @@ pub async fn set_highest_role(
     // rule is `role_within` and nothing else.
     let held = tx
         .query_all(sql(
-            "SELECT m.id, m.user_id, m.role::text AS role \
+            "SELECT m.id, m.user_id, m.role::text AS role, m.custom_role_id \
              FROM global_catalog.entity_memberships m \
              JOIN global_catalog.legal_entity_directory e ON e.entity_id = m.entity_id \
              WHERE m.firm_id = $1 AND e.tenant_id = $2 AND m.status = 'ACTIVE' FOR UPDATE OF m",
@@ -871,7 +953,15 @@ pub async fn set_highest_role(
     let mut lowered = 0u64;
     for row in held {
         let role: String = row.try_get("", "role")?;
-        if role_within(&role, highest_role) {
+        let custom: Option<Uuid> = row.try_get("", "custom_role_id")?;
+        let fits = match custom {
+            Some(id) => {
+                let role = crate::enterprise::roles::shared(&tx, tenant_id, id).await?;
+                capabilities_within(&role.capabilities, highest_role)
+            }
+            None => role_within(&role, highest_role),
+        };
+        if fits {
             continue;
         }
         let membership: Uuid = row.try_get("", "id")?;
@@ -879,7 +969,7 @@ pub async fn set_highest_role(
         tx.execute(sql(
             "UPDATE global_catalog.entity_memberships \
                 SET role = $2::global_catalog.user_role, granted_scopes = $3, \
-                    authorization_version = authorization_version + 1, version = version + 1, \
+                    custom_role_id = NULL, authorization_version = authorization_version + 1, version = version + 1, \
                     updated_at = NOW() \
               WHERE id = $1",
             vec![
@@ -989,8 +1079,73 @@ pub async fn assign(
     user: Uuid,
     role: &str,
 ) -> Result<(), FirmError> {
-    check_client_role(role)?;
-    let scopes = default_scopes(role);
+    place(registry, actor, firm_id, tenant_id, user, Place::Role(role)).await
+}
+
+/// [`assign`] with a role the client's workspace defined.
+pub async fn assign_custom(
+    registry: &DbRegistry,
+    actor: Uuid,
+    firm_id: Uuid,
+    tenant_id: Uuid,
+    user: Uuid,
+    role_id: Uuid,
+) -> Result<(), FirmError> {
+    place(
+        registry,
+        actor,
+        firm_id,
+        tenant_id,
+        user,
+        Place::Custom(role_id),
+    )
+    .await
+}
+
+/// The client's own roles that this firm's people may hold, for a PARTNER or
+/// MANAGER choosing one.
+pub async fn custom_roles(
+    registry: &DbRegistry,
+    actor: Uuid,
+    firm_id: Uuid,
+    tenant_id: Uuid,
+) -> Result<Vec<Value>, FirmError> {
+    let tx = registry.catalog.begin().await?;
+    require_role(&tx, firm_id, actor, &["PARTNER", "MANAGER"]).await?;
+    let highest = attachment(&tx, firm_id, tenant_id)
+        .await?
+        .ok_or(FirmError::NotFound)?;
+    let roles = crate::enterprise::roles::active(&tx, tenant_id).await?;
+    Ok(roles
+        .iter()
+        .filter(|role| capabilities_within(&role.capabilities, &highest))
+        .map(|role| {
+            json!({
+                "id": role.id.to_string(),
+                "name": role.name,
+                "description": role.description,
+                "capabilities": role.capabilities,
+            })
+        })
+        .collect())
+}
+
+enum Place<'a> {
+    Role(&'a str),
+    Custom(Uuid),
+}
+
+async fn place(
+    registry: &DbRegistry,
+    actor: Uuid,
+    firm_id: Uuid,
+    tenant_id: Uuid,
+    user: Uuid,
+    wanted: Place<'_>,
+) -> Result<(), FirmError> {
+    if let Place::Role(role) = wanted {
+        check_client_role(role)?;
+    }
     let tx = registry.catalog.begin().await?;
     require_role(&tx, firm_id, actor, &["PARTNER", "MANAGER"]).await?;
     // The person must be in the firm.
@@ -1000,9 +1155,21 @@ pub async fn assign(
     let highest = attachment(&tx, firm_id, tenant_id)
         .await?
         .ok_or(FirmError::NotFound)?;
-    if !role_within(role, &highest) {
-        return Err(FirmError::Forbidden);
-    }
+    let (role, scopes, custom_role_id) = match wanted {
+        Place::Role(role) => {
+            if !role_within(role, &highest) {
+                return Err(FirmError::Forbidden);
+            }
+            (role, default_scopes(role), None)
+        }
+        Place::Custom(id) => {
+            let custom = crate::enterprise::roles::shared(&tx, tenant_id, id).await?;
+            if !capabilities_within(&custom.capabilities, &highest) {
+                return Err(FirmError::Forbidden);
+            }
+            (BASE_OF_CHOSEN, custom.scopes(), Some(id))
+        }
+    };
     let entity = tx
         .query_one(sql(
             "SELECT entity_id FROM global_catalog.legal_entity_directory \
@@ -1055,7 +1222,7 @@ pub async fn assign(
             tx.execute(sql(
                 "UPDATE global_catalog.entity_memberships \
                     SET status = 'ACTIVE', role = $2::global_catalog.user_role, \
-                        granted_scopes = $3, firm_id = $4, \
+                        granted_scopes = $3, firm_id = $4, custom_role_id = $7, \
                         authorization_version = authorization_version + 1, \
                         version = version + 1, \
                         tenant_assignment_id = (SELECT id FROM global_catalog.tenant_assignments \
@@ -1069,6 +1236,7 @@ pub async fn assign(
                     firm_id.into(),
                     user.into(),
                     tenant_id.into(),
+                    custom_role_id.into(),
                 ],
             ))
             .await?;
@@ -1076,8 +1244,9 @@ pub async fn assign(
         None => {
             tx.execute(sql(
                 "INSERT INTO global_catalog.entity_memberships \
-                 (entity_id, user_id, role, granted_scopes, tenant_assignment_id, firm_id) \
-                 SELECT $1, $2, $3::global_catalog.user_role, $4, ta.id, $5 \
+                 (entity_id, user_id, role, granted_scopes, tenant_assignment_id, firm_id, \
+                  custom_role_id) \
+                 SELECT $1, $2, $3::global_catalog.user_role, $4, ta.id, $5, $7 \
                  FROM global_catalog.tenant_assignments ta \
                  WHERE ta.user_id = $2 AND ta.tenant_id = $6",
                 vec![
@@ -1087,6 +1256,7 @@ pub async fn assign(
                     scopes.clone().into(),
                     firm_id.into(),
                     tenant_id.into(),
+                    custom_role_id.into(),
                 ],
             ))
             .await?;
@@ -1099,7 +1269,7 @@ pub async fn assign(
         actor,
         Some(user),
         "STAFF_ASSIGNED",
-        json!({ "role": role }),
+        json!({ "role": role, "custom_role_id": custom_role_id.map(|id| id.to_string()) }),
     )
     .await?;
     tx.commit().await?;
@@ -1189,7 +1359,10 @@ pub async fn assignments(
     require_role(&registry.catalog, firm_id, viewer, &["PARTNER", "MANAGER"]).await?;
     rows_json(
         &registry.catalog,
-        "SELECT ta.user_id::text AS user_id, ta.assigned_role::text AS role, m.label, m.firm_role \
+        "SELECT ta.user_id::text AS user_id, ta.assigned_role::text AS role, m.label, m.firm_role, \
+                (SELECT r.name FROM global_catalog.entity_memberships em \
+                   JOIN global_catalog.workspace_roles r ON r.id = em.custom_role_id \
+                  WHERE em.tenant_assignment_id = ta.id) AS custom_role_name \
          FROM global_catalog.tenant_assignments ta \
          JOIN global_catalog.firm_members m ON m.firm_id = ta.firm_id AND m.user_id = ta.user_id \
          WHERE ta.firm_id = $1 AND ta.tenant_id = $2 ORDER BY ta.created_at, ta.user_id",

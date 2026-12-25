@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use crate::api::v2::wire::{self, ApiErr};
 use crate::finance::authorization::ResolvedExecutionContext;
-use crate::workspaces::members::{self, INVITABLE_ROLES};
+use crate::workspaces::members::{self, Access, INVITABLE_ROLES};
 use crate::workspaces::{WorkspaceError, OWNER_SCOPES};
 use crate::AppState;
 
@@ -73,12 +73,38 @@ fn admin(ctx: &ResolvedExecutionContext) -> Result<(Uuid, Vec<String>), ApiErr> 
             "sign in as a person",
         ));
     }
+    // An owner, not whoever holds the capability: a custom role with
+    // `entity:manage` could otherwise invite somebody above itself.
+    if !ctx.is_owner() {
+        return Err(ApiErr::new(
+            "FORBIDDEN",
+            "owner_required",
+            "ask a workspace owner",
+        ));
+    }
     let scopes = OWNER_SCOPES
         .iter()
         .filter(|s| ctx.has_scope(s))
         .map(|s| s.to_string())
         .collect();
     Ok((ctx.principal().id(), scopes))
+}
+
+/// A built-in role with optional scopes, or a role the workspace defined.
+fn access(
+    role: Option<String>,
+    custom_role_id: Option<Uuid>,
+    scopes: Option<Vec<String>>,
+) -> Result<Access, ApiErr> {
+    match (role, custom_role_id, scopes) {
+        (Some(role), None, scopes) => Ok(Access::BuiltIn { role, scopes }),
+        (None, Some(id), None) => Ok(Access::Custom(id)),
+        (None, Some(_), Some(_)) => Err(ApiErr::invalid_field(
+            "scopes",
+            "a custom role brings its own scopes",
+        )),
+        _ => Err(ApiErr::invalid("give either role or custom_role_id")),
+    }
 }
 
 macro_rules! admin_ctx {
@@ -117,7 +143,10 @@ async fn list_links(State(state): State<AppState>, headers: HeaderMap) -> Respon
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateLink {
-    role: String,
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default)]
+    custom_role_id: Option<Uuid>,
     #[serde(default)]
     scopes: Option<Vec<String>>,
     #[serde(default)]
@@ -133,13 +162,16 @@ async fn create_link(
     Json(body): Json<CreateLink>,
 ) -> Response {
     let (registry, ctx, actor, scopes) = admin_ctx!(state, headers);
-    match members::create_link(
+    let access = match access(body.role, body.custom_role_id, body.scopes) {
+        Ok(access) => access,
+        Err(e) => return e.into_response(),
+    };
+    match members::invite(
         &registry,
         ctx.tenant_id(),
         actor,
         &scopes,
-        &body.role,
-        body.scopes,
+        &access,
         body.note,
         body.ttl_hours,
     )
@@ -173,7 +205,10 @@ async fn revoke_link(
 #[serde(deny_unknown_fields)]
 struct ChangeRole {
     expected_version: i32,
-    role: String,
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default)]
+    custom_role_id: Option<Uuid>,
     #[serde(default)]
     scopes: Option<Vec<String>>,
 }
@@ -185,7 +220,11 @@ async fn change_role(
     Json(body): Json<ChangeRole>,
 ) -> Response {
     let (registry, ctx, actor, scopes) = admin_ctx!(state, headers);
-    match members::change_role(
+    let access = match access(body.role, body.custom_role_id, body.scopes) {
+        Ok(access) => access,
+        Err(e) => return e.into_response(),
+    };
+    match members::change_access(
         &registry,
         ctx.tenant_id(),
         ctx.entity_id(),
@@ -193,8 +232,7 @@ async fn change_role(
         &scopes,
         membership_id,
         body.expected_version,
-        &body.role,
-        body.scopes,
+        &access,
     )
     .await
     {

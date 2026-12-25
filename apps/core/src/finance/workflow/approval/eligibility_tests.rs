@@ -204,7 +204,7 @@ proptest! {
             .map(|(i, (role, scopes, is_user, caller))| EntityMember {
                 membership_id: membership(i),
                 user_id: is_user.then(|| if *caller { caller_user } else { Uuid::from_u128(200 + i as u128) }),
-                role: ROLES[*role].to_string(),
+                access: crate::finance::authorization::roles::Source::BuiltIn(ROLES[*role].to_string()),
                 granted_scopes: scopes_of(*scopes),
             })
             .collect();
@@ -226,7 +226,7 @@ proptest! {
         } else {
             let mut users: Vec<Uuid> = members
                 .iter()
-                .filter(|m| admits(m.membership_id, &m.role, &m.granted_scopes))
+                .filter(|m| admits(m.membership_id, m.access.role(), &m.granted_scopes))
                 .filter_map(|m| m.user_id)
                 .collect();
             users.sort_unstable();
