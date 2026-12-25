@@ -1313,6 +1313,8 @@ async fn the_lane_runs_a_first_job_to_a_parked_draft_and_finalises_the_job() {
     assert_eq!(run.profile.as_deref(), Some("agent.ap_specialist"));
     assert_eq!(drafts(&fx).await, 0, "nothing is written before the click");
     assert!(model.last_request().is_some(), "the lane asked the model");
+    let held = format!("run_id = '{run_id}' AND status = 'awaiting_approval'");
+    assert_eq!(sup::count_where(&fx, "ai_tool_calls", &held).await, 1);
 
     // The job's result names the run and where it stopped.
     let result = sup::query_value(
