@@ -213,7 +213,10 @@ export function bindWorkspaceCache(client: QueryClient): () => void {
     // First-ever resolve fires with switched=false — nothing to wipe, and
     // cancelling here would kill the tenants fetch that triggered it.
     if (!switched && !sessionEnded) return;
-    void client.cancelQueries();
+    // A switch cancels the tenant's queries only. The membership list is
+    // session-scoped and may be the very fetch that found the switch (a
+    // restored choice that is no longer a membership): it must land.
+    void client.cancelQueries(sessionEnded ? undefined : { queryKey: workspaceKeys.all() });
     client.removeQueries({ queryKey: workspaceKeys.all() });
     if (sessionEnded) {
       client.removeQueries({ queryKey: workspaceKeys.sessionAll() });

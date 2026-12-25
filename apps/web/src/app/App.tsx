@@ -6,6 +6,7 @@ import { subscribeSession } from "../lib/auth-session";
 import { replace, usePathname } from "../lib/router";
 import { isLocalRuntime } from "../lib/runtime-config";
 import { AppShell } from "./AppShell";
+import { WorkspaceGate } from "../features/workspace/WorkspaceGate";
 import {
   AuthCallback,
   Marketing,
@@ -48,9 +49,11 @@ export function App(): React.JSX.Element {
     return isLocalRuntime() ? <Redirect to="/app/home" /> : <Onboarding />;
   }
   if (path === "/app/welcome") return <WelcomePage />;
-  return (
+  const shell = (
     <AppShell>
       <RoutePage path={path} />
     </AppShell>
   );
+  // The local runtime has one workspace and never names it.
+  return isLocalRuntime() ? shell : <WorkspaceGate>{shell}</WorkspaceGate>;
 }

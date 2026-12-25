@@ -38,6 +38,9 @@ export interface WorkspaceChange {
   sessionEnded: boolean;
 }
 
+/** Label shown until the membership list names the restored workspace. */
+const UNNAMED = "Workspace";
+
 let current: WorkspaceRef | null = null;
 let epoch = 0;
 const listeners = new Set<(change: WorkspaceChange) => void>();
@@ -63,8 +66,23 @@ function persistChoice(tenantId: string): void {
 }
 
 function labelOf(mapping: TenantMappingLike | undefined): string {
-  return mapping?.label ?? mapping?.name ?? "Workspace";
+  return mapping?.label ?? mapping?.name ?? UNNAMED;
 }
+
+/**
+ * Make the choice stored in this browser the active workspace, before the
+ * membership list is read. Runs when the module loads, so every request after
+ * a page load carries `x-tenant-id`: without it the server answers from the
+ * caller's oldest membership, which for someone in several workspaces can be
+ * the wrong books. A choice that is no longer a membership is refused by the
+ * server and replaced by `resolveActiveWorkspace`.
+ */
+export function hydrateWorkspace(): void {
+  if (current !== null) return;
+  const chosen = readChoice();
+  if (chosen) current = { tenant_id: chosen, label: UNNAMED };
+}
+hydrateWorkspace();
 
 /** The tenant_id currently attached to scoped requests (null until resolved). */
 export function activeTenantId(): string | null {
@@ -127,8 +145,12 @@ export function resolveActiveWorkspace(payload: TenantsResponseLike): WorkspaceR
   // reload with the header now available.
   const switched = current !== null && current.tenant_id !== selected.tenant_id;
   const firstResolve = current === null;
+  const renamed = current !== null && current.label !== labelOf(selected);
   current = { tenant_id: selected.tenant_id, label: labelOf(selected) };
   if (switched || firstResolve) bump(switched);
+  // A restored choice has no name until the list arrives: tell the screens
+  // showing it, without starting a new epoch (the workspace did not change).
+  else if (renamed) notify({ switched: false, sessionEnded: false });
   return current;
 }
 
@@ -162,5 +184,9 @@ function bump(abort: boolean, sessionEnded = false): void {
     for (const controller of inFlight) controller.abort();
     inFlight.clear();
   }
-  for (const listener of listeners) listener({ switched: abort, sessionEnded });
+  notify({ switched: abort, sessionEnded });
+}
+
+function notify(change: WorkspaceChange): void {
+  for (const listener of listeners) listener(change);
 }

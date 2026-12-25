@@ -31,6 +31,11 @@ vi.mock("./AuthScreens", () => ({
 vi.mock("../features/workspace/ChooseWorkspacePage", () => ({
   ChooseWorkspacePage: () => <p>Workspace choice</p>,
 }));
+vi.mock("../features/workspace/WorkspaceGate", () => ({
+  WorkspaceGate: ({ children }: { children: ReactNode }) => (
+    <div data-testid="workspace-gate">{children}</div>
+  ),
+}));
 import { App } from "./App";
 
 beforeEach(() => {
@@ -54,6 +59,12 @@ describe("reactive session boundary", () => {
     expect(screen.queryByTestId("private-shell")).not.toBeInTheDocument();
     expect(screen.queryByText("Synthetic accounting record")).not.toBeInTheDocument();
     expect(window.location.pathname).toBe("/app/tools/accounting");
+  });
+
+  it("holds the shell until the workspace is known", () => {
+    render(<App />);
+    const gate = screen.getByTestId("workspace-gate");
+    expect(gate).toContainElement(screen.getByTestId("private-shell"));
   });
 
   it("shows the workspace choice outside the shell", () => {
