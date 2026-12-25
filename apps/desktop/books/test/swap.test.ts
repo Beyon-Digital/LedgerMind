@@ -156,6 +156,43 @@ test("leftovers that cannot be deleted spoil neither the swap nor the next start
   assert.equal(await which(join(dir, EARLIER)), "old");
 });
 
+test("a stop after a put back was tidied keeps the books it replaced", async () => {
+  await books(dir, "current", true);
+  await books(join(dir, EARLIER), "older", true);
+  await swap(dir, EARLIER);
+  // All done but deleting the journal.
+  await writeFile(
+    join(dir, "books-swap.json"),
+    JSON.stringify({ stage: "moved", from: EARLIER, had: ["pg", "media"] }),
+  );
+  assert.equal(await recover(dir, true), "finished");
+  assert.equal(await which(dir), "older");
+  assert.equal(await which(join(dir, EARLIER)), "current");
+});
+
+test("a removal that cannot finish leaves no books to open, and the next one does", async () => {
+  const other = join(dir, "workspaces", "local-1");
+  for (const [at, first] of [
+    [dir, true],
+    [other, false],
+  ] as const) {
+    await books(at, "old", true);
+    await mkdir(join(at, "media", "2026"));
+    await writeFile(join(at, "media", "2026", "bill"), "old");
+    await chmod(join(at, "media", "2026"), 0o500);
+    await assert.rejects(remove(at, first));
+    assert.ok(!existsSync(join(at, "pg")));
+    assert.ok(!existsSync(join(at, "media")));
+    // New books begun in the meantime belong to nobody's removal.
+    const around = first ? dir : join(dir, "workspaces");
+    const [left] = (await readdir(around)).filter((name) => name.startsWith("removing-"));
+    await chmod(join(around, left!, "media", "2026"), 0o700);
+    await books(at, "again", true);
+    await remove(at, first);
+    assert.ok(!(await readdir(around)).some((name) => name.startsWith("removing-")));
+  }
+});
+
 test("open books are never moved or deleted", async () => {
   await books(dir, "old", true);
   await books(join(dir, INCOMING), "new", true);

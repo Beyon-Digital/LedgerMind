@@ -458,7 +458,11 @@ pub async fn books_remove(
             return Err("Type the workspace’s name as it is written.".to_string());
         }
         let _hold = hold(&app)?;
-        places::clear_setup(&app.state::<Started>().root, &id)?;
+        // Only matters if the app is quit before the list is changed. A full
+        // disk must not stop somebody from making room.
+        if let Err(error) = places::clear_setup(&app.state::<Started>().root, &id) {
+            eprintln!("{error}");
+        }
         change(
             &app,
             &id,

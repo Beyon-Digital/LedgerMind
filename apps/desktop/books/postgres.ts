@@ -154,15 +154,17 @@ export async function withServer<T>(
     "-c unix_socket_directories=",
     "-c max_locks_per_transaction=2048",
   ].join(" ");
-  const starting = control(bin, [
-    ...["start", "-w", "-t", "60", "-D", data],
-    ...["-l", log, "-o", options],
-  ]);
+  let starting: Promise<boolean> | null = null;
   const stop = async () => {
     // Asked to stop while it is still starting: only a server that is up can be.
-    if (await starting) await control(bin, ["stop", "-w", "-t", "60", "-D", data, "-m", "fast"]);
+    if (starting && (await starting))
+      await control(bin, ["stop", "-w", "-t", "60", "-D", data, "-m", "fast"]);
   };
   return guarded(stop, async () => {
+    starting = control(bin, [
+      ...["start", "-w", "-t", "60", "-D", data],
+      ...["-l", log, "-o", options],
+    ]);
     if (!(await starting)) {
       const tail = (await readFile(log, "utf8").catch(() => "")).trim().split("\n").slice(-3);
       throw new Error(`The books could not be opened. ${tail.join(" ")}`.trim());
