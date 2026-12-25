@@ -713,12 +713,32 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["payment:record"], false, &[]),
     ),
     (
+        "payroll.assignment.revise",
+        p(&["payroll:manage"], false, &["PAYROLL_SETUP"]),
+    ),
+    (
+        "payroll.component.upsert",
+        p(&["payroll:manage"], false, &["PAYROLL_SETUP"]),
+    ),
+    (
+        "payroll.declaration.revise",
+        p(&["payroll:manage"], false, &["PAYROLL_SETUP"]),
+    ),
+    (
         "payroll.employee.enroll",
         p(&["payroll:manage"], false, &["PAYROLL_EMPLOYEES"]),
     ),
     (
         "payroll.employee.revise",
         p(&["payroll:manage"], false, &["PAYROLL_EMPLOYEES"]),
+    ),
+    (
+        "payroll.liability.record_payment",
+        p(&["payment:record"], false, &["PAYROLL_LIABILITY_PAYMENT"]),
+    ),
+    (
+        "payroll.liability.reverse_payment",
+        p(&["payment:record"], false, &["PAYROLL_LIABILITY_PAYMENT"]),
     ),
     (
         "payroll.pay_run.create",
@@ -741,6 +761,14 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["payroll:prepare"], false, &["PAYROLL_REGISTER"]),
     ),
     (
+        "payroll.rules.review",
+        p(&["payroll:manage"], false, &["PAYROLL_RULES"]),
+    ),
+    (
+        "payroll.run.adjust",
+        p(&["payroll:prepare"], false, &["PAYROLL_RUN"]),
+    ),
+    (
         "payroll.run.decide",
         p(&["payroll:approve"], false, &["PAYROLL_RUN"]),
     ),
@@ -751,6 +779,14 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     (
         "payroll.run.post",
         p(&["payroll:approve"], false, &["PAYROLL_RUN"]),
+    ),
+    (
+        "payroll.run.prepare",
+        p(&["payroll:prepare"], false, &["PAYROLL_RUN"]),
+    ),
+    (
+        "payroll.run.recompute",
+        p(&["payroll:prepare"], false, &["PAYROLL_RUN"]),
     ),
     (
         "payroll.run.reverse",
@@ -775,6 +811,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     (
         "payroll.settings.save",
         p(&["payroll:manage"], false, &["PAYROLL_SETTINGS"]),
+    ),
+    (
+        "payroll.structure.revise",
+        p(&["payroll:manage"], false, &["PAYROLL_SETUP"]),
     ),
     (
         "procurement.budget.close",

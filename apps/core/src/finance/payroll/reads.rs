@@ -6,7 +6,10 @@ use sea_orm::DatabaseTransaction;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::{access, employees, journal, pay, registers, runs, setup, Pay};
+use super::rules::tax_year;
+use super::{
+    access, employees, journal, liabilities, pack, pay, registers, runs, setup, structure, Pay,
+};
 use crate::finance::authorization::{capability as cap, ResolvedExecutionContext};
 use crate::finance::commands::error::CommandError;
 use crate::finance::documents_out::{id, row, rows};
@@ -243,4 +246,142 @@ pub async fn salary_payments(
     // Each carries its lines, so fewer of them.
     let items = rows(tx, SALARY_PAYMENTS, vec![id(&entity_id), (MOST / 5).into()]).await?;
     Ok(json!({ "items": items }))
+}
+
+/// `payroll/rules` — the statutory figures with their sources, and who reviewed
+/// them.
+pub async fn rules(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+) -> Result<Value, CommandError> {
+    let entity_id = reader(ctx)?;
+    pack::show(tx, entity_id).await
+}
+
+/// `payroll/structures` — the components and the structures made of them.
+pub async fn structures(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+) -> Result<Value, CommandError> {
+    let entity_id = reader(ctx)?;
+    let components = rows(tx, structure::COMPONENTS, vec![id(&entity_id)]).await?;
+    let structures = rows(tx, structure::STRUCTURES, vec![id(&entity_id)]).await?;
+    Ok(json!({"components": components, "structures": structures}))
+}
+
+/// An employee's pay, latest first. `$1` entity, `$2` employee.
+pub const ASSIGNMENTS: &str = "SELECT a.revision, a.effective_from::text AS effective_from, \
+        a.structure_id::text AS structure_id, a.structure_revision, s.name AS structure_name, \
+        a.amounts, a.created_at \
+   FROM payroll_assignments a \
+   JOIN payroll_employees e ON e.employee_id = a.employee_id \
+   JOIN payroll_structure_revisions s \
+     ON s.structure_id = a.structure_id AND s.revision = a.structure_revision \
+  WHERE e.entity_id = $1::uuid AND a.employee_id = $2::uuid ORDER BY a.revision DESC";
+
+/// What an employee declared, latest first. `$1` entity, `$2` employee.
+pub const DECLARATIONS: &str = "SELECT d.tax_year, d.revision, d.regime, \
+        d.previous_taxable::text AS previous_taxable, d.previous_tax::text AS previous_tax, \
+        d.other_income::text AS other_income, d.deductions::text AS deductions, d.created_at \
+   FROM payroll_tax_declarations d \
+   JOIN payroll_employees e ON e.employee_id = d.employee_id \
+  WHERE e.entity_id = $1::uuid AND d.employee_id = $2::uuid \
+  ORDER BY d.tax_year DESC, d.revision DESC";
+
+/// `payroll/employee` — one employee with their pay and declarations.
+pub async fn employee(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    employee_id: Uuid,
+) -> Result<Value, CommandError> {
+    let entity_id = reader(ctx)?;
+    let mut found = rows(tx, employees::EMPLOYEES, vec![id(&entity_id)])
+        .await?
+        .into_iter()
+        .find(|e| e["employee_id"] == json!(employee_id.to_string()))
+        .ok_or_else(|| CommandError::not_found("payroll_employees", employee_id))?;
+    let both = || vec![id(&entity_id), id(&employee_id)];
+    found["assignments"] = json!(rows(tx, ASSIGNMENTS, both()).await?);
+    found["declarations"] = json!(rows(tx, DECLARATIONS, both()).await?);
+    Ok(found)
+}
+
+pub async fn liabilities(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+) -> Result<Value, CommandError> {
+    let entity_id = reader(ctx)?;
+    liabilities::show(tx, entity_id, MOST).await
+}
+
+/// One line of a run with everything a payslip says besides. `$1` entity, `$2`
+/// run, `$3` employee, `$4` first day of the tax year.
+pub const PAYSLIP: &str = "SELECT f.legal_name AS employer_name, e.employee_code, \
+        p.display_name AS employee_name, g.period_month::text AS period_month, g.state, \
+        g.currency, g.kind, g.source, l.components, l.trace, l.inputs, \
+        l.gross::text AS gross, l.pf_employee::text AS pf_employee, \
+        l.esi_employee::text AS esi_employee, l.professional_tax::text AS professional_tax, \
+        l.income_tax::text AS income_tax, l.other_deductions::text AS other_deductions, \
+        l.net::text AS net, l.pf_employer::text AS pf_employer, \
+        l.esi_employer::text AS esi_employer, r.uan, r.esi_number, \
+        b.account_display AS bank_account, \
+        (SELECT 'XXXXXX' || RIGHT(t.identity_value, 4) FROM party_tax_identities t \
+          WHERE t.party_id = e.party_id AND t.jurisdiction = 'IN' \
+            AND t.identity_type = 'PAN' LIMIT 1) AS pan, \
+        y.gross AS year_gross, y.income_tax AS year_income_tax, y.net AS year_net \
+   FROM payroll_run_lines l \
+   JOIN payroll_runs g ON g.run_id = l.run_id \
+   JOIN legal_entity_profile f ON f.entity_id = g.entity_id \
+   JOIN payroll_employees e ON e.employee_id = l.employee_id \
+   JOIN parties p ON p.party_id = e.party_id \
+   JOIN LATERAL (SELECT x.* FROM payroll_employee_revisions x \
+                  WHERE x.employee_id = e.employee_id ORDER BY x.revision DESC LIMIT 1) r ON TRUE \
+   LEFT JOIN beneficiary_details b ON b.beneficiary_id = r.beneficiary_id \
+   CROSS JOIN LATERAL (SELECT SUM(m.gross)::text AS gross, SUM(m.income_tax)::text AS income_tax, \
+                              SUM(m.net)::text AS net \
+        FROM payroll_run_lines m JOIN payroll_runs h ON h.run_id = m.run_id \
+       WHERE m.employee_id = l.employee_id AND h.period_month >= $4::date \
+         AND h.period_month <= g.period_month \
+         AND (h.state = 'POSTED' OR h.run_id = g.run_id)) y \
+  WHERE g.entity_id = $1::uuid AND l.run_id = $2::uuid AND l.employee_id = $3::uuid";
+
+/// `payroll/payslip` — a payslip, marked as a draft in words until the run is
+/// posted.
+pub async fn payslip(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    run_id: Uuid,
+    employee_id: Uuid,
+) -> Result<Value, CommandError> {
+    let entity_id = reader(ctx)?;
+    let missing = || CommandError::not_found("payroll_run_lines", employee_id);
+    let month: chrono::NaiveDate = row(
+        tx,
+        "SELECT period_month::text AS period_month FROM payroll_runs \
+          WHERE entity_id = $1::uuid AND run_id = $2::uuid",
+        vec![id(&entity_id), id(&run_id)],
+    )
+    .await?
+    .as_ref()
+    .map(|r| super::parsed(r, "period_month"))
+    .transpose()?
+    .ok_or_else(missing)?;
+    let mut found = row(
+        tx,
+        PAYSLIP,
+        vec![
+            id(&entity_id),
+            id(&run_id),
+            id(&employee_id),
+            tax_year(month).1.to_string().into(),
+        ],
+    )
+    .await?
+    .ok_or_else(missing)?;
+    found["month_words"] = json!(super::month_words(month));
+    found["draft"] = json!(!matches!(
+        found["state"].as_str(),
+        Some("POSTED" | "REVERSED")
+    ));
+    Ok(found)
 }

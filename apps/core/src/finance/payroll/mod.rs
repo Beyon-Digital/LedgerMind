@@ -9,14 +9,22 @@
 //! in `suite/reads.rs`, whose reads are offered to the assistant.
 
 pub mod access;
+pub mod compute;
 pub mod employees;
 pub mod journal;
+pub mod liabilities;
+pub mod pack;
 pub mod pay;
+pub mod prepare;
 pub mod reads;
 pub mod register;
 pub mod registers;
+pub mod rules;
+#[cfg(test)]
+mod rules_tests;
 pub mod runs;
 pub mod setup;
+pub mod structure;
 
 use chrono::{Datelike, Months, NaiveDate};
 use rust_decimal::Decimal;
@@ -32,22 +40,32 @@ use crate::render::format_money;
 
 /// Every payroll command, sorted.
 pub const OPS: &[&str] = &[
+    structure::OP_ASSIGN,
+    structure::OP_COMPONENT,
+    structure::OP_DECLARE,
     employees::OP_ENROLL,
     employees::OP_REVISE,
+    liabilities::OP_RECORD,
+    liabilities::OP_REVERSE,
     pay::OP_CREATE_RUN,
     registers::OP_ACCEPT,
     registers::OP_DISCARD,
     registers::OP_MAP,
     registers::OP_READ,
+    pack::OP_REVIEW,
+    prepare::OP_ADJUST,
     runs::OP_DECIDE,
     runs::OP_DISCARD,
     runs::OP_POST,
+    prepare::OP_PREPARE,
+    prepare::OP_RECOMPUTE,
     runs::OP_REVERSE,
     runs::OP_SUBMIT,
     runs::OP_WITHDRAW,
     pay::OP_RECORD,
     pay::OP_REVERSE,
     setup::OP_SAVE,
+    structure::OP_STRUCTURE,
 ];
 
 /// Most employees one register or run holds.
@@ -246,19 +264,35 @@ mod tests {
         assert_eq!(sorted, OPS);
     }
 
+    /// Requirement 5.2: nobody asks for or decides a run's approval but its own
+    /// commands.
+    #[test]
+    fn a_runs_approval_is_payrolls_own() {
+        assert_eq!(
+            crate::finance::workflow::service::DECIDED_ELSEWHERE,
+            [runs::OP_POST]
+        );
+    }
+
     /// Requirement 14.4: nothing here writes a log line or prints.
     #[test]
     fn payroll_writes_no_logs() {
         let sources = [
             include_str!("access.rs"),
+            include_str!("compute.rs"),
             include_str!("employees.rs"),
             include_str!("journal.rs"),
+            include_str!("liabilities.rs"),
+            include_str!("pack.rs"),
             include_str!("pay.rs"),
+            include_str!("prepare.rs"),
             include_str!("reads.rs"),
             include_str!("register.rs"),
             include_str!("registers.rs"),
+            include_str!("rules.rs"),
             include_str!("runs.rs"),
             include_str!("setup.rs"),
+            include_str!("structure.rs"),
             include_str!("../../api/v2/payroll.rs"),
         ];
         for source in sources {

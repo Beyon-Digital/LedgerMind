@@ -163,10 +163,14 @@ fn every_payroll_entrypoint_guards_first() {
     let mut guarded = 0;
     for source in [
         include_str!("../payroll/employees.rs"),
+        include_str!("../payroll/liabilities.rs"),
+        include_str!("../payroll/pack.rs"),
         include_str!("../payroll/pay.rs"),
+        include_str!("../payroll/prepare.rs"),
         include_str!("../payroll/registers.rs"),
         include_str!("../payroll/runs.rs"),
         include_str!("../payroll/setup.rs"),
+        include_str!("../payroll/structure.rs"),
     ] {
         for at in source.match_indices("pub async fn ").map(|(at, _)| at) {
             let signature = &source[at..];
@@ -202,22 +206,32 @@ fn the_person_only_list_names_the_guarded_commands() {
             "journal.reverse",
             "payments.run.download",
             "payments.run.mark_returned",
+            "payroll.assignment.revise",
+            "payroll.component.upsert",
+            "payroll.declaration.revise",
             "payroll.employee.enroll",
             "payroll.employee.revise",
+            "payroll.liability.record_payment",
+            "payroll.liability.reverse_payment",
             "payroll.pay_run.create",
             "payroll.register.accept",
             "payroll.register.discard",
             "payroll.register.map",
             "payroll.register.read",
+            "payroll.rules.review",
+            "payroll.run.adjust",
             "payroll.run.decide",
             "payroll.run.discard",
             "payroll.run.post",
+            "payroll.run.prepare",
+            "payroll.run.recompute",
             "payroll.run.reverse",
             "payroll.run.submit",
             "payroll.run.withdraw",
             "payroll.salary.record_payment",
             "payroll.salary.reverse_payment",
             "payroll.settings.save",
+            "payroll.structure.revise",
             "workflow.inbox.mark_seen",
             "workflow.policy.apply_preset"
         ]

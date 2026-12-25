@@ -1049,6 +1049,11 @@ async fn a_register_is_confirmed_by_a_person_before_it_counts() {
     let accepted = w.run("payroll.register.accept", register_at(&mapped)).await;
     assert_eq!(accepted["state"], "ACCEPTED");
 
+    // A file of many people is far longer than any other field may be.
+    let long = format!("{good}{}", "\n".repeat(20_000));
+    let read = w.read_file(&long).await;
+    w.run("payroll.register.discard", register_at(&read)).await;
+
     // The month is taken now, and a stranger or a wrong sum stops a file.
     let bad = good.replace("E-01", "E-77").replace("48000.00", "48000.01");
     let read = w.read_file(&bad).await;
@@ -1085,7 +1090,8 @@ async fn a_register_is_confirmed_by_a_person_before_it_counts() {
     let kept = w
         .sql("SELECT grid, layout FROM payroll_registers WHERE state = 'DISCARDED'")
         .await;
-    assert_eq!(kept, vec![json!({"grid": null, "layout": null})]);
+    let erased = json!({"grid": null, "layout": null});
+    assert_eq!(kept, vec![erased.clone(), erased]);
     w.finish().await;
 }
 
@@ -1105,6 +1111,17 @@ async fn a_run_is_decided_in_payroll_and_only_there() {
     );
     let submitted = w.run("payroll.run.submit", at(&draft)).await;
     let approval = w.run_now(run_id).await["approval_id"].clone();
+    // Nobody asks for the next approval on terms of their own.
+    let forged = w
+        .refused(
+            "workflow.approval.request",
+            json!({"operation": "payroll.run.post", "contract_version": 1,
+                   "bound_digest": "a".repeat(64), "request_nonce": 2,
+                   "approver_spec": {"kind": "any_member"}, "policy_versions": {},
+                   "impact_preview": {}, "create_work_item": false}),
+        )
+        .await;
+    assert_eq!(forged, "approval_asked_for_elsewhere");
     for decision in ["APPROVE", "REJECT"] {
         let why = w
             .refused(
@@ -1250,5 +1267,244 @@ async fn salaries_are_out_of_reach_for_everybody_else() {
     .await
     .expect_err("the assistant is refused");
     assert_eq!(refused.reason(), "person_required");
+    w.finish().await;
+}
+
+/// Property 18: for any payments to authorities and reversals of them, what is
+/// outstanding is what is due less what was paid, never below zero; a payment
+/// above it is refused; and each authority's account holds exactly what is
+/// outstanding.
+/// Validates: Requirements 8.1, 8.2
+#[test]
+fn property_18_an_authority_is_paid_what_it_is_due() {
+    const OWED_TO: [(&str, &str); 4] = [
+        ("PF", "2802"),
+        ("ESI", "2803"),
+        ("PT", "2804"),
+        ("TDS", "2805"),
+    ];
+    let strategy = (
+        proptest::collection::vec(cents(), 1..=3),
+        proptest::collection::vec((0usize..4, 1i64..=12, any::<bool>()), 1..7),
+    );
+    property(strategy, |w, (pays, steps)| {
+        Box::pin(async move {
+            let accepted = w.accepted(&register(&pays)).await;
+            let payroll = w.posted(&accepted["run_id"]).await;
+            let due = |at: usize| -> i64 {
+                pays.iter()
+                    .map(|p| match at {
+                        0 => p[2] + p[7],
+                        1 => p[3] + p[8],
+                        2 => p[4],
+                        _ => p[5],
+                    })
+                    .sum()
+            };
+            let mut paid: Vec<(usize, Decimal, Value)> = Vec::new();
+            for (at, tenths, undo) in steps {
+                let already: Decimal = paid.iter().filter(|p| p.0 == at).map(|p| p.1).sum();
+                let left = Decimal::new(due(at), 2) - already;
+                let amount = (left * Decimal::new(tenths, 1)).round_dp(2);
+                let payload = json!({"authority": OWED_TO[at].0, "month": this_month(),
+                    "amount": core_lib::render::format_money(&amount), "paid_on": today(),
+                    "bank_account_id": w.bank, "challan_reference": "C-1"});
+                let op = "payroll.liability.record_payment";
+                if amount.is_zero() {
+                    assert_eq!(w.refused(op, payload).await, "amount_invalid");
+                } else if amount > left {
+                    assert_eq!(w.refused(op, payload).await, "amount_exceeds_outstanding");
+                } else {
+                    let made = w.run(op, payload).await;
+                    paid.push((at, amount, made["payment_id"].clone()));
+                }
+                if undo {
+                    if let Some((_, _, payment)) = paid.pop() {
+                        reverse_liability(w, &payment).await;
+                    }
+                }
+                let items = w.items("payroll/liabilities").await;
+                let balances = w.balances().await;
+                for (at, (authority, number)) in OWED_TO.iter().enumerate() {
+                    let gone: Decimal = paid.iter().filter(|p| p.0 == at).map(|p| p.1).sum();
+                    let expected = Decimal::new(due(at), 2) - gone;
+                    let shown = items
+                        .iter()
+                        .find(|i| i["authority"] == *authority)
+                        .map_or(Decimal::ZERO, |i| {
+                            string(&i["outstanding"]).parse().unwrap()
+                        });
+                    assert_eq!(shown, expected, "{authority}");
+                    assert_eq!(balances[*number], -expected, "{authority}");
+                }
+            }
+            if !paid.is_empty() {
+                let mut payload = at(&payroll);
+                payload["reason"] = json!("Wrong month");
+                let why = w.refused("payroll.run.reverse", payload).await;
+                assert_eq!(why, "statutory_already_paid");
+            }
+            for (_, _, payment) in &paid {
+                reverse_liability(w, payment).await;
+            }
+            w.reverse(&payroll).await;
+            assert!(w.balances().await.values().all(|b| b.is_zero()));
+        })
+    });
+}
+
+async fn reverse_liability(w: &World, payment: &Value) {
+    w.run(
+        "payroll.liability.reverse_payment",
+        json!({"payment_id": payment, "reversed_on": today(), "reason": "Wrong challan"}),
+    )
+    .await;
+}
+
+/// Requirements 1, 2.3, 3.4, 4 and 5.4: a month computed here, from figures a
+/// person has reviewed to the payslip, and nothing posted that would come out
+/// otherwise now.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_month_computed_here_posts_as_it_was_approved() {
+    if today() >= NaiveDate::from_ymd_opt(2027, 4, 1).unwrap() {
+        // The bundled income-tax figures end with the tax year 2026-27.
+        eprintln!("payroll_db: no bundled figures for this tax year, skipping");
+        return;
+    }
+    let Some(w) = world().await else { return };
+    let month = json!({"month": this_month()});
+    assert_eq!(
+        w.refused("payroll.run.prepare", month.clone()).await,
+        "payroll_rules_not_reviewed"
+    );
+    let rules = w.read("payroll/rules").await;
+    assert_eq!(
+        rules["reviewed"],
+        Value::Null,
+        "off until a person has checked them"
+    );
+    assert_eq!(rules["approximate"], true);
+    w.run("payroll.rules.review", json!({"version": rules["version"]}))
+        .await;
+    assert_eq!(
+        w.read("payroll/rules").await["reviewed"]["reviewed_by"],
+        json!(format!("user:{}", w.owner))
+    );
+
+    for (code, kind, pf) in [
+        ("BASIC", "EARNING", true),
+        ("HRA", "EARNING", false),
+        ("LOAN", "DEDUCTION", false),
+    ] {
+        let wage = kind == "EARNING";
+        w.run(
+            "payroll.component.upsert",
+            json!({"code": code, "name": code, "kind": kind, "expected_revision": 0,
+                   "pf_wage": pf, "esi_wage": wage, "pt_wage": wage, "taxable": wage,
+                   "prorate": wage}),
+        )
+        .await;
+    }
+    let structure = w
+        .run(
+            "payroll.structure.revise",
+            json!({"expected_revision": 0, "name": "Staff", "components": [
+                {"code": "BASIC"}, {"code": "HRA", "percent_of": "BASIC", "rate": "0.40"}]}),
+        )
+        .await;
+    for (at, employee) in w.employees.iter().enumerate() {
+        w.run(
+            "payroll.employee.revise",
+            json!({"employee_id": employee, "expected_revision": 2, "effective_from": today(),
+                   "joined_on": "2020-01-01", "work_state": "MH", "pf_member": at == 0,
+                   "uan": "100123456789"}),
+        )
+        .await;
+    }
+    let assign = |employee: Uuid, revision: i32, basic: &str| {
+        json!({"employee_id": employee, "expected_revision": revision,
+               "effective_from": "2020-01-01", "structure_id": structure["structure_id"],
+               "amounts": {"BASIC": basic}})
+    };
+    for employee in &w.employees[..2] {
+        w.run(
+            "payroll.assignment.revise",
+            assign(*employee, 0, "50000.0000"),
+        )
+        .await;
+    }
+
+    // The third has no pay yet, which holds up the month.
+    let run = w.run("payroll.run.prepare", month.clone()).await;
+    assert_eq!(
+        w.refused("payroll.run.submit", at(&run)).await,
+        "run_has_problems"
+    );
+    assert_eq!(
+        w.refused("payroll.run.prepare", month).await,
+        "month_already_has_a_run"
+    );
+    w.run(
+        "payroll.assignment.revise",
+        assign(w.employees[2], 0, "50000.0000"),
+    )
+    .await;
+    let mut again = at(&run);
+    again["inputs"] = json!([{"employee_id": w.employees[1], "lop_days": "0",
+                              "one_offs": {"LOAN": "1000.0000"}}]);
+    let run = w.run("payroll.run.recompute", again).await;
+    let shown = w.run_now(&run["run_id"]).await;
+    let lines = shown["lines"].as_array().unwrap();
+    // 50,000 and 40 per cent of it. PF is on 25,000; the loan is as given.
+    assert_eq!(lines[0]["gross"], "70000.0000");
+    assert_eq!(lines[0]["pf_employee"], "3000.0000");
+    assert_eq!(lines[1]["pf_employee"], "0.0000");
+    assert_eq!(lines[1]["other_deductions"], "1000.0000");
+
+    // Approved, and then a pay changes: what was approved no longer comes out.
+    let submitted = w.run("payroll.run.submit", at(&shown)).await;
+    let mut decide = at(&submitted);
+    decide["approve"] = json!(true);
+    let approved = w.run("payroll.run.decide", decide).await;
+    w.run(
+        "payroll.assignment.revise",
+        assign(w.employees[0], 1, "60000.0000"),
+    )
+    .await;
+    assert_eq!(
+        w.refused("payroll.run.post", at(&approved)).await,
+        "run_basis_moved"
+    );
+    let draft = w.run("payroll.run.withdraw", at(&approved)).await;
+    w.run("payroll.run.recompute", at(&draft)).await;
+    let posted = w.posted(&run["run_id"]).await;
+    assert_eq!(posted["lines"][0]["gross"], "84000.0000");
+    assert_eq!(
+        posted["lines"][1]["other_deductions"], "1000.0000",
+        "inputs outlive a recomputation"
+    );
+    let slip = w
+        .read(&format!(
+            "payroll/payslip?run_id={}&employee_id={}",
+            string(&run["run_id"]),
+            w.employees[0]
+        ))
+        .await;
+    assert_eq!(slip["draft"], false);
+    assert_eq!(slip["gross"], "84000.0000");
+    assert_eq!(slip["year_gross"], "84000.0000");
+
+    // A correction afterwards goes the other way for one of them.
+    let run = w
+        .run(
+            "payroll.run.adjust",
+            json!({"month": this_month(), "lines": [
+                {"employee_id": w.employees[0], "gross": "-4000.0000"}]}),
+        )
+        .await;
+    let before = w.outstanding().await[0].0;
+    w.posted(&run["run_id"]).await;
+    let after = w.outstanding().await[0].0;
+    assert_eq!(before - after, Decimal::new(4_000, 0));
     w.finish().await;
 }

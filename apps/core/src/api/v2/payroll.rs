@@ -14,7 +14,12 @@ use serde_json::{Map, Value};
 
 use crate::api::v2::wire::{self, ApiErr};
 use crate::finance::payment_runs::files::Format;
-use crate::finance::payroll::{employees, pay, reads, register, registers, runs, setup};
+use crate::finance::payroll::compute::Inputs;
+use crate::finance::payroll::rules::{Exact, Regime};
+use crate::finance::payroll::{
+    employees, liabilities, pack, pay, prepare, reads, register, registers, runs, setup, structure,
+    Pay,
+};
 use crate::AppState;
 
 pub use crate::finance::payroll::OPS;
@@ -61,6 +66,27 @@ pub static READS: &[(&str, &str, &str)] = &[
         "payroll",
         "salary_payments",
         "/api/v2/finance/reads/payroll/salary_payments",
+    ),
+    ("payroll", "rules", "/api/v2/finance/reads/payroll/rules"),
+    (
+        "payroll",
+        "structures",
+        "/api/v2/finance/reads/payroll/structures",
+    ),
+    (
+        "payroll",
+        "employee",
+        "/api/v2/finance/reads/payroll/employee",
+    ),
+    (
+        "payroll",
+        "liabilities",
+        "/api/v2/finance/reads/payroll/liabilities",
+    ),
+    (
+        "payroll",
+        "payslip",
+        "/api/v2/finance/reads/payroll/payslip",
     ),
 ];
 
@@ -219,13 +245,18 @@ async fn read_register_inner(
         ));
     }
     let payload = wire::value_field(&request, "payload")?;
+    // Not `string_field`, whose limit is for a name or a note.
+    let content = payload
+        .get("content")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiErr::invalid_field("content", "expected_string"))?;
     let done = registers::read(
         &registry,
         &ctx,
         &key,
         &wire::string_field(&payload, "month")?,
         &wire::string_field(&payload, "file_name")?,
-        &wire::string_field(&payload, "content")?,
+        content,
     )
     .await?;
     Ok(Json(wire::execution_json(registers::OP_READ, done)).into_response())
@@ -434,6 +465,240 @@ async fn reverse_payment(
     .await
 }
 
+/// The person has checked the figures of this version (`payroll/rules`).
+async fn review_rules(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(state, headers, body, pack::OP_REVIEW, |c| {
+        Box::pin(async move {
+            let version = c.string("version")?;
+            Ok(pack::review(c.registry, c.ctx, c.key(), &version).await?)
+        })
+    })
+    .await
+}
+
+async fn save_component(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, structure::OP_COMPONENT, |c| {
+        Box::pin(async move {
+            let flag =
+                |key: &str| -> Result<bool, ApiErr> { Ok(c.opt_bool(key)?.unwrap_or(false)) };
+            let earning = match c.string("kind")?.as_str() {
+                "EARNING" => true,
+                "DEDUCTION" => false,
+                _ => return Err(ApiErr::invalid_field("kind", "unknown_value")),
+            };
+            let component = structure::Component {
+                code: c.string("code")?,
+                name: c.string("name")?,
+                earning,
+                pf_wage: flag("pf_wage")?,
+                esi_wage: flag("esi_wage")?,
+                pt_wage: flag("pt_wage")?,
+                taxable: flag("taxable")?,
+                prorate: flag("prorate")?,
+            };
+            let (revision, retired) = (c.i32("expected_revision")?, flag("retired")?);
+            Ok(
+                structure::save_component(c.registry, c.ctx, c.key(), revision, component, retired)
+                    .await?,
+            )
+        })
+    })
+    .await
+}
+
+/// `components` in order, each `{code}` for a fixed amount or
+/// `{code, percent_of, rate}`.
+async fn save_structure(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, structure::OP_STRUCTURE, |c| {
+        Box::pin(async move {
+            let entries = c.list("components", |v| {
+                Ok(structure::Entry {
+                    code: wire::string_field(v, "code")?,
+                    percent_of: wire::opt_string_field(v, "percent_of")?,
+                    rate: wire::opt_decimal_field(v, "rate")?.map(Exact),
+                })
+            })?;
+            let (structure, revision) = (c.opt_uuid("structure_id")?, c.i32("expected_revision")?);
+            let name = c.string("name")?;
+            Ok(structure::save_structure(
+                c.registry,
+                c.ctx,
+                c.key(),
+                structure,
+                revision,
+                &name,
+                entries,
+            )
+            .await?)
+        })
+    })
+    .await
+}
+
+/// An object of component code to exact amount.
+fn amounts(v: &Value, field: &str) -> Result<BTreeMap<String, rust_decimal::Decimal>, ApiErr> {
+    let Some(found) = v.get(field).filter(|f| !f.is_null()) else {
+        return Ok(BTreeMap::new());
+    };
+    found
+        .as_object()
+        .ok_or_else(|| ApiErr::invalid_field(field, "expected_object"))?
+        .keys()
+        .map(|code| Ok((code.to_uppercase(), wire::money_field(found, code)?)))
+        .collect()
+}
+
+async fn assign(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(state, headers, body, structure::OP_ASSIGN, |c| {
+        Box::pin(async move {
+            let spec = structure::AssignSpec {
+                employee_id: c.uuid("employee_id")?,
+                expected_revision: c.i32("expected_revision")?,
+                effective_from: c.naive_date("effective_from")?,
+                structure_id: c.uuid("structure_id")?,
+                amounts: amounts(c.payload, "amounts")?,
+            };
+            Ok(structure::assign(c.registry, c.ctx, c.key(), spec).await?)
+        })
+    })
+    .await
+}
+
+async fn declare(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(state, headers, body, structure::OP_DECLARE, |c| {
+        Box::pin(async move {
+            let money = |key: &str| -> Result<rust_decimal::Decimal, ApiErr> {
+                Ok(c.opt_money(key)?.unwrap_or_default())
+            };
+            let spec = structure::DeclareSpec {
+                employee_id: c.uuid("employee_id")?,
+                tax_year: c.string("tax_year")?,
+                expected_revision: c.i32("expected_revision")?,
+                regime: Regime::parse(&c.string("regime")?)
+                    .ok_or_else(|| ApiErr::invalid_field("regime", "unknown_value"))?,
+                previous_taxable: money("previous_taxable")?,
+                previous_tax: money("previous_tax")?,
+                other_income: money("other_income")?,
+                deductions: money("deductions")?,
+            };
+            Ok(structure::declare(c.registry, c.ctx, c.key(), spec).await?)
+        })
+    })
+    .await
+}
+
+/// `inputs`, at most `wire::MAX_BATCH_ITEMS`, each `{employee_id, lop_days,
+/// one_offs}`.
+fn inputs(c: &wire::Cmd<'_>) -> Result<BTreeMap<uuid::Uuid, Inputs>, ApiErr> {
+    Ok(c.list("inputs", |v| {
+        Ok((
+            wire::uuid_field(v, "employee_id")?,
+            Inputs {
+                lop_days: wire::opt_decimal_field(v, "lop_days")?.unwrap_or_default(),
+                one_offs: amounts(v, "one_offs")?,
+            },
+        ))
+    })?
+    .into_iter()
+    .collect())
+}
+
+async fn prepare_run(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(state, headers, body, prepare::OP_PREPARE, |c| {
+        Box::pin(async move {
+            let (month, inputs) = (c.string("month")?, inputs(c)?);
+            Ok(prepare::prepare(c.registry, c.ctx, c.key(), &month, inputs).await?)
+        })
+    })
+    .await
+}
+
+async fn recompute(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(state, headers, body, prepare::OP_RECOMPUTE, |c| {
+        Box::pin(async move {
+            let (id, version) = (c.uuid("run_id")?, c.i64("expected_version")?);
+            let inputs = inputs(c)?;
+            Ok(prepare::recompute(c.registry, c.ctx, c.key(), id, version, inputs).await?)
+        })
+    })
+    .await
+}
+
+/// `lines`, each `{employee_id}` with the amounts to change by, up or down.
+async fn adjust(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(state, headers, body, prepare::OP_ADJUST, |c| {
+        Box::pin(async move {
+            let month = c.string("month")?;
+            let lines = c.list("lines", |v| {
+                let money = |key: &str| -> Result<rust_decimal::Decimal, ApiErr> {
+                    Ok(wire::opt_money_field(v, key)?.unwrap_or_default())
+                };
+                Ok((
+                    wire::uuid_field(v, "employee_id")?,
+                    Pay {
+                        gross: money("gross")?,
+                        pf_employee: money("pf_employee")?,
+                        esi_employee: money("esi_employee")?,
+                        professional_tax: money("professional_tax")?,
+                        income_tax: money("income_tax")?,
+                        other_deductions: money("other_deductions")?,
+                        net: rust_decimal::Decimal::ZERO,
+                        pf_employer: money("pf_employer")?,
+                        esi_employer: money("esi_employer")?,
+                    },
+                ))
+            })?;
+            Ok(prepare::adjust(c.registry, c.ctx, c.key(), &month, lines).await?)
+        })
+    })
+    .await
+}
+
+async fn record_liability(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, liabilities::OP_RECORD, |c| {
+        Box::pin(async move {
+            let spec = liabilities::RecordSpec {
+                authority: liabilities::Authority::parse(&c.string("authority")?)
+                    .ok_or_else(|| ApiErr::invalid_field("authority", "unknown_value"))?,
+                month: c.string("month")?,
+                amount: c.money("amount")?,
+                paid_on: c.naive_date("paid_on")?,
+                bank_account_id: c.uuid("bank_account_id")?,
+                challan_reference: c.opt_string("challan_reference")?.unwrap_or_default(),
+            };
+            Ok(liabilities::record(c.registry, c.ctx, c.key(), spec).await?)
+        })
+    })
+    .await
+}
+
+async fn reverse_liability(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, liabilities::OP_REVERSE, |c| {
+        Box::pin(async move {
+            let payment = c.uuid("payment_id")?;
+            let (on, reason) = (c.naive_date("reversed_on")?, c.string("reason")?);
+            Ok(liabilities::reverse(c.registry, c.ctx, c.key(), payment, on, &reason).await?)
+        })
+    })
+    .await
+}
+
 // ---------------------------------------------------------------------------
 // reads
 // ---------------------------------------------------------------------------
@@ -489,6 +754,26 @@ plain_read!(salary_payments);
 one_read!(register, "register_id");
 one_read!(run, "run_id");
 one_read!(pay_run, "run_id");
+plain_read!(rules);
+plain_read!(structures);
+plain_read!(liabilities);
+one_read!(employee, "employee_id");
+
+async fn payslip(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Asked,
+) -> Response {
+    private(
+        wire::read_tx(state, headers, query, |r, tx| {
+            Box::pin(async move {
+                let (run, employee) = (r.q_uuid_req("run_id")?, r.q_uuid_req("employee_id")?);
+                Ok(reads::payslip(tx, r.ctx, run, employee).await?)
+            })
+        })
+        .await,
+    )
+}
 
 pub fn router() -> Router<AppState> {
     let command = |op: &str| format!("/api/v2/finance/commands/{op}");
@@ -510,7 +795,22 @@ pub fn router() -> Router<AppState> {
         .route(&command(pay::OP_CREATE_RUN), post(create_pay_run))
         .route(&command(pay::OP_RECORD), post(record_payment))
         .route(&command(pay::OP_REVERSE), post(reverse_payment))
+        .route(&command(pack::OP_REVIEW), post(review_rules))
+        .route(&command(structure::OP_COMPONENT), post(save_component))
+        .route(&command(structure::OP_STRUCTURE), post(save_structure))
+        .route(&command(structure::OP_ASSIGN), post(assign))
+        .route(&command(structure::OP_DECLARE), post(declare))
+        .route(&command(prepare::OP_PREPARE), post(prepare_run))
+        .route(&command(prepare::OP_RECOMPUTE), post(recompute))
+        .route(&command(prepare::OP_ADJUST), post(adjust))
+        .route(&command(liabilities::OP_RECORD), post(record_liability))
+        .route(&command(liabilities::OP_REVERSE), post(reverse_liability))
         .route(&read("settings"), get(settings))
+        .route(&read("rules"), get(rules))
+        .route(&read("structures"), get(structures))
+        .route(&read("employee"), get(employee))
+        .route(&read("liabilities"), get(liabilities))
+        .route(&read("payslip"), get(payslip))
         .route(&read("employees"), get(employees))
         .route(&read("registers"), get(registers))
         .route(&read("register"), get(register))
@@ -569,6 +869,7 @@ mod tests {
     fn every_command_and_read_has_a_route() {
         let source = include_str!("payroll.rs");
         let routes = &source[source.find("pub fn router()").unwrap()..];
+        let routes = &routes[..routes.find("#[cfg(test)]").unwrap()];
         assert_eq!(routes.matches("post(").count(), OPS.len());
         for (_, name, path) in READS {
             assert_eq!(*path, format!("/api/v2/finance/reads/payroll/{name}"));

@@ -37,7 +37,7 @@ fn also_needs(op: &str) -> &'static [&'static str] {
     use crate::tax::returns::settle;
     if op == settle::SETTLE_OPERATION || op == settle::REVERSE_OPERATION {
         &["entity:manage"]
-    } else if op.starts_with("payroll.salary.") {
+    } else if op.starts_with("payroll.salary.") || op.starts_with("payroll.liability.") {
         &["payroll:read"]
     } else if op == crate::finance::payroll::pay::OP_CREATE_RUN {
         &["payment:prepare"]
