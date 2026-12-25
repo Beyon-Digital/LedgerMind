@@ -332,6 +332,7 @@ pub static DECISIONS: &[Row] = &[
     Row { op: "setup.checklist.choose", decision: Decision::Always, reason: "Marks optional setup steps as not needed for the company; standing configuration a person decides." },
     Row { op: "setup.opening.post", decision: Decision::Always, reason: "Posts the opening journal and issues an invoice or bill for every open item; a person reviews the preview." },
     Row { op: "setup.opening.reverse", decision: Decision::Always, reason: "Voids every opening document and posts the mirror of the opening journal; a person decides." },
+    Row { op: "setup.template.apply", decision: Decision::Always, reason: "Applies a firm's chart and setup choices to the workspace; a person in the firm and the workspace decides." },
     Row { op: "simulation.scenario.apply", decision: Decision::Exclude, reason: "floor candidate or config/approval op; excluded until ADR-0011 is amended" },
     Row { op: "simulation.scenario.open", decision: Decision::Planned, reason: "Isolated by type, registration and storage guard triggers (service.rs:15-30). Reads only the pinned manifest, never l..." },
     Row { op: "simulation.scenario.post", decision: Decision::Planned, reason: "Runs the real posting validator but cannot write real financial tables: the guard trigger raises. It is the natural w..." },

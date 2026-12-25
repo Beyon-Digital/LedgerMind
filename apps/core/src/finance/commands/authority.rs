@@ -968,6 +968,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ("setup.opening.post", p(&["journal:post"], false, &[])),
     ("setup.opening.reverse", p(&["journal:post"], false, &[])),
     (
+        "setup.template.apply",
+        p(&["entity:manage", "journal:post"], false, &[]),
+    ),
+    (
         "simulation.scenario.apply",
         p(&["journal:post"], false, &[]),
     ),

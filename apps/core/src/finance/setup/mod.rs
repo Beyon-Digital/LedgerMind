@@ -10,6 +10,7 @@ pub mod checklist;
 pub mod choices;
 pub mod opening;
 pub mod starter_chart;
+pub mod template;
 
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement};
 use uuid::Uuid;

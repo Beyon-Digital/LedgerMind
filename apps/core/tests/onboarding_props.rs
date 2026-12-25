@@ -22,6 +22,7 @@ use core_lib::finance::setup::opening::{
     self, BalanceLine, Books, ChartAccount, OpenItem, OpeningInput,
 };
 use core_lib::finance::setup::starter_chart;
+use core_lib::firm_templates::{self, Template, TemplateAccount, TemplateInput};
 use proptest::prelude::*;
 use rust_decimal::Decimal;
 use uuid::Uuid;
@@ -820,5 +821,107 @@ proptest! {
             prop_assert_eq!(json["state"].as_str(), Some(item.state.as_str()));
             prop_assert_eq!(json["open"]["href_kind"].as_str(), Some(item.href_kind));
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Property 29
+// ---------------------------------------------------------------------------
+
+/// A sound template chart: unique codes, known types, each parent a lower
+/// code of the same type.
+fn template_accounts() -> impl Strategy<Value = Vec<TemplateAccount>> {
+    prop::collection::btree_map(
+        100u32..114,
+        (
+            "[A-Za-z][A-Za-z ]{0,8}[A-Za-z]",
+            0usize..5,
+            proptest::option::of(100u32..114),
+        ),
+        1..9,
+    )
+    .prop_map(|accounts| {
+        let kinds: BTreeMap<u32, usize> = accounts.iter().map(|(n, v)| (*n, v.1)).collect();
+        accounts
+            .into_iter()
+            .map(|(code, (name, kind, parent))| TemplateAccount {
+                code: code.to_string(),
+                name,
+                kind: KINDS[kind].to_string(),
+                parent: parent
+                    .filter(|p| *p < code && kinds.get(p) == Some(&kind))
+                    .map(|p| p.to_string()),
+            })
+            .collect()
+    })
+}
+
+proptest! {
+    #![proptest_config(config(256))]
+
+    /// Property 29: a template only brings unused accounts in line. A sound
+    /// template is accepted as it is and plans against an empty chart with
+    /// nothing invalid. Applied to any workspace chart, whenever it fits:
+    /// every account with entries or used for posting is exactly as it was;
+    /// no account is lost; every other template account has the template's
+    /// name, type and parent; and applying it again finds nothing to write.
+    /// When it does not fit, the rows that do not say why and nothing would
+    /// be written.
+    /// Validates: Requirements 11.1, 11.3.
+    #[test]
+    fn p29_a_template_only_brings_unused_accounts_in_line(
+        existing in grouped_chart(),
+        accounts in template_accounts(),
+    ) {
+        let saved = firm_templates::checked(TemplateInput {
+            name: "Trading company".to_string(),
+            description: String::new(),
+            accounts: accounts.clone(),
+            not_needed: vec![],
+        });
+        prop_assert!(saved.is_ok(), "{:?}", saved.err().map(|e| e.to_string()));
+        let saved = saved.unwrap();
+        prop_assert_eq!(&saved.accounts, &accounts);
+        let template = Template {
+            id: Uuid::new_v4(),
+            firm_id: Uuid::new_v4(),
+            name: saved.name.clone(),
+            version: 1,
+            accounts: saved.accounts,
+            not_needed: BTreeSet::new(),
+        };
+        let rows = template.rows();
+        prop_assert!(chart_plan::can_apply(&chart_plan::plan(&rows, &[], Policy::Import)));
+
+        let planned = chart_plan::plan(&rows, &existing, Policy::ReplaceUnused);
+        if !chart_plan::can_apply(&planned) {
+            for row in planned.iter().filter(|r| r.action == Action::Invalid) {
+                prop_assert!(!row.messages.is_empty());
+            }
+            return Ok(());
+        }
+        let result = after(&planned, &existing);
+        for before in &existing {
+            let now = result.iter().find(|a| a.number == before.number);
+            prop_assert!(now.is_some(), "{} disappeared", before.number);
+            if before.has_postings || before.in_use {
+                prop_assert_eq!(now.unwrap(), before, "{} was changed", &before.number);
+            }
+        }
+        for account in &template.accounts {
+            let was = existing.iter().find(|a| a.number == account.code);
+            if was.is_some_and(|a| a.has_postings || a.in_use) {
+                continue;
+            }
+            let now = result.iter().find(|a| a.number == account.code).unwrap();
+            prop_assert_eq!(&now.name, &account.name);
+            prop_assert_eq!(&now.kind, &account.kind);
+            prop_assert_eq!(&now.parent, &account.parent);
+        }
+        let again = chart_plan::plan(&rows, &result, Policy::ReplaceUnused);
+        prop_assert!(
+            again.iter().all(|r| matches!(r.action, Action::Unchanged | Action::Keep)),
+            "a second apply would write"
+        );
     }
 }

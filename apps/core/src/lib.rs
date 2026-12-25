@@ -14,6 +14,7 @@ pub mod db;
 pub mod document_process;
 pub mod errors;
 pub mod finance;
+pub mod firm_templates;
 pub mod firms;
 pub mod graphql;
 pub mod identifiers;
@@ -430,6 +431,7 @@ fn app_router_inner(
         .route("/auth/tenants", get(canonical_tenants_handler))
         .merge(workspaces::router())
         .merge(firms::http::router())
+        .merge(firm_templates::http::router())
         .route("/graphql", get(graphql_handler).post(graphql_handler))
         .merge(api::api_router(media_max_bytes))
         .merge(api::v2::v2_router())

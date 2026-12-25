@@ -7184,7 +7184,7 @@ mod suite_onboarding {
     use crate::api::v2::wire::{self, ApiErr, ReadCtx};
     use crate::finance::accounts::import;
     use crate::finance::authorization::capability as cap;
-    use crate::finance::setup::{choices, opening, starter_chart};
+    use crate::finance::setup::{choices, opening, starter_chart, template};
     use crate::AppState;
     use serde_json::{Map, Value};
     /// Who may look at how the books are set up: anyone who keeps or reads them.
@@ -7232,6 +7232,14 @@ mod suite_onboarding {
     ) -> Result<impl Into<Value>, ApiErr> {
         need_any(r, SETUP_READ)?;
         Ok(crate::finance::setup::checklist::read(tx, r.ctx.entity_id(), r.ctx.book_id()).await?)
+    }
+    // setup.chart_template
+    pub(super) async fn read_setup_chart_template<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, SETUP_READ)?;
+        Ok(crate::finance::setup::template::export(tx).await?)
     }
 }
 
@@ -10835,6 +10843,10 @@ pub static READS: &[ReadSpec] = &[
         ],
     },
     ReadSpec {
+        name: "setup.chart_template",
+        params: &[],
+    },
+    ReadSpec {
         name: "setup.checklist",
         params: &[],
     },
@@ -12417,6 +12429,7 @@ pub static TX_READS: &[&str] = &[
     "settlements.get_payment_by_settlement",
     "settlements.get_source_event",
     "settlements.list_payments",
+    "setup.chart_template",
     "setup.checklist",
     "setup.opening",
     "setup.starter_chart",
@@ -13887,6 +13900,11 @@ pub fn in_tx<'c>(
         }),
         "settlements.list_payments" => boxed(async move {
             suite_reads::read_settlements_list_payments(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "setup.chart_template" => boxed(async move {
+            suite_onboarding::read_setup_chart_template(r, tx)
                 .await
                 .map(into_value)
         }),

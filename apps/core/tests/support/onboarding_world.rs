@@ -132,6 +132,12 @@ pub async fn provision(
 }
 
 pub fn token_for(user: Uuid, tenant: Uuid) -> String {
+    let scopes: Vec<String> = OWNER_SCOPES.iter().map(|s| s.to_string()).collect();
+    token_with(user, tenant, &scopes)
+}
+
+/// A session token for `user` in `tenant` carrying `scopes`.
+pub fn token_with(user: Uuid, tenant: Uuid, scopes: &[String]) -> String {
     let claims = json!({
         "sub": user.to_string(),
         "iat": chrono::Utc::now().timestamp(),
@@ -140,7 +146,7 @@ pub fn token_for(user: Uuid, tenant: Uuid) -> String {
         "tenant_mappings": [{
             "tenant_id": tenant.to_string(),
             "schema_name": schema_name(tenant),
-            "scopes": OWNER_SCOPES,
+            "scopes": scopes,
         }],
     });
     jsonwebtoken::encode(
@@ -362,6 +368,20 @@ impl World {
             .iter()
             .map(|a| a["account_number"].as_str().unwrap().to_string())
             .collect()
+    }
+
+    /// A person the catalog knows, who is in no workspace yet.
+    pub async fn person(&self) -> Uuid {
+        let id = Uuid::new_v4();
+        self.registry
+            .catalog
+            .execute_unprepared(&format!(
+                "INSERT INTO global_catalog.users (id,email,password_hash,first_name,last_name) \
+                 VALUES ('{id}','{id}@external.invalid','!external-auth','','')"
+            ))
+            .await
+            .expect("person");
+        id
     }
 
     pub async fn account_id(&self, number: &str) -> Uuid {

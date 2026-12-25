@@ -20,12 +20,14 @@ mod world;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use core_lib::firm_templates::{self, TemplateAccount, TemplateError, TemplateInput};
+use core_lib::firms::{self, LinkKind};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use uuid::Uuid;
-use world::{id, today, world, World};
+use world::{id, today, token_with, world, World};
 
 // ---------------------------------------------------------------------------
 // S6: country starter chart
@@ -1071,4 +1073,269 @@ async fn the_setup_checklist_follows_the_books() {
         .iter()
         .all(|c| c["not_needed"] == false && c["source"] == "PERSON"));
     world.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// S9: firm templates
+// ---------------------------------------------------------------------------
+
+const ISSUER: &str = "https://issuer.test";
+
+fn template_account(code: &str, name: &str, kind: &str, parent: Option<&str>) -> TemplateAccount {
+    TemplateAccount {
+        code: code.into(),
+        name: name.into(),
+        kind: kind.into(),
+        parent: parent.map(str::to_string),
+    }
+}
+
+fn trading_template(name: &str) -> TemplateInput {
+    TemplateInput {
+        name: name.into(),
+        description: "Small trading companies".into(),
+        accounts: vec![
+            template_account("1000", "Cash in hand", "Asset", None),
+            template_account("1200", "Bank accounts", "Asset", None),
+            template_account("1210", "Current account", "Asset", Some("1200")),
+            template_account("3000", "Capital", "Equity", None),
+            template_account("6400", "Bank charges and fees", "Expense", None),
+            template_account("6990", "Sundry expenses", "Expenses", None),
+        ],
+        not_needed: vec!["bank_account".into()],
+    }
+}
+
+fn uuid_of(value: &Value) -> Uuid {
+    value["id"].as_str().expect("id").parse().expect("uuid")
+}
+
+#[tokio::test]
+async fn a_firm_saves_a_template_and_applies_it_to_a_client() {
+    let Some(mut world) = world("IN", "service").await else {
+        return;
+    };
+    let reg = world.registry.clone();
+    let reg = reg.as_ref();
+    let (owner, tenant) = (world.owner, world.tenant);
+    let owner_token = world.token.clone();
+
+    // A firm with a partner and one member of staff; the workspace's owner
+    // attaches it, and the partner puts the member of staff on the client.
+    let partner = world.person().await;
+    let staff = world.person().await;
+    let stranger = world.person().await;
+    let firm = uuid_of(
+        &firms::create_firm(reg, partner, ISSUER, "Birch & Co")
+            .await
+            .expect("firm"),
+    );
+    let link = firms::create_link(
+        reg,
+        firm,
+        partner,
+        LinkKind::Member { firm_role: "STAFF" },
+        Some("Asha".into()),
+        None,
+    )
+    .await
+    .expect("member link");
+    firms::join_firm(reg, staff, ISSUER, &link.token)
+        .await
+        .expect("join");
+    let link = firms::create_link(reg, firm, partner, LinkKind::Client, None, None)
+        .await
+        .expect("client link");
+    firms::attach_with_link(reg, owner, tenant, &link.token, "FINANCE_MANAGER")
+        .await
+        .expect("attach");
+
+    // Saving: a partner may, staff may not, an outsider learns nothing.
+    assert!(matches!(
+        firm_templates::create(reg, firm, staff, trading_template("Trading")).await,
+        Err(TemplateError::Forbidden)
+    ));
+    assert!(matches!(
+        firm_templates::create(reg, firm, stranger, trading_template("Trading")).await,
+        Err(TemplateError::NotFound)
+    ));
+    assert!(matches!(
+        firm_templates::list(reg, firm, stranger).await,
+        Err(TemplateError::NotFound)
+    ));
+    let mut looped = trading_template("Looped");
+    looped.accounts[1].parent = Some("1210".into());
+    match firm_templates::create(reg, firm, partner, looped).await {
+        Err(TemplateError::Invalid(why)) => assert_eq!(
+            why,
+            "Account 2 of the chart: Its parents form a loop: 1200 → 1210 → 1200."
+        ),
+        other => panic!("a looped chart was saved: {other:?}"),
+    }
+    let saved = firm_templates::create(reg, firm, partner, trading_template("Trading"))
+        .await
+        .expect("template");
+    let template = uuid_of(&saved);
+    assert_eq!(saved["version"], 1);
+    assert_eq!(saved["accounts"][5]["type"], "EXPENSE", "{saved}");
+    assert!(matches!(
+        firm_templates::create(reg, firm, partner, trading_template(" trading ")).await,
+        Err(TemplateError::Conflict(_))
+    ));
+    let listed = firm_templates::list(reg, firm, staff).await.expect("list");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["account_count"], 6);
+    assert_eq!(listed[0]["not_needed"], json!(["bank_account"]));
+
+    // Replacing needs the version that was read.
+    let mut revised = trading_template("Trading");
+    revised
+        .accounts
+        .push(template_account("6991", "Staff welfare", "Expense", None));
+    assert!(matches!(
+        firm_templates::update(reg, firm, partner, template, 7, revised.clone()).await,
+        Err(TemplateError::Conflict(_))
+    ));
+    let updated = firm_templates::update(reg, firm, partner, template, 1, revised)
+        .await
+        .expect("update");
+    assert_eq!(updated["version"], 2);
+
+    // The client's books already use account 1000.
+    world.journal("1000", "3000", "750.0000").await;
+    let before = world.chart().await;
+
+    // The owner is not in the firm, the partner is not on the client's books,
+    // and staff are not on this client yet: none of them can apply it.
+    let payload = json!({"firm_id": firm, "template_id": template});
+    assert_eq!(
+        world.refused("setup.template.apply", payload.clone()).await,
+        "template_not_available"
+    );
+    let manager_scopes = core_lib::workspaces::members::default_scopes("FINANCE_MANAGER");
+    world.token = token_with(staff, tenant, &manager_scopes);
+    let (status, _) = world.submit("setup.template.apply", payload.clone()).await;
+    assert!(!status.is_success(), "staff with no assignment got in");
+    assert_eq!(world.chart().await, before);
+
+    // Assigned, the member of staff applies it under their own role.
+    firms::assign(reg, partner, firm, tenant, staff, "FINANCE_MANAGER")
+        .await
+        .expect("assign");
+    world.token = token_with(staff, tenant, &manager_scopes);
+    let result = world.command("setup.template.apply", payload.clone()).await;
+    assert_eq!(result["template"]["version"], 2, "{result}");
+    assert_eq!(result["created"], json!(["1210", "6990", "6991"]));
+    assert_eq!(result["updated"], json!(["1200", "6400"]));
+    assert_eq!(result["not_needed"], json!(["bank_account"]));
+    // 1000 has entries and 3000 too: both are kept, and the result says so.
+    assert_eq!(result["kept"], 2);
+    assert_eq!(
+        result["kept_rows"][0]["messages"][0],
+        "Account 1000 is already in your chart as \"Cash\" (Asset). It has entries, so it is \
+         left as it is."
+    );
+    assert_eq!(world.account("1000").await["account_name"], "Cash");
+    assert_eq!(world.account("3000").await["account_name"], "Owner equity");
+    assert_eq!(world.account("1200").await["account_name"], "Bank accounts");
+    assert_eq!(world.account("1210").await["parent"], "1200");
+    assert_eq!(
+        world.account("6400").await["account_name"],
+        "Bank charges and fees"
+    );
+    assert_eq!(world.account("6990").await["account_type"], "EXPENSE");
+
+    // The template's choice is the workspace's, and the checklist follows it.
+    let choices = world
+        .sql("SELECT step, not_needed, source, template_id::text AS template_id FROM setup_choices ORDER BY step")
+        .await;
+    assert_eq!(choices.len(), 3);
+    assert!(choices.iter().all(|c| c["source"] == "TEMPLATE"
+        && c["template_id"] == template.to_string().as_str()
+        && c["not_needed"] == (c["step"] == "bank_account")));
+    let items = checklist(&world).await;
+    assert_eq!(state_of(&items, "bank_account"), done(Some("not_needed")));
+    assert_eq!(state_of(&items, "tax_registration"), open());
+
+    // Applying it again writes nothing new.
+    let after = world.chart().await;
+    let again = world.command("setup.template.apply", payload.clone()).await;
+    assert_eq!(again["created"], json!([]));
+    assert_eq!(again["updated"], json!([]));
+    assert_eq!(world.chart().await, after);
+
+    // A client that is set up becomes the pattern for the next one.
+    let exported = world.read("setup/chart_template").await;
+    assert_eq!(exported["not_needed"], json!(["bank_account"]));
+    let accounts: Vec<TemplateAccount> =
+        serde_json::from_value(exported["accounts"].clone()).expect("template accounts");
+    assert_eq!(accounts.len(), after.len());
+    assert!(accounts
+        .iter()
+        .any(|a| a.code == "1210" && a.parent.as_deref() == Some("1200")));
+    let copied = firm_templates::create(
+        reg,
+        firm,
+        partner,
+        TemplateInput {
+            name: "From this client".into(),
+            description: String::new(),
+            accounts,
+            not_needed: vec!["bank_account".into()],
+        },
+    )
+    .await
+    .expect("a client's chart is a valid template");
+    assert_eq!(copied["accounts"].as_array().unwrap().len(), after.len());
+
+    // Archived: kept, and no longer applicable.
+    firm_templates::archive(reg, firm, partner, template)
+        .await
+        .expect("archive");
+    assert_eq!(
+        world.refused("setup.template.apply", payload).await,
+        "template_not_available"
+    );
+    assert_eq!(
+        firm_templates::list(reg, firm, staff).await.unwrap().len(),
+        1
+    );
+    assert_eq!(
+        firm_templates::get(reg, firm, staff, template)
+            .await
+            .unwrap()["status"],
+        "ARCHIVED"
+    );
+    let events = world_events(&world, template).await;
+    assert_eq!(events, vec!["CREATED", "UPDATED", "ARCHIVED"]);
+
+    // Every apply is a receipt in the client's own books.
+    world.token = owner_token;
+    let receipts = world
+        .sql(
+            "SELECT 1 AS one FROM command_receipts \
+             WHERE operation = 'setup.template.apply' AND state = 'SUCCEEDED'",
+        )
+        .await;
+    assert_eq!(receipts.len(), 2);
+    world.finish().await;
+}
+
+async fn world_events(world: &World, template: Uuid) -> Vec<String> {
+    use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+    world
+        .registry
+        .catalog
+        .query_all(Statement::from_string(
+            DatabaseBackend::Postgres,
+            format!(
+                "SELECT action FROM global_catalog.firm_template_events \
+                 WHERE template_id = '{template}' ORDER BY id"
+            ),
+        ))
+        .await
+        .expect("events")
+        .iter()
+        .map(|r| r.try_get::<String>("", "action").unwrap())
+        .collect()
 }

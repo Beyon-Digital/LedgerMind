@@ -24,7 +24,7 @@ use serde_json::{Map, Value};
 use crate::api::v2::wire::{self, ApiErr, ReadCtx};
 use crate::finance::accounts::import;
 use crate::finance::authorization::capability as cap;
-use crate::finance::setup::{choices, opening, starter_chart};
+use crate::finance::setup::{choices, opening, starter_chart, template};
 use crate::AppState;
 
 pub static READS: &[(&str, &str, &str)] = &[
@@ -48,6 +48,11 @@ pub static READS: &[(&str, &str, &str)] = &[
         "setup",
         "checklist",
         "/api/v2/finance/reads/setup/checklist",
+    ),
+    (
+        "setup",
+        "chart_template",
+        "/api/v2/finance/reads/setup/chart_template",
     ),
 ];
 
@@ -309,6 +314,22 @@ async fn read_checklist(
     .await
 }
 
+/// `setup/chart_template` — this workspace's active chart and setup choices in
+/// the shape a firm's template is saved in.
+async fn read_chart_template(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, SETUP_READ)?;
+            Ok(crate::finance::setup::template::export(tx).await?)
+        })
+    })
+    .await
+}
+
 /// `setup.checklist.choose` — `{not_needed: [step]}`: the whole list of
 /// optional setup steps this company does not need.
 async fn choose_checklist(
@@ -321,6 +342,23 @@ async fn choose_checklist(
             let steps =
                 wire::opt_list_field(c.payload, "not_needed", wire::str_v)?.unwrap_or_default();
             Ok(choices::choose(c.registry, c.ctx, c.key(), steps).await?)
+        })
+    })
+    .await
+}
+
+/// `setup.template.apply` — `{firm_id, template_id}`: apply a firm's template
+/// to this workspace as the signed-in person.
+async fn apply_template(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, template::OP_APPLY, |c| {
+        Box::pin(async move {
+            let firm_id = c.uuid("firm_id")?;
+            let template_id = c.uuid("template_id")?;
+            Ok(template::apply(c.registry, c.ctx, c.key(), firm_id, template_id).await?)
         })
     })
     .await
@@ -359,7 +397,15 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v2/finance/reads/setup/checklist", get(read_checklist))
         .route(
+            "/api/v2/finance/reads/setup/chart_template",
+            get(read_chart_template),
+        )
+        .route(
             "/api/v2/finance/commands/setup.checklist.choose",
             post(choose_checklist),
+        )
+        .route(
+            "/api/v2/finance/commands/setup.template.apply",
+            post(apply_template),
         )
 }

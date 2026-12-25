@@ -35,6 +35,7 @@ pub static OPS: &[&str] = &[
     crate::finance::setup::opening::OP_POST,
     crate::finance::setup::opening::OP_REVERSE,
     crate::finance::setup::choices::OP_CHOOSE,
+    crate::finance::setup::template::OP_APPLY,
 ];
 /// Reads live in [`reads::READS`]; this alias keeps the capability report's
 /// `suite::READS` chain simple.
