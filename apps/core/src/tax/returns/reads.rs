@@ -12,6 +12,7 @@ use super::books::{load, Which};
 use super::calendar;
 use super::classify::{classify, Classified};
 use super::export::{self, Sheet};
+use super::filing::{self, Filing};
 use super::prepare::{build, fingerprint, load_inputs, stored, Version};
 use super::reconcile::counts;
 use super::review::{self, Review};
@@ -172,6 +173,8 @@ pub struct Current {
     pub version: Version,
     pub review: Review,
     pub conditions: Conditions,
+    /// The filing a person recorded for this return.
+    pub filing: Option<Filing>,
     /// What its portal file rounds, and what stops it.
     pub sheet: Sheet,
     /// The portal file, when nothing does.
@@ -222,11 +225,16 @@ pub async fn current(
         period.end(),
         own.state(),
     );
+    let filing = filing::of(tx, entity_id, &own.id, form, &period).await?;
+    let stale = match &filing {
+        Some(_) => !build(&inputs)?.states_the_same_as(&found.payload),
+        None => fingerprint(&inputs)? != found.books_fingerprint,
+    };
     let conditions = Conditions {
         period_ended: today > period.end(),
         due_on,
         due_date_passed: due_on.is_some_and(|d| today > d),
-        stale: fingerprint(&inputs)? != found.books_fingerprint,
+        stale,
         latest,
         can_prepare: !rules.is_empty(),
     };
@@ -236,6 +244,7 @@ pub async fn current(
         version: found,
         review,
         conditions,
+        filing,
         sheet,
         file,
     }))
@@ -322,6 +331,8 @@ pub async fn detail(
     out["exceptions"] = json!(page.of(&p.exceptions));
     out["exception_counts"] = exception_counts(&p.exceptions);
     out["conditions"] = now.conditions.to_json();
+    out["filing"] = json!(now.filing.as_ref().map(Filing::to_json));
+    out["corrections"] = json!(p.corrections);
     out["review"] = review_json(&now.review);
     out["rounding"] = rounding_json(&now.sheet, form, &now.review, page);
     out["file_refusals"] = json!(page.of(&now.sheet.refused));

@@ -229,7 +229,29 @@ pub fn compare(
         let total = totals.entry(side).or_default();
         total.0 += ledger;
         total.1 += want;
-        let difference = ledger - want;
+        // A document of this return that was cancelled after it was filed: the
+        // return stays as it is, and the cancellation is named here.
+        let undone = if entry.is_some() {
+            let voids: Vec<&TaxLine> = in_period
+                .iter()
+                .copied()
+                .filter(|l| l.document.as_ref().is_some_and(|d| d.void))
+                .collect();
+            sum(&voids, &mut Vec::new())
+        } else {
+            Heads::default()
+        };
+        if !undone.is_zero() {
+            total.2 += undone;
+            out.items.push(Item {
+                side,
+                reason: Reason::VoidedDocument,
+                header_id: Some(header_id),
+                reference: Some(number.clone()),
+                amount: undone,
+            });
+        }
+        let difference = ledger - undone - want;
         if difference.is_zero() {
             continue;
         }

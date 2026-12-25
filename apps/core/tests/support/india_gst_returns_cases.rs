@@ -6,6 +6,9 @@
 //! already holds the whole tenant template. The plumbing (tenants, drafts,
 //! issues) is the Phase 5c suite's own.
 
+use std::collections::BTreeSet;
+use std::sync::Mutex;
+
 use core_lib::db::DbRegistry;
 use core_lib::finance::authorization::{self, ResolvedExecutionContext};
 use core_lib::finance::commands::uow::Execution;
@@ -17,6 +20,7 @@ use core_lib::finance::evidence::types::{
 };
 use core_lib::finance::posting::{post_journal, JournalPosting, PostingLine};
 use core_lib::media::MediaBackend;
+use core_lib::tax::returns::filing::{self, MarkFiled};
 use core_lib::tax::returns::prepare::{self, Payload, Prepare};
 use core_lib::tax::returns::reads::{self, Page};
 use core_lib::tax::returns::review::{self, SaveReview};
@@ -1098,6 +1102,24 @@ pub async fn p15_tenant_isolation(reg: &DbRegistry, a: &Tenant, b: &Tenant) {
                 )
                 .await,
             ),
+            file(
+                reg,
+                &b.ctx,
+                MarkFiled {
+                    registration_id: id,
+                    form,
+                    period_start: "2026-06".into(),
+                    period_months: 1,
+                    version: 1,
+                    payload_digest: String::new(),
+                    arn: ARN.into(),
+                    filed_on: day(LATER),
+                    evidence_ids: vec![Uuid::nil()],
+                    gstr1_filed_elsewhere: false,
+                    notes: String::new(),
+                },
+            )
+            .await,
         ];
         if let Some(other) = answers.iter().find(|x| **x != absent) {
             return Err(format!("tenant B reached {id}: {other:?}"));
@@ -1593,6 +1615,485 @@ pub async fn files_follow_an_accepted_version(reg: &DbRegistry, t: &Tenant) {
 }
 
 // ---------------------------------------------------------------------------
+// Filing and what happens afterwards (slice 7)
+// ---------------------------------------------------------------------------
+
+const ARN: &str = "AA270626000001Z";
+/// A day after every period these cases file.
+const LATER: &str = "2027-01-31";
+
+/// The filing of the latest version of a return, on the day its period ends.
+async fn filing_of(
+    reg: &DbRegistry,
+    t: &Tenant,
+    registration: Uuid,
+    form: ReturnForm,
+    month: &str,
+    evidence_id: Uuid,
+) -> MarkFiled {
+    let read = detail(reg, t, registration, form, month, LATER).await;
+    MarkFiled {
+        registration_id: registration,
+        form,
+        period_start: month.into(),
+        period_months: 1,
+        version: read["version"]["version"]
+            .as_i64()
+            .and_then(|v| i32::try_from(v).ok())
+            .expect("a version"),
+        payload_digest: read["version"]["payload_digest"]
+            .as_str()
+            .expect("digest")
+            .into(),
+        arn: ARN.into(),
+        filed_on: period(month).end(),
+        evidence_ids: vec![evidence_id],
+        gstr1_filed_elsewhere: form == ReturnForm::Gstr3b,
+        notes: String::new(),
+    }
+}
+
+async fn file(
+    reg: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    input: MarkFiled,
+) -> Result<Json, String> {
+    ended(filing::mark_filed(reg, ctx, &key("filed"), input, day(LATER)).await)
+}
+
+/// The decisions of a period that claims nothing and is complete.
+fn closing() -> Json {
+    json!({"claim_no_credit": true, "sales_complete": true, "purchases_complete": true})
+}
+
+/// Property 12: Filing is a person's direct act and binds what was reviewed.
+/// Whatever else is right, a wrong acknowledgment number, day, digest or
+/// evidence, or the same person's call arriving through an AI's channel, files
+/// nothing; so does a version that is out of date, superseded or blocked. A
+/// return is filed once, and sending the same command again answers with the
+/// first receipt. (`only_a_person_on_the_app_itself_acts_directly` covers every
+/// principal and channel, and `reach` keeps the operation off every AI
+/// surface.)
+/// Validates: Requirements 7.1, 7.2, 7.3, 7.3a, 7.4, 7.5, 12.5.
+pub async fn p12_filing_is_a_persons_direct_act(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    let own = uuid(&enable_determining_india(reg, t).await);
+    let c = base::cast(reg, t).await;
+    let media = vault();
+    let proof = evidence_of(reg, t, &media, "GST_ACKNOWLEDGMENT", b"arn").await;
+    let mcp = mcp_context(reg, t).await;
+    let june = "2026-06";
+    let (one, three) = (ReturnForm::Gstr1, ReturnForm::Gstr3b);
+    let work = [(c.service_18, "1000.00000000")];
+    issued(
+        reg,
+        t,
+        DocumentKind::Invoice,
+        c.same_state,
+        &work,
+        "2026-06-15",
+    )
+    .await;
+    reviewed(reg, t, own, june, 0, closing())
+        .await
+        .expect("review");
+    prepared(reg, t, own, one, june, 0).await.expect("prepared");
+    let good = filing_of(reg, t, own, one, june, proof).await;
+    let filings = "SELECT count(*)::text AS v FROM tax_return_filings";
+
+    let bad_arn = prop_oneof!["[0-9A-Z]{0,14}", "[0-9A-Z]{16,20}", "[0-9A-Z]{14}[a-z/ -]"];
+    let spoiled = (0usize..7, bad_arn, "[0-9a-f]{64}", 1u64..400, any::<u128>());
+    check(100, spoiled, |(which, arn, digest, days, id)| {
+        let (mut input, mcp) = (good.clone(), &mcp);
+        async move {
+            let days = chrono::Days::new(days);
+            match which {
+                0 => input.arn = arn,
+                1 => input.payload_digest = digest,
+                2 => input.filed_on = period(june).end() - days,
+                3 => input.filed_on = day(LATER) + days,
+                4 => input.evidence_ids = vec![Uuid::from_u128(id)],
+                5 => input.evidence_ids.clear(),
+                _ => {}
+            }
+            let ctx = if which == 6 { mcp } else { &t.ctx };
+            if let Ok(done) = file(reg, ctx, input).await {
+                return Err(format!("filed: {done}"));
+            }
+            match count(reg, &t.schema, filings).await {
+                0 => Ok(()),
+                n => Err(format!("{n} filings were stored")),
+            }
+        }
+    });
+
+    // The books move on: the version is out of date, then superseded.
+    issued(
+        reg,
+        t,
+        DocumentKind::Invoice,
+        c.same_state,
+        &work,
+        "2026-06-16",
+    )
+    .await;
+    let stale = Err("version_stale".to_string());
+    assert_eq!(file(reg, &t.ctx, good.clone()).await, stale);
+    prepared(reg, t, own, one, june, 1).await.expect("again");
+    assert_eq!(file(reg, &t.ctx, good.clone()).await, stale);
+
+    let good = filing_of(reg, t, own, one, june, proof).await;
+    let once = key("once");
+    let mut receipts = Vec::new();
+    for _ in 0..2 {
+        let done = filing::mark_filed(reg, &t.ctx, &once, good.clone(), day(LATER)).await;
+        receipts.push(ended(done).expect("filed"));
+    }
+    assert_eq!(receipts[0], receipts[1]);
+    assert_eq!(
+        file(reg, &t.ctx, good).await,
+        Err("already_filed".to_string())
+    );
+    assert_eq!(count(reg, &t.schema, filings).await, 1);
+
+    // The GSTR-3B of a month whose GSTR-1 is recorded, and of one whose is not.
+    prepared(reg, t, own, three, june, 0).await.expect("3B");
+    let mut input = filing_of(reg, t, own, three, june, proof).await;
+    input.gstr1_filed_elsewhere = false;
+    let done = file(reg, &t.ctx, input).await.expect("filed");
+    assert_eq!(done["gstr1_filed_elsewhere"], false);
+    reviewed(reg, t, own, "2026-05", 0, closing())
+        .await
+        .expect("review");
+    prepared(reg, t, own, three, "2026-05", 0)
+        .await
+        .expect("nil");
+    let mut input = filing_of(reg, t, own, three, "2026-05", proof).await;
+    input.gstr1_filed_elsewhere = false;
+    assert_eq!(
+        file(reg, &t.ctx, input.clone()).await,
+        Err("gstr1_not_recorded".to_string())
+    );
+    input.gstr1_filed_elsewhere = true;
+    let done = file(reg, &t.ctx, input).await.expect("filed");
+    assert_eq!(done["gstr1_filed_elsewhere"], true);
+
+    // A return with something unexplained in it is not filed from here.
+    manual_tax_journal(reg, t, own, "2026-07-10").await;
+    prepared(reg, t, own, one, "2026-07", 0)
+        .await
+        .expect("July");
+    let input = filing_of(reg, t, own, one, "2026-07", proof).await;
+    assert_eq!(
+        file(reg, &t.ctx, input).await,
+        Err("version_blocked".to_string())
+    );
+}
+
+/// Requirements 2.3a, 2.4 and 7.6 on one bill: its credit is claimed and
+/// filed; cancelled later, it stops the next return until a person has seen it
+/// and then gives the credit back there; the filed period takes no new
+/// version, review, statement or frequency, and still agrees with the books.
+pub async fn a_cancelled_bills_credit_comes_back_in_the_next_return(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    let own = uuid(&enable_determining_india(reg, t).await);
+    let c = base::cast(reg, t).await;
+    let form = ReturnForm::Gstr3b;
+    let (june, july) = ("2026-06", "2026-07");
+    let their_gstin = base::gstin_in("06");
+    let supplier = base::make_party(
+        reg,
+        t,
+        "Gurgaon Supplies",
+        Some("REGISTERED"),
+        Some(&their_gstin),
+        &[("BILLING", "IN", "Haryana")],
+    )
+    .await;
+    let bill = issued(
+        reg,
+        t,
+        DocumentKind::Bill,
+        supplier,
+        &[(c.service_18, "1000.00000000")],
+        "2026-06-15",
+    )
+    .await;
+    let media = vault();
+    let proof = evidence_of(reg, t, &media, "GST_ACKNOWLEDGMENT", b"arn").await;
+    let statement_of = |text: String, version: i32| {
+        let media = &media;
+        async move {
+            let file = evidence_of(reg, t, media, "GSTR2B_STATEMENT", text.as_bytes()).await;
+            let input = statement::Import {
+                registration_id: own,
+                period: june.into(),
+                evidence_id: file,
+                expected_version: version,
+            };
+            ended(statement::import(reg, &t.ctx, &key("2b"), input, Some(media)).await)
+        }
+    };
+    let rows = [("S/1", "1000", "180")];
+    statement_of(june_statement(base::HOME_GSTIN, &their_gstin, &rows), 0)
+        .await
+        .expect("statement");
+    let mut decided = attestation();
+    decided["sales_complete"] = json!(true);
+    decided["purchases_complete"] = json!(true);
+    decided["supplier_refs"] = json!({bill.to_string(): {"number": "S/1", "date": "2026-06-15"}});
+    reviewed(reg, t, own, june, 0, decided)
+        .await
+        .expect("review");
+    prepared(reg, t, own, form, june, 0)
+        .await
+        .expect("prepared");
+    let input = filing_of(reg, t, own, form, june, proof).await;
+    file(reg, &t.ctx, input).await.expect("filed");
+
+    base::void_on(reg, t, bill, "2026-07-05").await;
+    let payload = built(reg, t, own, form, july).await;
+    let seen = |payload: &Payload| {
+        payload
+            .exceptions
+            .iter()
+            .find(|e| e.code == "voided_after_filing")
+            .map(|e| (e.header_id, e.is_blocking()))
+    };
+    assert_eq!(seen(&payload), Some((Some(bill), true)));
+    assert!(payload.credit.as_ref().expect("table 4").net().is_zero());
+    let mut decided = closing();
+    decided["voids_acknowledged"] = json!({bill.to_string(): true});
+    reviewed(reg, t, own, july, 0, decided).await.expect("seen");
+    let payload = built(reg, t, own, form, july).await;
+    assert_eq!(seen(&payload), Some((Some(bill), false)));
+    assert!(!payload.is_blocked(), "{:?}", payload.exceptions);
+    assert!(payload.tie_out.holds);
+    assert_eq!(
+        payload.credit.expect("table 4").reversed.igst,
+        Decimal::from(180)
+    );
+
+    let read = detail(reg, t, own, form, june, LATER).await;
+    assert_eq!(read["filing"]["arn"], ARN);
+    assert_eq!(read["conditions"]["stale"], false, "it still stands");
+    assert_eq!(read["credit"]["other"]["igst"], "180.0000");
+    let refused = Err("period_filed".to_string());
+    assert_eq!(prepared(reg, t, own, form, june, 1).await, refused);
+    assert_eq!(
+        reviewed(reg, t, own, june, 1, json!({"claim_no_credit": true})).await,
+        refused
+    );
+    let other = june_statement(base::HOME_GSTIN, &their_gstin, &[]);
+    assert_eq!(statement_of(other, 1).await, refused);
+    let quarterly = preferences::save(
+        reg,
+        &t.ctx,
+        &key("pref"),
+        preference(own, 0, Frequency::Quarterly, "2026-04"),
+    )
+    .await;
+    assert_eq!(ended(quarterly), refused);
+    let read = calendar(reg, t, "2026-06-01", "2026-06-01", LATER).await;
+    let row = &read["registrations"][0]["returns"][1];
+    assert_eq!(
+        (&row["form"], &row["status"]),
+        (&json!("GSTR3B"), &json!("FILED"))
+    );
+    assert_eq!(row["filing"]["arn"], ARN);
+}
+
+/// Something that happens to the books of June to December.
+#[derive(Debug, Clone)]
+enum Event {
+    /// A bill or an invoice dated in this month issues now.
+    Issue { bill: bool, month: usize },
+    /// One of the documents is cancelled, in this month or its own.
+    Void { pick: usize, month: usize },
+    /// The first open month is filed.
+    File,
+}
+
+fn event() -> impl Strategy<Value = Event> {
+    prop_oneof![
+        12 => (any::<bool>(), 0usize..7).prop_map(|(bill, month)| Event::Issue { bill, month }),
+        6 => (any::<usize>(), 0usize..7).prop_map(|(pick, month)| Event::Void { pick, month }),
+        1 => Just(Event::File),
+    ]
+}
+
+const MONTHS: [&str; 7] = [
+    "2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11", "2026-12",
+];
+
+/// What the test itself knows of one document.
+#[derive(Debug, Clone)]
+struct Known {
+    id: Uuid,
+    month: usize,
+    reported: bool,
+    void: Option<usize>,
+    corrected: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct World {
+    documents: Vec<Known>,
+    /// The first month that is not filed.
+    open: usize,
+    /// The filed versions, byte for byte.
+    filed: String,
+}
+
+impl World {
+    fn included(&self) -> BTreeSet<Uuid> {
+        self.documents
+            .iter()
+            .filter(|d| d.void.is_none() && !d.reported && d.month <= self.open)
+            .map(|d| d.id)
+            .collect()
+    }
+
+    fn late(&self) -> BTreeSet<Uuid> {
+        let here = self.included();
+        self.documents
+            .iter()
+            .filter(|d| here.contains(&d.id) && d.month < self.open)
+            .map(|d| d.id)
+            .collect()
+    }
+
+    fn cancelled(&self) -> BTreeSet<Uuid> {
+        self.documents
+            .iter()
+            .filter(|d| d.reported && !d.corrected && d.void.is_some_and(|m| m <= self.open))
+            .map(|d| d.id)
+            .collect()
+    }
+}
+
+/// Property 21: Corrections after filing flow forward and never touch the
+/// filed version. Through any sequence of documents issued, cancelled and
+/// months filed, the first open month reports exactly the documents of its own
+/// and of filed months that nothing has reported, names the late ones and the
+/// ones cancelled since a return reported them, and its tie-out holds; the
+/// filed versions keep every byte and still agree with the books.
+/// Validates: Requirements 2.3a, 2.4, 7.6.
+pub async fn p21_corrections_flow_forward(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    let own = uuid(&enable_determining_india(reg, t).await);
+    let c = base::cast(reg, t).await;
+    let media = vault();
+    let proof = evidence_of(reg, t, &media, "GST_ACKNOWLEDGMENT", b"arn").await;
+    let form = ReturnForm::Gstr3b;
+    let world = Mutex::new(World::default());
+    let versions = "SELECT COALESCE(string_agg(f.period_start || md5(v::text), ',' \
+                                               ORDER BY f.period_start), '') AS v \
+                    FROM tax_return_filings f \
+                    JOIN tax_return_versions v ON v.period_start = f.period_start \
+                         AND v.form = f.form AND v.version = f.version";
+    let (c, world) = (&c, &world);
+    check(120, event(), |event| async move {
+        let mut w = world.lock().expect("world").clone();
+        match event {
+            Event::Issue { bill, month } => {
+                let kind = if bill {
+                    DocumentKind::Bill
+                } else {
+                    DocumentKind::Invoice
+                };
+                let work = [(c.service_18, "1000.00000000")];
+                let on = format!("{}-10", MONTHS[month]);
+                let id = issued(reg, t, kind, c.same_state, &work, &on).await;
+                w.documents.push(Known {
+                    id,
+                    month,
+                    reported: false,
+                    void: None,
+                    corrected: false,
+                });
+            }
+            Event::Void { pick, month } => {
+                let mut open: Vec<&mut Known> = w
+                    .documents
+                    .iter_mut()
+                    .filter(|d| d.void.is_none())
+                    .collect();
+                if open.is_empty() {
+                    return Ok(());
+                }
+                let at = pick % open.len();
+                let month = month.max(open[at].month);
+                let on = format!("{}-20", MONTHS[month]);
+                base::void_on(reg, t, open[at].id, &on).await;
+                open[at].void = Some(month);
+            }
+            Event::File if w.open + 1 < MONTHS.len() => {
+                let month = MONTHS[w.open];
+                let (here, seen) = (w.included(), w.cancelled());
+                let mut decided = closing();
+                decided["voids_acknowledged"] = seen
+                    .iter()
+                    .map(|id| (id.to_string(), json!(true)))
+                    .collect();
+                reviewed(reg, t, own, month, 0, decided).await?;
+                prepared(reg, t, own, form, month, 0).await?;
+                let input = filing_of(reg, t, own, form, month, proof).await;
+                file(reg, &t.ctx, input).await?;
+                for d in &mut w.documents {
+                    d.reported |= here.contains(&d.id);
+                    d.corrected |= seen.contains(&d.id);
+                }
+                w.open += 1;
+                let now = base::scalar(reg, &t.schema, versions).await;
+                if !now.starts_with(&w.filed) {
+                    return Err("filing one month changed another".into());
+                }
+                w.filed = now;
+            }
+            Event::File => {}
+        }
+        *world.lock().expect("world") = w.clone();
+
+        let payload = built(reg, t, own, form, MONTHS[w.open]).await;
+        let reported: BTreeSet<Uuid> = payload.documents.iter().map(|d| d.header_id).collect();
+        let named = |code: &str| -> BTreeSet<Uuid> {
+            payload
+                .exceptions
+                .iter()
+                .filter(|e| e.code == code)
+                .filter_map(|e| e.header_id)
+                .collect()
+        };
+        if reported != w.included() {
+            return Err(format!("{reported:?} is not {:?}", w.included()));
+        }
+        if named("reported_late") != w.late() {
+            return Err(format!("late: {:?}", named("reported_late")));
+        }
+        if named("voided_after_filing") != w.cancelled() {
+            return Err(format!("cancelled: {:?}", named("voided_after_filing")));
+        }
+        if !payload.tie_out.holds {
+            return Err(format!("{:?} {:?}", payload.tie_out, payload.exceptions));
+        }
+        if base::scalar(reg, &t.schema, versions).await != w.filed {
+            return Err("a filed version changed".into());
+        }
+        if let Some(last) = w.open.checked_sub(1) {
+            let read = detail(reg, t, own, form, MONTHS[last], LATER).await;
+            if read["conditions"]["stale"] != false {
+                return Err(format!(
+                    "{} no longer agrees: {}",
+                    MONTHS[last], read["tie_out"]
+                ));
+            }
+        }
+        Ok(())
+    });
+}
+
+// ---------------------------------------------------------------------------
 // Append-only history
 // ---------------------------------------------------------------------------
 
@@ -1609,6 +2110,7 @@ fn rewrite() -> impl Strategy<Value = (&'static str, &'static str)> {
 /// list of those tables is the list of tables the module's migrations made.
 /// Validates: Requirements 7.6, 8.5, 12.3.
 pub async fn p13_history_is_append_only(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
     let registration = uuid(&enable_determining_india(reg, t).await);
     ended(
         preferences::save(
@@ -1653,6 +2155,10 @@ pub async fn p13_history_is_append_only(reg: &DbRegistry, t: &Tenant) {
         .await,
     )
     .expect("statement");
+    let proof = evidence_of(reg, t, &media, "GST_ACKNOWLEDGMENT", b"arn").await;
+    let form = ReturnForm::Gstr1;
+    let input = filing_of(reg, t, registration, form, "2026-06", proof).await;
+    file(reg, &t.ctx, input).await.expect("filed");
     history_is_append_only(reg, t).await;
 }
 

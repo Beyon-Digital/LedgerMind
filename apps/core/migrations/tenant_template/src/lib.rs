@@ -112,6 +112,7 @@ mod m20261225_000442_payment_withholdings;
 mod m20261225_000469_tax_filing_preferences;
 mod m20261225_000470_tax_return_versions;
 mod m20261225_000471_gstr2b_statements;
+mod m20261225_000472_tax_return_filings;
 
 use m20260824_000101_create_tenant_template_tables::Migration as M20260824_000101;
 use m20260824_000102_enforce_events_append_only::Migration as M20260824_000102;
@@ -229,6 +230,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_000469_tax_filing_preferences::Migration),
             Box::new(m20261225_000470_tax_return_versions::Migration),
             Box::new(m20261225_000471_gstr2b_statements::Migration),
+            Box::new(m20261225_000472_tax_return_filings::Migration),
         ]
     }
 }

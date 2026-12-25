@@ -60,6 +60,9 @@ container_case!(versions_follow_the_books, "gstreturns-04");
 container_case!(purchases_meet_the_portals_statement, "gstreturns-05");
 container_case!(liability_uses_the_recorded_balance, "gstreturns-06");
 container_case!(files_follow_an_accepted_version, "gstreturns-07");
+container_case!(p12_filing_is_a_persons_direct_act, "gstreturns-08");
+container_case!(a_cancelled_bills_credit_comes_back_in_the_next_return, "gstreturns-09");
+container_case!(p21_corrections_flow_forward, "gstreturns-10");
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p15_tenant_isolation() {

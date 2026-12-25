@@ -178,3 +178,14 @@ Written differently from the design, or left to the portal, for an accountant to
 - Table 5 of GSTR-3B (inward supplies without tax), interest and late fee are not in the file.
 - Exports carry no shipping bill; the return warns about it.
 - The offline tool's CSV files cover one month and only the tables the working papers' exporter supports.
+
+### 25 December 2026: slice 7, written, awaiting CI
+
+- **7.1** `m20261225_000472_tax_return_filings`. The row also keeps the ids of the documents the filed version reported and of the cancellations it accounted for (`document_ids`, `correction_ids`). What is late is decided by those lists and not by comparing times, so a document that issued while a return was being filed cannot fall between two returns.
+- **7.2** `filing.rs`, `tax.return.mark_filed`. Preparing, reviewing and importing GSTR-2B are refused for a filed period (`period_filed`; the review and the statement by the GSTR-3B), and so is a filing frequency that would start inside or before one.
+- **7.3** Late documents and cancellations go to the first period of the form that is not filed, and a cancellation not before the period its void journal is dated in ends. A filed version is held against the books by its figures and not by its fingerprint, because it cannot be prepared again: a later app or pack version, or a hand-posted journal that was taken back, does not put it out of date. `BUILDER_VERSION = 4`.
+- **7.4** Authority row and decision `Floor`.
+- **7.5** Property 12 (DB), with every principal and channel in `only_a_person_on_the_app_itself_acts_directly` (unit); Property 21 (DB); a cancelled bill's credit reversed in the next return (DB); Properties 13 and 15 cover filings. The refusals through chat approval, `tools/invoke` and MCP rest on the reach suites, which hold for every `Floor` operation; no case of its own was added there.
+- **7.6** Web: not done here.
+
+Not covered by the specification and left as it is: a bill that is in the books of one month and in GSTR-2B of a later one claims no credit in either, because a bill is compared only in the month it is booked.

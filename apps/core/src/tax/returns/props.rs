@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use super::books::{build_records, SupplierRef};
 use super::classify::{classify, nothing_is_missing, portal_number, Reported};
+use super::filing::LaterVoid;
 use super::gstr2b::{Row, RowKind, Statement};
 use super::prepare::{build, fingerprint, payload_schema, Inputs, Payload, BUILDER_VERSION};
 use super::reconcile::{reconcile, MonthStatement, Outcome, Reconciled};
@@ -274,6 +275,59 @@ fn an_empty_period_is_nil_only_when_a_person_says_so() {
     assert!(nil.nil && nil.tie_out.holds && !nil.is_blocked());
 }
 
+/// Requirements 2.3a and 2.4 on the pure builder: a late document counts and
+/// says so; a cancellation blocks until a person has seen it; only a bill's
+/// credit comes back, and only then.
+#[test]
+fn events_after_a_filing_are_accounted_for_once_seen() {
+    let list = [doc(1, &sale(vec![line(1_000_000, 2)]))];
+    let mut i = inputs(ReturnForm::Gstr3b, october(), &list);
+    i.late.insert(list[0].header_id);
+    let bill = Uuid::from_u128(7);
+    let void = |header_id: Uuid, kind: DocKind| LaterVoid {
+        header_id,
+        kind,
+        number: "7".into(),
+        reported_in: "2026-09".into(),
+        voided_on: day("2026-10-02"),
+        credit: Heads {
+            igst: Decimal::from(9),
+            ..Heads::default()
+        },
+    };
+    let sold = Uuid::from_u128(8);
+    i.voids = vec![void(bill, DocKind::Bill), void(sold, DocKind::Invoice)];
+    let payload = build(&i).expect("payload");
+    let codes: Vec<(&str, bool)> = payload
+        .exceptions
+        .iter()
+        .filter(|e| matches!(e.code.as_str(), "reported_late" | "voided_after_filing"))
+        .map(|e| (e.code.as_str(), e.is_blocking()))
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            ("voided_after_filing", true),
+            ("voided_after_filing", true),
+            ("reported_late", false)
+        ]
+    );
+    assert!(payload.credit.expect("table 4").net().is_zero());
+    i.decisions.voids_acknowledged.insert(bill, true);
+    i.decisions.voids_acknowledged.insert(sold, true);
+    let payload = build(&i).expect("payload");
+    assert_eq!(
+        payload.credit.expect("table 4").net().igst,
+        Decimal::from(-9)
+    );
+    assert_eq!(
+        payload.table_3b[0].taxable,
+        Decimal::from(100),
+        "a cancelled sale's tax stays as reported"
+    );
+    assert_eq!(payload.corrections, i.voids);
+}
+
 /// Every way of changing one input.
 fn changed(i: &Inputs, which: usize) -> Inputs {
     let mut c = i.clone();
@@ -304,6 +358,17 @@ fn changed(i: &Inputs, which: usize) -> Inputs {
             digest: Some("d".into()),
             statement: None,
         }),
+        8 => c.voids.push(LaterVoid {
+            header_id: Uuid::from_u128(7),
+            kind: DocKind::Bill,
+            number: "BIL-7".into(),
+            reported_in: "2026-09".into(),
+            voided_on: day("2026-10-02"),
+            credit: Heads::default(),
+        }),
+        9 => {
+            c.late.insert(Uuid::from_u128(1001));
+        }
         _ => c.registration.sole = !c.registration.sole,
     }
     c
@@ -349,7 +414,7 @@ proptest! {
     fn p14_preparation_is_idempotent_on_its_inputs(
         list in prop::collection::vec(doc_gen(), 0..8),
         one in any::<bool>(),
-        which in 0usize..9,
+        which in 0usize..11,
     ) {
         let form = if one { ReturnForm::Gstr1 } else { ReturnForm::Gstr3b };
         let i = inputs(form, october(), &docs(&list));

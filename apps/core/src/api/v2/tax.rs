@@ -39,6 +39,7 @@ pub static OPS: &[&str] = &[
     returns::prepare::PREPARE_OPERATION,
     returns::review::REVIEW_OPERATION,
     returns::statement::IMPORT_OPERATION,
+    returns::filing::MARK_FILED_OPERATION,
 ];
 /// The commands of this file that the capabilities inventory lists as
 /// implemented (the working-paper commands have a state of their own).
@@ -54,6 +55,7 @@ pub static CONFIGURATION_OPS: &[&str] = &[
     returns::prepare::PREPARE_OPERATION,
     returns::review::REVIEW_OPERATION,
     returns::statement::IMPORT_OPERATION,
+    returns::filing::MARK_FILED_OPERATION,
 ];
 pub static READS: &[(&str, &str, &str)] = &[
     ("tax", "gst-draft", "/api/v2/finance/reads/tax/gst-draft"),
@@ -849,6 +851,31 @@ async fn import_gstr2b(State(state): State<AppState>, headers: HeaderMap, body: 
     .await
 }
 
+/// `tax.return.mark_filed`: a person says they filed this version on the
+/// portal. Nothing is filed from here.
+async fn mark_return_filed(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(
+        state,
+        headers,
+        body,
+        returns::filing::MARK_FILED_OPERATION,
+        |c| {
+            Box::pin(async move {
+                let input: returns::filing::MarkFiled =
+                    serde_json::from_value(c.payload.clone())
+                        .map_err(|e| ApiErr::invalid(format!("invalid filing: {e}")))?;
+                let today = returns::calendar::today_ist();
+                Ok(returns::filing::mark_filed(c.registry, c.ctx, c.key(), input, today).await?)
+            })
+        },
+    )
+    .await
+}
+
 async fn prepare_return(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1177,6 +1204,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/commands/tax.gst.gstr2b.import",
             post(import_gstr2b),
+        )
+        .route(
+            "/api/v2/finance/commands/tax.return.mark_filed",
+            post(mark_return_filed),
         )
         .route(
             "/api/v2/finance/commands/tax.profile.save",

@@ -12,6 +12,7 @@ pub mod books;
 pub mod calendar;
 pub mod classify;
 pub mod export;
+pub mod filing;
 pub mod gstr2b;
 pub mod liability;
 pub mod preferences;
@@ -45,6 +46,7 @@ pub const APPEND_ONLY_TABLES: &[&str] = &[
     "tax_return_versions",
     "tax_return_reviews",
     "gstr2b_statements",
+    "tax_return_filings",
 ];
 
 /// A return form.

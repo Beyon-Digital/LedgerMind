@@ -7,21 +7,24 @@
 //! depends on today's date is never kept: [`super::reads`] works it out each
 //! time.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::books::{self, Doc, Which};
-use super::calendar::{load_preferences, period_of};
+use super::calendar::{load_preferences, period_of, Preference};
 use super::classify::{classify, nothing_is_missing, HsnRow, Reported, SectionTotal, SeriesRow};
+use super::filing::{self, LaterVoid};
 use super::liability::{self, InterstateRow, Liability};
 use super::reads::kinds_of;
 use super::reconcile::{reconcile, Compared, Credit, MonthStatement};
 use super::review::{self, digest_of, Decisions, Review};
 use super::statement;
 use super::tieout::{self, TaxLine, TieOut};
-use super::values::Exception;
+use super::values::{DocKind, Exception, Heads, Severity};
 use super::{col, lock_entity, registration, stmt, Registration, ReturnForm, TaxPeriod};
 use crate::db::DbRegistry;
 use crate::finance::authorization::ResolvedExecutionContext;
@@ -34,7 +37,7 @@ pub const PREPARE_OPERATION: &str = "tax.return.prepare";
 
 /// Raised whenever [`build`] would give something else for the same inputs, so
 /// a version prepared by an older build shows as out of date.
-pub const BUILDER_VERSION: i32 = 3;
+pub const BUILDER_VERSION: i32 = 4;
 
 /// The shape of a stored payload: `gst-return/<builder version>`.
 pub fn payload_schema() -> String {
@@ -47,8 +50,13 @@ pub struct Inputs {
     pub form: ReturnForm,
     pub registration: Registration,
     pub period: TaxPeriod,
-    /// Every document of the period, voided ones included.
+    /// Every document of the period, voided ones included, and the late ones.
     pub docs: Vec<Doc>,
+    /// The documents among `docs` that belong to an earlier period, which was
+    /// filed before they issued.
+    pub late: BTreeSet<Uuid>,
+    /// Documents an earlier return reported that were cancelled since.
+    pub voids: Vec<LaterVoid>,
     /// The tax lines the return is compared with; none when the workspace is
     /// not on the current ledger.
     pub ledger: Option<Vec<TaxLine>>,
@@ -91,12 +99,32 @@ pub struct Payload {
     /// Table 6 of a GSTR-3B.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub liability: Option<Liability>,
+    /// The net input credit each purchase adds or takes back.
+    #[serde(default)]
+    pub document_credits: BTreeMap<Uuid, Heads>,
+    /// Documents an earlier return reported that were cancelled since, and are
+    /// accounted for here.
+    #[serde(default)]
+    pub corrections: Vec<LaterVoid>,
     pub exceptions: Vec<Exception>,
 }
 
 impl Payload {
     pub fn is_blocked(&self) -> bool {
         self.exceptions.iter().any(Exception::is_blocking)
+    }
+
+    /// Whether two returns state the same figures. A filed return cannot be
+    /// prepared again, so it is held against the books by what it says and not
+    /// by the digest of its inputs: a later app or pack version, or a posting
+    /// that was taken back, does not put it out of date.
+    pub fn states_the_same_as(&self, other: &Payload) -> bool {
+        self.sections == other.sections
+            && self.table_3b == other.table_3b
+            && self.interstate == other.interstate
+            && self.credit == other.credit
+            && self.liability == other.liability
+            && self.is_blocked() == other.is_blocked()
     }
 }
 
@@ -114,10 +142,65 @@ pub fn fingerprint(i: &Inputs) -> Result<String, CommandError> {
         "period_months": i.period.months(),
         "documents": serde_json::to_value(&i.docs).map_err(bad)?,
         "ledger": serde_json::to_value(&i.ledger).map_err(bad)?,
-        "decisions": serde_json::to_value(i.decisions.for_fingerprint()).map_err(bad)?,
+        "late": i.late,
+        "voids": serde_json::to_value(&i.voids).map_err(bad)?,
+        "decisions": serde_json::to_value(i.decisions.for_fingerprint(i.form)).map_err(bad)?,
         "statements": serde_json::to_value(&i.statements).map_err(bad)?,
         "preferences_version": i.preferences_version,
     })))
+}
+
+/// What a person should know about documents of returns already filed.
+fn later_events(i: &Inputs) -> Vec<Exception> {
+    let late = i
+        .docs
+        .iter()
+        .filter(|d| !d.void && i.late.contains(&d.header_id))
+        .map(|d| {
+            Exception::warning(
+                "reported_late",
+                format!(
+                    "It is dated {} and issued after that period's return was filed, so it is \
+                     reported here.",
+                    d.basis_date()
+                ),
+            )
+            .about(d.header_id, &d.number)
+        });
+    let voided = i.voids.iter().map(|v| {
+        let effect = if v.kind.is_outward() {
+            "Its tax stays as reported: use a credit note, or amend it on the portal."
+        } else if v.kind == DocKind::Bill && i.form == ReturnForm::Gstr3b {
+            "The input credit taken for it is reversed here."
+        } else {
+            "The return that reported it is not changed."
+        };
+        let severity = if i.decisions.has_acknowledged(&v.header_id) {
+            Severity::Warning
+        } else {
+            Severity::Blocking
+        };
+        Exception::new(
+            severity,
+            "voided_after_filing",
+            format!(
+                "It was cancelled on {} after the return for {} was filed. {effect}",
+                v.voided_on, v.reported_in
+            ),
+        )
+        .about(v.header_id, &v.number)
+    });
+    late.chain(voided).collect()
+}
+
+/// The credit to reverse for bills cancelled after their credit was claimed.
+/// A note's credit is never given back this way.
+fn credit_reversed(i: &Inputs) -> Heads {
+    i.voids
+        .iter()
+        .filter(|v| v.kind == DocKind::Bill && i.decisions.has_acknowledged(&v.header_id))
+        .map(|v| v.credit.floored())
+        .sum()
 }
 
 /// The return its inputs give.
@@ -143,13 +226,16 @@ pub fn build(i: &Inputs) -> Result<Payload, CommandError> {
             &i.decisions,
         )
     });
-    let (reconciliation, credit) = match purchases {
+    let (reconciliation, credit, document_credits) = match purchases {
         Some(r) => {
             exceptions.extend(r.exceptions);
-            (r.rows, Some(r.credit))
+            let mut credit = r.credit;
+            credit.reversed = credit_reversed(i);
+            (r.rows, Some(credit), r.by_document)
         }
-        None => (Vec::new(), None),
+        None => (Vec::new(), None, BTreeMap::new()),
     };
+    exceptions.extend(later_events(i));
     let liability = credit.as_ref().map(|c| {
         let (worked_out, problems) =
             liability::compute(&found.table_3b, c.net(), i.decisions.opening_credit);
@@ -170,7 +256,10 @@ pub fn build(i: &Inputs) -> Result<Payload, CommandError> {
         period: i.period.label(),
         period_start: i.period.start_text(),
         period_months: i.period.months(),
-        nil: i.docs.is_empty() && i.decisions.sales_complete && i.decisions.purchases_complete,
+        nil: i.docs.is_empty()
+            && i.voids.is_empty()
+            && i.decisions.sales_complete
+            && i.decisions.purchases_complete,
         documents: found.documents,
         sections: found.sections,
         table_3b: found.table_3b,
@@ -181,8 +270,62 @@ pub fn build(i: &Inputs) -> Result<Payload, CommandError> {
         credit,
         interstate,
         liability,
+        document_credits,
+        corrections: i.voids.clone(),
         exceptions,
     })
+}
+
+/// What a return is about: its documents, the late ones among them, and the
+/// cancellations it accounts for.
+struct Documents {
+    docs: Vec<Doc>,
+    late: BTreeSet<Uuid>,
+    voids: Vec<LaterVoid>,
+}
+
+/// The documents of a return. For a filed return these are the ones it was filed with:
+/// what happened since belongs to a later one.
+async fn load_documents(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    own: &Registration,
+    form: ReturnForm,
+    period: TaxPeriod,
+    preferences: &[Preference],
+) -> Result<Documents, CommandError> {
+    let kinds = kinds_of(form);
+    let mut docs = books::load(tx, entity_id, own, &kinds, &Which::In(period)).await?;
+    let filed = filing::of(tx, entity_id, &own.id, form, &period).await?;
+    let (others, voids) = match &filed {
+        Some(f) => {
+            docs.retain(|d| d.void || f.document_ids.contains(&d.header_id));
+            let here: BTreeSet<Uuid> = docs.iter().map(|d| d.header_id).collect();
+            let others = f.document_ids.difference(&here).copied().collect();
+            let version = Some(f.version);
+            let voids = stored(tx, entity_id, &own.id, form, &period, version)
+                .await?
+                .map(|v| v.payload.corrections)
+                .unwrap_or_default();
+            (others, voids)
+        }
+        None => {
+            let found = filing::corrections(tx, entity_id, own, form, &period, preferences).await?;
+            (found.late, found.voids)
+        }
+    };
+    let more = books::load(tx, entity_id, own, &kinds, &Which::These(others)).await?;
+    let late = more.iter().map(|d| d.header_id).collect();
+    docs.extend(more);
+    if let Some(f) = &filed {
+        for d in docs
+            .iter_mut()
+            .filter(|d| f.document_ids.contains(&d.header_id))
+        {
+            d.void = false;
+        }
+    }
+    Ok(Documents { docs, late, voids })
 }
 
 /// Read what a return depends on, as the books are now.
@@ -194,9 +337,10 @@ pub async fn load_inputs(
     period: TaxPeriod,
     review: &Review,
 ) -> Result<Inputs, CommandError> {
-    let docs = books::load(tx, entity_id, own, &kinds_of(form), &Which::In(period)).await?;
-    let ledger = tieout::load(tx, entity_id, own, &period, &docs).await?;
     let preferences = load_preferences(tx, entity_id, &own.id).await?;
+    let Documents { docs, late, voids } =
+        load_documents(tx, entity_id, own, form, period, &preferences).await?;
+    let ledger = tieout::load(tx, entity_id, own, &period, &docs).await?;
     let mut statements = Vec::new();
     if form == ReturnForm::Gstr3b {
         for month in period.month_list() {
@@ -215,6 +359,8 @@ pub async fn load_inputs(
         registration: own.clone(),
         period,
         docs,
+        late,
+        voids,
         ledger,
         decisions: review.decisions.clone(),
         statements,
@@ -359,6 +505,12 @@ async fn record(
     let entity_id = inv.context.entity_id();
     lock_entity(tx, &entity_id).await?;
     let own = registration(tx, &input.registration_id).await?;
+    if filing::of(tx, &entity_id, &own.id, input.form, period)
+        .await?
+        .is_some()
+    {
+        return Err(CommandError::forbidden("period_filed"));
+    }
     check_filed_by(tx, &entity_id, &own, period).await?;
     let review = review::latest(tx, &entity_id, &own.id, period).await?;
     let inputs = load_inputs(tx, &entity_id, &own, input.form, *period, &review).await?;

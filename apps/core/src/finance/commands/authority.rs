@@ -1123,6 +1123,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["entity:manage"], false, &["TAX_REGISTRATION"]),
     ),
     (
+        "tax.return.mark_filed",
+        p(&["entity:manage"], false, &["TAX_RETURN_FILING"]),
+    ),
+    (
         "tax.return.prepare",
         p(&["report:export"], false, &["TAX_RETURN_VERSION"]),
     ),

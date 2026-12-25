@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::books::SupplierRef;
 use super::classify::Reported;
 use super::values::{Heads, Nature};
-use super::{col, lock_entity, registration, require_person, stmt, ReturnForm, TaxPeriod};
+use super::{col, filing, lock_entity, registration, require_person, stmt, ReturnForm, TaxPeriod};
 use crate::db::DbRegistry;
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::commands::digest::{canonical_json, sha256_hex};
@@ -74,6 +74,9 @@ pub struct Decisions {
     /// The credit ledger's balance when the period began.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opening_credit: Option<Heads>,
+    /// Documents cancelled after a return reported them, which the person has
+    /// seen.
+    pub voids_acknowledged: BTreeMap<Uuid, bool>,
     /// The digest of the rounding a person accepted, by form.
     pub rounding_accepted: BTreeMap<ReturnForm, String>,
 }
@@ -93,6 +96,10 @@ impl Decisions {
 
     pub fn claims_reverse_charge(&self, header_id: &Uuid) -> bool {
         self.reverse_charge_credit.get(header_id) == Some(&true)
+    }
+
+    pub fn has_acknowledged(&self, header_id: &Uuid) -> bool {
+        self.voids_acknowledged.get(header_id) == Some(&true)
     }
 
     /// The supplier's reference of a bill: the intake's own when there is one,
@@ -162,17 +169,27 @@ impl Decisions {
             .chain(self.supplier_refs.keys())
             .chain(self.note_links.keys())
             .chain(self.reverse_charge_credit.keys())
+            .chain(self.voids_acknowledged.keys())
             .chain(excluded)
             .copied()
             .collect()
     }
 
     /// The decisions a prepared return is worked out from. Accepting its
-    /// rounding changes no figure, so it does not make the return out of date.
-    pub fn for_fingerprint(&self) -> Self {
-        Decisions {
-            rounding_accepted: BTreeMap::new(),
-            ..self.clone()
+    /// rounding changes no figure, and a GSTR-1 knows nothing of credit, so
+    /// neither makes a return out of date.
+    pub fn for_fingerprint(&self, form: ReturnForm) -> Self {
+        let mut used = self.clone();
+        used.rounding_accepted = BTreeMap::new();
+        match form {
+            ReturnForm::Gstr3b => used,
+            ReturnForm::Gstr1 => Decisions {
+                sales_complete: used.sales_complete,
+                purchases_complete: used.purchases_complete,
+                outward_treatments: used.outward_treatments,
+                voids_acknowledged: used.voids_acknowledged,
+                ..Decisions::default()
+            },
         }
     }
 }
@@ -306,6 +323,7 @@ async fn record(
     let entity_id = inv.context.entity_id();
     lock_entity(tx, &entity_id).await?;
     let own = registration(tx, &input.registration_id).await?;
+    filing::refuse_if_filed(tx, &entity_id, &own.id, period.start()).await?;
     let (current, mut value) = latest_value(tx, &entity_id, &own.id, period).await?;
     if current != input.expected_version {
         return Err(CommandError::version_conflict("tax_return_review", own.id));

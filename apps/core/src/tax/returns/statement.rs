@@ -11,7 +11,8 @@ use uuid::Uuid;
 use super::gstr2b::{parse, Statement, FILE_KEY, MAX_BYTES, SCHEMA_VERSION};
 use super::review::digest_of;
 use super::{
-    col, lock_entity, month_text, parse_month, registration, require_person, stmt, Registration,
+    col, filing, lock_entity, month_text, parse_month, registration, require_person, stmt,
+    Registration,
 };
 use crate::db::{routing, DbRegistry};
 use crate::finance::authorization::{open_routing_target, ResolvedExecutionContext};
@@ -173,6 +174,8 @@ async fn record(
     if same {
         return Ok(outcome(current, true));
     }
+    let month = parse_month("period", &input.period)?;
+    filing::refuse_if_filed(tx, &entity_id, &own.id, month).await?;
     if current != input.expected_version {
         return Err(CommandError::version_conflict("gstr2b_statement", own.id));
     }

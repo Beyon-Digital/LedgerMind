@@ -240,6 +240,29 @@ async fn standings(
             "warnings": exceptions - blocking,
         });
     }
+    for row in tx
+        .query_all(stmt(
+            "SELECT form, period_start, period_months::int AS period_months, version, arn, \
+                    filed_on, created_at \
+             FROM tax_return_filings \
+             WHERE entity_id = $1::uuid AND registration_id = $2::uuid",
+            vec![
+                entity_id.to_string().into(),
+                registration_id.to_string().into(),
+            ],
+        ))
+        .await
+        .map_err(CommandError::storage)?
+    {
+        let (standing, detail) = out.entry(return_key(&row)?).or_default();
+        standing.filed = true;
+        detail["filing"] = json!({
+            "version": col::<i32>(&row, "version")?,
+            "arn": col::<String>(&row, "arn")?,
+            "filed_on": col::<NaiveDate>(&row, "filed_on")?.to_string(),
+            "recorded_at": crate::render::format_utc_isoformat(col(&row, "created_at")?),
+        });
+    }
     Ok(out)
 }
 

@@ -9,7 +9,8 @@ use uuid::Uuid;
 
 use super::calendar::{frequency_on, load_preferences};
 use super::{
-    lock_entity, parse_month, registration, require_person, starts_quarter, stmt, Frequency,
+    filing, lock_entity, parse_month, registration, require_person, starts_quarter, stmt,
+    Frequency, ReturnForm,
 };
 use crate::db::DbRegistry;
 use crate::finance::authorization::ResolvedExecutionContext;
@@ -60,6 +61,13 @@ async fn record(
             "effective_from",
             "a change to or from quarterly filing starts in April, July, October or January",
         ));
+    }
+    // A return that was filed keeps the period it was filed for.
+    for form in ReturnForm::ALL {
+        let filed = filing::filed_periods(tx, &entity_id, &found.id, form).await?;
+        if filed.iter().any(|p| p.end() >= from) {
+            return Err(CommandError::forbidden("period_filed"));
+        }
     }
     let version = current + 1;
     tx.execute(stmt(

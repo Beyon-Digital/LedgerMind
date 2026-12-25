@@ -88,12 +88,18 @@ pub struct Credit {
     pub notes: Heads,
     /// 4(B)(1): credit that section 17(5) blocks.
     pub blocked: Heads,
+    /// 4(B)(2): credit of bills cancelled after an earlier return claimed it.
+    #[serde(default)]
+    pub reversed: Heads,
 }
 
 impl Credit {
     /// 4(C), which may be negative.
     pub fn net(&self) -> Heads {
-        self.import_of_services + self.reverse_charge + self.other - self.notes - self.blocked
+        self.import_of_services + self.reverse_charge + self.other
+            - self.notes
+            - self.blocked
+            - self.reversed
     }
 }
 
@@ -101,7 +107,17 @@ impl Credit {
 pub struct Reconciled {
     pub rows: Vec<Compared>,
     pub credit: Credit,
+    /// The net credit each document adds or takes back.
+    pub by_document: BTreeMap<Uuid, Heads>,
     pub exceptions: Vec<Exception>,
+}
+
+impl Reconciled {
+    fn count(&mut self, header_id: Uuid, net: Heads) {
+        if !net.is_zero() {
+            *self.by_document.entry(header_id).or_default() += net;
+        }
+    }
 }
 
 /// What identifies a supplier's document on both sides.
@@ -294,6 +310,7 @@ pub fn reconcile(
                     out.credit.reverse_charge += claimed;
                 }
                 out.credit.blocked += p.own_blocked;
+                out.count(doc.header_id, claimed - p.own_blocked);
             } else {
                 out.exceptions.push(about(Exception::warning(
                     "reverse_charge_credit_not_claimed",
@@ -345,7 +362,9 @@ pub fn reconcile(
                     let gross = p.ordinary.smaller(&row.tax);
                     line.claimed = (gross - p.unreviewed).floored();
                     out.credit.other += line.claimed;
-                    out.credit.blocked += p.blocked.smaller(&line.claimed);
+                    let blocked = p.blocked.smaller(&line.claimed);
+                    out.credit.blocked += blocked;
+                    out.count(doc.header_id, line.claimed - blocked);
                 }
             }
         }
@@ -362,6 +381,7 @@ pub fn reconcile(
     for doc in documents.iter().filter(|d| d.kind == DocKind::DebitNote) {
         let p = parts(doc);
         out.credit.notes += p.own;
+        out.count(doc.header_id, -p.own);
         if p.ordinary.is_zero() {
             continue;
         }
@@ -393,10 +413,12 @@ pub fn reconcile(
                 };
                 out.credit.notes += back;
                 line.claimed = -back;
+                out.count(doc.header_id, line.claimed);
             }
             None => {
                 out.credit.notes += p.ordinary;
                 line.claimed = -p.ordinary;
+                out.count(doc.header_id, line.claimed);
                 out.exceptions.push(
                     Exception::warning(
                         "credit_note_unlinked",

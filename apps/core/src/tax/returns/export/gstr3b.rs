@@ -148,7 +148,7 @@ fn figures(p: &Payload, s: &mut Sheet) -> Result<Figures, CommandError> {
                 "RUL",
                 credit.blocked,
             ),
-            ("4(B)(2)", "Others", "OTH", none),
+            ("4(B)(2)", "Others", "OTH", credit.reversed),
         ],
     );
     // The net is the rows above it, so that the table adds up.
