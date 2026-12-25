@@ -307,7 +307,8 @@ async fn billing_service(registry: &DbRegistry) -> Part {
 
 /// When this process first saw each part in the state it is in.
 fn since(name: &'static str, state: Health, now: DateTime<Utc>) -> DateTime<Utc> {
-    static SEEN: OnceLock<Mutex<HashMap<&'static str, (Health, DateTime<Utc>)>>> = OnceLock::new();
+    type Seen = HashMap<&'static str, (Health, DateTime<Utc>)>;
+    static SEEN: OnceLock<Mutex<Seen>> = OnceLock::new();
     let Ok(mut seen) = SEEN.get_or_init(Default::default).lock() else {
         return now;
     };
