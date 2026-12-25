@@ -52,6 +52,13 @@ India tax depth (`.kiro/specs/india-tax-depth/`) merged after this design was wr
 | 7.9 | A new `export/json_writer.rs` | `tax/export/json_writer.rs` from the e-invoice work is reused |
 | 2.10 | Credit notes to unregistered customers are refused by the shared rules | The books know the original invoice, so such a note is 9B (CDNUR) when the original was B2C large, and nets table 7 otherwise. Without an original it blocks |
 | 2.8 | A bill with no GST blocks | A purchase with no GST claims nothing, so it is a warning (`purchase_without_gst`). A sale with no GST code still blocks |
+| 2.4, 7.1 | A document is late when it issued after the filing was recorded | It is late when no filed version lists it. A filing keeps the ids it reported, so nothing depends on two clocks |
+| 2.3a, 7.1 | A cancellation goes to the period of its void journal | It goes to the first return still open that ends on or after that day, so one dated inside a filed period is not lost |
+| 7.3a, 8.2a, 7.8 | A filed version is stale when its fingerprint differs | It is held against the books by its figures. It cannot be prepared again, so a new app or pack version would otherwise block its settlement for good. Its opening credit is the one it was filed with |
+| 4.5, 3.1, 1.1 | Nothing said about changing the inputs of a filed period | The review and the statements of a period whose GSTR-3B is filed are closed, and a filing frequency cannot start in or before a filed period (`period_filed`) |
+| 5.1, 7.9 | A negative row is exported | A GSTR-3B row that credit notes make negative refuses the file: the portal decides how the difference is carried |
+| 4 (M5) | `cash_account_id` and `journal_id` are required | Both may be empty: credit can cover all of the tax, and a period without tax still carries its credit |
+| 8.7 | The credit tie-out always runs | Only when the registration has input-credit accounts of its own and is the only India registration |
 
 Official formats and figures, all read on 25 December 2026:
 

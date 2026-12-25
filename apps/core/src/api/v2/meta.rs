@@ -31,6 +31,17 @@ fn needs_tax_write(op: &str) -> bool {
         || op == crate::tax::profile::service::SAVE_OPERATION
 }
 
+/// The capabilities an operation's handler asks for beside its authority row,
+/// which grants on any one of its own.
+fn also_needs(op: &str) -> &'static [&'static str] {
+    use crate::tax::returns::settle;
+    if op == settle::SETTLE_OPERATION || op == settle::REVERSE_OPERATION {
+        &["entity:manage"]
+    } else {
+        &[]
+    }
+}
+
 /// Whether an operation is available to the caller, and if not, why. Reason
 /// precedence: internal worker op, missing capability, missing scope, then the
 /// vault key (only for the operations that seal or open bank details). Pure, so
@@ -63,7 +74,8 @@ fn capability_row(
     vault: crate::finance::vault::VaultReadiness,
 ) -> Value {
     let pol = authority::policy_for(op);
-    let caps: Vec<&str> = pol.map(|p| p.capabilities.to_vec()).unwrap_or_default();
+    let mut caps: Vec<&str> = pol.map(|p| p.capabilities.to_vec()).unwrap_or_default();
+    caps.extend(also_needs(op));
     let missing: Vec<&str> = caps
         .iter()
         .copied()

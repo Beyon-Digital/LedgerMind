@@ -648,3 +648,54 @@ proptest::proptest! {
         }
     }
 }
+
+/// The commands GST returns add (`.kiro/specs/india-gst-returns/`), with the
+/// decision and the capability of each.
+const GST_RETURN_COMMANDS: &[(&str, Decision, &str)] = &[
+    (
+        "tax.filing.preferences.save",
+        Decision::Exclude,
+        "entity:manage",
+    ),
+    ("tax.return.prepare", Decision::Planned, "report:export"),
+    ("tax.return.review", Decision::Exclude, "entity:manage"),
+    ("tax.gst.gstr2b.import", Decision::Always, "entity:manage"),
+    ("tax.return.mark_filed", Decision::Floor, "entity:manage"),
+    ("tax.return.settle", Decision::Exclude, "journal:post"),
+    (
+        "tax.return.settlement.reverse",
+        Decision::Exclude,
+        "journal:post",
+    ),
+];
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
+
+    /// Property 19: Every new command is covered and gated. Each has one
+    /// authority row and one reach decision, no tool runs any of them, and only
+    /// marking a return filed is a floor operation. (That each refuses a caller
+    /// without `tax:write`, and a settlement one who holds only one of its two
+    /// capabilities, is proven on the database.)
+    /// Validates: Requirements 7.2, 8.6, 12.1, 12.2.
+    #[test]
+    fn p19_every_return_command_is_covered_and_gated(
+        (op, decision, capability) in proptest::sample::select(GST_RETURN_COMMANDS.to_vec()),
+    ) {
+        use crate::finance::commands::authority::policy_for;
+        use crate::finance::copilot::act_gate::is_floor_operation;
+        use crate::finance::copilot::reach::registry::all_tools;
+
+        let rows: Vec<_> = DECISIONS.iter().filter(|r| r.op == op).collect();
+        proptest::prop_assert_eq!(rows.len(), 1, "{} has {} rows", op, rows.len());
+        proptest::prop_assert_eq!(rows[0].decision, decision);
+        let policy = policy_for(op).expect("an authority row");
+        proptest::prop_assert_eq!(policy.capabilities.to_vec(), vec![capability]);
+        proptest::prop_assert!(super::tax::OPS.contains(&op), "{} is not mounted", op);
+        proptest::prop_assert!(all_tools().iter().all(|t| t.op() != op));
+        proptest::prop_assert_eq!(is_floor_operation(op), decision == Decision::Floor);
+        for spec in crate::copilot::tools::tool_specs() {
+            proptest::prop_assert!(spec.name != op);
+        }
+    }
+}

@@ -200,3 +200,9 @@ Not covered by the specification and left as it is: a bill that is in the books 
 - **8.6** Web: not done here.
 
 The portal takes payment in whole rupees and the computation keeps four decimals, so the two usually differ and a reason is then needed (requirement 8.4 as written). A screen can fill it in.
+
+### 25 December 2026: across slices 1 to 8
+
+- Property 19 (`p19_every_return_command_is_covered_and_gated`, `api/v2/reach_coverage.rs`) for the seven new commands. The capabilities read says a settlement needs `entity:manage` as well as `journal:post`.
+- Client: `packages/api-client/src/gst-returns.ts` with its tests; `tsc`, `vitest` and ESLint pass.
+- No task is ticked: no Rust was compiled or run here. Web tasks (1.x, 3.8, 4.6, 5.4, 6.5, 7.6, 8.6) are open.

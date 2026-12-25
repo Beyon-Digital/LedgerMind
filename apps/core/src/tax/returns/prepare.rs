@@ -320,8 +320,8 @@ struct Documents {
     filed_opening: Option<Opening>,
 }
 
-/// The documents of a return. For a filed return these are the ones it was filed with:
-/// what happened since belongs to a later one.
+/// The documents of a return. For a filed return these are the ones it was
+/// filed with: what happened since belongs to a later one.
 async fn load_documents(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
