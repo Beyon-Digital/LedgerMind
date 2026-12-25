@@ -1,9 +1,11 @@
 pub mod chat;
 pub mod client_registry;
+pub mod observe;
 pub mod usage;
 
 pub use chat::*;
 pub use client_registry::*;
+pub use observe::{CallObserver, ObservedCall, set_call_observer};
 pub use usage::*;
 
 use anyhow::Result;
@@ -410,12 +412,13 @@ impl LM {
                 output_schema: None,
             };
 
-            let response = self
+            let client = self
                 .client
                 .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("LM client not initialized"))?
-                .completion(request)
-                .await?;
+                .ok_or_else(|| anyhow::anyhow!("LM client not initialized"))?;
+            // LEDGERMIND PATCH: every completion passes the observer.
+            let observed = observe::begin(&self.model, &request).await?;
+            let response = observe::finish(observed, client.completion(request).await).await?;
 
             accumulated_usage.prompt_tokens += response.usage.input_tokens;
             accumulated_usage.completion_tokens += response.usage.output_tokens;
@@ -554,14 +557,32 @@ impl LM {
             .build_completion_request(&system_prompt, &chat_history, &tools)
             .await;
 
-        let response = self
-            .client
-            .as_ref()
-            .ok_or_else(|| {
-                anyhow::anyhow!("LM client not initialized. Call build() on LMBuilder.")
-            })?
-            .stream_completion(request, &tx)
-            .await?;
+        let client = self.client.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("LM client not initialized. Call build() on LMBuilder.")
+        })?;
+        // LEDGERMIND PATCH: every completion passes the observer. One that must
+        // see the answer before anyone else gets it whole, and the text is then
+        // handed on in one piece.
+        let observed = observe::begin(&self.model, &request).await?;
+        let response = if observed.as_ref().is_some_and(|call| call.holds_text()) {
+            let response = observe::finish(observed, client.completion(request).await).await?;
+            let text: String = response
+                .choice
+                .iter()
+                .filter_map(|item| match item {
+                    AssistantContent::Text(text) => Some(text.text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            if !text.is_empty() {
+                // A consumer that hung up only stops the forwarding.
+                let _ = tx.send(text).await;
+            }
+            response
+        } else {
+            let outcome = client.stream_completion(request, &tx).await;
+            observe::finish(observed, outcome).await?
+        };
         drop(tx);
         debug!(
             prompt_tokens = response.usage.input_tokens,
@@ -631,14 +652,12 @@ impl LM {
             .await;
 
         // Execute the completion using enum dispatch (zero-cost abstraction)
-        let response = self
-            .client
-            .as_ref()
-            .ok_or_else(|| {
-                anyhow::anyhow!("LM client not initialized. Call build() on LMBuilder.")
-            })?
-            .completion(request)
-            .await?;
+        let client = self.client.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("LM client not initialized. Call build() on LMBuilder.")
+        })?;
+        // LEDGERMIND PATCH: every completion passes the observer.
+        let observed = observe::begin(&self.model, &request).await?;
+        let response = observe::finish(observed, client.completion(request).await).await?;
         debug!(
             prompt_tokens = response.usage.input_tokens,
             completion_tokens = response.usage.output_tokens,
