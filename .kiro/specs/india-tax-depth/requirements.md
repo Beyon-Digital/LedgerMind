@@ -204,7 +204,7 @@ This spec assumes the 5c automatic-determination work has merged. Slice 1 re-che
 
 12.1 A holder of `tax:read` SHALL be able to download, for one issued invoice, credit note or debit note, or a selection of them, the IRN payload JSON in the schema version the exporter names, built only from the issued snapshot, the frozen line taxes and the GST document facts.
 
-12.2 The payload SHALL carry amounts and quantities as JSON numbers written from exact decimals at the schema's precision (amounts to 2 places, rounded half-up), never through a binary float. The rounding difference between the 4-place ledger gross and the payload's total SHALL go to the round-off field, so the payload's internal sums hold exactly and its total equals the ledger gross rounded.
+12.2 The payload SHALL carry amounts and quantities as JSON numbers written from exact decimals at the schema's precision (amounts to 2 places, rounded half-up), never through a binary float. The rounding difference between the 4-place ledger gross and the payload's total SHALL go to the round-off field, or, when it is below zero, to the document discount (the official schema takes no negative round-off), so the payload's internal sums hold exactly and its total equals the ledger gross rounded.
 
 12.3 WHEN a mandatory field is missing or invalid (seller or buyer GSTIN for B2B, HSN/SAC per line, UQC for goods, PIN code, state code, document number longer than 16 characters) THEN the export SHALL return the list of problems in words and no payload.
 

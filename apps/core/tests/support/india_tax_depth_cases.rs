@@ -2882,6 +2882,9 @@ pub async fn p27_exports_are_deterministic(reg: &DbRegistry, t: &Tenant) {
                 .parse()
                 .map_err(|_| "gross")?;
             let total = format!("\"TotInvVal\":{:.2}}}", export::round2(gross));
+            if !payload.starts_with("[{") {
+                return Err("the file is not a list".to_string());
+            }
             if !payload.contains(&total) {
                 return Err(format!("{total} is not in {payload}"));
             }
@@ -3012,6 +3015,8 @@ pub async fn a_cancelled_document_is_not_exported(reg: &DbRegistry, t: &Tenant) 
     assert!(batch["documents"][0]["payload"].is_null());
     assert_eq!(batch["documents"][0]["issues"][0]["code"], "cancelled");
     assert!(batch["documents"][1]["payload"].is_string());
+    // The one that stands is alone in the file.
+    assert_eq!(batch["payload"], batch["documents"][1]["payload"]);
 }
 
 // ---------------------------------------------------------------------------

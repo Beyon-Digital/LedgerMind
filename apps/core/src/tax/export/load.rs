@@ -372,23 +372,23 @@ fn file(version: &str, payload: &J) -> Value {
     })
 }
 
-/// The e-invoice payload of one document, or the problems that stop it
-/// (requirement 12).
-pub async fn einvoice(
+/// The e-invoice of one document, or its number and what stops it.
+async fn built_einvoice(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
     header_id: &Uuid,
-) -> Result<Value, DocumentError> {
-    let built = match document(tx, entity_id, header_id).await? {
-        Ok(doc) => {
-            let number = doc.number.clone();
-            einvoice::build(&doc).map_err(|issues| (number, issues))
-        }
+) -> Result<Result<J, (String, Vec<Issue>)>, DocumentError> {
+    Ok(match document(tx, entity_id, header_id).await? {
+        Ok(doc) => einvoice::build(&doc).map_err(|issues| (doc.number.clone(), issues)),
         Err((number, issue)) => Err((number, vec![issue])),
-    };
-    Ok(match built {
+    })
+}
+
+/// The answer for one document. The portal's file is a list, also of one.
+fn einvoice_answer(header_id: &Uuid, built: Result<J, (String, Vec<Issue>)>) -> Value {
+    match built {
         Ok(payload) => {
-            let mut out = file(einvoice::SCHEMA_VERSION, &payload);
+            let mut out = file(einvoice::SCHEMA_VERSION, &J::Arr(vec![payload]));
             out["header_id"] = json!(header_id.to_string());
             out["issues"] = json!([]);
             out
@@ -400,7 +400,18 @@ pub async fn einvoice(
             "payload": null,
             "issues": issues,
         }),
-    })
+    }
+}
+
+/// The e-invoice file of one document, or the problems that stop it
+/// (requirement 12).
+pub async fn einvoice(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    header_id: &Uuid,
+) -> Result<Value, DocumentError> {
+    let built = built_einvoice(tx, entity_id, header_id).await?;
+    Ok(einvoice_answer(header_id, built))
 }
 
 fn check_batch(header_ids: &[Uuid]) -> Result<(), DocumentError> {
@@ -412,7 +423,8 @@ fn check_batch(header_ids: &[Uuid]) -> Result<(), DocumentError> {
     Ok(())
 }
 
-/// The e-invoice payloads of several documents, each on its own.
+/// The e-invoices of several documents: what each gives or lacks, and one file
+/// of all that can be exported, which is what the portal's bulk upload takes.
 pub async fn einvoice_batch(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
@@ -420,10 +432,19 @@ pub async fn einvoice_batch(
 ) -> Result<Value, DocumentError> {
     check_batch(header_ids)?;
     let mut documents = Vec::with_capacity(header_ids.len());
+    let mut payloads = Vec::new();
     for id in header_ids {
-        documents.push(einvoice(tx, entity_id, id).await?);
+        let built = built_einvoice(tx, entity_id, id).await?;
+        payloads.extend(built.as_ref().ok().cloned());
+        documents.push(einvoice_answer(id, built));
     }
-    Ok(json!({ "documents": documents }))
+    let mut out = if payloads.is_empty() {
+        json!({ "schema_version": einvoice::SCHEMA_VERSION, "payload": null })
+    } else {
+        file(einvoice::SCHEMA_VERSION, &J::Arr(payloads))
+    };
+    out["documents"] = json!(documents);
+    Ok(out)
 }
 
 /// One e-way bill file for the chosen documents, or what stops it

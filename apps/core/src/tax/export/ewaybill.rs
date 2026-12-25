@@ -16,7 +16,7 @@ use super::{
 };
 
 /// The version the file states. To be checked against the official bulk
-/// generation schema: the file is not in this repository.
+/// generation schema, which could not be read when this was written.
 pub const SCHEMA_VERSION: &str = "1.0.0621";
 
 /// The most documents one file holds.
@@ -97,10 +97,15 @@ pub fn check_transport(t: &Transport) -> Vec<Issue> {
             "The transporter's id must be a valid GSTIN.",
         ));
     }
-    if stated(&t.doc_no).is_some_and(|n| n.chars().count() > 15) {
+    if stated(&t.doc_no).is_some_and(|n| {
+        n.len() > 15
+            || !n
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || matches!(b, b'/' | b'-'))
+    }) {
         issues.push(Issue::new(
             "transport_document",
-            "The transport document number has more than 15 characters.",
+            "The transport document number must be 1 to 15 capitals, digits, / or -.",
         ));
     }
     if stated(&t.doc_date).is_some_and(|d| portal_date(d).is_none()) {
@@ -127,11 +132,12 @@ pub fn check_transport(t: &Transport) -> Vec<Issue> {
                 ));
             }
         }
+        Mode::Ship if stated(&t.vehicle_no).is_some() => {}
         Mode::Rail | Mode::Air | Mode::Ship => {
             if stated(&t.doc_no).is_none() || stated(&t.doc_date).is_none() {
                 issues.push(Issue::new(
                     "transport_document",
-                    "By rail, air or ship, give the transport document's number and date.",
+                    "Give the transport document's number and date (by ship, a vehicle number will do).",
                 ));
             }
         }
@@ -517,6 +523,15 @@ mod tests {
         t.doc_date = Some("2026-06-15".into());
         assert!(codes(&t).is_empty());
         t.doc_date = Some("15/06/2026".into());
+        assert_eq!(codes(&t), ["transport_document"]);
+        t.doc_date = Some("2026-06-15".into());
+        t.doc_no = Some("rr 1".into());
+        assert_eq!(codes(&t), ["transport_document"]);
+        // By road and sea a vehicle is enough.
+        let mut t = by_road();
+        t.mode = Mode::Ship;
+        assert!(codes(&t).is_empty());
+        t.vehicle_no = None;
         assert_eq!(codes(&t), ["transport_document"]);
     }
 
