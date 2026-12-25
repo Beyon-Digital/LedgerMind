@@ -26,6 +26,7 @@ import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { titleCase } from "../../lib/workbench";
 import { listCommercialContacts } from "../money/api";
+import { useReportFile, type OfferFile } from "./ShareReport";
 
 /** The first day of the month three months back. */
 function threeMonthsAgo(): string {
@@ -33,7 +34,11 @@ function threeMonthsAgo(): string {
   return today(new Date(now.getFullYear(), now.getMonth() - 3, 1));
 }
 
-export function PartyStatement(): React.JSX.Element {
+export function PartyStatement({
+  offer,
+}: {
+  offer: OfferFile;
+}): React.JSX.Element {
   const { colors } = useTheme();
   const tenant = useActiveTenant();
   const [side, setSide] = useState<ReportSide>("AR");
@@ -60,6 +65,17 @@ export function PartyStatement(): React.JSX.Element {
     queryFn: ({ signal }) =>
       getStatement(side, { partyId: party, from, to }, { signal }),
   });
+  useReportFile(
+    offer,
+    statement.data && statement.data.groups.length > 0
+      ? {
+          report: side === "AR" ? "customer_statement" : "vendor_statement",
+          party_id: party,
+          start: from,
+          end: to,
+        }
+      : null,
+  );
   return (
     <View style={{ gap: 14 }}>
       <Segmented<ReportSide>

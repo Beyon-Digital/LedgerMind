@@ -11,6 +11,7 @@ import {
   type CallOptions,
   type JsonRecord,
   type JsonValue,
+  type SortParams,
 } from "@finops/api-client";
 
 import {
@@ -96,7 +97,7 @@ export const listSalesDocuments = (
     bucket?: DisplayStatus | null;
     q?: string;
     cursor?: string | null;
-  },
+  } & SortParams,
   bookId: string | null,
   options: CallOptions = {},
 ): Promise<Page<StatusDocument>> =>

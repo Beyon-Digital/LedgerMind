@@ -321,7 +321,7 @@ describe("the control accounts", () => {
       rows: [row, { ...row, side: "AP", difference: "-0.0100" }],
       gaps: [{ role: "AP_CONTROL", reason: "account_role:AP_CONTROL" }],
     };
-    mountScreen(<TieOutReport />);
+    mountScreen(<TieOutReport offer={jest.fn()} />);
     expect(await screen.findByText(/Agrees/)).toBeTruthy();
     expect(screen.getByText(/Differs/)).toBeTruthy();
     expect(screen.getByText(/No account is set for what you owe/)).toBeTruthy();

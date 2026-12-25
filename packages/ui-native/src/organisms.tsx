@@ -433,6 +433,8 @@ export function FinancialReport({
   columns,
   sections,
   totals,
+  totalsName = "Total",
+  basis,
   loading = false,
   currency = null,
   icon,
@@ -441,8 +443,18 @@ export function FinancialReport({
   title: string;
   subtitle?: string;
   columns: string[];
-  sections: Array<{ name: string; rows: ReportRow[]; total?: string[] }>;
+  sections: Array<{
+    name: string;
+    rows: ReportRow[];
+    total?: string[];
+    /** What the section's total is, when it has a name of its own. */
+    totalName?: string;
+  }>;
   totals?: string[];
+  /** What the last line is, such as "Net income". */
+  totalsName?: string;
+  /** What the figures go by, under them: dates and currency. */
+  basis?: string;
   loading?: boolean;
   /** The books' currency, for every amount in the report. */
   currency?: string | null;
@@ -489,8 +501,10 @@ export function FinancialReport({
               </NText>
               {section.rows.map((row) => (
                 <ReportLine
-                  key={row.accountNumber}
-                  name={`${row.accountNumber} · ${row.accountName}`}
+                  key={`${row.accountNumber} ${row.accountName}`}
+                  name={[row.accountNumber, row.accountName]
+                    .filter(Boolean)
+                    .join(" · ")}
                   columns={columns}
                   amounts={row.amounts}
                   currency={currency}
@@ -498,7 +512,7 @@ export function FinancialReport({
               ))}
               {section.total ? (
                 <ReportLine
-                  name="Total"
+                  name={section.totalName ?? "Total"}
                   columns={columns}
                   amounts={section.total}
                   currency={currency}
@@ -513,7 +527,7 @@ export function FinancialReport({
           ))}
           {totals && totals.length > 0 ? (
             <ReportLine
-              name="Total"
+              name={totalsName}
               columns={columns}
               amounts={totals}
               currency={currency}
@@ -524,6 +538,15 @@ export function FinancialReport({
                 marginTop: 8,
               }}
             />
+          ) : null}
+          {basis ? (
+            <NText
+              variant="caption"
+              color={colors.textTertiary}
+              style={{ marginTop: 8 }}
+            >
+              {basis}
+            </NText>
           ) : null}
         </View>
       )}

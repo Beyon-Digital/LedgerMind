@@ -21,7 +21,6 @@ import {
   type JsonValue,
 } from "@finops/api-client";
 import { decide } from "../../lib/attempt-key";
-import { keepingCredit } from "../../lib/india-tax";
 
 // ---------------------------------------------------------------------------
 // Wire rows (reads/commercial.* + reads/receivables.* + reads/reporting.*)
@@ -636,14 +635,11 @@ export async function saveLineTaxChoice(
   const payload: JsonRecord = {
     header_id: input.header_id,
     expected_version: input.expected_version,
-    lines: keepingCredit(
-      lineSetPayload(input.lines, input.preview, {
-        ordinal: input.ordinal,
-        choice: { kind: "code", code: input.code },
-        reason: "",
-      }),
-      input.lines,
-    ),
+    lines: lineSetPayload(input.lines, input.preview, {
+      ordinal: input.ordinal,
+      choice: { kind: "code", code: input.code },
+      reason: "",
+    }),
   };
   return decide("commercial.document.update", [tenantId, payload], (key) =>
     financeV2Api.commandWithRecovery(

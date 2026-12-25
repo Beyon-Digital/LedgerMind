@@ -1,21 +1,27 @@
-//! India tax on the phone, in words: whether the GST on a purchase line can be
+//! India tax on the phone, in the words the web uses
+//! (`@finops/api-client/india-tax-words`): whether the GST on a purchase line can be
 //! claimed and why, and what reverse charge, TDS and TCS do to a document.
 //! Everything is the server's answer; no amount is worked out here. Setting up
 //! registrations, sections and HSN lists stays on the web.
 
 import {
+  activeGstRegistration,
+  creditPayload,
+  creditView as sharedCreditView,
   financeV2Api,
   formatMoney,
   hasWithholdingProblem,
   indiaTaxApi,
-  lineSetPayload,
+  indiaTaxRefusal,
+  lineCreditUndecided,
+  lineGst,
+  ratePercent,
+  rateSourceWords,
   taxV2Api,
   type DocumentWithholding,
   type DraftTaxPreview,
   type DraftTaxPreviewLine,
-  type IndiaDraftTaxHeader,
-  type JsonRecord,
-  type LineInputCredit,
+  type WithholdingRateSource,
 } from "@finops/api-client";
 import { useQuery } from "@tanstack/react-query";
 
@@ -25,19 +31,11 @@ import { stale, workspaceKeys } from "./query";
 import { useActiveTenant } from "./ui-hooks";
 import type { DocumentLine } from "../screens/money/api";
 
-/** The India parts of a preview; an older server sends none of them. */
-type IndiaLine = DraftTaxPreviewLine & {
-  input_credit?: LineInputCredit | null;
-};
-const indiaHeader = (preview: DraftTaxPreview) =>
-  preview.tax as DraftTaxPreview["tax"] & Partial<IndiaDraftTaxHeader>;
+const isZeroText = (amount: string) => /^-?0*(\.0*)?$/.test(amount);
 
 // ---------------------------------------------------------------------------
 // input credit
 // ---------------------------------------------------------------------------
-
-/** The least a reason may say, as the server counts it. */
-export const REASON_MIN = 10;
 
 export interface CreditView {
   label: string;
@@ -49,116 +47,34 @@ export interface CreditView {
   change: "claim" | "undo" | null;
 }
 
-const ZERO = /^-?0*(\.0*)?$/;
-
-const BLOCKED: Record<string, string> = {
-  motor_vehicles: "motor vehicles",
-  food_beverages_catering: "food, beverages and catering",
-  health_beauty_cosmetic: "health, beauty and cosmetic services",
-  immovable_property_construction: "construction of immovable property",
-  construction_immovable_property: "construction of immovable property",
-};
-const spoken = (code: string) =>
-  BLOCKED[code] ??
-  BLOCKED[code.replace(/-/g, "_")] ??
-  code.replace(/[-_]/g, " ");
-
-/** What becomes of a purchase line's GST, or null when there is none or the
- * books say nothing about it. */
-export function creditView(
-  tax: DraftTaxPreviewLine,
-  line: Pick<DocumentLine, "catalog_item_id">,
-): CreditView | null {
-  const credit = (tax as IndiaLine).input_credit;
-  if (!credit) return null;
-  if (ZERO.test(tax.tax) && ZERO.test(tax.self_assessed ?? "0")) return null;
-  const reason = credit.override_reason
-    ? `Reason: ${credit.override_reason}`
-    : null;
-  if (credit.overridden)
-    return {
-      label:
-        credit.eligibility === "ELIGIBLE"
-          ? "Claimed by you"
-          : "Not claimed: posted to cost",
-      why: reason,
-      unclaimed: false,
-      change: "undo",
-    };
-  switch (credit.eligibility) {
-    case "ELIGIBLE":
-      return {
-        label: "Eligible credit",
-        why: null,
-        unclaimed: false,
-        change: null,
-      };
-    case "INELIGIBLE":
-      if (credit.reason === "composition_taxpayer")
-        return {
-          label: "Not creditable: posted to cost",
-          why: "Nothing is claimed under the composition scheme.",
-          unclaimed: true,
-          change: null,
-        };
-      return {
-        label: `Not creditable: ${credit.blocked ? "17(5) " : ""}${credit.reason ? spoken(credit.reason) : "posted to cost"}`,
-        why: "Its GST is posted to cost.",
-        unclaimed: true,
-        change: "claim",
-      };
-    case "UNREVIEWED": {
-      const open = [...new Set(credit.unevaluated.map(spoken))];
-      const missing = line.catalog_item_id
-        ? "Not enough is known about the item"
-        : "The line names no item";
-      return {
-        label: "Not reviewed: posted to cost",
-        why: open.length
-          ? `${missing}, so blocked credit could not be ruled out: ${open.join("; ")}.`
-          : `${missing} to decide its credit.`,
-        unclaimed: true,
-        change: "claim",
-      };
-    }
-  }
+/** What becomes of a purchase line's GST in the shared words, with what a person
+ * may do about it; null when there is none or the books say nothing about it. */
+export function creditView(tax: DraftTaxPreviewLine): CreditView | null {
+  const credit = tax.input_credit;
+  const shared = sharedCreditView(credit);
+  if (!credit || !shared || isZeroText(lineGst(tax))) return null;
+  // Under the composition scheme nobody can claim anything.
+  const fixed = credit.reason === "composition_taxpayer";
+  return {
+    label:
+      credit.overridden && !shared.toCost ? "Claimed by you" : shared.label,
+    why: shared.reason
+      ? `Reason: ${shared.reason}`
+      : (shared.missing ??
+        (shared.toCost ? "Its GST is posted to cost." : null)),
+    unclaimed: lineCreditUndecided(tax),
+    change: credit.overridden
+      ? "undo"
+      : shared.toCost && !fixed
+        ? "claim"
+        : null,
+  };
 }
 
 /** The lines whose GST would become cost without anybody having said so. */
 export const unclaimedLines = (
   preview: DraftTaxPreview,
-  lines: readonly DocumentLine[],
-): DocumentLine[] =>
-  lines.filter((line) => {
-    const tax = preview.lines.find((l) => l.line_key === line.line_id);
-    return tax ? (creditView(tax, line)?.unclaimed ?? false) : false;
-  });
-
-/** A changed line set that keeps what a person said about other lines' credit:
- * the server replaces every line, so an answer left out would be lost. */
-export function keepingCredit(
-  payload: JsonRecord[],
-  lines: readonly DocumentLine[],
-  change?: { ordinal: number; reason: string | null },
-): JsonRecord[] {
-  const byOrdinal = [...lines].sort((a, b) => a.ordinal - b.ordinal);
-  return payload.map((entry, index) => {
-    const line = byOrdinal[index];
-    if (change && line?.ordinal === change.ordinal) {
-      // Whatever the shared line set carries, this line's answer is this one.
-      const rest = { ...entry };
-      delete rest.itc_override;
-      return change.reason === null
-        ? rest
-        : {
-            ...rest,
-            itc_override: { outcome: "ELIGIBLE", reason: change.reason.trim() },
-          };
-    }
-    const held = line?.detail?.itc_override;
-    return held ? { ...entry, itc_override: held } : entry;
-  });
-}
+): DraftTaxPreviewLine[] => preview.lines.filter(lineCreditUndecided);
 
 /** Claims the GST of one line with a reason, or with `reason: null` leaves it
  * to the rules again. */
@@ -179,10 +95,13 @@ export async function setLineCredit(
     {
       header_id: input.headerId,
       expected_version: input.version,
-      lines: keepingCredit(
-        lineSetPayload(input.lines, input.preview),
+      lines: creditPayload(
         input.lines,
-        { ordinal: input.ordinal, reason: input.reason },
+        input.preview,
+        input.ordinal,
+        input.reason === null
+          ? null
+          : { outcome: "ELIGIBLE", reason: input.reason },
       ),
     },
     key,
@@ -194,35 +113,15 @@ export async function setLineCredit(
     );
 }
 
-const REFUSALS: ReadonlyArray<readonly [RegExp, string]> = [
-  [
-    /itc_override_reason_required/,
-    `Give a reason of at least ${REASON_MIN} characters.`,
-  ],
-  [
-    /itc_override_under_composition/,
-    "Nothing is claimed under the composition scheme.",
-  ],
-  [
-    /itc_override_requires_pack_upgrade/,
-    "Your GST rules do not check credit yet. Update the registration on the web first.",
-  ],
-  [/tax_input_person_only/, "Only a person may decide this."],
-  [
-    /document_not_draft/,
-    "This bill is already in the books, so its tax is settled.",
-  ],
-  [
-    /VERSION_CONFLICT|version_conflict/,
-    "This bill changed since you opened it. Try again.",
-  ],
-  [/capability:/, "Your role here can’t do this."],
-];
-
 /** Why a change to a bill's tax was refused, or null without words for it. */
 export function creditRefusal(error: unknown): string | null {
   const text = error instanceof Error ? error.message : "";
-  return REFUSALS.find(([code]) => code.test(text))?.[1] ?? null;
+  if (/document_not_draft/.test(text))
+    return "This bill is already in the books, so its tax is settled.";
+  if (/version_conflict/i.test(text))
+    return "This bill changed since you opened it. Try again.";
+  if (/capability:/.test(text)) return "Your role here can’t do this.";
+  return indiaTaxRefusal(text);
 }
 
 // ---------------------------------------------------------------------------
@@ -235,22 +134,18 @@ export interface TaxCharge {
   note: string | null;
 }
 
-const trimRate = (rate: string) =>
-  rate.includes(".") ? rate.replace(/0+$/, "").replace(/\.$/, "") : rate;
+/** A rate that needs saying why it is what it is. */
+const rateNote = (
+  source: WithholdingRateSource,
+  certificate?: string | null,
+) =>
+  source === "DEDUCTEE_KIND"
+    ? null
+    : `${rateSourceWords(source, certificate ?? null)}.`;
 
-const RATE_NOTE: Record<string, string> = {
-  NO_PAN: "Higher rate: no PAN on record.",
-};
-
-function problemWords(problem: string): string {
-  if (/not_in_force/.test(problem)) return "Not in force on this date.";
-  if (/section_unknown/.test(problem))
-    return "This section is not in your list.";
-  if (/not_enabled/.test(problem)) return "Not set up in this workspace.";
-  if (/foreign_currency/.test(problem))
-    return "Worked out only on documents in the books’ currency.";
-  return "It could not be worked out. Check it on the web.";
-}
+const problemWords = (problem: string): string =>
+  indiaTaxRefusal(problem) ??
+  "It could not be worked out. Check it on the web.";
 
 const joined = (...parts: (string | null | false | undefined)[]) =>
   parts.filter(Boolean).join(" ") || null;
@@ -260,10 +155,10 @@ export function draftCharges(
   preview: DraftTaxPreview,
   currency: string,
 ): TaxCharge[] {
-  const header = indiaHeader(preview);
+  const header = preview.tax;
   const out: TaxCharge[] = [];
   const self = preview.self_assessed_total;
-  if (self && !ZERO.test(self))
+  if (self && !isZeroText(self))
     out.push({
       label: "Reverse charge",
       amount: self,
@@ -280,12 +175,11 @@ export function draftCharges(
     });
   else if (tds && "net_payable" in tds) {
     out.push({
-      label: `TDS ${tds.section} · ${trimRate(tds.rate)}%`,
+      label: `TDS ${tds.section} · ${ratePercent(tds.rate)}`,
       amount: tds.amount,
       note: joined(
         tds.below_threshold && "Below the threshold.",
-        RATE_NOTE[tds.rate_source],
-        tds.certificate_number && `Certificate ${tds.certificate_number}.`,
+        rateNote(tds.rate_source, tds.certificate_number),
         tds.catch_up_suggestion &&
           `${formatMoney(tds.catch_up_suggestion, currency)} of earlier bills this year had no TDS.`,
         tds.approximate && "Rate not verified.",
@@ -306,11 +200,11 @@ export function draftCharges(
     });
   else if (tcs && "total_due" in tcs) {
     out.push({
-      label: `TCS ${tcs.section} · ${trimRate(tcs.rate)}%`,
+      label: `TCS ${tcs.section} · ${ratePercent(tcs.rate)}`,
       amount: tcs.amount,
       note: joined(
         tcs.below_threshold && "Below the threshold.",
-        RATE_NOTE[tcs.rate_source],
+        rateNote(tcs.rate_source),
         tcs.approximate && "Rate not verified.",
       ),
     });
@@ -329,13 +223,11 @@ export function issuedCharges(
     out.push({ label: "Reverse charge", amount: null, note: "Applies" });
   if (withheld)
     out.push({
-      label: `${withheld.direction === "DEDUCT" ? "TDS" : "TCS"} ${withheld.section} · ${trimRate(withheld.rate)}%`,
+      label: `${withheld.direction === "DEDUCT" ? "TDS" : "TCS"} ${withheld.section} · ${ratePercent(withheld.rate)}`,
       amount: withheld.amount,
       note: joined(
         withheld.below_threshold && "Below the threshold.",
-        RATE_NOTE[withheld.rate_source],
-        withheld.certificate_number &&
-          `Certificate ${withheld.certificate_number}.`,
+        rateNote(withheld.rate_source, withheld.certificate_number),
       ),
     });
   return out;
@@ -366,9 +258,7 @@ export function useGstRegistered(): boolean {
     enabled: india,
     queryFn: ({ signal }) => taxV2Api.registrations({}, { signal }),
   });
-  return (registrations.data?.registrations ?? []).some(
-    (r) => r.is_active && /gst/i.test(r.pack_id) && /^IN/i.test(r.jurisdiction),
-  );
+  return activeGstRegistration(registrations.data?.registrations) !== null;
 }
 
 /** The frozen India facts of an issued document, empty where none apply. */

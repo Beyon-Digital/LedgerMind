@@ -11,7 +11,7 @@ import {
   creditView,
   draftCharges,
   issuedCharges,
-  keepingCredit,
+  setLineCredit,
 } from "../src/lib/india-tax";
 import { QuickExpenseScreen } from "../src/screens/expenses/QuickExpenseScreen";
 import { BillReviewScreen } from "../src/screens/money-out/BillReviewScreen";
@@ -129,6 +129,15 @@ const HEADER = {
 };
 const WHY = "Used for driving lessons";
 const claimed = { itc_override: { outcome: "ELIGIBLE", reason: WHY } };
+/** A claimed line's credit in the preview, as the server sends it. */
+const HELD = {
+  input_credit: {
+    ...UNREVIEWED,
+    eligibility: "ELIGIBLE",
+    overridden: true,
+    override_reason: WHY,
+  },
+};
 
 const server = new StandIn();
 beforeEach(() => {
@@ -161,22 +170,16 @@ afterEach(() => {
 const operations = () => server.sent.map((sent) => sent.operation);
 
 describe("whether GST can be claimed, in words", () => {
-  const view = (credit: object | null, over = {}, line = {}) =>
-    creditView(
-      taxLine("l1", { input_credit: credit, ...over }) as never,
-      docLine("l1", 1, line),
-    );
+  const view = (credit: object | null, over = {}) =>
+    creditView(taxLine("l1", { input_credit: credit, ...over }) as never);
 
   it("says what was not reviewed, and why", () => {
     expect(view(UNREVIEWED)).toEqual({
       label: "Not reviewed: posted to cost",
-      why: "The line names no item, so blocked credit could not be ruled out: motor vehicles; health, beauty and cosmetic services.",
+      why: "This line has no HSN or SAC code to check.",
       unclaimed: true,
       change: "claim",
     });
-    expect(view(UNREVIEWED, {}, { catalog_item_id: "i1" })?.why).toMatch(
-      /^Not enough is known about the item/,
-    );
   });
 
   it("names a blocked credit, a claim with its reason, and one that is fine", () => {
@@ -263,9 +266,7 @@ describe("a bill whose GST would become cost", () => {
   it("can be claimed with a reason, and then saves as usual", async () => {
     const both = [docLine("l1", 1), docLine("l2", 2, { detail: claimed })];
     server.reads["commercial/list_lines"] = { items: both };
-    const settled = taxLine("l2", {
-      input_credit: { ...UNREVIEWED, eligibility: "ELIGIBLE" },
-    });
+    const settled = taxLine("l2", HELD);
     server.reads["commercial/preview_totals"] = preview([
       taxLine("l1"),
       settled,
@@ -318,7 +319,7 @@ describe("a bill whose GST would become cost", () => {
           docLine("l1", 1, { detail: claimed }),
           docLine("l2", 2),
         ] as never,
-        preview: preview([taxLine("l1"), taxLine("l2")]),
+        preview: preview([taxLine("l1", HELD), taxLine("l2")]),
         ordinal: 2,
         code: "GST5",
       },
@@ -330,16 +331,22 @@ describe("a bill whose GST would become cost", () => {
     ]);
   });
 
-  it("takes a claim back, and only that one", () => {
-    const lines = [
-      docLine("l1", 1, { detail: claimed }),
-      docLine("l2", 2, { detail: claimed }),
-    ] as never;
-    // Even when the line set handed over already carries both.
-    const payload = [{ description: "a", ...claimed }, { ...claimed }];
-    expect(keepingCredit(payload, lines, { ordinal: 1, reason: null })).toEqual(
-      [{ description: "a" }, claimed],
+  it("takes a claim back, and only that one", async () => {
+    await setLineCredit(
+      {
+        headerId: "h1",
+        version: 4,
+        bookId: "book-1",
+        lines: [docLine("l1", 1), docLine("l2", 2)] as never,
+        preview: preview([taxLine("l1", HELD), taxLine("l2", HELD)]),
+        ordinal: 1,
+        reason: null,
+      },
+      "k1",
     );
+    const [first, second] = server.sent[0]!.payload.lines as object[];
+    expect(first).not.toHaveProperty("itc_override");
+    expect(second).toMatchObject(claimed);
   });
 
   it("puts a refused claim in words", () => {
@@ -460,7 +467,11 @@ describe("reverse charge, TDS and TCS", () => {
         "INR",
       ),
     ).toEqual([
-      { label: "TDS S1", amount: null, note: "Not in force on this date." },
+      {
+        label: "TDS S1",
+        amount: null,
+        note: "Section S1 does not apply on this date. Choose another.",
+      },
     ]);
     expect(
       draftCharges(

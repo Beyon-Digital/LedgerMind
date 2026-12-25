@@ -25,11 +25,18 @@ import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { listCommercialContacts } from "../money/api";
 import { partyName } from "../money/shared";
+import { useReportFile, type OfferFile } from "./ShareReport";
 
 const lateness = (days: number): string =>
   days <= 0 ? "Not due" : days === 1 ? "1 day late" : `${days} days late`;
 
-export function AgingReport({ side }: { side: ReportSide }): React.JSX.Element {
+export function AgingReport({
+  side,
+  offer,
+}: {
+  side: ReportSide;
+  offer: OfferFile;
+}): React.JSX.Element {
   const tenant = useActiveTenant();
   const router = useRouter();
   const asOf = today();
@@ -49,6 +56,12 @@ export function AgingReport({ side }: { side: ReportSide }): React.JSX.Element {
   });
   const first = aging.data?.pages[0];
   const rows = aging.data?.pages.flatMap((page) => page.rows) ?? [];
+  useReportFile(
+    offer,
+    rows.length > 0
+      ? { report: side === "AR" ? "ar_aging" : "ap_aging", as_of: asOf }
+      : null,
+  );
   const columns: RecordColumn<AgingRow>[] = [
     {
       id: "party",

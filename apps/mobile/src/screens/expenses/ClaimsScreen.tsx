@@ -1,10 +1,10 @@
-//! Expense claims, newest first: whose it is, what it comes to and where it
+//! Expense claims: whose it is, what it comes to and where it
 //! stands. Opening one offers what can be done with it now.
 
 import React, { useState } from "react";
 import { useRouter } from "expo-router";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { formatMoney } from "@finops/api-client";
+import { CLAIM_SORTS, formatMoney, type ClaimSort } from "@finops/api-client";
 import {
   Button,
   DataCard,
@@ -26,6 +26,8 @@ import {
 import { stale } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { isZeroMoney } from "../money/model";
+import { OrderPicker } from "../../components/order-picker";
+import { CLAIM_ORDERS, useListOrder } from "../../lib/list-order";
 
 type Filter = "ALL" | "SUBMITTED" | "APPROVED" | "POSTED" | "DRAFT";
 
@@ -62,14 +64,16 @@ export function ClaimsScreen(): React.JSX.Element {
   const router = useRouter();
   const tenant = useActiveTenant();
   const [filter, setFilter] = useState<Filter>("ALL");
+  const ordering = useListOrder<ClaimSort>(CLAIM_SORTS, CLAIM_ORDERS);
   const claims = useInfiniteQuery({
-    queryKey: claimKeys.list(tenant, filter),
+    queryKey: [...claimKeys.list(tenant, filter), ordering.params],
     staleTime: stale.feed,
     initialPageParam: "",
     queryFn: ({ pageParam, signal }) =>
       listClaims(
         {
           lifecycle: filter === "ALL" ? undefined : filter,
+          ...ordering.params,
           cursor: pageParam || null,
         },
         { signal },
@@ -89,6 +93,7 @@ export function ClaimsScreen(): React.JSX.Element {
       <DataCard
         icon="expenses"
         title="Claims"
+        aside={<OrderPicker ordering={ordering} />}
         loading={claims.isLoading}
         error={
           claims.error && rows.length === 0

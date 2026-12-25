@@ -21,6 +21,7 @@ import { gapWords, getTieOut, type TieOutRow } from "../../lib/open-reports";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { isZeroMoney } from "../money/model";
+import { useReportFile, type OfferFile } from "./ShareReport";
 
 const money = (value: string, row: TieOutRow) =>
   formatAmount(value, row.currency);
@@ -70,7 +71,11 @@ const COLUMNS: RecordColumn<TieOutRow>[] = [
   },
 ];
 
-export function TieOutReport(): React.JSX.Element {
+export function TieOutReport({
+  offer,
+}: {
+  offer: OfferFile;
+}): React.JSX.Element {
   const tenant = useActiveTenant();
   const book = usePrimaryBook();
   const bookId = book.data ?? null;
@@ -82,6 +87,10 @@ export function TieOutReport(): React.JSX.Element {
     queryFn: ({ signal }) => getTieOut(bookId!, asOf, { signal }),
   });
   const rows = report.data?.rows ?? [];
+  useReportFile(
+    offer,
+    rows.length > 0 ? { report: "control_tie_out", as_of: asOf } : null,
+  );
   return (
     <View style={{ gap: 14 }}>
       <FormField label="As of">

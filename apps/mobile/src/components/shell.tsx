@@ -54,7 +54,7 @@ export interface HeaderAction {
 
 /** One header action: a platform symbol in a 44pt target, named for assistive
  * technology since it has no text. */
-function HeaderButton({
+export function HeaderButton({
   icon,
   label,
   onPress,
@@ -145,16 +145,16 @@ export function ScreenShell({
           : { backgroundColor: colors.bgBase },
         headerTitleStyle: { color: colors.textPrimary },
         headerLargeTitleStyle: { color: colors.textPrimary },
-        headerLeft: stranded
-          ? () => (
-              <HeaderButton
-                icon="back"
-                label="Back"
-                color={colors.textPrimary}
-                onPress={() => router.replace("/home" as never)}
-              />
-            )
-          : undefined,
+        ...(stranded && {
+          headerLeft: () => (
+            <HeaderButton
+              icon="back"
+              label="Back"
+              color={colors.textPrimary}
+              onPress={() => router.replace("/home" as never)}
+            />
+          ),
+        }),
         headerRight: actions.length
           ? () => (
               <View style={styles.headerActions}>

@@ -13,6 +13,7 @@ import {
   type ExecutionResult,
   type JsonRecord,
   type JsonValue,
+  type SortParams,
 } from "@finops/api-client";
 
 import { answered } from "./attempt-key";
@@ -596,7 +597,11 @@ export const listPaymentsMade = (
 export type VendorCreditRow = StatusDocument & { memo?: string | null };
 
 export const listVendorCredits = (
-  filter: { bucket?: DisplayStatus | null; q?: string; cursor?: string | null },
+  filter: {
+    bucket?: DisplayStatus | null;
+    q?: string;
+    cursor?: string | null;
+  } & SortParams,
   bookId: string | null,
   options: CallOptions = {},
 ) =>
@@ -606,6 +611,8 @@ export const listVendorCredits = (
       kind: "DEBIT_NOTE",
       bucket: filter.bucket,
       q: filter.q,
+      sort: filter.sort,
+      direction: filter.direction,
       cursor: filter.cursor,
       limit: 50,
     },

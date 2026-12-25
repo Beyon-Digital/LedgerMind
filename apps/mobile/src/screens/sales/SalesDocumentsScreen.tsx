@@ -13,6 +13,7 @@ import {
   SearchField,
   StatusTabs,
   useTheme,
+  useWideLayout,
 } from "@finops/ui-native";
 
 import { ScreenShell } from "../../components/shell";
@@ -31,6 +32,9 @@ import type {
 import { shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { STATUS_LOOK } from "../money/StatusDocumentList";
 import { SalesList } from "./parts";
+import { DOCUMENT_SORTS, type DocumentSort } from "@finops/api-client";
+import { OrderPicker } from "../../components/order-picker";
+import { documentOrders, useListOrder } from "../../lib/list-order";
 
 const KINDS = {
   QUOTE: {
@@ -116,6 +120,11 @@ export function SalesDocumentsScreen({
   const [filter, setFilter] = useState<Filter>("ALL");
   const [search, setSearch] = useState("");
   const q = search.trim();
+  const wide = useWideLayout();
+  const ordering = useListOrder<DocumentSort>(
+    DOCUMENT_SORTS,
+    documentOrders("Customer"),
+  );
   const root = [...workspaceKeys.moneyIn(tenant), "list", kind, bookId];
 
   const totals = useQuery({
@@ -125,7 +134,7 @@ export function SalesDocumentsScreen({
     queryFn: ({ signal }) => salesStatusTotals(kind, bookId, { signal }),
   });
   const list = useInfiniteQuery({
-    queryKey: [...root, "rows", filter, q],
+    queryKey: [...root, "rows", filter, q, ordering.params],
     staleTime: stale.feed,
     enabled: book.data !== undefined,
     initialPageParam: "",
@@ -135,6 +144,7 @@ export function SalesDocumentsScreen({
         {
           bucket: filter === "ALL" ? null : filter,
           q,
+          ...ordering.params,
           cursor: pageParam || null,
         },
         bookId,
@@ -189,6 +199,7 @@ export function SalesDocumentsScreen({
           placeholder={`Search ${words.noun}`}
           accessibilityLabel={`Search ${words.noun}`}
         />
+        {wide ? null : <OrderPicker ordering={ordering} />}
       </View>
       <SalesList
         query={
@@ -222,13 +233,35 @@ export function SalesDocumentsScreen({
           {
             id: "party",
             label: "Customer",
+            ...ordering.heading("contact"),
             flex: 2,
             cell: (doc) => partyOf(doc) || numberOf(doc),
           },
-          { id: "number", label: "Number", cell: numberOf },
-          { id: "date", label: "Date", cell: dateOf },
-          { id: "status", label: "Status", cell: statusOf },
-          { id: "amount", label: "Amount", numeric: true, cell: amountOf },
+          {
+            id: "number",
+            label: "Number",
+            ...ordering.heading("number"),
+            cell: numberOf,
+          },
+          {
+            id: "date",
+            label: "Date",
+            ...ordering.heading("due"),
+            cell: dateOf,
+          },
+          {
+            id: "status",
+            label: "Status",
+            ...ordering.heading("status"),
+            cell: statusOf,
+          },
+          {
+            id: "amount",
+            label: "Amount",
+            ...ordering.heading("total"),
+            numeric: true,
+            cell: amountOf,
+          },
         ]}
       />
     </ScreenShell>
@@ -264,7 +297,12 @@ export function CreditNotesScreen(): React.JSX.Element {
 
 const styles = StyleSheet.create({
   above: { paddingHorizontal: 16, gap: 10, paddingBottom: 6 },
-  total: { flexDirection: "row", justifyContent: "space-between", gap: 12 },
+  total: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "space-between",
+    columnGap: 12,
+  },
   amounts: { alignItems: "flex-end" },
   amount: { fontVariant: ["tabular-nums"] },
 });

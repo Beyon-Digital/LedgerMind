@@ -10,11 +10,11 @@ import {
   useQueryClient,
   type QueryClient,
 } from "@tanstack/react-query";
+import { STATED_REASON_MIN, statedReasonError } from "@finops/api-client";
 import { Notice } from "@finops/ui-native";
 
 import { CommandSheet, ReasonAndDate } from "../../components/command-sheet";
 import {
-  REASON_MIN,
   creditRefusal,
   setLineCredit,
   unclaimedLines,
@@ -62,12 +62,8 @@ export async function hasUnclaimedGst(
   tenant: string,
   headerId: string,
 ): Promise<boolean> {
-  const { lines, preview } = queries(tenant, headerId);
-  const [rows, tax] = await Promise.all([
-    client.fetchQuery(lines),
-    client.fetchQuery(preview),
-  ]);
-  return unclaimedLines(tax, rows).length > 0;
+  const tax = await client.fetchQuery(queries(tenant, headerId).preview);
+  return unclaimedLines(tax).length > 0;
 }
 
 export function BillTax({
@@ -144,7 +140,7 @@ export function BillTax({
   const error = header.error ?? lines.error ?? preview.error;
   const inCost =
     editable && lines.data && preview.data
-      ? unclaimedLines(preview.data, lines.data).length
+      ? unclaimedLines(preview.data).length
       : 0;
   const busy =
     header.isFetching ||
@@ -198,7 +194,7 @@ export function BillTax({
         detail={undo ? undefined : (claiming?.credit?.label ?? undefined)}
         confirm={undo ? "Stop claiming" : "Claim"}
         command={claim}
-        ready={!busy && (undo || reason.trim().length >= REASON_MIN)}
+        ready={!busy && (undo || statedReasonError(reason) === null)}
         onClose={() => {
           setClaiming(null);
           setReason("");
@@ -210,7 +206,7 @@ export function BillTax({
               reason={reason}
               onReason={setReason}
               locked={locked}
-              placeholder={`At least ${REASON_MIN} characters`}
+              placeholder={`At least ${STATED_REASON_MIN} characters`}
             />
           )
         }

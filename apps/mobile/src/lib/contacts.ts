@@ -2,7 +2,6 @@
 //! owed, and one contact's record. Ported from the web's `features/contacts`.
 
 import {
-  commandIdempotencyKey,
   formatAmount,
   scaledMoney,
   type CallOptions,
@@ -40,20 +39,21 @@ export const searchParties = (
     options,
   );
 
-/** "Owes you ₹5.00" and "You owe $3.00", one entry per currency. */
-export function balanceWords(rows: readonly PartyBalance[] = []): {
-  theirs: string[];
-  yours: string[];
-} {
-  const lines = (side: "receivable" | "payable", label: string) =>
+/** What each side owes the other: "Owes you" ₹5.00, "You owe" $3.00, one
+ * entry per currency. */
+export function balancesOwed(
+  rows: readonly PartyBalance[] = [],
+): { side: "Owes you" | "You owe"; amount: string }[] {
+  const lines = (key: "receivable" | "payable", side: "Owes you" | "You owe") =>
     rows
-      .filter((row) => scaledMoney(row[side]) !== 0n)
-      .map((row) => `${label} ${formatAmount(row[side], row.currency)}`);
-  return {
-    theirs: lines("receivable", "Owes you"),
-    yours: lines("payable", "You owe"),
-  };
+      .filter((row) => scaledMoney(row[key]) !== 0n)
+      .map((row) => ({ side, amount: formatAmount(row[key], row.currency) }));
+  return [...lines("receivable", "Owes you"), ...lines("payable", "You owe")];
 }
+
+/** The same in words, for one line of text. */
+export const balanceWords = (rows?: readonly PartyBalance[]): string[] =>
+  balancesOwed(rows).map(({ side, amount }) => `${side} ${amount}`);
 
 // ---------------------------------------------------------------------------
 // the record (`commercial/get_party`)
@@ -316,18 +316,17 @@ export async function storeBankDetail(
   };
 }
 
-export function registerBeneficiary(input: {
-  party_id: string;
-  label: string;
-  currency: string;
-  account_display: string;
-  secret_ref: string;
-}) {
-  return run(
-    "commercial.beneficiary.register",
-    { ...input },
-    commandIdempotencyKey("commercial.beneficiary.register", input),
-  );
+export function registerBeneficiary(
+  input: {
+    party_id: string;
+    label: string;
+    currency: string;
+    account_display: string;
+    secret_ref: string;
+  },
+  key: string,
+) {
+  return run("commercial.beneficiary.register", { ...input }, key);
 }
 
 /** Spaces and hyphens are formatting, not part of the number. */

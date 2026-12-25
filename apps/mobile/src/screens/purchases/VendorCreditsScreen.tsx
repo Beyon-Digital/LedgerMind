@@ -15,6 +15,7 @@ import {
   SearchField,
   StatusTabs,
   useTheme,
+  useWideLayout,
 } from "@finops/ui-native";
 
 import { RecordRows } from "../../components/record-rows";
@@ -32,6 +33,9 @@ import type { DisplayStatus } from "../../lib/standard";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { STATUS_LOOK } from "../money/StatusDocumentList";
 import { Loading } from "./shared";
+import { DOCUMENT_SORTS, type DocumentSort } from "@finops/api-client";
+import { OrderPicker } from "../../components/order-picker";
+import { documentOrders, useListOrder } from "../../lib/list-order";
 
 const ORDER: DisplayStatus[] = [
   "DRAFT",
@@ -63,6 +67,11 @@ export function VendorCreditsScreen(): React.JSX.Element {
   const [filter, setFilter] = useState<Filter>("ALL");
   const [search, setSearch] = useState("");
   const q = search.trim();
+  const wide = useWideLayout();
+  const ordering = useListOrder<DocumentSort>(
+    DOCUMENT_SORTS,
+    documentOrders("Vendor"),
+  );
   const root = purchaseKeys.vendorCredits(tenant, bookId);
 
   const scope = useQuery({
@@ -79,7 +88,7 @@ export function VendorCreditsScreen(): React.JSX.Element {
     queryFn: ({ signal }) => vendorCreditTotals(bookId, { signal }),
   });
   const list = useInfiniteQuery({
-    queryKey: [...root, "list", filter, q],
+    queryKey: [...root, "list", filter, q, ordering.params],
     staleTime: stale.feed,
     enabled: book.data !== undefined,
     initialPageParam: "",
@@ -88,6 +97,7 @@ export function VendorCreditsScreen(): React.JSX.Element {
         {
           bucket: filter === "ALL" ? null : filter,
           q,
+          ...ordering.params,
           cursor: pageParam || null,
         },
         bookId,
@@ -155,6 +165,7 @@ export function VendorCreditsScreen(): React.JSX.Element {
           value={search}
           onChangeText={setSearch}
         />
+        {wide ? null : <OrderPicker ordering={ordering} />}
       </View>
       {list.isLoading || book.isLoading ? (
         <Loading />
@@ -201,22 +212,36 @@ export function VendorCreditsScreen(): React.JSX.Element {
             {
               id: "party",
               label: "Vendor",
+              ...ordering.heading("contact"),
               flex: 2,
               cell: (row) => row.party_name ?? refOf(row),
             },
-            { id: "number", label: "Number", cell: refOf },
+            {
+              id: "number",
+              label: "Number",
+              ...ordering.heading("number"),
+              cell: refOf,
+            },
             {
               id: "date",
               label: "Date",
+              ...ordering.heading("issued"),
               cell: (row) =>
                 row.issue_date ? shortDate(row.issue_date) : null,
             },
             {
               id: "status",
               label: "Status",
+              ...ordering.heading("status"),
               cell: (row) => STATUS_LOOK[row.display_status]?.label ?? "Issued",
             },
-            { id: "amount", label: "Amount", numeric: true, cell: amountOf },
+            {
+              id: "amount",
+              label: "Amount",
+              ...ordering.heading("total"),
+              numeric: true,
+              cell: amountOf,
+            },
           ]}
         />
       )}

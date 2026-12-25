@@ -9,6 +9,7 @@ import { ScreenShell } from "../../components/shell";
 import { DoneForYou } from "../home/DoneForYou";
 import { NeedsYouList } from "./NeedsYouList";
 import { SetupNeeds, useSetupNeeds } from "./SetupNeeds";
+import { WaitingPayments, useWaitingPayments } from "./WaitingPayments";
 
 /** Inbox (requirement 2.3) — two tabs. "Needs you" is the full list from the
  * one server read: approvals the person may decide, work they can act on, their
@@ -26,6 +27,7 @@ export function TasksScreen(): React.JSX.Element {
   );
   const needs = useNeedsYouPages();
   const setup = useSetupNeeds();
+  const waiting = useWaitingPayments();
   const inbox = useInboxState();
   const markSeen = useMarkSeen();
   const { refetch: refetchInbox } = inbox;
@@ -73,7 +75,7 @@ export function TasksScreen(): React.JSX.Element {
             </View>
           ) : null}
           {/* With steps still to do, nobody is all caught up. */}
-          {setup.length > 0 &&
+          {setup.length + waiting.items.length > 0 &&
           !needs.loading &&
           !needs.failed &&
           needs.items.length === 0 ? null : (
@@ -91,6 +93,7 @@ export function TasksScreen(): React.JSX.Element {
               }
             />
           )}
+          <WaitingPayments state={waiting} />
           <SetupNeeds needs={setup} />
         </>
       )}

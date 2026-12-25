@@ -26,7 +26,8 @@ export class StandIn {
   answer: (command: Sent) => unknown = () =>
     receipt("SUCCEEDED", { result: {} });
 
-  start(): void {
+  /** `asked` collects every read, with its query. */
+  start(asked?: string[]): void {
     configureClientEnvironment({
       apiBaseUrl: () => "https://books.test",
       getAccessToken: () => "token",
@@ -36,6 +37,7 @@ export class StandIn {
       fetchImpl: (async (input: unknown, init?: RequestInit) => {
         const path = new URL(String(input)).pathname;
         const operation = /\/commands\/([^/?]+)$/.exec(path)?.[1];
+        if (!operation) asked?.push(String(input));
         const json = (body: unknown, status = 200) =>
           new Response(JSON.stringify(body), { status });
         if (operation) {

@@ -297,11 +297,7 @@ export function StatementReview({
                 Transactions imported. Match them in Banking; no journal entries
                 were posted.
               </NText>
-              <Button
-                onPress={() =>
-                  router.push(`/money/bank?import=${importId}` as never)
-                }
-              >
+              <Button onPress={() => router.push("/banking/review" as never)}>
                 Open Banking
               </Button>
             </>

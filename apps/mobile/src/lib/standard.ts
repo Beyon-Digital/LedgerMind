@@ -10,6 +10,8 @@ import {
   type ExecutionResult,
   type JsonRecord,
   type JsonValue,
+  type PaymentSuggestion,
+  type SortParams,
 } from "@finops/api-client";
 import { Refused } from "./attempt-key";
 
@@ -63,6 +65,8 @@ export interface ReviewLine {
   recorded_entry?: RecordedEntry | null;
   /** The bank rule that wins this line, worked out when the queue is read. */
   rule_suggestion?: RuleSuggestion | null;
+  /** Exported payments this line could be, best first. */
+  payment_suggestions?: PaymentSuggestion[];
 }
 
 export interface RuleSuggestion {
@@ -72,12 +76,19 @@ export interface RuleSuggestion {
   account_id: string;
 }
 
+/** The exported payment this line most likely is. Categorizing such a line is
+ * refused: the payment would be in the books twice. */
+export const paymentOf = (line: ReviewLine): PaymentSuggestion | null =>
+  line.recorded_entry ? null : (line.payment_suggestions?.[0] ?? null);
+
 /** The rule to go by: only for a line nothing in the books explains. */
 export function ruleOf(
   line: ReviewLine,
 ): (RuleSuggestion & { rule_id: string }) | null {
   const rule =
-    line.recorded_entry || line.suggestion ? null : line.rule_suggestion;
+    line.recorded_entry || line.suggestion || paymentOf(line)
+      ? null
+      : line.rule_suggestion;
   return rule?.rule_id ? { ...rule, rule_id: rule.rule_id } : null;
 }
 
@@ -192,7 +203,10 @@ export const bankAccountSummaries = async (
   ).items;
 
 export const reviewQueue = (
-  filter: { bankAccountId?: string | null; cursor?: string | null },
+  filter: {
+    bankAccountId?: string | null;
+    cursor?: string | null;
+  } & SortParams,
   bookId: string | null,
   options: CallOptions = {},
 ) =>
@@ -200,6 +214,8 @@ export const reviewQueue = (
     "banking/review_queue",
     {
       bank_account_id: filter.bankAccountId,
+      sort: filter.sort,
+      direction: filter.direction,
       cursor: filter.cursor,
       limit: PAGE,
     },
@@ -213,7 +229,7 @@ export const listWithStatus = (
     bucket?: DisplayStatus | null;
     q?: string;
     cursor?: string | null;
-  },
+  } & SortParams,
   bookId: string | null,
   options: CallOptions = {},
 ) =>
@@ -223,6 +239,8 @@ export const listWithStatus = (
       kind: filter.kind,
       bucket: filter.bucket,
       q: filter.q?.trim(),
+      sort: filter.sort,
+      direction: filter.direction,
       cursor: filter.cursor,
       limit: PAGE,
     },

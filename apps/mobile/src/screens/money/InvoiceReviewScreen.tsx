@@ -9,7 +9,7 @@
 
 import React, { useMemo, useState } from "react";
 import { ScrollView, StyleSheet, View } from "react-native";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { Redirect, useLocalSearchParams, useRouter } from "expo-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
@@ -215,10 +215,9 @@ export function InvoiceReviewScreen(): React.JSX.Element {
       </ScreenShell>
     );
   }
-  if (header.status !== "DRAFT") {
-    router.push(`/money/invoices/${headerId}` as never);
-    return <View style={{ flex: 1 }} />;
-  }
+  // In its place, so Back doesn't come here and be sent on again.
+  if (header.status !== "DRAFT")
+    return <Redirect href={`/money/invoices/${headerId}` as never} />;
 
   const hasTotals = !(
     header.gross_total === "0.0000" &&

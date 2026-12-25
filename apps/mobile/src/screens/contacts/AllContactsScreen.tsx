@@ -11,6 +11,7 @@ import { RecordRows } from "../../components/record-rows";
 import { ScreenShell } from "../../components/shell";
 import {
   balanceWords,
+  balancesOwed,
   roleWords,
   searchParties,
   type PartyRow,
@@ -20,24 +21,23 @@ import { stale, workspaceKeys } from "../../lib/query";
 import { useActiveTenant } from "../../lib/ui-hooks";
 import { ListBody, styles } from "../items/parts";
 
-/** One amount each way sits at the end of the row. More currencies than that
- * go under the name, where they can wrap and none is cut off. */
+/** One balance sits at the end of the row. More than one goes under the name,
+ * where they can wrap and none is cut off. */
 function contactRow(party: PartyRow) {
-  const { theirs, yours } = balanceWords(party.balances);
-  const beside = theirs.length <= 1 && yours.length <= 1;
-  const inactive = party.status === "ACTIVE" ? null : "Inactive";
+  const owed = balancesOwed(party.balances);
+  const only = owed.length === 1 ? owed[0] : undefined;
   return {
     title: party.display_name,
     subtitle: [
-      inactive,
+      party.status === "ACTIVE" ? null : "Inactive",
       roleWords(party.roles),
       party.email,
-      ...(beside ? [] : [...theirs, ...yours]),
+      ...(only ? [] : balanceWords(party.balances)),
     ]
       .filter(Boolean)
       .join(" · "),
-    amount: beside ? (theirs[0] ?? yours[0]) : undefined,
-    value: beside && theirs[0] ? yours[0] : undefined,
+    amount: only?.amount,
+    value: only?.side,
   };
 }
 
@@ -144,10 +144,7 @@ export function AllContactsScreen(): React.JSX.Element {
               label: "Balance",
               flex: 2,
               numeric: true,
-              cell: (party) => {
-                const { theirs, yours } = balanceWords(party.balances);
-                return [...theirs, ...yours].join(" · ");
-              },
+              cell: (party) => balanceWords(party.balances).join(" · "),
             },
           ]}
         />

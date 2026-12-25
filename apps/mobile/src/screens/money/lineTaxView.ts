@@ -139,7 +139,7 @@ export function taxView(
     const source = taxSourceView(tax.tax_source);
     const unresolved = tax.tax_source === "UNRESOLVED";
     const reverseCharge = tax.charge_basis === "REVERSE_CHARGE";
-    const credit = creditView(tax, line);
+    const credit = creditView(tax);
     const rates = ratesInWords(tax.components);
     rows.push({
       lineId: line.line_id,

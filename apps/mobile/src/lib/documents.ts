@@ -329,6 +329,49 @@ export async function shareDocument(object: MediaObject): Promise<void> {
   }
 }
 
+/** Downloads a file the server makes and opens the system's own sheet on it, to
+ * look at, print, save or send. A refusal is thrown with the server's reason,
+ * never shared as if it were the file. */
+export async function shareDownload(
+  path: string,
+  name: string,
+  type: { mimeType: string; UTI: string },
+  /** Take the name the server gives the file, when it gives one. */
+  serverName = true,
+): Promise<void> {
+  const safe = (text: string) =>
+    text.replace(/[^\w.-]+/g, "-").replace(/^[-.]+/, "") || "document";
+  let uri = `${FileSystem.cacheDirectory}${safe(name)}`;
+  const download = await FileSystem.downloadAsync(
+    `${runtimeConfig().apiBaseUrl}${path}`,
+    uri,
+    {
+      headers: await authHeaders(),
+      sessionType: FileSystem.FileSystemSessionType.FOREGROUND,
+    },
+  ).catch(() => {
+    throw new ApiError(0, "network", "Can’t reach the server.");
+  });
+  if (download.status >= 400) {
+    // What was saved is the refusal, not a document.
+    const said = await FileSystem.readAsStringAsync(uri).catch(() => "");
+    await FileSystem.deleteAsync(uri, { idempotent: true });
+    throw new ApiError(download.status, errorKind(download.status), said);
+  }
+  const given = /filename="([^"]+)"/.exec(
+    Object.entries(download.headers ?? {}).find(
+      ([header]) => header.toLowerCase() === "content-disposition",
+    )?.[1] ?? "",
+  )?.[1];
+  if (serverName && given && safe(given) !== safe(name)) {
+    const named = `${FileSystem.cacheDirectory}${safe(given)}`;
+    await FileSystem.deleteAsync(named, { idempotent: true });
+    await FileSystem.moveAsync({ from: uri, to: named });
+    uri = named;
+  }
+  await Sharing.shareAsync(uri, type);
+}
+
 /** Opens an issued document's PDF in the system's own sheet, to look at, print,
  * save or send. One issued before the app recorded its facts has them recorded
  * once first. */
@@ -336,25 +379,13 @@ export async function openDocumentPdf(
   headerId: string,
   name: string,
 ): Promise<void> {
-  const file = `${name.replace(/[^\w.-]+/g, "-") || "document"}.pdf`;
-  const uri = `${FileSystem.cacheDirectory}${file}`;
-  const fetchPdf = async () => {
-    const download = await FileSystem.downloadAsync(
-      `${runtimeConfig().apiBaseUrl}/api/v2/finance/reads/commercial/document_pdf?header_id=${encodeURIComponent(headerId)}`,
-      uri,
-      {
-        headers: await authHeaders(),
-        sessionType: FileSystem.FileSystemSessionType.FOREGROUND,
-      },
-    ).catch(() => {
-      throw new ApiError(0, "network", "Can’t reach the server.");
-    });
-    if (download.status < 400) return;
-    // What was saved is the refusal, not a document.
-    const said = await FileSystem.readAsStringAsync(uri).catch(() => "");
-    await FileSystem.deleteAsync(uri, { idempotent: true });
-    throw new ApiError(download.status, errorKind(download.status), said);
-  };
+  const fetchPdf = () =>
+    shareDownload(
+      `/api/v2/finance/reads/commercial/document_pdf?header_id=${encodeURIComponent(headerId)}`,
+      `${name}.pdf`,
+      { mimeType: "application/pdf", UTI: "com.adobe.pdf" },
+      false,
+    );
   try {
     await fetchPdf();
   } catch (error) {
@@ -370,10 +401,6 @@ export async function openDocumentPdf(
     );
     await fetchPdf();
   }
-  await Sharing.shareAsync(uri, {
-    mimeType: "application/pdf",
-    UTI: "com.adobe.pdf",
-  });
 }
 
 /** Local media GET returns bytes, not JSON metadata. Use the stable

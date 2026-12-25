@@ -559,7 +559,7 @@ describe("what is owed", () => {
     reads["/commercial/list_contacts"] = {
       items: [{ id: "x", party_id: "pt1", name: "Acme", kind: "CUSTOMER" }],
     };
-    mountScreen(<AgingReport side="AR" />);
+    mountScreen(<AgingReport side="AR" offer={jest.fn()} />);
     expect(await screen.findByText("Acme")).toBeTruthy();
     expect(
       screen.getByText("INV-9 · Due 2026-12-01 · 24 days late"),
@@ -570,7 +570,7 @@ describe("what is owed", () => {
   it("says when nothing is owed", async () => {
     reads["/reporting/ap_aging"] = { rows: [], totals: [], bucket_labels: [] };
     reads["/commercial/list_contacts"] = { items: [] };
-    mountScreen(<AgingReport side="AP" />);
+    mountScreen(<AgingReport side="AP" offer={jest.fn()} />);
     expect(await screen.findByText("Nothing is owed")).toBeTruthy();
   });
 });

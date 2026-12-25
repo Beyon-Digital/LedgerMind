@@ -158,6 +158,7 @@ export const SegmentedControl = ({
 );
 
 export const monospacedDigit = () => ({});
+export const fixedSize = () => ({});
 export const scrollContentBackground = () => ({});
 export const refreshable = () => ({});
 export const tint = () => ({});

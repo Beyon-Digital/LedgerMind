@@ -6,6 +6,7 @@ import { View } from "react-native";
 import { useRouter } from "expo-router";
 import { Button, Notice } from "@finops/ui-native";
 
+import { paymentRefusal } from "../../lib/payment-confirm";
 import { oneStepRefusal, REFUSAL_WORDS } from "../../lib/standard";
 import { queryError } from "../../lib/ui-hooks";
 
@@ -22,7 +23,9 @@ export function RefusalNotice({
 }): React.JSX.Element {
   const router = useRouter();
   const refusal = oneStepRefusal(error);
-  const words = refusal ? REFUSAL_WORDS[refusal] : queryError(error);
+  const words = refusal
+    ? REFUSAL_WORDS[refusal]
+    : (paymentRefusal(error) ?? queryError(error));
   return (
     <View style={{ gap: 8 }}>
       <Notice tone="danger">

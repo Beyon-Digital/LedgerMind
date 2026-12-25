@@ -4,28 +4,38 @@ import {
   CardShell,
   FilterChips,
   FinancialReport,
+  FormField,
   MetricCard,
+  Notice,
   NText,
   useTheme,
   type ReportRow,
 } from "@finops/ui-native";
-import { StyleSheet, View } from "react-native";
 import type { IconName } from "@finops/icons";
 
 import { accountingApi } from "../../lib/api";
 import { stale, workspaceKeys } from "../../lib/query";
-import { monthLabel, queryError, useActiveTenant } from "../../lib/ui-hooks";
+import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
 import { formatMoney } from "@finops/api-client";
 import { useBaseCurrency } from "../../lib/base-currency";
 import { AgingReport } from "./AgingReport";
 import { PartyStatement } from "./PartyStatement";
 import { TieOutReport } from "./TieOutReport";
+import { today } from "../../components/command-sheet";
+import { DateField } from "../../components/date-field";
+import type { ReportFileRequest } from "../../lib/report-file";
+import { BudgetReport } from "./BudgetReport";
+import { CashFlow } from "./CashFlow";
+import { PeriodPicker, usePeriod } from "./period";
+import { ShareReport } from "./ShareReport";
 
 type ReportKind =
   | "income"
   | "balance"
   | "trial"
+  | "cash-flow"
+  | "budget"
   | "receivables"
   | "payables"
   | "statement"
@@ -35,11 +45,17 @@ const KINDS: { value: ReportKind; label: string; icon: IconName }[] = [
   { value: "income", label: "P&L", icon: "trend" },
   { value: "balance", label: "Balance sheet", icon: "accounting" },
   { value: "trial", label: "Trial balance", icon: "book" },
+  { value: "cash-flow", label: "Cash flow", icon: "chart" },
+  { value: "budget", label: "Budget", icon: "wallet" },
   { value: "receivables", label: "Owed to you", icon: "money-in" },
   { value: "payables", label: "To pay", icon: "money-out" },
   { value: "statement", label: "Statements", icon: "document" },
   { value: "tie-out", label: "Control accounts", icon: "link" },
 ];
+
+/** These three go by another rule than cash flow and budgets, so each report
+ * says which it follows. The web's words. */
+const BY_POSTING = "By posting time, in the currency of each entry";
 
 export function ReportsScreen(): React.JSX.Element {
   const { colors } = useTheme();
@@ -47,32 +63,43 @@ export function ReportsScreen(): React.JSX.Element {
   const base = useBaseCurrency();
   const [kind, setKind] = useState<ReportKind>("income");
   const ledger = kind === "income" || kind === "balance" || kind === "trial";
+  const period = usePeriod();
+  const { range } = period;
+  const [asOf, setAsOf] = useState(() => today());
+  const ranged = range.start !== "" && range.start <= range.end;
   const income = useQuery({
-    queryKey: workspaceKeys.incomeStatement(tenant),
+    queryKey: [...workspaceKeys.incomeStatement(tenant), range],
     staleTime: stale.reports,
-    queryFn: ({ signal }) => accountingApi.incomeStatement({ signal }),
+    enabled: kind === "income" && ranged,
+    queryFn: ({ signal }) =>
+      accountingApi.incomeStatement({ ...range, signal }),
   });
   const balance = useQuery({
-    queryKey: workspaceKeys.balanceSheet(tenant),
+    queryKey: [...workspaceKeys.balanceSheet(tenant), asOf],
     staleTime: stale.reports,
-    queryFn: ({ signal }) => accountingApi.balanceSheet({ signal }),
+    enabled: kind === "balance",
+    queryFn: ({ signal }) =>
+      accountingApi.balanceSheet({ as_of: asOf, signal }),
   });
   const trial = useQuery({
-    queryKey: workspaceKeys.trialBalance(tenant),
+    queryKey: [...workspaceKeys.trialBalance(tenant), range],
     staleTime: stale.reports,
-    queryFn: ({ signal }) => accountingApi.trialBalance({ signal }),
+    enabled: kind === "trial" && ranged,
+    queryFn: ({ signal }) => accountingApi.trialBalance({ ...range, signal }),
   });
-  const loading = income.isLoading || balance.isLoading || trial.isLoading;
-  const error =
-    (income.error && queryError(income.error)) ||
-    (balance.error && queryError(balance.error)) ||
-    (trial.error && queryError(trial.error)) ||
-    "";
+  const read =
+    kind === "income" ? income : kind === "balance" ? balance : trial;
+  const loading = read.isLoading;
+  const error = read.error ? queryError(read.error) : "";
+  const days = `${shortDate(range.start)} to ${shortDate(range.end)}`;
+  const [offered, setOffered] = useState<ReportFileRequest | null>(null);
+  const [sharing, setSharing] = useState(false);
 
   interface ReportSectionSpec {
     name: string;
     rows: ReportRow[];
     total?: string[];
+    totalName?: string;
   }
   interface ReportSpec {
     title: string;
@@ -80,6 +107,7 @@ export function ReportsScreen(): React.JSX.Element {
     columns: string[];
     sections: ReportSectionSpec[];
     totals?: string[];
+    totalsName?: string;
     balanced?: boolean;
   }
 
@@ -87,7 +115,7 @@ export function ReportsScreen(): React.JSX.Element {
   if (kind === "income" && income.data) {
     report = {
       title: "Profit & loss",
-      subtitle: monthLabel(),
+      subtitle: days,
       columns: ["Amount"],
       sections: [income.data.revenue, income.data.expenses].map((s) => ({
         name: s.name,
@@ -99,11 +127,12 @@ export function ReportsScreen(): React.JSX.Element {
         total: [s.total],
       })),
       totals: [income.data.net_income],
+      totalsName: "Net income",
     };
   } else if (kind === "balance" && balance.data) {
     report = {
       title: "Balance sheet",
-      subtitle: monthLabel(),
+      subtitle: `As of ${shortDate(asOf)}`,
       columns: ["Amount"],
       sections: [
         balance.data.assets,
@@ -119,12 +148,13 @@ export function ReportsScreen(): React.JSX.Element {
         total: [s.total],
       })),
       totals: [balance.data.liabilities_plus_equity],
+      totalsName: "Liabilities and equity",
       balanced: balance.data.balanced,
     };
   } else if (kind === "trial" && trial.data) {
     report = {
       title: "Trial balance",
-      subtitle: monthLabel(),
+      subtitle: days,
       columns: ["Net balance"],
       sections: [
         {
@@ -135,48 +165,95 @@ export function ReportsScreen(): React.JSX.Element {
             amounts: [r.net_balance],
           })),
           total: [trial.data.total_debits],
+          totalName: "Total debits",
         },
       ],
       totals: [trial.data.total_credits],
+      totalsName: "Total credits",
       balanced: trial.data.balanced,
     };
   }
 
+  const rowsIn = report?.sections.some((s) => s.rows.length > 0) ?? false;
+  // The other reports offer theirs from inside, as they load.
+  const file: ReportFileRequest | null = !ledger
+    ? offered
+    : !rowsIn
+      ? null
+      : kind === "balance"
+        ? { report: "balance_sheet", as_of: asOf }
+        : {
+            report: kind === "income" ? "income_statement" : "trial_balance",
+            ...range,
+          };
+
   return (
-    <ScreenShell route="/reports" measure="list" title="Reports">
+    <ScreenShell
+      route="/reports"
+      measure="list"
+      title="Reports"
+      headerActions={
+        file
+          ? [
+              {
+                icon: "share",
+                label: "Share this report",
+                onPress: () => setSharing(true),
+              },
+            ]
+          : []
+      }
+    >
+      <ShareReport
+        request={file}
+        open={sharing}
+        onClose={() => setSharing(false)}
+      />
       <FilterChips options={KINDS} value={kind} onChange={setKind} />
-      {kind === "receivables" || kind === "payables" ? (
-        <AgingReport key={kind} side={kind === "receivables" ? "AR" : "AP"} />
+      {kind === "income" || kind === "trial" || kind === "cash-flow" ? (
+        <PeriodPicker period={period} />
       ) : null}
-      {kind === "statement" ? <PartyStatement /> : null}
-      {kind === "tie-out" ? <TieOutReport /> : null}
+      {kind === "balance" ? (
+        <FormField label="As of">
+          <DateField value={asOf} onChange={setAsOf} />
+        </FormField>
+      ) : null}
+      {kind === "cash-flow" ? (
+        <CashFlow range={range} offer={setOffered} />
+      ) : null}
+      {kind === "budget" ? <BudgetReport offer={setOffered} /> : null}
+      {kind === "receivables" || kind === "payables" ? (
+        <AgingReport
+          key={kind}
+          side={kind === "receivables" ? "AR" : "AP"}
+          offer={setOffered}
+        />
+      ) : null}
+      {kind === "statement" ? <PartyStatement offer={setOffered} /> : null}
+      {kind === "tie-out" ? <TieOutReport offer={setOffered} /> : null}
       {ledger ? (
         <>
-          <View style={styles.metricGrid}>
+          {kind === "income" && income.data ? (
             <MetricCard
               icon="trend"
               label="Net income"
-              value={
-                income.data ? formatMoney(income.data.net_income, base) : "—"
-              }
-              footer="This period"
+              value={formatMoney(income.data.net_income, base)}
+              footer={days}
               tone="accent"
-              loading={loading}
-              style={styles.metric}
             />
+          ) : null}
+          {kind === "balance" && balance.data ? (
             <MetricCard
               icon="assets"
               label="Total assets"
-              value={
-                balance.data
-                  ? formatMoney(balance.data.assets.total, base)
-                  : "—"
-              }
-              footer="Balance sheet"
-              loading={loading}
-              style={styles.metric}
+              value={formatMoney(balance.data.assets.total, base)}
+              footer={`As of ${shortDate(asOf)}`}
+              tone="accent"
             />
-          </View>
+          ) : null}
+          {report?.balanced === false ? (
+            <Notice tone="warning">The two sides do not agree.</Notice>
+          ) : null}
           {error ? (
             <CardShell>
               <NText variant="body" color={colors.dangerDefault}>
@@ -192,7 +269,9 @@ export function ReportsScreen(): React.JSX.Element {
               columns={report.columns}
               sections={report.sections}
               totals={report.totals}
+              totalsName={report.totalsName}
               currency={base}
+              basis={BY_POSTING}
             />
           ) : (
             <CardShell
@@ -215,8 +294,3 @@ export function ReportsScreen(): React.JSX.Element {
     </ScreenShell>
   );
 }
-
-const styles = StyleSheet.create({
-  metricGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
-  metric: { flexBasis: "47%", flexGrow: 1 },
-});

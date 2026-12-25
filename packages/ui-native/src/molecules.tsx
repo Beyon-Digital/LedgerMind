@@ -544,7 +544,7 @@ export function ListRow({
           <NText
             variant="small"
             color={colors.textTertiary}
-            numberOfLines={1}
+            numberOfLines={2}
             style={{ marginTop: 2 }}
           >
             {subtitle}

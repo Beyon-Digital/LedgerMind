@@ -9,6 +9,7 @@ import { moneyOutReads } from "./money-out";
 import { read, readPage, type Page } from "./items";
 import { workspaceKeys } from "./query";
 import { runSalesCommand } from "./sales";
+import type { SortParams } from "@finops/api-client";
 
 export interface InvoiceTarget {
   header_id: string;
@@ -143,14 +144,20 @@ export const CLAIM_WORDS: Record<string, string> = {
   DUPLICATE: "Duplicate",
 };
 
-/** Newest first, a page at a time. */
+/** A page at a time, newest first unless another order is asked for. */
 export const listClaims = (
-  filter: { lifecycle?: string; cursor?: string | null },
+  filter: { lifecycle?: string; cursor?: string | null } & SortParams,
   options: CallOptions = {},
 ): Promise<Page<ClaimRow>> =>
   readPage<ClaimRow>(
     "expenses/list_claims",
-    { lifecycle: filter.lifecycle, cursor: filter.cursor, limit: 50 },
+    {
+      lifecycle: filter.lifecycle,
+      sort: filter.sort,
+      direction: filter.direction,
+      cursor: filter.cursor,
+      limit: 50,
+    },
     options,
   );
 

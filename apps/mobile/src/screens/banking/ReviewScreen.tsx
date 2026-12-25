@@ -30,7 +30,8 @@ import {
 } from "@finops/ui-native";
 
 import { ScreenShell } from "../../components/shell";
-import { answered, attemptKey } from "../../lib/attempt-key";
+import { answered, attemptKey, useEntryKey } from "../../lib/attempt-key";
+import { confirmPayment } from "../../lib/payment-confirm";
 import { usePrimaryBook } from "../../lib/finance";
 import { fetchMatch, matchNeedsDecision } from "../../lib/payments";
 import { invalidateLedgerWrites, stale, workspaceKeys } from "../../lib/query";
@@ -41,6 +42,7 @@ import {
   oneStepRefusal,
   reviewQueue,
   ruleAccounts,
+  paymentOf,
   ruleOf,
   type ReviewLine,
 } from "../../lib/standard";
@@ -48,6 +50,9 @@ import { useBankSummaries } from "../../lib/standard-hooks";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { CategorizeSheet, lineTitle } from "./CategorizeSheet";
 import { RefusalNotice } from "./RefusalNotice";
+import { BANK_LINE_SORTS, type BankLineSort } from "@finops/api-client";
+import { OrderPicker } from "../../components/order-picker";
+import { BANK_LINE_ORDERS, useListOrder } from "../../lib/list-order";
 
 function LineCard({
   line,
@@ -128,6 +133,30 @@ function LineCard({
         });
     },
   });
+  const payment = paymentOf(line);
+  const paymentEntry = useEntryKey("payment-run-confirm");
+  const pay = useMutation({
+    meta: { success: "Payment recorded" },
+    mutationFn: async () => {
+      if (!payment || !bookId) throw new Error("No book to record in.");
+      await confirmPayment(
+        {
+          bank_line_id: line.bank_line_id,
+          book_id: bookId,
+          payment_run_line_id: payment.payment_run_line_id,
+        },
+        paymentEntry.key(),
+      );
+    },
+    onSuccess: () => {
+      paymentEntry.settle();
+      return Promise.all([
+        client.invalidateQueries({ queryKey: workspaceKeys.banking(tenant) }),
+        invalidateLedgerWrites(client, tenant),
+      ]);
+    },
+    onError: (error) => paymentEntry.settle(error),
+  });
   const rule = ruleOf(line);
   const ruleKey = useRef<string | null>(null);
   const accept = useMutation({
@@ -146,7 +175,8 @@ function LineCard({
       if (answered(error)) ruleKey.current = null;
     },
   });
-  const busy = confirm.isPending || match.isPending || accept.isPending;
+  const busy =
+    confirm.isPending || match.isPending || accept.isPending || pay.isPending;
 
   return (
     <Card>
@@ -186,6 +216,12 @@ function LineCard({
             {`Suggested match: ${suggestion.label}`}
           </NText>
         ) : null}
+        {payment ? (
+          <NText variant="label" color={colors.textSecondary}>
+            {`Your payment to ${payment.party_name} · ${shortDate(payment.pay_date)}`}
+          </NText>
+        ) : null}
+        {pay.error ? <RefusalNotice error={pay.error} /> : null}
         {rule ? (
           <NText variant="label" color={colors.textSecondary}>
             {`Rule: ${[rule.name, ruleAccount].filter(Boolean).join(" · ")}`}
@@ -197,6 +233,17 @@ function LineCard({
         ) : null}
         {match.error ? <RefusalNotice error={match.error} /> : null}
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+          {payment ? (
+            <Button
+              icon="check"
+              loading={pay.isPending}
+              disabled={busy || !bookId}
+              accessibilityLabel={`Record payment to ${payment.party_name}: ${name}`}
+              onPress={() => pay.mutate()}
+            >
+              Record payment
+            </Button>
+          ) : null}
           {recorded ? (
             <Button
               icon="check"
@@ -234,10 +281,10 @@ function LineCard({
           <Button
             variant="secondary"
             disabled={busy || !bookId}
-            accessibilityLabel={`${recorded ? "Not the same payment" : "Categorize"}: ${name}`}
+            accessibilityLabel={`${recorded || payment ? "Not the same payment" : "Categorize"}: ${name}`}
             onPress={onCategorize}
           >
-            {recorded ? "Not the same payment" : "Categorize"}
+            {recorded || payment ? "Not the same payment" : "Categorize"}
           </Button>
           {line.open_session_id ? (
             <Button
@@ -267,18 +314,27 @@ export function ReviewScreen(): React.JSX.Element {
   const accounts = useBankSummaries();
   const [accountId, setAccountId] = useState(params.bank_account_id ?? "");
   const [categorizing, setCategorizing] = useState<ReviewLine | null>(null);
+  const ordering = useListOrder<BankLineSort>(
+    BANK_LINE_SORTS,
+    BANK_LINE_ORDERS,
+  );
   const queue = useInfiniteQuery({
     queryKey: [
       ...workspaceKeys.banking(tenant),
       "review-queue",
       bookId,
       accountId,
+      ordering.params,
     ],
     staleTime: stale.overview,
     enabled: book.data !== undefined,
     queryFn: ({ pageParam, signal }) =>
       reviewQueue(
-        { bankAccountId: accountId || null, cursor: pageParam || null },
+        {
+          bankAccountId: accountId || null,
+          ...ordering.params,
+          cursor: pageParam || null,
+        },
         bookId,
         { signal },
       ),
@@ -335,6 +391,7 @@ export function ReviewScreen(): React.JSX.Element {
         <EmptyState icon="check" title="Nothing to review" />
       ) : (
         <>
+          {lines.length > 1 ? <OrderPicker ordering={ordering} /> : null}
           {lines.map((line) => (
             <LineCard
               key={line.bank_line_id}
@@ -356,7 +413,9 @@ export function ReviewScreen(): React.JSX.Element {
         <CategorizeSheet
           key={categorizing.bank_line_id}
           line={categorizing}
-          separate={!!categorizing.recorded_entry}
+          separate={
+            !!categorizing.recorded_entry || paymentOf(categorizing) !== null
+          }
           bookId={bookId}
           fundingAccountId={
             summaries.find(
