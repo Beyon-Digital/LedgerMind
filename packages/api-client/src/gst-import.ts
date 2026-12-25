@@ -146,7 +146,9 @@ export function parseGstr2b(
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period) || !gstin)
     throw new Error("The GSTR-2B period and recipient GSTIN are required.");
   if (rows.length > 10_000)
-    throw new Error("This draft supports up to 10,000 GSTR-2B invoice records.");
+    throw new Error(
+      "This draft supports up to 10,000 GSTR-2B invoice records.",
+    );
   return {
     statement: {
       source_ref,
