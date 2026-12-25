@@ -14,7 +14,7 @@ another workspace's data.
 1.2 A rule SHALL state a direction (money in or money out), one text condition (contains, equals or starts with), and optionally an amount (exact, or a range with either bound), and optionally one bank account.
 1.3 A rule SHALL state its outcome: the account the line is categorised to, and optionally a tax code, a contact and a memo. WHEN a tax code is given THEN a contact SHALL be required, as it is when a person categorises a line.
 1.4 WHEN a rule is saved THEN the system SHALL refuse an account, contact, tax code or bank account that does not exist in the workspace or is not active.
-1.5 The system SHALL record who created a rule, who last changed it, who archived it and who turned auto-apply on, each with the command that did it.
+1.5 The system SHALL record who created a rule, who last changed it, who archived it and who last saved it with auto-apply on, each with the command that did it.
 1.6 A workspace SHALL hold at most 200 active rules.
 1.7 WHEN a rule is changed THEN the caller SHALL state the version it read, and the system SHALL refuse a stale version without changing the rule.
 
@@ -55,9 +55,10 @@ another workspace's data.
 
 6.1 WHEN a statement import commits THEN lines a rule wins SHALL appear in the review queue as suggested by that rule, and SHALL not be posted.
 6.2 A rule SHALL have an auto-apply flag, off by default.
-6.3 Only a person (a signed-in user, never a service or an AI call) who holds `bank:match`, `journal:post` and `journal:adjust` SHALL be able to turn auto-apply on.
-6.4 WHEN a statement import commits and the winning rule of a new line has auto-apply on THEN the system SHALL categorise that line through `banking.line.categorize` under the committing principal's own authority, for at most 100 lines per commit.
+6.3 Only a person (a signed-in user, never a service or an AI call) who holds `bank:match`, `journal:post` and `journal:adjust` SHALL be able to save a rule with auto-apply on.
+6.4 WHEN a statement import commits and the winning rule of a new line has auto-apply on THEN the system SHALL categorise that line through `banking.line.categorize` under the current authority of the person who last saved the rule with auto-apply on, for at most 100 lines per commit. WHEN that person no longer holds the authority THEN nothing SHALL be posted.
 6.5 WHEN an automatic categorisation is refused THEN the import SHALL still succeed and the line SHALL stay in the review queue with its suggestion.
+6.6 Auto-apply SHALL be refused for a rule whose entry would be a bill or an invoice (any tax code, or money out to a contact): a person issues documents.
 
 ## 7. AI reach
 

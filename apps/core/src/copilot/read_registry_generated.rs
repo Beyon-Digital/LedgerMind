@@ -5218,6 +5218,26 @@ WHERE l.entity_id = $1::uuid AND l.recon_status = 'QUEUED'
 ORDER BY l.booking_date DESC, l.bank_line_id DESC
 LIMIT $5
 "#;
+    /// The lines `banking/preview_rules` tries the rules on: the review queue's
+    /// lines in its order and paging, without its per-line match lookups.
+    pub const Q_PREVIEW_RULE_LINES: ReadSql = ReadSql {
+        name: "preview_rule_lines",
+        sql: r#"
+SELECT l.bank_line_id::text AS bank_line_id, l.bank_account_id::text AS bank_account_id,
+       a.display_name AS bank_account_name, l.booking_date::text AS booking_date,
+       l.amount::text AS amount,
+       CASE l.direction WHEN 'CREDIT' THEN 'IN' ELSE 'OUT' END AS direction,
+       l.currency::text AS currency, l.description, l.payee, l.reference
+FROM bank_statement_lines l
+JOIN bank_accounts a ON a.bank_account_id = l.bank_account_id AND a.entity_id = l.entity_id
+WHERE l.entity_id = $1::uuid AND l.recon_status = 'QUEUED'
+  AND ($2::text IS NULL OR l.bank_account_id = $2::uuid)
+  AND ($3::text IS NULL OR (l.booking_date, l.bank_line_id) < ($3::date, $4::uuid))
+ORDER BY l.booking_date DESC, l.bank_line_id DESC
+LIMIT $5
+"#,
+        order: "booking_date DESC, bank_line_id DESC",
+    };
     /// B5 list: `$6` bucket, `$7`/`$8` cursor, `$9` limit.
     fn list_with_status_sql() -> String {
         format!(
@@ -6489,7 +6509,53 @@ LIMIT 5
             params,
         )
         .await?;
-        Ok(finish(items, limit, &["booking_date", "bank_line_id"]))
+        let mut page = finish(items, limit, &["booking_date", "bank_line_id"]);
+        if let Some(items) = page["items"].as_array_mut() {
+            crate::finance::banking::rules::store::suggest(tx, r.entity(), items).await?;
+        }
+        Ok(page)
+    }
+    // banking.list_rules
+    pub(super) async fn read_banking_list_rules<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, BANK_READ)?;
+        let status = one_of(r.q_string("status")?, "status", &["ACTIVE", "ARCHIVED"])?;
+        let items = rows(
+            tx,
+            &crate::finance::banking::rules::store::list_sql(),
+            crate::finance::banking::rules::store::LIST_ORDER,
+            vec![s(r.entity().to_string()), opt(status), opt(None)],
+        )
+        .await?;
+        Ok(json!({ "items": items }))
+    }
+    // banking.preview_rules
+    pub(super) async fn read_banking_preview_rules<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, BANK_READ)?;
+        let account = uuid_text(r.q_uuid("bank_account_id")?);
+        let rule = r.q_uuid("rule_id")?;
+        let candidate = r.q_json("candidate")?;
+        let limit = r.limit(100)?;
+        let after = decode_cursor(r.cursor()?, 2)?;
+        let mut params = vec![s(r.entity().to_string()), opt(account)];
+        params.extend(cursor_values(&after, 2));
+        params.push(DbValue::BigInt(Some(limit + 1)));
+        let lines = rows(
+            tx,
+            Q_PREVIEW_RULE_LINES.sql,
+            Q_PREVIEW_RULE_LINES.order,
+            params,
+        )
+        .await?;
+        let mut page = finish(lines, limit, &["booking_date", "bank_line_id"]);
+        crate::api::v2::suite::bank_rules::preview(tx, r.entity(), rule, candidate, &mut page)
+            .await?;
+        Ok(page)
     }
     // commercial.list_with_status
     pub(super) async fn read_commercial_list_with_status<'c>(
@@ -7273,6 +7339,14 @@ pub static READS: &[ReadSpec] = &[
         }],
     },
     ReadSpec {
+        name: "banking.list_rules",
+        params: &[ReadParam {
+            name: "status",
+            kind: "string",
+            required: false,
+        }],
+    },
+    ReadSpec {
         name: "banking.list_staged_rows",
         params: &[
             ReadParam {
@@ -7283,6 +7357,36 @@ pub static READS: &[ReadSpec] = &[
             ReadParam {
                 name: "status",
                 kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "limit",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "cursor",
+                kind: "string",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
+        name: "banking.preview_rules",
+        params: &[
+            ReadParam {
+                name: "bank_account_id",
+                kind: "uuid",
+                required: false,
+            },
+            ReadParam {
+                name: "rule_id",
+                kind: "uuid",
+                required: false,
+            },
+            ReadParam {
+                name: "candidate",
+                kind: "json",
                 required: false,
             },
             ReadParam {
@@ -12149,7 +12253,9 @@ pub static TX_READS: &[&str] = &[
     "banking.get_account",
     "banking.get_import",
     "banking.list_accounts",
+    "banking.list_rules",
     "banking.list_staged_rows",
+    "banking.preview_rules",
     "banking.review_queue",
     "books.active_map_for",
     "books.get_map",
@@ -12901,8 +13007,18 @@ pub fn in_tx<'c>(
                 .await
                 .map(into_value)
         }),
+        "banking.list_rules" => boxed(async move {
+            suite_reads::read_banking_list_rules(r, tx)
+                .await
+                .map(into_value)
+        }),
         "banking.list_staged_rows" => boxed(async move {
             suite_reads::read_banking_list_staged_rows(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "banking.preview_rules" => boxed(async move {
+            suite_reads::read_banking_preview_rules(r, tx)
                 .await
                 .map(into_value)
         }),

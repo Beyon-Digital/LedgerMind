@@ -526,7 +526,7 @@ async fn run_commit(
         .as_ref()
         .and_then(|t| Uuid::parse_str(&t.resource_id).ok())
         .ok_or_else(|| BankingError::dependency("import_target_decode"))?;
-    uow::execute(registry, ctx, env, move |tx, inv| {
+    let execution = uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
             let (import, stats) = commit::commit(tx, &inv, import_id)
                 .await
@@ -577,7 +577,21 @@ async fn run_commit(
         })
     })
     .await
-    .map_err(BankingError::from)
+    .map_err(BankingError::from)?;
+    // Bank rules a person set to auto-apply (spec bank-rules 6.4). Only after a
+    // fresh commit that landed lines, outside its transaction: the import stands
+    // whatever happens to the entries.
+    if let Execution::Committed { receipt, .. } = &execution {
+        let landed = receipt
+            .result
+            .as_ref()
+            .and_then(|r| r["committed"].as_i64())
+            .unwrap_or(0);
+        if landed > 0 {
+            super::rules::auto_apply_import(registry, ctx, import_id).await;
+        }
+    }
+    Ok(execution)
 }
 
 // ---------------------------------------------------------------------------

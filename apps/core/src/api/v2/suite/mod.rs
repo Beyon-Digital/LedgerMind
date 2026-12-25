@@ -6,6 +6,7 @@
 //! boundary: commands go through `wire::command` -> `uow::execute`, reads through
 //! `wire::read_tx`.
 
+pub mod bank_rules;
 pub mod members;
 pub mod reads;
 
@@ -29,6 +30,10 @@ pub static OPS: &[&str] = &[
     crate::finance::commercial::master_data::OP_CATALOG_LINK_STOCK,
     crate::finance::quick_entry::OP_CATEGORIZE,
     crate::finance::quick_entry::OP_EXPENSE,
+    crate::finance::banking::rules::OP_UPSERT,
+    crate::finance::banking::rules::OP_ARCHIVE,
+    crate::finance::banking::rules::OP_REORDER,
+    crate::finance::banking::rules::OP_APPLY,
 ];
 /// Reads live in [`reads::READS`]; this alias keeps the capability report's
 /// `suite::READS` chain simple.
@@ -358,6 +363,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .merge(reads::router())
         .merge(members::router())
+        .merge(bank_rules::router())
         .route(
             "/api/v2/finance/commands/commercial.bank_detail.store",
             post(store_bank_detail),

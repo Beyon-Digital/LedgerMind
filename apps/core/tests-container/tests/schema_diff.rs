@@ -189,6 +189,7 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "bank_detail_secrets",
             "bank_import_rows",
             "bank_imports",
+            "bank_rules",
             "bank_statement_lines",
             "beneficiary_details",
             "beneficiary_revisions",

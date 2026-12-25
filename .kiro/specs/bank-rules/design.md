@@ -63,10 +63,11 @@ two lines cannot share one, and the receipt per line is what the rest of the
 system reads).
 
 The idempotency key of each line's command is
-`bank-rule:<m|a>:<rule id>:<rule version>:<line id>` (`m` applied by a person,
-`a` automatic). It makes a retry replay the same receipt, and it is the
-durable record of which rule, at which version, categorised the line, written
-in the same transaction as the entry.
+`bank-rule:<m|a>:<rule id>:<rule version>:<line id>:<line version>` (`m`
+applied by a person, `a` automatic). The line version is there because a line
+released back to the queue must not replay its old entry. The key makes a retry
+replay the same receipt, and it is the durable record of which rule, at which
+version, categorised the line, written in the same transaction as the entry.
 
 `banking.rule.apply` then records its own receipt whose result is the per-line
 report. Order of work: check the caller, load rules and lines in one
@@ -76,7 +77,8 @@ line no longer awaiting review and reports `ALREADY_CATEGORISED`.
 
 Per-line outcomes: `CATEGORISED` (journal id and number), `ALREADY_CATEGORISED`,
 `REFUSED` with one of `line_not_found`, `no_rule_matches`,
-`rule_no_longer_wins:<rule id>`, `rule_changed`, or the refusal
+`rule_no_longer_wins:<rule id>`, `rule_changed`,
+`line_not_awaiting_review:<status>`, or the refusal
 `banking.line.categorize` gave (for example `FORBIDDEN:already_recorded:<journal>`,
 `RATE_REQUIRED:foreign_currency_not_supported:<currency>`).
 
@@ -90,17 +92,36 @@ only when its `auto_apply` flag is on. The flag is off by default, and can be
 turned on only by a signed-in person (never a service principal, and no AI
 tool exists for rule management) who holds `bank:match`, `journal:post` and
 `journal:adjust`: the capabilities needed to categorise that line by hand.
-Who turned it on, and when, is kept on the rule.
+Who last saved the rule with the flag on, and when, is kept on the rule
+(`auto_apply_set_by`). Editing such a rule needs the same rights and makes the
+editor that person, so nothing posts in the name of someone who never saw what
+the rule now says.
+
+It is also limited to rules whose entry is a journal. A tax code, or money out
+to a contact, makes `banking.line.categorize` draft and issue a bill or an
+invoice and approve it under the sole-approver waiver; those keep a person's
+click every time (`auto_apply_needs_a_journal_rule`).
 
 When an import commits, the new lines whose winning rule has auto-apply on are
-categorised through `banking.line.categorize` **under the principal that
-committed the import** (the person, or the worker's service principal). The
-flag is a person's standing instruction; it grants nothing. If the committing
-principal may not categorise, the command is refused as it would be for
-anyone, and the line stays in the review queue with its suggestion. A refusal
-never fails the import. At most 100 lines are categorised per commit; the rest
-stay suggested. Auto-apply runs once, after the commit that created the
-lines, not on a replay of it.
+categorised through `banking.line.categorize`. **Whose authority:** the import
+job runs as the worker's service principal, which is `DATA_ENTRY` and may not
+post journals. Considered:
+
+1. *The committing principal.* The worker commits every normal import, so
+   nothing would ever post.
+2. *A system context with the three capabilities.* It would post with
+   authority no catalog row grants, and go on after the person who asked for
+   it had left.
+3. *The person who last saved the rule with auto-apply on, resolved from the catalog at that
+   moment* (chosen). Agent runs already work this way (`run_as_user_id`). The
+   receipt names that person, its channel is `WORKER` and its key starts
+   `bank-rule:a:`, so an automatic entry is told apart from a click. A person
+   who has lost the membership or the role resolves without the capability,
+   and the line stays in the review queue with its suggestion.
+
+A refusal never fails the import. At most 100 lines are categorised per
+commit; the rest stay suggested. Auto-apply runs once, after the commit that
+created the lines, not on a replay of it.
 
 Payment release is untouched: categorising records money that has already
 moved.
@@ -121,7 +142,7 @@ guard). Its name becomes free for a new rule.
 
 | Operation | Boundary (`authority.rs`) | Handler also requires | AI decision |
 |---|---|---|---|
-| `banking.rule.upsert` | `bank:match` | `journal:post`; for `auto_apply`: a user, `journal:adjust` | ALWAYS |
+| `banking.rule.upsert` | `bank:match` | `journal:post`; for `auto_apply`: a user, `journal:adjust`, a journal-only outcome | ALWAYS |
 | `banking.rule.archive` | `bank:match` | `journal:post` | ALWAYS |
 | `banking.rule.reorder` | `bank:match` | `journal:post` | ALWAYS |
 | `banking.rule.apply` | `bank:match` | per line, what `banking.line.categorize` requires | ALWAYS |
@@ -156,7 +177,7 @@ Reads need one of the capabilities the review queue accepts
 | `party_id` | UUID NULL | |
 | `memo` | VARCHAR(255) NULL | |
 | `auto_apply` | BOOLEAN | default false |
-| `auto_apply_set_by_kind/_id/_at` | | who turned it on |
+| `auto_apply_set_by`, `auto_apply_set_at` | UUID, TIMESTAMPTZ | who last saved it on; set exactly while it is on |
 | `created_/updated_/archived_` `command_id`, `by_kind`, `by_id`, `at` | | |
 | `row_version` | BIGINT | optimistic concurrency |
 
@@ -208,8 +229,9 @@ archived_at, row_version, applied_count`.
 `preview_rules?bank_account_id=&rule_id=&candidate=<json>&limit=&cursor=` →
 `{items, scanned, next_cursor}`. The read walks the review queue newest first,
 `limit` lines at a time (`scanned`), and returns the lines at least one rule
-matches (all rules, or only `rule_id`, or only the unsaved `candidate`). An
-item: `bank_line_id, bank_account_id, bank_account_name, booking_date, amount,
+matches (all rules, or only `rule_id`, or only the unsaved `candidate`). With
+both `rule_id` and `candidate` the candidate stands in for that rule, which
+previews an edit. An item: `bank_line_id, bank_account_id, bank_account_name, booking_date, amount,
 currency, direction, description, payee, reference, matches: [{rule_id, name,
 priority, wins}], winner: {rule_id, name, row_version, auto_apply, account_id,
 tax_code, party_id, memo}`. `next_cursor` is present while the queue has more

@@ -36,6 +36,7 @@ pub mod imports;
 pub mod mapping;
 pub mod parsers;
 pub mod rowutil;
+pub mod rules;
 pub mod service;
 pub mod triggers;
 pub mod types;

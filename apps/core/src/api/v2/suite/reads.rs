@@ -220,6 +220,16 @@ pub static READS: &[(&str, &str, &str)] = &[
         "/api/v2/finance/reads/banking/review_queue",
     ),
     (
+        "banking",
+        "list_rules",
+        "/api/v2/finance/reads/banking/list_rules",
+    ),
+    (
+        "banking",
+        "preview_rules",
+        "/api/v2/finance/reads/banking/preview_rules",
+    ),
+    (
         "commercial",
         "list_with_status",
         "/api/v2/finance/reads/commercial/list_with_status",
@@ -1253,6 +1263,27 @@ WHERE l.entity_id = $1::uuid AND l.recon_status = 'QUEUED'
 ORDER BY l.booking_date DESC, l.bank_line_id DESC
 LIMIT $5
 "#;
+
+/// The lines `banking/preview_rules` tries the rules on: the review queue's
+/// lines in its order and paging, without its per-line match lookups.
+pub const Q_PREVIEW_RULE_LINES: ReadSql = ReadSql {
+    name: "preview_rule_lines",
+    sql: r#"
+SELECT l.bank_line_id::text AS bank_line_id, l.bank_account_id::text AS bank_account_id,
+       a.display_name AS bank_account_name, l.booking_date::text AS booking_date,
+       l.amount::text AS amount,
+       CASE l.direction WHEN 'CREDIT' THEN 'IN' ELSE 'OUT' END AS direction,
+       l.currency::text AS currency, l.description, l.payee, l.reference
+FROM bank_statement_lines l
+JOIN bank_accounts a ON a.bank_account_id = l.bank_account_id AND a.entity_id = l.entity_id
+WHERE l.entity_id = $1::uuid AND l.recon_status = 'QUEUED'
+  AND ($2::text IS NULL OR l.bank_account_id = $2::uuid)
+  AND ($3::text IS NULL OR (l.booking_date, l.bank_line_id) < ($3::date, $4::uuid))
+ORDER BY l.booking_date DESC, l.bank_line_id DESC
+LIMIT $5
+"#,
+    order: "booking_date DESC, bank_line_id DESC",
+};
 
 /// B2 with the one definition of "already recorded" the command also uses.
 fn review_queue_sql() -> String {
@@ -3270,7 +3301,8 @@ async fn account_summaries(
     .await
 }
 
-/// `banking/review_queue` — lines awaiting review, newest first.
+/// `banking/review_queue` — lines awaiting review, newest first. Each carries
+/// `rule_suggestion`: the bank rule that wins it, or null.
 async fn review_queue(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -3292,7 +3324,71 @@ async fn review_queue(
                 params,
             )
             .await?;
-            Ok(finish(items, limit, &["booking_date", "bank_line_id"]))
+            let mut page = finish(items, limit, &["booking_date", "bank_line_id"]);
+            if let Some(items) = page["items"].as_array_mut() {
+                crate::finance::banking::rules::store::suggest(tx, r.entity(), items).await?;
+            }
+            Ok(page)
+        })
+    })
+    .await
+}
+
+/// `banking/list_rules` — the workspace's bank rules, active ones first in
+/// priority order.
+async fn list_rules(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, BANK_READ)?;
+            let status = one_of(r.q_string("status")?, "status", &["ACTIVE", "ARCHIVED"])?;
+            let items = rows(
+                tx,
+                &crate::finance::banking::rules::store::list_sql(),
+                crate::finance::banking::rules::store::LIST_ORDER,
+                vec![s(r.entity().to_string()), opt(status), opt(None)],
+            )
+            .await?;
+            Ok(json!({ "items": items }))
+        })
+    })
+    .await
+}
+
+/// `banking/preview_rules` — which lines awaiting review the rules match, and
+/// which rule wins each. Reads only. `rule_id` keeps the lines that rule
+/// matches; `candidate` (the body of `banking.rule.upsert`) tries a rule that
+/// is not saved, in place of `rule_id` when both are given.
+async fn preview_rules(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, BANK_READ)?;
+            let account = uuid_text(r.q_uuid("bank_account_id")?);
+            let rule = r.q_uuid("rule_id")?;
+            let candidate = r.q_json("candidate")?;
+            let limit = r.limit(100)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let mut params = vec![s(r.entity().to_string()), opt(account)];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let lines = rows(
+                tx,
+                Q_PREVIEW_RULE_LINES.sql,
+                Q_PREVIEW_RULE_LINES.order,
+                params,
+            )
+            .await?;
+            let mut page = finish(lines, limit, &["booking_date", "bank_line_id"]);
+            crate::api::v2::suite::bank_rules::preview(tx, r.entity(), rule, candidate, &mut page)
+                .await?;
+            Ok(page)
         })
     })
     .await
@@ -3593,6 +3689,7 @@ pub fn all_queries() -> Vec<(String, String, String)> {
         &Q_LIST_PROJECTS,
         &Q_SEARCH_ACCOUNTS,
         &Q_ACCOUNT_SUMMARIES,
+        &Q_PREVIEW_RULE_LINES,
         &Q_SEARCH_CONTACTS,
         &Q_SEARCH_RECORD_ACCOUNTS,
         &Q_CASH_FLOW_MONTHLY,
@@ -3617,6 +3714,11 @@ pub fn all_queries() -> Vec<(String, String, String)> {
             "list_with_status",
             list_with_status_sql(),
             "created_at DESC, header_id DESC",
+        ),
+        (
+            "list_rules",
+            crate::finance::banking::rules::store::list_sql(),
+            crate::finance::banking::rules::store::LIST_ORDER,
         ),
         ("status_totals", status_totals_sql(), "currency, bucket"),
         (
@@ -3775,6 +3877,11 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/reads/banking/review_queue",
             get(review_queue),
+        )
+        .route("/api/v2/finance/reads/banking/list_rules", get(list_rules))
+        .route(
+            "/api/v2/finance/reads/banking/preview_rules",
+            get(preview_rules),
         )
         .route(
             "/api/v2/finance/reads/commercial/list_with_status",

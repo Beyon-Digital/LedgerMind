@@ -95,6 +95,10 @@ pub mod rowutil;
 #[allow(dead_code)]
 #[path = "../../src/finance/banking/service.rs"]
 pub mod service;
+// Not path-included: its unit tests need proptest, like the trigger hook's.
+pub mod rules {
+    pub use core_lib::finance::banking::rules::*;
+}
 // The trigger hook is not path-included: its unit tests need proptest, which
 // this crate does not depend on, and the bytes under test are the same.
 pub mod triggers {
