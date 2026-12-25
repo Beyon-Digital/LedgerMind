@@ -39,8 +39,11 @@ pub mod rowutil;
 pub mod service;
 pub mod triggers;
 pub mod types;
+pub mod xml;
 
 mod ddl;
+#[cfg(test)]
+mod format_props;
 
 pub use ddl::TENANT_DDL;
 pub use error::BankingError;

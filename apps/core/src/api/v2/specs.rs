@@ -41,6 +41,8 @@ impl ParseEnum for crate::finance::banking::types::Connector {
             crate::finance::banking::types::Connector::Csv,
             crate::finance::banking::types::Connector::Ofx,
             crate::finance::banking::types::Connector::Qfx,
+            crate::finance::banking::types::Connector::Mt940,
+            crate::finance::banking::types::Connector::Camt053,
             crate::finance::banking::types::Connector::Manual,
         ]
         .into_iter()
@@ -54,6 +56,8 @@ impl ParseEnum for crate::finance::banking::types::ImportSourceKind {
             crate::finance::banking::types::ImportSourceKind::Csv,
             crate::finance::banking::types::ImportSourceKind::Ofx,
             crate::finance::banking::types::ImportSourceKind::Qfx,
+            crate::finance::banking::types::ImportSourceKind::Mt940,
+            crate::finance::banking::types::ImportSourceKind::Camt053,
         ]
         .into_iter()
         .find(|v| v.as_str() == s)

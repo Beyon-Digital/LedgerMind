@@ -52,6 +52,8 @@ pub enum Connector {
     Csv,
     Ofx,
     Qfx,
+    Mt940,
+    Camt053,
     Manual,
 }
 
@@ -61,6 +63,8 @@ impl Connector {
             Connector::Csv => "CSV",
             Connector::Ofx => "OFX",
             Connector::Qfx => "QFX",
+            Connector::Mt940 => "MT940",
+            Connector::Camt053 => "CAMT053",
             Connector::Manual => "MANUAL",
         }
     }
@@ -157,12 +161,15 @@ pub struct BankAccountRow {
 // ---------------------------------------------------------------------------
 
 /// Wire format the source file is in — the parser pin resolves the
-/// actual adapter (`Qfx` shares the OFX SGML adapter).
+/// actual adapter (`Qfx` shares the OFX SGML adapter; `Mt940` and `Camt053`
+/// each have their own).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportSourceKind {
     Csv,
     Ofx,
     Qfx,
+    Mt940,
+    Camt053,
 }
 
 impl ImportSourceKind {
@@ -171,6 +178,8 @@ impl ImportSourceKind {
             ImportSourceKind::Csv => "CSV",
             ImportSourceKind::Ofx => "OFX",
             ImportSourceKind::Qfx => "QFX",
+            ImportSourceKind::Mt940 => "MT940",
+            ImportSourceKind::Camt053 => "CAMT053",
         }
     }
 }
@@ -181,7 +190,7 @@ impl ImportSourceKind {
 /// `MAX_INLINE_CONTENT_BYTES`) or resolved server-side from the
 /// evidence-anchored media object the caller named. `mapping` is the
 /// caller-declared field template the parser applies verbatim (CSV) or
-/// `{}` for self-describing formats (OFX/QFX). `parser_name`/
+/// `{}` for self-describing formats (OFX/QFX/MT940/CAMT.053). `parser_name`/
 /// `parser_version` pin the adapter — never guessed from content.
 #[derive(Debug, Clone)]
 pub struct ImportStageSpec {

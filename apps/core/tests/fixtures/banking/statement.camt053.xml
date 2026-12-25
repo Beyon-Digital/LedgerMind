@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Written for tests; not real bank data. -->
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02">
+  <BkToCstmrStmt>
+    <GrpHdr><MsgId>EXMP-20240311-1</MsgId><CreDtTm>2024-03-11T23:00:00</CreDtTm></GrpHdr>
+    <Stmt>
+      <Id>EXMP-053-0011</Id>
+      <CreDtTm>2024-03-11T23:00:00</CreDtTm>
+      <Acct><Id><IBAN>DE00EXMP00001234567890</IBAN></Id><Ccy>EUR</Ccy></Acct>
+      <Bal><Tp><CdOrPrtry><Cd>OPBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">8000.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2024-03-10</Dt></Dt></Bal>
+      <Bal><Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">5431.25</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2024-03-11</Dt></Dt></Bal>
+      <Ntry>
+        <Amt Ccy="EUR">950.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts>BOOK</Sts>
+        <BookgDt><Dt>2024-03-11</Dt></BookgDt><ValDt><Dt>2024-03-11</Dt></ValDt>
+        <AcctSvcrRef>EXMP2024031100001</AcctSvcrRef>
+        <NtryDtls><TxDtls>
+          <Refs><EndToEndId>INV-2024-040</EndToEndId></Refs>
+          <RltdPties><Dbtr><Nm>Lindgren &amp; S&#246;hne</Nm></Dbtr></RltdPties>
+          <RmtInf><Ustrd>Invoice 2024-040</Ustrd></RmtInf>
+        </TxDtls></NtryDtls>
+      </Ntry>
+      <Ntry>
+        <Amt Ccy="EUR">18.75</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts>BOOK</Sts>
+        <BookgDt><Dt>2024-03-11</Dt></BookgDt><ValDt><Dt>2024-03-11</Dt></ValDt>
+        <AcctSvcrRef>EXMP2024031100002</AcctSvcrRef>
+        <AddtlNtryInf>Quarterly account charges</AddtlNtryInf>
+      </Ntry>
+      <Ntry>
+        <Amt Ccy="EUR">100.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><RvslInd>true</RvslInd><Sts>BOOK</Sts>
+        <BookgDt><Dt>2024-03-11</Dt></BookgDt><ValDt><Dt>2024-03-12</Dt></ValDt>
+        <AcctSvcrRef>EXMP2024031100003</AcctSvcrRef>
+        <AddtlNtryInf>Returned direct debit collection</AddtlNtryInf>
+      </Ntry>
+      <Ntry>
+        <Amt Ccy="EUR">3400.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts>BOOK</Sts>
+        <BookgDt><Dt>2024-03-11</Dt></BookgDt><ValDt><Dt>2024-03-11</Dt></ValDt>
+        <AcctSvcrRef>EXMP2024031100004</AcctSvcrRef>
+        <NtryDtls>
+          <Btch><NbOfTxs>3</NbOfTxs></Btch>
+          <TxDtls>
+            <Refs><EndToEndId>PO-501</EndToEndId></Refs>
+            <AmtDtls><TxAmt><Amt Ccy="EUR">1250.40</Amt></TxAmt></AmtDtls>
+            <RltdPties><Cdtr><Nm>Paper Mill Ltd</Nm></Cdtr></RltdPties>
+            <RmtInf><Ustrd>Order 501</Ustrd></RmtInf>
+          </TxDtls>
+          <TxDtls>
+            <Refs><EndToEndId>PO-502</EndToEndId></Refs>
+            <AmtDtls><TxAmt><Amt Ccy="EUR">2000.00</Amt></TxAmt></AmtDtls>
+            <RltdPties><Cdtr><Nm>Harbour Properties</Nm></Cdtr></RltdPties>
+            <RmtInf><Ustrd>Office rent March</Ustrd></RmtInf>
+          </TxDtls>
+          <TxDtls>
+            <Refs><EndToEndId>PO-503</EndToEndId></Refs>
+            <AmtDtls><TxAmt><Amt Ccy="EUR">149.60</Amt></TxAmt></AmtDtls>
+            <RltdPties><Cdtr><Nm>Northwind Telecom</Nm></Cdtr></RltdPties>
+            <RmtInf><Ustrd>Mobile subscription</Ustrd></RmtInf>
+          </TxDtls>
+        </NtryDtls>
+      </Ntry>
+    </Stmt>
+  </BkToCstmrStmt>
+</Document>

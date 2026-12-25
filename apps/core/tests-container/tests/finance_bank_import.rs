@@ -103,6 +103,10 @@ pub mod triggers {
 #[allow(dead_code)]
 #[path = "../../src/finance/banking/types.rs"]
 pub mod types;
+// Not path-included: it needs `quick-xml`, which this crate does not depend on.
+pub mod xml {
+    pub use core_lib::finance::banking::xml::*;
+}
 
 // C01's DDL — `bank_accounts.party_id` references `parties`.
 #[allow(dead_code)]

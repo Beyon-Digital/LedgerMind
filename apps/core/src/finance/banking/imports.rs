@@ -134,6 +134,8 @@ fn validate_stage(spec: &ImportStageSpec) -> Result<(), BankingError> {
     let kind_ok = match spec.source_kind {
         ImportSourceKind::Csv => spec.parser_name == "csv",
         ImportSourceKind::Ofx | ImportSourceKind::Qfx => spec.parser_name == "ofx",
+        ImportSourceKind::Mt940 => spec.parser_name == "mt940",
+        ImportSourceKind::Camt053 => spec.parser_name == "camt053",
     };
     if !kind_ok {
         return Err(BankingError::forbidden("parser_kind_mismatch"));

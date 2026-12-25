@@ -32,6 +32,7 @@ mod m20261120_000403_inventory_replenishment;
 mod m20261202_000404_ai_message_feedback;
 mod m20261208_000405_desktop_agent;
 mod m20261225_000406_line_tax_charge_basis;
+mod m20261226_000407_bank_statement_formats;
 
 mod m20260824_000101_create_tenant_template_tables;
 mod m20260824_000102_enforce_events_append_only;
@@ -179,6 +180,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261202_000404_ai_message_feedback::Migration),
             Box::new(m20261208_000405_desktop_agent::Migration),
             Box::new(m20261225_000406_line_tax_charge_basis::Migration),
+            Box::new(m20261226_000407_bank_statement_formats::Migration),
         ]
     }
 }
