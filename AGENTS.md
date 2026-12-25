@@ -133,6 +133,7 @@ toolchain:
   role name, and use `ctx.is_owner()` where only the owner may act.
   `wire::resolve` refuses API keys; only commands and reads accept them. A new
   secret column in a workspace table goes in `enterprise::exports::SECRET_COLUMNS`.
+  `API_KEY_RATE_PER_MIN` (API; default 120) limits each key on each process.
   Runbook: `docs/finance-os/operations/enterprise-controls.md`.
   Optional live web tools (`web_search`, `web_fetch`, `exchange_rate`; on by
   default): `COPILOT_WEB_TOOLS=off` removes all three from every run.

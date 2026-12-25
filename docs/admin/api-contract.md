@@ -188,7 +188,7 @@ How recording, checks and refused calls work: `docs/finance-os/operations/ai-rec
 - `POST /moderation/items/{id}/resolve` `{ "status": "dismissed"|"actioned", "reason" }` → Item. 409 `CONFLICT` when already resolved.
 - `POST /moderation/items/{id}/notes` `{ "note" }` → 201 `{ "notes": Note[] }`. At most 2,000 characters; also on a resolved item.
 - `GET /moderation/settings` → `{ "prompt_mode", "answer_mode": "off"|"flag"|"block", "thresholds": { name: "0" to "1" }, "provider_code" }`.
-- `PUT /moderation/settings` the same plus `"reason"` → the settings. The whole value is replaced; `provider_code` left out is `moderation`. 422 when a check is on with no threshold.
+- `PUT /moderation/settings` the same plus `"reason"` → the settings. The whole value is replaced; `provider_code` left out is `moderation`. 422 when a check is on with no threshold, or its provider does not exist, is turned off or has no usable key.
 - `GET /users/{id}/ai-access` → `{ "user_id", "blocked": boolean, "blocked_at", "blocked_by", "reason" }`.
 - `PUT /users/{id}/ai-access` `{ "blocked": boolean, "reason" }` → the same. Applies to the person's next model call, relayed calls included.
 - Audit actions: `moderation.item_open`, `moderation.item_resolve`, `moderation.item_note`, `moderation.settings`, `user.ai_block`, `user.ai_allow`.

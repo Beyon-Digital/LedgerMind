@@ -2,6 +2,7 @@
 //! trigger are proved in `tests/enterprise_controls_db.rs`.
 
 use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 use proptest::prelude::*;
 use proptest::sample::subsequence;
@@ -196,6 +197,33 @@ proptest! {
         }
     }
 
+    /// Property 10: a key never gets more than its rate in any minute, and the
+    /// wait it is told is enough and no longer than a minute.
+    /// Validates: Requirements 4.7
+    #[test]
+    fn property_10_a_keys_rate(
+        gaps in prop::collection::vec(0_u64..30_000, 1..80),
+        rate in 1_usize..8,
+    ) {
+        let minute = Duration::from_secs(60);
+        let start = Instant::now();
+        let (mut at, mut window) = (Duration::ZERO, api_keys::Window::default());
+        let mut admitted: Vec<Duration> = Vec::new();
+        for gap in gaps {
+            at += Duration::from_millis(gap);
+            if let Err(wait) = window.admit(start + at, rate) {
+                prop_assert!(wait > Duration::ZERO && wait <= minute);
+                at += wait;
+                prop_assert!(window.admit(start + at, rate).is_ok(), "the wait was enough");
+            }
+            admitted.push(at);
+        }
+        for (n, first) in admitted.iter().enumerate() {
+            let within = admitted[n..].iter().filter(|a| **a - *first < minute).count();
+            prop_assert!(within <= rate);
+        }
+    }
+
     /// Property 7: an archive gives back every file with its bytes, and a CSV
     /// record parses back to the same values, missing apart from empty.
     /// Validates: Requirements 3.2
@@ -255,6 +283,21 @@ fn a_known_signature_and_checksum() {
         "t=1700000000,v1=11bf4466ea17c3df3fd743af0b435368e16b7a05eb8eced85e8c4670767bdec5"
     );
     assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+}
+
+#[test]
+fn an_unusable_rate_is_the_default() {
+    for raw in [
+        None,
+        Some(""),
+        Some("0"),
+        Some("-1"),
+        Some("6001"),
+        Some("fast"),
+    ] {
+        assert_eq!(api_keys::rate_from(raw), 120, "{raw:?}");
+    }
+    assert_eq!(api_keys::rate_from(Some(" 30 ")), 30);
 }
 
 #[test]

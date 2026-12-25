@@ -660,6 +660,73 @@ impl webhooks::Sender for Recorder {
     }
 }
 
+/// An address that takes its time.
+struct Slow;
+
+impl webhooks::Sender for Slow {
+    fn send<'a>(
+        &'a self,
+        _url: &'a str,
+        _headers: Vec<(&'static str, String)>,
+        _body: String,
+    ) -> Pin<Box<dyn Future<Output = Result<u16, &'static str>> + Send + 'a>> {
+        Box::pin(async {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            Ok(200)
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_slow_address_holds_up_neither_the_pass_nor_its_neighbours() {
+    let Some(world) = world("IN", "service").await else {
+        return;
+    };
+    std::env::set_var("ADMIN_SECRETS_KEY", KEY);
+    let ctx = context(&world, world.owner).await;
+    let hooks = "/api/v2/workspace/webhooks";
+    for host in ["1.1.1.1", "8.8.8.8"] {
+        let url = format!("https://{host}/hook");
+        done(
+            &world,
+            "POST",
+            hooks,
+            json!({"url": url, "events": ["party.created"]}),
+        )
+        .await;
+    }
+    assert!(!webhooks::has_work(&world.registry, &ctx).await.unwrap());
+    // Eight events each: an address gets at most five of one batch.
+    for n in 0..8 {
+        world.party(&format!("Party {n}"), "CUSTOMER").await;
+    }
+    assert!(webhooks::has_work(&world.registry, &ctx).await.unwrap());
+    let courier = webhooks::Courier::new(world.registry.clone(), Arc::new(Slow));
+    let started = std::time::Instant::now();
+    assert!(courier.dispatch(&ctx));
+    assert!(
+        !courier.dispatch(&ctx),
+        "one batch of a workspace at a time"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "the pass goes on"
+    );
+    courier.drain(std::time::Duration::from_secs(10)).await;
+    let sent = world
+        .sql(
+            "SELECT endpoint_id, count(*) AS n FROM webhook_deliveries \
+              WHERE state = 'DELIVERED' GROUP BY 1",
+        )
+        .await;
+    assert_eq!(sent.len(), 2);
+    assert!(sent.iter().all(|row| row["n"] == 5), "{sent:?}");
+    assert!(courier.dispatch(&ctx), "and the rest next time");
+    courier.drain(std::time::Duration::from_secs(10)).await;
+    assert!(!webhooks::has_work(&world.registry, &ctx).await.unwrap());
+    world.finish().await;
+}
+
 #[tokio::test]
 async fn webhooks_are_queued_signed_retried_and_given_up() {
     let Some(world) = world("IN", "service").await else {

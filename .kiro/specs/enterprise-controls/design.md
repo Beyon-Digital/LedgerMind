@@ -73,7 +73,9 @@ keys until somebody opens it. A key may run an operation only if
 `act_gate::excluded_reason`, not a decision or approval, and with a capability
 named in the authority table. The floor is checked again in
 `authority::authorize`. Reads need `ledger:read`, which a key has when it holds a
-reading capability; it can then read what any member can.
+reading capability; it can then read what any member can. Each key has
+`API_KEY_RATE_PER_MIN` requests a minute (120); past it the answer is 429
+`RATE_LIMITED` with `Retry-After` and `retry_after_seconds`.
 
 ## Webhooks
 
@@ -92,6 +94,11 @@ tables. The body is made from the receipt when it is sent:
 delivery is at least once. Waits after a failure: 1 min, 5 min, 30 min, 2 h, 6 h,
 12 h, 24 h. Any 2xx counts as received; redirects are not followed.
 
+Sending happens beside the pass (`webhooks::Courier`): one batch of a workspace
+at a time, eight workspaces at once, 20 events a batch and at most five of them
+to one address, 10 seconds an attempt. A workspace that finds every place taken
+waits for a later pass, which starts at another workspace.
+
 The secret is sealed with the workspace's data key (`ai_records::keys`), so it
 follows the master key's rotation. With no usable master key an address cannot be
 added.
@@ -100,8 +107,7 @@ added.
 
 - The duty report says what access allows. An approval rule that stops people approving their own request may still prevent it.
 - A key that can read can read what any member can; there is no per-area read limit.
-- Keys have no rate limit of their own.
-- A slow address can hold the worker's pass for that workspace for up to 10 seconds.
+- A key's rate is counted by each server process, so with three API processes a key can reach three times the rate.
 - Some lists outside this feature still show "Data entry" for somebody with a custom role.
 
 ## Properties
@@ -115,3 +121,4 @@ added.
 7. A ZIP lists back every file with its bytes, and a CSV parses back to the same values. (3.2)
 8. A signature verifies for its own time, body and secret only. (5.3)
 9. Waits never shrink, and the eighth failure is the last. (5.4)
+10. A key never gets more than its rate in any minute, and the wait it is told is enough. (4.7)

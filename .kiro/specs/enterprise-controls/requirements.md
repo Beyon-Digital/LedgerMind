@@ -39,6 +39,7 @@ one workspace and is run by its owner.
 4. IF an operation names no capability, THEN a key SHALL be refused it.
 5. A key SHALL work only for the commands and reads of `/api/v2/finance`, in its own workspace, and SHALL stop working when it expires or is revoked.
 6. The owner SHALL see when each key was last used.
+7. WHEN a key asks more often than its rate, the system SHALL refuse it, say so, and tell it how long to wait.
 
 ## 5. Webhooks
 
@@ -48,3 +49,4 @@ one workspace and is run by its owner.
 4. WHEN a delivery fails, the system SHALL try again with growing waits, eight times in all, and then keep it as undelivered for the owner to see and send again.
 5. Every attempt SHALL be kept with its time, answer and error for 30 days.
 6. An owner SHALL be able to pause, resume, change, test and remove an address.
+7. A slow address SHALL NOT delay the worker, another workspace, or more than its share of its own workspace's events.

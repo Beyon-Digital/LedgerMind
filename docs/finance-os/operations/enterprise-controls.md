@@ -60,7 +60,8 @@ a row ends as `failed`; the log line is `an export step failed`.
 - Works for `/api/v2/finance/commands/*` and `/api/v2/finance/reads/*` only.
 - Never: `organization:manage`, `entity:manage`, `policy:manage`, `bill:approve`, `payment:approve`, `payment:release`. Whatever a key holds, it cannot release a payment, mark a return filed, decide an approval or do anything an AI call is never allowed to (`person_required`), nor run an operation that names no capability (`not_open_to_api_keys`).
 - A key with `party:write` can change a vendor's bank details, as a person with it can.
-- With a reading capability, a key reads what any member can. There is no narrower limit and no rate limit per key.
+- With a reading capability, a key reads what any member can. There is no narrower limit.
+- `API_KEY_RATE_PER_MIN` (1 to 6000, default 120) requests a minute for each key, counted by each API process. Past it: 429 `RATE_LIMITED`, with `Retry-After` and `error.retry_after_seconds`. A refused request does not count.
 - The audit log shows a key as `SERVICE_PRINCIPAL` with the key's id.
 
 ## Webhooks
@@ -79,6 +80,10 @@ To check a request: take `t` and `v1` from `LedgerMind-Signature`, compute
 HMAC-SHA256 of `<t>.<raw body>` with the secret, compare in constant time, and
 refuse an old `t`. `LedgerMind-Delivery` is the event's id, the same on every
 attempt: ignore one you have seen. Answer any 2xx within 10 seconds.
+
+The worker sends beside its pass: at most five events to one address and 20 for a
+workspace at a time, for eight workspaces at once. A slow address delays only its
+own events.
 
 After a failure the waits are 1 min, 5 min, 30 min, 2 h, 6 h, 12 h and 24 h; the
 eighth failure ends it. Removing an address erases its secret. The log is kept 30
