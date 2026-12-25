@@ -257,6 +257,10 @@ API client and UI type checks and regression suites before the native matrix.
 PR builds upload seven installers and source/checksum manifests as run
 artifacts. They do not publish a release or receive signing credentials.
 
+A manual run can be narrowed to the Rust alone, on one Linux machine and without
+installers: `scope=shell`
+([how, and what it leaves out](../../docs/deployment/desktop-release.md#checking-the-rust-without-building-seven-installers)).
+
 PR caches use an explicit PR-number key and GitHub's isolated merge-ref scope;
 main and other PRs cannot restore them. Preparation rechecks PostgreSQL/OCR
 hashes and rebuilds the runtime before saving a runtime snapshot, so a later

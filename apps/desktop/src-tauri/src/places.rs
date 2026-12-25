@@ -111,7 +111,8 @@ impl Place {
         self.server.is_none()
             && self.setup.is_none()
             && !folder.join("pg").join("data").exists()
-            // A restore that was cut off: the books are there, set aside.
+            // A restore that was cut off: the books can be there, set aside.
+            // `asks_again` looks once more when that is settled.
             && !folder.join(crate::books::JOURNAL).exists()
     }
 }
@@ -423,6 +424,18 @@ pub fn rename(root: &Path, id: &str, name: &str) -> Result<(), String> {
     })
 }
 
+/// Forget what a workspace's books started with, before they are removed. If the
+/// app is quit before the list is changed, the next start then asks, and does
+/// not open new books in the old ones' name.
+pub fn clear_setup(root: &Path, id: &str) -> Result<(), String> {
+    edit(root, |places| {
+        if let Some(place) = places.places.iter_mut().find(|place| place.id == id) {
+            place.setup = None;
+        }
+        Ok(())
+    })
+}
+
 pub fn forget(root: &Path, id: &str) -> Result<(), String> {
     edit(root, |places| {
         places.forget(id);
@@ -604,6 +617,20 @@ fn not_busy(app: &AppHandle) -> Result<(), String> {
 /// Open or focus the workspaces window.
 pub fn show(app: &AppHandle) {
     show_at(app, "");
+}
+
+/// An undone restore can leave a new workspace with no books: ask what they
+/// start with, as on the first start, rather than open made-up ones.
+pub fn asks_again(app: &AppHandle, place: &Place) -> bool {
+    let started = app.state::<Started>();
+    if !place.needs_setup(&started.root) {
+        return false;
+    }
+    started.asks_setup.store(true, Ordering::SeqCst);
+    show(app);
+    let closing = app.clone();
+    let _ = app.run_on_main_thread(move || crate::splash::close(&closing));
+    true
 }
 
 /// `part` is a fragment the page knows, or nothing.
@@ -877,6 +904,14 @@ mod tests {
         places.forget("local-1");
         assert_eq!(places.current, FIRST);
         assert_eq!(places.places.len(), 1);
+
+        // Quit in the middle of a removal: its name alone must not open books.
+        places.add_local(&root, "Side", setup("AU")).unwrap();
+        places.save(&root).unwrap();
+        clear_setup(&root, "local-1").unwrap();
+        places = Places::load(&root);
+        assert!(places.current().needs_setup(&root));
+        places.forget("local-1");
 
         // The first one starts again from nothing; a server is not touched.
         places.add_server("app.example.com").unwrap();

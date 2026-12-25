@@ -45,7 +45,7 @@ const OPS: Record<string, (r: Request) => Promise<unknown>> = {
     }),
   putInPlace: (r) => swap(text(r, "dataDir"), INCOMING),
   putBack: (r) => swap(text(r, "dataDir"), EARLIER),
-  recover: (r) => recover(text(r, "dataDir")),
+  recover: (r) => recover(text(r, "dataDir"), true),
   forgetEarlier: (r) => forgetEarlier(text(r, "dataDir")),
   export: (r) =>
     exportBooks({
@@ -61,6 +61,8 @@ const OPS: Record<string, (r: Request) => Promise<unknown>> = {
 const FINISHES = new Set(["putInPlace", "putBack", "recover", "forgetEarlier", "remove"]);
 
 let busy: string | null = null;
+/** Nobody is left to answer; the undoing ends the process. */
+let gone = false;
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
 lines.on("line", (line) => {
   if (busy) return;
@@ -77,10 +79,11 @@ lines.on("line", (line) => {
         error: error instanceof Error ? error.message : String(error),
       });
     }
-    process.exit(0);
+    if (!gone) process.exit(0);
   })();
 });
 lines.on("close", () => {
   if (!busy || FINISHES.has(busy)) return;
+  gone = true;
   void giveUp().finally(() => process.exit(1));
 });

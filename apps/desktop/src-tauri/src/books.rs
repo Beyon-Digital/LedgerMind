@@ -114,7 +114,7 @@ fn tool(app: &AppHandle, request: &Value) -> Result<Value, String> {
 
 fn result(answer: Option<Value>) -> Result<Value, String> {
     let Some(answer) = answer else {
-        return Err("The work stopped before it was finished. Nothing was changed.".to_string());
+        return Err("The work stopped before it was finished.".to_string());
     };
     if answer["ok"] == Value::Bool(true) {
         Ok(answer["result"].clone())
@@ -201,12 +201,17 @@ fn is_open(app: &AppHandle, id: &str) -> bool {
 /// Close the open workspace's window and runtime. The workspaces window stays,
 /// so the app does not quit.
 fn close(app: &AppHandle) {
-    for label in ["main", crate::agent::WINDOW] {
-        if let Some(window) = app.get_webview_window(label) {
-            let _ = window.destroy();
+    let shut = || {
+        for label in ["main", crate::agent::WINDOW] {
+            if let Some(window) = app.get_webview_window(label) {
+                let _ = window.destroy();
+            }
         }
-    }
+    };
+    shut();
     runtime::stop(app);
+    // One that was still being made the first time.
+    shut();
 }
 
 /// Do the last, short step of a change to a workspace's books. When they are the
@@ -239,11 +244,13 @@ fn change(
         &root,
         &match done {
             Ok(()) => notice.clone(),
-            // A removal that stopped may have deleted some of it.
+            // A removal that stopped may have deleted some of it, and a swap that
+            // did is settled by the next start.
             Err(error) => json!({
                 "kind": "failed",
                 "error": error,
-                "kept": request["op"] != "remove",
+                "kept": request["op"] != "remove"
+                    && !places::directory(&root, id).join(JOURNAL).exists(),
             }),
         },
     );
@@ -451,6 +458,11 @@ pub async fn books_remove(
             return Err("Type the workspace’s name as it is written.".to_string());
         }
         let _hold = hold(&app)?;
+        // Only matters if the app is quit before the list is changed. A full
+        // disk must not stop somebody from making room.
+        if let Err(error) = places::clear_setup(&app.state::<Started>().root, &id) {
+            eprintln!("{error}");
+        }
         change(
             &app,
             &id,

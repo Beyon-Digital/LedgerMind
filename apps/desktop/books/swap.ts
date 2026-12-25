@@ -39,7 +39,9 @@ async function note(dataDir: string, journal: Journal): Promise<void> {
 
 async function finish(dataDir: string, from: string): Promise<void> {
   const leaving = join(dataDir, LEAVING);
-  await rm(join(dataDir, from), { recursive: true, force: true });
+  // The earlier books are replaced below, and only while the ones to keep in
+  // their stead still wait: after a stop later than that they are already them.
+  if (from !== EARLIER) await rm(join(dataDir, from), { recursive: true, force: true });
   if (await exists(leaving)) {
     await rm(join(dataDir, EARLIER), { recursive: true, force: true });
     if ((await readdir(leaving)).length) await rename(leaving, join(dataDir, EARLIER));
@@ -62,14 +64,26 @@ async function putBack(dataDir: string, { from, had }: Journal): Promise<void> {
   await rm(join(dataDir, JOURNAL), { force: true });
 }
 
-/** After a stop in the middle of a swap. Does nothing when there was none. */
-export async function recover(dataDir: string): Promise<"nothing" | "put_back" | "finished"> {
+/** After a stop in the middle of a swap. Does nothing when there was none.
+ * `opening`: the books are about to be opened. The right ones are in place once
+ * the journal says so, and leftovers that cannot be deleted now must not keep
+ * the person out; the journal stays, so a later start tries again. Another swap
+ * must not begin before that is done: it would lose the books set aside. */
+export async function recover(
+  dataDir: string,
+  opening = false,
+): Promise<"nothing" | "put_back" | "finished" | "untidy"> {
   const raw = await readFile(join(dataDir, JOURNAL), "utf8").catch(() => null);
   if (raw === null) return "nothing";
   const journal = JSON.parse(raw) as Journal;
   if (journal.from !== INCOMING && journal.from !== EARLIER) throw new Error("Unknown journal.");
   if (journal.stage === "moved") {
-    await finish(dataDir, journal.from);
+    try {
+      await finish(dataDir, journal.from);
+    } catch (error) {
+      if (!opening) throw error;
+      return "untidy";
+    }
     return "finished";
   }
   await putBack(dataDir, journal);
@@ -112,7 +126,8 @@ export async function swap(
     throw error;
   }
   await before("tidy");
-  await finish(dataDir, from);
+  // The books are in place and the journal says so: the next start tidies.
+  await finish(dataDir, from).catch(() => undefined);
 }
 
 /** Delete the books kept from before the last restore. */
@@ -125,16 +140,25 @@ export async function forgetEarlier(dataDir: string): Promise<void> {
 const OWNED =
   /^(pg|media|backup-work|incoming-books|earlier-books|leaving-books|books-swap\.json(\.new)?|pg-credentials\.json|ai-records-key|pg-owner\.json|server\.json|cloud-session\.json(\.new)?|gmail-session\.json(\.new)?|mcp-access|mcp-secret|launch-secret|agent-work|agent-device[0-9a-zA-Z-]*\.json)$/;
 
-/** Take a workspace on this computer away, for good. */
+/** Take a workspace on this computer away, for good. Everything is moved out of
+ * its place first, the database before the rest: whatever stops the deleting,
+ * there are no half-deleted books here to open, and new ones begun meanwhile are
+ * not in its way. */
 export async function remove(dataDir: string, first: boolean): Promise<void> {
   if (await runningPort(dataDir)) throw new Error("Close the books first.");
+  const around = first ? dataDir : dirname(dataDir);
+  if (!first && (basename(around) !== "workspaces" || !/^local-\d+$/.test(basename(dataDir))))
+    throw new Error("That is not a workspace folder.");
+  const leaving = join(around, `removing-${Date.now()}`);
   if (!first) {
-    if (basename(dirname(dataDir)) !== "workspaces" || !/^local-\d+$/.test(basename(dataDir)))
-      throw new Error("That is not a workspace folder.");
-    await rm(dataDir, { recursive: true, force: true });
-    return;
+    if (await exists(dataDir)) await rename(dataDir, leaving);
+  } else {
+    const names = (await readdir(dataDir).catch(() => [])).filter((name) => OWNED.test(name));
+    await mkdir(leaving, { recursive: true, mode: 0o700 });
+    for (const name of names.sort((a, b) => Number(b === "pg") - Number(a === "pg")))
+      await rename(join(dataDir, name), join(leaving, name));
   }
-  // The database first: if this stops halfway, what is left has no books in it.
-  for (const name of await readdir(dataDir).catch(() => []))
-    if (OWNED.test(name)) await rm(join(dataDir, name), { recursive: true, force: true });
+  // And what an earlier removal could not delete.
+  for (const name of await readdir(around).catch(() => []))
+    if (/^removing-\d+$/.test(name)) await rm(join(around, name), { recursive: true, force: true });
 }
