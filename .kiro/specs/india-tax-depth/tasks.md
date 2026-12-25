@@ -273,3 +273,11 @@ Nothing in this entry has been compiled or run: Rust runs on GitHub CI only. The
 - **Migration** `m20261225_000442_payment_withholdings`.
 - **Tests**: Properties 17 and 18 and a worked advance in `india_tax_depth_cases.rs`; the offset plan's unit test.
 - **Open**: 10.5 (web).
+
+### 2026-12-25: slice 11, TCS on invoices, server part (11.1, 11.2, 11.4), written, awaiting CI
+
+- **Input** `tax_inputs.collection: {section}`, a person's input on an invoice only (`collection_on_invoices_only`). The preview gains `tax.collection` with the amount and `total_due`.
+- **Issue** works the amount out before the due schedule, so the schedule and the open item are the gross and the collection together; the receivables lane now reads its amount from the schedule row, which was always the gross before. The leg posts after the item exists. Voiding mirrors it through the same hook as a bill's.
+- **Not changed**: the customer's PDF and page (`documents_out`) print the invoice's own gross and say nothing of the collection. They are another session's files; until they show it, a customer sees less than the due schedule asks for.
+- **Tests**: Property 19 in `india_tax_depth_cases.rs`.
+- **Open**: 11.3 (web).

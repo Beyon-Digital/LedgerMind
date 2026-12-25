@@ -706,6 +706,21 @@ pub async fn issue_document(
 
     // 11. Post-issue artifacts: settlement schedule + fulfillment row +
     //     correction linkage. All same-transaction.
+    //     An invoice that collects income tax is owed with it.
+    let collected = withholding::assess_collection(
+        tx,
+        &entity_id,
+        &header,
+        calc.net_total,
+        calc.gross_total,
+        &spec.accounting_date,
+        true,
+    )
+    .await?;
+    let due = calc.gross_total
+        + collected
+            .as_ref()
+            .map_or(Decimal::ZERO, |c| c.determination.amount);
     if header.kind.posts() {
         let (due_date, early_pct, early_before) = resolve_terms(tx, &header, &issue_date).await?;
         rows::insert_schedule(
@@ -714,7 +729,7 @@ pub async fn issue_document(
             &header.header_id,
             1,
             &due_date,
-            &calc.gross_total,
+            &due,
             early_pct.as_ref(),
             early_before.as_ref(),
         )
@@ -759,6 +774,9 @@ pub async fn issue_document(
             spec,
         )
         .await?;
+        if let Some(collected) = &collected {
+            withholding::on_invoice_issued(tx, inv, &refreshed, collected).await?;
+        }
     }
 
     // 13. AP materialization — payable open item (BILL) / debit-note

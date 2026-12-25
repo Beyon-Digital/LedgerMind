@@ -681,6 +681,9 @@ pub struct TaxInputsSpec {
     pub reverse_charge: Option<Option<ReverseChargeSpec>>,
     /// Income tax to withhold on a bill.
     pub withholding: Option<Option<WithholdingSpec>>,
+    /// The section income tax is collected from the customer under, on an
+    /// invoice (`india-tax-depth` requirement 10.1).
+    pub collection: Option<Option<String>>,
 }
 
 /// The income tax a bill withholds: under one section, or none with the reason
@@ -704,6 +707,7 @@ impl TaxInputsSpec {
         TaxInputsSpec {
             reverse_charge: Some(None),
             withholding: Some(None),
+            collection: Some(None),
         }
     }
 

@@ -2556,6 +2556,100 @@ pub async fn an_advances_tax_moves_to_the_bill(reg: &DbRegistry, t: &Tenant) {
 }
 
 // ---------------------------------------------------------------------------
+// TCS on invoices (slice 11)
+// ---------------------------------------------------------------------------
+
+/// Property 19: TCS raises what the customer owes, exactly. For any invoice
+/// that collects, the open item and the due schedule are the gross and the
+/// collection together, the leg balances and carries no `tax` object, the
+/// invoice's own gross is the calculator's, and voiding it leaves accounts
+/// receivable and TCS payable where they were.
+/// Validates: Requirements 10.1, 10.2.
+pub async fn p19_tcs_raises_what_the_customer_owes(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    enable_determining_india(reg, t).await;
+    enable_withholding(reg, t).await;
+    let c = base::cast(reg, t).await;
+    let c = &c;
+    check(
+        100,
+        (1i64..500_000_000, any::<bool>()),
+        |(price, has_pan)| async move {
+            let party = if has_pan { c.same_state } else { c.other_state };
+            let receivable = balance(reg, t, "1200").await;
+            let payable = balance(reg, t, "2160").await;
+            let mut line = base::tline(Some(c.service_18), None);
+            line.unit_price = format!("{}.{:04}0000", price / 10_000, price % 10_000);
+            let mut spec = base::tdraft(t, DocumentKind::Invoice, party, vec![line]);
+            spec.tax.inputs.collection = Some(Some("C1".into()));
+            let (invoice, version) = base::draft(reg, t, spec).await;
+            let (calc, view) = base::preview_of(reg, t, invoice).await;
+            base::issue(reg, t, invoice, version, None).await;
+            let money = |s: String| s.parse::<Decimal>().map_err(|e| format!("{s}: {e}"));
+            let gross = money(base::header_journal(reg, t, invoice, "gross_total").await)?;
+            if gross != calc.gross_total {
+                return Err(format!("the invoice's gross became {gross}"));
+            }
+            let rate = Decimal::from(if has_pan { 2 } else { 4 });
+            let collected = (gross * rate / Decimal::ONE_HUNDRED)
+                .round_dp_with_strategy(0, RoundingStrategy::MidpointAwayFromZero);
+            let row = withheld_row(reg, t, invoice).await;
+            let stated = |v: &Json| v.as_str().and_then(|v| v.parse::<Decimal>().ok());
+            if stated(&row["amount"]) != Some(collected)
+                || stated(&view.header["collection"]["amount"]) != Some(collected)
+                || row["direction"] != "COLLECT"
+            {
+                return Err(format!("collected {row}, expected {collected}"));
+            }
+            for sql in [
+                format!(
+                    "SELECT original_amount::text AS v FROM ar_open_items \
+                     WHERE origin_header_id = '{invoice}'"
+                ),
+                format!(
+                    "SELECT amount::text AS v FROM commercial_document_schedules \
+                     WHERE header_id = '{invoice}'"
+                ),
+            ] {
+                let owed = money(scalar(reg, &t.schema, &sql).await)?;
+                if owed != gross + collected {
+                    return Err(format!("{owed} is due, expected {gross} and {collected}"));
+                }
+            }
+            if let Some(journal) = row["journal_id"].as_str() {
+                let leg = base::journal_lines(reg, t, journal).await;
+                let debit: Decimal = leg.iter().map(|l| l.debit).sum();
+                let credit: Decimal = leg.iter().map(|l| l.credit).sum();
+                if debit != collected || credit != collected || leg.iter().any(|l| l.tax.is_some())
+                {
+                    return Err(format!("the leg is {debit} against {credit}"));
+                }
+            } else if !collected.is_zero() {
+                return Err("nothing was posted".to_string());
+            }
+            base::void(reg, t, invoice).await;
+            if balance(reg, t, "1200").await != receivable
+                || balance(reg, t, "2160").await != payable
+            {
+                return Err("the void left something behind".to_string());
+            }
+            Ok(())
+        },
+    );
+    let mut bill = base::tdraft(
+        t,
+        DocumentKind::Bill,
+        c.same_state,
+        vec![base::tline(Some(c.service_18), None)],
+    );
+    bill.tax.inputs.collection = Some(Some("C1".into()));
+    assert_eq!(
+        base::draft_refusal(reg, t, bill).await,
+        "collection_on_invoices_only"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Tenant isolation, one table for the whole spec
 // ---------------------------------------------------------------------------
 

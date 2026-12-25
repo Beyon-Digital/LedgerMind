@@ -305,6 +305,12 @@ fn tax_inputs_payload(inputs: &TaxInputsSpec) -> serde_json::Value {
             None => serde_json::Value::Null,
         };
     }
+    if let Some(stated) = &inputs.collection {
+        out["collection"] = match stated {
+            Some(section) => serde_json::json!({ "section": section }),
+            None => serde_json::Value::Null,
+        };
+    }
     out
 }
 

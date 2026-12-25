@@ -46,6 +46,14 @@ use super::types::*;
 /// The most earlier or unassessed documents a preview names.
 const LISTED_MAX: i64 = 50;
 
+/// Whether an invoice's section collects, and any other event's deducts.
+fn direction_of(event: Event) -> Direction {
+    match event {
+        Event::Invoice => Direction::Collect,
+        Event::Bill | Event::VendorPayment | Event::CustomerReceipt => Direction::Deduct,
+    }
+}
+
 /// Whether a draft of this kind may say anything about withholding.
 fn withholds(kind: DocumentKind) -> bool {
     kind == DocumentKind::Bill
@@ -60,6 +68,15 @@ pub async fn check_draft(
     kind: DocumentKind,
     tax: &HeaderTax,
 ) -> Result<(), DocumentError> {
+    if let Some(section) = &tax.collection {
+        if kind != DocumentKind::Invoice {
+            return Err(DocumentError::forbidden("collection_on_invoices_only"));
+        }
+        let registration = party::registration(tx, entity_id)
+            .await?
+            .ok_or_else(|| DocumentError::forbidden("withholding_not_enabled"))?;
+        section_for(&registration, section, Event::Invoice, &tax.tax_date().0)?;
+    }
     let Some(stated) = &tax.withholding else {
         return Ok(());
     };
@@ -82,7 +99,7 @@ fn section_for<'r>(
     date: &str,
 ) -> Result<&'r Section, DocumentError> {
     find(&registration.pack, name, date)
-        .filter(|s| s.direction == Direction::Deduct && s.events.contains(&event))
+        .filter(|s| s.direction == direction_of(event) && s.events.contains(&event))
         .ok_or_else(|| {
             DocumentError::forbidden(format!("withholding_section_not_in_force:{name}:{date}"))
         })
@@ -156,9 +173,13 @@ pub(crate) async fn assess_base(
         .ok_or_else(|| DocumentError::dependency("withholding_account_missing"))?;
     let (year, from, to) = financial_year(subject.date.naive());
     let mut so_far = year_to_date(tx, entity_id, subject.party_id, section, &from, &to).await?;
-    let advances = live_advances(tx, entity_id, subject.party_id, section, subject.lock)
-        .await
-        .map_err(from_settlement)?;
+    let advances = if subject.event == Event::Invoice {
+        Vec::new()
+    } else {
+        live_advances(tx, entity_id, subject.party_id, section, subject.lock)
+            .await
+            .map_err(from_settlement)?
+    };
     let advanced: Decimal = advances
         .iter()
         .filter(|a| a.accounting_date >= from && a.accounting_date <= to)
@@ -604,6 +625,165 @@ async fn insert_row(
     .await
     .map_err(DocumentError::storage)?;
     Ok(withholding_id)
+}
+
+/// Work out the income tax an invoice collects with these totals on `date`, or
+/// `None` when it names no section (requirement 10.1).
+pub(crate) async fn assess_collection(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    header: &DocumentHeader,
+    net_total: Decimal,
+    gross_total: Decimal,
+    date: &AccountingDate,
+    lock: bool,
+) -> Result<Option<Assessment>, DocumentError> {
+    let Some(section) = HeaderTax::from_detail(&header.detail).collection else {
+        return Ok(None);
+    };
+    if header.kind != DocumentKind::Invoice {
+        return Ok(None);
+    }
+    let party_id = header
+        .party_id
+        .ok_or_else(|| DocumentError::forbidden("withholding_needs_a_party"))?;
+    if lock {
+        lock_party(tx, entity_id, &party_id).await?;
+    }
+    let registration = party::registration(tx, entity_id)
+        .await?
+        .ok_or_else(|| DocumentError::forbidden("withholding_not_enabled"))?;
+    let on = date.to_db_string();
+    section_for(&registration, &section, Event::Invoice, &on)?;
+    let base = base_of(&registration, &section, &on, net_total, gross_total)
+        .ok_or_else(|| DocumentError::dependency("withholding_section_missing"))?;
+    assess_base(
+        tx,
+        entity_id,
+        &Subject {
+            party_id: &party_id,
+            section: &section,
+            event: Event::Invoice,
+            currency: &header.currency,
+            date,
+            catch_up_base: Decimal::ZERO,
+            lock: false,
+        },
+        base,
+    )
+    .await
+    .map(Some)
+}
+
+/// Post what an invoice that has just issued collects: `DR` accounts
+/// receivable, `CR` the section's payable, with no `tax` object. Its open item
+/// and due schedule already hold the invoice and the collection together
+/// (requirement 10.2).
+pub(crate) async fn on_invoice_issued(
+    tx: &DatabaseTransaction,
+    inv: &Invocation,
+    header: &DocumentHeader,
+    assessed: &Assessment,
+) -> Result<(), DocumentError> {
+    let d = &assessed.determination;
+    let date = header
+        .accounting_date
+        .ok_or_else(|| DocumentError::dependency("withholding_date_missing"))?;
+    let party_id = header
+        .party_id
+        .ok_or_else(|| DocumentError::forbidden("withholding_needs_a_party"))?;
+    let journal_id = if d.amount.is_zero() {
+        None
+    } else {
+        let book_id = header
+            .book_id
+            .ok_or_else(|| DocumentError::dependency("withholding_book_missing"))?;
+        let control = posting::control_account_number(
+            tx,
+            &book_id,
+            DocumentSide::Receivable,
+            &header.currency,
+        )
+        .await?;
+        let (journal_id, _) = posting::commit_journal(
+            tx,
+            inv,
+            book_id,
+            &date,
+            &format!(
+                "TCS {} on {}",
+                d.section,
+                header.document_number.clone().unwrap_or_default()
+            ),
+            vec![
+                posting::journal_line(&control, &d.amount, &Decimal::ZERO),
+                posting::journal_line(&assessed.account_number, &Decimal::ZERO, &d.amount),
+            ],
+            "collection",
+        )
+        .await?;
+        Some(journal_id)
+    };
+    insert_row(
+        tx,
+        inv,
+        header,
+        &party_id,
+        assessed,
+        Direction::Collect,
+        &date,
+        journal_id,
+        None,
+    )
+    .await?;
+    Ok(())
+}
+
+/// What issuing the invoice draft on its tax date would collect, and what the
+/// customer would owe. `null` when it names no section.
+pub async fn preview_collection(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    header: &DocumentHeader,
+    net_total: Decimal,
+    gross_total: Decimal,
+) -> Result<Value, DocumentError> {
+    let tax = HeaderTax::from_detail(&header.detail);
+    let Some(section) = &tax.collection else {
+        return Ok(Value::Null);
+    };
+    let date = AccountingDate::parse(&tax.tax_date().0)
+        .map_err(|_| DocumentError::dependency("tax_date_decode"))?;
+    let assessed = match assess_collection(
+        tx,
+        entity_id,
+        header,
+        net_total,
+        gross_total,
+        &date,
+        false,
+    )
+    .await
+    {
+        Ok(Some(assessed)) => assessed,
+        Ok(None) => return Ok(Value::Null),
+        Err(e) if e.code() == crate::finance::context::error::FORBIDDEN => {
+            return Ok(json!({ "section": section, "problem": e.reason() }))
+        }
+        Err(e) => return Err(e),
+    };
+    let d = &assessed.determination;
+    Ok(json!({
+        "section": d.section,
+        "rate": d.rate,
+        "rate_source": d.rate_source,
+        "has_pan": d.has_pan,
+        "base": format_money(&d.base),
+        "amount": format_money(&d.amount),
+        "total_due": format_money(&(gross_total + d.amount)),
+        "below_threshold": d.below_threshold,
+        "approximate": assessed.registration.pack.approximate,
+    }))
 }
 
 /// Undo the withholding of a document being voided (requirement 8.5): the

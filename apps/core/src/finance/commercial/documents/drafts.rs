@@ -501,6 +501,9 @@ pub async fn preview_with_tax(
     }
     view.header["withholding"] =
         withholding::preview(tx, &entity_id, &header, calc.net_total, calc.gross_total).await?;
+    view.header["collection"] =
+        withholding::preview_collection(tx, &entity_id, &header, calc.net_total, calc.gross_total)
+            .await?;
     Ok((calc, view))
 }
 

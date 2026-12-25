@@ -180,6 +180,11 @@ fn tax_inputs_say_set_remove_or_nothing_and_refuse_an_unknown_key() {
         }))
     );
 
+    assert_eq!(
+        inputs(json!({"tax_inputs": {"collection": {"section": "C1"}}})).collection,
+        Some(Some("C1".to_string()))
+    );
+
     for bad in [
         json!([]),
         json!("yes"),
@@ -192,6 +197,8 @@ fn tax_inputs_say_set_remove_or_nothing_and_refuse_an_unknown_key() {
         json!({"withholding": {"section": "S1", "none_reason": "both"}}),
         json!({"withholding": {"section": "S1", "catch_up_base": 100}}),
         json!({"withholding": {}}),
+        json!({"collection": "C1"}),
+        json!({"collection": {"section": "C1", "rate": "0"}}),
     ] {
         let (_, field) = refused(decode(json!({"tax_inputs": bad})));
         assert_eq!(field.as_deref(), Some("tax_inputs"));

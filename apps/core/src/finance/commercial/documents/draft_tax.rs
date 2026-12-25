@@ -197,6 +197,8 @@ pub struct HeaderTax {
     /// Whether the recipient pays the tax, when a person said so.
     pub reverse_charge: Option<StoredReverseCharge>,
     pub withholding: Option<StoredWithholding>,
+    /// The section an invoice collects income tax under. A person's input.
+    pub collection: Option<String>,
 }
 
 impl HeaderTax {
@@ -229,6 +231,9 @@ impl HeaderTax {
             withholding: tax
                 .and_then(|t| t.get("withholding"))
                 .and_then(StoredWithholding::from_json),
+            collection: tax
+                .and_then(|t| t.get("collection"))
+                .and_then(|c| text(Some(c), "section")),
         }
     }
 
@@ -273,6 +278,9 @@ impl HeaderTax {
         }
         if let Some(stated) = &self.withholding {
             map.insert("withholding".into(), stated.to_json());
+        }
+        if let Some(section) = &self.collection {
+            map.insert("collection".into(), json!({ "section": section }));
         }
         Value::Object(map)
     }
@@ -350,6 +358,10 @@ impl HeaderTax {
                 .as_ref()
                 .map(|s| StoredWithholding::stated(s, principal_kind))
                 .transpose()?;
+        }
+        if let Some(stated) = &intent.inputs.collection {
+            ensure_stated_by_person("collection", principal_kind)?;
+            next.collection = stated.clone();
         }
         Ok(next)
     }
@@ -928,6 +940,9 @@ pub fn record_audit(doc: &TaxDoc<'_>, lines: &[(i32, &LineSettlement)], principa
         let mut entry = stated.to_json();
         entry["header"] = json!("withholding");
         entries.push(entry);
+    }
+    if let Some(section) = &doc.tax.collection {
+        entries.push(json!({ "header": "collection", "section": section }));
     }
     if !entries.is_empty() {
         uow::record_audit_note(

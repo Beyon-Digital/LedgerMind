@@ -456,9 +456,11 @@ pub async fn cancel_replace(
         tax: HeaderTaxIntent::default(),
     };
     // The replacement issues in this one command, on the accounting date, and
-    // withholds under the section the original named.
+    // withholds or collects under the section the original named.
+    let original_tax = HeaderTax::from_detail(&original_pre.detail);
     let header_tax = HeaderTax {
-        withholding: HeaderTax::from_detail(&original_pre.detail).withholding,
+        withholding: original_tax.withholding,
+        collection: original_tax.collection,
         ..HeaderTax::on(&spec.accounting_date)
     };
     rows::insert_header_draft(

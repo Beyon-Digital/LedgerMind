@@ -174,7 +174,8 @@ async fn materialize_invoice(
         book_id,
         document_number,
         currency: header.currency.clone(),
-        original_amount: header.gross_total,
+        // The invoice, with any income tax collected on it.
+        original_amount: schedule.amount,
         posted_date,
         due_date: schedule.due_date,
         early_discount_percent: schedule.early_discount_percent,
@@ -190,7 +191,7 @@ async fn materialize_invoice(
         promised_date: None,
         promise_note: None,
         allocated_total: rust_decimal::Decimal::ZERO,
-        open_amount: header.gross_total,
+        open_amount: schedule.amount,
         event_seq: 1, // seq 1 is the MATERIALIZED event
         settled_at: None,
         closed_at: None,

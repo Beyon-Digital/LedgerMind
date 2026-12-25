@@ -1595,7 +1595,8 @@ fn closed_object(v: &Value, field: &str, known: &[&str]) -> Result<(), ApiErr> {
 }
 
 /// A draft's optional `tax_inputs`: `reverse_charge` (`{value, reason}`) and
-/// `withholding` (`{section, catch_up_base}`, or `{none_reason}`).
+/// `withholding` (`{section, catch_up_base}`, or `{none_reason}`) and
+/// `collection` (`{section}`).
 /// An absent key keeps what is stored, `null` removes it, and `tax_inputs:
 /// null` removes them all.
 fn decode_tax_inputs(
@@ -1610,7 +1611,11 @@ fn decode_tax_inputs(
     if inputs.is_null() {
         return Ok(TaxInputsSpec::cleared());
     }
-    closed_object(inputs, "tax_inputs", &["reverse_charge", "withholding"])?;
+    closed_object(
+        inputs,
+        "tax_inputs",
+        &["reverse_charge", "withholding", "collection"],
+    )?;
     let reverse_charge = inputs
         .get("reverse_charge")
         .map(|stated| {
@@ -1645,9 +1650,21 @@ fn decode_tax_inputs(
         })
         .transpose()
         .map_err(|e| e.field("tax_inputs"))?;
+    let collection = inputs
+        .get("collection")
+        .map(|stated| {
+            if stated.is_null() {
+                return Ok(None);
+            }
+            closed_object(stated, "collection", &["section"])?;
+            Ok::<_, ApiErr>(Some(string_field(stated, "section")?))
+        })
+        .transpose()
+        .map_err(|e| e.field("tax_inputs"))?;
     Ok(TaxInputsSpec {
         reverse_charge,
         withholding,
+        collection,
     })
 }
 
