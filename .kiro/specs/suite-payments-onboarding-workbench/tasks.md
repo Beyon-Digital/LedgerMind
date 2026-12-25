@@ -6,6 +6,8 @@ Order: spec, then sixteen slices, each its own branch off `main`, merged in orde
 
 ## Stream 4: payments
 
+> 25 December 2026: slices S1, S2 and S3 (tasks 1 to 3) are superseded by [payment-runs](../payment-runs/design.md), which records what changed and why. Tasks 4 onwards are unaffected.
+
 - [ ] 1. S1, bank file formats (1.10, 1.11)
   - [ ] 1.1 `finance/settlements/files/format.rs`: parse `PAYMENT_FILE` row payloads into `FileFormat`; closed column vocabulary; mode thresholds and limits; length limits and transliteration.
   - [ ] 1.2 `pain001.rs` (`pain.001.001.03`, `MsgId` and `CreDtTm` as inputs never from the clock, `CtrlSum`, `NbOfTxs`, escaping writer with no `ocr`-feature dependency) and `delimited.rs` (formula-guarded CSV); lines sorted by `line_id`; `WRITER_VERSION` constant.

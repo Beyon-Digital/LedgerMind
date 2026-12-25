@@ -13,6 +13,7 @@ const NS_ACCOUNT: &str = "ledgermind/finance/banking/account/v1";
 const NS_IMPORT: &str = "ledgermind/finance/banking/import/v1";
 const NS_STAGED_ROW: &str = "ledgermind/finance/banking/staged-row/v1";
 const NS_BANK_LINE: &str = "ledgermind/finance/banking/line/v1";
+const NS_RULE: &str = "ledgermind/finance/banking/rule/v1";
 const NS_ROW_KEY: &str = "ledgermind/finance/banking/row-key/v1";
 const NS_FINGERPRINT: &str = "ledgermind/finance/banking/fingerprint/v1";
 
@@ -40,6 +41,12 @@ pub fn sha256_bytes_hex(data: &[u8]) -> String {
 /// command resolve to the same row id.
 pub fn bank_account_id(entity_id: &Uuid, account_key: &str) -> Uuid {
     derive_uuid(NS_ACCOUNT, &format!("{entity_id}:{account_key}"))
+}
+
+/// Bank-rule identity — the command that created it, so a replay of the
+/// create resolves to the same rule.
+pub fn bank_rule_id(created_command_id: &Uuid) -> Uuid {
+    derive_uuid(NS_RULE, &created_command_id.to_string())
 }
 
 /// Import identity — `entity:account:source_sha256`. A re-stage of the

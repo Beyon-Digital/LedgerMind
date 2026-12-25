@@ -36,7 +36,7 @@ const KEYS: &[&str] = &[
     "connector",
     "ledger_account_id",
 ];
-const CONNECTORS: &[&str] = &["CSV", "OFX", "QFX", "MANUAL"];
+const CONNECTORS: &[&str] = &["CSV", "OFX", "QFX", "MT940", "CAMT053", "MANUAL"];
 const SOURCE_KIND: &str = "LEDGER_ACCOUNT";
 
 pub struct BankOpenAccountTool;
@@ -80,7 +80,7 @@ impl ReachTool for BankOpenAccountTool {
                 "institution": {"type": "string", "maxLength": MAX_NAME},
                 "currency": {"type": "string", "description": "3-letter code, e.g. INR."},
                 "last_four": {"type": "string", "pattern": "^[0-9]{4}$", "description": "The last four digits of the account number. Never the full number."},
-                "connector": {"type": "string", "enum": CONNECTORS, "description": "The statement format: CSV (default), OFX, QFX or MANUAL."},
+                "connector": {"type": "string", "enum": CONNECTORS, "description": "The statement format: CSV (default), OFX, QFX, MT940, CAMT053 or MANUAL."},
                 "ledger_account_id": {"type": "string", "description": "The id of an active asset account in the chart (look it up with list_accounts)."}
             },
             "required": ["display_name", "currency", "last_four", "ledger_account_id"],
@@ -272,7 +272,9 @@ fn connector(o: &Map<String, Value>) -> Result<&'static str, ReachError> {
                 .find(|c| **c == upper)
                 .copied()
                 .ok_or_else(|| {
-                    ReachError::Invalid("connector must be CSV, OFX, QFX or MANUAL".into())
+                    ReachError::Invalid(
+                        "connector must be CSV, OFX, QFX, MT940, CAMT053 or MANUAL".into(),
+                    )
                 })
         }
         Some(_) => Err(ReachError::Invalid("connector must be text".into())),
@@ -324,6 +326,8 @@ fn spec_from(payload: &Value) -> Option<BankAccountSpec> {
         "CSV" => Connector::Csv,
         "OFX" => Connector::Ofx,
         "QFX" => Connector::Qfx,
+        "MT940" => Connector::Mt940,
+        "CAMT053" => Connector::Camt053,
         "MANUAL" => Connector::Manual,
         _ => return None,
     };
@@ -380,6 +384,16 @@ mod tests {
         assert_eq!(n["institution"], "HDFC Bank");
         assert_eq!(n["connector"], "OFX");
         assert_eq!(norm(n.clone()).unwrap(), n);
+        for (typed, kept, connector) in [
+            ("mt940", "MT940", Connector::Mt940),
+            (" camt053 ", "CAMT053", Connector::Camt053),
+        ] {
+            let mut args = base();
+            args["connector"] = json!(typed);
+            let n = norm(args).unwrap();
+            assert_eq!(n["connector"], kept);
+            assert_eq!(spec_from(&n).unwrap().connector, connector);
+        }
     }
 
     #[test]

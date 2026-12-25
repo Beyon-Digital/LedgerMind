@@ -143,6 +143,21 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
             ],
         ),
     ),
+    // The lines are categorised by their own `banking.line.categorize`
+    // commands, which declare the effects.
+    ("banking.rule.apply", p(&["bank:match"], false, &[])),
+    (
+        "banking.rule.archive",
+        p(&["bank:match"], false, &["BANK_RULE"]),
+    ),
+    (
+        "banking.rule.reorder",
+        p(&["bank:match"], false, &["BANK_RULE"]),
+    ),
+    (
+        "banking.rule.upsert",
+        p(&["bank:match"], false, &["BANK_RULE"]),
+    ),
     ("books.adjustment.post", p(&["journal:adjust"], false, &[])),
     ("books.batch.post", p(&["journal:post"], false, &[])),
     ("books.initialize", p(&["policy:manage"], false, &[])),

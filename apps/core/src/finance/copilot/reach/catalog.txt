@@ -39,6 +39,10 @@ banking.import.parse	EXCLUDE
 banking.import.process	NOT_FOR_MODEL
 banking.import.stage	ALWAYS
 banking.line.categorize	OFFER
+banking.rule.apply	ALWAYS
+banking.rule.archive	ALWAYS
+banking.rule.reorder	ALWAYS
+banking.rule.upsert	ALWAYS
 books.adjustment.post	ALWAYS
 books.batch.post	ALWAYS
 books.initialize	EXCLUDE
