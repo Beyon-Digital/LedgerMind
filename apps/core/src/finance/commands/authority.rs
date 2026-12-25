@@ -842,7 +842,16 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         "projects.recurring.repair",
         p(&["policy:manage"], false, &[]),
     ),
-    ("projects.recurring.scan", p(&["policy:manage"], false, &[])),
+    // A person needs `policy:manage`; the service lets the worker, which has
+    // only the drafting capabilities, in on its own channel.
+    (
+        "projects.recurring.scan",
+        p(
+            &["bill:draft", "invoice:draft", "policy:manage"],
+            false,
+            &[],
+        ),
+    ),
     (
         "projects.recurring.transition",
         p(&["policy:manage"], false, &[]),

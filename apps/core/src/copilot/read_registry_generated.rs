@@ -4206,6 +4206,8 @@ SELECT h.header_id::text AS header_id,
        (SELECT COALESCE(SUM(l.gross_amount), 0)::text
           FROM commercial_lines_v2 l WHERE l.header_id = h.header_id) AS lines_gross_total,
        h.memo, h.original_header_id::text AS original_header_id,
+       (SELECT o.template_id::text FROM proj_recur_occurrences o
+         WHERE o.draft_header_id = h.header_id LIMIT 1) AS recurring_template_id,
        h.row_version, h.created_at
 FROM commercial_headers_v2 h
 LEFT JOIN parties p ON p.party_id = h.party_id
@@ -5095,6 +5097,58 @@ ORDER BY j.code, j.project_id::text
 LIMIT $8
 "#,
         order: "code, project_id",
+    };
+    /// Recurring invoices and bills with the version in force now (the first one
+    /// when none has started yet).
+    pub const Q_LIST_RECURRING_TEMPLATES: ReadSql = ReadSql {
+        name: "list_recurring_templates",
+        sql: r#"
+SELECT t.template_id::text AS template_id, t.code, t.document_kind, t.generation_mode,
+       t.party_id::text AS party_id, p.display_name AS party_name, t.currency,
+       t.frequency, t.lifecycle, t.start_date::text AS start_date,
+       t.end_date::text AS end_date, t.cycles_total, t.renewal,
+       t.next_period_start::text AS next_period_start, t.generated_count,
+       t.row_version, t.created_at, v.version_no,
+       v.effective_from::text AS effective_from,
+       COALESCE(v.spec->>'kind', 'FIXED') AS amount_kind,
+       v.spec->>'amount' AS amount, v.spec->'lines' AS lines
+FROM proj_recur_templates t
+JOIN parties p ON p.party_id = t.party_id
+LEFT JOIN LATERAL (
+    SELECT x.version_no, x.effective_from, x.spec
+    FROM proj_recur_template_versions x
+    WHERE x.template_id = t.template_id
+    ORDER BY (x.effective_from <= CURRENT_DATE) DESC,
+             CASE WHEN x.effective_from <= CURRENT_DATE THEN x.effective_from END DESC,
+             x.effective_from
+    LIMIT 1) v ON TRUE
+WHERE t.entity_id = $1::uuid
+  AND ($2::text IS NULL OR t.document_kind = $2::text)
+  AND ($3::text IS NULL OR t.lifecycle = $3::text)
+  AND ($4::text IS NULL OR t.party_id IN (SELECT party_family($4::uuid)))
+  AND ($5::text IS NULL OR (t.created_at, t.template_id) < ($5::timestamptz, $6::uuid))
+ORDER BY t.created_at DESC, t.template_id DESC
+LIMIT $7
+"#,
+        order: "created_at DESC, template_id DESC",
+    };
+    pub const Q_LIST_RECURRING_OCCURRENCES: ReadSql = ReadSql {
+        name: "list_recurring_occurrences",
+        sql: r#"
+SELECT o.occurrence_id::text AS occurrence_id, o.occurrence_key, o.occurrence_index,
+       o.period_start::text AS period_start, o.period_end::text AS period_end,
+       o.state, o.template_version_no, o.expected_amount::text AS expected_amount,
+       o.currency, o.failure_reason, o.generated_at,
+       o.draft_header_id::text AS header_id, h.status AS document_status,
+       h.document_number, o.approval_id::text AS approval_id
+FROM proj_recur_occurrences o
+LEFT JOIN commercial_headers_v2 h ON h.header_id = o.draft_header_id
+WHERE o.entity_id = $1::uuid AND o.template_id = $2::uuid
+  AND ($3::text IS NULL OR o.occurrence_index < $3::int)
+ORDER BY o.occurrence_index DESC
+LIMIT $4
+"#,
+        order: "occurrence_index DESC",
     };
     pub const Q_SEARCH_ACCOUNTS: ReadSql = ReadSql {
         name: "search_accounts",
@@ -6447,6 +6501,49 @@ LIMIT 5
         params.push(DbValue::BigInt(Some(limit + 1)));
         let items = rows(tx, Q_LIST_PROJECTS.sql, Q_LIST_PROJECTS.order, params).await?;
         Ok(finish(items, limit, &["code", "project_id"]))
+    }
+    // projects.list_recurring_templates
+    pub(super) async fn read_projects_list_recurring_templates<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, DOC_READ)?;
+        let kind = one_of(r.q_string("kind")?, "kind", &["INVOICE", "BILL"])?;
+        let lifecycle = one_of(
+            r.q_string("lifecycle")?,
+            "lifecycle",
+            &["ACTIVE", "SUSPENDED", "CANCELLED", "COMPLETED"],
+        )?;
+        let party = uuid_text(r.q_uuid("party_id")?);
+        let limit = r.limit(50)?;
+        let after = decode_cursor(r.cursor()?, 2)?;
+        let mut params = vec![
+            s(r.entity().to_string()),
+            opt(kind),
+            opt(lifecycle),
+            opt(party),
+        ];
+        params.extend(cursor_values(&after, 2));
+        params.push(DbValue::BigInt(Some(limit + 1)));
+        let q = &Q_LIST_RECURRING_TEMPLATES;
+        let items = rows(tx, q.sql, q.order, params).await?;
+        Ok(finish(items, limit, &["created_at", "template_id"]))
+    }
+    // projects.list_recurring_occurrences
+    pub(super) async fn read_projects_list_recurring_occurrences<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, DOC_READ)?;
+        let template = r.q_uuid_req("template_id")?;
+        let limit = r.limit(50)?;
+        let after = decode_cursor(r.cursor()?, 1)?;
+        let mut params = vec![s(r.entity().to_string()), s(template.to_string())];
+        params.extend(cursor_values(&after, 1));
+        params.push(DbValue::BigInt(Some(limit + 1)));
+        let q = &Q_LIST_RECURRING_OCCURRENCES;
+        let items = rows(tx, q.sql, q.order, params).await?;
+        Ok(finish(items, limit, &["occurrence_index"]))
     }
     // core.search_accounts
     pub(super) async fn read_core_search_accounts<'c>(
@@ -10284,6 +10381,56 @@ pub static READS: &[ReadSpec] = &[
         ],
     },
     ReadSpec {
+        name: "projects.list_recurring_occurrences",
+        params: &[
+            ReadParam {
+                name: "template_id",
+                kind: "uuid",
+                required: true,
+            },
+            ReadParam {
+                name: "limit",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "cursor",
+                kind: "string",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
+        name: "projects.list_recurring_templates",
+        params: &[
+            ReadParam {
+                name: "kind",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "lifecycle",
+                kind: "string",
+                required: false,
+            },
+            ReadParam {
+                name: "party_id",
+                kind: "uuid",
+                required: false,
+            },
+            ReadParam {
+                name: "limit",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "cursor",
+                kind: "string",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
         name: "receivables.get_allocation",
         params: &[ReadParam {
             name: "allocation_id",
@@ -12411,6 +12558,8 @@ pub static TX_READS: &[&str] = &[
     "projects.get_wip_evaluation_at",
     "projects.get_wip_policy",
     "projects.list_projects",
+    "projects.list_recurring_occurrences",
+    "projects.list_recurring_templates",
     "receivables.get_allocation",
     "receivables.get_conversion_by_quote",
     "receivables.get_reversal_of",
@@ -13756,6 +13905,16 @@ pub fn in_tx<'c>(
         }),
         "projects.list_projects" => boxed(async move {
             suite_reads::read_projects_list_projects(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "projects.list_recurring_occurrences" => boxed(async move {
+            suite_reads::read_projects_list_recurring_occurrences(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "projects.list_recurring_templates" => boxed(async move {
+            suite_reads::read_projects_list_recurring_templates(r, tx)
                 .await
                 .map(into_value)
         }),

@@ -16,7 +16,7 @@
 
 use chrono::{Datelike, NaiveDate, Utc};
 use rust_decimal::Decimal;
-use sea_orm::DatabaseTransaction;
+use sea_orm::{ConnectionTrait, DatabaseTransaction, DbBackend, Statement};
 use uuid::Uuid;
 
 use crate::finance::authorization::ResolvedExecutionContext;
@@ -321,7 +321,9 @@ pub async fn add_version(
             t.lifecycle.as_str()
         )));
     }
-    validate_template_spec(&spec.spec)?;
+    let stored = with_line_total(&spec.spec)?;
+    validate_template_spec(&stored)?;
+    check_line_references(tx, &ctx.entity_id(), &stored).await?;
     let version_no = rows::next_template_version_no(tx, &spec.template_id).await?;
     let version = RecurTemplateVersion {
         template_version_id: digest::template_version_identity(&spec.template_id, version_no),
@@ -329,7 +331,7 @@ pub async fn add_version(
         template_id: spec.template_id,
         version_no,
         effective_from: spec.effective_from,
-        spec: spec.spec.clone(),
+        spec: stored,
         created_command_id: inv.command_id,
         created_at: None,
         row_version: 1,
@@ -349,6 +351,88 @@ pub async fn add_version(
     .await?;
     rows::update_template(tx, &t, t.row_version).await?;
     Ok(version)
+}
+
+fn line_text<'a>(line: &'a serde_json::Value, field: &str) -> Option<&'a str> {
+    line.get(field)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+}
+
+/// A FIXED spec may give its lines and leave `amount` out: it is then what the
+/// lines come to before tax, so no client has to add money up.
+fn with_line_total(spec: &serde_json::Value) -> Result<serde_json::Value, ProjectsError> {
+    let mut spec = spec.clone();
+    let fixed = matches!(line_text(&spec, "kind"), None | Some("FIXED"));
+    let has_amount = spec.get("amount").is_some_and(|a| !a.is_null());
+    let Some(lines) = spec.get("lines").and_then(|l| l.as_array()) else {
+        return Ok(spec);
+    };
+    if !fixed || has_amount {
+        return Ok(spec);
+    }
+    let mut total = Decimal::ZERO;
+    for (i, line) in lines.iter().enumerate() {
+        let number = |field: &str, otherwise: Option<Decimal>| {
+            line_text(line, field)
+                .map(|raw| raw.parse::<Decimal>().ok())
+                .unwrap_or(otherwise)
+                .ok_or_else(|| {
+                    ProjectsError::forbidden(format!("recurring_line_invalid:{i}:{field}"))
+                })
+        };
+        let gross = number("quantity", None)?
+            .checked_mul(number("unit_price", None)?)
+            .ok_or_else(|| ProjectsError::forbidden("spec_amount_invalid"))?;
+        let kept = Decimal::ONE_HUNDRED - number("discount_percent", Some(Decimal::ZERO))?;
+        total += (gross * kept / Decimal::ONE_HUNDRED)
+            .round_dp_with_strategy(4, rust_decimal::RoundingStrategy::MidpointNearestEven);
+    }
+    spec["amount"] = crate::render::format_money(&total).into();
+    Ok(spec)
+}
+
+/// The item and account a line names must be this entity's, so a period never
+/// fails to draft months later because of a typing mistake now.
+async fn check_line_references(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    spec: &serde_json::Value,
+) -> Result<(), ProjectsError> {
+    let lines = spec.get("lines").and_then(|l| l.as_array());
+    for (i, line) in lines.into_iter().flatten().enumerate() {
+        for (field, sql) in [
+            (
+                "catalog_item_id",
+                "SELECT 1 FROM catalog_items WHERE entity_id = $1::uuid \
+                 AND catalog_item_id = $2::uuid AND status = 'ACTIVE'",
+            ),
+            (
+                "account_id",
+                // Accounts belong to the workspace; `$1` only keeps one shape.
+                "SELECT 1 FROM chart_of_accounts WHERE $1::uuid IS NOT NULL \
+                 AND id = $2::uuid AND is_active",
+            ),
+        ] {
+            let Some(id) = line_text(line, field) else {
+                continue;
+            };
+            let found = tx
+                .query_one(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    sql,
+                    [entity_id.to_string().into(), id.into()],
+                ))
+                .await
+                .map_err(ProjectsError::storage)?;
+            if found.is_none() {
+                return Err(ProjectsError::forbidden(format!(
+                    "recurring_line_invalid:{i}:{field}"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Validate the spec JSONB vocabulary (serde-free hand parse).
@@ -395,7 +479,21 @@ pub fn validate_template_spec(spec: &serde_json::Value) -> Result<(), ProjectsEr
         if lines.is_empty() {
             return Err(ProjectsError::forbidden("spec_lines_empty"));
         }
-        for line in lines {
+        for (i, line) in lines.iter().enumerate() {
+            let invalid = |field: &str| {
+                ProjectsError::forbidden(format!("recurring_line_invalid:{i}:{field}"))
+            };
+            for field in ["catalog_item_id", "account_id"] {
+                if line_text(line, field).is_some_and(|raw| Uuid::parse_str(raw).is_err()) {
+                    return Err(invalid(field));
+                }
+            }
+            if let Some(raw) = line_text(line, "discount_percent") {
+                let percent: Decimal = raw.parse().map_err(|_| invalid("discount_percent"))?;
+                if percent.is_sign_negative() || percent > Decimal::ONE_HUNDRED {
+                    return Err(invalid("discount_percent"));
+                }
+            }
             let up = line
                 .get("unit_price")
                 .and_then(|v| v.as_str())
@@ -1075,8 +1173,11 @@ async fn create_occurrence_draft(
     } else {
         spec_lines
             .iter()
+            // Specs stored before lines carried an item, account or discount
+            // simply lack those keys and draft as they always did.
             .map(|l| DraftLineSpec {
-                catalog_item_id: None,
+                catalog_item_id: line_text(l, "catalog_item_id")
+                    .and_then(|raw| Uuid::parse_str(raw).ok()),
                 description: l
                     .get("description")
                     .and_then(|v| v.as_str())
@@ -1096,14 +1197,14 @@ async fn create_occurrence_draft(
                     .get("uom_code")
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string()),
-                discount_percent: None,
+                discount_percent: line_text(l, "discount_percent").map(str::to_string),
                 tax_code: l
                     .get("tax_code")
                     .and_then(|v| v.as_str())
                     .filter(|_| engaged)
                     .map(|s| s.to_string()),
                 tax_mode: None,
-                account_id: None,
+                account_id: line_text(l, "account_id").and_then(|raw| Uuid::parse_str(raw).ok()),
                 dimension_set_id: None,
                 source_line_ref: None,
                 // A template line's own code is kept under a label naming the

@@ -24,6 +24,7 @@ use axum::http::{Request, StatusCode};
 use core_lib::finance::authorization::{
     resolve_worker, RequestSelection, ResolvedExecutionContext,
 };
+use core_lib::finance::context::AccountingDate;
 use core_lib::finance::documents_out::dunning;
 use core_lib::finance::documents_out::links::Signer;
 use core_lib::finance::identity;
@@ -31,6 +32,7 @@ use core_lib::finance::integrations::document_delivery::{
     deliver_once, DeliveryAdapter, OutboundMessage, SendReceipt,
 };
 use core_lib::finance::jobs::types::{ClaimSpec, Failure, FailureClass, RunReport};
+use core_lib::finance::projects::{service as projects, RecurringScanSpec};
 use core_lib::workspaces::OWNER_SCOPES;
 use proptest::prelude::*;
 use serde_json::{json, Value};
@@ -1254,5 +1256,197 @@ async fn reminders_are_off_until_a_person_turns_them_on() {
         .sql(&w.b, "SELECT 1 AS x FROM dunning_notices")
         .await
         .is_empty());
+    w.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// recurring invoices (S10)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+struct Wanted {
+    item: bool,
+    account: bool,
+    unit: bool,
+    discount: Option<u32>,
+    price: u32,
+}
+
+/// Property 14: recurring lines carry through. No registration determines tax
+/// here, so a template's tax code stays unread, as it always was
+/// (`tax_determination_db.rs` covers the other case).
+/// Validates: Requirement 7.3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn property_14_a_recurring_draft_has_its_template_lines() {
+    let Some(w) = world().await else { return };
+    let b = &w.a;
+    // The worker as production enrols it: this is what drafts them.
+    let worker = w.worker(b).await;
+    let party = w.customer(b, "Cedar Homes", false).await;
+    let item = w.item(b, Some("998391")).await;
+    let account = w
+        .sql(
+            b,
+            "SELECT id FROM chart_of_accounts WHERE account_type = 'REVENUE' AND is_active \
+             ORDER BY account_number LIMIT 1",
+        )
+        .await[0]["id"]
+        .clone();
+    let start = today().format("%Y-%m-01").to_string();
+    let line = (
+        any::<bool>(),
+        any::<bool>(),
+        any::<bool>(),
+        proptest::option::of(0u32..=100),
+        1u32..100_000,
+    )
+        .prop_map(|(item, account, unit, discount, price)| Wanted {
+            item,
+            account,
+            unit,
+            discount,
+            price,
+        });
+    check(proptest::collection::vec(line, 1..4), async |wanted| {
+        let code = format!("CARE-{}", w.next());
+        let lines: Vec<Value> = wanted
+            .iter()
+            .map(|l| {
+                let mut line = json!({"description": "Care", "quantity": "2",
+                                      "unit_price": l.price.to_string()});
+                if l.item {
+                    line["catalog_item_id"] = json!(item);
+                }
+                if l.account {
+                    line["account_id"] = account.clone();
+                }
+                if l.unit {
+                    line["uom_code"] = json!("HRS");
+                }
+                if let Some(discount) = l.discount {
+                    line["discount_percent"] = json!(discount.to_string());
+                }
+                line
+            })
+            .collect();
+        let spec = json!({"kind": "FIXED", "lines": lines});
+        let total: u32 = wanted
+            .iter()
+            .map(|l| l.price * 2 * (100 - l.discount.unwrap_or(0)))
+            .sum();
+        let add = |template: Uuid| json!({"template_id": template, "effective_from": start, "spec": spec});
+        let made = w
+            .run(
+                b,
+                "projects.recurring.create",
+                json!({"code": code, "book_id": b.book, "project_id": null, "party_id": party,
+                       "document_kind": "INVOICE", "generation_mode": "DRAFT", "currency": "INR",
+                       "frequency": "MONTHLY", "start_date": start, "end_date": null,
+                       "cycles_total": null, "renewal": "NONE", "renewal_cycles": null,
+                       "max_renewals": null, "spec": spec}),
+            )
+            .await;
+        let template = id(&made["template"]["template_id"]);
+        let op = "projects.recurring.add_version";
+        if total == 0 {
+            let refused = w.refused(b, op, add(template)).await;
+            assert!(refused.contains("spec_amount_nonpositive"), "{refused}");
+            return;
+        }
+        w.run(b, op, add(template)).await;
+        let scan = RecurringScanSpec {
+            template_id: Some(template),
+            as_of: AccountingDate::from_naive(today()),
+            enqueue: false,
+        };
+        projects::scan_recurring(&w.registry, &worker, &format!("scan-{code}"), scan)
+            .await
+            .expect("the worker may scan");
+        let path = format!("projects/list_recurring_occurrences?template_id={template}");
+        let due = w.read(b, &path).await["items"][0].clone();
+        let key = due["occurrence_key"].clone();
+        let payload = json!({"template_id": template, "occurrence_key": key});
+        w.run(b, "projects.recurring.generate", payload).await;
+        let done = w.read(b, &path).await["items"][0].clone();
+        assert_eq!(
+            (&done["state"], &done["document_status"]),
+            (&json!("GENERATED"), &json!("DRAFT"))
+        );
+        let header = done["header_id"].as_str().unwrap();
+        let drafted = w
+            .sql(
+                b,
+                &format!(
+                    "SELECT catalog_item_id, account_id, uom_code, tax_code, \
+                     discount_percent::float8 AS discount, unit_price::float8 AS price \
+                     FROM commercial_lines_v2 WHERE header_id = '{header}' ORDER BY ordinal"
+                ),
+            )
+            .await;
+        assert_eq!(drafted.len(), wanted.len());
+        for (l, drafted) in wanted.iter().zip(&drafted) {
+            let when = |on: bool, value: Value| if on { value } else { Value::Null };
+            assert_eq!(drafted["catalog_item_id"], when(l.item, json!(item)));
+            assert_eq!(drafted["account_id"], when(l.account, account.clone()));
+            assert_eq!(drafted["uom_code"], when(l.unit, json!("HRS")));
+            assert_eq!(drafted["tax_code"], Value::Null);
+            let discount = f64::from(l.discount.unwrap_or(0));
+            assert_eq!(drafted["discount"].as_f64(), Some(discount));
+            assert_eq!(drafted["price"].as_f64(), Some(f64::from(l.price)));
+        }
+        let listed = w
+            .read(
+                b,
+                &format!("projects/list_recurring_templates?party_id={party}&limit=1"),
+            )
+            .await["items"][0]
+            .clone();
+        assert_eq!(listed["code"], json!(code));
+        // Whole numbers of hundredths, so this is exact.
+        assert_eq!(
+            listed["amount"],
+            json!(format!("{}.{:02}00", total / 100, total % 100))
+        );
+        let headers = w
+            .read(
+                b,
+                &format!("commercial/list_headers?party_id={party}&limit=1"),
+            )
+            .await;
+        assert_eq!(
+            headers["items"][0]["recurring_template_id"],
+            json!(template)
+        );
+    });
+
+    // A mistake is caught when it is typed, not when a period falls due.
+    let template = w
+        .sql(b, "SELECT template_id FROM proj_recur_templates LIMIT 1")
+        .await[0]["template_id"]
+        .clone();
+    for (field, value) in [
+        ("catalog_item_id", json!(Uuid::new_v4())),
+        ("account_id", json!("not-an-id")),
+        ("discount_percent", json!("101")),
+    ] {
+        let mut line = json!({"description": "Care", "quantity": "1", "unit_price": "10"});
+        line[field] = value;
+        let payload = json!({"template_id": template, "effective_from": "2030-01-01",
+                             "spec": {"kind": "FIXED", "amount": "10", "lines": [line]}});
+        let refused = w
+            .refused(b, "projects.recurring.add_version", payload)
+            .await;
+        assert!(
+            refused.contains(&format!("recurring_line_invalid:0:{field}")),
+            "{refused}"
+        );
+    }
+    // A person without the right still cannot scan.
+    let clerk = w.member(b, "DATA_ENTRY").await;
+    let payload = json!({"template_id": null, "as_of": today(), "enqueue": false});
+    let (status, _) = w
+        .command(b, &clerk, "projects.recurring.scan", "clerk", payload)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
     w.finish().await;
 }
