@@ -33,10 +33,12 @@ describe("the standard menu", () => {
     );
     expect(pages.sales).toEqual([
       "Invoices",
+      "Recurring invoices",
       "Quotes",
       "Sales orders",
       "Payments received",
       "Credit notes",
+      "Reminders",
       "Projects",
     ]);
     expect(pages.purchases).toEqual([

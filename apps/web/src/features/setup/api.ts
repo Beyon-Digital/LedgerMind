@@ -62,37 +62,45 @@ function refused(error: unknown): boolean {
 }
 
 export interface Attempt {
-  /** Run a command. The same payload keeps its key until the server answers,
-   * so a retry after a dropped connection is recorded once; after an answer the
-   * same payload is a new act (posting again what was reversed). */
+  /** Do one thing under one key. The same payload keeps its key until the
+   * server answers, so a retry after a dropped connection is recorded once;
+   * after an answer the same payload is a new act (posting again what was
+   * reversed). */
+  hold: <T>(payload: unknown, send: (key: string) => Promise<T>) => Promise<T>;
+  /** `hold`, for a call that answers with its receipt. */
   run: <T>(payload: unknown, send: (key: string) => Promise<ExecutionResult>) => Promise<T>;
 }
 
 export function useAttempt(operation: string): Attempt {
   const open = useRef<{ digest: string; key: string } | null>(null);
-  return useMemo(
-    () => ({
-      run: async <T>(payload: unknown, send: (key: string) => Promise<ExecutionResult>) => {
-        const digest = commandIdempotencyKey(operation, payload);
-        if (open.current?.digest !== digest) {
-          open.current = { digest, key: `${operation}-${globalThis.crypto.randomUUID()}` };
-        }
-        try {
-          const done = await send(open.current.key);
+  return useMemo(() => {
+    const hold = async <T>(payload: unknown, send: (key: string) => Promise<T>): Promise<T> => {
+      const digest = commandIdempotencyKey(operation, payload);
+      if (open.current?.digest !== digest) {
+        open.current = { digest, key: `${operation}-${globalThis.crypto.randomUUID()}` };
+      }
+      try {
+        const done = await send(open.current.key);
+        open.current = null;
+        return done;
+      } catch (error) {
+        if (refused(error)) open.current = null;
+        throw error;
+      }
+    };
+    return {
+      hold,
+      run: <T>(payload: unknown, send: (key: string) => Promise<ExecutionResult>) =>
+        hold(payload, async (key) => {
+          const done = await send(key);
           if (done.receipt.state !== "SUCCEEDED") {
             const { error_code: code, error_reason: reason } = done.receipt;
             throw new ApiError(409, "conflict", reason ?? "", code ?? undefined);
           }
-          open.current = null;
           return commandResult<T>(done);
-        } catch (error) {
-          if (refused(error)) open.current = null;
-          throw error;
-        }
-      },
-    }),
-    [operation],
-  );
+        }),
+    };
+  }, [operation]);
 }
 
 // ---------------------------------------------------------------------------
@@ -137,7 +145,7 @@ const RULES: ReadonlyArray<readonly [RegExp, string | ((found: RegExpExecArray) 
 export const DROPPED = "The connection dropped. Try again: it is recorded once, not twice.";
 
 /** The server's reason alone: "[FORBIDDEN] reason (403)" is "reason". */
-const reasonOf = (error: ApiError): string =>
+export const reasonOf = (error: ApiError): string =>
   error.message
     .replace(/^\[[A-Z_]+\]\s*/, "")
     .replace(/\s*\(\d{3}\)\s*$/, "")

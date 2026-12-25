@@ -224,6 +224,22 @@ const OpeningPage = lazyPage(() =>
 const FirmTemplatesPage = lazyPage(() =>
   import("../features/setup/FirmTemplatesPage").then((m) => m.FirmTemplatesPage),
 );
+const RecurringPage = lazyPage(() =>
+  import("../features/sending/RecurringPages").then((m) => m.RecurringPage),
+);
+const RecurringNewPage = lazyPage(() =>
+  import("../features/sending/RecurringPages").then((m) => m.RecurringNewPage),
+);
+const RecurringDetailPage = lazyPage(() =>
+  import("../features/sending/RecurringPages").then((m) => m.RecurringDetailPage),
+);
+const RemindersPage = lazyPage(() =>
+  import("../features/sending/RemindersPage").then((m) => m.RemindersPage),
+);
+const SenderPage = lazyPage(() =>
+  import("../features/sending/SenderPage").then((m) => m.SenderPage),
+);
+const SendPage = lazyPage(() => import("../features/sending/SendPage").then((m) => m.SendPage));
 const JoinPage = lazyPage(() => import("../features/workspace/JoinPage").then((m) => m.JoinPage));
 const WorkspacePage = lazyPage(() =>
   import("../features/workspace/WorkspacePage").then((m) => m.WorkspacePage),
@@ -297,6 +313,10 @@ function OpenPage({ path }: { path: string }): React.JSX.Element {
     if (invoice[2] === "edit") return <InvoiceNewPage tenant={tenant} headerId={headerId} />;
     return <InvoiceDetailPage tenant={tenant} headerId={headerId} />;
   }
+  const sending = path.match(/^\/app\/money\/invoices\/([^/]+)\/send$/);
+  if (sending) return <SendPage headerId={decodeURIComponent(sending[1] ?? "")} />;
+  const recurring = path.match(/^\/app\/sales\/recurring\/(?!new$)([^/]+)$/);
+  if (recurring) return <RecurringDetailPage id={decodeURIComponent(recurring[1] ?? "")} />;
   // Quotes and credits use the invoice screens under their own addresses.
   const sibling = path.match(
     /^\/app\/(?:sales\/(?:quotes|credit-notes)|purchases\/vendor-credits)\/(?!new$)([^/]+)(?:\/(review|issued|edit))?$/,
@@ -395,6 +415,14 @@ function OpenPage({ path }: { path: string }): React.JSX.Element {
       return <ChartSetupPage />;
     case "/app/setup/opening":
       return <OpeningPage />;
+    case "/app/sales/recurring":
+      return <RecurringPage />;
+    case "/app/sales/recurring/new":
+      return <RecurringNewPage />;
+    case "/app/sales/reminders":
+      return <RemindersPage />;
+    case "/app/settings/sender":
+      return <SenderPage />;
     case "/app/settings":
       return <SettingsPage />;
     // ── Sales, purchases and banking ──

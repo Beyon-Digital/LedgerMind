@@ -84,10 +84,12 @@ export const SECTIONS: Section[] = [
   HOME,
   section("sales", "Sales", "money-in", [
     { label: "Invoices", href: "/app/money/incoming" },
+    { label: "Recurring invoices", href: "/app/sales/recurring" },
     { label: "Quotes", href: "/app/sales/quotes" },
     { label: "Sales orders", href: "/app/tools/sales" },
     { label: "Payments received", href: "/app/sales/payments" },
     { label: "Credit notes", href: "/app/sales/credit-notes" },
+    { label: "Reminders", href: "/app/sales/reminders", search: "Payment reminders" },
     { label: "Projects", href: "/app/tools/projects" },
   ]),
   section("purchases", "Purchases", "money-out", [
@@ -274,6 +276,7 @@ export function searchablePages(sections = SECTIONS): SearchEntry[] {
         ["AI settings", settingsHref("ai"), "Copilot model autonomy"],
         ["AI activity", settingsHref("ai", "activity"), "Copilot log"],
         ["Automations", settingsHref("ai", "automations"), "rules reminders"],
+        ["Sender details", "/app/settings/sender", "logo address bank UPI invoice"],
         ["Email-in", settingsHref("email"), "mailbox"],
         ["Appearance", settingsHref("appearance"), "theme dark light"],
         ["Audit log", settingsHref("audit"), "trail approvals"],
