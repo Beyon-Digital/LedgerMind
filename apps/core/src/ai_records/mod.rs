@@ -571,12 +571,13 @@ impl Call {
             return;
         };
         let why: String = error.chars().take(2_000).collect();
+        let answer = json!({ "error": why });
         let ended = store::finish(
             &self.registry,
             self.place,
             record,
             store::Ending::Failed,
-            Some(&json!({ "error": why })),
+            Some(&answer),
             Tokens::default(),
         );
         if let Err(error) = ended.await {
