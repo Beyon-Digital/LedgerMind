@@ -8499,3 +8499,184 @@ pub async fn a_reverse_charge_bill_owes_the_supplier_the_net_only(reg: &DbRegist
         .expect_err("a mixed bill is refused");
     assert!(reason.contains("reverse_charge_mixed"), "{reason}");
 }
+
+/// Tasks 4.1, 4.2 and the registration half of requirement 4.4: a person says
+/// on the draft that the recipient pays the tax, with a reason; the answer
+/// replaces the pack rules' in both directions, stays readable beside the
+/// rule's, is frozen with the issued document and noted in the audit trail,
+/// and is refused without a reason or on a pack version with no such rules.
+pub async fn a_person_overrides_reverse_charge_with_a_reason(reg: &DbRegistry, t: &Tenant) {
+    activate_canonical_lane(reg, t).await;
+    enable_determining_india(reg, t).await;
+    let c = cast(reg, t).await;
+    let transport = make_coded_service(reg, t, "GTA", "996511").await;
+    let stated = |value: bool, reason: Option<&str>| TaxInputsSpec {
+        reverse_charge: Some(Some(ReverseChargeSpec {
+            value,
+            reason: reason.map(str::to_string),
+        })),
+    };
+    let bill_with = |inputs: TaxInputsSpec, party: Uuid, item: Uuid| {
+        let mut spec = tdraft(t, DocumentKind::Bill, party, vec![tline(Some(item), None)]);
+        spec.tax.inputs = inputs;
+        spec
+    };
+
+    // Without a reason of ten characters nothing is saved.
+    for reason in [None, Some("short"), Some("   nine ch   ")] {
+        assert_eq!(
+            draft_refusal(
+                reg,
+                t,
+                bill_with(stated(true, reason), c.same_state, c.service_18)
+            )
+            .await,
+            "reverse_charge_reason_required"
+        );
+    }
+
+    // No rule names this service, so the supplier would charge the tax; the
+    // person knows the supplier is on reverse charge.
+    let why = "The supplier's invoice says reverse charge applies";
+    let (bill, version) = draft(
+        reg,
+        t,
+        bill_with(stated(true, Some(why)), c.same_state, c.service_18),
+    )
+    .await;
+    let line = typed_lines(reg, t, bill).await.remove(0);
+    assert_eq!(line.tax_code.as_deref(), Some("RCM18"));
+    assert_eq!(source_of(&line), TaxSource::Determined);
+    let record = line.tax_determination.clone().expect("record");
+    assert_eq!(record["reverse_charge"], serde_json::json!(true));
+    assert_eq!(record["reverse_charge_source"], serde_json::json!("person"));
+    assert_eq!(record["reverse_charge_by_rule"], serde_json::json!(false));
+    let (calc, view) = preview_of(reg, t, bill).await;
+    assert_eq!(calc.gross_total, Decimal::from(1000));
+    assert_eq!(calc.self_assessed_total, Decimal::from(180));
+    assert_eq!(
+        view.header["reverse_charge_override"],
+        serde_json::json!({"value": true, "reason": why, "set_by": "USER"})
+    );
+    let note = audit_note_of(
+        reg,
+        t,
+        "commercial.document.draft",
+        &format!("tax_determination:{bill}"),
+    )
+    .await
+    .expect("the override is audited");
+    assert!(
+        note.as_array().expect("entries").iter().any(|e| {
+            e["header"] == "reverse_charge"
+                && e["value"] == serde_json::json!(true)
+                && e["reason"] == why
+        }),
+        "{note}"
+    );
+    // The issue determines again with the same answer and freezes it.
+    issue(reg, t, bill, version, None).await;
+    assert_eq!(
+        header_journal(reg, t, bill, "gross_total").await,
+        "1000.0000"
+    );
+    let snapshot = issued_snapshot(reg, t, bill).await;
+    assert_eq!(
+        snapshot["lines"][0]["tax_determination"]["reverse_charge_source"],
+        serde_json::json!("person")
+    );
+    assert_eq!(
+        header_detail(reg, t, bill).await["tax"]["reverse_charge"]["reason"],
+        serde_json::json!(why)
+    );
+
+    // The other way round: a notified service whose supplier charges the tax.
+    let (charged, version) = draft(
+        reg,
+        t,
+        bill_with(
+            stated(false, Some("The carrier opted to charge GST itself")),
+            c.same_state,
+            transport,
+        ),
+    )
+    .await;
+    assert_eq!(
+        typed_lines(reg, t, charged).await[0].tax_code.as_deref(),
+        Some("GST18")
+    );
+    // Removing the answer brings the rule's back on the saved lines.
+    let mut update = header_update(charged, version);
+    update.tax.inputs = TaxInputsSpec::cleared();
+    update_draft(reg, t, update).await;
+    assert_eq!(
+        typed_lines(reg, t, charged).await[0].tax_code.as_deref(),
+        Some("RCM18")
+    );
+    assert!(preview_of(reg, t, charged).await.1.header["reverse_charge_override"].is_null());
+
+    // A purchase from an unregistered supplier is outside GST until the person
+    // says the recipient pays.
+    let (outside, _) = draft(
+        reg,
+        t,
+        bill_with(TaxInputsSpec::default(), c.unregistered, c.service_18),
+    )
+    .await;
+    assert_eq!(
+        source_of(&typed_lines(reg, t, outside).await[0]),
+        TaxSource::NotTaxable
+    );
+    let (inside, _) = draft(
+        reg,
+        t,
+        bill_with(stated(true, Some(why)), c.unregistered, c.service_18),
+    )
+    .await;
+    assert_eq!(
+        typed_lines(reg, t, inside).await[0].tax_code.as_deref(),
+        Some("RCM-IGST18")
+    );
+
+    // A bill that mixes the two is refused when it is registered, before it
+    // could reach the issue.
+    let (mixed, _) = draft(
+        reg,
+        t,
+        tdraft(
+            t,
+            DocumentKind::Bill,
+            c.same_state,
+            vec![
+                tline(Some(transport), None),
+                tline(Some(c.service_18), None),
+            ],
+        ),
+    )
+    .await;
+    let reason = register_bill(reg, t, mixed, "MIXED-1")
+        .await
+        .expect_err("a mixed bill is not registered");
+    assert!(reason.contains("reverse_charge_mixed"), "{reason}");
+}
+
+/// The other half of requirement 4.7: a registration pinned to a version with
+/// no reverse-charge rules behaves as before, so a person's answer is refused
+/// by name instead of being dropped.
+pub async fn an_older_pack_refuses_a_reverse_charge_answer(reg: &DbRegistry, t: &Tenant) {
+    enable_on_previous_revision(reg, t, &india_before_depth(), "IN", HOME_GSTIN).await;
+    let mut spec = tdraft(
+        t,
+        DocumentKind::Bill,
+        t.party_id,
+        vec![tline(Some(t.item_a), None)],
+    );
+    spec.tax.inputs.reverse_charge = Some(Some(ReverseChargeSpec {
+        value: true,
+        reason: Some("A long enough reason".into()),
+    }));
+    assert_eq!(
+        draft_refusal(reg, t, spec).await,
+        "reverse_charge_requires_pack_upgrade"
+    );
+}

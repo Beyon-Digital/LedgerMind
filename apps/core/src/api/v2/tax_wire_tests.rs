@@ -9,7 +9,9 @@ use super::specs::{
     decode_correctspec_v, decode_draftlinespec_v, decode_draftspec_v, decode_updatedraftspec_v,
 };
 use super::wire::ApiErr;
-use crate::finance::commercial::documents::types::TaxChoiceSpec;
+use crate::finance::commercial::documents::types::{
+    ReverseChargeSpec, TaxChoiceSpec, TaxInputsSpec,
+};
 
 const ID: &str = "11111111-1111-4111-8111-111111111111";
 
@@ -128,6 +130,52 @@ fn an_update_and_a_correction_decode_the_same_fields() {
     let lines = correct.lines.expect("lines");
     assert_eq!(lines[0].tax.choice, Some(TaxChoiceSpec::NoTax));
     assert_eq!(lines[0].tax.reason.as_deref(), Some("why"));
+}
+
+#[test]
+fn tax_inputs_say_set_remove_or_nothing_and_refuse_an_unknown_key() {
+    let decode = |extra: Value| decode_draftspec_v(&draft(extra, vec![line(json!({}))]));
+    let inputs = |extra: Value| {
+        decode(extra)
+            .unwrap_or_else(|e| panic!("refused: {}", e.reason))
+            .tax
+            .inputs
+    };
+    assert_eq!(inputs(json!({})), TaxInputsSpec::default());
+    assert_eq!(
+        inputs(json!({"tax_inputs": {}})),
+        TaxInputsSpec::default(),
+        "an empty object states nothing"
+    );
+    assert_eq!(
+        inputs(json!({"tax_inputs": null})),
+        TaxInputsSpec::cleared()
+    );
+    assert_eq!(
+        inputs(json!({"tax_inputs": {"reverse_charge": null}})).reverse_charge,
+        Some(None)
+    );
+    assert_eq!(
+        inputs(json!({"tax_inputs": {"reverse_charge": {"value": true, "reason": "why"}}}))
+            .reverse_charge,
+        Some(Some(ReverseChargeSpec {
+            value: true,
+            reason: Some("why".into()),
+        }))
+    );
+
+    for bad in [
+        json!([]),
+        json!("yes"),
+        json!({"reverse_charges": null}),
+        json!({"reverse_charge": true}),
+        json!({"reverse_charge": {"reason": "no value"}}),
+        json!({"reverse_charge": {"value": "true"}}),
+        json!({"reverse_charge": {"value": true, "rate": "5"}}),
+    ] {
+        let (_, field) = refused(decode(json!({"tax_inputs": bad})));
+        assert_eq!(field.as_deref(), Some("tax_inputs"));
+    }
 }
 
 #[test]

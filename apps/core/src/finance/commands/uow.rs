@@ -244,6 +244,25 @@ tokio::task_local! {
     static GRANT: std::sync::Arc<ActGrant>;
 }
 
+/// What the command now executing may know about the act grant it runs under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrantView {
+    pub operation: String,
+    pub approval_id: Uuid,
+}
+
+/// The act grant the current command runs under, or `None` when a person or a
+/// program called it directly. A domain handler reads this to know that a
+/// model proposed what it is writing: a payload never says so itself.
+pub fn current_grant() -> Option<GrantView> {
+    GRANT
+        .try_with(|g| GrantView {
+            operation: g.operation.clone(),
+            approval_id: g.approval_id,
+        })
+        .ok()
+}
+
 /// Run `fut` (which must perform exactly one [`execute`]) under `grant`.
 pub async fn with_grant<T>(grant: std::sync::Arc<ActGrant>, fut: impl Future<Output = T>) -> T {
     GRANT.scope(grant, fut).await

@@ -816,7 +816,7 @@ async fn issue_item(
             }],
             tax: HeaderTaxIntent {
                 tax_date: Some(as_of),
-                place_of_supply: None,
+                ..HeaderTaxIntent::default()
             },
         },
     )

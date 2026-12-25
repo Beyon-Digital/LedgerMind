@@ -62,14 +62,51 @@ pub struct StoredPlace {
     pub set_by: String,
 }
 
+/// A person's stored answer to whether reverse charge applies
+/// (`india-tax-depth` requirement 4.7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredReverseCharge {
+    pub value: bool,
+    pub reason: String,
+    /// The kind of principal that set it: always a person.
+    pub set_by: String,
+}
+
+/// The shortest reason accepted for a tax input that replaces what the pack's
+/// rules say (`india-tax-depth` requirements 4.7 and 5.4).
+pub const STATED_REASON_MIN_CHARS: usize = 10;
+
+/// A reason of 10 to 500 characters once trimmed.
+pub fn stated_reason(reason: Option<&str>) -> Option<String> {
+    valid_reason(reason).filter(|r| r.chars().count() >= STATED_REASON_MIN_CHARS)
+}
+
+/// Refuse a tax input that only a person may state: one sent by a program, or
+/// proposed by a model (the command then runs under an act grant, whoever
+/// approved it). `what` names the input in the refusal.
+pub(super) fn ensure_stated_by_person(
+    what: &str,
+    principal_kind: &str,
+) -> Result<(), DocumentError> {
+    if principal_kind != "USER" || uow::current_grant().is_some() {
+        return Err(DocumentError::forbidden(format!(
+            "tax_input_person_only:{what}"
+        )));
+    }
+    Ok(())
+}
+
 /// The tax state of a draft header, kept in `detail.tax`:
 /// `{"date": "2025-08-14", "place_of_supply": {"value": "27", "reason": "…",
+/// "set_by": "USER"}, "reverse_charge": {"value": true, "reason": "…",
 /// "set_by": "USER"}}`. The header guard freezes it once the document issues.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HeaderTax {
     /// The date determination runs for, `YYYY-MM-DD` (requirement 1.8).
     pub date: Option<String>,
     pub place: Option<StoredPlace>,
+    /// Whether the recipient pays the tax, when a person said so.
+    pub reverse_charge: Option<StoredReverseCharge>,
 }
 
 impl HeaderTax {
@@ -88,9 +125,17 @@ impl HeaderTax {
                 set_by: text(Some(p), "set_by").unwrap_or_default(),
             })
         });
+        let reverse_charge = tax.and_then(|t| t.get("reverse_charge")).and_then(|r| {
+            Some(StoredReverseCharge {
+                value: r.get("value")?.as_bool()?,
+                reason: text(Some(r), "reason").unwrap_or_default(),
+                set_by: text(Some(r), "set_by").unwrap_or_default(),
+            })
+        });
         HeaderTax {
             date: text(tax, "date"),
             place,
+            reverse_charge,
         }
     }
 
@@ -99,12 +144,12 @@ impl HeaderTax {
     pub fn on(date: &AccountingDate) -> Self {
         HeaderTax {
             date: Some(date.to_db_string()),
-            place: None,
+            ..HeaderTax::default()
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.date.is_none() && self.place.is_none()
+        *self == HeaderTax::default()
     }
 
     /// The `tax` object stored in the header's detail.
@@ -120,6 +165,16 @@ impl HeaderTax {
                     "value": place.value,
                     "reason": place.reason,
                     "set_by": place.set_by,
+                }),
+            );
+        }
+        if let Some(stated) = &self.reverse_charge {
+            map.insert(
+                "reverse_charge".into(),
+                json!({
+                    "value": stated.value,
+                    "reason": stated.reason,
+                    "set_by": stated.set_by,
                 }),
             );
         }
@@ -148,7 +203,9 @@ impl HeaderTax {
     /// This state with `intent` applied (requirements 3.7 and 3.9): a tax date
     /// replaces the stored one; a place-of-supply override must be `export` or
     /// a two-digit GST state code and needs a reason of 1 to 500 characters;
-    /// the value `auto` removes an earlier override.
+    /// the value `auto` removes an earlier override. A reverse-charge answer is
+    /// a person's alone and needs a reason of 10 to 500 characters
+    /// (`india-tax-depth` requirement 4.7).
     pub fn apply(
         &self,
         intent: &HeaderTaxIntent,
@@ -175,6 +232,22 @@ impl HeaderTax {
                     set_by: principal_kind.to_string(),
                 });
             }
+        }
+        if let Some(stated) = &intent.inputs.reverse_charge {
+            ensure_stated_by_person("reverse_charge", principal_kind)?;
+            next.reverse_charge = stated
+                .as_ref()
+                .map(|s| {
+                    let reason = stated_reason(s.reason.as_deref()).ok_or_else(|| {
+                        DocumentError::forbidden("reverse_charge_reason_required")
+                    })?;
+                    Ok::<_, DocumentError>(StoredReverseCharge {
+                        value: s.value,
+                        reason,
+                        set_by: principal_kind.to_string(),
+                    })
+                })
+                .transpose()?;
         }
         Ok(next)
     }
@@ -382,6 +455,7 @@ pub(super) struct Engine {
     direction: TaxDirection,
     tax_date: String,
     place: Option<PosOverride>,
+    reverse_charge: Option<bool>,
 }
 
 impl Engine {
@@ -402,6 +476,7 @@ impl Engine {
             direction: super::tax::direction_of(doc.kind),
             tax_date: doc.tax.tax_date().0,
             place: doc.tax.place_override(),
+            reverse_charge: doc.tax.reverse_charge.as_ref().map(|r| r.value),
         }
     }
 
@@ -413,10 +488,25 @@ impl Engine {
                 party: &self.facts.party,
                 item: item.and_then(|id| self.facts.items.get(&id)),
                 place_override: self.place.as_ref(),
+                reverse_charge: self.reverse_charge,
                 tax_date: &self.tax_date,
             },
         )
         .map_err(tax_err)
+    }
+}
+
+impl Engine {
+    /// Whether the determining registration's pinned version lists
+    /// reverse-charge rules, so a person's answer has codes to choose.
+    fn lists_reverse_charge(&self) -> bool {
+        match self.resolver.determining().as_slice() {
+            [only] => self
+                .resolver
+                .descriptor_for(&only.id)
+                .is_some_and(|d| d.declared_rcm_rules().is_some()),
+            _ => false,
+        }
     }
 }
 
@@ -588,6 +678,13 @@ pub async fn for_draft(
         DocFacts::default()
     };
     let engine = Engine::new(resolver, doc, facts);
+    if engine.reverse_charge.is_some() && !engine.lists_reverse_charge() {
+        // Without the rules (and the codes that come with them) the answer
+        // would change nothing, or tax a purchase the supplier never charged.
+        return Err(DocumentError::forbidden(
+            "reverse_charge_requires_pack_upgrade",
+        ));
+    }
 
     let mut out = Vec::with_capacity(inputs.len());
     for input in inputs {
@@ -695,6 +792,14 @@ pub fn record_audit(doc: &TaxDoc<'_>, lines: &[(i32, &LineSettlement)], principa
             "value": place.value,
             "reason": place.reason,
             "principal_kind": place.set_by,
+        }));
+    }
+    if let Some(stated) = &doc.tax.reverse_charge {
+        entries.push(json!({
+            "header": "reverse_charge",
+            "value": stated.value,
+            "reason": stated.reason,
+            "principal_kind": stated.set_by,
         }));
     }
     if !entries.is_empty() {
@@ -996,6 +1101,11 @@ pub async fn preview_view(
                 "reason": p.reason,
                 "set_by": p.set_by,
             })),
+            "reverse_charge_override": header_tax.reverse_charge.as_ref().map(|r| json!({
+                "value": r.value,
+                "reason": r.reason,
+                "set_by": r.set_by,
+            })),
         }),
         lines: by_line,
     })
@@ -1016,7 +1126,70 @@ mod tests {
         HeaderTaxIntent {
             tax_date: date.map(|d| AccountingDate::parse(d).expect("date")),
             place_of_supply: place,
+            ..HeaderTaxIntent::default()
         }
+    }
+
+    fn reverse(value: bool, reason: Option<&str>) -> HeaderTaxIntent {
+        HeaderTaxIntent {
+            inputs: TaxInputsSpec {
+                reverse_charge: Some(Some(ReverseChargeSpec {
+                    value,
+                    reason: reason.map(str::to_string),
+                })),
+            },
+            ..HeaderTaxIntent::default()
+        }
+    }
+
+    #[test]
+    fn a_reverse_charge_answer_needs_a_person_and_ten_characters() {
+        let apply = |intent: &HeaderTaxIntent, who: &str| {
+            HeaderTax::default()
+                .apply(intent, who)
+                .map_err(|e| e.reason().to_string())
+        };
+        let state = apply(&reverse(true, Some("  Agent of a goods carrier ")), "USER")
+            .expect("a person with a reason");
+        let stored = state.reverse_charge.clone().expect("stored");
+        assert_eq!(
+            (stored.value, stored.reason.as_str(), stored.set_by.as_str()),
+            (true, "Agent of a goods carrier", "USER")
+        );
+        assert_eq!(HeaderTax::from_detail(&state.detail()), state);
+
+        for short in [None, Some(""), Some("too short"), Some("  123456789  ")] {
+            assert_eq!(
+                apply(&reverse(false, short), "USER"),
+                Err("reverse_charge_reason_required".to_string())
+            );
+        }
+        assert!(apply(&reverse(false, Some("1234567890")), "USER").is_ok());
+        assert_eq!(
+            apply(
+                &reverse(true, Some("A long enough reason")),
+                "SERVICE_PRINCIPAL"
+            ),
+            Err("tax_input_person_only:reverse_charge".to_string())
+        );
+
+        // `null` removes it, and so does clearing every input.
+        let cleared = state
+            .apply(
+                &HeaderTaxIntent {
+                    inputs: TaxInputsSpec::cleared(),
+                    ..HeaderTaxIntent::default()
+                },
+                "USER",
+            )
+            .expect("cleared");
+        assert!(cleared.is_empty());
+        assert_eq!(state.patch_from(&cleared), json!({ "tax": {} }));
+        // Saying nothing keeps it.
+        assert_eq!(
+            state.apply(&HeaderTaxIntent::default(), "SERVICE_PRINCIPAL"),
+            Ok(state.clone())
+        );
     }
 
     #[test]

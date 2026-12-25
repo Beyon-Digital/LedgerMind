@@ -396,7 +396,7 @@ async fn post_document(
             }],
             tax: HeaderTaxIntent {
                 tax_date: Some(entry.date),
-                place_of_supply: None,
+                ..HeaderTaxIntent::default()
             },
         },
     )

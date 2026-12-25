@@ -634,12 +634,43 @@ pub struct PosOverrideSpec {
     pub reason: Option<String>,
 }
 
+/// A person's answer to whether the recipient pays the tax on this document
+/// (`india-tax-depth` requirement 4.7), with the reason it was given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReverseChargeSpec {
+    pub value: bool,
+    pub reason: Option<String>,
+}
+
+/// The `tax_inputs` of a draft: what a person states about its tax that the
+/// tax pack cannot know. For each key `None` is "not stated", `Some(None)`
+/// removes what was stored and `Some(Some(_))` replaces it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaxInputsSpec {
+    pub reverse_charge: Option<Option<ReverseChargeSpec>>,
+}
+
+impl TaxInputsSpec {
+    /// Every key removed: what `tax_inputs: null` says on an update.
+    pub fn cleared() -> Self {
+        TaxInputsSpec {
+            reverse_charge: Some(None),
+        }
+    }
+
+    /// Whether anything at all was stated.
+    pub fn is_stated(&self) -> bool {
+        *self != TaxInputsSpec::default()
+    }
+}
+
 /// What a caller says about a draft's tax as a whole (requirements 3.7, 3.9).
 #[derive(Debug, Clone, Default)]
 pub struct HeaderTaxIntent {
     /// The date determination runs for, instead of today's.
     pub tax_date: Option<AccountingDate>,
     pub place_of_supply: Option<PosOverrideSpec>,
+    pub inputs: TaxInputsSpec,
 }
 
 /// One line of a draft create/update — the calculator inputs.

@@ -278,7 +278,22 @@ fn draft_payload(spec: &DraftSpec) -> serde_json::Value {
         payload["place_of_supply"] =
             serde_json::json!({ "value": place.value, "reason": place.reason });
     }
+    if spec.tax.inputs.is_stated() {
+        payload["tax_inputs"] = tax_inputs_payload(&spec.tax.inputs);
+    }
     payload
+}
+
+/// The stated keys of a draft's `tax_inputs`, `null` where one is removed.
+fn tax_inputs_payload(inputs: &TaxInputsSpec) -> serde_json::Value {
+    let mut out = serde_json::json!({});
+    if let Some(stated) = &inputs.reverse_charge {
+        out["reverse_charge"] = match stated {
+            Some(r) => serde_json::json!({ "value": r.value, "reason": r.reason }),
+            None => serde_json::Value::Null,
+        };
+    }
+    out
 }
 
 /// Add a line's tax choice and reason to its payload entry when stated.

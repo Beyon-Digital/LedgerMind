@@ -1556,8 +1556,52 @@ fn decode_header_tax_intent(
                 })
                 .transpose()
                 .map_err(|e| e.field("place_of_supply"))?,
+            inputs: decode_tax_inputs(v)?,
         },
     )
+}
+
+/// Refuse any key of `v` that is not in `known`, naming it: a misspelt tax
+/// input must never be dropped in silence.
+fn closed_object(v: &Value, field: &str, known: &[&str]) -> Result<(), ApiErr> {
+    let Some(object) = v.as_object() else {
+        return Err(ApiErr::invalid_field(field, "expected_object"));
+    };
+    match object.keys().find(|k| !known.contains(&k.as_str())) {
+        Some(_) => Err(ApiErr::invalid_field(field, "unknown_field")),
+        None => Ok(()),
+    }
+}
+
+/// A draft's optional `tax_inputs`: `{reverse_charge: {value, reason} | null}`.
+/// An absent key keeps what is stored, `null` removes it, and `tax_inputs:
+/// null` removes them all.
+fn decode_tax_inputs(
+    v: &Value,
+) -> Result<crate::finance::commercial::documents::types::TaxInputsSpec, ApiErr> {
+    use crate::finance::commercial::documents::types::{ReverseChargeSpec, TaxInputsSpec};
+    let Some(inputs) = v.get("tax_inputs") else {
+        return Ok(TaxInputsSpec::default());
+    };
+    if inputs.is_null() {
+        return Ok(TaxInputsSpec::cleared());
+    }
+    closed_object(inputs, "tax_inputs", &["reverse_charge"])?;
+    let reverse_charge = inputs
+        .get("reverse_charge")
+        .map(|stated| {
+            if stated.is_null() {
+                return Ok(None);
+            }
+            closed_object(stated, "reverse_charge", &["value", "reason"])?;
+            Ok::<_, ApiErr>(Some(ReverseChargeSpec {
+                value: bool_field(stated, "value")?,
+                reason: opt_string_field(stated, "reason")?,
+            }))
+        })
+        .transpose()
+        .map_err(|e| e.field("tax_inputs"))?;
+    Ok(TaxInputsSpec { reverse_charge })
 }
 
 pub fn decode_draftlinespec_v(
