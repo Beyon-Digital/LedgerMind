@@ -36,6 +36,8 @@ pub static OPS: &[&str] = &[
     scheme::SET_SCHEME_OPERATION,
     withholding::party::SAVE_PROFILE_OPERATION,
     returns::preferences::SAVE_OPERATION,
+    returns::prepare::PREPARE_OPERATION,
+    returns::review::REVIEW_OPERATION,
 ];
 /// The commands of this file that the capabilities inventory lists as
 /// implemented (the working-paper commands have a state of their own).
@@ -48,6 +50,8 @@ pub static CONFIGURATION_OPS: &[&str] = &[
     scheme::SET_SCHEME_OPERATION,
     withholding::party::SAVE_PROFILE_OPERATION,
     returns::preferences::SAVE_OPERATION,
+    returns::prepare::PREPARE_OPERATION,
+    returns::review::REVIEW_OPERATION,
 ];
 pub static READS: &[(&str, &str, &str)] = &[
     ("tax", "gst-draft", "/api/v2/finance/reads/tax/gst-draft"),
@@ -127,6 +131,7 @@ pub static READS: &[(&str, &str, &str)] = &[
         "return-preview",
         "/api/v2/finance/reads/tax/return-preview",
     ),
+    ("tax", "return", "/api/v2/finance/reads/tax/return"),
 ];
 
 pub fn can_configure(ctx: &ResolvedExecutionContext) -> bool {
@@ -609,6 +614,37 @@ async fn return_preview(
     .await
 }
 
+/// One prepared return, with whether the books moved since, what was decided
+/// and what still stops its export. `version` picks an older one.
+async fn return_detail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx_prepared(state, headers, query, seed, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let (registration, form, period) = return_of(r)?;
+            let wanted = version(r, "version")?;
+            let page = page_of(r)?;
+            let entity_id = r.ctx.entity_id();
+            let today = returns::calendar::today_ist();
+            Ok(returns::reads::detail(
+                tx,
+                &entity_id,
+                &registration,
+                form,
+                period,
+                wanted,
+                page,
+                today,
+            )
+            .await?)
+        })
+    })
+    .await
+}
+
 fn export_body(body: &Bytes, known: &[&str]) -> Result<Value, ApiErr> {
     let v: Value =
         serde_json::from_slice(body).map_err(|_| ApiErr::invalid("body_must_be_json"))?;
@@ -703,6 +739,44 @@ async fn save_registration_details(
                 let input: gst_details::SaveDetails = serde_json::from_value(c.payload.clone())
                     .map_err(|e| ApiErr::invalid(format!("invalid seller details: {e}")))?;
                 Ok(gst_details::save_details(c.registry, c.ctx, c.key(), input).await?)
+            })
+        },
+    )
+    .await
+}
+
+async fn prepare_return(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(
+        state,
+        headers,
+        body,
+        returns::prepare::PREPARE_OPERATION,
+        |c| {
+            Box::pin(async move {
+                let input: returns::prepare::Prepare = serde_json::from_value(c.payload.clone())
+                    .map_err(|e| ApiErr::invalid(format!("invalid return: {e}")))?;
+                Ok(returns::prepare::prepare(c.registry, c.ctx, c.key(), input).await?)
+            })
+        },
+    )
+    .await
+}
+
+async fn review_return(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(
+        state,
+        headers,
+        body,
+        returns::review::REVIEW_OPERATION,
+        |c| {
+            Box::pin(async move {
+                let input: returns::review::SaveReview = serde_json::from_value(c.payload.clone())
+                    .map_err(|e| ApiErr::invalid(format!("invalid review: {e}")))?;
+                Ok(returns::review::save(c.registry, c.ctx, c.key(), input).await?)
             })
         },
     )
@@ -949,6 +1023,7 @@ pub fn router() -> Router<AppState> {
             "/api/v2/finance/reads/tax/return-preview",
             get(return_preview),
         )
+        .route("/api/v2/finance/reads/tax/return", get(return_detail))
         .route(
             "/api/v2/finance/commands/tax.withholding.party_profile.save",
             post(save_party_withholding),
@@ -980,6 +1055,14 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/commands/tax.filing.preferences.save",
             post(save_filing_preferences),
+        )
+        .route(
+            "/api/v2/finance/commands/tax.return.prepare",
+            post(prepare_return),
+        )
+        .route(
+            "/api/v2/finance/commands/tax.return.review",
+            post(review_return),
         )
         .route(
             "/api/v2/finance/commands/tax.profile.save",

@@ -359,6 +359,8 @@ tax.registration.enable	EXCLUDE
 tax.registration.save_details	EXCLUDE
 tax.registration.set_scheme	EXCLUDE
 tax.registration.upgrade	EXCLUDE
+tax.return.prepare	PLANNED
+tax.return.review	EXCLUDE
 tax.withholding.party_profile.save	EXCLUDE
 temporal.snapshot.capture	PLANNED
 treasury.assumptions.register	ALWAYS

@@ -439,6 +439,8 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "tax_profile_revisions",
             "tax_registration_details",
             "tax_registration_schemes",
+            "tax_return_reviews",
+            "tax_return_versions",
             "temporal_snapshot_manifests",
             "tenant_documents",
             "tenant_tax_registrations",

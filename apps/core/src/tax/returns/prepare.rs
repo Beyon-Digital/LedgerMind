@@ -1,0 +1,390 @@
+//! `tax.return.prepare` (`india-gst-returns` requirement 4): work a return out
+//! from the books and keep it.
+//!
+//! [`load_inputs`] reads everything a return depends on, [`fingerprint`] is a
+//! digest of all of it, and [`build`] is a pure function of it. So the same
+//! books always give the same version, and any change to them shows. What
+//! depends on today's date is never kept: [`super::reads`] works it out each
+//! time.
+
+use sea_orm::{ConnectionTrait, DatabaseTransaction};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use super::books::{self, Doc, Which};
+use super::calendar::{load_preferences, period_of};
+use super::classify::{classify, nothing_is_missing, HsnRow, Reported, SectionTotal, SeriesRow};
+use super::reads::kinds_of;
+use super::review::{self, digest_of, Decisions, Review};
+use super::tieout::{self, TaxLine, TieOut};
+use super::values::Exception;
+use super::{col, lock_entity, registration, stmt, Registration, ReturnForm, TaxPeriod};
+use crate::db::DbRegistry;
+use crate::finance::authorization::ResolvedExecutionContext;
+use crate::finance::commands::uow::{self, Invocation};
+use crate::finance::commands::{CommandError, Execution};
+use crate::tax::commands::{envelope, recorded, require_write_scope};
+use crate::tax::scheme;
+
+pub const PREPARE_OPERATION: &str = "tax.return.prepare";
+
+/// Raised whenever [`build`] would give something else for the same inputs, so
+/// a version prepared by an older build shows as out of date.
+pub const BUILDER_VERSION: i32 = 1;
+
+/// The shape of a stored payload: `gst-return/<builder version>`.
+pub fn payload_schema() -> String {
+    format!("gst-return/{BUILDER_VERSION}")
+}
+
+/// Everything a return is worked out from.
+#[derive(Debug, Clone)]
+pub struct Inputs {
+    pub form: ReturnForm,
+    pub registration: Registration,
+    pub period: TaxPeriod,
+    /// Every document of the period, voided ones included.
+    pub docs: Vec<Doc>,
+    /// The tax lines the return is compared with; none when the workspace is
+    /// not on the current ledger.
+    pub ledger: Option<Vec<TaxLine>>,
+    pub decisions: Decisions,
+    pub preferences_version: i32,
+}
+
+/// A return as it is kept.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct Payload {
+    pub schema: String,
+    pub form: ReturnForm,
+    pub registration_id: Uuid,
+    pub gstin: String,
+    /// `2026-10`, or `2026-Q3`.
+    pub period: String,
+    pub period_start: String,
+    pub period_months: u32,
+    /// There was nothing to report, and a person said the books are complete.
+    pub nil: bool,
+    pub documents: Vec<Reported>,
+    /// GSTR-1 tables.
+    pub sections: Vec<SectionTotal>,
+    /// GSTR-3B rows of table 3.1.
+    pub table_3b: Vec<SectionTotal>,
+    pub hsn: Vec<HsnRow>,
+    pub series: Vec<SeriesRow>,
+    pub tie_out: TieOut,
+    pub exceptions: Vec<Exception>,
+}
+
+impl Payload {
+    pub fn is_blocked(&self) -> bool {
+        self.exceptions.iter().any(Exception::is_blocking)
+    }
+}
+
+/// The digest of every input (requirement 4.2).
+pub fn fingerprint(i: &Inputs) -> Result<String, CommandError> {
+    let bad = |_| CommandError::dependency("return_inputs_encode");
+    Ok(digest_of(&json!({
+        "builder": BUILDER_VERSION,
+        "form": i.form.as_str(),
+        "registration_id": i.registration.id.to_string(),
+        "gstin": i.registration.gstin,
+        "sole": i.registration.sole,
+        "pack_version": i.registration.pack_version,
+        "period_start": i.period.start_text(),
+        "period_months": i.period.months(),
+        "documents": serde_json::to_value(&i.docs).map_err(bad)?,
+        "ledger": serde_json::to_value(&i.ledger).map_err(bad)?,
+        "decisions": serde_json::to_value(i.decisions.for_fingerprint()).map_err(bad)?,
+        "preferences_version": i.preferences_version,
+    })))
+}
+
+/// The return its inputs give.
+pub fn build(i: &Inputs) -> Result<Payload, CommandError> {
+    let found = classify(
+        i.form,
+        &i.registration,
+        &i.docs,
+        &i.decisions.outward_treatments,
+    );
+    if !nothing_is_missing(&i.docs, &found) {
+        return Err(CommandError::dependency("return_document_dropped"));
+    }
+    let (tie_out, problems) =
+        tieout::compare(i.form, &i.period, &i.docs, &found, i.ledger.as_deref());
+    let mut exceptions = found.exceptions;
+    exceptions.extend(problems);
+    exceptions.sort();
+    exceptions.dedup();
+    Ok(Payload {
+        schema: payload_schema(),
+        form: i.form,
+        registration_id: i.registration.id,
+        gstin: i.registration.gstin.clone(),
+        period: i.period.label(),
+        period_start: i.period.start_text(),
+        period_months: i.period.months(),
+        nil: i.docs.is_empty() && i.decisions.sales_complete && i.decisions.purchases_complete,
+        documents: found.documents,
+        sections: found.sections,
+        table_3b: found.table_3b,
+        hsn: found.hsn,
+        series: found.series,
+        tie_out,
+        exceptions,
+    })
+}
+
+/// Read what a return depends on, as the books are now.
+pub async fn load_inputs(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    own: &Registration,
+    form: ReturnForm,
+    period: TaxPeriod,
+    review: &Review,
+) -> Result<Inputs, CommandError> {
+    let docs = books::load(tx, entity_id, own, &kinds_of(form), &Which::In(period)).await?;
+    let ledger = tieout::load(tx, entity_id, own, &period, &docs).await?;
+    let preferences = load_preferences(tx, entity_id, &own.id).await?;
+    Ok(Inputs {
+        form,
+        registration: own.clone(),
+        period,
+        docs,
+        ledger,
+        decisions: review.decisions.clone(),
+        preferences_version: preferences.last().map_or(0, |p| p.version),
+    })
+}
+
+/// A stored version.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Version {
+    pub version: i32,
+    pub builder_version: i32,
+    pub books_fingerprint: String,
+    pub payload: Payload,
+    pub payload_digest: String,
+    pub pack_version: String,
+    pub preparer_kind: String,
+    pub automation_id: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+/// One version of a return, the latest when none is named. Its digest is
+/// checked, so what is read is what was prepared.
+pub async fn stored(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    registration_id: &Uuid,
+    form: ReturnForm,
+    period: &TaxPeriod,
+    version: Option<i32>,
+) -> Result<Option<Version>, CommandError> {
+    let row = tx
+        .query_one(stmt(
+            "SELECT version, builder_version, books_fingerprint, payload::text AS payload, \
+                    payload_digest, pack_version, preparer_kind, \
+                    automation_id::text AS automation_id, created_by::text AS created_by, \
+                    created_at \
+             FROM tax_return_versions \
+             WHERE entity_id = $1::uuid AND registration_id = $2::uuid AND form = $3 \
+               AND period_start = $4 AND period_months = $5::smallint \
+               AND ($6::int IS NULL OR version = $6::int) \
+             ORDER BY version DESC LIMIT 1",
+            vec![
+                entity_id.to_string().into(),
+                registration_id.to_string().into(),
+                form.as_str().into(),
+                period.start_text().into(),
+                i32::try_from(period.months()).unwrap_or_default().into(),
+                version.into(),
+            ],
+        ))
+        .await
+        .map_err(CommandError::storage)?;
+    let Some(row) = row else { return Ok(None) };
+    let value: Value = serde_json::from_str(&col::<String>(&row, "payload")?)
+        .map_err(|_| CommandError::dependency("return_payload_decode"))?;
+    let payload_digest: String = col(&row, "payload_digest")?;
+    if digest_of(&value) != payload_digest {
+        return Err(CommandError::dependency("return_payload_digest_mismatch"));
+    }
+    Ok(Some(Version {
+        version: col(&row, "version")?,
+        builder_version: col(&row, "builder_version")?,
+        books_fingerprint: col(&row, "books_fingerprint")?,
+        payload: serde_json::from_value(value)
+            .map_err(|_| CommandError::dependency("return_payload_decode"))?,
+        payload_digest,
+        pack_version: col(&row, "pack_version")?,
+        preparer_kind: col(&row, "preparer_kind")?,
+        automation_id: col(&row, "automation_id")?,
+        created_by: col(&row, "created_by")?,
+        created_at: crate::render::format_utc_isoformat(col(&row, "created_at")?),
+    }))
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Prepare {
+    pub registration_id: Uuid,
+    pub form: ReturnForm,
+    pub period_start: String,
+    pub period_months: i64,
+    /// The version the caller was looking at; 0 when there was none.
+    pub expected_version: i32,
+}
+
+/// Refuse a return this registration does not file: a disabled registration,
+/// one under composition, or a month of a quarterly filer.
+async fn check_filed_by(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    own: &Registration,
+    period: &TaxPeriod,
+) -> Result<(), CommandError> {
+    if !own.is_active {
+        return Err(CommandError::forbidden("registration_not_active"));
+    }
+    let on = period.start().format("%Y-%m-%d").to_string();
+    if scheme::scheme_on(tx, &own.id.to_string(), &on)
+        .await?
+        .is_composition()
+    {
+        return Err(CommandError::forbidden("composition_registration"));
+    }
+    let preferences = load_preferences(tx, entity_id, &own.id).await?;
+    if period_of(&preferences, period.start())? != *period {
+        return Err(CommandError::forbidden("period_not_a_filing_period"));
+    }
+    Ok(())
+}
+
+fn outcome(
+    own: &Registration,
+    input: &Prepare,
+    period: &TaxPeriod,
+    v: &Version,
+    new: bool,
+) -> Value {
+    json!({
+        "registration_id": own.id.to_string(),
+        "form": input.form.as_str(),
+        "period": period.label(),
+        "period_start": period.start_text(),
+        "period_months": period.months(),
+        "version": v.version,
+        "payload_digest": v.payload_digest,
+        "books_fingerprint": v.books_fingerprint,
+        "exception_counts": super::reads::exception_counts(&v.payload.exceptions),
+        "nil": v.payload.nil,
+        // The books had not changed, so the version there already was stands.
+        "unchanged": !new,
+    })
+}
+
+async fn record(
+    tx: &DatabaseTransaction,
+    inv: &Invocation,
+    input: &Prepare,
+    period: &TaxPeriod,
+) -> Result<Value, CommandError> {
+    let entity_id = inv.context.entity_id();
+    lock_entity(tx, &entity_id).await?;
+    let own = registration(tx, &input.registration_id).await?;
+    check_filed_by(tx, &entity_id, &own, period).await?;
+    let review = review::latest(tx, &entity_id, &own.id, period).await?;
+    let inputs = load_inputs(tx, &entity_id, &own, input.form, *period, &review).await?;
+    let books_fingerprint = fingerprint(&inputs)?;
+    let latest = stored(tx, &entity_id, &own.id, input.form, period, None).await?;
+    if let Some(v) = &latest {
+        if v.books_fingerprint == books_fingerprint {
+            return Ok(outcome(&own, input, period, v, false));
+        }
+    }
+    let current = latest.as_ref().map_or(0, |v| v.version);
+    if current != input.expected_version {
+        return Err(CommandError::version_conflict("tax_return", own.id));
+    }
+    let payload = build(&inputs)?;
+    let value =
+        serde_json::to_value(&payload).map_err(|_| CommandError::dependency("return_encode"))?;
+    let made = Version {
+        version: current + 1,
+        builder_version: BUILDER_VERSION,
+        books_fingerprint,
+        payload_digest: digest_of(&value),
+        payload,
+        pack_version: own.pack_version.clone(),
+        preparer_kind: "PERSON".into(),
+        automation_id: None,
+        created_by: inv.context.principal().id().to_string(),
+        created_at: String::new(),
+    };
+    tx.execute(stmt(
+        "INSERT INTO tax_return_versions \
+         (entity_id, registration_id, form, period_start, period_months, version, \
+          builder_version, books_fingerprint, payload, payload_digest, pack_id, pack_version, \
+          preparer_kind, created_by, command_id) \
+         VALUES ($1::uuid, $2::uuid, $3, $4, $5::smallint, $6, $7, $8, $9::jsonb, $10, 'in-gst', \
+                 $11, $12, $13::uuid, $14::uuid)",
+        vec![
+            entity_id.to_string().into(),
+            own.id.to_string().into(),
+            input.form.as_str().into(),
+            period.start_text().into(),
+            i32::try_from(period.months()).unwrap_or_default().into(),
+            made.version.into(),
+            made.builder_version.into(),
+            made.books_fingerprint.clone().into(),
+            value.to_string().into(),
+            made.payload_digest.clone().into(),
+            made.pack_version.clone().into(),
+            made.preparer_kind.clone().into(),
+            made.created_by.clone().into(),
+            inv.command_id.to_string().into(),
+        ],
+    ))
+    .await
+    .map_err(CommandError::storage)?;
+    Ok(outcome(&own, input, period, &made, true))
+}
+
+/// `tax.return.prepare`. It changes no books and files nothing, so it asks for
+/// the right to export reports and the tax write scope, not for the right to
+/// configure the entity.
+pub async fn prepare(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    key: &str,
+    input: Prepare,
+) -> Result<Execution, CommandError> {
+    require_write_scope(ctx)?;
+    if !ctx.has_capability("report:export") {
+        return Err(CommandError::forbidden("capability:report:export"));
+    }
+    let period = TaxPeriod::parse(&input.period_start, input.period_months)?;
+    let payload =
+        serde_json::to_value(&input).map_err(|_| CommandError::dependency("return_encode"))?;
+    let id = super::calendar::return_ref(&input.registration_id, input.form, &period);
+    let env = envelope(ctx, PREPARE_OPERATION, key, id.clone(), payload);
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let result = record(tx, &inv, &input, &period).await?;
+            let id = format!("{id}:{}", result["version"]);
+            Ok(recorded(
+                "TAX_RETURN_VERSION",
+                "tax-return-version",
+                &id,
+                result,
+            ))
+        })
+    })
+    .await
+}

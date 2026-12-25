@@ -136,3 +136,16 @@ macro_rules! db_case {
 db_case!(preferences_drive_each_registrations_calendar);
 db_case!(p13_history_is_append_only);
 db_case!(previews_follow_issued_documents);
+db_case!(p4_the_ledger_tie_out_is_exact);
+db_case!(versions_follow_the_books);
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn p15_tenant_isolation() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let a = setup_tenant(&db).await;
+    let b = setup_tenant(&db).await;
+    cases::p15_tenant_isolation(&db.registry, &a, &b).await;
+    db.finish().await;
+}

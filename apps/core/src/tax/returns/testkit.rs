@@ -8,8 +8,11 @@ use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use super::books::{Doc, Line, LineTax, Original, SupplierRef};
+use super::prepare::Inputs;
+use super::review::Decisions;
+use super::tieout::{TaxLine, TaxLineDocument};
 use super::values::DocKind;
-use super::Registration;
+use super::{Registration, ReturnForm, TaxPeriod};
 
 /// Maharashtra, a valid GSTIN.
 pub const OWN_GSTIN: &str = "27AAACM5586C1ZH";
@@ -242,4 +245,81 @@ pub fn docs(list: &[DocGen]) -> Vec<Doc> {
         .enumerate()
         .map(|(n, g)| doc(n + 1, g))
         .collect()
+}
+
+/// The tax lines the posting of these documents gives, as the ledger keeps
+/// them: one per component, a second one for tax we owe ourselves, and the
+/// mirror of each on the day of a void.
+pub fn posted(docs: &[Doc]) -> Vec<TaxLine> {
+    let mut out = Vec::new();
+    for d in docs {
+        let Some(journal_id) = d.journal_id else {
+            continue;
+        };
+        let mut legs = Vec::new();
+        for t in d.lines.iter().flat_map(|l| &l.taxes) {
+            let amount = t.amount * d.kind.sign();
+            legs.push((t.component.clone(), d.kind.is_outward(), amount));
+            if t.reverse_charge {
+                legs.push((t.component.clone(), true, amount));
+            }
+        }
+        let mut post = |journal_id: Uuid, date: NaiveDate, void: bool| {
+            for (i, (component, output, amount)) in legs.iter().enumerate() {
+                out.push(TaxLine {
+                    journal_id,
+                    ordinal: i as i32 + 1,
+                    date,
+                    component: component.clone(),
+                    output: *output,
+                    amount: if void { -*amount } else { *amount },
+                    document: Some(TaxLineDocument {
+                        header_id: d.header_id,
+                        kind: d.kind,
+                        number: d.number.clone(),
+                        void,
+                    }),
+                });
+            }
+        };
+        post(journal_id, d.accounting_date, false);
+        if let Some(void) = d.void_journal_id {
+            let later = d
+                .accounting_date
+                .checked_add_days(Days::new(20))
+                .expect("in range");
+            post(void, later, true);
+        }
+    }
+    out
+}
+
+/// The inputs of one return over all these documents, as the loaders give
+/// them: the period's documents, and the tax lines dated in it or posted by
+/// them.
+pub fn inputs(form: ReturnForm, period: TaxPeriod, all: &[Doc]) -> Inputs {
+    let docs: Vec<Doc> = all
+        .iter()
+        .filter(|d| d.belongs_to(&period) && super::reads::kinds_of(form).contains(&d.kind))
+        .cloned()
+        .collect();
+    let mine: BTreeSet<Uuid> = docs.iter().map(|d| d.header_id).collect();
+    let ledger = posted(all)
+        .into_iter()
+        .filter(|l| {
+            period.contains(l.date)
+                || l.document
+                    .as_ref()
+                    .is_some_and(|d| mine.contains(&d.header_id))
+        })
+        .collect();
+    Inputs {
+        form,
+        registration: registration(),
+        period,
+        docs,
+        ledger: Some(ledger),
+        decisions: Decisions::default(),
+        preferences_version: 0,
+    }
 }

@@ -12,12 +12,15 @@ pub mod books;
 pub mod calendar;
 pub mod classify;
 pub mod preferences;
+pub mod prepare;
 #[cfg(test)]
 mod props;
 pub mod reads;
+pub mod review;
 pub mod rules;
 #[cfg(test)]
 mod testkit;
+pub mod tieout;
 pub mod values;
 
 use chrono::{Datelike, Months, NaiveDate};
@@ -32,7 +35,11 @@ use crate::tax::profile::types::invalid;
 
 /// The tables of this module that are never updated or deleted. One test
 /// proves each refuses a change.
-pub const APPEND_ONLY_TABLES: &[&str] = &["tax_filing_preferences"];
+pub const APPEND_ONLY_TABLES: &[&str] = &[
+    "tax_filing_preferences",
+    "tax_return_versions",
+    "tax_return_reviews",
+];
 
 /// A return form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]

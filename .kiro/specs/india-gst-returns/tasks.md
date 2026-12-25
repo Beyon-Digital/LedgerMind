@@ -134,3 +134,14 @@ Nothing below has been compiled or run by CI yet: Rust is only built there. A ta
 - **2.4** `GET reads/tax/return-preview?registration_id&form&period_start&period_months&offset&limit`.
 - **2.5** Properties 1, 2 and 3 (unit), and issued documents previewed with exact values (DB).
 - The working-paper draft holds up to 10,000 rows of each kind instead of 100 (`tax::gst::MAX_ROWS`). A command still carries at most 64 KB, which is reached at roughly 130 full rows, so a client with more documents than that uses the returns prepared from the books.
+
+### 25 December 2026: slice 3, written, awaiting CI
+
+- **3.1** `m20261225_000470_tax_return_versions` (versions and reviews).
+- **3.2** `tax.return.prepare`: `BUILDER_VERSION = 1`, everything the builder is given is hashed, an unchanged return adds nothing. Also refused: a disabled or composition registration, and a month of a quarterly filer.
+- **3.3** `tax.return.review`: sends changes (`null` takes a decision back), stores the whole set.
+- **3.4** `tieout.rs`. Output tax posted outside documents blocks; input tax posted outside documents is a warning and a named item, because it is never claimed (an expense claim with GST would otherwise stop every GSTR-3B).
+- **3.5** `GET reads/tax/return` with `conditions`, `review`, `ready_to_export` and `not_ready`.
+- **3.6** Authority rows, decisions (`prepare` `Planned`, `review` `Exclude`), catalog.
+- **3.7** Property 14 and the tie-out over generated postings (unit); Properties 4 and 15 and the version life cycle (DB); Property 13 covers the new tables.
+- **3.8** Web: not done here.

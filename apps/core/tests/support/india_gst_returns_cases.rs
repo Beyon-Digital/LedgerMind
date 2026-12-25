@@ -11,11 +11,17 @@ use core_lib::finance::authorization::{self, ResolvedExecutionContext};
 use core_lib::finance::commands::uow::Execution;
 use core_lib::finance::commands::CommandError;
 use core_lib::finance::commercial::documents::types::DocumentKind;
+use core_lib::finance::posting::{post_journal, JournalPosting, PostingLine};
+use core_lib::tax::returns::prepare::{self, Payload, Prepare};
 use core_lib::tax::returns::reads::{self, Page};
+use core_lib::tax::returns::review::{self, SaveReview};
+use core_lib::tax::returns::tieout::Side;
+use core_lib::tax::returns::values::Heads;
 use core_lib::tax::returns::{self, preferences, Frequency, ReturnForm, TaxPeriod};
 use proptest::prelude::*;
+use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
-use serde_json::Value as Json;
+use serde_json::{json, Value as Json};
 use uuid::Uuid;
 
 #[path = "tax_determination_cases.rs"]
@@ -566,6 +572,559 @@ pub async fn previews_follow_issued_documents(reg: &DbRegistry, t: &Tenant) {
 }
 
 // ---------------------------------------------------------------------------
+// Prepared versions, review decisions and the tie-out (slice 3)
+// ---------------------------------------------------------------------------
+
+fn wanted(registration: Uuid, form: ReturnForm, month: &str, version: i32) -> Prepare {
+    Prepare {
+        registration_id: registration,
+        form,
+        period_start: month.into(),
+        period_months: 1,
+        expected_version: version,
+    }
+}
+
+async fn prepared(
+    reg: &DbRegistry,
+    t: &Tenant,
+    registration: Uuid,
+    form: ReturnForm,
+    month: &str,
+    version: i32,
+) -> Result<Json, String> {
+    ended(
+        prepare::prepare(
+            reg,
+            &t.ctx,
+            &key("prepare"),
+            wanted(registration, form, month, version),
+        )
+        .await,
+    )
+}
+
+async fn reviewed(
+    reg: &DbRegistry,
+    t: &Tenant,
+    registration: Uuid,
+    month: &str,
+    version: i32,
+    changes: Json,
+) -> Result<Json, String> {
+    ended(
+        review::save(
+            reg,
+            &t.ctx,
+            &key("review"),
+            SaveReview {
+                registration_id: registration,
+                period_start: month.into(),
+                period_months: 1,
+                expected_version: version,
+                changes: changes.as_object().cloned().expect("an object"),
+            },
+        )
+        .await,
+    )
+}
+
+async fn detail(
+    reg: &DbRegistry,
+    t: &Tenant,
+    registration: Uuid,
+    form: ReturnForm,
+    month: &str,
+    today: &str,
+) -> Json {
+    let (_conn, tx) = begin(reg, t).await;
+    let read = reads::detail(
+        &tx,
+        &t.ctx.entity_id(),
+        &registration,
+        form,
+        period(month),
+        None,
+        ALL,
+        day(today),
+    )
+    .await
+    .expect("return");
+    tx.rollback().await.ok();
+    read
+}
+
+/// The return the books give right now, without keeping it.
+async fn built(
+    reg: &DbRegistry,
+    t: &Tenant,
+    registration: Uuid,
+    form: ReturnForm,
+    month: &str,
+) -> Payload {
+    let (_conn, tx) = begin(reg, t).await;
+    let entity = t.ctx.entity_id();
+    let own = returns::registration(&tx, &registration)
+        .await
+        .expect("registration");
+    let decided = review::latest(&tx, &entity, &registration, &period(month))
+        .await
+        .expect("review");
+    let inputs = prepare::load_inputs(&tx, &entity, &own, form, period(month), &decided)
+        .await
+        .expect("inputs");
+    tx.rollback().await.ok();
+    prepare::build(&inputs).expect("payload")
+}
+
+/// A tax-bearing journal entry a person posted by hand, 9.00 of output IGST.
+async fn manual_tax_journal(reg: &DbRegistry, t: &Tenant, registration: Uuid, on: &str) {
+    let line = |account: &str, debit: &str, credit: &str, tax: Option<Json>| PostingLine {
+        account_number: account.into(),
+        debit: debit.into(),
+        credit: credit.into(),
+        currency: None,
+        dimension_set_id: None,
+        tax,
+    };
+    let mut input = JournalPosting {
+        idempotency_key: key("manual"),
+        book_id: Some(t.book_id),
+        accounting_date: base::date(on),
+        description: "Tax posted by hand".into(),
+        lines: vec![
+            line("5000", "9.0000", "0.0000", None),
+            line(
+                "2130",
+                "0.0000",
+                "9.0000",
+                Some(json!({
+                    "code": "IGST18", "component": "IGST", "direction": "OUTPUT",
+                    "base_amount": "50.0000", "line_seq": 1, "rate": "18",
+                    "jurisdiction": "IN", "registration_id": registration.to_string(),
+                })),
+            ),
+        ],
+        source_refs: vec![],
+        correlation_id: None,
+        causation_id: None,
+        claim_id: None,
+    };
+    let binding = input.claim_binding(&t.ctx, t.book_id);
+    input.claim_id = Some(
+        authorization::mint_claim(reg, &t.ctx, &binding)
+            .await
+            .expect("claim")
+            .id,
+    );
+    ended(post_journal(reg, &t.ctx, input).await).expect("journal");
+}
+
+/// What happens to one generated document: its kind, its price in
+/// ten-thousandths, whether the other party is in another state, whether a
+/// note takes it back, and whether it is cancelled.
+#[derive(Debug, Clone)]
+struct Story {
+    bill: bool,
+    interstate: bool,
+    price: i64,
+    goods: bool,
+    noted: bool,
+    voided: bool,
+    /// The days of June to September it happens on.
+    on: usize,
+    later: usize,
+}
+
+const DAYS: [&str; 6] = [
+    "2026-06-15",
+    "2026-06-30",
+    "2026-07-01",
+    "2026-08-20",
+    "2026-09-01",
+    "2026-09-30",
+];
+
+fn story() -> impl Strategy<Value = Story> {
+    (
+        any::<bool>(),
+        any::<bool>(),
+        1i64..90_000_000,
+        any::<bool>(),
+        prop::bool::weighted(0.3),
+        prop::bool::weighted(0.3),
+        0usize..4,
+        0usize..3,
+    )
+        .prop_map(
+            |(bill, interstate, price, goods, noted, voided, on, more)| Story {
+                bill,
+                interstate,
+                price,
+                goods,
+                noted,
+                voided,
+                on,
+                later: on + more,
+            },
+        )
+}
+
+/// Property 4: The signed ledger tie-out is exact. Whatever invoices, bills,
+/// notes and voids are posted through the real commands, in the same month or
+/// in different ones, every document in a return equals its own journal, the
+/// month's ledger equals the return plus its named items, and both sides equal
+/// the ledger's own tax report over the same days.
+/// Validates: Requirements 4.4.
+pub async fn p4_the_ledger_tie_out_is_exact(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    let own = uuid(&enable_determining_india(reg, t).await);
+    let c = base::cast(reg, t).await;
+    let c = &c;
+    check(100, story(), |s| async move {
+        let party = if s.interstate {
+            c.other_state
+        } else {
+            c.same_state
+        };
+        let item = if s.goods { c.goods_5 } else { c.service_18 };
+        let price = format!("{}.{:04}0000", s.price / 10_000, s.price % 10_000);
+        let kind = if s.bill {
+            DocumentKind::Bill
+        } else {
+            DocumentKind::Invoice
+        };
+        let header = issued(reg, t, kind, party, &[(item, price.as_str())], DAYS[s.on]).await;
+        if s.noted {
+            base::correct_on(reg, t, header, DAYS[s.later]).await;
+        } else if s.voided {
+            base::void_on(reg, t, header, DAYS[s.later]).await;
+        }
+        for month in ["2026-06", "2026-07", "2026-08", "2026-09"] {
+            let payload = built(reg, t, own, ReturnForm::Gstr3b, month).await;
+            if !payload.tie_out.holds {
+                return Err(format!(
+                    "{month}: {:?} {:?}",
+                    payload.tie_out, payload.exceptions
+                ));
+            }
+            let days = period(month);
+            let id = own.to_string();
+            let (_conn, tx) = begin(reg, t).await;
+            let report = core_lib::tax::tax_report_tx(
+                &tx,
+                &core_lib::accounting::ReportRange {
+                    start: Some(days.start().to_string()),
+                    end: Some(days.end().to_string()),
+                },
+                &core_lib::tax::TaxReportFilters {
+                    registration_id: Some(&id),
+                    jurisdiction: None,
+                },
+            )
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+            tx.rollback().await.ok();
+            let total = |side: Side| -> Decimal {
+                payload
+                    .tie_out
+                    .sides
+                    .iter()
+                    .filter(|x| x.side == side)
+                    .map(|x| x.ledger.total())
+                    .sum()
+            };
+            let money = |text: &str| text.parse::<Decimal>().expect("money");
+            let input = money(&report.total_paid) + money(&report.total_input_not_creditable);
+            if total(Side::Output) != money(&report.total_collected) || total(Side::Input) != input
+            {
+                return Err(format!("{month}: {:?} is not {report:?}", payload.tie_out));
+            }
+        }
+        Ok(())
+    });
+
+    // Tax nobody can trace to a document stops the return.
+    manual_tax_journal(reg, t, own, "2026-08-21").await;
+    let payload = built(reg, t, own, ReturnForm::Gstr3b, "2026-08").await;
+    assert!(!payload.tie_out.holds && payload.is_blocked());
+    let output = payload
+        .tie_out
+        .sides
+        .iter()
+        .find(|s| s.side == Side::Output)
+        .expect("output");
+    assert_eq!(
+        output.ledger - output.reported - output.named_items,
+        Heads {
+            igst: Decimal::from(9),
+            ..Heads::default()
+        }
+    );
+}
+
+/// Requirements 4.1 to 4.9: preparing again without a change keeps one
+/// version; a document, a review and a hand-posted tax journal each make it
+/// out of date; a stale expected version, a month of a quarterly filer and an
+/// AI's attempt to review are refused; and what depends on the date is worked
+/// out on each read, for each registration on its own.
+pub async fn versions_follow_the_books(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    let own = uuid(&enable_determining_india(reg, t).await);
+    let c = base::cast(reg, t).await;
+    let form = ReturnForm::Gstr1;
+    let month = "2026-06";
+    let read = detail(reg, t, own, form, month, "2026-07-05").await;
+    assert_eq!(read["not_ready"], json!(["not_prepared"]));
+
+    let work = [(c.service_18, "1000.00000000")];
+    issued(
+        reg,
+        t,
+        DocumentKind::Invoice,
+        c.same_state,
+        &work,
+        "2026-06-15",
+    )
+    .await;
+    let first = prepared(reg, t, own, form, month, 0).await.expect("first");
+    assert_eq!(
+        (&first["version"], &first["unchanged"]),
+        (&json!(1), &json!(false))
+    );
+    let again = prepared(reg, t, own, form, month, 1).await.expect("again");
+    assert_eq!(
+        (&again["version"], &again["unchanged"]),
+        (&json!(1), &json!(true))
+    );
+    assert_eq!(again["payload_digest"], first["payload_digest"]);
+
+    let read = detail(reg, t, own, form, month, "2026-06-20").await;
+    assert_eq!(
+        read["not_ready"],
+        json!([
+            "period_not_ended",
+            "sales_not_confirmed",
+            "purchases_not_confirmed"
+        ])
+    );
+    assert_eq!(read["conditions"]["stale"], false);
+    assert_eq!(read["conditions"]["due_on"], "2026-07-11");
+    assert_eq!(read["filing_available"], false);
+
+    let complete = json!({"sales_complete": true, "purchases_complete": true});
+    let saved = reviewed(reg, t, own, month, 0, complete.clone())
+        .await
+        .expect("review");
+    assert_eq!(saved["version"], 1);
+    assert_eq!(
+        reviewed(reg, t, own, month, 0, complete.clone()).await,
+        Err(format!("tax_return_review:{own}"))
+    );
+    assert!(reviewed(reg, t, own, month, 1, json!({"guess": true}))
+        .await
+        .is_err());
+    let nobody = Uuid::new_v4().to_string();
+    assert_eq!(
+        reviewed(
+            reg,
+            t,
+            own,
+            month,
+            1,
+            json!({"outward_treatments": {nobody.clone(): "EXEMPT"}})
+        )
+        .await,
+        Err(format!("document:{nobody}"))
+    );
+    let mcp = mcp_context(reg, t).await;
+    let by_ai = review::save(
+        reg,
+        &mcp,
+        &key("review"),
+        SaveReview {
+            registration_id: own,
+            period_start: month.into(),
+            period_months: 1,
+            expected_version: 1,
+            changes: complete.as_object().cloned().expect("an object"),
+        },
+    )
+    .await;
+    assert_eq!(ended(by_ai), Err("person_required".to_string()));
+
+    let read = detail(reg, t, own, form, month, "2026-07-05").await;
+    assert_eq!(
+        read["not_ready"],
+        json!(["stale"]),
+        "the review is an input"
+    );
+    let second = prepared(reg, t, own, form, month, 1).await.expect("second");
+    assert_eq!(second["version"], 2);
+    let read = detail(reg, t, own, form, month, "2026-07-05").await;
+    assert_eq!(read["ready_to_export"], true, "{read}");
+    assert_eq!(read["conditions"]["due_date_passed"], false);
+    let read = detail(reg, t, own, form, month, "2026-07-12").await;
+    assert_eq!(read["conditions"]["due_date_passed"], true);
+
+    // One more sale, then tax posted by hand: each makes it out of date.
+    issued(
+        reg,
+        t,
+        DocumentKind::Invoice,
+        c.same_state,
+        &work,
+        "2026-06-16",
+    )
+    .await;
+    assert_eq!(
+        prepared(reg, t, own, form, month, 1).await,
+        Err(format!("tax_return:{own}"))
+    );
+    prepared(reg, t, own, form, month, 2).await.expect("third");
+    manual_tax_journal(reg, t, own, "2026-06-17").await;
+    let read = detail(reg, t, own, form, month, "2026-07-05").await;
+    assert_eq!(read["not_ready"], json!(["stale"]));
+    let fourth = prepared(reg, t, own, form, month, 3).await.expect("fourth");
+    assert_eq!(fourth["exception_counts"]["blocking"], 1);
+    let read = detail(reg, t, own, form, month, "2026-07-05").await;
+    assert_eq!(read["not_ready"], json!(["blocking_exceptions"]));
+    assert_eq!(read["exceptions"][0]["code"], "ledger_tieout");
+
+    // Another GSTIN has its own returns, reviews and frequency.
+    let other = second_registration(reg, t, "07").await;
+    let theirs = detail(reg, t, other, form, month, "2026-07-05").await;
+    assert_eq!(theirs["review"]["version"], 0);
+    let empty = prepared(reg, t, other, form, month, 0)
+        .await
+        .expect("theirs");
+    assert_eq!(empty["nil"], false, "nobody said the period is empty");
+    ended(
+        preferences::save(
+            reg,
+            &t.ctx,
+            &key("pref"),
+            preference(other, 0, Frequency::Quarterly, "2026-04"),
+        )
+        .await,
+    )
+    .expect("quarterly");
+    assert_eq!(
+        prepared(reg, t, other, form, month, 1).await,
+        Err("period_not_a_filing_period".to_string())
+    );
+    let read = calendar(reg, t, "2026-06-01", "2026-06-01", "2026-07-05").await;
+    let mine = read["registrations"]
+        .as_array()
+        .expect("registrations")
+        .iter()
+        .find(|r| r["registration_id"] == own.to_string())
+        .cloned()
+        .expect("own");
+    assert_eq!(mine["returns"][0]["status"], "PREPARED");
+    assert_eq!(mine["returns"][0]["latest_version"]["version"], 4);
+    assert_eq!(mine["returns"][0]["latest_version"]["blocking"], 1);
+
+    // Each command left its receipt and its audit row.
+    let written = count(
+        reg,
+        &t.schema,
+        "SELECT count(*)::text AS v FROM command_receipts r \
+         JOIN command_audit_events a ON a.command_id = r.command_id \
+         WHERE r.operation = 'tax.return.prepare' AND r.state = 'SUCCEEDED'",
+    )
+    .await;
+    assert!(written >= 6, "{written}");
+}
+
+/// Property 15: Tenant and entity isolation. Asked by tenant B about tenant
+/// A's registration, every read and command of this module answers that it
+/// does not exist, and nothing of A changes.
+/// Validates: Requirements 12.4.
+pub async fn p15_tenant_isolation(reg: &DbRegistry, a: &Tenant, b: &Tenant) {
+    base::activate_canonical_lane(reg, a).await;
+    base::activate_canonical_lane(reg, b).await;
+    let theirs = uuid(&enable_determining_india(reg, a).await);
+    enable_determining_india(reg, b).await;
+    let c = base::cast(reg, a).await;
+    issued(
+        reg,
+        a,
+        DocumentKind::Invoice,
+        c.same_state,
+        &[(c.service_18, "1000.00000000")],
+        "2026-06-15",
+    )
+    .await;
+    prepared(reg, a, theirs, ReturnForm::Gstr1, "2026-06", 0)
+        .await
+        .expect("prepared");
+    let held = || async move {
+        base::scalar(
+            reg,
+            &a.schema,
+            "SELECT md5(COALESCE((SELECT string_agg(v::text, '|' ORDER BY v.command_id) \
+                                  FROM tax_return_versions v), '') || \
+                        COALESCE((SELECT string_agg(r::text, '|' ORDER BY r.command_id) \
+                                  FROM tax_return_reviews r), '') || \
+                        COALESCE((SELECT string_agg(p::text, '|' ORDER BY p.command_id) \
+                                  FROM tax_filing_preferences p), '')) AS v",
+        )
+        .await
+    };
+    let guess = prop_oneof![
+        3 => Just(theirs),
+        1 => any::<u128>().prop_map(Uuid::from_u128)
+    ];
+    let form = prop::sample::select(ReturnForm::ALL.to_vec());
+    check(100, (guess, form), |(id, form)| async move {
+        let before = held().await;
+        let absent = Err(format!("gst_registration:{id}"));
+        let answers = [
+            prepared(reg, b, id, form, "2026-06", 0).await,
+            reviewed(reg, b, id, "2026-06", 0, json!({"sales_complete": true})).await,
+            ended(
+                preferences::save(
+                    reg,
+                    &b.ctx,
+                    &key("pref"),
+                    preference(id, 0, Frequency::Monthly, "2026-04"),
+                )
+                .await,
+            ),
+        ];
+        if let Some(other) = answers.iter().find(|x| **x != absent) {
+            return Err(format!("tenant B reached {id}: {other:?}"));
+        }
+        let (_conn, tx) = begin(reg, b).await;
+        let entity = b.ctx.entity_id();
+        let read = reads::detail(
+            &tx,
+            &entity,
+            &id,
+            form,
+            period("2026-06"),
+            None,
+            ALL,
+            day("2026-07-05"),
+        )
+        .await
+        .map_err(|e| e.reason().to_string());
+        let shown = reads::preview(&tx, &entity, &id, form, period("2026-06"), ALL)
+            .await
+            .map_err(|e| e.reason().to_string());
+        tx.rollback().await.ok();
+        if read != absent || shown != absent {
+            return Err(format!("tenant B read {id}: {read:?} {shown:?}"));
+        }
+        if held().await != before {
+            return Err("tenant A changed".to_string());
+        }
+        Ok(())
+    });
+}
+
+// ---------------------------------------------------------------------------
 // Append-only history
 // ---------------------------------------------------------------------------
 
@@ -593,6 +1152,20 @@ pub async fn p13_history_is_append_only(reg: &DbRegistry, t: &Tenant) {
         .await,
     )
     .expect("preferences");
+    reviewed(
+        reg,
+        t,
+        registration,
+        "2026-06",
+        0,
+        json!({"sales_complete": true, "purchases_complete": true}),
+    )
+    .await
+    .expect("review");
+    let nil = prepared(reg, t, registration, ReturnForm::Gstr1, "2026-06", 0)
+        .await
+        .expect("prepared");
+    assert_eq!(nil["nil"], true);
     history_is_append_only(reg, t).await;
 }
 

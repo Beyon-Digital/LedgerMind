@@ -534,7 +534,7 @@ pub async fn correct(reg: &DbRegistry, t: &Tenant, original: Uuid) -> Uuid {
 }
 
 /// [`correct`] with the note's accounting date `on` (`YYYY-MM-DD`).
-async fn correct_on(reg: &DbRegistry, t: &Tenant, original: Uuid, on: &str) -> Uuid {
+pub async fn correct_on(reg: &DbRegistry, t: &Tenant, original: Uuid, on: &str) -> Uuid {
     let version = header_version(reg, t, original).await;
     let out = committed(
         service::correct_document(

@@ -1119,6 +1119,14 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["entity:manage"], false, &["TAX_REGISTRATION"]),
     ),
     (
+        "tax.return.prepare",
+        p(&["report:export"], false, &["TAX_RETURN_VERSION"]),
+    ),
+    (
+        "tax.return.review",
+        p(&["entity:manage"], false, &["TAX_RETURN_REVIEW"]),
+    ),
+    (
         "tax.withholding.party_profile.save",
         p(&["party:write"], false, &["PARTY_WITHHOLDING_PROFILE"]),
     ),

@@ -8,7 +8,9 @@ use uuid::Uuid;
 
 use super::books::build_records;
 use super::classify::{classify, nothing_is_missing, portal_number};
-use super::testkit::{day, doc, doc_gen, docs, registration, DocGen, LineGen};
+use super::prepare::{build, fingerprint, payload_schema, Inputs, Payload, BUILDER_VERSION};
+use super::testkit::{day, doc, doc_gen, docs, inputs, registration, DocGen, LineGen};
+use super::tieout::{Reason, Side, TaxLine};
 use super::values::{DocKind, Heads, Nature};
 use super::{ReturnForm, TaxPeriod};
 
@@ -193,8 +195,166 @@ fn hsn_and_document_numbers_are_checked_for_the_portal() {
     }
 }
 
+fn october() -> TaxPeriod {
+    TaxPeriod::parse("2026-10", 1).expect("a month")
+}
+
+fn manual(output: bool, amount: Decimal) -> TaxLine {
+    TaxLine {
+        journal_id: Uuid::from_u128(42),
+        ordinal: 1,
+        date: day("2026-10-20"),
+        component: "IGST".into(),
+        output,
+        amount,
+        document: None,
+    }
+}
+
+#[test]
+fn tax_posted_outside_documents_is_named() {
+    let list = [doc(1, &sale(vec![line(1_000_000, 2)]))];
+    let good = inputs(ReturnForm::Gstr3b, october(), &list);
+    let payload = build(&good).expect("payload");
+    assert!(
+        payload.tie_out.holds && payload.exceptions.is_empty(),
+        "{payload:?}"
+    );
+    assert_eq!(payload.schema, payload_schema());
+    assert_eq!(payload.schema, format!("gst-return/{BUILDER_VERSION}"));
+
+    // Output tax nobody can place stops the return.
+    let mut by_hand = good.clone();
+    by_hand
+        .ledger
+        .as_mut()
+        .expect("lines")
+        .push(manual(true, Decimal::from(5)));
+    let payload = build(&by_hand).expect("payload");
+    assert!(!payload.tie_out.holds && payload.is_blocked());
+    assert_eq!(payload.exceptions[0].code, "ledger_tieout");
+
+    // Input tax outside bills claims nothing, so it is only pointed out, and
+    // it is no part of a GSTR-1.
+    let mut by_hand = good.clone();
+    by_hand
+        .ledger
+        .as_mut()
+        .expect("lines")
+        .push(manual(false, Decimal::from(5)));
+    let payload = build(&by_hand).expect("payload");
+    assert!(payload.tie_out.holds && !payload.is_blocked());
+    assert_eq!(payload.tie_out.items[0].reason, Reason::OutsideDocuments);
+    by_hand.form = ReturnForm::Gstr1;
+    assert!(build(&by_hand).expect("payload").exceptions.is_empty());
+
+    // A journal that says something else than its document stops it too.
+    let mut wrong = good.clone();
+    wrong.ledger.as_mut().expect("lines")[0].amount += Decimal::new(1, 4);
+    assert!(build(&wrong).expect("payload").is_blocked());
+    // And so does a ledger that cannot be read.
+    let mut unread = good;
+    unread.ledger = None;
+    assert!(build(&unread).expect("payload").is_blocked());
+}
+
+#[test]
+fn an_empty_period_is_nil_only_when_a_person_says_so() {
+    let mut empty = inputs(ReturnForm::Gstr1, october(), &[]);
+    assert!(!build(&empty).expect("payload").nil);
+    empty.decisions.sales_complete = true;
+    assert!(!build(&empty).expect("payload").nil);
+    empty.decisions.purchases_complete = true;
+    let nil = build(&empty).expect("payload");
+    assert!(nil.nil && nil.tie_out.holds && !nil.is_blocked());
+}
+
+/// Every way of changing one input.
+fn changed(i: &Inputs, which: usize) -> Inputs {
+    let mut c = i.clone();
+    match which {
+        0 => match c.docs.first_mut() {
+            Some(d) => d.row_version += 1,
+            None => c.docs.push(doc(99, &sale(vec![line(1, 2)]))),
+        },
+        1 => match c.docs.first_mut() {
+            Some(d) => d.party.push('.'),
+            None => c.registration.gstin.push('.'),
+        },
+        2 => c
+            .ledger
+            .get_or_insert_with(Vec::new)
+            .push(manual(true, Decimal::ONE)),
+        3 => c.decisions.sales_complete = !c.decisions.sales_complete,
+        4 => c.registration.pack_version.push('.'),
+        5 => c.preferences_version += 1,
+        6 => {
+            c.decisions
+                .outward_treatments
+                .insert(Uuid::from_u128(1001), Nature::Exempt);
+        }
+        _ => c.registration.sole = !c.registration.sole,
+    }
+    c
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// The tie-out holds for every return the posting rules can produce, and
+    /// every difference between the ledger of a month and its return is one
+    /// named document.
+    #[test]
+    fn the_tie_out_names_every_difference(list in prop::collection::vec(doc_gen(), 0..12)) {
+        let all = docs(&list);
+        for form in ReturnForm::ALL {
+            let i = inputs(form, october(), &all);
+            let payload = build(&i).unwrap();
+            prop_assert!(payload.tie_out.holds, "{:?}", payload.exceptions);
+            prop_assert!(payload.exceptions.iter().all(|e| e.code != "ledger_tieout"));
+            for side in &payload.tie_out.sides {
+                prop_assert_eq!(side.ledger, side.reported + side.named_items);
+                let named: Heads = payload
+                    .tie_out
+                    .items
+                    .iter()
+                    .filter(|t| t.side == side.side)
+                    .map(|t| t.amount)
+                    .sum();
+                prop_assert_eq!(named, side.named_items);
+            }
+            if form == ReturnForm::Gstr1 {
+                prop_assert!(payload.tie_out.sides.iter().all(|s| s.side == Side::Output));
+            }
+        }
+    }
+
+    /// Property 14: Preparation is idempotent on its inputs. The same inputs
+    /// give the same digest, the same return and the same exceptions, and the
+    /// return reads back from storage as it was written; changing any one
+    /// input changes the digest.
+    /// Validates: Requirements 4.1, 4.2, 4.3, 4.6, 4.8.
+    #[test]
+    fn p14_preparation_is_idempotent_on_its_inputs(
+        list in prop::collection::vec(doc_gen(), 0..8),
+        one in any::<bool>(),
+        which in 0usize..8,
+    ) {
+        let form = if one { ReturnForm::Gstr1 } else { ReturnForm::Gstr3b };
+        let i = inputs(form, october(), &docs(&list));
+        let digest = fingerprint(&i).unwrap();
+        prop_assert_eq!(&digest, &fingerprint(&i.clone()).unwrap());
+        let payload = build(&i).unwrap();
+        prop_assert_eq!(&payload, &build(&i.clone()).unwrap());
+        let text = serde_json::to_value(&payload).unwrap().to_string();
+        let read: Payload =
+            serde_json::from_value(serde_json::from_str(&text).unwrap()).unwrap();
+        prop_assert_eq!(&read, &payload);
+        prop_assert_ne!(&digest, &fingerprint(&changed(&i, which)).unwrap());
+        let mut other_form = i.clone();
+        other_form.form = if one { ReturnForm::Gstr3b } else { ReturnForm::Gstr1 };
+        prop_assert_ne!(&digest, &fingerprint(&other_form).unwrap());
+    }
 
     /// Property 1: Book records are a pure function of issued documents.
     /// Building twice gives the same records, a document voided before the

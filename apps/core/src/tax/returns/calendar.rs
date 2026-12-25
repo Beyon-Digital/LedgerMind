@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Datelike, FixedOffset, Months, NaiveDate, Utc};
-use sea_orm::{ConnectionTrait, DatabaseTransaction};
+use sea_orm::{ConnectionTrait, DatabaseTransaction, QueryResult};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -206,11 +206,52 @@ pub async fn active_rules(
 type Standings = BTreeMap<(ReturnForm, TaxPeriod), (Standing, Value)>;
 
 async fn standings(
-    _tx: &DatabaseTransaction,
-    _entity_id: &Uuid,
-    _registration_id: &Uuid,
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    registration_id: &Uuid,
 ) -> Result<Standings, CommandError> {
-    Ok(Standings::new())
+    let mut out = Standings::new();
+    for row in tx
+        .query_all(stmt(
+            "SELECT DISTINCT ON (form, period_start, period_months) \
+                    form, period_start, period_months::int AS period_months, version, created_at, \
+                    (SELECT COUNT(*) FROM jsonb_array_elements(payload->'exceptions') e \
+                     WHERE e->>'severity' = 'BLOCKING')::bigint AS blocking, \
+                    jsonb_array_length(payload->'exceptions')::bigint AS exceptions \
+             FROM tax_return_versions \
+             WHERE entity_id = $1::uuid AND registration_id = $2::uuid \
+             ORDER BY form, period_start, period_months, version DESC",
+            vec![
+                entity_id.to_string().into(),
+                registration_id.to_string().into(),
+            ],
+        ))
+        .await
+        .map_err(CommandError::storage)?
+    {
+        let blocking: i64 = col(&row, "blocking")?;
+        let exceptions: i64 = col(&row, "exceptions")?;
+        let (standing, detail) = out.entry(return_key(&row)?).or_default();
+        standing.prepared = true;
+        detail["latest_version"] = json!({
+            "version": col::<i32>(&row, "version")?,
+            "prepared_at": crate::render::format_utc_isoformat(col(&row, "created_at")?),
+            "blocking": blocking,
+            "warnings": exceptions - blocking,
+        });
+    }
+    Ok(out)
+}
+
+/// The form and period a stored row is about.
+fn return_key(row: &QueryResult) -> Result<(ReturnForm, TaxPeriod), CommandError> {
+    Ok((
+        ReturnForm::parse(&col::<String>(row, "form")?)?,
+        TaxPeriod::parse(
+            &col::<String>(row, "period_start")?,
+            i64::from(col::<i32>(row, "period_months")?),
+        )?,
+    ))
 }
 
 async fn registration_calendar(
@@ -235,10 +276,7 @@ async fn registration_calendar(
             Frequency::Quarterly
         };
         for form in ReturnForm::ALL {
-            let (standing, detail) = known
-                .get(&(form, period))
-                .cloned()
-                .unwrap_or((Standing::default(), json!({})));
+            let (standing, detail) = known.get(&(form, period)).cloned().unwrap_or_default();
             let due = if composition {
                 None
             } else {
