@@ -26,6 +26,24 @@ export const TAX_CATEGORY_SUGGESTIONS: readonly string[] = [
  * picks CGST and SGST, or IGST, from the slab and the place of supply. */
 export const INDIA_SLAB_CATEGORIES: readonly string[] = ["gst-0", "gst-5", "gst-18", "gst-40"];
 
+/** The rates an item can be given, in words. The older 12% and 28% slabs ended
+ * in 2025 and are not offered; an item that has one keeps it. */
+export const INDIA_RATE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: "gst-0", label: "0%" },
+  { value: "gst-5", label: "5%" },
+  { value: "gst-18", label: "18%" },
+  { value: "gst-40", label: "40%" },
+  { value: "exempt", label: "Exempt" },
+  { value: "nil-rated", label: "Nil rated" },
+];
+
+export function rateLabel(category: string): string {
+  const known = INDIA_RATE_OPTIONS.find((o) => o.value === category)?.label;
+  if (known) return known;
+  const slab = /^gst-(\d+)$/.exec(category);
+  return slab ? `${slab[1]}%` : category;
+}
+
 /** The categories to suggest for a workspace: the India slabs first when its
  * country is India. Any other slug is still allowed. Changing an item never
  * changes a saved draft line or an issued document; it changes the next
@@ -60,7 +78,10 @@ export function itemDetail(item: CatalogItem): string {
   return [
     item.sku,
     item.hsn_sac ? `${item.item_kind === "SERVICE" ? "SAC" : "HSN"} ${item.hsn_sac}` : null,
-    item.tax_category,
+    // An India rate slab reads as its rate; any other category as it is.
+    item.tax_category && /^gst-\d+$/.test(item.tax_category)
+      ? `GST ${rateLabel(item.tax_category)}`
+      : item.tax_category,
     item.inv_item_id ? "In stock" : null,
   ]
     .filter(Boolean)

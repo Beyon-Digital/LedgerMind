@@ -28,6 +28,7 @@ export {
   reasonError,
   carriedLineFields,
   lineSetPayload,
+  creditPayload,
   codeWordsOf,
 } from "@finops/api-client";
 export type {

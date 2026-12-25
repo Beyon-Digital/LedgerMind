@@ -8,6 +8,7 @@ import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { ApiError } from "@finops/api-client";
 import { CompletionSkeleton } from "../common/CompletionSkeleton";
 import { SectionCard } from "../money-in/shared";
+import { IssuedTax } from "../suite/IssuedTax";
 import { moneyOutReads } from "./api";
 
 /** screen.bill-approved — "Bill approved, not paid" (workspace layout).
@@ -97,6 +98,7 @@ export function BillApprovedPage({ billId }: { billId: string }): React.JSX.Elem
             ))}
           </div>
         </SectionCard>
+        <IssuedTax headerId={bill.header_id} currency={bill.currency} />
         <SectionCard icon="calendar" title="Payment schedule">
           {schedule.isLoading ? (
             <Skeleton className="h-10 w-full" />

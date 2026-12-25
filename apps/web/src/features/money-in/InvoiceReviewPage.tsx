@@ -14,6 +14,7 @@ import { navigate, replace } from "../../lib/router";
 import { invalidateMoneyInWrites, stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate } from "../../lib/ui-hooks";
 import { LineTaxSection } from "../suite/LineTaxSection";
+import { WithholdingSection } from "../suite/WithholdingSection";
 import {
   codeWordsOf,
   describeTaxRefusal,
@@ -256,6 +257,17 @@ export function InvoiceReviewPage({
       />
 
       <InvoiceTotalsPreview query={previewQuery} currency={header.currency} lines={lines} />
+
+      {previewQuery.data && header.kind === "INVOICE" ? (
+        <WithholdingSection
+          kind="invoice"
+          preview={previewQuery.data}
+          partyId={header.party_id}
+          currency={header.currency}
+          target={{ headerId, version: header.row_version, bookId: header.book_id }}
+          onChanged={refreshDraft}
+        />
+      ) : null}
 
       {refusal ? (
         <InlineError

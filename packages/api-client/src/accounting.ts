@@ -1,7 +1,7 @@
 import { requestJson } from "./http";
 import { downloadRaw, rawUpload } from "./upload";
 import type { CallOptions } from "./http";
-import { commandIdempotencyKey } from "./idempotency";
+import { keyedByContent } from "./idempotency";
 import { financeV2Api, unwrapV2Read } from "./finance-v2";
 import type { JsonRecord, JsonValue } from "./finance-v2.generated";
 import type {
@@ -178,8 +178,10 @@ export const accountingApi = {
     return { contacts };
   },
   /** `commercial.party.create` — role derives from the v1 `kind`; email and
-   * phone become canonical contact channels (UPPERCASE wire enums). */
-  createContact: (spec: ContactSpec, key?: string) => {
+   * phone become canonical contact channels (UPPERCASE wire enums). `key` is
+   * the form's own: two contacts can be entered alike, and a key made from what
+   * was typed would drop the second. */
+  createContact: (spec: ContactSpec, key: string) => {
     const payload: JsonRecord = {
       display_name: spec.name,
       party_kind: "ORGANIZATION",
@@ -193,7 +195,7 @@ export const accountingApi = {
     return financeV2Api.commandWithRecovery(
       "commercial.party.create",
       payload,
-      key ?? commandIdempotencyKey(`commercial.party.create`, payload),
+      key,
     );
   },
   /** `commercial.party.update` — optimistic-concurrency gate rides the
@@ -217,7 +219,12 @@ export const accountingApi = {
     return financeV2Api.commandWithRecovery(
       "commercial.party.update",
       payload,
-      key ?? commandIdempotencyKey(`commercial.party.update`, payload),
+      key ??
+        keyedByContent(
+          "commercial.party.update",
+          payload,
+          "The payload holds the version being replaced, so the same change can only apply once.",
+        ),
     );
   },
   /** Canonical deactivate — `party.update` with `status:"INACTIVE"`. */
@@ -236,7 +243,12 @@ export const accountingApi = {
     return financeV2Api.commandWithRecovery(
       "commercial.party.update",
       payload,
-      key ?? commandIdempotencyKey(`commercial.party.deactivate`, payload),
+      key ??
+        keyedByContent(
+          "commercial.party.deactivate",
+          payload,
+          "The payload holds the version being replaced, so the same change can only apply once.",
+        ),
     );
   },
   /** Owner-scoped persisted thread — the same session id `chat` echoes. */
@@ -252,7 +264,7 @@ export const accountingApi = {
       account_type: string;
       is_active?: boolean;
     },
-    key?: string,
+    key: string,
   ) => {
     const payload: JsonRecord = {
       account_number: spec.account_number,
@@ -263,7 +275,7 @@ export const accountingApi = {
     return financeV2Api.commandWithRecovery(
       "core.accounts.upsert",
       payload,
-      key ?? commandIdempotencyKey("core.accounts.upsert", payload),
+      key,
     );
   },
 };

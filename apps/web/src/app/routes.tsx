@@ -173,6 +173,9 @@ const PaymentRunPage = lazyPage(() =>
 const PaymentsPage = lazyPage(() =>
   import("../features/payments/PaymentsPage").then((m) => m.PaymentsPage),
 );
+const AdvancePage = lazyPage(() =>
+  import("../features/payments/AdvancePage").then((m) => m.AdvancePage),
+);
 const PreparePaymentPage = lazyPage(() =>
   import("../features/payments/PreparePage").then((m) => m.PreparePaymentPage),
 );
@@ -495,6 +498,8 @@ function OpenPage({ path }: { path: string }): React.JSX.Element {
       return <NewPaymentRunPage />;
     case "/app/money/payments/prepare":
       return <PreparePaymentPage />;
+    case "/app/money/payments/advance":
+      return <AdvancePage />;
     case "/app/money/payments/approve":
       return <ApprovePaymentPage />;
     case "/app/money/payments/release":

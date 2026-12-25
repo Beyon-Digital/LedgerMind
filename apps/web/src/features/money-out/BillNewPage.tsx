@@ -8,7 +8,7 @@
 //! says where it stopped if one of them cannot happen. Totals are never worked
 //! out here; the server does that.
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ClipboardList, Plus, X } from "@finops/ui/icons";
 
@@ -22,7 +22,6 @@ import {
   Input,
   SectionTitle,
   Select,
-  Skeleton,
   type PickerItem,
 } from "@finops/ui/primitives";
 
@@ -32,18 +31,18 @@ import { getCapabilityScope, getPreferences } from "../../lib/preferences";
 import { invalidateMoneyInWrites, stale, workspaceKeys } from "../../lib/query";
 import { navigate, useSearch } from "../../lib/router";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
-import { getDocumentHeader, listDocumentLines } from "../money-in/api";
-import { useTotalsPreview } from "../money-in/InvoiceTotalsPreview";
 import { PayeePicker, type PayeeOption } from "../suite/PayeePicker";
 import { failureMessage, succeeded } from "../suite/api";
 import { priceFor, trimPrice } from "../items/itemModel";
 import { ItemPicker } from "../suite/ItemPicker";
-import { LineTaxSection } from "../suite/LineTaxSection";
+import { useIndia } from "../india/useIndia";
+import { DraftTaxPanel, draftNeedsTaxReview } from "../suite/DraftTaxPanel";
 import { describeTaxRefusal } from "../suite/lineTax";
 import { BillFromOrderDialog } from "../purchases/BillFromOrderDialog";
 import { loadOrderForBill, type OrderForBill } from "../purchases/billFromOrder";
 import { matchKeys } from "../purchases/matchApi";
 import { AddVendorDialog } from "./AddVendorDialog";
+import { clearHeldBill, heldBill } from "./billHandoff";
 import { APPROVE_CAPABILITIES, approveBill } from "./billApprove";
 import {
   draftHeaderId,
@@ -77,80 +76,6 @@ const COMMON_CURRENCIES = [
 
 const BILLS_PATH = "/app/money/bills";
 
-/** The saved draft's tax by line, editable until the bill is registered: the
- * way out when the tax rules refused to register it. */
-function DraftTaxPanel({
-  tenant,
-  headerId,
-  onChanged,
-}: {
-  tenant: string;
-  headerId: string;
-  onChanged: () => void;
-}): React.JSX.Element {
-  const queryClient = useQueryClient();
-  const documentKey = workspaceKeys.moneyDocument(headerId, tenant);
-  const header = useQuery({
-    queryKey: [...documentKey, "header"],
-    staleTime: stale.feed,
-    queryFn: ({ signal }) => getDocumentHeader(headerId, { signal }),
-  });
-  const lines = useQuery({
-    queryKey: [...documentKey, "lines"],
-    staleTime: stale.feed,
-    queryFn: ({ signal }) => listDocumentLines(headerId, { signal }),
-  });
-  const preview = useTotalsPreview(
-    tenant,
-    headerId,
-    header.data?.row_version ?? 0,
-    header.data != null,
-  );
-  if (header.isError || lines.isError) {
-    return (
-      <InlineError
-        message={`Couldn’t load the tax for this draft. ${queryError(header.error ?? lines.error)}`}
-        action={
-          <Button
-            size="compact"
-            onClick={() => {
-              void header.refetch();
-              void lines.refetch();
-            }}
-          >
-            Try again
-          </Button>
-        }
-      />
-    );
-  }
-  if (!header.data || !lines.data) {
-    return (
-      <div role="status" aria-label="Loading tax" className="flex flex-col gap-3">
-        <Skeleton className="h-6 w-full" />
-        <Skeleton className="h-10 w-full" />
-      </div>
-    );
-  }
-  return (
-    <LineTaxSection
-      target={{
-        headerId,
-        version: header.data.row_version,
-        bookId: header.data.book_id,
-      }}
-      currency={header.data.currency}
-      lines={lines.data}
-      query={preview}
-      action="register"
-      onChanged={async () => {
-        await invalidateMoneyInWrites(queryClient, tenant);
-        onChanged();
-      }}
-    />
-  );
-}
-
 /** What the last save attempt left the screen saying. */
 type Notice =
   | { kind: "invalid"; message: string }
@@ -180,14 +105,24 @@ export function BillNewPage(): React.JSX.Element {
     catalogItem: null,
   });
 
-  const [vendor, setVendor] = useState<PickerItem | null>(null);
+  // An expense entered as a bill instead brings what was already typed.
+  const [start] = useState(heldBill);
+  useEffect(clearHeldBill, []);
+  const [vendor, setVendor] = useState<PickerItem | null>(start?.vendor ?? null);
   const [payee, setPayee] = useState<PayeeOption | null>(null);
   const [vendorReference, setVendorReference] = useState("");
-  const [invoiceDate, setInvoiceDate] = useState("");
+  const [invoiceDate, setInvoiceDate] = useState(start?.date ?? "");
   const [dueDate, setDueDate] = useState("");
   const [currency, setCurrency] = useState<string | null>(null);
   const [memo, setMemo] = useState("");
-  const [lines, setLines] = useState<BillLineValues[]>(() => [newLine()]);
+  const [lines, setLines] = useState<BillLineValues[]>(() => [
+    {
+      ...newLine(),
+      ...(start
+        ? { description: start.memo, unitPrice: start.amount, account: start.account }
+        : {}),
+    },
+  ]);
   const [addingVendor, setAddingVendor] = useState(false);
   const [pickingOrder, setPickingOrder] = useState(false);
   const [chosenOrder, setChosenOrder] = useState<string | null>(null);
@@ -201,8 +136,11 @@ export function BillNewPage(): React.JSX.Element {
   const [notice, setNotice] = useState<Notice | null>(null);
   /** The saved draft, once `commercial.document.draft` has succeeded. */
   const [draftId, setDraftId] = useState<string | null>(null);
-  /** The saved draft's tax is shown for choosing after the tax rules refused to register it. */
+  /** The saved draft's tax is shown: the rules refused to register it, or there
+   * is GST or withholding to see before it is registered. */
   const [taxPanel, setTaxPanel] = useState(false);
+  /** The draft whose tax the person has been shown. */
+  const taxSeen = useRef<string | null>(null);
   // This opening of the form's own keys: two bills with the same details are two
   // bills, and a retry after a lost answer is one.
   const drafts = useAttempt("bill.manual.draft");
@@ -244,6 +182,7 @@ export function BillNewPage(): React.JSX.Element {
   const locked = draftId != null;
   const fixed = savedBill != null;
   const bookId = book.data ?? null;
+  const india = useIndia();
   const noBook = !book.isLoading && !book.isError && bookId == null;
 
   const orderParam = new URLSearchParams(useSearch()).get("po");
@@ -423,6 +362,14 @@ export function BillNewPage(): React.JSX.Element {
         }
         setDraftId(headerId);
       }
+      if (taxSeen.current !== headerId) {
+        const look = await draftNeedsTaxReview(queryClient, tenant, headerId);
+        taxSeen.current = headerId;
+        if (look) {
+          setTaxPanel(true);
+          return;
+        }
+      }
       await register(headerId);
     } finally {
       setBusy(false);
@@ -436,7 +383,25 @@ export function BillNewPage(): React.JSX.Element {
   };
 
   const disabled = busy;
-  const saveLabel = draftId && notice ? "Try again" : "Save";
+  const itemPicker = (line: BillLineValues, index: number) => (
+    <ItemPicker
+      key={line.rowId}
+      label={lines.length > 1 && !india.visible ? `Item for line ${index + 1}` : "Item"}
+      value={line.catalogItem ?? null}
+      disabled={disabled || locked}
+      onChange={(choice) => {
+        const price = choice && currency ? priceFor(choice.item, currency) : null;
+        updateLine(line.rowId, {
+          catalogItem: choice,
+          ...(choice && !line.description.trim() ? { description: choice.item.label } : {}),
+          ...(price && !line.unitPrice.trim() ? { unitPrice: trimPrice(price) } : {}),
+        });
+      }}
+    />
+  );
+  const reviewing = taxPanel && draftId != null && !fixed;
+  const saveLabel =
+    draftId && notice ? "Try again" : reviewing && approving.current ? "Save and approve" : "Save";
 
   return (
     <div className="lm-page">
@@ -566,6 +531,8 @@ export function BillNewPage(): React.JSX.Element {
                   aria-label={`Line ${index + 1}`}
                   className="flex flex-col gap-3 border-b border-border py-4 first:pt-0"
                 >
+                  {/* The item carries the code a GST credit is decided from. */}
+                  {india.visible ? itemPicker(line, index) : null}
                   <div className="flex items-end gap-2">
                     <Field
                       label="Description"
@@ -715,26 +682,16 @@ export function BillNewPage(): React.JSX.Element {
               />
             )}
           </Field>
-          {lines.map((line, index) => (
-            <ItemPicker
-              key={line.rowId}
-              label={lines.length > 1 ? `Item for line ${index + 1}` : "Item"}
-              value={line.catalogItem ?? null}
-              disabled={disabled || locked}
-              onChange={(choice) => {
-                const price = choice && currency ? priceFor(choice.item, currency) : null;
-                updateLine(line.rowId, {
-                  catalogItem: choice,
-                  ...(choice && !line.description.trim() ? { description: choice.item.label } : {}),
-                  ...(price && !line.unitPrice.trim() ? { unitPrice: trimPrice(price) } : {}),
-                });
-              }}
-            />
-          ))}
+          {india.visible ? null : lines.map(itemPicker)}
         </Disclosure>
 
         {taxPanel && draftId && !fixed ? (
-          <DraftTaxPanel tenant={tenant} headerId={draftId} onChanged={() => setNotice(null)} />
+          <DraftTaxPanel
+            tenant={tenant}
+            headerId={draftId}
+            reviewing={!notice && !busy}
+            onChanged={() => setNotice(null)}
+          />
         ) : null}
 
         {book.isError ? (

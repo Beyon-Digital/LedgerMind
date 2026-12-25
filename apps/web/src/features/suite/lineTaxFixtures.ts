@@ -7,6 +7,8 @@ import type {
   DraftTaxHeader,
   DraftTaxPreview,
   DraftTaxPreviewLine,
+  LineInputCredit,
+  TaxRegistration,
 } from "@finops/api-client";
 
 import type { DocumentLine } from "../money-in/api";
@@ -125,5 +127,40 @@ export function draftPreview(
     tax_total: "180.0000",
     gross_total: "1180.0000",
     residual_net: "0.0000",
+  };
+}
+
+/** The active GST registration of an India workspace, with rules that check
+ * input credit. */
+export function gstRegistration(over: Partial<TaxRegistration> = {}): TaxRegistration {
+  return {
+    id: "reg-1",
+    pack_id: "in-gst",
+    pack_version: "2026.3.0",
+    jurisdiction: "IN",
+    registration_number: "27AAACM5586C1Z6",
+    account_map: {},
+    is_active: true,
+    display_name: "India — Goods and Services Tax",
+    registration_label: "GSTIN",
+    active_code_count: 12,
+    enabled_at: "2026-04-01T00:00:00+00:00",
+    disabled_at: null,
+    upgraded_from_version: null,
+    update_available: false,
+    ...over,
+  };
+}
+
+export function inputCredit(over: Partial<LineInputCredit> = {}): LineInputCredit {
+  return {
+    eligibility: "ELIGIBLE",
+    blocked: false,
+    rule_key: null,
+    reason: null,
+    unevaluated: [],
+    overridden: false,
+    override_reason: null,
+    ...over,
   };
 }

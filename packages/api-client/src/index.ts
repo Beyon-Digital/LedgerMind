@@ -69,7 +69,7 @@ export {
 export type { Streak, TodayCheck, TodayCheckId, TodayInput } from "./today";
 export * from "./types";
 export * from "./copilot-types";
-export { sha256Hex, commandIdempotencyKey } from "./idempotency";
+export { sha256Hex, commandIdempotencyKey, keyedByContent } from "./idempotency";
 export { financeV2Api, financeV2, unwrapV2Read } from "./finance-v2";
 export { taxV2Api } from "./tax-v2";
 export {
@@ -98,6 +98,7 @@ export {
   reasonError,
   carriedLineFields,
   lineSetPayload,
+  creditPayload,
   codeWordsOf,
 } from "./line-tax";
 export type {
@@ -388,6 +389,7 @@ export type {
 } from "./onboarding";
 export * from "./documents-out";
 export * from "./india-tax";
+export * from "./india-tax-words";
 // Two modules have an `exportProblems`; each keeps a name of its own here.
 export { exportProblems } from "./payment-runs";
 export { exportProblems as taxExportProblems } from "./india-tax";

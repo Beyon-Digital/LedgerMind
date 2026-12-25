@@ -2,10 +2,22 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { configureClientEnvironment, resetClientEnvironment } from "@finops/api-client";
+import {
+  configureClientEnvironment,
+  resetClientEnvironment,
+  type TaxRegistration,
+} from "@finops/api-client";
 
 import { clearWorkspace, resolveActiveWorkspace } from "../../lib/active-workspace";
-import { GST18, GST5, docLine, draftPreview, taxLine } from "../suite/lineTaxFixtures";
+import {
+  GST18,
+  GST5,
+  docLine,
+  draftPreview,
+  gstRegistration,
+  inputCredit,
+  taxLine,
+} from "../suite/lineTaxFixtures";
 import { BillNewPage } from "./BillNewPage";
 
 const unresolvedLine = taxLine({
@@ -57,6 +69,7 @@ let draftReply: () => Response;
 let registerReply: () => Response;
 let createReply: () => Response;
 let updateReply: () => Response;
+let registrations: TaxRegistration[];
 let previewReply: () => ReturnType<typeof draftPreview>;
 let client: QueryClient;
 
@@ -87,6 +100,7 @@ beforeEach(() => {
   createReply = () => receipt("SUCCEEDED", { result: { party_id: "v-3" } });
   updateReply = () => receipt("SUCCEEDED", { result: {} });
   previewReply = () => draftPreview([unresolvedLine]);
+  registrations = [];
   clearWorkspace();
   resolveActiveWorkspace({
     tenant_mappings: [{ tenant_id: TENANT }],
@@ -112,6 +126,8 @@ beforeEach(() => {
           version: 1,
           updated_at: "2026-11-01T00:00:00+00:00",
         });
+      if (path.endsWith("/tax/registrations"))
+        return json({ ok: true, data: { registrations, can_configure: true } });
       if (path.endsWith("/commercial/search_parties")) {
         const q = (url.searchParams.get("q") ?? "").toLowerCase();
         return json({
@@ -665,5 +681,99 @@ describe("failures", () => {
     const line = within(screen.getByRole("group", { name: "Line 1" }));
     expect(line.getByLabelText(/Description/)).toBeEnabled();
     expect(screen.getByRole("button", { name: "Save" })).toBeVisible();
+  });
+});
+
+describe("GST that goes to cost", () => {
+  const cost = taxLine({
+    line_key: "line-1",
+    input_credit: inputCredit({ eligibility: "UNREVIEWED", unevaluated: ["motor-vehicles"] }),
+  });
+
+  it("is shown before the bill is registered, and can be claimed with a reason", async () => {
+    registrations = [gstRegistration()];
+    previewReply = () =>
+      draftPreview([cost], { input_credit_checked: true, reverse_charge_override: null });
+    const user = userEvent.setup();
+    mount();
+    await waitForBook();
+    await fillBill(user);
+    await user.click(saveButton());
+
+    expect(await screen.findByText(/^Not reviewed: posted to cost/)).toHaveTextContent(
+      "Not reviewed: posted to cost · ₹180.00",
+    );
+    expect(screen.getByText("Not saved yet. Check the tax, then save.")).toBeVisible();
+    expect(screen.getByText("GST added to cost").nextSibling).toHaveTextContent("₹180.00");
+    expect(order()).toEqual(["commercial.document.draft"]);
+
+    await user.click(screen.getByRole("button", { name: "Change GST credit for line 1" }));
+    const dialog = await screen.findByRole("dialog", { name: "GST credit for line 1" });
+    expect(within(dialog).getByRole("radio", { name: "Claim the credit" })).toBeChecked();
+    await user.type(within(dialog).getByLabelText(/Reason/), "short");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(within(dialog).getByText("Use at least 10 characters.")).toBeVisible();
+    expect(commands("commercial.document.update")).toHaveLength(0);
+    await user.type(within(dialog).getByLabelText(/Reason/), " trip for a client visit");
+    previewReply = () =>
+      draftPreview(
+        [
+          {
+            ...cost,
+            input_credit: inputCredit({
+              overridden: true,
+              override_reason: "short trip for a client visit",
+            }),
+          },
+        ],
+        { input_credit_checked: true, reverse_charge_override: null },
+      );
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(commands("commercial.document.update")).toHaveLength(1));
+    expect(commands("commercial.document.update")[0]!.body!.payload).toMatchObject({
+      expected_version: 2,
+      lines: [{ itc_override: { outcome: "ELIGIBLE", reason: "short trip for a client visit" } }],
+    });
+    expect(await screen.findByText("Eligible credit")).toBeVisible();
+
+    await user.click(saveButton());
+    await waitFor(() => expect(window.location.pathname).toBe("/app/money/bills/bill-1"));
+    expect(commands("commercial.document.draft")).toHaveLength(1);
+  });
+
+  it("does not hold up a bill whose GST can be claimed", async () => {
+    registrations = [gstRegistration()];
+    previewReply = () => draftPreview([{ ...cost, input_credit: inputCredit() }]);
+    const user = userEvent.setup();
+    mount();
+    await waitForBook();
+    await fillBill(user);
+    await user.click(saveButton());
+    await waitFor(() => expect(window.location.pathname).toBe("/app/money/bills/bill-1"));
+  });
+
+  it("lets the person say who pays the GST", async () => {
+    registrations = [gstRegistration()];
+    previewReply = () => draftPreview([cost], { reverse_charge_override: null });
+    const user = userEvent.setup();
+    mount();
+    await waitForBook();
+    await fillBill(user);
+    await user.click(saveButton());
+    await user.click(await screen.findByRole("button", { name: "Change who pays the GST" }));
+    const dialog = await screen.findByRole("dialog", { name: "Who pays the GST" });
+    expect(within(dialog).getByRole("radio", { name: "You pay it: reverse charge" })).toBeChecked();
+    await user.type(within(dialog).getByLabelText(/Reason/), "Notified service, no GST charged");
+    updateReply = () => receipt("DENIED", { error_reason: "reverse_charge_requires_pack_upgrade" });
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Update the GST registration in Taxes to use reverse charge.",
+    );
+    expect(commands("commercial.document.update")[0]!.body!.payload).toMatchObject({
+      tax_inputs: {
+        reverse_charge: { value: true, reason: "Notified service, no GST charged" },
+      },
+    });
+    expect(commands("commercial.document.update")[0]!.body!.payload).not.toHaveProperty("lines");
   });
 });

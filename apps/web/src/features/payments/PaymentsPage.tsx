@@ -6,7 +6,7 @@
 //! `screen.payment-prepare/approve/release/sent/settled` hang off this page.
 
 import { useQuery } from "@tanstack/react-query";
-import { Plus } from "@finops/ui/icons";
+import { Plus, Wallet } from "@finops/ui/icons";
 import { PageHeader, RowSkeleton, TaskRow } from "@finops/ui";
 import { SectionTitle } from "@finops/ui/primitives";
 
@@ -15,6 +15,7 @@ import { formatDate } from "../../lib/dates";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { Card, ErrorState } from "../common/States";
+import { useIndia } from "../india/useIndia";
 import { PaymentApprovalQueue, usePaymentApprovals } from "./ApprovePage";
 import { paidTo, useVendorNames } from "../paying/names";
 import {
@@ -91,6 +92,7 @@ function rowHref(stage: ReturnType<typeof intentStage>, intentId: string): strin
 export function PaymentsPage(): React.JSX.Element {
   const approved = useApprovedIntents();
   const waiting = usePaymentApprovals();
+  const india = useIndia();
   const names = useVendorNames((approved.data ?? []).map(({ intent }) => intent?.party_id));
   // A list with nothing in it gets no heading. When both are empty, one sentence says so.
   const waitingShown = waiting.queue.isLoading || !!waiting.queue.error || waiting.rows.length > 0;
@@ -102,12 +104,21 @@ export function PaymentsPage(): React.JSX.Element {
       <PageHeader
         title="Pay bills"
         actions={
-          <HeaderAction
-            icon={Plus}
-            label="Prepare a payment"
-            primary
-            onClick={() => navigate("/app/money/payments/prepare")}
-          />
+          <>
+            {india.withholding ? (
+              <HeaderAction
+                icon={Wallet}
+                label="Vendor advance"
+                href="/app/money/payments/advance"
+              />
+            ) : null}
+            <HeaderAction
+              icon={Plus}
+              label="Prepare a payment"
+              primary
+              onClick={() => navigate("/app/money/payments/prepare")}
+            />
+          </>
         }
       />
 

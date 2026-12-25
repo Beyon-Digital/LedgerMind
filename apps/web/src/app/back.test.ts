@@ -39,6 +39,7 @@ describe("Back", () => {
     ["/app/money/bills/b1/duplicate", "/app/money/bills/b1"],
     ["/app/money/documents/e1", "/app/money/evidence"],
     ["/app/money/payments/approve", "/app/money/payments"],
+    ["/app/money/payments/advance", "/app/money/payments"],
     ["/app/money/bills", "/app/home"],
     ["/app/money/evidence", "/app/money/bills"],
     ["/app/money/bank/review", "/app/money/bank"],

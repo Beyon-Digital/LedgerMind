@@ -3,7 +3,7 @@
 //! a local run, Connections), Team, Tax, AI, Email-in, Appearance and the audit
 //! log. Tabs that are screens of their own elsewhere are mounted as they are.
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, LogOut } from "@finops/ui/icons";
 
@@ -28,7 +28,7 @@ import {
   TabsList,
   TabsTrigger,
 } from "@finops/ui/primitives";
-import { ApiError } from "@finops/api-client";
+import { ApiError, capabilityLabel } from "@finops/api-client";
 import {
   getCapabilityScope,
   getEntityProfile,
@@ -54,6 +54,10 @@ import "../tax/tax.css";
 import { AiModelCard } from "./AiModelCard";
 import { EmbeddedPage } from "./EmbeddedPage";
 import { InboundEmailPanel, useEmailInAvailable } from "./InboundEmailPanel";
+import { DataAccessTab } from "../enterprise/DataAccessTab";
+import { DutyConflicts } from "../enterprise/DutyConflicts";
+import { RolesSection } from "../enterprise/RolesSection";
+import { useEnterpriseAccess } from "../enterprise/api";
 import { WorkspaceFirmsCard } from "../firm/WorkspaceFirmsCard";
 import { TeamPanel } from "./TeamPanel";
 import { initialsOf, roleLabel } from "./team-roles";
@@ -386,12 +390,11 @@ function YourRole(): React.JSX.Element | null {
         </p>
       </div>
       {data.granted_capabilities.length > 0 ? (
-        // Permission codes are for whoever is debugging access.
         <Disclosure summary="Permissions">
           <div className="flex flex-wrap gap-2">
             {data.granted_capabilities.map((cap) => (
               <Badge key={cap} tone="neutral">
-                {cap}
+                {capabilityLabel(cap)}
               </Badge>
             ))}
           </div>
@@ -501,9 +504,19 @@ export function SettingsPage(): React.JSX.Element {
   const tenant = useActiveTenant();
   const query = new URLSearchParams(useSearch());
   const emailIn = useEmailInAvailable();
-  const tabs = SETTINGS_TABS.filter((entry) => entry.id !== "email" || emailIn);
+  const access = useEnterpriseAccess();
+  const tabs = SETTINGS_TABS.filter(
+    (entry) => (entry.id !== "email" || emailIn) && (entry.id !== "data" || access.owner),
+  );
   const tab = tabs.find((entry) => entry.id === query.get("tab"))?.id ?? "business";
   const view = AI_VIEWS.find((entry) => entry.value === query.get("view"))?.value ?? "settings";
+  const tabList = useRef<HTMLDivElement>(null);
+  // On a phone the tabs scroll sideways: bring the open one into view.
+  useEffect(() => {
+    tabList.current
+      ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+      ?.scrollIntoView?.({ inline: "center", block: "nearest" });
+  }, [tab]);
 
   return (
     <div className="lm-page">
@@ -522,7 +535,7 @@ export function SettingsPage(): React.JSX.Element {
         }
       />
       <Tabs value={tab} onValueChange={(next) => replace(settingsHref(next as SettingsTab))}>
-        <TabsList aria-label="Settings">
+        <TabsList ref={tabList} aria-label="Settings">
           {tabs.map((entry) => (
             <TabsTrigger key={entry.id} value={entry.id}>
               {entry.label}
@@ -536,6 +549,8 @@ export function SettingsPage(): React.JSX.Element {
             <div className="flex max-w-reading flex-col gap-6">
               <YourRole />
               <TeamPanel key={tenant} />
+              {access.owner ? <RolesSection key={`roles-${tenant}`} /> : null}
+              {access.duties ? <DutyConflicts key={`duties-${tenant}`} /> : null}
               <WorkspaceFirmsCard key={`firms-${tenant}`} />
             </div>
           ) : tab === "tax" ? (
@@ -548,6 +563,8 @@ export function SettingsPage(): React.JSX.Element {
             <div className="max-w-reading">
               <InboundEmailPanel key={tenant} />
             </div>
+          ) : tab === "data" ? (
+            <DataAccessTab key={tenant} />
           ) : tab === "appearance" ? (
             <AppearanceTab />
           ) : (

@@ -33,6 +33,7 @@ describe("routes", () => {
     ["/app/purchases/expenses/new", "New expense"],
     ["/app/money/bank/review", "To review"],
     ["/app/money/bank/rules", "Bank rules"],
+    ["/app/money/payments/advance", "Vendor advance"],
     ["/app/money/payments/runs", "Payment runs"],
     ["/app/money/payments/runs/new", "New payment run"],
     ["/app/money/payments/runs/run-1", "Payment run"],

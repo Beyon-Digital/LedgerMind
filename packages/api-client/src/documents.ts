@@ -3,7 +3,7 @@ import { requestJson } from "./http";
 import type { CallOptions } from "./http";
 import { financeV2Api, unwrapV2Read } from "./finance-v2";
 import type { JsonRecord, JsonValue } from "./finance-v2";
-import { commandIdempotencyKey } from "./idempotency";
+import { keyedByContent } from "./idempotency";
 import { rawUpload } from "./upload";
 import type { MediaObject } from "./types";
 
@@ -262,10 +262,11 @@ export const documentApi = {
     const result = await financeV2Api.commandWithRecovery(
       "evidence.extract",
       payload,
-      commandIdempotencyKey("evidence.extract", {
-        ...payload,
-        retry: retryToken,
-      }),
+      keyedByContent(
+        "evidence.extract",
+        { ...payload, retry: retryToken },
+        "One reading per document; reading it again takes a new retry token.",
+      ),
       options,
     );
     return result.receipt.result as {
@@ -367,12 +368,16 @@ export async function importReviewedStatement(
   if (bytes.length <= 8192) {
     source = { content: Array.from(bytes) };
   } else {
-    const digest = commandIdempotencyKey("statement.review", {
-      evidence: input.evidenceId,
-      run: input.runId,
-      book: input.bookId,
-      csv,
-    });
+    const digest = keyedByContent(
+      "statement.review",
+      {
+        evidence: input.evidenceId,
+        run: input.runId,
+        book: input.bookId,
+        csv,
+      },
+      "Never sent: it only tells whether the reviewed rows changed since the file was prepared.",
+    );
     let prepared: StatementSource =
       input.prepared?.digest === digest ? input.prepared : { digest };
     const media =
@@ -412,10 +417,11 @@ export async function importReviewedStatement(
       : await financeV2Api.commandWithRecovery(
           "evidence.register",
           payload,
-          commandIdempotencyKey("evidence.register", {
-            media: media.id,
-            source: input.evidenceId,
-          }),
+          keyedByContent(
+            "evidence.register",
+            { media: media.id, source: input.evidenceId },
+            "Names one uploaded file, and a file is registered once.",
+          ),
           options,
         );
     const evidenceId =
@@ -451,7 +457,11 @@ export async function importReviewedStatement(
   const staged = await financeV2Api.commandWithRecovery(
     "banking.import.stage",
     stagePayload,
-    commandIdempotencyKey("banking.import.stage", identity),
+    keyedByContent(
+      "banking.import.stage",
+      identity,
+      "The same reviewed statement into the same account is the same import.",
+    ),
     options,
   );
   const importId = (staged.receipt.result as { import_id?: string } | null)
@@ -463,13 +473,21 @@ export async function importReviewedStatement(
   await financeV2Api.commandWithRecovery(
     "banking.import.parse",
     { import_id: importId },
-    commandIdempotencyKey("banking.import.parse", { importId }),
+    keyedByContent(
+      "banking.import.parse",
+      { importId },
+      "Names one import, which is parsed once.",
+    ),
     options,
   );
   await financeV2Api.commandWithRecovery(
     "banking.import.commit",
     { import_id: importId },
-    commandIdempotencyKey("banking.import.commit", { importId }),
+    keyedByContent(
+      "banking.import.commit",
+      { importId },
+      "Names one import, which is committed once.",
+    ),
     options,
   );
   return importId;

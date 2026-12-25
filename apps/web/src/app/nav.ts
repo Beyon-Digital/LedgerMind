@@ -144,7 +144,15 @@ export function sectionsFor(country: string | null | undefined, firmMember = fal
   return firmMember ? [CLIENTS, ...sections] : sections;
 }
 
-export type SettingsTab = "business" | "team" | "tax" | "ai" | "email" | "appearance" | "audit";
+export type SettingsTab =
+  | "business"
+  | "team"
+  | "tax"
+  | "ai"
+  | "email"
+  | "data"
+  | "appearance"
+  | "audit";
 export type AiView = "settings" | "activity" | "requests" | "automations";
 
 export const SETTINGS_TABS: Array<{ id: SettingsTab; label: string }> = [
@@ -153,6 +161,7 @@ export const SETTINGS_TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: "tax", label: "Tax" },
   { id: "ai", label: "AI" },
   { id: "email", label: "Email-in" },
+  { id: "data", label: "Data and API" },
   { id: "appearance", label: "Appearance" },
   { id: "audit", label: "Audit log" },
 ];
@@ -273,7 +282,7 @@ export function searchablePages(sections = SECTIONS): SearchEntry[] {
     { label: SETTINGS.label, href: SETTINGS.href, icon: SETTINGS.icon, keywords: "Business" },
     ...(
       [
-        ["Team", settingsHref("team"), "people roles invite"],
+        ["Team", settingsHref("team"), "people roles invite permissions duty conflicts"],
         ["Tax setup", settingsHref("tax"), "GST registration"],
         ["AI settings", settingsHref("ai"), "Copilot model autonomy"],
         ["AI activity", settingsHref("ai", "activity"), "Copilot log"],
@@ -281,6 +290,7 @@ export function searchablePages(sections = SECTIONS): SearchEntry[] {
         ["Automations", settingsHref("ai", "automations"), "rules reminders"],
         ["Sender details", "/app/settings/sender", "logo address bank UPI invoice"],
         ["Email-in", settingsHref("email"), "mailbox"],
+        ["Data and API", settingsHref("data"), "export backup API keys webhooks"],
         ["Appearance", settingsHref("appearance"), "theme dark light"],
         ["Audit log", settingsHref("audit"), "trail approvals"],
       ] as const

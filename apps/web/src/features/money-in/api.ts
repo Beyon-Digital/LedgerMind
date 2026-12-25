@@ -16,6 +16,7 @@ import {
   type ExecutionResult,
   type JsonRecord,
   type JsonValue,
+  type ReceiptWithholdingInput,
 } from "@finops/api-client";
 
 // ---------------------------------------------------------------------------
@@ -633,11 +634,14 @@ export async function recordReceipt(
     funding_account_id: string;
     accounting_date: string;
     targets: { open_item_id: string; amount: string }[];
+    /** Tax the customer kept back, on top of the cash. */
+    withholding?: ReceiptWithholdingInput;
   },
   key: string,
   options: CallOptions = {},
 ): Promise<ExecutionResult> {
   const payload: JsonRecord = {
+    ...(input.withholding ? { withholding: { ...input.withholding } } : {}),
     source_ref: input.source_ref,
     amount: input.amount,
     currency: input.currency,

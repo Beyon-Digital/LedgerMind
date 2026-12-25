@@ -15,6 +15,8 @@ import type {
   DraftTaxPreviewLine,
 } from "./tax-v2";
 import type { JsonRecord } from "./finance-v2";
+import type { ItcOverride } from "./india-tax";
+import { indiaTaxRefusal } from "./india-tax-words";
 
 /** A stored document line as `commercial/list_lines` returns it: the fields a
  * saved tax choice and a line-set update need. Web and native each type their
@@ -194,7 +196,10 @@ export type TaxRefusalKind =
   | "place_of_supply_reason_required"
   | "reverse_charge_mixed"
   | "reverse_charge_inclusive"
-  | "reverse_charge_on_sale";
+  | "reverse_charge_on_sale"
+  /** One of India's rules on credit, reverse charge, withholding or the
+   * composition scheme; only the sentence says which. */
+  | "india_rule";
 
 export interface TaxRefusal {
   kind: TaxRefusalKind;
@@ -402,6 +407,8 @@ function sentenceFor(refusal: TaxRefusal, ctx: RefusalContext): string {
       return "A reverse-charge line cannot be priced including tax. Enter the amount the supplier billed.";
     case "reverse_charge_on_sale":
       return `${refusal.ordinals.length > 0 ? line : "A line"} uses a reverse-charge purchase code, which cannot go on a sale. Choose another code.`;
+    case "india_rule":
+      return "";
   }
 }
 
@@ -448,6 +455,7 @@ export function refusalAction(refusal: TaxRefusal): RefusalAction | null {
     case "place_of_supply_reason_required":
     case "reverse_charge_mixed":
     case "reverse_charge_inclusive":
+    case "india_rule":
       return null;
   }
 }
@@ -459,7 +467,23 @@ export function describeTaxRefusal(
   ctx: RefusalContext = {},
 ): DescribedRefusal | null {
   const refusal = findTaxRefusal(text);
-  if (!refusal) return null;
+  if (!refusal) {
+    const sentence = indiaTaxRefusal(text);
+    return sentence
+      ? {
+          refusal: {
+            kind: "india_rule",
+            ordinals: [],
+            code: null,
+            before: null,
+            after: null,
+            date: null,
+          },
+          sentence,
+          action: null,
+        }
+      : null;
+  }
   return {
     refusal,
     sentence: sentenceFor(refusal, ctx),
@@ -752,7 +776,21 @@ export function carriedLineFields(
   preview: DraftTaxPreview,
 ): JsonRecord {
   const tax = preview.lines.find((l) => l.line_key === line.line_id);
-  return { ...untouched(line), ...stored(line, tax) };
+  return { ...untouched(line), ...stored(line, tax), ...creditOverride(tax) };
+}
+
+/** A person's own answer on a line's input credit, as the update payload states
+ * it. A line sent without it goes back to what the rules decide, so every
+ * payload that keeps a line keeps this too. */
+function creditOverride(tax: DraftTaxPreviewLine | undefined): JsonRecord {
+  const credit = tax?.input_credit;
+  if (!credit?.overridden || credit.eligibility === "UNREVIEWED") return {};
+  return {
+    itc_override: {
+      outcome: credit.eligibility,
+      reason: credit.override_reason ?? "",
+    },
+  };
 }
 
 function untouched(line: StoredDocumentLine): JsonRecord {
@@ -787,7 +825,30 @@ export function lineSetPayload(
       ...(change && change.ordinal === line.ordinal
         ? chosen(change.choice, change.reason)
         : stored(line, taxOf.get(line.line_id))),
+      ...creditOverride(taxOf.get(line.line_id)),
     }));
+}
+
+/** The full line set with one line's input credit changed to `override`, or
+ * handed back to the rules when it is `null`. */
+export function creditPayload(
+  lines: readonly StoredDocumentLine[],
+  preview: DraftTaxPreview,
+  ordinal: number,
+  override: ItcOverride | null,
+): JsonRecord[] {
+  const ordinals = [...lines].map((l) => l.ordinal).sort((a, b) => a - b);
+  return lineSetPayload(lines, preview).map((line, index) => {
+    if (ordinals[index] !== ordinal) return line;
+    const rest: JsonRecord = { ...line };
+    delete rest.itc_override;
+    if (override)
+      rest.itc_override = {
+        outcome: override.outcome,
+        reason: override.reason.trim(),
+      };
+    return rest;
+  });
 }
 
 /** A code's rates in words from everything the preview names, for the

@@ -16,6 +16,8 @@ import { useViewport } from "../../app/viewport";
 import { navigate, replace } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate } from "../../lib/ui-hooks";
+import { PortalFiles } from "../india/PortalFiles";
+import { IssuedTax } from "../suite/IssuedTax";
 import { InvoiceDeliveryPanel } from "../sales/InvoiceDelivery";
 import {
   getDocumentHeader,
@@ -284,6 +286,17 @@ export function InvoiceDetailPage({
           tax
         />
       </SectionCard>
+
+      {isIssued ? (
+        <>
+          <IssuedTax headerId={headerId} currency={header.currency} />
+          <PortalFiles
+            headerId={headerId}
+            kind={header.kind}
+            number={header.document_number ?? header.temporary_ref}
+          />
+        </>
+      ) : null}
 
       {isIssued ? (
         <div className="lm-no-print flex flex-col gap-4">

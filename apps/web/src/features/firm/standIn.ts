@@ -7,6 +7,7 @@ import type {
   Firm,
   FirmAssignment,
   FirmClient,
+  FirmCustomRole,
   FirmClientSummary,
   FirmInboxItem,
   FirmLink,
@@ -34,6 +35,8 @@ export interface World {
   inbox: Record<string, FirmInboxItem[]>;
   /** By `firm/tenant`. */
   assignments: Record<string, FirmAssignment[]>;
+  /** The roles each client defined itself, that a firm's people may hold. */
+  ownRoles: Record<string, FirmCustomRole[]>;
   /** By workspace id. */
   workspaceFirms: Record<string, WorkspaceFirm[]>;
   tenants: TenantMapping[];
@@ -131,6 +134,7 @@ export function emptyWorld(): World {
     links: {},
     inbox: {},
     assignments: {},
+    ownRoles: {},
     workspaceFirms: {},
     tenants: [{ tenant_id: OPEN_TENANT, name: "Open books", role: "COMPANY_OWNER" }],
     clientLinks: {},
@@ -232,6 +236,7 @@ function answer(
       if (attached) attached.highest_role = row.highest_role;
       return json({ assignments_lowered: 0 });
     }
+    if (parts[4] === "roles") return json({ roles: world.ownRoles[tenant] ?? [] });
     if (parts[4] === "assignments" && parts.length === 5) return json({ assignments: people });
     if (parts[4] === "assignments") {
       const user = parts[5] ?? "";
@@ -242,11 +247,15 @@ function answer(
         return NO_CONTENT();
       }
       const who = members.find((known) => known.user_id === user);
-      if (held) held.role = String(body?.role);
+      const own = (world.ownRoles[tenant] ?? []).find((role) => role.id === body?.custom_role_id);
+      const given = own
+        ? { role: "DATA_ENTRY", custom_role_name: own.name }
+        : { role: String(body?.role), custom_role_name: null };
+      if (held) Object.assign(held, given);
       else {
         people.push({
           user_id: user,
-          role: String(body?.role),
+          ...given,
           label: who?.label ?? null,
           firm_role: who?.firm_role ?? "STAFF",
         });

@@ -17,6 +17,7 @@ import {
   Field,
   InlineError,
   Input,
+  Select,
   type PickerItem,
 } from "@finops/ui/primitives";
 
@@ -37,7 +38,11 @@ import {
 } from "./api";
 import { hasReceiptErrors, isZeroMoney, receiptErrors, todayIsoDate } from "./model";
 import { DecisionBar, Facts, LaneLoading, LoadFailed, Money, partyName } from "./shared";
-import { formatAmount } from "@finops/api-client";
+import { formatAmount, indiaTaxRefusal, sumMoney } from "@finops/api-client";
+import { positiveDecimalError } from "../money-out/billEntry";
+import { sectionOptions, useWithholdingSections } from "../suite/WithholdingSection";
+
+const NOTHING = "none";
 
 export function ReceiptPage({
   tenant,
@@ -80,6 +85,12 @@ export function ReceiptPage({
   const [accountingDate, setAccountingDate] = useState(todayIsoDate());
   const [error, setError] = useState("");
   const [submitted, setSubmitted] = useState(false);
+  // Tax the customer kept back and pays to the government instead.
+  const { sections } = useWithholdingSections("CUSTOMER_RECEIPT", accountingDate);
+  const [section, setSection] = useState(NOTHING);
+  const [withheld, setWithheld] = useState("");
+  const [certificate, setCertificate] = useState("");
+  const [amountTyped, setAmountTyped] = useState(false);
   const attempt = useAttempt("payments.receipt.record");
   /** A save found a problem with the date, which starts folded: open it and keep it open. */
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -105,6 +116,7 @@ export function ReceiptPage({
     if (selectedItem) setAmount((current) => current || selectedItem.open_amount);
   }, [selectedItem]);
 
+  const deducted = sections.length > 0 && section !== NOTHING;
   const record = useMutation({
     mutationFn: () => {
       const input = {
@@ -116,6 +128,15 @@ export function ReceiptPage({
         funding_account_id: fundingAccountId,
         accounting_date: accountingDate,
         targets: [{ open_item_id: selectedItem?.open_item_id ?? "", amount: amount.trim() }],
+        ...(deducted
+          ? {
+              withholding: {
+                section,
+                withheld_amount: withheld.trim(),
+                ...(certificate.trim() ? { certificate_ref: certificate.trim() } : {}),
+              },
+            }
+          : {}),
       };
       return attempt.hold(input, (key) => recordReceipt(input, key));
     },
@@ -130,10 +151,15 @@ export function ReceiptPage({
     accounting_date: accountingDate,
   });
   const shown = submitted ? errors : {};
+  const withheldError = deducted ? positiveDecimalError(withheld, "tax deducted") : null;
+  /** The cash is what is owed less the tax kept back, until someone types it. */
+  const lessTax = (open: string, tax: string) =>
+    positiveDecimalError(tax, "tax") ? open : sumMoney([open, `-${tax.trim()}`]).replace(/,/g, "");
 
   const submit = async () => {
     setError("");
     setSubmitted(true);
+    if (withheldError) return;
     if (hasReceiptErrors(errors)) {
       if (errors.date) setDetailsOpen(true);
       return;
@@ -141,14 +167,17 @@ export function ReceiptPage({
     try {
       const result = await record.mutateAsync();
       if (!receiptSucceeded(result)) {
-        setError(receiptError(result));
+        const text = receiptError(result);
+        setError(indiaTaxRefusal(text) ?? text);
         return;
       }
       const settlementId = receiptResultField(result, "settlement_id");
       if (settlementId) navigate(`/app/money/receipts/${settlementId}`);
       else navigate("/app/money/incoming");
     } catch (reason) {
-      setError(queryError(reason));
+      setError(
+        indiaTaxRefusal(reason instanceof Error ? reason.message : null) ?? queryError(reason),
+      );
     }
   };
 
@@ -255,7 +284,10 @@ export function ReceiptPage({
                     value={amount}
                     autoComplete="off"
                     className="tabular-nums"
-                    onChange={(event) => setAmount(event.target.value)}
+                    onChange={(event) => {
+                      setAmountTyped(true);
+                      setAmount(event.target.value);
+                    }}
                   />
                 )}
               </Field>
@@ -270,6 +302,62 @@ export function ReceiptPage({
                 )}
               </Field>
             </div>
+            {sections.length > 0 ? (
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <Field label="Tax deducted by the customer">
+                  {(control) => (
+                    <Select
+                      id={control.id}
+                      aria-describedby={control["aria-describedby"]}
+                      value={section}
+                      onValueChange={(next) => {
+                        setSection(next);
+                        if (next === NOTHING) {
+                          setWithheld("");
+                          if (!amountTyped && selectedItem) setAmount(selectedItem.open_amount);
+                        }
+                      }}
+                      options={[{ value: NOTHING, label: "None" }, ...sectionOptions(sections)]}
+                    />
+                  )}
+                </Field>
+                {deducted ? (
+                  <>
+                    <Field
+                      label={`Amount deducted${selectedItem ? ` (${selectedItem.currency})` : ""}`}
+                      required
+                      error={submitted ? withheldError : null}
+                    >
+                      {(control) => (
+                        <Input
+                          {...control}
+                          inputMode="decimal"
+                          autoComplete="off"
+                          className="tabular-nums"
+                          value={withheld}
+                          onChange={(event) => {
+                            setWithheld(event.target.value);
+                            if (!amountTyped && selectedItem)
+                              setAmount(lessTax(selectedItem.open_amount, event.target.value));
+                          }}
+                        />
+                      )}
+                    </Field>
+                    <Field label="Certificate number">
+                      {(control) => (
+                        <Input
+                          {...control}
+                          autoComplete="off"
+                          maxLength={63}
+                          value={certificate}
+                          onChange={(event) => setCertificate(event.target.value)}
+                        />
+                      )}
+                    </Field>
+                  </>
+                ) : null}
+              </div>
+            ) : null}
             <Field label="Received into" required error={shown.account}>
               {(control) => (
                 <EntityPicker<PickerItem>

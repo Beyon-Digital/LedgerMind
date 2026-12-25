@@ -41,6 +41,7 @@ import {
   type RuleErrors,
   type RuleForm,
 } from "./model";
+import { GstToCostNotice } from "../../india/GstToCostNotice";
 import { RulePreview } from "./RulePreview";
 
 const RULES = "/app/money/bank/rules";
@@ -259,6 +260,7 @@ function RuleFields({
           )}
         </Field>
       ) : null}
+      {!incoming && form.taxCode ? <GstToCostNotice taxed /> : null}
       <Field label="Memo">
         {(control) => (
           <Input

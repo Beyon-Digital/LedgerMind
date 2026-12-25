@@ -42,7 +42,9 @@ import { navigate } from "../../lib/router";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { useTaxCodes } from "../banking/CategorizeDialog";
 import { EntryRefused } from "../banking/entryWords";
+import { GstToCostNotice } from "../india/GstToCostNotice";
 import { registerEvidence } from "../money-out/api";
+import { startBillWith } from "../money-out/billHandoff";
 import {
   isCalendarDate,
   positiveDecimalError,
@@ -101,6 +103,10 @@ function ExpenseForm({ onRecorded }: { onRecorded: (done: Recorded) => void }) {
   const media = useRef<MediaObject | null>(null);
   const evidence = useRef<string | null>(null);
   const codes = useTaxCodes(vendor != null);
+  const asBillInstead = () => {
+    startBillWith({ vendor, account, amount: amount.trim(), date, memo: memo.trim() });
+    navigate("/app/money/bills/new");
+  };
 
   const active = (bankAccounts.data ?? []).filter((a) => a.status === "ACTIVE");
   // Only the books' currency can be recorded here.
@@ -376,12 +382,13 @@ function ExpenseForm({ onRecorded }: { onRecorded: (done: Recorded) => void }) {
           </Field>
         ) : null}
       </Disclosure>
+      <GstToCostNotice taxed={taxCode !== NO_TAX} disabled={busy} onBill={asBillInstead} />
       {error ? (
         <InlineError
           message={error}
           action={
             asBill ? (
-              <Button size="compact" onClick={() => navigate("/app/money/bills/new")}>
+              <Button size="compact" onClick={asBillInstead}>
                 Enter a bill
               </Button>
             ) : undefined

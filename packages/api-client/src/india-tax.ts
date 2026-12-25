@@ -6,6 +6,7 @@
 //! somebody has checked them; `approximate` says so on every read that uses
 //! them. The two portal files are only downloads: nothing is sent.
 
+import { ApiError } from "./errors";
 import { financeV2Api, unwrapV2Read } from "./finance-v2";
 import type { JsonRecord } from "./finance-v2";
 import type { MoneyString, UuidString } from "./finance-v2.generated";
@@ -565,6 +566,15 @@ async function run<T>(
     key,
     options,
   );
+  // A refusal can be recorded and answered with 200, which is not a success.
+  const { state, error_code: code, error_reason: reason } = done.receipt;
+  if (state !== "SUCCEEDED")
+    throw new ApiError(
+      409,
+      "conflict",
+      reason ?? code ?? "",
+      code ?? undefined,
+    );
   return done.receipt.result as T;
 }
 

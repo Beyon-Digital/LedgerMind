@@ -26,6 +26,8 @@ import { navigate } from "../../lib/router";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import type { ReviewLine } from "../lists/api";
 import { searchAccounts, searchParties } from "../suite/api";
+import { GstToCostNotice } from "../india/GstToCostNotice";
+import { startBillWith } from "../money-out/billHandoff";
 import { fetchSession } from "./bankingLib";
 import { EntryRefused } from "./entryWords";
 import { send } from "./send";
@@ -200,6 +202,22 @@ export function CategorizeDialog({
               )}
             </Field>
           ) : null}
+          {incoming ? null : (
+            <GstToCostNotice
+              taxed={taxCode !== NO_TAX}
+              disabled={post.isPending}
+              onBill={() => {
+                startBillWith({
+                  vendor: contact,
+                  account,
+                  amount: line.amount,
+                  date: line.booking_date,
+                  memo: memo.trim(),
+                });
+                navigate("/app/money/bills/new");
+              }}
+            />
+          )}
           <Field label="Memo" required error={submitted && !memo.trim() ? "Enter a memo." : null}>
             {(control) => (
               <Input

@@ -5,7 +5,9 @@ import { resetClientEnvironment } from "@finops/api-client";
 
 import { accountingApi } from "../../lib/accounting-api";
 import { clearWorkspace } from "../../lib/active-workspace";
-import { done, json, mount, page, receipt, serve } from "../lists/testTransport";
+import { data, done, json, mount, page, receipt, serve } from "../lists/testTransport";
+import { BillNewPage } from "../money-out/BillNewPage";
+import { gstRegistration } from "../suite/lineTaxFixtures";
 import { PaidExpensePage } from "./PaidExpensePage";
 
 afterEach(() => {
@@ -102,4 +104,46 @@ it("sends an expense that needs a second person to the bill form", async () => {
   );
   await user.click(screen.getByRole("button", { name: "Enter a bill" }));
   expect(window.location.pathname).toBe("/app/money/bills/new");
+});
+
+it("says GST will not be claimed, and carries what was typed into a bill", async () => {
+  const india = serve((call) => {
+    if (call.url.pathname === "/api/v1/preferences")
+      return json({ base_currency: "INR", country: "IN" });
+    if (call.name === "tax/registrations")
+      return data({ registrations: [gstRegistration()], can_configure: true });
+    if (call.name === "banking/list_accounts")
+      return page([
+        { bank_account_id: "bank-1", display_name: "Current", currency: "INR", status: "ACTIVE" },
+      ]);
+    return undefined;
+  });
+  const user = userEvent.setup();
+  mount(<PaidExpensePage />);
+  expect(await screen.findByText("Any GST in this goes to cost, not credit.")).toBeVisible();
+  await user.type(screen.getByLabelText(/^Amount/), "118");
+  await user.type(screen.getByLabelText(/What for/), "Printer ink");
+  await user.click(screen.getByRole("button", { name: "Enter as a bill" }));
+  expect(window.location.pathname).toBe("/app/money/bills/new");
+  // Amounts and names stay out of the address.
+  expect(window.location.search).toBe("");
+  cleanup();
+  mount(<BillNewPage />);
+  const line = await screen.findByRole("group", { name: "Line 1" });
+  expect(line.querySelector<HTMLInputElement>("input")!.value).toBe("Printer ink");
+  expect(screen.getByLabelText(/Unit price/)).toHaveValue("118");
+  expect(india.commands()).toHaveLength(0);
+});
+
+it("says nothing about GST outside India", async () => {
+  serve((call) =>
+    call.name === "banking/list_accounts"
+      ? page([
+          { bank_account_id: "bank-1", display_name: "Main", currency: "USD", status: "ACTIVE" },
+        ])
+      : undefined,
+  );
+  mount(<PaidExpensePage />);
+  await screen.findByLabelText(/^Amount/);
+  expect(screen.queryByText(/GST/)).toBeNull();
 });

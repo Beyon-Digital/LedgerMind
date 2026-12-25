@@ -13,11 +13,13 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   assignableRoles,
+  enterpriseApi,
   firmApi,
   firmRoleLabel,
   type Firm,
   type FirmAssignment,
   type FirmClient,
+  type FirmCustomRole,
   type FirmMember,
 } from "@finops/api-client";
 import { PageHeader } from "@finops/ui";
@@ -54,12 +56,38 @@ import { memberName } from "./parts";
 const PAGE = "mx-auto flex w-full max-w-app flex-col gap-4";
 const CLIENTS = "/app/firm";
 
-function roleOptions(highest: string, keep?: string): Array<{ value: string; label: string }> {
+function roleOptions(
+  highest: string,
+  own: readonly FirmCustomRole[],
+  keep?: string,
+): Array<{ value: string; label: string }> {
   const roles: string[] = assignableRoles(highest);
   // A role held from before the client lowered its highest role stays listed.
-  if (keep && !roles.includes(keep)) roles.push(keep);
-  return roles.map((value) => ({ value, label: roleLabel(value) }));
+  if (keep && !keep.startsWith(OWN) && !roles.includes(keep)) roles.push(keep);
+  return [
+    ...roles.map((value) => ({ value, label: roleLabel(value) })),
+    ...own.map((role) => ({ value: `${OWN}${role.id}`, label: role.name })),
+    ...(keep?.startsWith(OWN) && !own.some((role) => `${OWN}${role.id}` === keep)
+      ? [{ value: keep, label: keep.slice(OWN.length) }]
+      : []),
+  ];
 }
+
+/** A role the client defined, told apart from a built-in one in a choice. */
+const OWN = "own:";
+
+/** What a person holds, as a choice. The server names a client's own role but
+ * does not say which it is, and names are unique within a workspace. */
+function heldRole(person: FirmAssignment, own: readonly FirmCustomRole[]): string {
+  if (!person.custom_role_name) return person.role;
+  const role = own.find((candidate) => candidate.name === person.custom_role_name);
+  return `${OWN}${role?.id ?? person.custom_role_name}`;
+}
+
+const putOnClient = (firm: string, tenant: string, user: string, role: string) =>
+  role.startsWith(OWN)
+    ? enterpriseApi.assignFirmRole(firm, tenant, user, role.slice(OWN.length))
+    : firmApi.assign(firm, tenant, user, role);
 
 function Missing({ message }: { message: string }): React.JSX.Element {
   return (
@@ -93,16 +121,18 @@ function Loading(): React.JSX.Element {
 function AssignForm({
   firm,
   client,
+  own,
   free,
   onAssigned,
 }: {
   firm: Firm;
   client: FirmClient;
+  own: readonly FirmCustomRole[];
   /** Firm members who are not on the client yet. */
   free: readonly FirmMember[];
   onAssigned: (member: FirmMember) => Promise<void>;
 }): React.JSX.Element {
-  const roles = roleOptions(client.highest_role);
+  const roles = roleOptions(client.highest_role, own);
   const [user, setUser] = useState<string | null>(
     free.length === 1 ? (free[0]?.user_id ?? null) : null,
   );
@@ -110,8 +140,8 @@ function AssignForm({
     roles.find((option) => option.value === client.highest_role)?.value ?? roles[0]?.value ?? null,
   );
   const assign = useMutation({
-    mutationFn: (input: { member: FirmMember; role: string }) =>
-      firmApi.assign(firm.id, client.tenant_id, input.member.user_id, input.role),
+    mutationFn: async (input: { member: FirmMember; role: string }) =>
+      putOnClient(firm.id, client.tenant_id, input.member.user_id, input.role),
     onSuccess: (_done, { member }) => onAssigned(member),
   });
   const people = free.map((member) => ({
@@ -180,6 +210,14 @@ function People({ firm, client }: { firm: Firm; client: FirmClient }): React.JSX
     queryKey: firmKeys.members(firm.id),
     queryFn: ({ signal }) => firmApi.members(firm.id, { signal }),
   });
+  // The client's own roles somebody from the firm may hold. Without them the
+  // built-in roles are still offered.
+  const own =
+    useQuery({
+      queryKey: [...firmKeys.assignments(firm.id, tenant), "own-roles"],
+      queryFn: ({ signal }) => enterpriseApi.firmRoles(firm.id, tenant, { signal }),
+      retry: false,
+    }).data ?? [];
   const { compact } = useViewport();
   const [assigning, setAssigning] = useState(false);
   const [removeTarget, setRemoveTarget] = useState<FirmAssignment | null>(null);
@@ -200,8 +238,8 @@ function People({ firm, client }: { firm: Firm; client: FirmClient }): React.JSX
   };
 
   const changeRole = useMutation({
-    mutationFn: (input: { user: string; role: string }) =>
-      firmApi.assign(firm.id, tenant, input.user, input.role),
+    mutationFn: async (input: { user: string; role: string }) =>
+      putOnClient(firm.id, tenant, input.user, input.role),
     onMutate: () => setRowError(null),
     onSuccess: (_done, { user }) => refresh(user),
     onError: (cause, { user }) =>
@@ -303,16 +341,17 @@ function People({ firm, client }: { firm: Firm; client: FirmClient }): React.JSX
           <TableBody>
             {assignments.data.map((person) => {
               const name = memberName(person);
+              const held = heldRole(person, own);
               const role = (
                 <Select
                   aria-label={`Role for ${name}`}
-                  value={person.role}
+                  value={held}
                   onValueChange={(next) => {
-                    if (next !== person.role) {
+                    if (next !== held) {
                       changeRole.mutate({ user: person.user_id, role: next });
                     }
                   }}
-                  options={roleOptions(client.highest_role, person.role)}
+                  options={roleOptions(client.highest_role, own, held)}
                   disabled={busy === person.user_id}
                   className={compact ? undefined : "min-w-menu"}
                 />
@@ -373,6 +412,7 @@ function People({ firm, client }: { firm: Firm; client: FirmClient }): React.JSX
             <AssignForm
               firm={firm}
               client={client}
+              own={own}
               free={free}
               onAssigned={async (member) => {
                 await refresh(member.user_id);

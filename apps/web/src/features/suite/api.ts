@@ -1012,6 +1012,9 @@ export interface Member {
   membership_id: string;
   user_id: string;
   role: string;
+  /** A role the workspace defined, held in place of `role`. */
+  custom_role_id?: string | null;
+  custom_role_name?: string | null;
   granted_scopes: string[];
   version: number;
   label: string | null;
@@ -1022,6 +1025,7 @@ export interface Member {
 export interface InviteLink {
   id: string;
   role: string;
+  custom_role_id?: string | null;
   note: string | null;
   status: "PENDING" | "ACCEPTED" | "REVOKED" | "EXPIRED";
   created_at: string;

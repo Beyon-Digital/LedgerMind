@@ -1,10 +1,14 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { configureClientEnvironment, resetClientEnvironment } from "@finops/api-client";
+import {
+  configureClientEnvironment,
+  resetClientEnvironment,
+  type LineInputCredit,
+} from "@finops/api-client";
 
 import { clearWorkspace, resolveActiveWorkspace } from "../../lib/active-workspace";
-import { docLine, draftPreview, taxLine } from "../suite/lineTaxFixtures";
+import { docLine, draftPreview, inputCredit, taxLine } from "../suite/lineTaxFixtures";
 import { BillReviewPage } from "./BillReviewPage";
 
 const TENANT = "bill-review-tenant";
@@ -47,11 +51,15 @@ const BILL = {
 };
 
 let headerStatus: string;
+let lifecycle: string;
+let credit: LineInputCredit | null;
 let paths: string[];
 let client: QueryClient;
 
 beforeEach(() => {
   headerStatus = "DRAFT";
+  lifecycle = "RECEIVED";
+  credit = null;
   paths = [];
   clearWorkspace();
   resolveActiveWorkspace({
@@ -68,7 +76,7 @@ beforeEach(() => {
       paths.push(name);
       switch (name) {
         case "reads/payables/get_bill":
-          return ok({ bill: BILL, events: [] });
+          return ok({ bill: { ...BILL, lifecycle }, events: [] });
         case "reads/context/active_primary_book":
           return ok("book-1");
         case "reads/commercial/get_header":
@@ -86,7 +94,7 @@ beforeEach(() => {
             next_cursor: null,
           });
         case "reads/commercial/preview_totals":
-          return ok(draftPreview([taxLine({ line_key: "line-1" })]));
+          return ok(draftPreview([taxLine({ line_key: "line-1", input_credit: credit })]));
         default:
           return json({ error: { message: `unmocked ${name}` } }, 404);
       }
@@ -108,7 +116,8 @@ const mount = () =>
     </QueryClientProvider>,
   );
 
-it("shows a registered bill's tax read-only with the way to change it", async () => {
+it("locks a bill's tax once it is out for approval", async () => {
+  lifecycle = "SUBMITTED";
   mount();
   const heading = await screen.findByRole("heading", { name: "Tax by line" });
   const section = heading.closest("section")!;
@@ -125,4 +134,13 @@ it("does not recalculate the tax of a bill that is already posted", async () => 
   await vi.waitFor(() => expect(paths).toContain("reads/commercial/list_lines"));
   expect(screen.queryByRole("heading", { name: "Tax by line" })).toBeNull();
   expect(paths).not.toContain("reads/commercial/preview_totals");
+});
+
+it("still lets a line's credit change before approval is asked for", async () => {
+  credit = inputCredit({ eligibility: "INELIGIBLE", blocked: true, reason: "motor_vehicles" });
+  mount();
+  expect(await screen.findByText(/^Not creditable: 17\(5\) motor vehicles/)).toBeVisible();
+  expect(screen.getByText("Tax codes are locked.")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Change GST credit for line 1" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Change tax for line 1" })).toBeNull();
 });

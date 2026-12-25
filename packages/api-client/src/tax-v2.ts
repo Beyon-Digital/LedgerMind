@@ -1,6 +1,7 @@
 import { financeV2Api, unwrapV2Read } from "./finance-v2";
 import type { JsonRecord, JsonValue } from "./finance-v2";
 import { requestJson } from "./http";
+import type { IndiaDraftTaxHeader, LineInputCredit } from "./india-tax";
 import type { CallOptions } from "./http";
 
 /** Taxpayer kind is independent of the signed-in user's access role. */
@@ -279,7 +280,7 @@ export interface DraftLineTax {
 }
 
 /** The draft's own tax state. */
-export interface DraftTaxHeader {
+export interface DraftTaxHeader extends Partial<IndiaDraftTaxHeader> {
   /** The workspace has a determining registration. */
   engaged: boolean;
   /** The date determination runs for, `YYYY-MM-DD`. */
@@ -308,6 +309,9 @@ export interface DraftTaxPreviewLine extends DraftLineTax {
    * `gross`. Absent from a server that predates reverse charge. */
   charge_basis?: "SUPPLIER" | "REVERSE_CHARGE";
   self_assessed?: string;
+  /** Whether this purchase line's tax can be claimed. `null` or absent when
+   * nothing decides it: a sale, or a registration without credit rules. */
+  input_credit?: LineInputCredit | null;
   tax_code: string | null;
   components: {
     name: string;

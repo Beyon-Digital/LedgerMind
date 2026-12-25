@@ -14,7 +14,7 @@ import {
   type AiRecordPurpose,
   type AiRecordRetention,
 } from "@finops/api-client";
-import { Download } from "@finops/ui/icons";
+import { Download, History } from "@finops/ui/icons";
 import { PageHeader } from "@finops/ui";
 import {
   Badge,
@@ -45,6 +45,7 @@ import { isLocalRuntime } from "../../lib/runtime-config";
 import { saveFile } from "../../lib/save-file";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import type { Member } from "../suite/api";
+import { AccessLog } from "./AccessLog";
 import {
   answerOf,
   conversationOf,
@@ -395,6 +396,7 @@ type Open =
   | { kind: "record"; record: AiRecord }
   | { kind: "report"; record: AiRecord }
   | { kind: "export" }
+  | { kind: "access" }
   | { kind: "retention" };
 
 export function AiRecordsPage(): React.JSX.Element {
@@ -480,10 +482,18 @@ export function AiRecordsPage(): React.JSX.Element {
         ) : (
           <span />
         )}
-        <Button size="compact" disabled={backwards} onClick={() => show({ kind: "export" })}>
-          <Download aria-hidden="true" />
-          Export
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          {owner || scope.data?.role === "EXTERNAL_AUDITOR" ? (
+            <Button size="compact" onClick={() => show({ kind: "access" })}>
+              <History aria-hidden="true" />
+              Who opened them
+            </Button>
+          ) : null}
+          <Button size="compact" disabled={backwards} onClick={() => show({ kind: "export" })}>
+            <Download aria-hidden="true" />
+            Export
+          </Button>
+        </div>
       </div>
       <div
         role="group"
@@ -619,6 +629,21 @@ export function AiRecordsPage(): React.JSX.Element {
         />
       ) : open?.kind === "export" ? (
         <ExportDialog filters={filters} scope={exportScope} onClose={() => setOpen(null)} />
+      ) : open?.kind === "access" ? (
+        <Dialog open onOpenChange={(next) => !next && setOpen(null)}>
+          <DialogContent
+            title="Who opened AI requests"
+            size="lg"
+            onCloseAutoFocus={opener.restore}
+            footer={
+              <DialogClose asChild>
+                <Button variant="primary">Close</Button>
+              </DialogClose>
+            }
+          >
+            <AccessLog />
+          </DialogContent>
+        </Dialog>
       ) : open?.kind === "retention" && retention.data ? (
         <RetentionDialog
           kept={retention.data}

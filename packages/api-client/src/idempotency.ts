@@ -168,3 +168,17 @@ export function sha256Hex(message: string): string {
 export function commandIdempotencyKey(scope: string, payload: unknown): string {
   return `${scope}-${sha256Hex(canonicalize(payload))}`;
 }
+
+/** A key made from what the command says and nothing else, for the few
+ * commands where saying the same thing twice must do it once.
+ *
+ * The server answers a repeated key with the first receipt, so for anything a
+ * person may do twice on purpose (the same contact, the same amount again)
+ * this key records nothing the second time while reporting success. Those take
+ * the caller's own key. Use this one only when `payload` names the single thing
+ * being acted on, or the version it is acted on at, and say in `why` what makes
+ * a second identical command the same command. */
+export function keyedByContent(scope: string, payload: unknown, why: string): string {
+  if (!why.trim()) throw new Error("Say why this command is keyed by its content.");
+  return commandIdempotencyKey(scope, payload);
+}

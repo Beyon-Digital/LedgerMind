@@ -68,6 +68,30 @@ export interface AiRecordRetention {
   min_days: number;
 }
 
+export type AiRecordAction =
+  | "viewed"
+  | "exported"
+  | "reported"
+  | "retention_changed"
+  | "purged"
+  | "operator_opened";
+
+/** Somebody opened, exported or changed the records themselves. */
+export interface AiRecordEvent {
+  id: UuidString;
+  at: string;
+  actor_kind: "person" | "operator" | "system";
+  actor_id: UuidString | null;
+  action: AiRecordAction;
+  record_id: UuidString | null;
+  detail: JsonValue;
+}
+
+export interface AiRecordEventPage {
+  items: AiRecordEvent[];
+  next_cursor: string | null;
+}
+
 export interface AiRecordExportPart {
   /** One JSON object a line. */
   text: string;
@@ -112,6 +136,14 @@ export const aiRecords = {
       next_cursor: response.headers.get("x-next-cursor"),
     };
   },
+
+  /** Who opened, exported or reported records, newest first. The owner and
+   * external auditors only. */
+  events: (
+    params: { limit?: number; cursor?: string } = {},
+    options: CallOptions = {},
+  ): Promise<AiRecordEventPage> =>
+    requestJson(`${ROOT}/events${query(params)}`, {}, options),
 
   retention: (options: CallOptions = {}): Promise<AiRecordRetention> =>
     requestJson(`${ROOT}/retention`, {}, options),

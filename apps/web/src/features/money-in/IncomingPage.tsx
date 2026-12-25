@@ -7,6 +7,7 @@ import { buttonVariants } from "@finops/ui/primitives";
 import { HeaderAction } from "../../app/HeaderAction";
 import { Link, navigate } from "../../lib/router";
 import { useDiscardDrafts, useIssueInvoices } from "../lists/documentActions";
+import { usePortalFileActions } from "../india/PortalFiles";
 import { DocumentList, isOpenStatus } from "../lists/DocumentList";
 import { DiscardDraft, draftEditPath } from "./DraftInvoices";
 
@@ -15,10 +16,11 @@ const NEW_INVOICE = "/app/money/invoices/new";
 export function IncomingPage(): React.JSX.Element {
   const issue = useIssueInvoices();
   const discard = useDiscardDrafts();
+  const files = usePortalFileActions();
   return (
     <DocumentList
       kind="INVOICE"
-      bulk={[issue, discard]}
+      bulk={[issue, ...files, discard]}
       title="Invoices"
       icon="receipt"
       actions={

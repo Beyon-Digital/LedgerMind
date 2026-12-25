@@ -18,6 +18,7 @@ import { stale, workspaceKeys } from "../../lib/query";
 import { queryError } from "../../lib/ui-hooks";
 import { listExtensionPacks } from "../../lib/workbench";
 import { CustomRuleEditor } from "./CustomRuleEditor";
+import { IndiaSetup } from "./IndiaSetup";
 import { SetupGroup } from "./SetupGroup";
 import { TaxPackInspector } from "./TaxPackInspector";
 import { TaxRegistrations } from "./TaxRegistrations";
@@ -287,6 +288,11 @@ function ProfileGroups({ tenant }: { tenant: string }): React.JSX.Element {
           embedded
         />
       </SetupGroup>
+      <IndiaSetup
+        key={tenant + ":india"}
+        tenant={tenant}
+        canConfigure={registrations.data?.can_configure ?? false}
+      />
       {current.codes.length > 0 && (
         <SetupGroup
           icon="chart"

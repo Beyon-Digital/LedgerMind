@@ -256,4 +256,22 @@ describe("ClientPeoplePage", () => {
       restore();
     }
   });
+
+  it("offers the client's own roles, and shows the one held by name", async () => {
+    seed();
+    world.ownRoles["t-acme"] = [
+      { id: "r-1", name: "Bill clerk", description: null, capabilities: ["bill:draft"] },
+    ];
+    show();
+    const role = await screen.findByRole("combobox", { name: "Role for Asha" });
+    await choose(role, "Bill clerk");
+    await waitFor(() => expect(role).toHaveTextContent("Bill clerk"));
+    expect(writes(world)).toEqual([
+      { method: "PUT", path: `${BASE}/assignments/u-asha`, body: { custom_role_id: "r-1" } },
+    ]);
+    // Back to a built-in role goes the ordinary way.
+    await choose(role, "Auditor");
+    await waitFor(() => expect(role).toHaveTextContent("Auditor"));
+    expect(writes(world)[1]!.body).toEqual({ role: "EXTERNAL_AUDITOR" });
+  });
 });

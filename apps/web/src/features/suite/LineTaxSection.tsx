@@ -5,15 +5,27 @@
 //! lines, each with its own Change. Read-only once a bill is registered.
 
 import { type UseQueryResult } from "@tanstack/react-query";
-import { Check, CircleAlert, Minus, PencilLine, Undo2, UserCheck } from "@finops/ui/icons";
+import { Ban, Check, CircleAlert, Minus, PencilLine, Undo2, UserCheck } from "@finops/ui/icons";
 import { useEffect, useState } from "react";
 
 import { Button, EmptyState, InlineError, SectionTitle, Skeleton } from "@finops/ui/primitives";
-import type { DraftTaxPreview, DraftTaxPreviewLine } from "@finops/api-client";
+import {
+  creditSplit,
+  creditView,
+  formatAmount,
+  lineGst,
+  type CreditView,
+  type DraftTaxPreview,
+  type DraftTaxPreviewLine,
+} from "@finops/api-client";
 
+import { settingsHref } from "../../app/nav";
+import { navigate } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
 import type { DocumentLine } from "../money-in/api";
+import { CreditDialog } from "./CreditDialog";
 import { PlaceOfSupplyRow } from "./PlaceOfSupplyRow";
+import { ReverseChargeRow } from "./ReverseChargeRow";
 import { TaxChoiceDialog } from "./TaxChoiceDialog";
 import { TaxDateRow } from "./TaxDateRow";
 import {
@@ -30,7 +42,6 @@ import {
   type TaxSourceIcon,
 } from "./lineTax";
 import { saveDraftTax, TaxSaveError, type DraftTarget } from "./lineTaxApi";
-import { formatAmount } from "@finops/api-client";
 
 const ICONS: Record<TaxSourceIcon, React.ComponentType<{ className?: string }>> = {
   check: Check,
@@ -53,6 +64,8 @@ export interface LineTaxSectionProps {
   readOnly?: boolean;
   /** One sentence at the top of a read-only section saying why. */
   readOnlyNote?: string;
+  /** A line's input credit can still change. Follows `readOnly` unless said. */
+  creditEditable?: boolean;
   /** The page already reports and retries a failed read of this same preview
    * (the totals beside it), so the section stays out of the way. */
   errorShownElsewhere?: boolean;
@@ -95,6 +108,94 @@ function SourceRow({ tax }: { tax: DraftTaxPreviewLine }): React.JSX.Element | n
   );
 }
 
+const ZERO = /^-?0*(\.0*)?$/;
+
+const CREDIT_ICONS: Record<CreditView["icon"], React.ComponentType<{ className?: string }>> = {
+  check: Check,
+  blocked: Ban,
+  alert: CircleAlert,
+};
+
+/** What becomes of a purchase line's GST, and the way to change it. */
+function CreditRow({
+  line,
+  tax,
+  currency,
+  onChange,
+}: {
+  line: DocumentLine;
+  tax: DraftTaxPreviewLine;
+  currency: string;
+  onChange?: () => void;
+}): React.JSX.Element | null {
+  const view = creditView(tax.input_credit);
+  const gst = lineGst(tax);
+  if (!view || ZERO.test(gst)) return null;
+  const Icon = CREDIT_ICONS[view.icon];
+  return (
+    <div className="flex items-start justify-between gap-3">
+      <div className="flex min-w-0 flex-col gap-1">
+        <p
+          className={`flex items-start gap-2 text-sm ${view.toCost ? "font-medium text-text" : "text-text-2"}`}
+        >
+          <Icon aria-hidden="true" className="mt-px size-4 shrink-0 stroke-icon" />
+          <span>
+            {view.label}
+            {view.toCost ? (
+              <span className="tabular-nums">
+                {" "}
+                · {formatAmount(gst, currency)}
+                {/* "Not reviewed: posted to cost" already says where it goes. */}
+                {view.icon === "blocked" ? " to cost" : ""}
+              </span>
+            ) : null}
+          </span>
+        </p>
+        {view.missing ? <p className="pl-6 text-sm text-text-2">{view.missing}</p> : null}
+        {view.reason ? <p className="pl-6 text-sm text-text-2">Reason: {view.reason}</p> : null}
+      </div>
+      {onChange ? (
+        <Button
+          variant="ghost"
+          size="compact"
+          aria-label={`Change GST credit for line ${line.ordinal}`}
+          onClick={onChange}
+        >
+          Change
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+/** How the bill's GST divides between a credit and a cost. */
+function CreditTotals({
+  preview,
+  currency,
+}: {
+  preview: DraftTaxPreview;
+  currency: string;
+}): React.JSX.Element | null {
+  const split = creditSplit(preview);
+  if (!split) return null;
+  return (
+    <dl className="grid grid-cols-2 gap-3 py-3">
+      <div className="flex flex-col gap-1">
+        <dt className="text-xs text-text-3">GST you can claim</dt>
+        <dd className="m-0 text-base font-medium tabular-nums text-text">
+          {formatAmount(split.credit, currency)}
+        </dd>
+      </div>
+      <div className="flex flex-col gap-1">
+        <dt className="text-xs text-text-3">GST added to cost</dt>
+        <dd className="m-0 text-base font-medium tabular-nums text-text">
+          {formatAmount(split.cost, currency)}
+        </dd>
+      </div>
+    </dl>
+  );
+}
+
 function LineRow({
   line,
   tax,
@@ -103,6 +204,7 @@ function LineRow({
   readOnly,
   refreshing,
   onChange,
+  onChangeCredit,
 }: {
   line: DocumentLine;
   tax: DraftTaxPreviewLine;
@@ -111,6 +213,7 @@ function LineRow({
   readOnly: boolean;
   refreshing: boolean;
   onChange: () => void;
+  onChangeCredit?: () => void;
 }): React.JSX.Element {
   const words = ratesInWords(tax.components);
   const place = showPlace && tax.place_of_supply ? placeWords(tax.place_of_supply) : null;
@@ -156,6 +259,17 @@ function LineRow({
         ) : null}
       </div>
       <SourceRow tax={tax} />
+      <CreditRow
+        line={line}
+        tax={tax}
+        currency={currency}
+        // Nothing is claimed under the composition scheme, whatever anyone says.
+        onChange={
+          tax.input_credit?.reason === "composition_taxpayer" || refreshing
+            ? undefined
+            : onChangeCredit
+        }
+      />
       {place ? <p className="text-xs text-text-3">Place of supply: {place}</p> : null}
       {tax.stale ? (
         <p className="flex items-center gap-2 text-sm text-text-2">
@@ -175,12 +289,14 @@ export function LineTaxSection({
   action,
   readOnly = false,
   readOnlyNote,
+  creditEditable = !readOnly,
   errorShownElsewhere = false,
   onChanged,
   requestedOrdinal = null,
   onRequestHandled,
 }: LineTaxSectionProps): React.JSX.Element | null {
   const [ordinal, setOrdinal] = useState<number | null>(null);
+  const [creditOrdinal, setCreditOrdinal] = useState<number | null>(null);
   const [recheckFailure, setRecheckFailure] = useState<string | null>(null);
   const [rechecking, setRechecking] = useState(false);
   const data = query.data;
@@ -244,6 +360,13 @@ export function LineTaxSection({
   const selectedTax = selected
     ? (data.lines.find((t) => t.line_key === selected.line_id) ?? null)
     : null;
+  const creditLine = lines.find((l) => l.ordinal === creditOrdinal);
+  const creditTax = data.lines.find((t) => t.line_key === creditLine?.line_id);
+  const purchase = action === "register";
+  const unchecked =
+    purchase &&
+    data.tax.input_credit_checked === false &&
+    data.lines.some((l) => l.jurisdiction === "IN" && !ZERO.test(lineGst(l)));
   const stale = data.lines.some((l) => l.stale);
 
   const recheck = async () => {
@@ -284,6 +407,28 @@ export function LineTaxSection({
             onSaved={onChanged}
             onReload={onReload}
           />
+          {purchase ? (
+            <ReverseChargeRow
+              header={data.tax}
+              lines={data.lines}
+              target={target}
+              readOnly={readOnly}
+              onSaved={onChanged}
+              onReload={onReload}
+            />
+          ) : null}
+          <CreditTotals preview={data} currency={currency} />
+          {unchecked ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 py-3">
+              <p className="flex items-center gap-2 text-sm text-text-2">
+                <CircleAlert aria-hidden="true" className="size-4 shrink-0 stroke-icon" />
+                <span>Input credit isn’t checked by these GST rules.</span>
+              </p>
+              <Button variant="ghost" size="compact" onClick={() => navigate(settingsHref("tax"))}>
+                Update rules
+              </Button>
+            </div>
+          ) : null}
         </div>
       ) : null}
       {stale && !readOnly ? (
@@ -312,11 +457,27 @@ export function LineTaxSection({
                 readOnly={readOnly}
                 refreshing={refreshing}
                 onChange={() => setOrdinal(line.ordinal)}
+                onChangeCredit={
+                  purchase && creditEditable ? () => setCreditOrdinal(line.ordinal) : undefined
+                }
               />
             );
           })}
         </ul>
       )}
+      {creditLine && creditTax ? (
+        <CreditDialog
+          key={`credit-${creditLine.line_id}`}
+          line={creditLine}
+          tax={creditTax}
+          lines={lines}
+          preview={data}
+          target={target}
+          onSaved={onChanged}
+          onReload={onReload}
+          onClose={() => setCreditOrdinal(null)}
+        />
+      ) : null}
       {selected && selectedTax ? (
         <TaxChoiceDialog
           key={selected.line_id}
