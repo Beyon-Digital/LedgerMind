@@ -52,6 +52,10 @@ services:
       # provider is chosen in the admin panel (database default wins over this
       # variable) or this is overridden, e.g. COPILOT_LM_PROVIDER=azure_openai.
       COPILOT_LM_PROVIDER: ${COPILOT_LM_PROVIDER:-mock}
+      # The worker's principal, given to the API too so a workspace created
+      # here is served by the worker from its first minute (empty => the API
+      # enrols nothing; `core-worker --enrol-existing` backfills).
+      FINANCE_WORKER_PRINCIPAL_ID: ${FINANCE_WORKER_PRINCIPAL_ID:-}
       REDIS_URL: redis://host.docker.internal:6379/1
       # Dev-issuer fallback, INERT while canonical auth is configured above
       # (main.rs refuses to mount /dev/token in that case).

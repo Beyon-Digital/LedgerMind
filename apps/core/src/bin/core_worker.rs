@@ -18,6 +18,11 @@
 //!   `core-worker --check-readiness` — per-tenant probe → JSON, exit 0
 //!     only when every served tenant has a recent RUNNING beat at the
 //!     expected schema epoch.
+//!   `core-worker --enrol-existing`  — one-off backfill: gives this worker's
+//!     principal a membership on every ACTIVE entity that has no row for it
+//!     (narrowed by `FINANCE_WORKER_TENANTS`), prints `{"enrolled":N}`. New
+//!     entities are enrolled at provisioning when the API process is given
+//!     the same `FINANCE_WORKER_PRINCIPAL_ID`.
 //!   `core-worker --register-principal` — DEV ONLY (needs `CORE_DEV_AUTH=1`):
 //!     idempotently maps the seed tenant to an entity, ensures a dev owner,
 //!     registers the `dev-worker` service principal and prints its UUID for
@@ -326,6 +331,7 @@ async fn run() {
     let args: Vec<String> = std::env::args().collect();
     let once = args.iter().any(|a| a == "--once");
     let readiness = args.iter().any(|a| a == "--check-readiness");
+    let enrol = args.iter().any(|a| a == "--enrol-existing");
 
     let register = args.iter().any(|a| a == "--register-principal");
     let settings = Settings::from_env().unwrap_or_else(|e| {
@@ -385,6 +391,23 @@ async fn run() {
 
     if readiness {
         std::process::exit(check_readiness(&registry, &worker_settings).await);
+    }
+
+    if enrol {
+        match core_lib::finance::identity::enrol_service_principal_everywhere(
+            &registry,
+            worker_settings.principal_id,
+            worker_settings.tenant_allowlist.as_deref(),
+        )
+        .await
+        {
+            Ok(added) => println!("{{\"enrolled\":{added}}}"),
+            Err(e) => {
+                eprintln!("core-worker enrol-existing: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
     }
 
     // Use the admin-managed default AI provider (DB default > environment):

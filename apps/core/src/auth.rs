@@ -503,6 +503,90 @@ pub async fn ensure_account(
     Ok(user_id)
 }
 
+/// One workspace a person belongs to, as the workspace list shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceMembership {
+    pub tenant_id: String,
+    pub label: String,
+    /// The person's role there (`COMPANY_OWNER`, `CA_PARTNER`, ...).
+    pub role: String,
+    /// The workspace's own state (`ACTIVE`, `PROVISIONING`, ...).
+    pub status: String,
+    pub granted_scopes: Vec<String>,
+}
+
+/// The workspaces a person can open, oldest membership first.
+///
+/// A suspended workspace is left out: opening it is refused
+/// (`resolve_external_tenant_context`), so listing it only offers a dead end.
+pub async fn workspace_memberships(
+    registry: &crate::db::DbRegistry,
+    user_id: Uuid,
+) -> Result<Vec<WorkspaceMembership>, sea_orm::DbErr> {
+    let rows = registry
+        .catalog
+        .query_all(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT ta.tenant_id::text AS tenant_id, t.name, ta.granted_scopes, \
+                    ta.assigned_role::text AS role, \
+                    COALESCE((SELECT d.status::text FROM global_catalog.legal_entity_directory d \
+                              WHERE d.tenant_id = ta.tenant_id LIMIT 1), 'ACTIVE') AS status \
+             FROM global_catalog.tenant_assignments ta \
+             JOIN global_catalog.tenants t ON t.id = ta.tenant_id \
+             WHERE ta.user_id = $1::uuid \
+               AND NOT EXISTS (SELECT 1 FROM global_catalog.legal_entity_directory d \
+                               WHERE d.tenant_id = ta.tenant_id AND d.status = 'SUSPENDED') \
+             ORDER BY ta.created_at ASC",
+            [user_id.to_string().into()],
+        ))
+        .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(WorkspaceMembership {
+                tenant_id: row.try_get("", "tenant_id")?,
+                label: row.try_get("", "name")?,
+                role: row.try_get("", "role")?,
+                status: row.try_get("", "status")?,
+                granted_scopes: row.try_get("", "granted_scopes")?,
+            })
+        })
+        .collect()
+}
+
+/// Refuse an account an operator has deactivated.
+///
+/// The workspace paths check this in their membership query. A path that
+/// serves an account without a workspace (the AI relay, the checkout link) has
+/// no such query, so it must call this, or a deactivated person keeps using it
+/// until their token expires. An account with no catalog row yet is active, as
+/// in the membership query.
+pub async fn ensure_account_active(
+    registry: &crate::db::DbRegistry,
+    user_id: Uuid,
+) -> Result<(), AuthError> {
+    let row = registry
+        .catalog
+        .query_one(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT is_active FROM global_catalog.users WHERE id = $1::uuid",
+            vec![user_id.to_string().into()],
+        ))
+        .await
+        .map_err(|_| AuthError::ServerMisconfiguration("account lookup unavailable"))?;
+    let active = match row {
+        Some(row) => row
+            .try_get::<Option<bool>>("", "is_active")
+            .map_err(|_| AuthError::ServerMisconfiguration("account lookup unavailable"))?
+            .unwrap_or(true),
+        None => true,
+    };
+    if active {
+        Ok(())
+    } else {
+        Err(AuthError::Forbidden("This account is deactivated"))
+    }
+}
+
 pub async fn resolve_external_tenant_context(
     verifier: &ExternalVerifier,
     registry: &crate::db::DbRegistry,

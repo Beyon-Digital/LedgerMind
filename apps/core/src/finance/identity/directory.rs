@@ -653,6 +653,75 @@ pub async fn register_service_principal(
     service_principal(registry, principal_id).await
 }
 
+const ENROL_PRINCIPAL: &str = "INSERT INTO global_catalog.entity_memberships \
+     (entity_id,service_principal_id,role,granted_scopes) \
+     SELECT e.entity_id,p.id,'DATA_ENTRY'::global_catalog.user_role,p.granted_capabilities \
+     FROM global_catalog.service_principals p \
+     CROSS JOIN global_catalog.legal_entity_directory e \
+     WHERE p.id=$1 AND p.status='ACTIVE' AND p.revoked_at IS NULL \
+       AND (p.expires_at IS NULL OR p.expires_at > NOW()) \
+       AND NOT EXISTS (SELECT 1 FROM global_catalog.entity_memberships m \
+                       WHERE m.entity_id=e.entity_id AND m.service_principal_id=p.id)";
+
+/// Put an existing service principal on one more entity, so the worker running
+/// as it serves that entity (`entities_for_principal` is the worker's scope
+/// discovery). The membership is the one `register_service_principal` writes
+/// for the principal's first entity: DATA_ENTRY with the principal's own
+/// capabilities as scopes.
+///
+/// Idempotent, and it never revives a membership: an entity that already has a
+/// row for the principal, ended or not, is left as it is, so an operator who
+/// took the worker off an entity is not overruled. A principal that is revoked
+/// or expired is enrolled nowhere. Returns whether a membership was added.
+///
+/// This is a platform operation with no acting person: call it only from
+/// provisioning and from the operator's backfill.
+pub async fn enrol_service_principal(
+    conn: &impl ConnectionTrait,
+    principal_id: Uuid,
+    entity_id: Uuid,
+) -> Result<bool, IdentityError> {
+    let done = conn
+        .execute(sql(
+            &format!("{ENROL_PRINCIPAL} AND e.entity_id=$2"),
+            vec![principal_id.into(), entity_id.into()],
+        ))
+        .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// [`enrol_service_principal`] for every ACTIVE entity that has no membership
+/// row for the principal: the backfill for entities provisioned before
+/// enrolment existed. `tenants` narrows it to those tenants (the worker's
+/// `FINANCE_WORKER_TENANTS`). Returns how many memberships were added.
+pub async fn enrol_service_principal_everywhere(
+    registry: &DbRegistry,
+    principal_id: Uuid,
+    tenants: Option<&[Uuid]>,
+) -> Result<u64, IdentityError> {
+    let done = match tenants {
+        Some(tenants) => {
+            registry
+                .catalog
+                .execute(sql(
+                    &format!("{ENROL_PRINCIPAL} AND e.status='ACTIVE' AND e.tenant_id = ANY($2)"),
+                    vec![principal_id.into(), tenants.to_vec().into()],
+                ))
+                .await?
+        }
+        None => {
+            registry
+                .catalog
+                .execute(sql(
+                    &format!("{ENROL_PRINCIPAL} AND e.status='ACTIVE'"),
+                    vec![principal_id.into()],
+                ))
+                .await?
+        }
+    };
+    Ok(done.rows_affected())
+}
+
 pub async fn service_principal(
     registry: &DbRegistry,
     principal_id: Uuid,

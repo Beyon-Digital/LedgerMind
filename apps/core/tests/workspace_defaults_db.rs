@@ -39,6 +39,7 @@ struct World {
     entity: Uuid,
     book: Uuid,
     token: String,
+    owner: Uuid,
 }
 
 async fn world() -> Option<World> {
@@ -134,6 +135,7 @@ async fn world() -> Option<World> {
         entity,
         book: Uuid::nil(),
         token,
+        owner,
     };
     let book = world
         .sql("SELECT primary_book_id FROM legal_entity_profile")
@@ -652,5 +654,197 @@ async fn a_customised_workspace_keeps_its_own_choices() {
         .expect("again"));
     defaults::sweep(&world.registry).await;
     assert_eq!(world.configuration().await, after);
+    world.finish().await;
+}
+
+/// A workspace created after the platform's worker exists is served by it at
+/// once; one created before is picked up by the operator's backfill, once; and
+/// a membership an operator ended, or a revoked worker, is never brought back.
+#[tokio::test]
+async fn a_new_workspace_is_served_by_the_platform_worker() {
+    let Some(world) = world().await else { return };
+    let scopes = vec!["ledger:read".to_string(), "ledger:write".to_string()];
+    let worker = identity::register_service_principal(
+        &world.registry,
+        world.owner,
+        world.entity,
+        "fleet-worker",
+        &scopes,
+        "vault://fleet-worker",
+        None,
+    )
+    .await
+    .expect("worker principal");
+    // Every test in this binary provisions; a principal that is not in their
+    // database enrols nowhere, so setting this cannot touch them.
+    std::env::set_var("FINANCE_WORKER_PRINCIPAL_ID", worker.id.to_string());
+
+    let request = |name: &str| ProvisionCompanyRequest {
+        organization: OrganizationTarget::New {
+            name: format!("{name} Group"),
+        },
+        entity_display_name: name.to_string(),
+        preferences: Preferences {
+            base_currency: "INR".into(),
+            country: "IN".into(),
+            fiscal_year_start_month: 4,
+            business_type: "service".into(),
+        },
+        accounting_timezone: "UTC".into(),
+        country_pack_version: None,
+    };
+    let second = identity::provision_company(
+        &world.registry,
+        world.owner,
+        "https://issuer.test",
+        "second-company",
+        &request("Birch Books"),
+    )
+    .await
+    .expect("provision second")
+    .result_entity_id
+    .expect("entity");
+    let served = || async {
+        let mut ids: Vec<Uuid> = identity::entities_for_principal(&world.registry, worker.id)
+            .await
+            .expect("served entities")
+            .iter()
+            .map(|e| e.entity_id)
+            .collect();
+        ids.sort();
+        ids
+    };
+    let mut both = vec![world.entity, second];
+    both.sort();
+    assert_eq!(served().await, both, "the new workspace is served at once");
+
+    // Scopes are the worker's own, like its first membership.
+    let granted = world
+        .registry
+        .catalog
+        .query_one(Statement::from_string(
+            DatabaseBackend::Postgres,
+            format!(
+                "SELECT array_to_string(granted_scopes, ',') AS scopes, role::text AS role \
+                 FROM global_catalog.entity_memberships \
+                 WHERE entity_id = '{second}' AND service_principal_id = '{}'",
+                worker.id
+            ),
+        ))
+        .await
+        .unwrap()
+        .expect("membership");
+    assert_eq!(
+        granted.try_get::<String>("", "scopes").unwrap(),
+        "ledger:read,ledger:write"
+    );
+    assert_eq!(granted.try_get::<String>("", "role").unwrap(), "DATA_ENTRY");
+
+    // A workspace from before enrolment existed: no row at all.
+    let forget = format!(
+        "DELETE FROM global_catalog.entity_memberships \
+         WHERE entity_id = '{second}' AND service_principal_id = '{}'",
+        worker.id
+    );
+    world
+        .registry
+        .catalog
+        .execute_unprepared(&forget)
+        .await
+        .unwrap();
+    assert_eq!(served().await, vec![world.entity]);
+    let added = identity::enrol_service_principal_everywhere(&world.registry, worker.id, None)
+        .await
+        .expect("backfill");
+    assert_eq!(added, 1);
+    assert_eq!(served().await, both);
+    let again = identity::enrol_service_principal_everywhere(&world.registry, worker.id, None)
+        .await
+        .expect("backfill again");
+    assert_eq!(again, 0, "the backfill writes nothing the second time");
+
+    // The allowlist narrows the backfill to the tenants it names.
+    world
+        .registry
+        .catalog
+        .execute_unprepared(&forget)
+        .await
+        .unwrap();
+    let only_first = [world.tenant];
+    let narrowed =
+        identity::enrol_service_principal_everywhere(&world.registry, worker.id, Some(&only_first))
+            .await
+            .expect("narrowed backfill");
+    assert_eq!(narrowed, 0);
+    assert_eq!(served().await, vec![world.entity]);
+    identity::enrol_service_principal_everywhere(&world.registry, worker.id, None)
+        .await
+        .expect("backfill");
+
+    // An operator took the worker off this workspace: it stays off.
+    world
+        .registry
+        .catalog
+        .execute_unprepared(&format!(
+            "UPDATE global_catalog.entity_memberships SET status = 'ENDED' \
+             WHERE entity_id = '{second}' AND service_principal_id = '{}'",
+            worker.id
+        ))
+        .await
+        .unwrap();
+    let revived = identity::enrol_service_principal_everywhere(&world.registry, worker.id, None)
+        .await
+        .expect("backfill");
+    assert_eq!(revived, 0);
+    assert_eq!(served().await, vec![world.entity]);
+
+    // A revoked worker is enrolled nowhere.
+    world
+        .registry
+        .catalog
+        .execute_unprepared(&forget)
+        .await
+        .unwrap();
+    identity::revoke_service_principal(&world.registry, world.owner, worker.id, worker.version)
+        .await
+        .expect("revoke");
+    let after_revoke =
+        identity::enrol_service_principal_everywhere(&world.registry, worker.id, None)
+            .await
+            .expect("backfill");
+    assert_eq!(after_revoke, 0);
+    world.finish().await;
+}
+
+/// The workspace list says what a person is in each workspace and leaves out
+/// one they could not open.
+#[tokio::test]
+async fn the_workspace_list_gives_role_and_status_and_hides_suspended() {
+    let Some(world) = world().await else { return };
+    let listed = core_lib::auth::workspace_memberships(&world.registry, world.owner)
+        .await
+        .expect("list");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].tenant_id, world.tenant.to_string());
+    assert_eq!(listed[0].role, "COMPANY_OWNER");
+    assert_eq!(listed[0].status, "ACTIVE");
+    assert!(listed[0]
+        .granted_scopes
+        .contains(&"ledger:write".to_string()));
+
+    world
+        .registry
+        .catalog
+        .execute_unprepared(&format!(
+            "UPDATE global_catalog.legal_entity_directory SET status = 'SUSPENDED' \
+             WHERE tenant_id = '{}'",
+            world.tenant
+        ))
+        .await
+        .unwrap();
+    let listed = core_lib::auth::workspace_memberships(&world.registry, world.owner)
+        .await
+        .expect("list");
+    assert!(listed.is_empty(), "a suspended workspace is not offered");
     world.finish().await;
 }

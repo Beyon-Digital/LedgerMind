@@ -253,6 +253,32 @@ async fn relay_meters_limits_and_keeps_no_text() {
     assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{body}");
     assert_eq!(seen.lock().unwrap().len(), before);
 
+    // refuses_a_deactivated_account: an operator's deactivation stops the relay
+    // at once, with credits in hand and a token that has not expired.
+    let erin = Uuid::new_v4();
+    registry
+        .catalog
+        .execute_unprepared(&format!(
+            "INSERT INTO global_catalog.users (id, email, password_hash, first_name, last_name, \
+             is_active) VALUES ('{erin}', '{erin}@external.invalid', '!external-auth', '', '', FALSE)"
+        ))
+        .await
+        .unwrap();
+    metering::ensure_account(&registry, erin).await.unwrap();
+    let before = seen.lock().unwrap().len();
+    let (status, body) = relay(&router, Some(&token(erin)), chat("ledgermind-copilot", "hi")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(seen.lock().unwrap().len(), before, "nothing reached the upstream");
+    registry
+        .catalog
+        .execute_unprepared(&format!(
+            "UPDATE global_catalog.users SET is_active = TRUE WHERE id = '{erin}'"
+        ))
+        .await
+        .unwrap();
+    let (status, body) = relay(&router, Some(&token(erin)), chat("ledgermind-copilot", "hi")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
     // parallel_calls_over_the_concurrency_limit_get_429: 3 slow calls at once, limit 2.
     let carol = Uuid::new_v4();
     let carol_token = token(carol);

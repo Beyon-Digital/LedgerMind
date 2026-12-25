@@ -310,19 +310,8 @@ async fn canonical_tenants_handler(
         )
             .into_response();
     }
-    let rows = match registry
-        .catalog
-        .query_all(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            "SELECT ta.tenant_id::text AS tenant_id, t.name, ta.granted_scopes \
-             FROM global_catalog.tenant_assignments ta \
-             JOIN global_catalog.tenants t ON t.id = ta.tenant_id \
-             WHERE ta.user_id = $1::uuid ORDER BY ta.created_at ASC",
-            [identity_id.to_string().into()],
-        ))
-        .await
-    {
-        Ok(rows) => rows,
+    let memberships = match auth::workspace_memberships(registry, identity_id).await {
+        Ok(memberships) => memberships,
         Err(_) => {
             return (
                 axum::http::StatusCode::INTERNAL_SERVER_ERROR,
@@ -332,30 +321,23 @@ async fn canonical_tenants_handler(
         }
     };
 
-    let mut mappings = Vec::with_capacity(rows.len());
-    for row in rows {
-        let tenant_id: String = match row.try_get("", "tenant_id") {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        let label: String = match row.try_get("", "name") {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        let granted_scopes: Vec<String> = match row.try_get("", "granted_scopes") {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-        let scopes = granted_scopes
-            .into_iter()
-            .filter(|scope| user.has_scope(scope))
-            .collect::<Vec<_>>();
-        mappings.push(serde_json::json!({
-            "tenant_id": tenant_id,
-            "label": label,
-            "scopes": scopes,
-        }));
-    }
+    let mappings: Vec<serde_json::Value> = memberships
+        .into_iter()
+        .map(|membership| {
+            let scopes = membership
+                .granted_scopes
+                .into_iter()
+                .filter(|scope| user.has_scope(scope))
+                .collect::<Vec<_>>();
+            serde_json::json!({
+                "tenant_id": membership.tenant_id,
+                "label": membership.label,
+                "role": membership.role,
+                "status": membership.status,
+                "scopes": scopes,
+            })
+        })
+        .collect();
     let active = mappings
         .first()
         .and_then(|mapping| mapping.get("tenant_id"))

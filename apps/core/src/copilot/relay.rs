@@ -281,9 +281,13 @@ pub(crate) async fn authenticate(
         auth::ensure_not_revoked(registry, &user)
             .await
             .map_err(auth_error)?;
-        return auth::ensure_account(registry, user.central_identity_id())
+        let account = auth::ensure_account(registry, user.central_identity_id())
             .await
-            .map_err(auth_error);
+            .map_err(auth_error)?;
+        auth::ensure_account_active(registry, account)
+            .await
+            .map_err(auth_error)?;
+        return Ok(account);
     }
     if std::env::var("CORE_DEV_AUTH").as_deref() != Ok("1") {
         return Err(RelayError::Forbidden(
@@ -292,11 +296,15 @@ pub(crate) async fn authenticate(
     }
     let secret = env_text(auth::JWT_SIGNING_SECRET_ENV).ok_or(RelayError::Internal)?;
     let claims = auth::resolve_claims_payload(&token, &secret).map_err(auth_error)?;
-    claims
+    let account = claims
         .get("sub")
         .and_then(Value::as_str)
         .and_then(|sub| Uuid::parse_str(sub.trim()).ok())
-        .ok_or(RelayError::Unauthorized("token subject is missing"))
+        .ok_or(RelayError::Unauthorized("token subject is missing"))?;
+    auth::ensure_account_active(registry, account)
+        .await
+        .map_err(auth_error)?;
+    Ok(account)
 }
 
 // ---------------------------------------------------------------------------

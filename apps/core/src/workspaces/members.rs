@@ -66,9 +66,14 @@ pub fn default_scopes(role: &str) -> Vec<String> {
             "media:write",
             "workspace:read",
         ],
+        // An accountant drafts invoices and bills (`ledger:write`) and saves
+        // tax drafts (`tax:write`); without them the role's own capabilities
+        // are filtered out and it can only read.
         "CA_PARTNER" => &[
             "ledger:read",
+            "ledger:write",
             "tax:read",
+            "tax:write",
             "media:read",
             "media:write",
             "workspace:read",
@@ -640,6 +645,27 @@ mod tests {
         }
         // Read-only roles cannot write the ledger.
         assert!(!default_scopes("EXTERNAL_AUDITOR").contains(&"ledger:write".to_string()));
+    }
+
+    /// A role's default scopes must not cancel what the role exists to do.
+    #[test]
+    fn an_accountant_can_draft_and_save_tax_work_by_default() {
+        use crate::finance::authorization::roles::{capabilities_for, capability};
+        let scopes = default_scopes("CA_PARTNER");
+        let granted = capabilities_for("CA_PARTNER", &scopes);
+        for needed in [capability::INVOICE_DRAFT, capability::BILL_DRAFT] {
+            assert!(granted.iter().any(|c| c == needed), "missing {needed}");
+        }
+        assert!(scopes.contains(&"tax:write".to_string()));
+        // Still no approval, payment or period rights.
+        for denied in [
+            capability::PAYMENT_RELEASE,
+            capability::BILL_APPROVE,
+            capability::JOURNAL_POST,
+            capability::PERIOD_CLOSE,
+        ] {
+            assert!(!granted.iter().any(|c| c == denied), "unexpected {denied}");
+        }
     }
 
     #[test]
