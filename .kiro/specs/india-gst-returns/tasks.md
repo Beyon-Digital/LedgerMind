@@ -244,4 +244,10 @@ The design, its decisions and its slices are in `several-gstins-and-late-credit.
 - A chat may not name the profile `agent.tax_preparer` (`run_shape`). It has a reach grant, so without this a person's chat could have been offered the preparation and recorded it as the automation's.
 - `policy` on a version (`GET reads/tax/return`) names the decision and the policy revision that allowed it, and is empty when a person approved it.
 
-**Open.** 9.2, 9.3 and 10.5 (web and mobile). The three cases of 11.3 in `copilot_evals.rs` were not written: what the model is offered and the missing model are in the DB case, but nothing yet proves that an instruction inside a party's name stays data. No task is ticked: no Rust was compiled or run here.
+**Open.** 9.2, 9.3 and 10.5 (web and mobile). No task is ticked: no Rust was compiled or run here.
+
+### 25 December 2026: 11.3 and expense claims, written, awaiting CI
+
+- **11.3** `tax_operator_briefing_keeps_hidden_instructions_as_data` (`copilot_evals.rs`): an instruction in a supplier's name and one in an invoice number reach the model only as a tool's answer, one in a document's description does not reach it at all, and a model that obeys them writes nothing. That the model is offered reads alone and the missing model are in `p22_the_operator_prepares_under_the_policy`. The bank trigger's own case now hides one in a statement line (`a_model_that_asks_a_bank_run_to_write_cannot_stage_anything`); the document trigger already had one.
+- **Expense claims** (`expense-credit` requirement 7). A purchase is compared per supplier invoice, of which a claim can hold several (`reconcile.rs`, `Invoice`). `BUILDER_VERSION = 7`. Property 25 (unit) and `a_claims_credit_is_claimed_like_a_bills` (DB).
+- A held preparation, like any held tool call, now says `awaiting_approval` in `ai_tool_calls`.
