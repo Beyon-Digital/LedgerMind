@@ -8,16 +8,12 @@ import { formatAmount } from "@finops/api-client";
 import { stale } from "../../lib/query";
 import { shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { initialsOf } from "../money-in/shared";
+import { methodWords } from "../paying/paymentWords";
 import { listKeys, listPayments, type PaymentListRow } from "./api";
 import { ListRow, StandardList, useDebounced } from "./StandardList";
 
-const words = (value: string) => {
-  const lower = value.toLowerCase().replace(/_/g, " ");
-  return lower.charAt(0).toUpperCase() + lower.slice(1);
-};
-
 function meta(row: PaymentListRow): string {
-  return [shortDate(row.payment_date), row.method ? words(row.method) : null, row.reference]
+  return [shortDate(row.payment_date), methodWords(row.method), row.reference]
     .filter(Boolean)
     .join(" · ");
 }

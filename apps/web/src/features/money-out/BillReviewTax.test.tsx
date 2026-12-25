@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -15,6 +15,7 @@ import {
   inputCredit,
   taxLine,
 } from "../suite/lineTaxFixtures";
+import { BillApprovedPage } from "./BillApprovedPage";
 import { BillReviewPage } from "./BillReviewPage";
 
 const TENANT = "bill-review-tenant";
@@ -66,6 +67,8 @@ const issuedLine = (description: string, tax: string, why: string) => ({
 
 let headerStatus: string;
 let lifecycle: string;
+let openItem: string | null;
+let owed: string;
 let credit: LineInputCredit | null;
 let paths: string[];
 let client: QueryClient;
@@ -73,6 +76,8 @@ let client: QueryClient;
 beforeEach(() => {
   headerStatus = "DRAFT";
   lifecycle = "RECEIVED";
+  openItem = null;
+  owed = "OPEN";
   credit = null;
   paths = [];
   clearWorkspace();
@@ -90,7 +95,7 @@ beforeEach(() => {
       paths.push(name);
       switch (name) {
         case "reads/payables/get_bill":
-          return ok({ bill: { ...BILL, lifecycle }, events: [] });
+          return ok({ bill: { ...BILL, lifecycle, open_item_id: openItem }, events: [] });
         case "reads/context/active_primary_book":
           return ok("book-1");
         case "reads/commercial/get_header":
@@ -111,6 +116,8 @@ beforeEach(() => {
           return ok(draftPreview([taxLine({ line_key: "line-1", input_credit: credit })]));
         case "reads/tax/registrations":
           return ok({ registrations: [gstRegistration()], can_configure: true });
+        case "reads/payables/get_open_item":
+          return ok({ open_item_id: "oi-1", lifecycle: owed });
         case "reads/commercial/issued_input_credit":
           return ok({
             header_id: "hdr-1",
@@ -141,12 +148,8 @@ afterEach(() => {
   resetClientEnvironment();
 });
 
-const mount = () =>
-  render(
-    <QueryClientProvider client={client}>
-      <BillReviewPage billId="bill-1" />
-    </QueryClientProvider>,
-  );
+const mount = (page = <BillReviewPage billId="bill-1" />) =>
+  render(<QueryClientProvider client={client}>{page}</QueryClientProvider>);
 
 it("locks a bill's tax once it is out for approval", async () => {
   lifecycle = "SUBMITTED";
@@ -195,4 +198,35 @@ it("asks nothing about credit before a bill is posted", async () => {
   mount();
   await screen.findByText("Submit for approval");
   expect(paths).not.toContain("reads/commercial/issued_input_credit");
+});
+
+it.each([
+  ["the bill", <BillReviewPage key="review" billId="bill-1" />],
+  ["the approved bill", <BillApprovedPage key="approved" billId="bill-1" />],
+])("pays the bill from %s, whoever the vendor is", async (_name, page) => {
+  lifecycle = "POSTED";
+  headerStatus = "ISSUED";
+  openItem = "oi-1";
+  mount(page);
+  fireEvent.click(await screen.findByRole("button", { name: "Pay this bill" }));
+  expect(window.location.pathname + window.location.search).toBe(
+    "/app/money/payments/prepare?party=v-1&open_item=oi-1",
+  );
+  window.history.replaceState({}, "", "/");
+});
+
+it("offers no payment of a bill that is paid", async () => {
+  lifecycle = "POSTED";
+  headerStatus = "ISSUED";
+  openItem = "oi-1";
+  owed = "SETTLED";
+  mount(<BillApprovedPage billId="bill-1" />);
+  expect(await screen.findByText("Paid")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Pay this bill" })).toBeNull();
+});
+
+it("offers no payment while nothing is owed on the bill yet", async () => {
+  mount();
+  await screen.findByText("Submit for approval");
+  expect(screen.queryByRole("button", { name: "Pay this bill" })).toBeNull();
 });

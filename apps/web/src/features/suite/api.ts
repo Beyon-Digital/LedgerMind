@@ -12,6 +12,7 @@ import {
   type CallOptions,
   type ExecutionResult,
   type JsonRecord,
+  type PayeeDetailsStored,
 } from "@finops/api-client";
 
 import { Refused } from "../../lib/attempt";
@@ -165,6 +166,8 @@ export interface Beneficiary {
   currency: string;
   /** Masked: the server never returns the account number. */
   account_display: string;
+  /** Whether a bank file can pay it: usable details are stored behind it. */
+  details_stored?: PayeeDetailsStored["details_stored"];
   status: string;
   current_revision: number;
   row_version: number;
@@ -685,6 +688,8 @@ export async function registerBeneficiary(
     label: input.label,
     currency: input.currency,
     account_display: input.account_display,
+    // The server keeps a payee only with the details just stored behind it.
+    details_stored: true,
     status: String(out.status ?? "ACTIVE"),
     current_revision: Number(out.revision ?? 1),
     row_version: 1,

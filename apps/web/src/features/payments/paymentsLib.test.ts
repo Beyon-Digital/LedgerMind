@@ -1,4 +1,4 @@
-import { ApiError } from "@finops/api-client";
+import { ApiError, type PaidBy } from "@finops/api-client";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -10,25 +10,44 @@ import {
   preparePayload,
 } from "./paymentsLib";
 import { reasonWords, runRefusal } from "../payment-runs/words";
-import { nextStep, payeeShown, stateWords, stepRefusal } from "../paying/paymentWords";
+import {
+  nextStep,
+  payeeShown,
+  stateWords,
+  stepRefusal,
+  HAND_REFUSALS,
+  methodWords,
+  paidHow,
+} from "../paying/paymentWords";
 
 describe("payments.prepare payload", () => {
   const input = {
     party_id: "p1",
     book_id: "b1",
     targets: [{ open_item_id: "o1", amount: "10.0000" }],
-    beneficiary_id: "ben",
     funding_account_id: "fa",
     value_date: "2026-10-06",
   };
 
   it("keeps spec fields flat, and names the way the person chose", () => {
-    const payload = preparePayload({ ...input, way: "file" });
-    expect(payload.connector).toBe("LIVE");
-    expect(preparePayload({ ...input, way: "self" }).connector).toBe("SANDBOX");
+    const payload = preparePayload({ ...input, pay: { way: "file", beneficiary_id: "ben" } });
+    expect(payload).toMatchObject({ connector: "LIVE", beneficiary_id: "ben" });
+    expect(payload).not.toHaveProperty("paid_by");
     expect(payload.targets).toEqual([{ open_item_id: "o1", amount: "10.0000" }]);
     expect(payload).not.toHaveProperty("spec");
-    expect(payload).not.toHaveProperty("way");
+    expect(payload).not.toHaveProperty("pay");
+  });
+
+  it("names how it is paid by hand, and no payee", () => {
+    const pay = (paid_by: PaidBy, paid_reference: string | null) =>
+      preparePayload({ ...input, pay: { way: "self", paid_by, paid_reference } });
+    expect(pay("CHEQUE", "000412")).toMatchObject({
+      connector: "SANDBOX",
+      paid_by: "CHEQUE",
+      paid_reference: "000412",
+    });
+    expect(pay("CASH", null)).not.toHaveProperty("beneficiary_id");
+    expect(pay("CASH", null)).not.toHaveProperty("paid_reference");
   });
 });
 
@@ -91,6 +110,28 @@ describe("intentStage", () => {
   });
 });
 
+describe("paying by hand", () => {
+  it.each(Object.entries(HAND_REFUSALS))("%s is refused in plain words", (code, words) => {
+    const error = new ApiError(403, "forbidden", `command:settlements:${code}`, "FORBIDDEN");
+    expect(stepRefusal(error)).toBe(words);
+    expect(words).not.toMatch(/_|sandbox|connector|beneficiary|intent/i);
+  });
+
+  it("is told by how it was paid, never by our own codes", () => {
+    expect(paidHow({ connector: "SANDBOX", paid_by: "UPI" })).toBe("UPI");
+    expect(paidHow({ connector: "SANDBOX", paid_by: null })).toBe("By hand");
+    expect(paidHow({ connector: "LIVE", paid_by: null })).toBe("With a bank file");
+    expect(["CHEQUE", "UPI", "MANUAL", "BANK_IMPORT", "CARD_FEED", null].map(methodWords)).toEqual([
+      "Cheque",
+      "UPI",
+      "Recorded by hand",
+      "From a bank statement",
+      "Card feed",
+      null,
+    ]);
+  });
+});
+
 describe("a refused payee", () => {
   it.each([
     ["payee_details_not_in_vault", /Add their bank details, then prepare/],
@@ -112,6 +153,8 @@ describe("a refused payee", () => {
       account: "****1",
       name: null,
       differs: false,
+      paidBy: null,
+      reference: null,
     });
     expect(payeeShown(null).account).toBeNull();
   });

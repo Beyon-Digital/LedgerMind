@@ -22,7 +22,7 @@ import {
   useVendorNames,
 } from "../paying/names";
 import { getPaymentIntent, intentStage, parseTargets, type PaymentIntent } from "./paymentsLib";
-import { nextStep, stateWords, WAY_WORDS, wayOf } from "../paying/paymentWords";
+import { nextStep, paidHow, referenceLabel, stateWords, wayOf } from "../paying/paymentWords";
 import { formatAmount } from "@finops/api-client";
 
 function params(): URLSearchParams {
@@ -46,7 +46,8 @@ export function PaymentSentPage(): React.JSX.Element {
 
   const intent = intentQ.data;
   const vendor = useVendorNames([intent?.party_id]).get(intent?.party_id ?? "");
-  const account = useBankAccountWords(intent?.party_id, intent?.beneficiary_id);
+  const payee = useBankAccountWords(intent?.party_id, intent?.beneficiary_id);
+  const account = intent?.paid_by ? null : payee;
   const targets = parseTargets(intent?.targets);
   const bills = useBillNumbers(
     targets.map((target) => target.open_item_id),
@@ -131,7 +132,10 @@ export function PaymentSentPage(): React.JSX.Element {
       )}
 
       <Card style={{ marginTop: 8 }}>
-        <Kv label="How it’s paid" value={WAY_WORDS[way].fact} />
+        <Kv label="How it’s paid" value={paidHow(intent)} />
+        {intent.paid_reference ? (
+          <Kv label={referenceLabel(intent.paid_by)} value={intent.paid_reference} />
+        ) : null}
         <Kv
           label="Amount"
           value={

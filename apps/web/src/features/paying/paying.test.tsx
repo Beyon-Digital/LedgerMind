@@ -146,9 +146,7 @@ it("says before recording that no money is sent, then records", async () => {
   mount(<ReleasePaymentPage />);
   expect(await screen.findByText("Pay Dune Logistics")).toBeVisible();
   expect(
-    screen.getByText(
-      "Records the payment and settles its bills. No money is sent: pay it from your bank.",
-    ),
+    screen.getByText("Records the payment and settles its bills. No money is sent."),
   ).toBeVisible();
   speaksPlainly();
   await userEvent.click(screen.getByRole("button", { name: "Record payment" }));

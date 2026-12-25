@@ -53,11 +53,13 @@ import {
 } from "./paymentsLib";
 import {
   differsWords,
+  paidHow,
   nextStep,
+  PAID_BY_WORDS,
   payeeShown,
+  referenceLabel,
   stateWords,
   stepRefusal,
-  WAY_WORDS,
   wayOf,
 } from "../paying/paymentWords";
 import { runKeys } from "../payment-runs/parts";
@@ -105,20 +107,29 @@ export function PaymentApprovalQueue({
           approval={a}
           vendor={names.get(intents.get(a.source_id ?? "")?.party_id ?? "")}
           due={intents.get(a.source_id ?? "")?.value_date}
+          how={byHand(a)}
         />
       ))}
     </>
   );
 }
 
+function byHand(approval: ApprovalRow): string | null {
+  const { paidBy, reference } = payeeShown(approval);
+  return paidBy ? [PAID_BY_WORDS[paidBy].label, reference].filter(Boolean).join(" ") : null;
+}
+
 function QueueRow({
   approval,
   vendor,
   due,
+  how,
 }: {
   approval: ApprovalRow;
   vendor: string | undefined;
   due: string | undefined;
+  /** How it is paid by hand: "Cheque 000412". */
+  how: string | null;
 }): React.JSX.Element {
   const intentId = approval.source_id ?? "";
   return (
@@ -126,7 +137,9 @@ function QueueRow({
       <TaskRow
         icon="payments"
         title={paidTo(vendor)}
-        subtitle={formatDate(due, { dateStyle: "medium" }) ?? undefined}
+        subtitle={
+          [formatDate(due, { dateStyle: "medium" }), how].filter(Boolean).join(" · ") || undefined
+        }
         status={{ label: "Requested", tone: "accent" }}
         amount={approval.amount ?? undefined}
         currency={approval.currency ?? null}
@@ -203,9 +216,10 @@ export function ApprovePaymentPage(): React.JSX.Element {
     targets.map((target) => target.open_item_id),
     intent?.book_id,
   );
-  // An approval asked for before it kept the account has only the payee's own.
+  // By hand, what is approved is how it is paid: it goes to no account we know.
+  // An approval asked for before it kept either has only the payee's own.
   const payeeAccount = useBankAccountWords(intent?.party_id, intent?.beneficiary_id);
-  const account = shown.account ?? payeeAccount;
+  const account = shown.paidBy ? null : (shown.account ?? payeeAccount);
 
   if (!intentId) {
     return (
@@ -292,7 +306,10 @@ export function ApprovePaymentPage(): React.JSX.Element {
         <div style={{ display: "flex", gap: 24, flexWrap: "wrap", marginTop: 14 }}>
           {account ? <DecisionKv label="Bank account" value={account} /> : null}
           {shown.name ? <DecisionKv label="Name in the bank file" value={shown.name} /> : null}
-          <DecisionKv label="How it’s paid" value={WAY_WORDS[way].fact} />
+          <DecisionKv label="How it’s paid" value={paidHow({ ...intent, paid_by: shown.paidBy })} />
+          {shown.reference ? (
+            <DecisionKv label={referenceLabel(shown.paidBy)} value={shown.reference} />
+          ) : null}
           <DecisionKv
             label="Date"
             value={formatDate(intent.value_date, { dateStyle: "medium" }) ?? "—"}

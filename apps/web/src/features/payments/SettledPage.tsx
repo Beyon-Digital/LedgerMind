@@ -15,6 +15,7 @@ import { stale, workspaceKeys } from "../../lib/query";
 import { CompletionSkeleton } from "../common/CompletionSkeleton";
 import { Card, ErrorState } from "../common/States";
 import { billName, useBillNumbers, useVendorNames } from "../paying/names";
+import { methodWords, referenceLabel } from "../paying/paymentWords";
 import { getPaymentIntent, getPaymentRecord, listSettlementAllocations } from "./paymentsLib";
 import { formatAmount } from "@finops/api-client";
 
@@ -102,8 +103,12 @@ export function PaymentSettledPage(): React.JSX.Element {
   }
 
   const reversed = payment.lifecycle === "REVERSED";
+  const how = methodWords(payment.method);
   // Without a bank the server writes a stand-in reference made of the id.
-  const bankReference = payment.channel === "SANDBOX" ? null : payment.provider_ref;
+  const bankReference =
+    payment.channel === "SANDBOX" || payment.provider_ref === payment.reference
+      ? null
+      : payment.provider_ref;
   const openPayments = (
     <Button variant="primary" onClick={() => navigate("/app/tools/payments")}>
       Open payments
@@ -137,6 +142,10 @@ export function PaymentSettledPage(): React.JSX.Element {
           label="Date"
           value={formatDate(payment.accounting_date, { dateStyle: "medium" }) ?? "—"}
         />
+        {how ? <Kv label="How it was paid" value={how} /> : null}
+        {payment.reference ? (
+          <Kv label={referenceLabel(payment.method)} value={payment.reference} />
+        ) : null}
         {bankReference ? <Kv label="Bank reference" value={bankReference} /> : null}
         {payment.journal_id ? (
           <Kv
