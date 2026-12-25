@@ -291,3 +291,8 @@ Nothing in this entry has been compiled or run: Rust runs on GitHub CI only. The
 - **Not done**: the threshold flag of 13.3. No pack states a threshold, so `below_threshold` is `null`; the consignment value is returned.
 - **Tests**: Properties 21, 22 and 23 in `tax/export/`, Property 27 (both exports before and after edits) and a refusal case in `india_tax_depth_cases.rs`; Property 24 covers the export. One golden file each, not one per supply type.
 - **Open**: 12.4, 13.3 (web).
+
+### 2026-12-25: client types and calls
+
+- `packages/api-client/src/india-tax.ts` holds the types and calls for every read and command of slices 2 and 5 to 13, and the shape of `tax_inputs`, `itc_override` and the two `withholding` inputs for the screens that will send them. Export files are typed as text so nobody rounds their numbers by parsing them.
+- Ran in this package: `tsc --noEmit`, ESLint and Vitest (190 passed). The shapes were read from the server's source, not from a running server.
