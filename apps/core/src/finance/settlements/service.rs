@@ -509,7 +509,9 @@ pub async fn prepare(
         serde_json::json!({
             "party_id": spec.party_id.to_string(),
             "book_id": spec.book_id.to_string(),
-            "beneficiary_id": spec.beneficiary_id.to_string(),
+            "beneficiary_id": spec.beneficiary_id.map(|b| b.to_string()),
+            "paid_by": spec.paid_by.map(|p| p.as_str()),
+            "paid_reference": spec.paid_reference,
             "funding_account_id": spec.funding_account_id.to_string(),
             "value_date": spec.value_date.to_db_string(),
             "connector": spec.connector.as_str(),
@@ -620,6 +622,7 @@ pub async fn release(
             "intent_id": spec.intent_id.to_string(),
             "book_id": spec.book_id.to_string(),
             "accounting_date": spec.accounting_date.to_db_string(),
+            "paid_reference": spec.paid_reference,
         }),
         Some(CommandTarget {
             resource_kind: "payment_intents".to_string(),

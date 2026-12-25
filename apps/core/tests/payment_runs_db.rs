@@ -1149,6 +1149,128 @@ async fn a_payee_shows_only_the_account_sealed_behind_it() {
     w.finish().await;
 }
 
+/// A payment made by hand needs no payee, and one whose details are not in the
+/// vault does not stop it: the approver sees how it was paid, and so do the
+/// books. A payment that goes in a bank file is checked as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_payment_by_hand_says_how_it_was_paid() {
+    let _vault = VAULT.read().await;
+    let Some(w) = world().await else { return };
+    let vendor = &w.vendors[0];
+    let bill = w.bill(vendor, 10_000).await;
+    let prepare = |bill: Uuid, change: Value| {
+        let mut payload = json!({"party_id": vendor.party, "book_id": w.book,
+               "targets": [{"open_item_id": bill, "amount": money(10_000)}],
+               "beneficiary_id": null, "funding_account_id": w.funding,
+               "value_date": today(), "connector": "SANDBOX"});
+        for (name, value) in change.as_object().unwrap() {
+            payload[name] = value.clone();
+        }
+        payload
+    };
+    for (change, reason) in [
+        (json!({}), "paid_by_required"),
+        (json!({"paid_by": "CHEQUE"}), "cheque_number_required"),
+        (
+            json!({"paid_by": "CHEQUE", "paid_reference": "  "}),
+            "cheque_number_required",
+        ),
+        (
+            json!({"paid_by": "UPI", "paid_reference": "9".repeat(65)}),
+            "paid_reference_invalid",
+        ),
+        (json!({"connector": "LIVE"}), "beneficiary_required"),
+        (
+            json!({"connector": "LIVE", "beneficiary_id": vendor.payee, "paid_by": "CASH"}),
+            "paid_by_is_for_hand_payments",
+        ),
+    ] {
+        let said = w.refused("payments.prepare", prepare(bill, change)).await;
+        assert_eq!(said, reason);
+    }
+
+    // The payee's details were never in the vault, as in books kept before it.
+    let payees = format!("commercial/list_beneficiaries?party_id={}", vendor.party);
+    assert_eq!(w.read(&payees).await["items"][0]["details_stored"], true);
+    force(
+        &w,
+        &format!(
+            "UPDATE beneficiary_details SET secret_ref = 'vault:elsewhere' \
+             WHERE beneficiary_id = '{}'",
+            vendor.payee
+        ),
+    )
+    .await;
+    assert_eq!(w.read(&payees).await["items"][0]["details_stored"], false);
+    let with_payee = json!({"beneficiary_id": vendor.payee, "connector": "LIVE"});
+    let said = w
+        .refused("payments.prepare", prepare(bill, with_payee))
+        .await;
+    assert_eq!(said, "payee_details_not_in_vault");
+
+    // How it was prepared, what the person adds as they pay, and what the books
+    // say after.
+    let cheque = json!({"paid_by": "CHEQUE", "paid_reference": " 004512 "});
+    let upi = json!({"paid_by": "UPI", "beneficiary_id": vendor.payee});
+    let silent = json!({"beneficiary_id": vendor.payee});
+    for (change, given, method, reference) in [
+        (cheque, json!(null), "CHEQUE", json!("004512")),
+        (upi, json!("UPI-7781"), "UPI", json!("UPI-7781")),
+        (json!({"paid_by": "CASH"}), json!(null), "CASH", json!(null)),
+        (silent, json!(null), "MANUAL", json!(null)),
+    ] {
+        let bill = w.bill(vendor, 10_000).await;
+        let prepared = w
+            .run("payments.prepare", prepare(bill, change.clone()))
+            .await;
+        let intent = &prepared["intent_id"];
+        let preview = &prepared["preview"];
+        assert_eq!(preview["payee_account"], json!(null), "{preview}");
+        assert_eq!(
+            preview["paid_by"],
+            change.get("paid_by").cloned().unwrap_or_default()
+        );
+        w.run(
+            "payments.approve",
+            json!({"intent_id": intent, "decision": "APPROVE", "reason": null}),
+        )
+        .await;
+        let release = |reference: &Value| {
+            json!({"intent_id": intent, "book_id": w.book, "accounting_date": today(),
+                   "paid_reference": reference})
+        };
+        if method == "CHEQUE" {
+            assert_eq!(preview["paid_reference"], "004512");
+            let said = w
+                .refused("payments.release", release(&json!("004513")))
+                .await;
+            assert_eq!(said, "paid_reference_already_given");
+        }
+        let done = w.run("payments.release", release(&given)).await;
+        assert_eq!(done["lifecycle"], "RELEASED_SANDBOX", "{done}");
+        let payment = done["payment_id"].as_str().unwrap();
+        let one = w
+            .read(&format!("settlements/get_payment?payment_id={payment}"))
+            .await;
+        let listed = w.read("settlements/list_payments?direction=MADE").await;
+        let row = listed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["payment_id"] == payment)
+            .unwrap_or_else(|| panic!("{listed}"));
+        for shown in [&one, row] {
+            assert_eq!(shown["method"], method, "{shown}");
+            assert_eq!(shown["reference"], reference, "{shown}");
+        }
+    }
+    let found = w
+        .read("settlements/list_payments?direction=MADE&q=UPI-7781")
+        .await;
+    assert_eq!(found["items"].as_array().unwrap().len(), 1, "{found}");
+    w.finish().await;
+}
+
 /// The approver is shown the account and the name the file will state, and a
 /// payee that says something else is stopped at every step.
 #[tokio::test(flavor = "multi_thread")]

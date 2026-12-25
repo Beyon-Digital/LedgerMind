@@ -56,6 +56,53 @@ export type PaymentProblem =
   /** Another payment of the bill is in an exported file. */
   | "bill_already_being_paid";
 
+/** How a payment made by hand was paid (`payments.prepare`, `SANDBOX`). */
+export const PAID_BY = [
+  "CASH",
+  "CHEQUE",
+  "BANK_TRANSFER",
+  "UPI",
+  "OTHER",
+] as const;
+export type PaidBy = (typeof PAID_BY)[number];
+
+/** What `payments.prepare` and `payments.release` take for a payment made by
+ * hand. With no payee, `paid_by` is required. */
+export interface HandPayment {
+  paid_by?: PaidBy | null;
+  /** The person's own reference, at most 64 characters. Required for a cheque:
+   * its number. Any other can be left for the release. */
+  paid_reference?: string | null;
+}
+
+/** What the approver of a payment is shown (`impact_preview`) about who or what
+ * is paid. By hand, the account and the file's name are `null`. */
+export interface PaymentPreviewPayee extends HandPayment {
+  payee_account: string | null;
+  payee_name: string | null;
+  payee_name_differs: boolean;
+  vendor_name: string;
+}
+
+/** Why a payment made by hand was refused. */
+export type HandPaymentRefusal =
+  /** It names neither a payee nor how it was paid. */
+  | "paid_by_required"
+  | "cheque_number_required"
+  | "paid_reference_invalid"
+  /** The release gives another reference than the payment has. */
+  | "paid_reference_already_given"
+  /** `paid_by` or a reference on a payment that goes in a bank file. */
+  | "paid_by_is_for_hand_payments"
+  /** A payment that goes in a bank file names no payee. */
+  | "beneficiary_required";
+
+/** What `commercial/list_beneficiaries` says of each payee's bank details. */
+export interface PayeeDetailsStored {
+  /** Whether usable details are in the vault: a bank file can pay it. */
+  details_stored: boolean;
+}
+
 export interface VendorTotal {
   party_id: UuidString;
   party_name: string;

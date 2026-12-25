@@ -816,6 +816,9 @@ async fn pin(
     line: &Line,
     intent: &PaymentIntent,
 ) -> Result<Result<Pin, &'static str>, CommandError> {
+    let payee_id = intent
+        .beneficiary_id
+        .ok_or_else(|| CommandError::dependency("intent_payee_missing"))?;
     let row = tx
         .query_one(stmt(
             "SELECT p.display_name, d.secret_ref, d.account_display, \
@@ -830,7 +833,7 @@ async fn pin(
               WHERE d.entity_id = $1::uuid AND d.beneficiary_id = $2::uuid",
             vec![
                 entity_id.to_string().into(),
-                intent.beneficiary_id.to_string().into(),
+                payee_id.to_string().into(),
                 targets(intent)?
                     .iter()
                     .map(|(id, _)| id.to_string())
@@ -842,7 +845,7 @@ async fn pin(
         ))
         .await
         .map_err(CommandError::storage)?
-        .ok_or_else(|| CommandError::not_found("beneficiary_details", intent.beneficiary_id))?;
+        .ok_or_else(|| CommandError::not_found("beneficiary_details", payee_id))?;
     let secret_ref = req_str(&row, "secret_ref")?;
     let shown = req_str(&row, "account_display")?;
     if let Some(problem) = vault::problem_of(tx, entity_id, &secret_ref, &shown)

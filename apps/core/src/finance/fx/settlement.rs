@@ -788,6 +788,8 @@ pub async fn record(
         beneficiary_revision: beneficiary_pin.map(|(_, r)| r),
         linked_payment_id: None,
         intent_id: None,
+        paid_by: None,
+        paid_reference: None,
         journal_id: Some(journal_id),
         unapplied_amount: residual_tx,
         lifecycle: settlements::types::PaymentLifecycle::Recorded,

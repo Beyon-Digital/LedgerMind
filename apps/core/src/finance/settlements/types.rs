@@ -168,6 +168,9 @@ pub struct PaymentRecord {
     pub beneficiary_revision: Option<i64>,
     pub linked_payment_id: Option<Uuid>,
     pub intent_id: Option<Uuid>,
+    /// Read from the intent of a payment made by hand; never written here.
+    pub paid_by: Option<String>,
+    pub paid_reference: Option<String>,
     pub journal_id: Option<Uuid>,
     /// The settlement residual re-derived after the last touch — the live
     /// unapplied-cash figure (never incremented, always re-read).
@@ -178,6 +181,32 @@ pub struct PaymentRecord {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub row_version: i64,
+}
+
+impl PaymentRecord {
+    /// How the money moved, in words a person uses: never our own `SANDBOX`.
+    /// `list_payments` says the same in SQL.
+    pub fn method(&self) -> &str {
+        match (&self.paid_by, self.channel) {
+            (Some(paid_by), _) => paid_by,
+            (None, PaymentChannel::Sandbox) => PaymentChannel::Manual.as_str(),
+            (None, channel) => channel.as_str(),
+        }
+    }
+
+    /// The person's own reference. The ids we make for a payment by hand or for
+    /// a quick entry are not one.
+    pub fn reference(&self) -> Option<&str> {
+        if self.source_ref.starts_with("intent:") {
+            return self.paid_reference.as_deref();
+        }
+        let own = match self.source_ref.strip_prefix("quick:") {
+            // `quick:<32 hex>:<what they typed>`
+            Some(rest) => rest.get(33..).unwrap_or_default(),
+            None => &self.source_ref,
+        };
+        (!own.is_empty()).then_some(own)
+    }
 }
 
 /// Append-only narrative row for a payment record.
@@ -224,6 +253,37 @@ impl IntentConnector {
         match self {
             Self::Live => "LIVE",
             Self::Sandbox => "SANDBOX",
+        }
+    }
+}
+
+/// How a payment made by hand was paid. It leaves outside the app, so this and
+/// the person's own reference are what the approver and the books are shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaidBy {
+    Cash,
+    Cheque,
+    BankTransfer,
+    Upi,
+    Other,
+}
+
+impl PaidBy {
+    pub const ALL: [PaidBy; 5] = [
+        Self::Cash,
+        Self::Cheque,
+        Self::BankTransfer,
+        Self::Upi,
+        Self::Other,
+    ];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Cash => "CASH",
+            Self::Cheque => "CHEQUE",
+            Self::BankTransfer => "BANK_TRANSFER",
+            Self::Upi => "UPI",
+            Self::Other => "OTHER",
         }
     }
 }
@@ -300,11 +360,15 @@ pub struct PaymentIntent {
     pub party_id: Uuid,
     pub book_id: Uuid,
     pub currency: String,
-    pub beneficiary_id: Uuid,
-    pub beneficiary_revision: i64,
+    /// `None` only for a payment made by hand.
+    pub beneficiary_id: Option<Uuid>,
+    pub beneficiary_revision: Option<i64>,
     pub funding_account_id: Uuid,
     pub value_date: AccountingDate,
     pub connector: IntentConnector,
+    /// Payments made by hand only.
+    pub paid_by: Option<PaidBy>,
+    pub paid_reference: Option<String>,
     /// Sorted `[{open_item_id, amount}]` snapshot — the exact allocation
     /// plan the approval binds.
     pub targets: Value,
@@ -439,10 +503,16 @@ pub struct PrepareSpec {
     pub party_id: Uuid,
     pub book_id: Uuid,
     pub targets: Vec<PaymentTarget>,
-    pub beneficiary_id: Uuid,
+    /// Required, with its details in the vault, for a payment that goes in a
+    /// bank file. A payment made by hand may leave it out when it says how it
+    /// was paid.
+    pub beneficiary_id: Option<Uuid>,
     pub funding_account_id: Uuid,
     pub value_date: AccountingDate,
     pub connector: IntentConnector,
+    pub paid_by: Option<PaidBy>,
+    /// The person's own reference; for a cheque, its number.
+    pub paid_reference: Option<String>,
     /// Approval TTL override — `None` uses the module default. Tests use
     /// a negative ttl to land an already-expired approval (the approvals
     /// guard makes `expires_at` frozen once written).
@@ -468,6 +538,9 @@ pub struct ReleaseSpec {
     pub intent_id: Uuid,
     pub book_id: Uuid,
     pub accounting_date: AccountingDate,
+    /// The reference of a payment made by hand, when it was not known before
+    /// (a bank or UPI reference comes with the payment).
+    pub paid_reference: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
