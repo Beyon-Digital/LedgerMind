@@ -4,6 +4,26 @@
 core. It runs on pushes and pull requests only when Rust-core inputs change,
 and it also supports an intentional `workflow_dispatch` run.
 
+A manual run can be narrowed, so a branch can be compiled and linted on GitHub
+without paying for everything. Pushes and pull requests always run it all, and
+only a full run on `main` can publish.
+
+| `suite` | Runs |
+|---|---|
+| `clippy` | format check and clippy for `apps/core` |
+| `core` | the same, plus the core tests (no release build) |
+| `container` | clippy and tests for `tests-container` |
+| `all` | everything |
+
+`tests` narrows further with plain `cargo test` arguments:
+
+```bash
+gh workflow run rust-release.yml --ref <branch> -f suite=core -f tests='--test accounting_firms_db'
+```
+
+The core job starts a Postgres and sets `LEDGERMIND_TEST_PG_*`: without a named
+host the `tests/*_db.rs` files print a notice and pass without testing anything.
+
 The workflow builds `apps/core` for `x86_64-unknown-linux-gnu`, then a
 successful `main` run uploads the stripped binaries to the rolling
 `core-linux-latest` GitHub release:

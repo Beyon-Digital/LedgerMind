@@ -35,7 +35,18 @@ on:
       - 'apps/core/Dockerfile'
       - '.github/workflows/rust-release.yml'
       - 'scripts/*suite*counted*'
+  # A manual run can be narrowed. Pushes and pull requests always run it all.
   workflow_dispatch:
+    inputs:
+      suite:
+        description: 'all, or one part: clippy (format and lints), core (plus core tests), container'
+        type: choice
+        options: [all, clippy, core, container]
+        default: all
+      tests:
+        description: 'Optional cargo test arguments, e.g. "--test accounting_firms_db" (empty: every test)'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -55,7 +66,19 @@ env:
 jobs:
   build:
     name: Check and build core (${{ github.event_name }})
+    if: inputs.suite != 'container'
     runs-on: ubuntu-22.04
+    # The *_db.rs tests print a notice and pass when no Postgres is named, so
+    # without this they would look green while proving nothing.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 20
     # HC01: finite job timeout — a wedged build/test job fails instead of
     # holding the pipeline open until the 6h runner default.
     timeout-minutes: 60
@@ -111,19 +134,36 @@ jobs:
       # tests is BLOCKED, never PASS. The wrapper parses `test result:`
       # totals and fails on executed=0 / failures / ignored on evidence runs.
       - name: Run core tests (counted)
+        if: inputs.suite != 'clippy'
         working-directory: apps/core
-        run: >-
-          python3 ../../scripts/run-suite-counted.py
-          --min-executed 100 --max-ignored 0 --timeout-seconds 2400
-          -- cargo test --locked --features ocr
+        env:
+          TESTS: ${{ inputs.tests }}
+          LEDGERMIND_TEST_PG_HOST: 127.0.0.1
+          LEDGERMIND_TEST_PG_PORT: '5432'
+          LEDGERMIND_TEST_PG_USER: postgres
+          LEDGERMIND_TEST_PG_PASSWORD: postgres
+        run: |
+          set -euo pipefail
+          min=100
+          args=()
+          if [[ -n "${TESTS}" ]]; then
+            [[ "${TESTS}" =~ ^[A-Za-z0-9_:\ -]+$ ]] || { echo 'tests: unexpected characters'; exit 1; }
+            read -ra args <<< "${TESTS}"
+            min=1
+          fi
+          python3 ../../scripts/run-suite-counted.py \
+            --min-executed "${min}" --max-ignored 0 --timeout-seconds 2400 \
+            -- cargo test --locked --features ocr "${args[@]}"
 
       - name: Verify extraction route in builds without OCR
+        if: inputs.suite == '' || inputs.suite == 'all'
         working-directory: apps/core
         run: |
           cargo test --locked --no-default-features --lib ocr::tests
           cargo test --locked --no-default-features --lib extraction_routes_are_mounted
 
       - name: Build Linux release binaries
+        if: inputs.suite == '' || inputs.suite == 'all'
         working-directory: apps/core
         run: >-
           cargo build --release --locked
@@ -131,6 +171,7 @@ jobs:
           --target "${LINUX_TARGET}"
 
       - name: Stage Linux release artifacts
+        if: inputs.suite == '' || inputs.suite == 'all'
         shell: bash
         run: |
           set -euo pipefail
@@ -145,6 +186,7 @@ jobs:
           sha256sum dist/core dist/core-worker
 
       - name: Upload Linux release artifacts
+        if: inputs.suite == '' || inputs.suite == 'all'
         uses: actions/upload-artifact@v4
         with:
           name: core-linux-amd64-${{ github.sha }}
@@ -162,6 +204,7 @@ jobs:
   # that relationship inside the suite itself).
   container-tests:
     name: Real-PostgreSQL integration suite
+    if: inputs.suite == '' || inputs.suite == 'all' || inputs.suite == 'container'
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     permissions:
@@ -226,10 +269,20 @@ jobs:
 
       - name: Run real-PostgreSQL suite (counted, fail-closed)
         working-directory: apps/core
-        run: >-
-          python3 ../../scripts/run-suite-counted.py
-          --min-executed 500 --max-ignored 0 --timeout-seconds 5400
-          -- cargo test --locked --manifest-path tests-container/Cargo.toml
+        env:
+          TESTS: ${{ inputs.tests }}
+        run: |
+          set -euo pipefail
+          min=500
+          args=()
+          if [[ -n "${TESTS}" ]]; then
+            [[ "${TESTS}" =~ ^[A-Za-z0-9_:\ -]+$ ]] || { echo 'tests: unexpected characters'; exit 1; }
+            read -ra args <<< "${TESTS}"
+            min=1
+          fi
+          python3 ../../scripts/run-suite-counted.py \
+            --min-executed "${min}" --max-ignored 0 --timeout-seconds 5400 \
+            -- cargo test --locked --manifest-path tests-container/Cargo.toml "${args[@]}"
 
   publish:
     name: Publish Linux binaries to the rolling release
