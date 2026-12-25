@@ -5,7 +5,6 @@
 //! registrations, sections and HSN lists stays on the web.
 
 import {
-  activeGstRegistration,
   creditPayload,
   creditView as sharedCreditView,
   financeV2Api,
@@ -17,7 +16,6 @@ import {
   lineGst,
   ratePercent,
   rateSourceWords,
-  taxV2Api,
   type DocumentWithholding,
   type DraftTaxPreview,
   type DraftTaxPreviewLine,
@@ -246,19 +244,6 @@ export function useIndia(): boolean | undefined {
     queryFn: ({ signal }) => getPreferences({ signal }),
   });
   return preferences.data ? preferences.data.country === "IN" : undefined;
-}
-
-/** Whether this workspace is registered for GST. */
-export function useGstRegistered(): boolean {
-  const tenant = useActiveTenant();
-  const india = useIndia() === true;
-  const registrations = useQuery({
-    queryKey: [...workspaceKeys.taxRegistrations(tenant), "active"],
-    staleTime: stale.accounts,
-    enabled: india,
-    queryFn: ({ signal }) => taxV2Api.registrations({}, { signal }),
-  });
-  return activeGstRegistration(registrations.data?.registrations) !== null;
 }
 
 /** The frozen India facts of an issued document, empty where none apply. */

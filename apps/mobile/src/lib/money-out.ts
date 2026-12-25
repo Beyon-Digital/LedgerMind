@@ -21,6 +21,7 @@ import {
 } from "@finops/api-client";
 
 import { uuid } from "./attempt-key";
+import { boughtFields, type Bought } from "./purchase-facts";
 
 /** Error code + message from a thrown request — lets screens match backend
  * error codes (e.g. OCR_MODELS_UNAVAILABLE) without parsing prose. */
@@ -784,7 +785,8 @@ export interface ClaimLineInput {
   quantity?: string;
   rate_kind?: "MILEAGE" | "PER_DIEM";
   account_id?: string;
-  tax_code?: string;
+  /** Its tax, what was bought and the supplier's invoice. */
+  bought?: Bought;
 }
 
 export interface ClaimReceiptInput {
@@ -834,7 +836,8 @@ export const registerClaim = (
         quantity: line.quantity ?? null,
         rate_kind: line.rate_kind ?? null,
         account_id: line.account_id ?? null,
-        tax_code: line.tax_code ?? null,
+        tax_code: null,
+        ...(line.bought ? boughtFields(line.bought) : {}),
       })),
       receipts: spec.receipts.map((receipt) => ({
         line_ordinal: receipt.line_ordinal ?? null,

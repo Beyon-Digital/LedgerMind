@@ -27,22 +27,28 @@ import {
   NOTHING_SAID,
   creditOutcome,
   purchaseRefusal,
+  supplierErrors,
   useTaxCodes,
   type Bought,
   type CreditOutcome,
   type CreditPreview,
+  type Supplier,
 } from "../lib/purchase-facts";
 import { stale } from "../lib/query";
 import { useTaxName } from "../lib/standard-hooks";
 import { queryError, useActiveTenant } from "../lib/ui-hooks";
-import { Field } from "../screens/items/parts";
+import { Field, InlineError } from "../screens/items/parts";
 import { REASON_MAX } from "./command-sheet";
+import { DateField } from "./date-field";
 import { SearchPicker } from "./search-picker";
 
 export function PurchaseTax({
   value,
   onChange,
   hasVendor,
+  needs = "Choose a vendor",
+  by = "",
+  fromReceipt = NOTHING_READ,
   preview,
   disabled = false,
 }: {
@@ -50,6 +56,12 @@ export function PurchaseTax({
   onChange: (next: Bought) => void;
   /** A tax code needs somebody who charged it. */
   hasVendor: boolean;
+  /** Who is missing, when nobody is chosen. */
+  needs?: string;
+  /** The day a claim is handed in, when this is a line of one. */
+  by?: string;
+  /** What the receipt said, for the person to check. */
+  fromReceipt?: Partial<Supplier>;
   preview: CreditPreview;
   disabled?: boolean;
 }): React.JSX.Element | null {
@@ -69,10 +81,7 @@ export function PurchaseTax({
     onChange({ ...value, ...part, answer: null });
   return (
     <>
-      <FormField
-        label={taxName}
-        hint={taxed && !hasVendor ? "Choose a vendor" : undefined}
-      >
+      <FormField label={taxName} hint={taxed && !hasVendor ? needs : undefined}>
         <SearchPicker
           label={taxName}
           placeholder={`No ${taxName}`}
@@ -81,7 +90,9 @@ export function PurchaseTax({
           options={codes}
           disabled={disabled}
           onChange={(taxCode) =>
-            taxCode ? say({ taxCode }) : onChange(NOTHING_SAID)
+            taxCode
+              ? say({ taxCode })
+              : onChange({ ...NOTHING_SAID, supplier: value.supplier })
           }
         />
       </FormField>
@@ -113,6 +124,15 @@ export function PurchaseTax({
           error={hsnSacError(value.code) ?? undefined}
         />
       ) : null}
+      {taxed && value.supplier && taxName === "GST" ? (
+        <SupplierFields
+          value={value.supplier}
+          onChange={(supplier) => onChange({ ...value, supplier })}
+          by={by}
+          read={fromReceipt}
+          disabled={disabled}
+        />
+      ) : null}
       {taxed ? (
         <Credit
           value={value}
@@ -122,6 +142,66 @@ export function PurchaseTax({
           disabled={disabled}
         />
       ) : null}
+    </>
+  );
+}
+
+const NOTHING_READ: Partial<Supplier> = {};
+
+/** The supplier's own invoice, which a claim's GST is claimed on. What the
+ * receipt said is marked until the person changes it. */
+function SupplierFields({
+  value,
+  onChange,
+  by,
+  read,
+  disabled,
+}: {
+  value: Supplier;
+  onChange: (next: Supplier) => void;
+  by: string;
+  read: Partial<Supplier>;
+  disabled: boolean;
+}): React.JSX.Element {
+  const errors = supplierErrors(value, by);
+  const hint = (part: keyof Supplier) =>
+    value[part] && value[part] === read[part]
+      ? "From the receipt. Check it."
+      : undefined;
+  return (
+    <>
+      <Field
+        label="Supplier’s GSTIN"
+        hint={hint("gstin")}
+        value={value.gstin}
+        onChangeText={(gstin) => onChange({ ...value, gstin })}
+        autoCapitalize="characters"
+        autoCorrect={false}
+        maxLength={20}
+        editable={!disabled}
+        error={errors.gstin}
+      />
+      <Field
+        label="Supplier’s invoice number"
+        hint={hint("number")}
+        value={value.number}
+        onChangeText={(number) => onChange({ ...value, number })}
+        autoCorrect={false}
+        maxLength={100}
+        editable={!disabled}
+        error={errors.number}
+      />
+      <FormField label="Supplier’s invoice date" hint={hint("date")}>
+        <DateField
+          label="Supplier’s invoice date"
+          value={value.date}
+          placeholder="Pick a date"
+          required={false}
+          disabled={disabled}
+          onChange={(date) => onChange({ ...value, date })}
+        />
+        <InlineError message={errors.date} />
+      </FormField>
     </>
   );
 }
