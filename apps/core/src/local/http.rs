@@ -12,8 +12,11 @@
 //! * `GET /api/v1/local/status` — runtime health: data dir, tenant, whether
 //!   cloud inference is connected, whether OCR models are bundled.
 //! * `POST /api/v1/local/cloud/connect` + `.../disconnect` — persist the
-//!   cloud access token (`<data>/cloud-session.json`, 0600) and live-rebind
-//!   the copilot LM to the hosted provider. Inference is the only egress.
+//!   cloud access token (`<data>/cloud-session.json`, 0600, see
+//!   [`super::tokens`]) and live-rebind the copilot LM to the hosted provider.
+//!   Inference is the only egress.
+//! * `POST /api/v1/local/cloud/sign-in` — finish a browser sign-in: exchange
+//!   its one-time code here, so no token reaches the page.
 //! * `GET /runtime-config.json` — SPA runtime config (same-origin API,
 //!   `desktop: true`, cloud-login issuer details when configured).
 //! * `POST /mcp` — bearer-gated single-shot MCP JSON-RPC (Streamable-HTTP
@@ -51,6 +54,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/local/mcp-access", post(mcp_access))
         .route("/api/v1/local/status", get(local_status))
         .route("/api/v1/local/cloud/connect", post(cloud_connect))
+        .route("/api/v1/local/cloud/sign-in", post(cloud_sign_in))
         .route("/api/v1/local/cloud/disconnect", post(cloud_disconnect))
         .route("/runtime-config.json", get(runtime_config))
         .route("/mcp", post(mcp_http))
@@ -268,6 +272,7 @@ async fn local_status(State(state): State<AppState>, headers: HeaderMap) -> Resp
             "provider": cloud_provider_label(local),
             "model": CloudSession::load(&local.data_dir).map(|s| s.model()),
             "auth_configured": auth_login_configured(),
+            "kept_in": if super::tokens::sealed() { "keychain" } else { "file" },
         },
         "ocr": { "models_bundled": ocr_models_available() },
         "mcp_access": launch::mcp_enabled(&local.data_dir),
@@ -474,6 +479,10 @@ async fn cloud_connect(
         ),
         refresh_token,
     };
+    keep_and_bind(local, &session).await
+}
+
+async fn keep_and_bind(local: &LocalContext, session: &CloudSession) -> Response {
     if let Err(e) = session.save(&local.data_dir) {
         return err(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -488,6 +497,60 @@ async fn cloud_connect(
         "base_url": session.base_url(),
     }))
     .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CloudSignInBody {
+    /// The one-time code the browser brought back.
+    code: String,
+    /// The page's proof that it started this sign-in (PKCE).
+    code_verifier: String,
+    /// Where the code came back to; the issuer compares it with the request.
+    redirect_uri: String,
+}
+
+/// `POST /api/v1/local/cloud/sign-in` — exchange the code and keep the session.
+async fn cloud_sign_in(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<CloudSignInBody>, JsonRejection>,
+) -> Response {
+    let Some(local) = local_ctx(&state) else {
+        return err(StatusCode::NOT_FOUND, "local mode is not active");
+    };
+    if let Some(r) = require_local_auth(local, &headers) {
+        return r;
+    }
+    let Json(body) = match body {
+        Ok(body) => body,
+        Err(_) => return err(StatusCode::BAD_REQUEST, "request body must be JSON"),
+    };
+    let Some(config) = super::refresh::RefreshConfig::from_env() else {
+        return err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Sign-in is not set up on this computer.",
+        );
+    };
+    let signed_in = super::refresh::sign_in(
+        &config,
+        &body.code,
+        &body.code_verifier,
+        &body.redirect_uri,
+        super::unix_now(),
+    )
+    .await;
+    match signed_in {
+        Ok(session) => keep_and_bind(local, &session).await,
+        Err(super::refresh::IssuerError::Refused) => err(
+            StatusCode::BAD_REQUEST,
+            "This sign-in has expired or was already used. Start again.",
+        ),
+        Err(super::refresh::IssuerError::Unavailable) => err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The sign-in service is unavailable. Try again shortly.",
+        ),
+    }
 }
 
 /// `POST /api/v1/local/cloud/disconnect` — remove the persisted session.

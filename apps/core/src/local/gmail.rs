@@ -73,7 +73,7 @@ async fn status(State(state): State<AppState>, headers: HeaderMap) -> Response {
         Ok(v) => v,
         Err(r) => return *r,
     };
-    Json(json!({"configured":config().is_ok(),"connected":local.data_dir.join("gmail-session.json").is_file(),"scope":"gmail.readonly"})).into_response()
+    Json(json!({"configured":config().is_ok(),"connected":matches!(super::tokens::read(&local.data_dir, super::tokens::GMAIL), super::tokens::Saved::Open(_)),"scope":"gmail.readonly"})).into_response()
 }
 async fn connect(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let local = match auth(&state, &headers) {
@@ -224,7 +224,7 @@ async fn callback(State(state): State<AppState>, Query(query): Query<Callback>) 
         refresh_token: refresh.into(),
     })
     .expect("session serialization");
-    if super::write_secret(&p.data_dir.join("gmail-session.json"), &session).is_err() {
+    if super::tokens::write(&p.data_dir, super::tokens::GMAIL, &session).is_err() {
         return fail(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Could not save the Gmail connection",
@@ -241,10 +241,11 @@ async fn callback(State(state): State<AppState>, Query(query): Query<Callback>) 
 }
 async fn token(local: &LocalContext) -> Result<String, Box<Response>> {
     let (id, secret) = config()?;
-    let session = std::fs::read_to_string(local.data_dir.join("gmail-session.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<Session>(&s).ok())
-        .ok_or_else(|| failure(StatusCode::CONFLICT, "Connect Gmail first"))?;
+    let session = match super::tokens::read(&local.data_dir, super::tokens::GMAIL) {
+        super::tokens::Saved::Open(saved) => serde_json::from_str::<Session>(&saved).ok(),
+        super::tokens::Saved::Nothing | super::tokens::Saved::Locked => None,
+    }
+    .ok_or_else(|| failure(StatusCode::CONFLICT, "Connect Gmail first"))?;
     let response = client()
         .post("https://oauth2.googleapis.com/token")
         .form(&[

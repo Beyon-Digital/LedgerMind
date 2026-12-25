@@ -61,6 +61,94 @@ struct TokenReply {
     expires_in: Option<i64>,
 }
 
+/// Why the issuer gave no token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssuerError {
+    /// It said no: the code or token is spent, expired or was never valid.
+    Refused,
+    /// It could not be reached or did not answer as a token endpoint does.
+    Unavailable,
+}
+
+async fn ask_issuer(
+    config: &RefreshConfig,
+    fields: &[(&str, &str)],
+) -> Result<TokenReply, IssuerError> {
+    let mut form = reqwest::Url::parse("http://form.invalid/").expect("static url");
+    {
+        let mut pairs = form.query_pairs_mut();
+        for (name, value) in fields {
+            pairs.append_pair(name, value);
+        }
+        pairs.append_pair("client_id", &config.client_id);
+        if let Some(audience) = &config.audience {
+            pairs.append_pair("resource", audience);
+        }
+    }
+    let body = form.query().unwrap_or_default().to_string();
+    let response = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| IssuerError::Unavailable)?
+        .post(&config.token_url)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(body)
+        .send()
+        .await
+        .map_err(|_| IssuerError::Unavailable)?;
+    let status = response.status();
+    if status == reqwest::StatusCode::BAD_REQUEST || status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(IssuerError::Refused);
+    }
+    if !status.is_success() {
+        return Err(IssuerError::Unavailable);
+    }
+    let reply = response
+        .json::<TokenReply>()
+        .await
+        .map_err(|_| IssuerError::Unavailable)?;
+    if reply.access_token.trim().is_empty() {
+        return Err(IssuerError::Unavailable);
+    }
+    Ok(reply)
+}
+
+/// Turn the code of a finished browser sign-in into a session. It happens here
+/// and not in the page: the page's address changes with the port, so the issuer
+/// would refuse a request from it, and the tokens never reach a webview.
+pub async fn sign_in(
+    config: &RefreshConfig,
+    code: &str,
+    verifier: &str,
+    redirect_uri: &str,
+    now: i64,
+) -> Result<CloudSession, IssuerError> {
+    let reply = ask_issuer(
+        config,
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("code_verifier", verifier),
+            ("redirect_uri", redirect_uri),
+        ],
+    )
+    .await?;
+    let refresh_token = reply
+        .refresh_token
+        .map(|token| token.trim().to_string())
+        .filter(|token| !token.is_empty());
+    Ok(CloudSession {
+        token: reply.access_token.trim().to_string(),
+        base_url: None,
+        model: None,
+        vision: None,
+        // A sign-in always lapses, whatever the issuer leaves out.
+        expires_at: expiry_for(now, reply.expires_in.or(Some(DEFAULT_LIFETIME_SECS)), true),
+        refresh_token,
+    })
+}
+
 /// Lifetime assumed when the issuer omits `expires_in`, and its upper bound.
 const DEFAULT_LIFETIME_SECS: i64 = 3600;
 const MAX_LIFETIME_SECS: i64 = 24 * 3600;
@@ -97,57 +185,27 @@ pub async fn refresh_if_due(
         return RefreshOutcome::NotNeeded;
     }
 
-    let mut form = reqwest::Url::parse("http://form.invalid/").expect("static url");
-    {
-        let mut pairs = form.query_pairs_mut();
-        pairs
-            .append_pair("grant_type", "refresh_token")
-            .append_pair("refresh_token", &refresh_token)
-            .append_pair("client_id", &config.client_id);
-        if let Some(audience) = &config.audience {
-            pairs.append_pair("resource", audience);
+    let asked = ask_issuer(
+        config,
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token.as_str()),
+        ],
+    )
+    .await;
+    let reply = match asked {
+        Ok(reply) => reply,
+        Err(IssuerError::Refused) => {
+            // The issuer will never accept this refresh token again.
+            session.refresh_token = None;
+            session.expires_at = Some(expires_at.min(now));
+            return match session.save(data_dir) {
+                Ok(()) => RefreshOutcome::SignedOut,
+                Err(_) => RefreshOutcome::Unavailable,
+            };
         }
-    }
-    let body = form.query().unwrap_or_default().to_string();
-
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    {
-        Ok(client) => client,
-        Err(_) => return RefreshOutcome::Unavailable,
+        Err(IssuerError::Unavailable) => return RefreshOutcome::Unavailable,
     };
-    let response = match client
-        .post(&config.token_url)
-        .header("content-type", "application/x-www-form-urlencoded")
-        .body(body)
-        .send()
-        .await
-    {
-        Ok(response) => response,
-        Err(_) => return RefreshOutcome::Unavailable,
-    };
-
-    let status = response.status();
-    if status == reqwest::StatusCode::BAD_REQUEST || status == reqwest::StatusCode::UNAUTHORIZED {
-        // The issuer will never accept this refresh token again.
-        session.refresh_token = None;
-        session.expires_at = Some(expires_at.min(now));
-        return match session.save(data_dir) {
-            Ok(()) => RefreshOutcome::SignedOut,
-            Err(_) => RefreshOutcome::Unavailable,
-        };
-    }
-    if !status.is_success() {
-        return RefreshOutcome::Unavailable;
-    }
-    let Ok(reply) = response.json::<TokenReply>().await else {
-        return RefreshOutcome::Unavailable;
-    };
-    if reply.access_token.trim().is_empty() {
-        return RefreshOutcome::Unavailable;
-    }
     session.token = reply.access_token.trim().to_string();
     // A rotated refresh token replaces the old one; an omitted one stays.
     if let Some(next) = reply.refresh_token.filter(|t| !t.trim().is_empty()) {
@@ -296,6 +354,45 @@ mod tests {
         assert!(body.contains("client_id=desktop-client"), "{body}");
         assert!(body.contains("resource="), "{body}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_finished_sign_in_becomes_a_session_that_lapses() {
+        let (config, seen) = issuer(
+            StatusCode::OK,
+            json!({"access_token": "a1", "refresh_token": "r1"}),
+        )
+        .await;
+        let session = sign_in(&config, "c 1", "v1", "ledgermind://auth/callback", NOW)
+            .await
+            .unwrap();
+        assert_eq!(session.token, "a1");
+        assert_eq!(session.refresh_token.as_deref(), Some("r1"));
+        assert_eq!(session.expires_at, Some(NOW + 3600));
+        let body = seen.lock().unwrap().join("\n");
+        for part in [
+            "grant_type=authorization_code",
+            "code=c+1",
+            "code_verifier=v1",
+            "redirect_uri=ledgermind%3A%2F%2Fauth%2Fcallback",
+            "client_id=desktop-client",
+            "resource=",
+        ] {
+            assert!(body.contains(part), "{part}: {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_spent_code_is_told_apart_from_an_issuer_that_is_away() {
+        let (refuses, _) = issuer(StatusCode::BAD_REQUEST, json!({})).await;
+        let (away, _) = issuer(StatusCode::BAD_GATEWAY, json!({})).await;
+        for (config, expected) in [
+            (refuses, IssuerError::Refused),
+            (away, IssuerError::Unavailable),
+        ] {
+            let failed = sign_in(&config, "c", "v", "ledgermind://auth/callback", NOW).await;
+            assert_eq!(failed.err(), Some(expected));
+        }
     }
 
     #[tokio::test]

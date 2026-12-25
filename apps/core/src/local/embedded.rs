@@ -63,6 +63,9 @@ pub struct LocalOptions {
     pub port: Option<u16>,
     /// The parent's launch secret; `None` makes one and publishes it.
     pub launch_secret: Option<String>,
+    /// The parent's keychain key for saved sign-ins ([`super::tokens`]);
+    /// `None` keeps them in owner-only files.
+    pub session_key: Option<String>,
 }
 
 /// The launch secret never reaches a log line.
@@ -634,6 +637,14 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
     // auto-releases the marker on every error path below.
     let owner = claim_data_dir(&data_dir)?;
     reap_orphaned_postmaster(&data_dir).await?;
+
+    // Before anything reads a saved sign-in.
+    if let Some(key) = options.session_key.as_deref() {
+        match super::tokens::use_key(key) {
+            Ok(()) => super::tokens::move_in(&data_dir),
+            Err(error) => tracing::warn!(%error, "saved sign-ins stay in owner-only files"),
+        }
+    }
 
     // The signing key earlier versions kept on disk.
     let _ = std::fs::remove_file(data_dir.join("local-signing-secret"));

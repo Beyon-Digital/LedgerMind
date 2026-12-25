@@ -13,7 +13,8 @@
 //!   `~/Library/Application Support/app.ledgermind.desktop`).
 //! * Session tokens need the per-launch secret ([`launch`]); the signing key
 //!   is made at each boot and kept in memory (ADR-0016 §6).
-//! * Cloud inference credentials live at `<data>/cloud-session.json`; they
+//! * Cloud inference credentials live at `<data>/cloud-session.json`, sealed
+//!   when the desktop shell hands over its keychain key ([`tokens`]); they
 //!   rebind the copilot LM at boot and via `/api/v1/local/cloud/connect`.
 //!
 //! The embedded-Postgres engine itself is behind `feature = "local"`
@@ -25,6 +26,7 @@ pub mod gmail;
 pub mod http;
 pub mod launch;
 pub mod refresh;
+pub mod tokens;
 pub mod workspaces;
 
 #[cfg(feature = "local")]
@@ -156,8 +158,13 @@ impl LocalContext {
     /// The person signed in once but the token lapsed and could not be
     /// renewed: the app asks them to sign in again.
     pub fn cloud_expired(&self) -> bool {
-        env_token().is_none()
-            && CloudSession::load(&self.data_dir).is_some_and(|s| s.expired(unix_now()))
+        if env_token().is_some() {
+            return false;
+        }
+        // A sign-in this runtime cannot open is over, as far as the person is
+        // concerned: signing in again replaces it.
+        tokens::read(&self.data_dir, tokens::CLOUD) == tokens::Saved::Locked
+            || CloudSession::load(&self.data_dir).is_some_and(|s| s.expired(unix_now()))
     }
 
     pub fn cloud_session_path(&self) -> PathBuf {
@@ -377,14 +384,16 @@ impl CloudSession {
     }
 
     pub fn load(data_dir: &Path) -> Option<CloudSession> {
-        let raw = std::fs::read_to_string(data_dir.join("cloud-session.json")).ok()?;
-        serde_json::from_str(&raw).ok()
+        match tokens::read(data_dir, tokens::CLOUD) {
+            tokens::Saved::Open(raw) => serde_json::from_str(&raw).ok(),
+            tokens::Saved::Nothing | tokens::Saved::Locked => None,
+        }
     }
 
     pub fn save(&self, data_dir: &Path) -> std::io::Result<()> {
-        let path = data_dir.join("cloud-session.json");
-        write_secret(
-            &path,
+        tokens::write(
+            data_dir,
+            tokens::CLOUD,
             &serde_json::to_string_pretty(self).unwrap_or_default(),
         )
     }
