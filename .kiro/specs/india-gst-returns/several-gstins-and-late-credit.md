@@ -61,7 +61,7 @@ A series may belong to a registration (`tax.registration.assign_series`). When n
 
 ### A.5 Printing
 
-`presentation.rs` belongs to another change and is not edited. The issue compares the GSTIN it would print with the one the document was issued under. When they differ it freezes the facts itself, with the right GSTIN and that registration's saved seller details. A preview of a draft does the same.
+`presentation.rs` belongs to another change and is not edited. The issue compares the GSTIN it would print with the one the document was issued under. When they differ it freezes the facts itself, with the right GSTIN and that registration's saved seller details. A customer statement still shows the first registration.
 
 ### A.6 The working-paper draft
 
@@ -106,8 +106,8 @@ Property 23: over any order of bills, statements and filings, each eligible bill
 
 ## Slices
 
-- [ ] A1 Storage, enable with suffix and accounts, default, resolver names
-- [ ] A2 A document's registration: choice, guards, corrections, preview
-- [ ] A3 Number series and printing
-- [ ] A4 Working-paper draft, settlement comparison, client types; tests without the dropped constraint
+- [ ] A1 Storage, enable with suffix and accounts, default, resolver names. Written 25 December 2026, awaiting CI
+- [ ] A2 A document's registration: choice, guards, corrections, preview. Written, awaiting CI (Property 24, `several_gstins_stay_apart`)
+- [ ] A3 Number series and printing. Written, awaiting CI
+- [ ] A4 Working-paper draft, settlement comparison, client types; tests without the dropped constraint. Written, awaiting CI; the client's own checks pass
 - [ ] B1 Late credit: loader, reconciliation, time limit, Property 23, client types

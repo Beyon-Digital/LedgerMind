@@ -70,6 +70,7 @@ pub fn csv(p: &Payload, sales_complete: bool) -> Result<(Sheet, Value), CommandE
         period: p.period_start.clone(),
         expected_version: 0,
         business_name: String::new(),
+        registration_id: None,
         gstin: p.gstin.clone(),
         registration_confirmed: true,
         sales_complete,

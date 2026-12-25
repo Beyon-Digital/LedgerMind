@@ -26,11 +26,13 @@ pub mod input_credit;
 pub mod issue;
 pub mod issue_tax;
 pub mod posting;
+pub mod printed_seller;
 pub mod rows;
 pub mod rowutil;
 pub mod service;
 pub mod stamp;
 pub mod tax;
+pub mod tax_registration;
 pub mod types;
 pub mod withholding;
 

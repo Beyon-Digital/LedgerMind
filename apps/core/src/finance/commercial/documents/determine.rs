@@ -974,6 +974,8 @@ mod tests {
             pack_version: pack.version.clone(),
             jurisdiction: "IN".to_string(),
             registration_number: number.to_string(),
+            code_suffix: String::new(),
+            is_default: true,
             account_map: HashMap::new(),
             is_active: true,
             display_name: None,

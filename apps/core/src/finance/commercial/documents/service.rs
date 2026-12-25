@@ -278,6 +278,9 @@ fn draft_payload(spec: &DraftSpec) -> serde_json::Value {
         payload["place_of_supply"] =
             serde_json::json!({ "value": place.value, "reason": place.reason });
     }
+    if let Some(id) = &spec.tax.registration {
+        payload["tax_registration_id"] = serde_json::json!(id);
+    }
     if spec.tax.inputs.is_stated() {
         payload["tax_inputs"] = tax_inputs_payload(&spec.tax.inputs);
     }

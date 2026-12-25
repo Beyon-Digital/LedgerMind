@@ -15,6 +15,7 @@ use crate::finance::commercial::documents::determine::TaxCarry;
 use crate::finance::commercial::documents::draft_tax;
 use crate::finance::commercial::documents::drafts;
 use crate::finance::commercial::documents::rows as doc_rows;
+use crate::finance::commercial::documents::tax_registration;
 use crate::finance::commercial::documents::types::{
     DocumentKind, DocumentStatus, DraftLineSpec, DraftSpec, HeaderTaxIntent, LineTaxIntent,
     TaxChoiceSpec, TaxSource,
@@ -120,6 +121,10 @@ pub async fn convert_quote(
         })
         .collect::<Vec<_>>();
 
+    // The invoice is the same GSTIN's as the quote.
+    let registration = tax_registration::carried(tx, &quote, &quote_lines)
+        .await
+        .map_err(ReceivableError::from)?;
     let draft = DraftSpec {
         kind: DocumentKind::Invoice,
         party_id: quote
@@ -139,7 +144,10 @@ pub async fn convert_quote(
         memo: format!("Converted from quote {quote_number}"),
         source_channel: "ASYNC".into(), // internal derivation channel
         lines,
-        tax: HeaderTaxIntent::default(),
+        tax: HeaderTaxIntent {
+            registration,
+            ..HeaderTaxIntent::default()
+        },
     };
     let invoice = drafts::create_draft(tx, ctx, inv, &draft)
         .await

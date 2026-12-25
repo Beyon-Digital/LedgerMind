@@ -7422,6 +7422,7 @@ mod tax {
     use crate::tax::registrations::{self, EnableRequest, ResolveRequest};
     use crate::tax::returns;
     use crate::tax::scheme;
+    use crate::tax::several;
     use crate::tax::withholding;
     use crate::tax::{tax_report_tx, TaxReportFilters};
     use crate::AppState;
@@ -7497,7 +7498,7 @@ mod tax {
         tx: &'c DatabaseTransaction,
     ) -> Result<impl Into<Value>, ApiErr> {
         Ok(
-            json!({"draft": crate::tax::gst::get(tx,r.ctx,&r.q_string_req("period")?,version(r,"version")?).await?}),
+            json!({"draft": crate::tax::gst::get(tx,r.ctx,&r.q_string_req("period")?,version(r,"version")?,r.q_uuid("registration_id")?).await?}),
         )
     }
     // tax.catalog
@@ -11990,6 +11991,11 @@ pub static READS: &[ReadSpec] = &[
                 name: "period",
                 kind: "string",
                 required: true,
+            },
+            ReadParam {
+                name: "registration_id",
+                kind: "uuid",
+                required: false,
             },
             ReadParam {
                 name: "version",

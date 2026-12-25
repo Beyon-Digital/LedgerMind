@@ -1577,6 +1577,7 @@ fn decode_header_tax_intent(
                 })
                 .transpose()
                 .map_err(|e| e.field("place_of_supply"))?,
+            registration: opt_string_field(v, "tax_registration_id")?,
             inputs: decode_tax_inputs(v)?,
         },
     )

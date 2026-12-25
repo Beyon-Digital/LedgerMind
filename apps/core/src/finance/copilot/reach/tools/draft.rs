@@ -415,6 +415,7 @@ impl ReachTool for DraftTool {
                         kind,
                         party_id: Some(party_uuid),
                         original_header_id: None,
+                        series_id: None,
                         tax: &header_tax,
                     };
                     let settlements = match draft_tax::for_draft(tx, &owned_ctx, &doc, &inputs)

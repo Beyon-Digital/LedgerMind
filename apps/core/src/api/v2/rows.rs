@@ -2594,6 +2594,7 @@ impl RowJson for crate::finance::commercial::documents::types::DocumentSeries {
             "next_number_start": Value::from(self.next_number_start),
             "requires_approval": Value::Bool(self.requires_approval),
             "is_active": Value::Bool(self.is_active),
+            "tax_registration_id": wire::opt_uuid_json(&self.tax_registration_id),
             "row_version": Value::from(self.row_version)
         })
     }

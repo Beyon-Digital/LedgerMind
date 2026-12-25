@@ -361,9 +361,11 @@ tax.filing.preferences.save	EXCLUDE
 tax.gst.draft.save	ALWAYS
 tax.gst.gstr2b.import	ALWAYS
 tax.profile.save	EXCLUDE
+tax.registration.assign_series	EXCLUDE
 tax.registration.disable	EXCLUDE
 tax.registration.enable	EXCLUDE
 tax.registration.save_details	EXCLUDE
+tax.registration.set_default	EXCLUDE
 tax.registration.set_scheme	EXCLUDE
 tax.registration.upgrade	EXCLUDE
 tax.return.mark_filed	FLOOR

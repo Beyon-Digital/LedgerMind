@@ -55,7 +55,7 @@ fn opt_date(
 
 const SERIES_COLS: &str = "series_id::text, entity_id::text, document_kind, code, label, \
     prefix, fiscal_profile, numbering_scope, next_number_start::text, \
-    requires_approval, is_active, row_version::text";
+    requires_approval, is_active, tax_registration_id::text, row_version::text";
 
 fn series_from(row: &sea_orm::QueryResult) -> Result<DocumentSeries, DocumentError> {
     Ok(DocumentSeries {
@@ -77,6 +77,7 @@ fn series_from(row: &sea_orm::QueryResult) -> Result<DocumentSeries, DocumentErr
         is_active: row
             .try_get::<bool>("", "is_active")
             .map_err(DocumentError::storage)?,
+        tax_registration_id: ru::opt_uuid(row, "tax_registration_id")?,
         row_version: ru::req_i64(row, "row_version")?,
     })
 }
@@ -100,20 +101,33 @@ pub async fn get_series(
 }
 
 /// The single active series for (entity, kind) — ambiguity is an error,
-/// never a guess.
+/// never a guess. A document of a known GST `registration` takes that
+/// registration's own series, else the one that is nobody's.
 pub async fn resolve_active_series(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
     kind: DocumentKind,
+    registration: Option<Uuid>,
 ) -> Result<DocumentSeries, DocumentError> {
     let rows = tx
         .query_all(ru::stmt(
             &format!(
                 "SELECT {SERIES_COLS} FROM commercial_document_series \
                  WHERE entity_id = $1::uuid AND document_kind = $2::varchar \
-                 AND is_active ORDER BY code LIMIT 2"
+                 AND is_active AND ($3::uuid IS NULL OR tax_registration_id IS NULL \
+                                    OR tax_registration_id = $3::uuid) \
+                 AND ($3::uuid IS NULL OR tax_registration_id IS NOT NULL \
+                      OR NOT EXISTS (SELECT 1 FROM commercial_document_series own \
+                                     WHERE own.entity_id = $1::uuid \
+                                       AND own.document_kind = $2::varchar AND own.is_active \
+                                       AND own.tax_registration_id = $3::uuid)) \
+                 ORDER BY code LIMIT 2"
             ),
-            vec![entity_id.to_string().into(), kind.as_str().into()],
+            vec![
+                entity_id.to_string().into(),
+                kind.as_str().into(),
+                registration.map(|r| r.to_string()).into(),
+            ],
         ))
         .await
         .map_err(DocumentError::storage)?;

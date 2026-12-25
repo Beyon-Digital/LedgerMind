@@ -145,6 +145,7 @@ db_case!(p12_filing_is_a_persons_direct_act);
 db_case!(a_cancelled_bills_credit_comes_back_in_the_next_return);
 db_case!(p21_corrections_flow_forward);
 db_case!(a_settlement_clears_the_tax_and_carries_the_credit);
+db_case!(several_gstins_stay_apart);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p15_tenant_isolation() {

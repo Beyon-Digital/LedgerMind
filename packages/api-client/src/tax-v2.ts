@@ -129,6 +129,11 @@ export interface TaxRegistration {
   enabled_at: string;
   disabled_at: string | null;
   upgraded_from_version: string | null;
+  /** What the names of this registration's tax codes end with, such as `-29`;
+   * empty for the first registration of a pack. */
+  code_suffix?: string;
+  /** The one a document uses when nothing on it says otherwise. */
+  is_default?: boolean;
   /** A newer active pack version exists; `upgrade` moves the registration to it. */
   update_available: boolean;
 }

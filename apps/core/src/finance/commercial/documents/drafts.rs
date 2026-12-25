@@ -182,6 +182,7 @@ pub async fn create_draft(
             kind: spec.kind,
             party_id: Some(spec.party_id),
             original_header_id: spec.original_header_id,
+            series_id: spec.series_id,
             tax: &header_tax,
         },
         &spec.lines,
@@ -190,6 +191,19 @@ pub async fn create_draft(
     rows::get_header(tx, &entity_id, &header_id)
         .await?
         .ok_or_else(|| DocumentError::dependency("draft_after_insert"))
+}
+
+/// Whether a draft's number series is for one GST registration, so the draft
+/// may now belong to another.
+async fn series_names_registration(
+    tx: &DatabaseTransaction,
+    header: &DocumentHeader,
+) -> Result<bool, DocumentError> {
+    let Some(id) = &header.series_id else {
+        return Ok(false);
+    };
+    let series = rows::get_series(tx, &header.entity_id, id).await?;
+    Ok(series.is_some_and(|s| s.tax_registration_id.is_some()))
 }
 
 /// `commercial.document.update` — patch editable fields + optionally
@@ -214,6 +228,7 @@ pub async fn update_draft(
     }
 
     let party_before = header.party_id;
+    let series_before = header.series_id;
     if let Some(v) = spec.party_id {
         header.party_id = Some(rows::resolve_party_alias(tx, v).await?);
     }
@@ -272,6 +287,7 @@ pub async fn update_draft(
         kind: header.kind,
         party_id: header.party_id,
         original_header_id: header.original_header_id,
+        series_id: header.series_id,
         tax: &tax_after,
     };
     if let Some(lines) = &spec.lines {
@@ -280,6 +296,7 @@ pub async fn update_draft(
     } else if header.party_id != party_before
         || tax_after != tax_before
         || spec.tax.tax_date.is_some()
+        || (header.series_id != series_before && series_names_registration(tx, &header).await?)
     {
         // A stated tax date always determines the saved lines again, even when
         // it equals the stored one: "Review tax for <issue date>" must show the

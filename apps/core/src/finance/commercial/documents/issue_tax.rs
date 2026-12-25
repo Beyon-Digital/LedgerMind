@@ -41,6 +41,7 @@ use super::error::DocumentError;
 use super::rows;
 use super::rowutil as ru;
 use super::stamp::LineTaxStamp;
+use super::tax_registration;
 use super::types::*;
 
 /// The records of the lines that were determined again at issue.
@@ -240,10 +241,16 @@ pub async fn verify_for_issue(
             kind: header.kind,
             party_id: header.party_id,
             original_header_id: header.original_header_id,
+            series_id: header.series_id,
             tax: &header_tax,
         };
         let entity_id = ctx.entity_id();
         let resolver = Engine::load_resolver(tx, entity_id).await?;
+        let settled = tax_registration::of_lines(lines);
+        let codes = tax_registration::codes_of(lines, &settled);
+        let chosen =
+            tax_registration::choose_for(tx, &entity_id, resolver, &doc, &codes, settled, true)
+                .await?;
         let items: Vec<Uuid> = again
             .iter()
             .filter_map(|l| l.catalog_item_id)
@@ -251,7 +258,7 @@ pub async fn verify_for_issue(
             .into_iter()
             .collect();
         let facts = load_document_facts(tx, &entity_id, header.party_id, &items).await?;
-        let engine = Engine::new(resolver, &doc, facts).with_scheme(tx).await?;
+        let engine = Engine::new(chosen, &doc, facts).with_scheme(tx).await?;
         for line in again {
             let now = engine.determine(line.catalog_item_id)?;
             let before = line

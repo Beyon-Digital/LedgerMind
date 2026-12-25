@@ -161,6 +161,8 @@ export function blankGstAdvance(): GstAdvance {
 }
 export interface GstDraftInput {
   period: string;
+  /** One of several GSTINs; without it these are the papers of the period. */
+  registration_id?: string | null;
   expected_version: number;
   business_name: string;
   gstin: string;
@@ -286,20 +288,28 @@ export function blankGstRecord(): GstRecord {
     notes: "",
   };
 }
+async function readDraft(
+  query: Record<string, string>,
+  options: CallOptions,
+): Promise<GstDraft | null> {
+  const data = unwrapV2Read<{ draft: GstDraft | null }>(
+    await requestJson<JsonValue>(
+      `/api/v2/finance/reads/tax/gst-draft?${new URLSearchParams(query)}`,
+      {},
+      options,
+    ),
+  );
+  return data.draft;
+}
 export const gstApi = {
-  draft: async (
+  draft: (period: string, options: CallOptions = {}) =>
+    readDraft({ period }, options),
+  /** The papers of one registration of a workspace that has several. */
+  draftOf: (
+    registration_id: string,
     period: string,
     options: CallOptions = {},
-  ): Promise<GstDraft | null> => {
-    const data = unwrapV2Read<{ draft: GstDraft | null }>(
-      await requestJson<JsonValue>(
-        `/api/v2/finance/reads/tax/gst-draft?period=${encodeURIComponent(period)}`,
-        {},
-        options,
-      ),
-    );
-    return data.draft;
-  },
+  ) => readDraft({ period, registration_id }, options),
   save: (input: GstDraftInput, key: string, options: CallOptions = {}) =>
     financeV2Api.commandWithRecovery(
       "tax.gst.draft.save",

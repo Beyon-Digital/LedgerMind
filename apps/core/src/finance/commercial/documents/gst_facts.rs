@@ -301,7 +301,10 @@ pub async fn write_at_issue(
         .any(|l| l.charge_basis == ChargeBasis::ReverseCharge)
         || lines
             .iter()
-            .any(|l| l.tax_code.as_deref() == Some(OUTWARD_REVERSE_CHARGE_CODE));
+            .filter_map(|l| l.tax_code.as_deref())
+            .filter_map(|code| code.strip_prefix(OUTWARD_REVERSE_CHARGE_CODE))
+            // A further registration's codes end with its suffix.
+            .any(|rest| rest.is_empty() || rest.starts_with('-'));
     let supply = SupplyFacts {
         treatment: party.treatment.as_deref(),
         has_gstin: party.gstin.is_some(),

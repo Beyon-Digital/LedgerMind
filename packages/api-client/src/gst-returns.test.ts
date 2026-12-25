@@ -153,6 +153,11 @@ describe("commands", () => {
       },
       gstReturnsApi.importGstr2b,
     );
+    add(
+      "tax.registration.assign_series",
+      { series_id: "s", registration_id: null },
+      gstReturnsApi.assignSeries,
+    );
     add("tax.return.mark_filed", filing, gstReturnsApi.markFiled);
     add("tax.return.settle", payment, gstReturnsApi.settle);
     add(
@@ -172,6 +177,16 @@ describe("commands", () => {
         method: "POST",
         body: { idempotency_key: `key-${i}`, payload: input },
       });
+    });
+  });
+
+  it("names the registration that becomes the default", async () => {
+    succeeds({ registration_id: "reg-2", is_default: true });
+    await gstReturnsApi.setDefaultRegistration("reg-2", "key");
+    expect(sent()).toEqual({
+      path: "/commands/tax.registration.set_default",
+      method: "POST",
+      body: { idempotency_key: "key", payload: { registration_id: "reg-2" } },
     });
   });
 

@@ -13,13 +13,18 @@ use core_lib::db::DbRegistry;
 use core_lib::finance::authorization::{self, ResolvedExecutionContext};
 use core_lib::finance::commands::uow::Execution;
 use core_lib::finance::commands::CommandError;
-use core_lib::finance::commercial::documents::types::DocumentKind;
+use core_lib::finance::commercial::documents::service as documents;
+use core_lib::finance::commercial::documents::types::{
+    DocumentKind, FiscalProfile, NumberingScope, SeriesUpsertSpec,
+};
 use core_lib::finance::evidence::service as evidence;
 use core_lib::finance::evidence::types::{
     EncryptionStatus, OriginChannel, RecordDocumentInput, RetentionClass,
 };
 use core_lib::finance::posting::{post_journal, JournalPosting, PostingLine};
 use core_lib::media::MediaBackend;
+use core_lib::tax::commands::{self as tax_commands, RegistrationRef};
+use core_lib::tax::registrations::EnableRequest;
 use core_lib::tax::returns::filing::{self, MarkFiled};
 use core_lib::tax::returns::prepare::{self, Payload, Prepare};
 use core_lib::tax::returns::reads::{self, Page};
@@ -29,6 +34,7 @@ use core_lib::tax::returns::statement;
 use core_lib::tax::returns::tieout::Side;
 use core_lib::tax::returns::values::Heads;
 use core_lib::tax::returns::{self, preferences, Frequency, ReturnForm, TaxPeriod};
+use core_lib::tax::several::{self, AssignSeries};
 use proptest::prelude::*;
 use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
@@ -90,26 +96,26 @@ async fn mcp_context(reg: &DbRegistry, t: &Tenant) -> ResolvedExecutionContext {
     .expect("mcp context")
 }
 
-/// A second India registration beside the first. The app enables one per
-/// workspace, so the row is written directly; every read and command here
-/// already takes the registration it is about.
+async fn enable_gstin(reg: &DbRegistry, t: &Tenant, gstin: &str) -> Result<Json, String> {
+    let request = EnableRequest {
+        pack_id: "in-gst".into(),
+        jurisdiction: "IN".into(),
+        registration_number: gstin.into(),
+        account_map: Default::default(),
+    };
+    ended(tax_commands::enable(reg, &t.ctx, &key("enable"), request).await)
+}
+
+/// A second India registration beside the first, in another state.
 async fn second_registration(reg: &DbRegistry, t: &Tenant, state: &str) -> Uuid {
-    let id = Uuid::new_v4();
-    base::exec(
-        reg,
-        &t.schema,
-        &format!(
-            "ALTER TABLE tenant_tax_registrations \
-                 DROP CONSTRAINT IF EXISTS tenant_tax_registrations_pack_id_jurisdiction_key; \
-             INSERT INTO tenant_tax_registrations \
-                 (id, pack_id, pack_version, jurisdiction, registration_number, account_map) \
-             SELECT '{id}', pack_id, pack_version, jurisdiction, '{}', account_map \
-             FROM tenant_tax_registrations WHERE pack_id = 'in-gst'",
-            base::gstin_in(state)
-        ),
+    let done = enable_gstin(reg, t, &base::gstin_in(state))
+        .await
+        .expect("a second registration");
+    uuid(
+        done["registration"]["registration"]["id"]
+            .as_str()
+            .expect("id"),
     )
-    .await;
-    id
 }
 
 /// Draft and issue one document on `on`: each line is an item and its net
@@ -2394,6 +2400,220 @@ pub async fn a_settlement_clears_the_tax_and_carries_the_credit(reg: &DbRegistry
         "80.0000"
     );
     assert_eq!(read["conditions"]["stale"], false);
+}
+
+// ---------------------------------------------------------------------------
+// Several GSTINs
+// ---------------------------------------------------------------------------
+
+async fn new_series(reg: &DbRegistry, t: &Tenant, kind: DocumentKind, code: &str) -> Uuid {
+    let made = documents::upsert_series(
+        reg,
+        &t.ctx,
+        &key("series"),
+        SeriesUpsertSpec {
+            kind,
+            code: code.into(),
+            label: format!("{code} series"),
+            prefix: format!("{code}-"),
+            fiscal_profile: FiscalProfile::Strict,
+            numbering_scope: NumberingScope::Continuous,
+            next_number_start: 1,
+            requires_approval: false,
+            is_active: true,
+        },
+    )
+    .await;
+    let made = base::ended(made, |e| e.reason().to_string()).expect("series");
+    uuid(made["series_id"].as_str().expect("series id"))
+}
+
+/// The tax codes and the registration of a document's lines.
+async fn taxed_as(reg: &DbRegistry, t: &Tenant, header: Uuid) -> Vec<(String, String)> {
+    base::typed_lines(reg, t, header)
+        .await
+        .iter()
+        .map(|l| {
+            let record = l.tax_determination.as_ref();
+            let registration = record
+                .and_then(|r| r["registration_id"].as_str())
+                .unwrap_or_default();
+            (l.tax_code.clone().unwrap_or_default(), registration.into())
+        })
+        .collect()
+}
+
+/// Part A of `several-gstins-and-late-credit.md` on real documents: a second
+/// GSTIN brings its own codes and accounts and leaves the first one's alone;
+/// each document is taxed, numbered, printed and reported under one of them;
+/// nothing of one is used by the other.
+pub async fn several_gstins_stay_apart(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    let first = uuid(&enable_determining_india(reg, t).await);
+    let first_codes = format!(
+        "SELECT md5(string_agg(c::text, '|' ORDER BY c.code)) AS v FROM tax_codes c \
+         WHERE registration_id = '{first}'"
+    );
+    let before = base::scalar(reg, &t.schema, &first_codes).await;
+    let c = base::cast(reg, t).await;
+    let on = "2026-06-15";
+    let work = [(c.service_18, "1000.00000000")];
+
+    // Enabling: once per GSTIN, and only for the same company.
+    let karnataka = base::gstin_in("29");
+    let second = second_registration(reg, t, "29").await;
+    for (gstin, why) in [
+        (base::HOME_GSTIN, "enabled already"),
+        (karnataka.as_str(), "enabled already"),
+        ("06AAACM5586C1ZL", "another company"),
+    ] {
+        assert!(enable_gstin(reg, t, gstin).await.is_err(), "{why}");
+    }
+    assert_eq!(base::scalar(reg, &t.schema, &first_codes).await, before);
+    let own = "SELECT count(*)::text AS v FROM chart_of_accounts \
+               WHERE account_number IN ('2110-29', '2120-29', '2130-29', '1410-29')";
+    assert_eq!(count(reg, &t.schema, own).await, 4);
+
+    // Nothing said: the first registration, as before.
+    let sold = issued(reg, t, DocumentKind::Invoice, c.other_state, &work, on).await;
+    assert_eq!(
+        taxed_as(reg, t, sold).await,
+        [("IGST18".to_string(), first.to_string())]
+    );
+
+    // The same sale from Karnataka is within the state. Its number series may
+    // not be the first one's.
+    let spec = |registration: Option<&str>, code: Option<&str>| {
+        let line = base::tline(Some(c.service_18), code);
+        let mut spec = base::tdraft(t, DocumentKind::Invoice, c.other_state, vec![line]);
+        spec.tax.registration = registration.map(str::to_string);
+        spec
+    };
+    let stated = second.to_string();
+    let (header, version) = base::draft(reg, t, spec(Some(&stated), None)).await;
+    let here = [("GST18-29".to_string(), stated.clone())];
+    assert_eq!(taxed_as(reg, t, header).await, here);
+    let issue = |header: Uuid, version: i64| async move {
+        let done = documents::issue_document(
+            reg,
+            &t.ctx,
+            &key("issue"),
+            core_lib::finance::commercial::documents::types::IssueSpec {
+                header_id: header,
+                expected_version: version,
+                series_id: None,
+                book_id: Some(t.book_id),
+                accounting_date: base::date(on),
+                issue_date: None,
+                approval_id: None,
+                rate_version_id: None,
+            },
+        )
+        .await;
+        base::ended(done, |e| e.reason().to_string())
+    };
+    assert_eq!(
+        issue(header, version).await,
+        Err("series_of_another_registration".to_string())
+    );
+    let series = new_series(reg, t, DocumentKind::Invoice, "KA").await;
+    let assign = |series_id: Uuid, registration_id: Option<Uuid>| async move {
+        let input = AssignSeries {
+            series_id,
+            registration_id,
+        };
+        ended(several::assign_series(reg, &t.ctx, &key("assign"), input).await)
+    };
+    assign(series, Some(second)).await.expect("assigned");
+    let used = "SELECT series_id::text AS v FROM commercial_document_series WHERE code = 'INV'";
+    let used = uuid(&base::scalar(reg, &t.schema, used).await);
+    assert_eq!(
+        assign(used, Some(second)).await,
+        Err("series_of_another_registration".to_string())
+    );
+    let done = issue(header, version)
+        .await
+        .expect("issued in its own series");
+    assert_eq!(done["document_number"], "KA-1");
+
+    // What it posted, froze and printed is Karnataka's.
+    let facts = format!(
+        "SELECT seller_gstin || ' ' || supply_type || ' ' || registration_id AS v \
+         FROM commercial_document_gst_facts WHERE header_id = '{header}'"
+    );
+    assert_eq!(
+        base::scalar(reg, &t.schema, &facts).await,
+        format!("{karnataka} B2C {second}")
+    );
+    let printed = |header: Uuid| {
+        format!(
+            "SELECT facts->'seller'->>'tax_id' AS v FROM commercial_document_presentation \
+             WHERE header_id = '{header}'"
+        )
+    };
+    for (header, gstin) in [(header, karnataka.as_str()), (sold, base::HOME_GSTIN)] {
+        assert_eq!(base::scalar(reg, &t.schema, &printed(header)).await, gstin);
+    }
+    let posted = "SELECT count(*)::text AS v FROM book_journal_lines \
+                  WHERE account_number IN ('2110-29', '2120-29') AND credit_amount = 90";
+    assert_eq!(count(reg, &t.schema, posted).await, 2);
+
+    // A series, and a typed code, each say whose document it is.
+    let mut by_series = spec(None, None);
+    by_series.series_id = Some(series);
+    let (header, _) = base::draft(reg, t, by_series).await;
+    assert_eq!(taxed_as(reg, t, header).await, here);
+    let (header, _) = base::draft(reg, t, spec(None, Some("GST18-29"))).await;
+    assert_eq!(taxed_as(reg, t, header).await, here);
+    let ours = first.to_string();
+    assert_eq!(
+        base::draft_refusal(reg, t, spec(Some(&ours), Some("GST18-29"))).await,
+        "tax_code_of_another_registration:1:GST18-29"
+    );
+    let gone = Uuid::new_v4().to_string();
+    assert_eq!(
+        base::draft_refusal(reg, t, spec(Some(&gone), None)).await,
+        "tax_registration_not_active"
+    );
+
+    // Moving a draft moves the code a person picked with it.
+    let mut picked = spec(Some(&stated), Some("GST5-29"));
+    picked.lines[0].tax.reason = Some("Reduced rate for this service".into());
+    let (header, version) = base::draft(reg, t, picked).await;
+    let mut change = base::header_update(header, version);
+    change.tax.registration = Some(ours.clone());
+    base::update_draft(reg, t, change).await;
+    assert_eq!(taxed_as(reg, t, header).await, [("GST5".to_string(), ours)]);
+
+    // A credit note is its invoice's.
+    let sale = "SELECT header_id::text AS v FROM commercial_headers_v2 \
+                WHERE document_number = 'KA-1'";
+    let sale = uuid(&base::scalar(reg, &t.schema, sale).await);
+    let note = base::correct_on(reg, t, sale, on).await;
+    let whose = format!(
+        "SELECT registration_id::text AS v FROM commercial_document_gst_facts \
+         WHERE header_id = '{note}'"
+    );
+    assert_eq!(base::scalar(reg, &t.schema, &whose).await, stated);
+
+    // Each return holds its own documents and agrees with its own ledger.
+    for (registration, want) in [(first, vec![sold]), (second, vec![sale, note])] {
+        let payload = built(reg, t, registration, ReturnForm::Gstr3b, "2026-06").await;
+        let mut found: Vec<Uuid> = payload.documents.iter().map(|d| d.header_id).collect();
+        let mut want = want;
+        found.sort();
+        want.sort();
+        assert_eq!(found, want);
+        assert!(payload.tie_out.holds, "{:?}", payload.tie_out);
+    }
+
+    // The default is a person's choice.
+    let input = RegistrationRef {
+        registration_id: stated.clone(),
+    };
+    ended(several::set_default(reg, &t.ctx, &key("default"), input).await).expect("default");
+    let (header, _) = base::draft(reg, t, spec(None, None)).await;
+    assert_eq!(taxed_as(reg, t, header).await, here);
 }
 
 // ---------------------------------------------------------------------------

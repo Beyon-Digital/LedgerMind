@@ -1124,6 +1124,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["entity:manage"], false, &["TAX_PROFILE_DRAFT"]),
     ),
     (
+        "tax.registration.assign_series",
+        p(&["entity:manage"], false, &["DOCUMENT_SERIES"]),
+    ),
+    (
         "tax.registration.disable",
         p(&["entity:manage"], false, &["TAX_REGISTRATION"]),
     ),
@@ -1133,6 +1137,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ),
     (
         "tax.registration.save_details",
+        p(&["entity:manage"], false, &["TAX_REGISTRATION"]),
+    ),
+    (
+        "tax.registration.set_default",
         p(&["entity:manage"], false, &["TAX_REGISTRATION"]),
     ),
     (

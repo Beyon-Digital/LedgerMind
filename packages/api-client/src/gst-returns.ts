@@ -51,6 +51,32 @@ export interface GstExceptionCounts {
 }
 
 // ---------------------------------------------------------------------------
+// Several GSTINs
+// ---------------------------------------------------------------------------
+
+/** Joins the payload of `commercial.document.draft` and `.update`: which of
+ * the workspace's own GSTINs the document belongs to. `auto` takes an earlier
+ * one back. */
+export interface DocumentGstRegistrationInput {
+  tax_registration_id?: UuidString | "auto";
+}
+
+export interface GstRegistrationOption {
+  registration_id: UuidString;
+  registration_number: string;
+  is_default: boolean;
+}
+
+/** `tax.registration` of a draft's preview; there only when the workspace has
+ * several GSTINs. */
+export interface DocumentGstRegistration {
+  chosen: GstRegistrationOption & {
+    source: "original" | "stated" | "codes" | "series" | "settled" | "default";
+  };
+  options: GstRegistrationOption[];
+}
+
+// ---------------------------------------------------------------------------
 // The calendar
 // ---------------------------------------------------------------------------
 
@@ -709,6 +735,31 @@ async function run<T>(
 }
 
 export const gstReturnsApi = {
+  /** The GSTIN documents use when nothing on them says otherwise. */
+  setDefaultRegistration: (
+    registrationId: UuidString,
+    key: string,
+    options: CallOptions = {},
+  ) =>
+    run<{ registration_id: UuidString; is_default: true }>(
+      "tax.registration.set_default",
+      { registration_id: registrationId },
+      key,
+      options,
+    ),
+  /** Give a number series to one GSTIN, or with `null` back to all. */
+  assignSeries: (
+    input: { series_id: UuidString; registration_id: UuidString | null },
+    key: string,
+    options: CallOptions = {},
+  ) =>
+    run<{ series_id: UuidString; registration_id: UuidString | null }>(
+      "tax.registration.assign_series",
+      input,
+      key,
+      options,
+    ),
+
   /** From and to are `YYYY-MM-DD`; both have defaults around today. */
   calendar: (
     params: {
