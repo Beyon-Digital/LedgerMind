@@ -521,8 +521,8 @@ impl host::PerEntityLane for WorkspaceExports {
     }
 }
 
-/// `webhooks.deliver`: send the events that are due.
-struct WebhookDeliveries;
+/// `webhooks.deliver`: send the events that are due, beside the pass.
+struct WebhookDeliveries(crate::enterprise::webhooks::Courier);
 
 impl host::PerEntityLane for WebhookDeliveries {
     fn name(&self) -> &'static str {
@@ -538,20 +538,22 @@ impl host::PerEntityLane for WebhookDeliveries {
         Box<dyn std::future::Future<Output = Result<host::LaneReport, JobsError>> + Send + 'a>,
     > {
         Box::pin(async move {
-            use crate::enterprise::webhooks::{deliver_due, PublicHttps};
-            if !has_table(registry, ctx, "webhook_deliveries").await? {
-                return Ok(host::LaneReport::default());
-            }
-            let (sent, received) = deliver_due(registry, ctx, &PublicHttps)
+            let work = crate::enterprise::webhooks::has_work(registry, ctx)
                 .await
                 .map_err(|e| JobsError::dependency(format!("webhooks:{e}")))?;
+            let started = usize::from(work && self.0.dispatch(ctx));
             Ok(host::LaneReport {
-                processed: sent,
-                completed: received,
-                failed: sent - received,
+                processed: started,
+                completed: started,
                 ..Default::default()
             })
         })
+    }
+    fn drain<'a>(
+        &'a self,
+        grace: std::time::Duration,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(self.0.drain(grace))
     }
 }
 
@@ -815,7 +817,12 @@ fn compose_host(
         .lane(Arc::new(FirmClientSummaries))
         .lane(Arc::new(AiRecordsPurge))
         .lane(Arc::new(WorkspaceExports(media)))
-        .lane(Arc::new(WebhookDeliveries))
+        .lane(Arc::new(WebhookDeliveries(
+            crate::enterprise::webhooks::Courier::new(
+                registry.clone(),
+                Arc::new(crate::enterprise::webhooks::PublicHttps),
+            ),
+        )))
         .lane(Arc::new(AgentRuns::new(registry, runner, &agent_runs)));
     for connector in disabled_connectors {
         builder = builder.disabled_connector(connector);

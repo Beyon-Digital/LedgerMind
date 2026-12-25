@@ -4,11 +4,16 @@
 //! transaction of the command that caused it. The worker lane [`deliver_due`]
 //! makes the body from the command's receipt, signs it and sends it through
 //! `admin::net`: https, port 443, public addresses only, pinned, no redirects.
+//! Sending happens beside the worker's pass ([`Courier`]), so a slow address
+//! holds up nothing but its own workspace's next batch, and that for at most
+//! [`ATTEMPT`].
 //! The body names what changed by id only; the receiver reads the rest with an
 //! API key, so nothing about the books leaves by this road.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use chrono::{DateTime, Duration, Utc};
@@ -146,7 +151,14 @@ const WAITS: [i64; 7] = [1, 5, 30, 120, 360, 720, 1440];
 const MAX_ENDPOINTS: i64 = 20;
 /// Sent at once, so a pass waits for one slow answer and not for twenty.
 const BATCH: i64 = 20;
+/// The most of a batch one address gets, so a slow or failing one leaves room
+/// for the workspace's others.
+const PER_ADDRESS: i64 = 5;
 const LEASE_MINUTES: i64 = 2;
+/// The longest one attempt takes, finding the address included.
+pub const ATTEMPT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Workspaces sent for at the same time by one worker.
+const WORKSPACES_AT_ONCE: usize = 8;
 pub const KEEP_DAYS: i64 = 30;
 
 /// How long to wait after the `failures`-th failure; `None`: give up.
@@ -710,16 +722,138 @@ struct Due {
     failures: i32,
 }
 
+/// A waiting delivery `w` whose time has come and that nobody is sending.
+const DUE: &str = "w.state = 'PENDING' AND w.next_attempt_at <= now() \
+     AND (w.lease_until IS NULL OR w.lease_until < now())";
+
+/// Whether [`deliver_due`] has anything to do: something to send, or a log
+/// that is past its time.
+pub async fn has_work(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+) -> Result<bool, WorkspaceError> {
+    in_workspace(registry, ctx, |tx| {
+        Box::pin(async move {
+            // Partly migrated workspaces are served too.
+            if !crate::finance::documents_out::table_exists(tx, "webhook_deliveries").await? {
+                return Ok(false);
+            }
+            let row = tx
+                .query_one(sql(
+                    &format!(
+                        "SELECT EXISTS (SELECT 1 FROM webhook_deliveries w \
+                                         JOIN webhook_endpoints e \
+                                           ON e.id = w.endpoint_id AND e.status = 'ACTIVE' \
+                                        WHERE {DUE}) \
+                             OR EXISTS (SELECT 1 FROM webhook_deliveries \
+                                         WHERE state <> 'PENDING' \
+                                           AND created_at < now() - interval '{KEEP_DAYS} days') \
+                             AS work"
+                    ),
+                    vec![],
+                ))
+                .await?
+                .ok_or(WorkspaceError::Storage)?;
+            Ok(row.try_get("", "work")?)
+        })
+    })
+    .await
+}
+
+/// Sends beside the worker's pass. A workspace has one batch out at a time and
+/// at most [`WORKSPACES_AT_ONCE`] have one; the rest wait for a later pass,
+/// which starts at another workspace each time.
+pub struct Courier {
+    registry: Arc<DbRegistry>,
+    sender: Arc<dyn Sender>,
+    places: Arc<tokio::sync::Semaphore>,
+    out: Arc<Mutex<HashSet<Uuid>>>,
+    tasks: Mutex<tokio::task::JoinSet<()>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A workspace whose batch is out, until the batch ends however it ends.
+struct Out {
+    all: Arc<Mutex<HashSet<Uuid>>>,
+    tenant: Uuid,
+    _place: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl Drop for Out {
+    fn drop(&mut self) {
+        lock(&self.all).remove(&self.tenant);
+    }
+}
+
+impl Courier {
+    pub fn new(registry: Arc<DbRegistry>, sender: Arc<dyn Sender>) -> Self {
+        Courier {
+            registry,
+            sender,
+            places: Arc::new(tokio::sync::Semaphore::new(WORKSPACES_AT_ONCE)),
+            out: Arc::default(),
+            tasks: Mutex::default(),
+        }
+    }
+
+    /// Start this workspace's batch and return at once. `false`: its last batch
+    /// is still out, or every place is taken.
+    pub fn dispatch(&self, ctx: &ResolvedExecutionContext) -> bool {
+        let mut tasks = lock(&self.tasks);
+        while tasks.try_join_next().is_some() {}
+        let tenant = ctx.tenant_id();
+        let Ok(place) = self.places.clone().try_acquire_owned() else {
+            return false;
+        };
+        if !lock(&self.out).insert(tenant) {
+            return false;
+        }
+        let out = Out {
+            all: self.out.clone(),
+            tenant,
+            _place: place,
+        };
+        let (registry, sender, ctx) = (self.registry.clone(), self.sender.clone(), ctx.clone());
+        tasks.spawn(async move {
+            let _out = out;
+            if let Err(error) = deliver_due(&registry, &ctx, &*sender).await {
+                tracing::warn!(%error, %tenant, "webhooks could not be sent");
+            }
+        });
+        true
+    }
+
+    /// Let what is out finish, for at most `grace`. What does not is sent again
+    /// when its lease ends.
+    pub async fn drain(&self, grace: std::time::Duration) {
+        let mut tasks = std::mem::take(&mut *lock(&self.tasks));
+        let finish = async { while tasks.join_next().await.is_some() {} };
+        if tokio::time::timeout(grace, finish).await.is_err() {
+            tracing::warn!("some webhooks were still being sent when the worker stopped");
+        }
+    }
+}
+
 async fn claim(tx: &DatabaseTransaction) -> Result<Vec<Due>, WorkspaceError> {
     let rows = tx
         .query_all(sql(
             &format!(
                 "WITH due AS ( \
                    SELECT d.id FROM webhook_deliveries d \
-                   JOIN webhook_endpoints e ON e.id = d.endpoint_id AND e.status = 'ACTIVE' \
-                   WHERE d.state = 'PENDING' AND d.next_attempt_at <= now() \
+                   WHERE d.id IN (SELECT q.id FROM ( \
+                           SELECT w.id, w.next_attempt_at, row_number() OVER ( \
+                                    PARTITION BY w.endpoint_id ORDER BY w.next_attempt_at) AS n \
+                             FROM webhook_deliveries w \
+                             JOIN webhook_endpoints e \
+                               ON e.id = w.endpoint_id AND e.status = 'ACTIVE' \
+                            WHERE {DUE}) q \
+                          WHERE q.n <= {PER_ADDRESS} ORDER BY q.next_attempt_at LIMIT {BATCH}) \
+                     AND d.state = 'PENDING' \
                      AND (d.lease_until IS NULL OR d.lease_until < now()) \
-                   ORDER BY d.next_attempt_at LIMIT {BATCH} FOR UPDATE OF d SKIP LOCKED), \
+                   FOR UPDATE SKIP LOCKED), \
                  taken AS ( \
                    UPDATE webhook_deliveries d \
                       SET lease_until = now() + interval '{LEASE_MINUTES} minutes' \
@@ -818,7 +952,9 @@ pub async fn deliver_due(
                         ("ledgermind-event", event_of(&due.operation).to_string()),
                         ("ledgermind-delivery", due.id.to_string()),
                     ];
-                    sender.send(&due.url, headers, body).await
+                    tokio::time::timeout(ATTEMPT, sender.send(&due.url, headers, body))
+                        .await
+                        .unwrap_or(Err("no answer within 10 seconds"))
                 }
             };
             let took = i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX);
