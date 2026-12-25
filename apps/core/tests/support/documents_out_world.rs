@@ -181,7 +181,9 @@ pub async fn sql(registry: &DbRegistry, books: &Books, query: &str) -> Vec<Value
     let rows = tx
         .query_all(Statement::from_string(
             DatabaseBackend::Postgres,
-            format!("SELECT to_jsonb(t)::text AS j FROM ({query}) t"),
+            // Not an alias a query may use for a column: `to_jsonb(t)` would
+            // then be that column, not the row.
+            format!("SELECT to_jsonb(whole_row)::text AS j FROM ({query}) whole_row"),
         ))
         .await
         .unwrap_or_else(|e| panic!("{query}: {e}"));
