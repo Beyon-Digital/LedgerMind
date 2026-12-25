@@ -44,6 +44,7 @@ check_macos_app() {
   local apps=("$BUNDLE"/macos/*.app) programs answer
   [[ ${#apps[@]} -eq 1 && -d "${apps[0]}" ]] || { echo "expected one finished app in $BUNDLE/macos" >&2; return 1; }
   programs="${apps[0]}/Contents/MacOS"
+  scripts/check-desktop-links.sh "$programs"/*
   answer="$(echo '{"op":"none"}' | "$programs/ledgermind-agent-node" "${apps[0]}/Contents/Resources/books/books.mjs")"
   [[ "$answer" == *'Unknown request'* ]] || { echo "the bundled Node does not run: $answer" >&2; return 1; }
   "$programs/ledgermind-local" --version

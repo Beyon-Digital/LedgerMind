@@ -186,7 +186,6 @@ pub async fn start_server(app: AppHandle, origin: String, data_dir: PathBuf) {
         key.as_deref(),
         &data_dir,
     );
-    after_opening(&app);
 }
 
 /// Close the open workspace: the agent first, which must not outlive the runtime
@@ -219,7 +218,7 @@ fn start_agent(app: &AppHandle, target: agent::Target<'_>, key: Option<&str>, da
 
 /// The workspace is on screen: say what the last restore or removal did, and
 /// look for an update.
-fn after_opening(app: &AppHandle) {
+pub fn after_opening(app: &AppHandle) {
     if app.state::<places::Started>().has_notice() {
         places::show(app);
     }
@@ -533,7 +532,6 @@ fn open_when_ready(app: tauri::AppHandle, data_dir: PathBuf, key: Option<String>
                             secret: &secret,
                         };
                         start_agent(&app, target, key.as_deref(), &data_dir);
-                        after_opening(&app);
                         return;
                     }
                 }

@@ -16,6 +16,7 @@ use crate::workspaces::{sql, Preferences};
 
 /// What the person chose when they made this workspace, handed over by the
 /// desktop shell. Read only while the books are not open yet.
+const NAME_ENV: &str = "LEDGERMIND_WORKSPACE_NAME";
 const COUNTRY_ENV: &str = "LEDGERMIND_WORKSPACE_COUNTRY";
 const CURRENCY_ENV: &str = "LEDGERMIND_WORKSPACE_CURRENCY";
 const YEAR_START_ENV: &str = "LEDGERMIND_WORKSPACE_YEAR_START";
@@ -36,6 +37,13 @@ fn chosen(get: impl Fn(&str) -> Option<String>) -> Option<Preferences> {
             None
         }
     }
+}
+
+/// The business's name, which the books carry onto documents.
+fn chosen_name(get: impl Fn(&str) -> Option<String>) -> Option<String> {
+    get(NAME_ENV)
+        .map(|name| name.trim().chars().take(80).collect::<String>())
+        .filter(|name| !name.is_empty())
 }
 
 /// Open the books if they are not open and return the legal entity's id.
@@ -89,12 +97,24 @@ pub async fn open(registry: &DbRegistry, tenant_id: Uuid) -> Result<Uuid, Identi
         )
         .await?;
     }
+    // The catalog's own row keeps its name: the next start finds the tenant by it.
+    let business = chosen_name(|name| std::env::var(name).ok()).filter(|_| needs_books);
     if needs_books {
-        seed_books(&tx, tenant_id, &name).await?;
+        seed_books(&tx, tenant_id, business.as_deref().unwrap_or(&name)).await?;
     }
     tx.commit().await?;
 
     let mapped = map_existing_tenant(registry, tenant_id).await?;
+    if let Some(business) = business {
+        registry
+            .catalog
+            .execute(sql(
+                "UPDATE global_catalog.legal_entity_directory \
+                 SET display_name = $2, updated_at = NOW() WHERE entity_id = $1",
+                vec![mapped.entity_id.into(), business.into()],
+            ))
+            .await?;
+    }
     // Best effort, as for every workspace: the next start tries again.
     if let Err(error) = defaults::apply(registry, tenant_id).await {
         tracing::warn!(%error, "local workspace defaults were not applied");
@@ -187,6 +207,18 @@ mod tests {
         assert_eq!(preferences.fiscal_year_start_month, 7);
         // January in India is a choice too, when somebody makes it.
         assert_eq!(given("IN", "INR", "1").unwrap().fiscal_year_start_month, 1);
+    }
+
+    #[test]
+    fn the_books_take_the_business_name_when_there_is_one() {
+        let named = |name: &str| {
+            let name = name.to_string();
+            chosen_name(move |key| (key == NAME_ENV).then(|| name.clone()))
+        };
+        assert_eq!(named(" Corner shop ").as_deref(), Some("Corner shop"));
+        assert_eq!(named("  "), None);
+        assert_eq!(named(&"x".repeat(90)).unwrap().len(), 80);
+        assert_eq!(chosen_name(|_| None), None);
     }
 
     #[test]

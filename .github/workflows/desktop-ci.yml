@@ -128,7 +128,7 @@ jobs:
           "$RUNNER_TEMP/postgres-path-tests"
       - name: Check portable shell scripts
         run: |
-          for script in scripts/desktop-bundle.sh scripts/prepare-desktop.sh scripts/prepare-desktop-dev.sh scripts/stage-desktop-agent.sh scripts/fetch-agent-node.sh scripts/fetch-pg-archive.sh scripts/fetch-ocr-models.sh; do
+          for script in scripts/desktop-bundle.sh scripts/check-desktop-links.sh scripts/prepare-desktop.sh scripts/prepare-desktop-dev.sh scripts/stage-desktop-agent.sh scripts/fetch-agent-node.sh scripts/fetch-pg-archive.sh scripts/fetch-ocr-models.sh; do
             bash -n "$script"
           done
       - name: Check OCR model integrity and atomic downloads

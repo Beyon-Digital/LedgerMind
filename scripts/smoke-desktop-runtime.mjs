@@ -23,7 +23,7 @@ const { sidecar, webDir } = verifyInputs(join(root, 'apps', 'desktop', 'src-taur
 const scratch = await mkdtemp(join(tmpdir(), 'ledgermind runtime smoke-'));
 let dataDir = join(scratch, 'first computer');
 await mkdir(dataDir);
-const childEnv = { ...process.env, RUST_LOG: 'warn', LEDGERMIND_PARENT_STDIN: '1', LEDGERMIND_LAUNCH_STDIN: '1' };
+const childEnv = { ...process.env, RUST_LOG: 'warn', LEDGERMIND_PARENT_STDIN: '1', LEDGERMIND_LAUNCH_STDIN: '1', LEDGERMIND_WORKSPACE_NAME: 'Smoke Shop' };
 // The runtime must use the models in its executable, not developer overrides.
 delete childEnv.LEDGERMIND_OCR_MODELS_DIR;
 
@@ -130,6 +130,12 @@ async function checkRuntime(runtime) {
   assert.equal(status.mode, 'local');
   assert.equal(status.ocr.models_bundled, true, 'Desktop packages must contain the OCR models');
   await json(origin, '/api/v2/finance/capabilities', { headers });
+  // The name given at setup is the one that prints on documents.
+  const profile = await json(origin, '/api/v2/finance/reads/context/get_entity_profile', { headers });
+  assert.equal(profile.data.display_name, 'Smoke Shop');
+  assert.equal(profile.data.legal_name, 'Smoke Shop');
+  const entities = await json(origin, '/api/v2/finance/identity/entities', { headers });
+  assert.deepEqual(entities.items.map((entity) => entity.display_name), ['Smoke Shop']);
   const tax = await checkTaxRuntime(origin, headers, taxRuntimeReopened);
   taxRuntimeReopened = true;
   documentRuntime = await checkDocumentRuntime(origin, headers, documentRuntime);
