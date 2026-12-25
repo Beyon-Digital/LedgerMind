@@ -202,6 +202,7 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "book_treatment_maps",
             "book_treatment_rules",
             "books",
+            "catalog_item_classifications",
             "catalog_items",
             "chart_account_parents",
             "close_definition_checks",

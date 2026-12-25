@@ -7151,7 +7151,10 @@ mod tax {
     use super::prelude::*;
     use crate::api::v2::wire::{self, ApiErr};
     use crate::finance::authorization::ResolvedExecutionContext;
+    use crate::finance::commercial::master_data::classification;
+    use crate::finance::commercial::master_data::types::CatalogItemKind;
     use crate::tax::commands::{self as reg_cmd, RegistrationRef};
+    use crate::tax::hsn;
     use crate::tax::profile::{self, service, EntityKind, SaveTaxProfile};
     use crate::tax::registrations::{self, EnableRequest, ResolveRequest};
     use crate::tax::{tax_report_tx, TaxReportFilters};
@@ -7187,6 +7190,16 @@ mod tax {
     }
     fn cmd_err(e: crate::tax::TaxError) -> ApiErr {
         ApiErr::from(crate::finance::commands::CommandError::from(e))
+    }
+    /// A read's `limit`: 1 to `max`, `default` when absent.
+    fn limit_of(stated: Option<i64>, default: usize, max: usize) -> Result<usize, ApiErr> {
+        match stated {
+            None => Ok(default),
+            Some(v) => usize::try_from(v)
+                .ok()
+                .filter(|v| (1..=max).contains(v))
+                .ok_or_else(|| ApiErr::invalid_field("limit", format!("expected 1 to {max}"))),
+        }
     }
     // tax.gst-draft
     pub(super) async fn read_tax_gst_draft<'c>(
@@ -7339,6 +7352,40 @@ mod tax {
         .await
         .map_err(cmd_err)?;
         serde_json::to_value(report).map_err(|_| ApiErr::dependency("tax_report_serialization"))
+    }
+    // tax.hsn-search
+    pub(super) async fn read_tax_hsn_search<'c>(
+        r: &'c ReadCtx<'c>,
+        _tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let q = r.q_string_req("q")?;
+        let kind = r.q_enum::<CatalogItemKind>("kind")?;
+        let limit = limit_of(r.q_i64("limit")?, 20, hsn::SEARCH_LIMIT)?;
+        let dictionary = hsn::dictionary();
+        Ok(json!({
+            "matches": dictionary.search(&q, kind, limit),
+            "dictionary_version": dictionary.version,
+            "headings_complete": dictionary.headings_complete,
+        }))
+    }
+    // tax.unclassified-items
+    pub(super) async fn read_tax_unclassified_items<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let limit = limit_of(r.q_i64("limit")?, 100, 500)?;
+        Ok(classification::unclassified_items(tx, r.ctx.entity_id(), limit).await?)
+    }
+    // tax.item-classifications
+    pub(super) async fn read_tax_item_classifications<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let item = r.q_uuid_req("catalog_item_id")?;
+        Ok(classification::history(tx, r.ctx.entity_id(), item).await?)
     }
 }
 
@@ -11225,6 +11272,34 @@ pub static READS: &[ReadSpec] = &[
         ],
     },
     ReadSpec {
+        name: "tax.hsn-search",
+        params: &[
+            ReadParam {
+                name: "q",
+                kind: "string",
+                required: true,
+            },
+            ReadParam {
+                name: "kind",
+                kind: "enum",
+                required: false,
+            },
+            ReadParam {
+                name: "limit",
+                kind: "int",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
+        name: "tax.item-classifications",
+        params: &[ReadParam {
+            name: "catalog_item_id",
+            kind: "uuid",
+            required: true,
+        }],
+    },
+    ReadSpec {
         name: "tax.packs",
         params: &[],
     },
@@ -11353,6 +11428,14 @@ pub static READS: &[ReadSpec] = &[
                 required: false,
             },
         ],
+    },
+    ReadSpec {
+        name: "tax.unclassified-items",
+        params: &[ReadParam {
+            name: "limit",
+            kind: "int",
+            required: false,
+        }],
     },
     ReadSpec {
         name: "temporal.account_activity",
@@ -12690,12 +12773,15 @@ pub static TX_READS: &[&str] = &[
     "setup.starter_chart",
     "tax.catalog",
     "tax.gst-draft",
+    "tax.hsn-search",
+    "tax.item-classifications",
     "tax.packs",
     "tax.preview",
     "tax.profile",
     "tax.registrations",
     "tax.report",
     "tax.resolve",
+    "tax.unclassified-items",
     "treasury.get_assumption",
     "treasury.get_forecast_run",
     "treasury.list_forecast_lines",
@@ -14202,6 +14288,14 @@ pub fn in_tx<'c>(
         "tax.gst-draft" => {
             boxed(async move { tax::read_tax_gst_draft(r, tx).await.map(into_value) })
         }
+        "tax.hsn-search" => {
+            boxed(async move { tax::read_tax_hsn_search(r, tx).await.map(into_value) })
+        }
+        "tax.item-classifications" => boxed(async move {
+            tax::read_tax_item_classifications(r, tx)
+                .await
+                .map(into_value)
+        }),
         "tax.packs" => boxed(async move { tax::read_tax_packs(r, tx).await.map(into_value) }),
         "tax.preview" => boxed(async move { tax::read_tax_preview(r, tx).await.map(into_value) }),
         "tax.profile" => boxed(async move { tax::read_tax_profile(r, tx).await.map(into_value) }),
@@ -14210,6 +14304,11 @@ pub fn in_tx<'c>(
         }
         "tax.report" => boxed(async move { tax::read_tax_report(r, tx).await.map(into_value) }),
         "tax.resolve" => boxed(async move { tax::read_tax_resolve(r, tx).await.map(into_value) }),
+        "tax.unclassified-items" => boxed(async move {
+            tax::read_tax_unclassified_items(r, tx)
+                .await
+                .map(into_value)
+        }),
         "treasury.get_assumption" => boxed(async move {
             treasury::read_treasury_get_assumption(r, tx)
                 .await

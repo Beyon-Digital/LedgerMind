@@ -202,3 +202,13 @@ Nothing in this entry has been compiled or run: Rust runs on GitHub CI only. The
 - **Determination** uses the person's answer in place of the rules' and records `reverse_charge_source: "person"` and `reverse_charge_by_rule` on the line. The issue re-check uses the same stored answer. The draft's audit note gains a `reverse_charge` entry.
 - **Registration**: `payables.bill.register` refuses `reverse_charge_mixed`.
 - **Tests**: `draft_tax` and `tax_wire_tests` unit tests; DB cases `a_person_overrides_reverse_charge_with_a_reason` and `an_older_pack_refuses_a_reverse_charge_answer`. `cargo test --test tax_determination_db reverse_charge`; `cargo test --lib tax_wire_tests draft_tax payload_tests`.
+
+### 2026-12-25: slice 2, classification server part (2.1, 2.2, 2.4 to 2.6, 2.8), written, awaiting CI
+
+- **Dictionary** (`tax/hsn.rs`, `tax/hsn/dictionary.json`): all HSN chapters, the 31 four-digit SAC groups, and 34 common HSN headings, described in our own short words. The full four-digit heading list was not available offline and was not guessed, so the file says `headings_complete: false` and a goods code whose chapter exists is accepted. **Deviation from requirement 2.2** until the owner supplies the full list; setting the flag turns the strict check on. Property 4 tests both.
+- **Provenance** comes from `uow::current_grant()` (added with slice 4): approver from the last approval step, policy decision from the approval's `policy_versions`.
+- **Migration** `m20261225_000436_catalog_item_classifications` (append-only). `approved_by_id` is text, because a policy decider is not a person's id.
+- **Upsert** checks the code only when the code or the kind of item changes, so a rename never fails over a code stored earlier.
+- **Command** `commercial.catalog.classify` and reads `tax/hsn-search`, `tax/unclassified-items`, `tax/item-classifications`. A classification that changes nothing succeeds, writes no history and keeps the version. The reads are also Copilot reads through the generated registry, which gives slice 3 its `search_hsn_sac` (3.3).
+- **Tests**: Property 4 in `tax/hsn.rs`; Property 5, the refusals, the reads and Property 24 (created) in `tests/support/india_tax_depth_cases.rs`, run by `cargo test --test india_tax_depth_db` and the container suite. The shared fixture item `ITEM-B` was a service with a goods code, which is now refused, so it carries SAC `998313`.
+- **Open**: 2.7 (web).

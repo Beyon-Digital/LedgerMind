@@ -206,6 +206,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["party:write"], false, &["WORK_ITEM"]),
     ),
     (
+        "commercial.catalog.classify",
+        p(&["party:write"], false, &["CATALOG_CLASSIFICATION"]),
+    ),
+    (
         "commercial.catalog.link_stock",
         p(&["party:write"], false, &[]),
     ),

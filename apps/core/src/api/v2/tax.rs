@@ -10,7 +10,10 @@ use serde_json::{json, Map, Value};
 
 use crate::api::v2::wire::{self, ApiErr};
 use crate::finance::authorization::ResolvedExecutionContext;
+use crate::finance::commercial::master_data::classification;
+use crate::finance::commercial::master_data::types::CatalogItemKind;
 use crate::tax::commands::{self as reg_cmd, RegistrationRef};
+use crate::tax::hsn;
 use crate::tax::profile::{self, service, EntityKind, SaveTaxProfile};
 use crate::tax::registrations::{self, EnableRequest, ResolveRequest};
 use crate::tax::{tax_report_tx, TaxReportFilters};
@@ -36,6 +39,17 @@ pub static READS: &[(&str, &str, &str)] = &[
     ),
     ("tax", "resolve", "/api/v2/finance/reads/tax/resolve"),
     ("tax", "report", "/api/v2/finance/reads/tax/report"),
+    ("tax", "hsn-search", "/api/v2/finance/reads/tax/hsn-search"),
+    (
+        "tax",
+        "unclassified-items",
+        "/api/v2/finance/reads/tax/unclassified-items",
+    ),
+    (
+        "tax",
+        "item-classifications",
+        "/api/v2/finance/reads/tax/item-classifications",
+    ),
 ];
 
 pub fn can_configure(ctx: &ResolvedExecutionContext) -> bool {
@@ -196,6 +210,72 @@ async fn report(
     .await
 }
 
+/// A read's `limit`: 1 to `max`, `default` when absent.
+fn limit_of(stated: Option<i64>, default: usize, max: usize) -> Result<usize, ApiErr> {
+    match stated {
+        None => Ok(default),
+        Some(v) => usize::try_from(v)
+            .ok()
+            .filter(|v| (1..=max).contains(v))
+            .ok_or_else(|| ApiErr::invalid_field("limit", format!("expected 1 to {max}"))),
+    }
+}
+
+/// Search the HSN/SAC dictionary by the start of a code or by words.
+async fn hsn_search(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, _tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let q = r.q_string_req("q")?;
+            let kind = r.q_enum::<CatalogItemKind>("kind")?;
+            let limit = limit_of(r.q_i64("limit")?, 20, hsn::SEARCH_LIMIT)?;
+            let dictionary = hsn::dictionary();
+            Ok(json!({
+                "matches": dictionary.search(&q, kind, limit),
+                "dictionary_version": dictionary.version,
+                "headings_complete": dictionary.headings_complete,
+            }))
+        })
+    })
+    .await
+}
+
+/// Active items with no HSN/SAC code, or one the dictionary refuses.
+async fn unclassified_items(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let limit = limit_of(r.q_i64("limit")?, 100, 500)?;
+            Ok(classification::unclassified_items(tx, r.ctx.entity_id(), limit).await?)
+        })
+    })
+    .await
+}
+
+/// Who gave one item its codes, newest first.
+async fn item_classifications(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let item = r.q_uuid_req("catalog_item_id")?;
+            Ok(classification::history(tx, r.ctx.entity_id(), item).await?)
+        })
+    })
+    .await
+}
+
 async fn enable_registration(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -335,6 +415,15 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v2/finance/reads/tax/resolve", get(resolve))
         .route("/api/v2/finance/reads/tax/report", get(report))
+        .route("/api/v2/finance/reads/tax/hsn-search", get(hsn_search))
+        .route(
+            "/api/v2/finance/reads/tax/unclassified-items",
+            get(unclassified_items),
+        )
+        .route(
+            "/api/v2/finance/reads/tax/item-classifications",
+            get(item_classifications),
+        )
         .route(
             "/api/v2/finance/commands/tax.registration.enable",
             post(enable_registration),

@@ -29,6 +29,7 @@ pub static OPS: &[&str] = &[
     crate::finance::commercial::master_data::OP_PARTY_MERGE,
     crate::finance::commercial::master_data::OP_PARTY_IMPORT_ROWS,
     crate::finance::commercial::master_data::OP_PARTY_BULK_UPDATE,
+    crate::finance::commercial::master_data::OP_CATALOG_CLASSIFY,
     crate::finance::commercial::master_data::OP_CATALOG_LINK_STOCK,
     crate::finance::quick_entry::OP_CATEGORIZE,
     crate::finance::quick_entry::OP_EXPENSE,
@@ -266,6 +267,29 @@ async fn link_catalog_stock(
     .await
 }
 
+/// `commercial.catalog.classify` — set an item's HSN/SAC code and tax category.
+async fn classify_catalog_item(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    use crate::finance::commercial::master_data as md;
+    wire::command(state, headers, body, md::OP_CATALOG_CLASSIFY, |c| {
+        Box::pin(async move {
+            let spec = md::CatalogClassifySpec {
+                catalog_item_id: c.uuid("catalog_item_id")?,
+                expected_version: c.i64("expected_version")?,
+                hsn_sac: c.string("hsn_sac")?,
+                tax_category: c.string("tax_category")?,
+                confidence: c.opt_string("confidence")?,
+                rationale: c.opt_string("rationale")?,
+            };
+            Ok(md::classify_catalog_item(c.registry, c.ctx, c.key(), spec).await?)
+        })
+    })
+    .await
+}
+
 /// `close.period.request_reopen` — see `close::service::period_request_reopen`.
 async fn request_reopen(
     State(state): State<AppState>,
@@ -413,6 +437,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/commands/commercial.catalog.link_stock",
             post(link_catalog_stock),
+        )
+        .route(
+            "/api/v2/finance/commands/commercial.catalog.classify",
+            post(classify_catalog_item),
         )
         .route(
             "/api/v2/finance/commands/banking.line.categorize",

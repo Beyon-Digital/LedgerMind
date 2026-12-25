@@ -13,6 +13,7 @@
 pub mod commands;
 pub mod compute;
 pub mod gst;
+pub mod hsn;
 pub mod itc;
 pub mod pack;
 pub mod profile;
