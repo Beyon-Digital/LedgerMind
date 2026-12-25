@@ -26,7 +26,10 @@ SELECT i.intent_id::text AS intent_id, i.party_id::text AS party_id,
        i.currency, i.total::text AS amount, i.value_date::text AS pay_date,
        i.funding_account_id::text AS funding_account_id,
        b.bank_account_id::text AS bank_account_id, b.display_name AS bank_account_name,
-       d.account_display AS payee_account, a.expires_at AS approval_expires_at,
+       d.account_display AS payee_account,
+       a.impact_preview->>'payee_name' AS payee_name,
+       COALESCE((a.impact_preview->>'payee_name_differs')::boolean, FALSE) AS payee_name_differs,
+       a.expires_at AS approval_expires_at,
        (SELECT string_agg(o.document_number, ', ' ORDER BY o.document_number)
           FROM ap_open_items o
          WHERE i.targets @> jsonb_build_array(
@@ -40,7 +43,9 @@ SELECT i.intent_id::text AS intent_id, i.party_id::text AS party_id,
          WHEN i.currency <> e.functional_currency THEN 'foreign_currency_not_supported'
          WHEN d.beneficiary_id IS NULL OR d.status <> 'ACTIVE' THEN 'payee_retired'
          WHEN d.current_revision <> i.beneficiary_revision THEN 'payee_changed'
-         WHEN d.secret_ref !~ '^bds_[0-9a-f]{32}$' THEN 'payee_details_not_in_vault'
+         WHEN s.secret_ref IS NULL THEN 'payee_details_not_in_vault'
+         WHEN s.account_display <> d.account_display THEN 'payee_account_mismatch'
+         WHEN a.impact_preview->>'payee_name' IS NULL THEN 'payee_name_not_shown'
          WHEN EXISTS (SELECT 1 FROM ap_open_items o
                        WHERE i.targets @> jsonb_build_array(
                                  jsonb_build_object('open_item_id', o.open_item_id::text))
@@ -69,6 +74,8 @@ JOIN legal_entity_profile e ON e.entity_id = i.entity_id
 JOIN parties p ON p.party_id = i.party_id
 LEFT JOIN approvals a ON a.approval_id = i.approval_id
 LEFT JOIN beneficiary_details d ON d.beneficiary_id = i.beneficiary_id
+LEFT JOIN bank_detail_secrets s ON s.secret_ref = d.secret_ref AND s.entity_id = i.entity_id
+     AND s.retired_at IS NULL
 LEFT JOIN LATERAL (
     SELECT x.bank_account_id, x.display_name FROM bank_accounts x
      WHERE x.entity_id = i.entity_id AND x.status = 'ACTIVE' AND x.currency = i.currency
@@ -136,11 +143,15 @@ LIMIT $5
 "#;
 pub const WAITING_ORDER: &str = "pay_date, payment_run_line_id";
 
-/// A run's lines. `$1` entity, `$2` run.
+/// A run's lines. `$1` entity, `$2` run. Once exported, a line shows the payee
+/// its file states, whatever the payee has become since.
 pub const LINES: &str = r#"
 SELECT l.line_id::text AS line_id, l.intent_id::text AS intent_id,
        l.party_id::text AS party_id, p.display_name AS party_name,
-       d.account_display AS payee_account, l.amount::text AS amount, l.method,
+       COALESCE(s.account_display, d.account_display) AS payee_account,
+       COALESCE(l.payee_name, a.impact_preview->>'payee_name') AS payee_name,
+       COALESCE((a.impact_preview->>'payee_name_differs')::boolean, FALSE) AS payee_name_differs,
+       l.amount::text AS amount, l.method,
        l.payment_reference, l.state, l.return_reason,
        l.payment_id::text AS payment_id, l.bank_line_id::text AS bank_line_id,
        (SELECT string_agg(o.document_number, ', ' ORDER BY o.document_number)
@@ -151,7 +162,9 @@ SELECT l.line_id::text AS line_id, l.intent_id::text AS intent_id,
 FROM payment_run_lines l
 JOIN payment_intents i ON i.intent_id = l.intent_id
 JOIN parties p ON p.party_id = l.party_id
+LEFT JOIN approvals a ON a.approval_id = i.approval_id
 LEFT JOIN beneficiary_details d ON d.beneficiary_id = i.beneficiary_id
+LEFT JOIN bank_detail_secrets s ON s.secret_ref = l.payee_secret_ref AND s.entity_id = l.entity_id
 WHERE l.entity_id = $1::uuid AND l.run_id = $2::uuid
 "#;
 pub const LINES_ORDER: &str = "party_name, line_id";

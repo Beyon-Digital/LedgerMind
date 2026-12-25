@@ -16,6 +16,8 @@
 //! same byte-identical `payables::ddl::TENANT_DDL` proposed for the
 //! tenant_template migration.
 
+#[path = "common/bank_details.rs"]
+mod bank_details;
 mod common;
 mod finance_harness;
 
@@ -182,6 +184,17 @@ async fn fixture(label: &str) -> Option<Fx> {
     ht.exec(payables::ddl::TENANT_DDL)
         .await
         .expect("payables ddl");
+    ht.exec(&bank_details::setup(
+        mapped.entity_id,
+        &[
+            ("vault:bank/orig-v1", "3000"),
+            ("vault:bank/rotated-v2", "4444"),
+            ("vault:bank/pay-v1", "3000"),
+            ("vault:bank/pay-v2", "4444"),
+        ],
+    ))
+    .await
+    .expect("sealed accounts");
 
     let year = context::create_fiscal_year(
         &ht.tx,
@@ -1584,7 +1597,7 @@ async fn beneficiary_revision_move_invalidates_pending_post() {
             label: "main".into(),
             currency: "USD".into(),
             account_display: "****3000".into(),
-            secret_ref: "vault:bank/orig-v1".into(),
+            secret_ref: bank_details::reference("vault:bank/orig-v1"),
             evidence_id: None,
         },
     )
@@ -1647,7 +1660,7 @@ async fn beneficiary_revision_move_invalidates_pending_post() {
             label: None,
             currency: None,
             account_display: Some("****4444".into()),
-            secret_ref: Some("vault:bank/rotated-v2".into()),
+            secret_ref: Some(bank_details::reference("vault:bank/rotated-v2")),
             status: None,
             reason: Some("bank change".into()),
             evidence_id: None,
@@ -1704,7 +1717,7 @@ async fn beneficiary_move_blocks_declared_payment_apply() {
             label: "main".into(),
             currency: "USD".into(),
             account_display: "****3000".into(),
-            secret_ref: "vault:bank/pay-v1".into(),
+            secret_ref: bank_details::reference("vault:bank/pay-v1"),
             evidence_id: None,
         },
     )
@@ -1757,7 +1770,7 @@ async fn beneficiary_move_blocks_declared_payment_apply() {
             label: None,
             currency: None,
             account_display: Some("****4444".into()),
-            secret_ref: Some("vault:bank/pay-v2".into()),
+            secret_ref: Some(bank_details::reference("vault:bank/pay-v2")),
             status: None,
             reason: Some("bank change".into()),
             evidence_id: None,

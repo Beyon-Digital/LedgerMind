@@ -17,6 +17,8 @@
 //! same byte-identical `treasury::ddl::TENANT_DDL` proposed for the
 //! tenant_template migration.
 
+#[path = "common/bank_details.rs"]
+mod bank_details;
 mod common;
 mod finance_harness;
 
@@ -205,6 +207,12 @@ async fn fixture() -> Option<Fx> {
     ] {
         ht.exec(ddl).await.expect("tenant ddl");
     }
+    ht.exec(&bank_details::setup(
+        mapped.entity_id,
+        &[("treasury", "3000")],
+    ))
+    .await
+    .expect("sealed accounts");
 
     let year = context::create_fiscal_year(
         &ht.tx,
@@ -1038,7 +1046,7 @@ async fn register_beneficiary(fx: &Fx) -> Uuid {
             label: "main".into(),
             currency: "USD".into(),
             account_display: "****3000".into(),
-            secret_ref: format!("vault:bank/{}", Uuid::new_v4()),
+            secret_ref: bank_details::reference("treasury"),
             evidence_id: None,
         },
     )

@@ -16,6 +16,8 @@
 //!   * byte-stable replay of the same source key (`replayed: true`,
 //!     same `command_id`, no second economic effect).
 
+#[path = "common/bank_details.rs"]
+mod bank_details;
 mod common;
 mod finance_harness;
 
@@ -200,6 +202,12 @@ async fn fixture(label: &str) -> Option<Jx> {
             .await
             .unwrap_or_else(|e| panic!("{name} ddl applies: {e}"));
     }
+    ht.exec(&bank_details::setup(
+        mapped.entity_id,
+        &[("primary", "9876"), ("moved", "5555")],
+    ))
+    .await
+    .expect("sealed accounts");
 
     let year = context::create_fiscal_year(
         &ht.tx,
@@ -1327,7 +1335,7 @@ async fn hc_t08_money_out_public_journey() {
                 "label": "Primary USD account",
                 "currency": "USD",
                 "account_display": "****9876",
-                "secret_ref": "vault:vend-primary"
+                "secret_ref": bank_details::reference("primary")
             }),
         )
         .await;
@@ -1573,7 +1581,7 @@ async fn hc_t08_money_out_public_journey() {
                 "beneficiary_id": beneficiary_id,
                 "expected_revision": stale.bound_revision,
                 "account_display": "****5555",
-                "secret_ref": "vault:vend-moved",
+                "secret_ref": bank_details::reference("moved"),
                 "reason": "vendor re-banked"
             }),
         )

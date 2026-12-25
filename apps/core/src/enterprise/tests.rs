@@ -95,6 +95,24 @@ fn parse_line(line: &str) -> Vec<Option<String>> {
     }
 }
 
+/// Where a vendor's money goes is a person's to say, whatever a key holds.
+#[test]
+fn no_key_says_where_money_goes() {
+    for operation in [
+        "banking.account.store_details",
+        "commercial.bank_detail.store",
+        "commercial.beneficiary.register",
+        "commercial.beneficiary.revise",
+    ] {
+        assert!(authority::policy_for(operation).is_some(), "{operation}");
+        assert_eq!(
+            api_keys::refused(operation),
+            Some("person_required"),
+            "{operation}"
+        );
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
 
@@ -188,6 +206,7 @@ proptest! {
         let person = is_floor_operation(operation)
             || excluded_reason(operation).is_some()
             || operation.ends_with(".decide")
+            || authority::PAYEE_OPERATIONS.contains(&operation)
             || operation.ends_with(".approve");
         if person {
             prop_assert_eq!(api_keys::refused(operation), Some("person_required"));

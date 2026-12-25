@@ -108,7 +108,11 @@ pub fn refused(operation: &str) -> Option<&'static str> {
     let decides = operation
         .split('.')
         .any(|part| part.starts_with("decide") || part == "approve");
-    if is_floor_operation(operation) || excluded_reason(operation).is_some() || decides {
+    if is_floor_operation(operation)
+        || excluded_reason(operation).is_some()
+        || decides
+        || authority::PAYEE_OPERATIONS.contains(&operation)
+    {
         return Some("person_required");
     }
     match authority::policy_for(operation) {
