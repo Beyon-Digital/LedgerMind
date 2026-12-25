@@ -333,6 +333,10 @@ async fn requester(
             "sign in with a catalog-bound identity",
         )
     })?;
+    // No workspace is named here, so no membership query says it.
+    crate::auth::ensure_account_active(&registry, user_id)
+        .await
+        .map_err(ApiErr::from)?;
     Ok((registry, user_id, issuer))
 }
 
