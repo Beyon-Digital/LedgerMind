@@ -19,6 +19,7 @@ use crate::tax::hsn;
 use crate::tax::profile::{self, service, EntityKind, SaveTaxProfile};
 use crate::tax::registrations::{self, EnableRequest, ResolveRequest};
 use crate::tax::scheme;
+use crate::tax::withholding;
 use crate::tax::{tax_report_tx, TaxReportFilters};
 use crate::AppState;
 
@@ -31,6 +32,7 @@ pub static OPS: &[&str] = &[
     gst_details::SAVE_DETAILS_OPERATION,
     gst_details::SET_UQC_OPERATION,
     scheme::SET_SCHEME_OPERATION,
+    withholding::party::SAVE_PROFILE_OPERATION,
 ];
 /// The commands of this file that the capabilities inventory lists as
 /// implemented (the working-paper commands have a state of their own).
@@ -41,6 +43,7 @@ pub static CONFIGURATION_OPS: &[&str] = &[
     gst_details::SAVE_DETAILS_OPERATION,
     gst_details::SET_UQC_OPERATION,
     scheme::SET_SCHEME_OPERATION,
+    withholding::party::SAVE_PROFILE_OPERATION,
 ];
 pub static READS: &[(&str, &str, &str)] = &[
     ("tax", "gst-draft", "/api/v2/finance/reads/tax/gst-draft"),
@@ -87,6 +90,16 @@ pub static READS: &[(&str, &str, &str)] = &[
         "/api/v2/finance/reads/tax/composition-liability",
     ),
     ("tax", "units", "/api/v2/finance/reads/tax/units"),
+    (
+        "tax",
+        "withholding-sections",
+        "/api/v2/finance/reads/tax/withholding-sections",
+    ),
+    (
+        "tax",
+        "withholding-party",
+        "/api/v2/finance/reads/tax/withholding-party",
+    ),
 ];
 
 pub fn can_configure(ctx: &ResolvedExecutionContext) -> bool {
@@ -411,6 +424,61 @@ async fn units(
     .await
 }
 
+/// The withholding sections in force on a date.
+async fn withholding_sections(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let date = r.q_date_req("date")?.to_db_string();
+            Ok(withholding::party::sections(tx, &r.ctx.entity_id(), &date).await?)
+        })
+    })
+    .await
+}
+
+/// A party's withholding profile and the kind of payee it counts as.
+async fn withholding_party(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let party_id = r.q_uuid_req("party_id")?;
+            Ok(withholding::party::profile(tx, &r.ctx.entity_id(), &party_id).await?)
+        })
+    })
+    .await
+}
+
+async fn save_party_withholding(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(
+        state,
+        headers,
+        body,
+        withholding::party::SAVE_PROFILE_OPERATION,
+        |c| {
+            Box::pin(async move {
+                let input: withholding::party::SaveProfile =
+                    serde_json::from_value(c.payload.clone()).map_err(|e| {
+                        ApiErr::invalid(format!("invalid withholding profile: {e}"))
+                    })?;
+                Ok(withholding::party::save_profile(c.registry, c.ctx, c.key(), input).await?)
+            })
+        },
+    )
+    .await
+}
+
 async fn save_registration_details(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -623,6 +691,18 @@ pub fn router() -> Router<AppState> {
             get(composition_liability),
         )
         .route("/api/v2/finance/reads/tax/units", get(units))
+        .route(
+            "/api/v2/finance/reads/tax/withholding-sections",
+            get(withholding_sections),
+        )
+        .route(
+            "/api/v2/finance/reads/tax/withholding-party",
+            get(withholding_party),
+        )
+        .route(
+            "/api/v2/finance/commands/tax.withholding.party_profile.save",
+            post(save_party_withholding),
+        )
         .route(
             "/api/v2/finance/commands/tax.registration.save_details",
             post(save_registration_details),

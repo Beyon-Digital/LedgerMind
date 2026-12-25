@@ -1,0 +1,63 @@
+{
+  "pack_id": "in-tds",
+  "pack_type": "withholding",
+  "version": "2026.0.1",
+  "display_name": "Sample withholding pack",
+  "registration_label": "TAN",
+  "registration_hint": "10 characters, for example MUMA12345B",
+  "notes": "Test data. The sections, rates and thresholds are made up and are not law.",
+  "approximate": true,
+  "account_roles": [
+    { "role": "TDS_PAYABLE", "suggested_number": "2150", "suggested_name": "TDS payable", "account_type": "LIABILITY" },
+    { "role": "TCS_PAYABLE", "suggested_number": "2160", "suggested_name": "TCS payable", "account_type": "LIABILITY" },
+    { "role": "TDS_RECEIVABLE", "suggested_number": "1450", "suggested_name": "TDS receivable", "account_type": "ASSET" },
+    { "role": "TCS_RECEIVABLE", "suggested_number": "1460", "suggested_name": "TCS receivable", "account_type": "ASSET" }
+  ],
+  "withholding_sections": [
+    {
+      "section": "S1",
+      "name": "Sample contract work",
+      "direction": "DEDUCT",
+      "events": ["BILL", "VENDOR_PAYMENT", "CUSTOMER_RECEIPT"],
+      "rates": [
+        { "deductee_kind": "INDIVIDUAL_HUF", "rate": "3" },
+        { "deductee_kind": "OTHER", "rate": "7" }
+      ],
+      "no_pan_rate": "33",
+      "threshold_single": "5000",
+      "threshold_aggregate": "20000",
+      "base": "TAXABLE_VALUE",
+      "rounding": { "increment": "1", "mode": "HALF_UP" },
+      "account_role": "TDS_PAYABLE",
+      "effective_from": "2026-04-01",
+      "source_ref": "test data"
+    },
+    {
+      "section": "S2",
+      "name": "Sample services, no threshold",
+      "direction": "DEDUCT",
+      "events": ["BILL", "VENDOR_PAYMENT", "CUSTOMER_RECEIPT"],
+      "rates": [{ "deductee_kind": "ANY", "rate": "10" }],
+      "no_pan_rate": "20",
+      "base": "TAXABLE_VALUE",
+      "rounding": { "increment": "1", "mode": "HALF_UP" },
+      "account_role": "TDS_PAYABLE",
+      "effective_from": "2026-04-01",
+      "source_ref": "test data"
+    },
+    {
+      "section": "C1",
+      "name": "Sample collection on sales",
+      "direction": "COLLECT",
+      "events": ["INVOICE"],
+      "rates": [{ "deductee_kind": "ANY", "rate": "2" }],
+      "no_pan_rate": "4",
+      "base": "DOCUMENT_TOTAL",
+      "rounding": { "increment": "1", "mode": "HALF_UP" },
+      "account_role": "TCS_PAYABLE",
+      "effective_from": "2026-04-01",
+      "source_ref": "test data"
+    }
+  ],
+  "jurisdictions": [{ "id": "IN", "name": "India", "codes": [] }]
+}

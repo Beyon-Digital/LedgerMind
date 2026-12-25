@@ -16,9 +16,18 @@ use core_lib::finance::commercial::master_data::{
     self as md, classification, CatalogClassifySpec, CatalogItemKind, CatalogItemSpec,
     MasterDataError,
 };
+use core_lib::finance::extensions::manifest::parse_manifest;
+use core_lib::finance::extensions::service as ext;
+use core_lib::finance::extensions::types::{
+    ActivateSpec, ActivationScope, ConfigRowRef, RegisterSpec, ReviewConfigSpec, SuspendSpec,
+};
+use core_lib::tax::commands as tax_cmd;
 use core_lib::tax::gst::ItcEligibility;
 use core_lib::tax::gst_details::{self, SaveDetails};
 use core_lib::tax::scheme::{self, CompositionCategory, SetScheme};
+use core_lib::tax::store::{self, ExportOptions};
+use core_lib::tax::withholding::{self, Certificate, DeducteeKind};
+use core_lib::tax::EnableRequest;
 use proptest::prelude::*;
 use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
@@ -1229,6 +1238,332 @@ pub async fn composition_needs_the_depth_pack_and_its_category(reg: &DbRegistry,
 }
 
 // ---------------------------------------------------------------------------
+// Withholding pack (slice 8)
+// ---------------------------------------------------------------------------
+
+/// A made-up withholding pack: no reviewed one is bundled.
+fn sample_withholding() -> core_lib::tax::PackDescriptor {
+    core_lib::tax::pack::parse_pack(include_str!("../fixtures/withholding-sample.json"))
+        .expect("sample pack")
+}
+
+/// Put a pack in the entity's registry the way a person with `policy:manage`
+/// does: register, review, suspend the version it replaces, activate.
+async fn install_pack(
+    reg: &DbRegistry,
+    t: &Tenant,
+    pack: &core_lib::tax::PackDescriptor,
+    replaces: Option<&str>,
+) {
+    let manifest = store::export_manifest(
+        pack,
+        "IN",
+        &ExportOptions {
+            source_ref: "test:withholding-sample",
+            source_label: "Test",
+            accessed_on: "2026-12-25",
+            reviewed: false,
+        },
+    )
+    .expect("export");
+    let parsed = parse_manifest(&manifest).expect("manifest");
+    ext::register_pack(reg, &t.ctx, &key("w-register"), RegisterSpec { manifest })
+        .await
+        .expect("register");
+    ext::review_config(
+        reg,
+        &t.ctx,
+        &key("w-review"),
+        ReviewConfigSpec {
+            pack_id: parsed.pack_id.clone(),
+            pack_version: parsed.version.clone(),
+            rows: parsed
+                .config_rows
+                .iter()
+                .map(|r| ConfigRowRef {
+                    row_key: r.row_key.clone(),
+                    effective_from: r.effective_from,
+                })
+                .collect(),
+            reviewed_version: parsed.version.clone(),
+        },
+    )
+    .await
+    .expect("review");
+    if let Some(version) = replaces {
+        ext::suspend_pack(
+            reg,
+            &t.ctx,
+            &key("w-suspend"),
+            SuspendSpec {
+                pack_id: parsed.pack_id.clone(),
+                pack_version: version.to_string(),
+                reason: "superseded".into(),
+            },
+        )
+        .await
+        .expect("suspend");
+    }
+    base::committed(
+        ext::activate_pack(
+            reg,
+            &t.ctx,
+            &key("w-activate"),
+            ActivateSpec {
+                pack_id: parsed.pack_id.clone(),
+                pack_version: parsed.version.clone(),
+                scope: ActivationScope::Production,
+                as_of: chrono::Utc::now().date_naive(),
+                reviewed_version: parsed.version.clone(),
+                evidence_ref: None,
+                provider_review: None,
+            },
+        )
+        .await
+        .expect("activate"),
+        "activate",
+    );
+}
+
+async fn enable_withholding_with(reg: &DbRegistry, t: &Tenant, tan: &str) -> Result<Json, String> {
+    configured(
+        tax_cmd::enable(
+            reg,
+            &t.ctx,
+            &key("w-enable"),
+            EnableRequest {
+                pack_id: "in-tds".into(),
+                jurisdiction: "IN".into(),
+                registration_number: tan.into(),
+                account_map: Default::default(),
+            },
+        )
+        .await,
+    )
+}
+
+/// The sample pack, installed and enabled. Returns the registration's id.
+async fn enable_withholding(reg: &DbRegistry, t: &Tenant) -> String {
+    install_pack(reg, t, &sample_withholding(), None).await;
+    let out = enable_withholding_with(reg, t, "MUMA12345B")
+        .await
+        .expect("enable");
+    out["registration"]["registration"]["id"]
+        .as_str()
+        .expect("id")
+        .to_string()
+}
+
+async fn save_profile(
+    reg: &DbRegistry,
+    t: &Tenant,
+    party: Uuid,
+    revision: i32,
+    kind: Option<DeducteeKind>,
+    default_section: Option<&str>,
+    certificates: Vec<Certificate>,
+) -> Result<Json, String> {
+    configured(
+        withholding::party::save_profile(
+            reg,
+            &t.ctx,
+            &key("profile"),
+            withholding::party::SaveProfile {
+                party_id: party,
+                expected_revision: revision,
+                deductee_kind_override: kind,
+                default_section: default_section.map(str::to_string),
+                certificates,
+            },
+        )
+        .await,
+    )
+}
+
+/// Property 13: Withholding registrations create no tax codes. Enabling the
+/// pack, and upgrading it to a version with any other set of sections, creates
+/// the role accounts and nothing in `tax_codes`; the sections are never offered
+/// as a code, and the GST registration still determines alone.
+/// Validates: Requirements 7.3, 7.4.
+pub async fn p13_withholding_registrations_create_no_tax_codes(reg: &DbRegistry, t: &Tenant) {
+    enable_determining_india(reg, t).await;
+    let codes = "SELECT COALESCE(string_agg(code, ',' ORDER BY code), '') AS v FROM tax_codes";
+    let before = scalar(reg, &t.schema, codes).await;
+    install_pack(reg, t, &sample_withholding(), None).await;
+    for tan in ["", "27AAPFU0939F1ZV", "MUM12345BB"] {
+        let refused = enable_withholding_with(reg, t, tan).await;
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|r| r.starts_with("registration_number:")),
+            "{refused:?}"
+        );
+    }
+    let out = enable_withholding_with(reg, t, " muma12345b ")
+        .await
+        .expect("enable");
+    let registration = out["registration"]["registration"]["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    assert_eq!(
+        out["registration"]["registration"]["registration_number"],
+        "MUMA12345B"
+    );
+    assert_eq!(out["registration"]["codes"], json!([]));
+    assert_eq!(
+        count(
+            reg,
+            &t.schema,
+            "SELECT COUNT(*)::text AS v FROM chart_of_accounts \
+             WHERE account_number IN ('2150', '2160', '1450', '1460')"
+        )
+        .await,
+        4
+    );
+    assert_eq!(scalar(reg, &t.schema, codes).await, before);
+
+    // A hundred later versions, each keeping some of the sections.
+    let last = std::sync::Mutex::new((0usize, sample_withholding().version));
+    let (registration, last, before) = (&registration, &last, &before);
+    check(
+        100,
+        proptest::collection::vec(any::<bool>(), 3),
+        |keep| async move {
+            let (n, previous) = last.lock().expect("last").clone();
+            let mut pack = sample_withholding();
+            pack.version = format!("2026.1.{}", n + 1);
+            let mut kept = keep.iter();
+            pack.withholding_sections
+                .retain(|_| *kept.next().unwrap_or(&true));
+            install_pack(reg, t, &pack, Some(&previous)).await;
+            *last.lock().expect("last") = (n + 1, pack.version.clone());
+            let out = configured(
+                tax_cmd::upgrade(
+                    reg,
+                    &t.ctx,
+                    &key("w-upgrade"),
+                    tax_cmd::RegistrationRef {
+                        registration_id: registration.clone(),
+                    },
+                )
+                .await,
+            )?;
+            if out["registration"]["codes"] != json!([]) {
+                return Err(format!("the upgrade made codes: {out}"));
+            }
+            let after = scalar(reg, &t.schema, codes).await;
+            if &after != before {
+                return Err(format!("tax codes went from {before} to {after}"));
+            }
+            let (_conn, tx) = begin(reg, t).await;
+            let read = withholding::party::sections(&tx, &t.ctx.entity_id(), "2026-06-15")
+                .await
+                .map_err(|e| e.reason().to_string())?;
+            tx.rollback().await.ok();
+            let listed = read["sections"].as_array().map(Vec::len);
+            if listed != Some(keep.iter().filter(|k| **k).count()) {
+                return Err(format!("{keep:?} lists {listed:?} sections"));
+            }
+            Ok(())
+        },
+    );
+
+    // The GST registration is still the only one that determines a code.
+    let c = base::cast(reg, t).await;
+    let (sale, _) = base::draft(
+        reg,
+        t,
+        base::tdraft(
+            t,
+            DocumentKind::Invoice,
+            c.same_state,
+            vec![base::tline(Some(c.service_18), None)],
+        ),
+    )
+    .await;
+    assert_eq!(
+        base::typed_lines(reg, t, sale).await[0].tax_code.as_deref(),
+        Some("GST18")
+    );
+}
+
+/// Requirement 7.5: a profile is a whole revision over the one the person saw,
+/// names sections the pack has, and states the payee kind its PAN would not.
+pub async fn a_party_withholding_profile_is_kept_by_revision(reg: &DbRegistry, t: &Tenant) {
+    let c = base::cast(reg, t).await;
+    let party = c.same_state;
+    let certificate = Certificate {
+        number: "CERT-1".into(),
+        section: "S1".into(),
+        rate: "0.5".into(),
+        valid_from: "2026-04-01".into(),
+        valid_to: "2027-03-31".into(),
+        amount_limit: "100000".into(),
+    };
+    assert_eq!(
+        save_profile(reg, t, party, 0, None, Some("S1"), vec![]).await,
+        Err("withholding_not_enabled".to_string())
+    );
+    enable_withholding(reg, t).await;
+    assert_eq!(
+        save_profile(reg, t, party, 0, None, Some("S9"), vec![]).await,
+        Err("withholding_section_unknown:S9".to_string())
+    );
+    let first = save_profile(
+        reg,
+        t,
+        party,
+        0,
+        None,
+        Some("S1"),
+        vec![certificate.clone()],
+    )
+    .await
+    .expect("first");
+    assert_eq!(first["revision"], 1);
+    assert_eq!(
+        save_profile(reg, t, party, 0, None, None, vec![]).await,
+        Err(format!("party_withholding_profiles:{party}"))
+    );
+    let read = || async move {
+        let (_conn, tx) = begin(reg, t).await;
+        let read = withholding::party::profile(&tx, &t.ctx.entity_id(), &party)
+            .await
+            .expect("profile");
+        tx.rollback().await.ok();
+        read
+    };
+    let now = read().await;
+    // The PAN inside `27AAPFU0939F1ZV` is a firm's.
+    assert_eq!(now["has_pan"], true);
+    assert_eq!(now["deductee_kind"], "OTHER");
+    assert_eq!(now["deductee_kind_source"], "pan");
+    assert_eq!(now["certificates"][0]["number"], "CERT-1");
+    save_profile(
+        reg,
+        t,
+        party,
+        1,
+        Some(DeducteeKind::IndividualHuf),
+        None,
+        vec![],
+    )
+    .await
+    .expect("second");
+    let now = read().await;
+    assert_eq!(now["deductee_kind"], "INDIVIDUAL_HUF");
+    assert_eq!(now["deductee_kind_source"], "profile");
+    assert_eq!(now["revision"], 2);
+    let (_conn, tx) = begin(reg, t).await;
+    assert!(tx
+        .execute_unprepared("DELETE FROM party_withholding_profiles")
+        .await
+        .is_err());
+    tx.rollback().await.ok();
+}
+
+// ---------------------------------------------------------------------------
 // Tenant isolation, one table for the whole spec
 // ---------------------------------------------------------------------------
 
@@ -1259,6 +1594,7 @@ pub async fn p24_tenant_isolation(reg: &DbRegistry, a: &Tenant, b: &Tenant) {
     base::issue(reg, a, a_bill, version, None).await;
     assert!(facts_of(reg, a, a_bill).await.is_some());
     let a_registration = &a_registration;
+    let a_party = c.same_state;
     let fingerprint = || async move {
         scalar(
             reg,
@@ -1296,6 +1632,12 @@ pub async fn p24_tenant_isolation(reg: &DbRegistry, a: &Tenant, b: &Tenant) {
         let scheme = set_scheme(reg, b, a_registration, None, "2026-07-01").await;
         if details != absent || scheme != absent {
             return Err(format!("tenant B configured A: {details:?} {scheme:?}"));
+        }
+        // Slice 8: A's parties.
+        let party = format!("parties:{a_party}");
+        match save_profile(reg, b, a_party, 0, None, None, vec![]).await {
+            Err(reason) if reason == party => {}
+            other => return Err(format!("tenant B saved a profile for A: {other:?}")),
         }
         if facts_of(reg, b, a_bill).await.is_some() {
             return Err("tenant B read the facts of a document of A".to_string());

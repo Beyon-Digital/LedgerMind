@@ -37,11 +37,12 @@ use crate::finance::extensions::types::{ConfigRow, ConfigRowKind, ExtensionManif
 use crate::tax::itc::{ItcRule, ItcWhen};
 use crate::tax::pack::{
     builtin_packs, validate_pack, AccountRole, AppliesWhen, CodeTemplate, ComponentTemplate,
-    CompositionRate, JurisdictionSpec, PackDescriptor, PackError,
+    CompositionRate, JurisdictionSpec, PackDescriptor, PackError, PackType,
 };
 use crate::tax::provider::{provider_for, TaxProvider};
 use crate::tax::rcm::RcmRule;
 use crate::tax::service::db_err;
+use crate::tax::withholding::Section;
 use crate::tax::TaxError;
 
 /// Extension pack id prefix owned by tax.
@@ -168,7 +169,23 @@ struct MetaPayload {
     notes: Option<String>,
     #[serde(default)]
     approximate: bool,
+    /// Left out for a tax pack, so its row is what it always was.
+    #[serde(default, skip_serializing_if = "is_tax")]
+    pack_type: PackType,
     account_roles: Vec<AccountRole>,
+}
+
+fn is_tax(pack_type: &PackType) -> bool {
+    *pack_type == PackType::Tax
+}
+
+/// A withholding section's row payload; the window is the row's.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SectionPayload {
+    #[serde(rename = "definition")]
+    section: Section,
+    order: u32,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -310,6 +327,7 @@ pub fn export_manifest(
         registration_hint: pack.registration_hint.clone(),
         notes: pack.notes.clone(),
         approximate: pack.approximate,
+        pack_type: pack.pack_type,
         account_roles: pack.account_roles.clone(),
     };
     let mut config_rows = vec![row(
@@ -339,6 +357,31 @@ pub fn export_manifest(
         };
         config_rows.push(row(
             &key,
+            "TAX_RATE",
+            &from,
+            to,
+            serde_json::to_value(&payload).map_err(|e| err(e.to_string()))?,
+        ));
+    }
+    for (order, s) in pack.withholding_sections.iter().enumerate() {
+        let from = match &s.effective_from {
+            Some(d) => fmt_date(parse_date("effective_from", d)?),
+            None => OPEN_FROM.to_string(),
+        };
+        let to = match &s.effective_to {
+            Some(d) => Some(fmt_date(parse_date("effective_to", d)? + Duration::days(1))),
+            None => None,
+        };
+        let payload = SectionPayload {
+            section: Section {
+                effective_from: None,
+                effective_to: None,
+                ..s.clone()
+            },
+            order: order_of(order)?,
+        };
+        config_rows.push(row(
+            &row_key_for(&s.section)?,
             "TAX_RATE",
             &from,
             to,
@@ -465,6 +508,13 @@ pub fn bundled_manifest(pack: &PackDescriptor, jurisdiction: &str) -> Result<Val
 // assemble: stored rows -> descriptor
 // ---------------------------------------------------------------------------
 
+/// Every pack compiled into the binary, of either type.
+fn all_bundled() -> Vec<PackDescriptor> {
+    let mut packs = builtin_packs();
+    packs.extend(crate::tax::withholding::bundled_packs());
+    packs
+}
+
 /// Rebuild the single-jurisdiction descriptor a stored pack describes,
 /// validating it for tax use (requirement 1.5).
 pub fn assemble(stored: &StoredPack) -> Result<PackDescriptor, PackError> {
@@ -493,16 +543,30 @@ pub fn assemble(stored: &StoredPack) -> Result<PackDescriptor, PackError> {
         return Err(err("tax-pack-meta family does not match the pack id"));
     }
     let mut rates: Vec<(u32, CodeTemplate)> = Vec::new();
+    let mut sections: Vec<(u32, Section)> = Vec::new();
     for r in stored
         .rows
         .iter()
         .filter(|r| r.kind == ConfigRowKind::TaxRate)
     {
-        let p: RatePayload = serde_json::from_value(r.payload.clone())
-            .map_err(|e| err(format!("row {}: {e}", r.row_key)))?;
         let effective_from =
             (fmt_date(r.effective_from) != OPEN_FROM).then(|| fmt_date(r.effective_from));
         let effective_to = r.effective_to.map(|d| fmt_date(d - Duration::days(1)));
+        if meta.pack_type == PackType::Withholding {
+            let p: SectionPayload = serde_json::from_value(r.payload.clone())
+                .map_err(|e| err(format!("row {}: {e}", r.row_key)))?;
+            sections.push((
+                p.order,
+                Section {
+                    effective_from,
+                    effective_to,
+                    ..p.section
+                },
+            ));
+            continue;
+        }
+        let p: RatePayload = serde_json::from_value(r.payload.clone())
+            .map_err(|e| err(format!("row {}: {e}", r.row_key)))?;
         rates.push((
             p.order,
             CodeTemplate {
@@ -517,6 +581,7 @@ pub fn assemble(stored: &StoredPack) -> Result<PackDescriptor, PackError> {
         ));
     }
     rates.sort_by_key(|(order, _)| *order);
+    sections.sort_by_key(|(order, _)| *order);
     let mut rcm_rules: Vec<(u32, RcmRule)> = Vec::new();
     let mut itc_rules: Vec<(u32, ItcRule)> = Vec::new();
     let mut composition_rates: Vec<(u32, CompositionRate)> = Vec::new();
@@ -583,6 +648,8 @@ pub fn assemble(stored: &StoredPack) -> Result<PackDescriptor, PackError> {
         rcm_rules: rcm_rules.into_iter().map(|(_, r)| r).collect(),
         itc_rules: itc_rules.into_iter().map(|(_, r)| r).collect(),
         composition_rates: composition_rates.into_iter().map(|(_, r)| r).collect(),
+        pack_type: meta.pack_type,
+        withholding_sections: sections.into_iter().map(|(_, s)| s).collect(),
         jurisdictions: vec![JurisdictionSpec {
             id: stored.jurisdiction.clone(),
             name: meta.jurisdiction_name,
@@ -620,7 +687,7 @@ impl PackCatalog {
     /// The compiled-in descriptors split per jurisdiction — what a freshly
     /// seeded entity serves; pure, no database.
     pub fn bundled() -> Self {
-        Self::from_descriptors(split_by_jurisdiction(builtin_packs()))
+        Self::from_descriptors(split_by_jurisdiction(all_bundled()))
     }
 
     pub fn descriptors(&self) -> &[PackDescriptor] {
@@ -796,6 +863,8 @@ pub async fn load_pinned_tx(
 /// Install any bundled pack the entity lacks (or holds only in an older
 /// version), through the registry's own review and activation gates.
 /// Idempotent; returns how many (pack, jurisdiction) installs ran.
+///
+/// Withholding packs are seeded the same way as tax packs.
 pub async fn ensure_bundled_tx(
     tx: &sea_orm::DatabaseTransaction,
     entity_id: Uuid,
@@ -805,7 +874,7 @@ pub async fn ensure_bundled_tx(
         .await
         .map_err(ext_err)?;
     let mut ran = 0;
-    for pack in builtin_packs() {
+    for pack in all_bundled() {
         for j in &pack.jurisdictions {
             let id = ext_pack_id(&pack.pack_id, &j.id);
             let mine: Vec<&(String, String, _)> =
@@ -1150,6 +1219,8 @@ mod tests {
                 registration_hint: None,
                 notes: Some("note".into()),
                 approximate: false,
+                pack_type: PackType::Tax,
+                withholding_sections: vec![],
                 account_roles: vec![
                     AccountRole {
                         role: "OUT".into(),
@@ -1400,6 +1471,76 @@ mod tests {
         })
     }
 
+    /// Zero to four sections with distinct names, any window, payee split and
+    /// thresholds.
+    fn arb_sections() -> impl Strategy<Value = Vec<Section>> {
+        use crate::tax::withholding::{
+            Base, Direction, Event, RateFor, Rounding, RoundingMode, SectionRate,
+        };
+        let one = (
+            0u32..=100,
+            any::<bool>(),
+            prop::option::of(0u32..1_000_000),
+            prop::option::of(0u32..1_000_000),
+            (prop::option::of(0i64..400), prop::option::of(0i64..400)),
+            any::<bool>(),
+        );
+        prop::collection::vec(one, 0..5).prop_map(|rows| {
+            let first = NaiveDate::from_ymd_opt(2025, 4, 1).unwrap();
+            rows.into_iter()
+                .enumerate()
+                .map(
+                    |(i, (percent, by_kind, single, year, (from, days), collect))| {
+                        let start = from.map(|d| first + Duration::days(d));
+                        let rate = |deductee_kind, rate: u32| SectionRate {
+                            deductee_kind,
+                            rate: rate.to_string(),
+                        };
+                        Section {
+                            section: format!("Sec-{i}"),
+                            name: format!("Section {i}"),
+                            direction: if collect {
+                                Direction::Collect
+                            } else {
+                                Direction::Deduct
+                            },
+                            events: if collect {
+                                vec![Event::Invoice]
+                            } else {
+                                vec![Event::Bill, Event::VendorPayment]
+                            },
+                            rates: if by_kind {
+                                vec![
+                                    rate(RateFor::Other, percent),
+                                    rate(RateFor::IndividualHuf, 1),
+                                ]
+                            } else {
+                                vec![rate(RateFor::Any, percent)]
+                            },
+                            no_pan_rate: "20".into(),
+                            threshold_single: single.map(|v| v.to_string()),
+                            threshold_aggregate: year.map(|v| v.to_string()),
+                            base: if collect {
+                                Base::DocumentTotal
+                            } else {
+                                Base::TaxableValue
+                            },
+                            rounding: Rounding {
+                                increment: "1".into(),
+                                mode: RoundingMode::HalfUp,
+                            },
+                            account_role: "OUT".into(),
+                            effective_from: start.map(fmt_date),
+                            effective_to: days
+                                .map(|d| fmt_date(start.unwrap_or(first) + Duration::days(d))),
+                            source_ref: "test".into(),
+                        }
+                    },
+                )
+                .collect()
+        })
+    }
+
     /// Composition rates: for each chosen category one to three windows that
     /// follow one another without overlapping, the first and last possibly
     /// open.
@@ -1459,15 +1600,27 @@ mod tests {
         /// `home_scheme`, and which carries reverse-charge rules, input-credit
         /// rules and composition rates, survives export to registry rows and
         /// assembly back unchanged, in rule order, with each composition
-        /// window. (Withholding sections, requirement 7.1, join this
-        /// property in slice 8.)
+        /// window. A withholding pack's sections survive the same way, with
+        /// their windows (requirement 7.1).
         #[test]
         fn property_1_pack_round_trip_with_depth_fields(
             mut pack in arb_pack(),
             rcm in arb_rcm_rules(),
             itc in arb_itc_rules(),
             rates in arb_composition_rates(),
+            sections in arb_sections(),
         ) {
+            let mut withholding = pack.clone();
+            withholding.pack_type = PackType::Withholding;
+            for j in &mut withholding.jurisdictions {
+                j.codes.clear();
+            }
+            withholding.withholding_sections = sections;
+            let manifest = bundled_manifest(&withholding, "XX").expect("export");
+            let parsed = parse_manifest(&manifest).expect("the registry accepts the sections");
+            let stored = StoredPack::from_manifest(&parsed).unwrap();
+            prop_assert_eq!(assemble(&stored).unwrap(), withholding);
+
             pack.rcm_rules = rcm;
             pack.itc_rules = itc;
             pack.composition_rates = rates;

@@ -25,6 +25,7 @@ pub mod scheme;
 pub mod service;
 pub mod store;
 pub mod types;
+pub mod withholding;
 
 pub use compute::{compute_tax, compute_tax_str, TaxComputeError};
 pub use pack::{

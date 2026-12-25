@@ -978,6 +978,7 @@ mod tests {
             is_active: true,
             display_name: None,
             registration_label: None,
+            pack_type: None,
             active_code_count: 0,
             enabled_at: "2026-11-19T00:00:00+00:00".to_string(),
             disabled_at: None,

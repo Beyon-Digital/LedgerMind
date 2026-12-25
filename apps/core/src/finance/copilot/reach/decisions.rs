@@ -373,6 +373,7 @@ pub static DECISIONS: &[Row] = &[
         decision: Decision::Exclude,
         reason: "upgrades a tax registration to a new pack; tax configuration is a person only",
     },
+    Row { op: "tax.withholding.party_profile.save", decision: Decision::Exclude, reason: "saves a payee kind, section and certificates; tax configuration is a person only" },
     Row { op: "temporal.snapshot.capture", decision: Decision::Planned, reason: "Writes a read-side artifact only (manifest row, receipt, audit), never a domain mutation, and close.period.reopen lat..." },
     Row { op: "treasury.assumptions.register", decision: Decision::Always, reason: "It has no ledger effect, but it feeds forecast figures, and the model could fabricate a source_label that nobody can ..." },
     Row { op: "treasury.assumptions.withdraw", decision: Decision::Always, reason: "Append-only, with no ledger effect, but it is policy:manage-gated like register and removes a planning input. It cann..." },

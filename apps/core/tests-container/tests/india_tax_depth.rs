@@ -49,24 +49,29 @@ macro_rules! container_case {
     };
 }
 
-container_case!(p5_classification_history_covers_both_writers, "taxdepth-p5");
+container_case!(p5_classification_history_covers_both_writers, "taxdepth-00");
 container_case!(
     classification_refuses_what_it_cannot_stand_behind,
-    "taxdepth-hsn-no"
+    "taxdepth-01"
 );
-container_case!(
-    unclassified_items_and_history_read_back,
-    "taxdepth-hsn-read"
-);
-container_case!(tax_that_is_not_a_credit_becomes_cost, "taxdepth-itc");
-container_case!(an_older_pack_decides_no_input_credit, "taxdepth-itc-old");
-container_case!(p20_gst_facts_are_frozen, "taxdepth-p20");
-container_case!(seller_details_and_unit_codes_are_checked, "taxdepth-seller");
-container_case!(p11_composition_holds_on_every_date, "taxdepth-p11");
-container_case!(a_scheme_change_and_an_issue_never_both_win, "taxdepth-race");
+container_case!(unclassified_items_and_history_read_back, "taxdepth-02");
+container_case!(tax_that_is_not_a_credit_becomes_cost, "taxdepth-03");
+container_case!(an_older_pack_decides_no_input_credit, "taxdepth-04");
+container_case!(p20_gst_facts_are_frozen, "taxdepth-05");
+container_case!(seller_details_and_unit_codes_are_checked, "taxdepth-06");
+container_case!(p11_composition_holds_on_every_date, "taxdepth-07");
+container_case!(a_scheme_change_and_an_issue_never_both_win, "taxdepth-08");
 container_case!(
     composition_needs_the_depth_pack_and_its_category,
-    "taxdepth-scheme-no"
+    "taxdepth-09"
+);
+container_case!(
+    p13_withholding_registrations_create_no_tax_codes,
+    "taxdepth-10"
+);
+container_case!(
+    a_party_withholding_profile_is_kept_by_revision,
+    "taxdepth-11"
 );
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

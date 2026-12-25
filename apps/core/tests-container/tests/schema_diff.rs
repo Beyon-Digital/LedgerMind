@@ -338,6 +338,7 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "party_email_preferences",
             "party_roles",
             "party_tax_identities",
+            "party_withholding_profiles",
             "payment_events",
             "payment_intent_events",
             "payment_intents",

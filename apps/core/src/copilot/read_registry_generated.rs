@@ -7160,6 +7160,7 @@ mod tax {
     use crate::tax::profile::{self, service, EntityKind, SaveTaxProfile};
     use crate::tax::registrations::{self, EnableRequest, ResolveRequest};
     use crate::tax::scheme;
+    use crate::tax::withholding;
     use crate::tax::{tax_report_tx, TaxReportFilters};
     use crate::AppState;
     use serde_json::{json, Map, Value};
@@ -7451,6 +7452,24 @@ mod tax {
     ) -> Result<impl Into<Value>, ApiErr> {
         reg_cmd::require_read(r.ctx)?;
         Ok(gst_details::units(tx, &r.ctx.entity_id()).await?)
+    }
+    // tax.withholding-sections
+    pub(super) async fn read_tax_withholding_sections<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let date = r.q_date_req("date")?.to_db_string();
+        Ok(withholding::party::sections(tx, &r.ctx.entity_id(), &date).await?)
+    }
+    // tax.withholding-party
+    pub(super) async fn read_tax_withholding_party<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let party_id = r.q_uuid_req("party_id")?;
+        Ok(withholding::party::profile(tx, &r.ctx.entity_id(), &party_id).await?)
     }
 }
 
@@ -11553,6 +11572,22 @@ pub static READS: &[ReadSpec] = &[
         params: &[],
     },
     ReadSpec {
+        name: "tax.withholding-party",
+        params: &[ReadParam {
+            name: "party_id",
+            kind: "uuid",
+            required: true,
+        }],
+    },
+    ReadSpec {
+        name: "tax.withholding-sections",
+        params: &[ReadParam {
+            name: "date",
+            kind: "date",
+            required: true,
+        }],
+    },
+    ReadSpec {
         name: "temporal.account_activity",
         params: &[ReadParam {
             name: "spec",
@@ -12902,6 +12937,8 @@ pub static TX_READS: &[&str] = &[
     "tax.resolve",
     "tax.unclassified-items",
     "tax.units",
+    "tax.withholding-party",
+    "tax.withholding-sections",
     "treasury.get_assumption",
     "treasury.get_forecast_run",
     "treasury.list_forecast_lines",
@@ -14448,6 +14485,14 @@ pub fn in_tx<'c>(
                 .map(into_value)
         }),
         "tax.units" => boxed(async move { tax::read_tax_units(r, tx).await.map(into_value) }),
+        "tax.withholding-party" => {
+            boxed(async move { tax::read_tax_withholding_party(r, tx).await.map(into_value) })
+        }
+        "tax.withholding-sections" => boxed(async move {
+            tax::read_tax_withholding_sections(r, tx)
+                .await
+                .map(into_value)
+        }),
         "treasury.get_assumption" => boxed(async move {
             treasury::read_treasury_get_assumption(r, tx)
                 .await

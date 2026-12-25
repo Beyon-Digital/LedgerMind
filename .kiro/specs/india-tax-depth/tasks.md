@@ -237,3 +237,14 @@ Nothing in this entry has been compiled or run: Rust runs on GitHub CI only. The
 - **Reads**: `tax/document-facts`, `tax/registration-details`, `tax/registration-scheme`, `tax/composition-liability`, `tax/units`.
 - **Tests**: unit tests in the three modules, Property 12 in `tax/scheme.rs`; Properties 11 and 20, the concurrent race and the refusals in `india_tax_depth_cases.rs`; Property 24 extended. The race uses `tokio::join!`, not the harness barriers, so it also runs outside the container suite.
 - **Open**: 6.5 and 7.5 (web).
+
+### 2026-12-25: slice 8, the withholding pack type, server part (8.1, 8.2, 8.4, 8.5 in part, 8.7), written, awaiting CI
+
+- **No rates are bundled (8.3 is open).** Neither this spec nor any existing pack states a TDS or TCS section, rate or threshold, and they are not to be made up. `tax::withholding::bundled_packs()` is empty, so no workspace sees a withholding pack yet. When the owner supplies a reviewed list, add it as `apps/core/src/tax/packs/in-tds.json` and name it in that function; the seed path, the enable path and the tests are ready. `apps/core/tests/fixtures/withholding-sample.json` shows the format with numbers that are plainly not law.
+- **Deviation from design section 8**: sections live on `PackDescriptor` (`pack_type`, `withholding_sections`) instead of a second descriptor type. The registry, pinning, seeding, enable and upgrade paths then serve both types unchanged, and a pack of one type that holds the other's data is refused. Sections are stored as `TAX_RATE` rows as the requirement says.
+- **Thresholds**: a document exactly at a threshold is withheld on ("below" is the test in requirement 8.2). A section with one threshold asks only that one. The owner's reviewer should confirm both against the Act, which speaks of amounts "exceeding" a figure.
+- **Certificates** apply only when the whole base fits what is left of the limit; a base is never split between two rates.
+- **PAN** is the party's own identity, else the one inside its GSTIN.
+- **Reads** `tax/withholding-sections`, `tax/withholding-party`. `tax/withholding-ytd` comes with slice 9, whose table it sums.
+- **Tests**: Property 14 in `tax/withholding/mod.rs`; Property 1 extended; Property 13 and the profile case in `india_tax_depth_cases.rs`; Property 24 extended.
+- **Open**: 8.3 (rates), 8.6 (web).

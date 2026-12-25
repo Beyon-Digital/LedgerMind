@@ -1089,6 +1089,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         "tax.registration.upgrade",
         p(&["entity:manage"], false, &["TAX_REGISTRATION"]),
     ),
+    (
+        "tax.withholding.party_profile.save",
+        p(&["party:write"], false, &["PARTY_WITHHOLDING_PROFILE"]),
+    ),
     ("temporal.account_activity", p(&["audit:read"], false, &[])),
     ("temporal.journal_lines", p(&["audit:read"], false, &[])),
     (

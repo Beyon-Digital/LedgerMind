@@ -143,6 +143,8 @@ db_case!(seller_details_and_unit_codes_are_checked);
 db_case!(p11_composition_holds_on_every_date);
 db_case!(a_scheme_change_and_an_issue_never_both_win);
 db_case!(composition_needs_the_depth_pack_and_its_category);
+db_case!(p13_withholding_registrations_create_no_tax_codes);
+db_case!(a_party_withholding_profile_is_kept_by_revision);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p24_tenant_isolation() {
