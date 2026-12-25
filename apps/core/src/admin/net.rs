@@ -264,6 +264,38 @@ pub struct Fetched {
     pub location: Option<String>,
 }
 
+/// A client that can reach only the validated addresses: no redirects, no
+/// proxy, and the whole-call budget.
+fn client(target: &Target) -> Result<reqwest::Client, NetError> {
+    let mut builder = reqwest::Client::builder()
+        .redirect(Policy::none())
+        .no_proxy()
+        .timeout(TOTAL_TIMEOUT)
+        .user_agent("ledgermind-core");
+    if !target.pinned.is_empty() {
+        builder = builder.resolve_to_addrs(&target.host, &target.pinned);
+    }
+    builder.build().map_err(|_| NetError::Transport)
+}
+
+/// `POST` a JSON body to the validated target, under the rules of [`get`]. Only
+/// the status comes back: the answer's body is not read.
+pub async fn post(
+    target: &Target,
+    headers: &[(&'static str, String)],
+    body: String,
+) -> Result<u16, NetError> {
+    let mut request = client(target)?
+        .post(target.url.clone())
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body);
+    for (name, value) in headers {
+        request = request.header(*name, value.as_str());
+    }
+    let response = request.send().await.map_err(map_reqwest_error)?;
+    Ok(response.status().as_u16())
+}
+
 /// `GET` the validated target with the given headers. The connection is
 /// pinned to the validated addresses, redirects are refused, and the body is
 /// capped while streaming. Header values (credentials) are never logged.
@@ -282,16 +314,7 @@ pub async fn get_page(
     target: &Target,
     headers: &[(&'static str, String)],
 ) -> Result<Fetched, NetError> {
-    let mut builder = reqwest::Client::builder()
-        .redirect(Policy::none())
-        .no_proxy()
-        .timeout(TOTAL_TIMEOUT)
-        .user_agent("ledgermind-core");
-    if !target.pinned.is_empty() {
-        builder = builder.resolve_to_addrs(&target.host, &target.pinned);
-    }
-    let client = builder.build().map_err(|_| NetError::Transport)?;
-
+    let client = client(target)?;
     let mut request = client.get(target.url.clone());
     for (name, value) in headers {
         request = request.header(*name, value.as_str());

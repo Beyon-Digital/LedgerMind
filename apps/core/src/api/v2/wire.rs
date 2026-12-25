@@ -32,6 +32,7 @@ use sea_orm::{ConnectionTrait, DatabaseTransaction};
 
 use crate::db::routing::{self, Target};
 use crate::db::DbRegistry;
+use crate::enterprise::api_keys;
 use crate::errors::{AuthError, PersistenceError};
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::authorization::{self, RequestSelection};
@@ -567,13 +568,95 @@ fn header_string(headers: &HeaderMap, name: &str, field: &str) -> Result<Option<
     }
 }
 
+fn selection(headers: &HeaderMap) -> Result<RequestSelection, ApiErr> {
+    Ok(RequestSelection {
+        entity_id: header_uuid(headers, "x-entity-id", "x-entity-id")?,
+        book_id: header_uuid(headers, "x-book-id", "x-book-id")?,
+        correlation_id: header_string(headers, "x-correlation-id", "x-correlation-id")?,
+        causation_id: header_string(headers, "x-causation-id", "x-causation-id")?,
+    })
+}
+
+/// The API key the request carries instead of a person's token.
+fn api_key(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(axum::http::header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")
+        .map(str::trim)
+        .filter(|token| token.starts_with(api_keys::PREFIX))
+}
+
+/// [`resolve`] for the routes that are open to API keys as well: commands and
+/// reads. A key works in its own workspace only.
+async fn resolve_caller(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(Arc<DbRegistry>, ResolvedExecutionContext), ApiErr> {
+    let Some(key) = api_key(headers) else {
+        return resolve(state, headers).await;
+    };
+    let registry = state
+        .registry
+        .clone()
+        .ok_or_else(|| ApiErr::dependency("registry_not_configured"))?;
+    let (key_id, tenant_id) = api_keys::authenticate(&registry, key)
+        .await
+        .map_err(|_| ApiErr::dependency("api_key_lookup"))?
+        .ok_or_else(|| {
+            ApiErr::new(
+                "UNAUTHENTICATED",
+                "api_key_invalid",
+                "use a key that is not revoked or expired",
+            )
+        })?;
+    let named = header_uuid(headers, crate::auth::TENANT_CONTEXT_HEADER, "x-tenant-id")?;
+    if named.is_some_and(|named| named != tenant_id) {
+        return Err(ApiErr::new(
+            "FORBIDDEN",
+            "api_key_other_workspace",
+            "leave out x-tenant-id or name the key's own workspace",
+        ));
+    }
+    let ctx = authorization::resolve_api_key(&registry, key_id, tenant_id, &selection(headers)?)
+        .await
+        .map_err(ApiErr::from)?;
+    Ok((registry, ctx))
+}
+
+/// [`resolve_caller`] for a read. A key reads only when it holds a capability
+/// that reads; it then sees what any member of the workspace can.
+async fn resolve_reader(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(Arc<DbRegistry>, ResolvedExecutionContext), ApiErr> {
+    let (registry, ctx) = resolve_caller(state, headers).await?;
+    if ctx.is_api_key() && !ctx.has_scope("ledger:read") {
+        return Err(ApiErr::new(
+            "FORBIDDEN",
+            "api_key_cannot_read",
+            "use a key with a reading capability",
+        ));
+    }
+    Ok((registry, ctx))
+}
+
 /// Authenticate (`tenant_context`) then resolve the canonical execution
 /// context (`resolve_rest`) — scope arrives ONLY through the server-side
-/// catalog; the request carries entity/book selection headers.
+/// catalog; the request carries entity/book selection headers. A person only:
+/// an API key is refused here, so a new route is closed to keys by default.
 pub async fn resolve(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<(Arc<DbRegistry>, ResolvedExecutionContext), ApiErr> {
+    if api_key(headers).is_some() {
+        return Err(ApiErr::new(
+            "FORBIDDEN",
+            "person_required",
+            "sign in as a person",
+        ));
+    }
     let registry = state
         .registry
         .clone()
@@ -581,12 +664,7 @@ pub async fn resolve(
     let tenant = crate::api::tenant_context(state, headers)
         .await
         .map_err(|e| ApiErr::from(e))?;
-    let selection = RequestSelection {
-        entity_id: header_uuid(headers, "x-entity-id", "x-entity-id")?,
-        book_id: header_uuid(headers, "x-book-id", "x-book-id")?,
-        correlation_id: header_string(headers, "x-correlation-id", "x-correlation-id")?,
-        causation_id: header_string(headers, "x-causation-id", "x-causation-id")?,
-    };
+    let selection = selection(headers)?;
     let ctx = authorization::resolve_rest(&registry, &tenant, &selection)
         .await
         .map_err(ApiErr::from)?;
@@ -666,7 +744,12 @@ where
     ) -> Pin<Box<dyn Future<Output = Result<Execution, ApiErr>> + Send + 'c>>,
 {
     let (key, payload) = envelope_body(&body)?;
-    let (registry, ctx) = resolve(&state, &headers).await?;
+    let (registry, ctx) = resolve_caller(&state, &headers).await?;
+    if ctx.is_api_key() {
+        if let Some(reason) = api_keys::refused(operation) {
+            return Err(ApiErr::new("FORBIDDEN", reason, "a person has to do this"));
+        }
+    }
     let cmd = Cmd {
         registry: &registry,
         ctx: &ctx,
@@ -804,7 +887,7 @@ where
     ) -> Pin<Box<dyn Future<Output = Result<T, ApiErr>> + Send + 'c>>,
     T: Into<Value>,
 {
-    let (registry, ctx) = resolve(&state, &headers).await?;
+    let (registry, ctx) = resolve_reader(&state, &headers).await?;
     let r = ReadCtx {
         registry: &registry,
         ctx: &ctx,
@@ -915,7 +998,7 @@ where
         + 'static,
     T: 'static + Send,
 {
-    let (registry, ctx) = resolve(&state, &headers).await?;
+    let (registry, ctx) = resolve_reader(&state, &headers).await?;
     prepare(&registry, &ctx).await?;
     let target: Target = authorization::open_routing_target(&registry, ctx.route())
         .await

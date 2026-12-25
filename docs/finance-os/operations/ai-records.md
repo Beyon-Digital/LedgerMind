@@ -36,7 +36,7 @@ that key re-seals these rows at start-up (see "Rotating `ADMIN_SECRETS_KEY`" in
 - **Losing `ADMIN_SECRETS_KEY` loses every record.** Back it up apart from the
   database; a database backup alone cannot open them.
 - Deleting one row of `ai_record_keys` makes that workspace's records unreadable
-  for good.
+  for good. The same key seals its webhook signing secrets.
 - A local installation makes its own key once, in `ai-records-key` in its data
   folder. A copy of the database without that file cannot be read.
 

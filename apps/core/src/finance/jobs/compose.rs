@@ -471,6 +471,90 @@ impl host::PerEntityLane for AiRecordsPurge {
     }
 }
 
+/// Whether the workspace has the tables a lane works on. Partly migrated
+/// schemas are served too, and a lane with nothing there has nothing to do.
+async fn has_table(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    table: &'static str,
+) -> Result<bool, JobsError> {
+    crate::enterprise::in_workspace(registry, ctx, move |tx| {
+        Box::pin(async move { Ok(documents_out::table_exists(tx, table).await?) })
+    })
+    .await
+    .map_err(|e| JobsError::dependency(format!("{table}:{e}")))
+}
+
+/// `workspace.exports`: one step of the export the owner asked for. Without a
+/// file store nothing can be prepared, and requests are refused by the API.
+struct WorkspaceExports(Option<Arc<crate::media::MediaBackend>>);
+
+impl host::PerEntityLane for WorkspaceExports {
+    fn name(&self) -> &'static str {
+        "workspace.exports"
+    }
+    fn drive<'a>(
+        &'a self,
+        registry: &'a DbRegistry,
+        ctx: &'a ResolvedExecutionContext,
+        _spec: &'a ClaimSpec,
+        _stop: &'a AtomicBool,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<host::LaneReport, JobsError>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let Some(media) = &self.0 else {
+                return Ok(host::LaneReport::default());
+            };
+            if !has_table(registry, ctx, "workspace_exports").await? {
+                return Ok(host::LaneReport::default());
+            }
+            let stepped = crate::enterprise::exports::step(registry, ctx, media)
+                .await
+                .map_err(|e| JobsError::dependency(format!("workspace_exports:{e}")))?;
+            Ok(host::LaneReport {
+                processed: usize::from(stepped),
+                completed: usize::from(stepped),
+                ..Default::default()
+            })
+        })
+    }
+}
+
+/// `webhooks.deliver`: send the events that are due.
+struct WebhookDeliveries;
+
+impl host::PerEntityLane for WebhookDeliveries {
+    fn name(&self) -> &'static str {
+        "webhooks.deliver"
+    }
+    fn drive<'a>(
+        &'a self,
+        registry: &'a DbRegistry,
+        ctx: &'a ResolvedExecutionContext,
+        _spec: &'a ClaimSpec,
+        _stop: &'a AtomicBool,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<host::LaneReport, JobsError>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            use crate::enterprise::webhooks::{deliver_due, PublicHttps};
+            if !has_table(registry, ctx, "webhook_deliveries").await? {
+                return Ok(host::LaneReport::default());
+            }
+            let (sent, received) = deliver_due(registry, ctx, &PublicHttps)
+                .await
+                .map_err(|e| JobsError::dependency(format!("webhooks:{e}")))?;
+            Ok(host::LaneReport {
+                processed: sent,
+                completed: received,
+                failed: sent - received,
+                ..Default::default()
+            })
+        })
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Composition
 // ---------------------------------------------------------------------------
@@ -637,10 +721,18 @@ pub fn standard_host_with_agent_runs(
     );
     let runner = Arc::new(RunnerEngine::new(
         registry.clone(),
-        media,
+        media.clone(),
         Fanout::default(),
     ));
-    compose_host(registry, cfg, disabled_connectors, jobs, runner, agent_runs)
+    compose_host(
+        registry,
+        cfg,
+        disabled_connectors,
+        jobs,
+        runner,
+        agent_runs,
+        media,
+    )
 }
 
 /// Local runtimes pin their media backend and model data directory; inherited
@@ -655,7 +747,7 @@ pub fn standard_host_with_media(
     let jobs = standard_jobs_with_media(registry.clone(), Some(media.clone()), data_dir);
     let runner = Arc::new(RunnerEngine::new(
         registry.clone(),
-        Some(media),
+        Some(media.clone()),
         Fanout::default(),
     ));
     compose_host(
@@ -665,6 +757,7 @@ pub fn standard_host_with_media(
         jobs,
         runner,
         AgentRunSettings::DEFAULT,
+        Some(media),
     )
 }
 
@@ -679,7 +772,16 @@ pub fn standard_host_with_runner(
     agent_runs: AgentRunSettings,
 ) -> host::WorkerHost {
     let jobs = standard_jobs(registry.clone());
-    compose_host(registry, cfg, disabled_connectors, jobs, runner, agent_runs)
+    let media = crate::media::MediaBackend::from_env().ok().map(Arc::new);
+    compose_host(
+        registry,
+        cfg,
+        disabled_connectors,
+        jobs,
+        runner,
+        agent_runs,
+        media,
+    )
 }
 
 fn compose_host(
@@ -689,6 +791,7 @@ fn compose_host(
     jobs: JobBook,
     runner: Arc<RunnerEngine>,
     agent_runs: AgentRunSettings,
+    media: Option<Arc<crate::media::MediaBackend>>,
 ) -> host::WorkerHost {
     let mut builder = host::WorkerHost::builder(registry.clone(), cfg)
         .jobs(jobs)
@@ -711,6 +814,8 @@ fn compose_host(
         .lane(Arc::new(MigrationBackfill))
         .lane(Arc::new(FirmClientSummaries))
         .lane(Arc::new(AiRecordsPurge))
+        .lane(Arc::new(WorkspaceExports(media)))
+        .lane(Arc::new(WebhookDeliveries))
         .lane(Arc::new(AgentRuns::new(registry, runner, &agent_runs)));
     for connector in disabled_connectors {
         builder = builder.disabled_connector(connector);
