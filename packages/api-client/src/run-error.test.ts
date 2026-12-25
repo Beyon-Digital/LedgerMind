@@ -12,6 +12,10 @@ describe("runErrorText", () => {
     expect(runErrorText({ code: "insufficient_credits", message })).toBe(
       message,
     );
+    const stopped = "AI has been turned off for your account.";
+    expect(runErrorText({ code: "ai_blocked", message: stopped })).toBe(
+      stopped,
+    );
   });
 
   it("never shows internal detail", () => {
