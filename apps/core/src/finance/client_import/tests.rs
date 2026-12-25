@@ -722,3 +722,34 @@ fn a_new_account_never_takes_a_number_in_use() {
         .iter()
         .any(|n| n.contains("number 1000 is another account here")));
 }
+
+/// Every row is read back from the workspace as it was read from the file.
+#[test]
+fn a_stored_row_comes_back_as_it_was() {
+    let rows = [
+        account("Sales", Kind::Revenue, None),
+        account("Sundry Debtors", Kind::Asset, Some(Side::Receivable)),
+        balance("Bank", Decimal::new(12_345_678, 4)),
+        Staged::Party(SourceParty {
+            name: "Binod & Co".into(),
+            vendor: true,
+            ..SourceParty::default()
+        }),
+        Staged::Item(SourceItem {
+            side: Side::Payable,
+            party: "Binod & Co".into(),
+            reference: "B-7".into(),
+            date: NaiveDate::from_ymd_opt(2026, 3, 31),
+            due: None,
+            amount: Decimal::new(-5, 1),
+            currency: Some("INR".into()),
+        }),
+    ];
+    for row in rows {
+        // As a `jsonb` column keeps it: a repeated name is stored once.
+        let text = serde_json::to_string(&row).unwrap();
+        let stored: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let back: Staged = serde_json::from_value(stored).unwrap();
+        assert_eq!(back, row);
+    }
+}

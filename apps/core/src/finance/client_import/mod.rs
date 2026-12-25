@@ -189,9 +189,10 @@ pub struct SourceItem {
     pub currency: Option<String>,
 }
 
-/// One row read from a file.
+/// One row read from a file. The tag must not be a name any of them has: an
+/// account has a `kind` of its own, and stored JSON keeps one of the two.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "UPPERCASE")]
+#[serde(tag = "row", rename_all = "UPPERCASE")]
 pub enum Staged {
     Account(SourceAccount),
     Balance(SourceBalance),
