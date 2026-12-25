@@ -99,8 +99,8 @@ proptest! {
     /// Validates: Requirements 2.3, 2.4, 4.1, 4.2
     #[test]
     fn property_2_and_3_mt940_amounts_are_exact_and_the_balance_report_is_right(
-        opening in -5_000_000_00i64..5_000_000_00,
-        lines in prop::collection::vec((1i64..9_000_000_00, 0usize..4), 0..12),
+        opening in -500_000_000i64..500_000_000,
+        lines in prop::collection::vec((1i64..900_000_000, 0usize..4), 0..12),
         drift in prop_oneof![3 => Just(0i64), 1 => -500i64..500],
     ) {
         const MARKS: [(&str, bool); 4] = [("C", true), ("D", false), ("RC", false), ("RD", true)];
@@ -140,7 +140,7 @@ proptest! {
     /// Validates: Requirements 3.3, 4.1
     #[test]
     fn property_4_a_batch_splits_only_when_it_sums(
-        parts in prop::collection::vec((1i64..1_000_000_00, prop::bool::weighted(0.95)), 2..8),
+        parts in prop::collection::vec((1i64..100_000_000, prop::bool::weighted(0.95)), 2..8),
         drift in prop_oneof![2 => Just(0i64), 1 => 1i64..500],
     ) {
         let total: i64 = parts.iter().map(|(c, _)| c).sum::<i64>() + drift;
