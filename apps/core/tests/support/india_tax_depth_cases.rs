@@ -42,7 +42,6 @@ use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, Transact
 use serde_json::{json, Value as Json};
 use uuid::Uuid;
 
-#[allow(dead_code)]
 #[path = "tax_determination_cases.rs"]
 mod base;
 
