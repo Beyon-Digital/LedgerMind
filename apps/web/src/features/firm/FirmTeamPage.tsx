@@ -47,6 +47,7 @@ import { useOpener } from "../../lib/opener";
 import { workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
 import { EXPIRY_OPTIONS, firmErrorMessage, firmKeys, memberLinkUrl, useFirmContext } from "./api";
+import { OpenLinks } from "./OpenLinks";
 import { OneTimeLink, memberName } from "./parts";
 
 const TITLE = "Team";
@@ -54,6 +55,7 @@ const PAGE = "mx-auto flex w-full max-w-app flex-col gap-4";
 const ROLE_OPTIONS = FIRM_ROLES.map((value) => ({ value, label: firmRoleLabel(value) }));
 
 function InviteForm({ firm }: { firm: Firm }): React.JSX.Element {
+  const queryClient = useQueryClient();
   const [name, setName] = useState("");
   const [role, setRole] = useState<FirmRole>("STAFF");
   const [ttl, setTtl] = useState("72");
@@ -67,7 +69,10 @@ function InviteForm({ firm }: { firm: Firm }): React.JSX.Element {
         note: name.trim(),
         ttl_hours: Number(ttl),
       }),
-    onSuccess: ({ token }) => setUrl(memberLinkUrl(token)),
+    onSuccess: ({ token }) => {
+      setUrl(memberLinkUrl(token));
+      void queryClient.invalidateQueries({ queryKey: firmKeys.links(firm.id) });
+    },
   });
   if (url) return <OneTimeLink label="Invite link" url={url} />;
   return (
@@ -271,6 +276,8 @@ function Team({ firm }: { firm: Firm }): React.JSX.Element {
           </TableBody>
         </Table>
       )}
+
+      <OpenLinks firm={firm} kind="MEMBER" />
 
       <Dialog open={inviting} onOpenChange={setInviting}>
         <DialogContent title="Invite someone" onCloseAutoFocus={opener.restore}>

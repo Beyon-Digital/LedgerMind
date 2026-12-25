@@ -3,22 +3,29 @@
 //! the full return path (query included), so the token survives sign-in. The
 //! token is single use: it is sent exactly once per attempt, and a retry is
 //! offered only when the server could not have spent it (a network or server
-//! failure, never a 403 or 404).
+//! failure, never a refusal).
 
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { ApiError, firmApi, type FirmMembership } from "@finops/api-client";
+import { firmApi, type FirmMembership } from "@finops/api-client";
 import { PageHeader } from "@finops/ui";
 import { Button, EmptyState, InlineError, toast } from "@finops/ui/primitives";
 
 import { workspaceKeys } from "../../lib/query";
 import { navigate, replace } from "../../lib/router";
-import { DEAD_LINK, GENERIC_ERROR, chooseFirm, firmKeys } from "./api";
+import {
+  DEAD_LINK,
+  GENERIC_ERROR,
+  chooseFirm,
+  firmKeys,
+  linkFailure,
+  type LinkFailure,
+} from "./api";
 
 const TITLE = "Join a firm";
 const PAGE = "mx-auto flex w-full max-w-md flex-col gap-4 py-6";
 
-type State = { kind: "missing" } | { kind: "loading" } | { kind: "failed"; status: number | null };
+type State = { kind: "missing" } | { kind: "loading" } | { kind: "failed"; why: LinkFailure };
 
 /** One in-flight accept per token, so StrictMode's double effect (or a quick
  * remount) can never submit a single-use token twice. Dropped once it settles. */
@@ -67,7 +74,7 @@ export function FirmJoinPage(): React.JSX.Element {
       })
       .catch((error: unknown) => {
         if (isLive()) {
-          setState({ kind: "failed", status: error instanceof ApiError ? error.status : null });
+          setState({ kind: "failed", why: linkFailure(error) });
         }
       });
   };
@@ -96,7 +103,20 @@ export function FirmJoinPage(): React.JSX.Element {
           message="This link is incomplete. Ask a partner for a new one."
           action={<GoHome />}
         />
-      ) : state.status === 403 || state.status === 404 ? (
+      ) : state.why === "wrong_kind" ? (
+        <EmptyState
+          icon="link"
+          message="This link attaches a firm to a workspace."
+          action={
+            <Button
+              variant="primary"
+              onClick={() => replace(`/app/firm/attach?token=${encodeURIComponent(token ?? "")}`)}
+            >
+              Attach the firm
+            </Button>
+          }
+        />
+      ) : state.why !== null ? (
         <>
           <InlineError message={DEAD_LINK} />
           <GoHome />

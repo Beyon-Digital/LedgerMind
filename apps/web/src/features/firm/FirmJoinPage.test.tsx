@@ -64,6 +64,15 @@ describe("FirmJoinPage", () => {
     expect(screen.getByRole("button", { name: "Go to Home" })).toBeVisible();
   });
 
+  it("takes a client link opened here to the page that attaches, with its token", async () => {
+    const user = userEvent.setup();
+    world.failures[`POST ${ACCEPT}`] = { status: 403, code: "FIRM_LINK_WRONG_KIND" };
+    mount(<FirmJoinPage />, PATH);
+    expect(await screen.findByText("This link attaches a firm to a workspace.")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Attach the firm" }));
+    expect(window.location.pathname + window.location.search).toBe("/app/firm/attach?token=lmf_m1");
+  });
+
   it("offers a retry after a failure that cannot have spent the link", async () => {
     const user = userEvent.setup();
     world.failures[`POST ${ACCEPT}`] = { status: 500 };

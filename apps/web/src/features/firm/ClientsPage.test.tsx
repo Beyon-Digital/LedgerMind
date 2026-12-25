@@ -11,6 +11,7 @@ import { ClientsPage } from "./ClientsPage";
 import {
   client,
   emptyWorld,
+  link,
   member,
   mount,
   onPhone,
@@ -82,6 +83,43 @@ afterEach(() => {
   clearWorkspace();
   resetClientEnvironment();
   vi.restoreAllMocks();
+});
+
+describe("ClientsPage: what a client's summary says", () => {
+  it("shows a total for each currency, never one for all", async () => {
+    withClients();
+    const [acme] = world.clients.f1!;
+    acme!.summary = summary({
+      receivables_overdue_count: 3,
+      receivables_overdue_total: "120000.5000",
+      close_state: "CLOSED_TO:2026-11-30",
+      by_currency: [
+        {
+          currency: "INR",
+          receivables_overdue_count: 2,
+          receivables_overdue_total: "120000.5000",
+          payables_overdue_count: 0,
+          payables_overdue_total: "0.0000",
+        },
+        {
+          currency: "USD",
+          receivables_overdue_count: 1,
+          receivables_overdue_total: "950.0000",
+          payables_overdue_count: 0,
+          payables_overdue_total: "0.0000",
+        },
+      ],
+    });
+    mount(<ClientsPage />);
+    await screen.findByRole("button", { name: "Acme Traders" });
+    const row = within(rowOf("Acme Traders"));
+    expect(row.getByText(formatAmount("120000.5000", "INR"))).toBeVisible();
+    expect(row.getByText(formatAmount("950.0000", "USD"))).toBeVisible();
+    expect(row.getByText("3 invoices")).toBeVisible();
+    // Nothing payable is overdue in either currency.
+    expect(row.queryByText(/bill/)).toBeNull();
+    expect(row.getByText("Closed to Nov 30, 2026")).toBeVisible();
+  });
 });
 
 describe("ClientsPage: someone in no firm", () => {
@@ -395,6 +433,24 @@ describe("ClientsPage: adding a client", () => {
     await user.click(screen.getByRole("button", { name: "Add client" }));
     expect(screen.queryByLabelText("Client link")).toBeNull();
     expect(JSON.stringify(localStorage)).not.toContain("lmf_client_once");
+  });
+
+  it("lists the client links still open beside the form, a new one included", async () => {
+    const user = userEvent.setup();
+    world.links.f1 = [link({ id: "l9", kind: "CLIENT", note: "Birch Foods" })];
+    mount(<ClientsPage />);
+    await user.click(await screen.findByRole("button", { name: "Add client" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Add client" }));
+    expect(await dialog.findByText("Birch Foods")).toBeVisible();
+    await user.type(dialog.getByLabelText("Client"), "Cedar Labs");
+    await user.click(dialog.getByRole("button", { name: "Create link" }));
+    expect(await dialog.findByText("Cedar Labs")).toBeVisible();
+    await user.click(dialog.getByRole("button", { name: "Withdraw Birch Foods" }));
+    await waitFor(() => expect(dialog.queryByText("Birch Foods")).toBeNull());
+    expect(writes(world).map(({ method, body }) => [method, body])).toEqual([
+      ["POST", { kind: "CLIENT", ttl_hours: 72, note: "Cedar Labs" }],
+      ["DELETE", null],
+    ]);
   });
 
   it("attaches a workspace the caller owns, offering only those", async () => {

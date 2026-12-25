@@ -8,7 +8,7 @@
 
 import { useSyncExternalStore } from "react";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
-import { ApiError, firmApi, type Firm } from "@finops/api-client";
+import { ApiError, FIRM_REFUSALS, firmApi, type Firm } from "@finops/api-client";
 
 import { onWorkspaceChange } from "../../lib/active-workspace";
 import { stale, workspaceKeys } from "../../lib/query";
@@ -22,6 +22,8 @@ export const firmKeys = {
   assignments: (firm: string, tenant: string) =>
     [...firmKeys.clients(firm), tenant, "assignments"] as const,
   members: (firm: string) => [...firmKeys.firm(firm), "members"] as const,
+  links: (firm: string) => [...firmKeys.firm(firm), "links"] as const,
+  inbox: (firm: string) => [...firmKeys.firm(firm), "inbox"] as const,
   ofWorkspace: (tenant: string) => [...workspaceKeys.tenant(tenant), "firms"] as const,
 };
 
@@ -126,6 +128,30 @@ export const GENERIC_ERROR = "Something went wrong. Try again.";
 export const DEAD_LINK =
   "This link has already been used, has expired or was withdrawn. Ask for a new one.";
 
+/** Which thing went wrong with a link. */
+export type LinkFailure = "dead" | "wrong_kind" | "not_owner" | null;
+
+/** The reason the server gave, when it gave one. */
+export function namedLinkFailure(error: unknown): LinkFailure {
+  if (!(error instanceof ApiError)) return null;
+  switch (error.code) {
+    case FIRM_REFUSALS.linkNotUsable:
+      return "dead";
+    case FIRM_REFUSALS.linkWrongKind:
+      return "wrong_kind";
+    case FIRM_REFUSALS.notWorkspaceOwner:
+      return "not_owner";
+    default:
+      return null;
+  }
+}
+
+/** Why opening a link failed. A refusal with no reason still means the link
+ * opens nothing; anything else may be tried again. */
+export function linkFailure(error: unknown): LinkFailure {
+  return namedLinkFailure(error) ?? (isForbidden(error) || isNotFound(error) ? "dead" : null);
+}
+
 /** What a firm call was doing when it was refused: the same status means a
  * different thing on each. */
 export type FirmAction =
@@ -151,7 +177,7 @@ export function firmErrorMessage(error: unknown, action: FirmAction): string {
     }
     if (/already attached/i.test(reason)) return "This firm is already attached to that workspace.";
     if (/too many open links/i.test(reason)) {
-      return "This firm has too many unused links. Wait for one to expire.";
+      return "This firm has too many open links. Withdraw one first.";
     }
     if (/not ready/i.test(reason)) return "That workspace is not ready yet.";
     return sentence(reason);
@@ -166,8 +192,9 @@ export function firmErrorMessage(error: unknown, action: FirmAction): string {
       case "end":
         return "Only the workspace owner can do that.";
       case "member":
-      case "link":
         return "Only a partner can do that.";
+      case "link":
+        return "Only a partner or manager can do that.";
       default:
         return "You can’t do that in this firm.";
     }

@@ -205,6 +205,9 @@ const ClientsPage = lazyPage(() =>
 const FirmAttachPage = lazyPage(() =>
   import("../features/firm/FirmAttachPage").then((m) => m.FirmAttachPage),
 );
+const FirmInboxPage = lazyPage(() =>
+  import("../features/firm/FirmInboxPage").then((m) => m.FirmInboxPage),
+);
 const FirmJoinPage = lazyPage(() =>
   import("../features/firm/FirmJoinPage").then((m) => m.FirmJoinPage),
 );
@@ -376,6 +379,8 @@ function OpenPage({ path }: { path: string }): React.JSX.Element {
       return <JoinPage />;
     case "/app/firm":
       return <ClientsPage />;
+    case "/app/firm/inbox":
+      return <FirmInboxPage />;
     case "/app/firm/team":
       return <FirmTeamPage />;
     case "/app/firm/attach":
