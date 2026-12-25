@@ -556,7 +556,7 @@ fn at(run: &Value) -> Value {
     json!({"run_id": run["run_id"], "expected_version": run["row_version"]})
 }
 
-fn line_for<'a>(run: &'a Value, intent: Uuid) -> &'a Value {
+fn line_for(run: &Value, intent: Uuid) -> &Value {
     run["lines"]
         .as_array()
         .unwrap()

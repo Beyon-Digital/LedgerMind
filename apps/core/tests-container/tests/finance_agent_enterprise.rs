@@ -40,6 +40,9 @@ mod errors {
 mod render {
     pub use core_lib::render::*;
 }
+mod ai_records {
+    pub use core_lib::ai_records::*;
+}
 mod copilot {
     pub use core_lib::copilot::*;
 }

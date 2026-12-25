@@ -175,7 +175,7 @@ fn matches_one(mut pattern: &str, value: &[u8]) -> bool {
     let mut at = 0;
     while !pattern.is_empty() {
         let end = pattern.find(']').expect("a character class");
-        let class = pattern[1..end].as_bytes();
+        let class = &pattern.as_bytes()[1..end];
         pattern = &pattern[end + 1..];
         let (mut min, mut max) = (1, 1);
         if let Some(rest) = pattern.strip_prefix('{') {
