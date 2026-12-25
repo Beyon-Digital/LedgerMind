@@ -11,6 +11,10 @@ use super::OcrError;
 const MAX_TEXT: usize = super::MAX_TEXT_BYTES;
 const MAX_XML_PART: u64 = 8 * 1024 * 1024;
 const MAX_EXPANDED: u64 = 32 * 1024 * 1024;
+/// Most cells [`first_sheet`] makes room for, empty ones included.
+const MAX_GRID_CELLS: usize = 1_000_000;
+/// Most text it holds: many cells can point at one long shared string.
+const MAX_GRID_TEXT: usize = 16 * 1024 * 1024;
 
 fn unsupported(message: &str) -> OcrError {
     OcrError::Unsupported(message.into())
@@ -268,6 +272,7 @@ pub(super) fn first_sheet(bytes: &[u8]) -> Result<Vec<Vec<String>>, OcrError> {
     let mut count = 0;
     for (_, xml) in sheets {
         let mut grid: Vec<Vec<String>> = Vec::new();
+        let (mut room, mut text) = (0usize, 0usize);
         sheet_cells(&xml, &shared, &mut count, |address, formula, value| {
             if value.is_empty() {
                 return match formula {
@@ -279,6 +284,13 @@ pub(super) fn first_sheet(bytes: &[u8]) -> Result<Vec<Vec<String>>, OcrError> {
             }
             let (row, column) = position(address).ok_or_else(xml_error)?;
             if row >= 100_000 || column >= 1_000 {
+                return Err(unsupported("This sheet is too large. Split it."));
+            }
+            // Counted before anything is allocated for it.
+            let wide = grid.get(row).map_or(0, Vec::len);
+            room += (row + 1).saturating_sub(grid.len()) + (column + 1).saturating_sub(wide);
+            text += value.len();
+            if room > MAX_GRID_CELLS || text > MAX_GRID_TEXT {
                 return Err(unsupported("This sheet is too large. Split it."));
             }
             if grid.len() <= row {
@@ -625,6 +637,27 @@ mod tests {
             super::super::extract_document_bytes(None, "application/zip", &bytes).unwrap();
         assert_eq!(generic.text, document.text);
         assert_eq!(generic.engine, document.engine);
+    }
+    #[test]
+    fn a_sheet_is_refused_before_it_takes_more_room_than_it_may() {
+        let sheet =
+            |cells: String| format!("<worksheet><sheetData>{cells}</sheetData></worksheet>");
+        let target = "worksheets/sheet1.xml";
+        // Few cells, far to the right: the room they need is what counts.
+        let far: String = (1..=2_000)
+            .map(|row| format!("<c r=\"ALK{row}\"><v>1</v></c>"))
+            .collect();
+        assert!(first_sheet(&workbook(&sheet(far), "<sst/>", target)).is_err());
+        // Many cells that share one long text.
+        let shared = format!("<sst><si><t>{}</t></si></sst>", "x".repeat(1024 * 1024));
+        let same: String = (1..=20)
+            .map(|row| format!("<c r=\"A{row}\" t=\"s\"><v>0</v></c>"))
+            .collect();
+        assert!(first_sheet(&workbook(&sheet(same), &shared, target)).is_err());
+        // An ordinary sheet with a gap keeps its shape.
+        let plain = "<c r=\"A1\"><v>1</v></c><c r=\"C3\"><v>2</v></c>".to_string();
+        let grid = first_sheet(&workbook(&sheet(plain), "<sst/>", target)).unwrap();
+        assert_eq!(grid, vec![vec!["1"], vec![], vec!["", "", "2"]]);
     }
     #[test]
     fn workbook_rejects_traversal_entities_and_bad_shared_indices() {
