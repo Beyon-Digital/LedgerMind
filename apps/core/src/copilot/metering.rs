@@ -3,7 +3,10 @@
 //! Every model call the platform makes on a person's behalf is priced in
 //! **credits** (an exact decimal, `NUMERIC(20,6)`; never a float) and recorded
 //! in the append-only `global_catalog.ai_credit_ledger`. One balance per user
-//! account lives in `global_catalog.ai_credit_accounts`. Credits are not money:
+//! account lives in `global_catalog.ai_credit_accounts`, and one per accounting
+//! firm that has a pool in `global_catalog.firm_credit_pools`: a firm's person
+//! working in one of its client workspaces draws on the pool, everybody else on
+//! their own account ([`payer_for`]). Credits are not money:
 //! they are rendered with [`format_credits`] (six fractional digits), not
 //! `render::format_money`.
 //!
@@ -600,7 +603,8 @@ const ENTRY_COLUMNS: &str = "entry_id::text AS entry_id, created_at, entry_kind,
      provider_id, model_id, prompt_tokens, completion_tokens, priced, memo, created_by, \
      rate_input::text AS rate_input, rate_output::text AS rate_output, \
      multiplier::text AS multiplier, rate_cached_input::text AS rate_cached_input, \
-     cached_prompt_tokens, price_id::text AS price_id";
+     cached_prompt_tokens, price_id::text AS price_id, user_id::text AS user_id, \
+     tenant_id::text AS tenant_id, pool_firm_id::text AS pool_firm_id";
 
 /// One ledger row as the API shows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -630,6 +634,12 @@ pub struct LedgerEntry {
     pub cached_prompt_tokens: i64,
     /// The `ai_model_prices` row used; `None` means the provider's rates.
     pub price_id: Option<Uuid>,
+    /// The person who made the call; `None` on an operator's pool adjustment
+    /// and an unattributed call.
+    pub user_id: Option<Uuid>,
+    pub tenant_id: Option<Uuid>,
+    /// The firm whose pool paid; `None` is the person's own account.
+    pub pool_firm_id: Option<Uuid>,
 }
 
 impl LedgerEntry {
@@ -658,6 +668,9 @@ impl LedgerEntry {
             rate_cached_input: col_opt_decimal(row, "rate_cached_input")?,
             cached_prompt_tokens: col(row, "cached_prompt_tokens")?,
             price_id: col_opt_uuid(row, "price_id")?,
+            user_id: col_opt_uuid(row, "user_id")?.filter(|id| !id.is_nil()),
+            tenant_id: col_opt_uuid(row, "tenant_id")?,
+            pool_firm_id: col_opt_uuid(row, "pool_firm_id")?,
         })
     }
 
@@ -684,6 +697,7 @@ impl LedgerEntry {
 
 struct NewEntry<'a> {
     user_id: Uuid,
+    pool_firm_id: Option<Uuid>,
     tenant_id: Option<Uuid>,
     kind: &'a str,
     amount: Decimal,
@@ -738,11 +752,11 @@ async fn insert_entry<C: ConnectionTrait>(
                  (entry_id, user_id, tenant_id, entry_kind, amount, balance_after, run_id, \
                   conversation_id, purpose, provider_id, model_id, prompt_tokens, \
                   completion_tokens, rate_input, rate_output, multiplier, priced, memo, \
-                  created_by, rate_cached_input, cached_prompt_tokens, price_id) \
+                  created_by, rate_cached_input, cached_prompt_tokens, price_id, pool_firm_id) \
                  VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::numeric, $6::numeric, $7::uuid, \
                          $8::uuid, $9, $10, $11, $12::bigint, $13::bigint, $14::numeric, \
                          $15::numeric, $16::numeric, $17, $18, $19, $20::numeric, \
-                         $21::bigint, $22::uuid) \
+                         $21::bigint, $22::uuid, $23::uuid) \
                  ON CONFLICT DO NOTHING \
                  RETURNING {ENTRY_COLUMNS}"
             ),
@@ -769,18 +783,47 @@ async fn insert_entry<C: ConnectionTrait>(
                 opt_text_value(rate_cached),
                 Value::from(entry.cached_prompt_tokens),
                 opt_text_value(price_id),
+                opt_text_value(entry.pool_firm_id.map(|id| id.to_string())),
             ],
         ))
         .await?;
     row.map(|r| LedgerEntry::from_row(&r)).transpose()
 }
 
-async fn lock_balance(tx: &DatabaseTransaction, user_id: Uuid) -> Result<Decimal, MeteringError> {
+/// Which balance a charge moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Payer {
+    /// The person's own account.
+    Person(Uuid),
+    /// A firm's shared pool.
+    Firm(Uuid),
+}
+
+impl Payer {
+    /// (table, key column, id) of the balance row. Constants, never input.
+    fn row(self) -> (&'static str, &'static str, Uuid) {
+        match self {
+            Payer::Person(id) => ("global_catalog.ai_credit_accounts", "user_id", id),
+            Payer::Firm(id) => ("global_catalog.firm_credit_pools", "firm_id", id),
+        }
+    }
+
+    fn firm(self) -> Option<Uuid> {
+        match self {
+            Payer::Person(_) => None,
+            Payer::Firm(id) => Some(id),
+        }
+    }
+}
+
+async fn lock_balance(tx: &DatabaseTransaction, payer: Payer) -> Result<Decimal, MeteringError> {
+    let (table, key, id) = payer.row();
     let row = tx
         .query_one(stmt(
-            "SELECT balance::text AS balance FROM global_catalog.ai_credit_accounts \
-             WHERE user_id = $1::uuid FOR UPDATE",
-            vec![text_value(user_id.to_string())],
+            format!(
+                "SELECT balance::text AS balance FROM {table} WHERE {key} = $1::uuid FOR UPDATE"
+            ),
+            vec![text_value(id.to_string())],
         ))
         .await?
         .ok_or_else(|| MeteringError::Internal("the credit account does not exist".to_string()))?;
@@ -789,19 +832,125 @@ async fn lock_balance(tx: &DatabaseTransaction, user_id: Uuid) -> Result<Decimal
 
 async fn write_balance(
     tx: &DatabaseTransaction,
-    user_id: Uuid,
+    payer: Payer,
     balance: &Decimal,
 ) -> Result<(), MeteringError> {
+    let (table, key, id) = payer.row();
     tx.execute(stmt(
-        "UPDATE global_catalog.ai_credit_accounts \
-         SET balance = $2::numeric, updated_at = NOW() WHERE user_id = $1::uuid",
+        format!(
+            "UPDATE {table} SET balance = $2::numeric, updated_at = NOW() WHERE {key} = $1::uuid"
+        ),
         vec![
-            text_value(user_id.to_string()),
+            text_value(id.to_string()),
             text_value(decimal_text(balance)),
         ],
     ))
     .await?;
     Ok(())
+}
+
+/// Who pays for a call `user_id` makes in `tenant_id`: the firm's pool when
+/// their membership there comes from a firm that is active, still attached to
+/// the workspace and has a pool; otherwise the person.
+pub async fn payer_for(
+    registry: &DbRegistry,
+    user_id: Uuid,
+    tenant_id: Option<Uuid>,
+) -> Result<Payer, MeteringError> {
+    let Some(tenant_id) = tenant_id else {
+        return Ok(Payer::Person(user_id));
+    };
+    let row = registry
+        .catalog
+        .query_one(stmt(
+            "SELECT p.firm_id::text AS firm_id \
+             FROM global_catalog.tenant_assignments ta \
+             JOIN global_catalog.firms f ON f.id = ta.firm_id AND f.status = 'ACTIVE' \
+             JOIN global_catalog.firm_clients c ON c.firm_id = f.id \
+              AND c.tenant_id = ta.tenant_id AND c.status = 'ACTIVE' \
+             JOIN global_catalog.firm_credit_pools p ON p.firm_id = f.id \
+             WHERE ta.user_id = $1::uuid AND ta.tenant_id = $2::uuid LIMIT 1",
+            vec![
+                text_value(user_id.to_string()),
+                text_value(tenant_id.to_string()),
+            ],
+        ))
+        .await?;
+    let firm = match row {
+        Some(row) => col_opt_uuid(&row, "firm_id")?,
+        None => None,
+    };
+    Ok(firm.map_or(Payer::Person(user_id), Payer::Firm))
+}
+
+/// The first instant of the calendar month `at` falls in (UTC).
+pub fn month_start(at: DateTime<Utc>) -> DateTime<Utc> {
+    use chrono::Datelike;
+    at.date_naive()
+        .with_day(1)
+        .and_then(|day| day.and_hms_opt(0, 0, 0))
+        .map_or(at, |start| start.and_utc())
+}
+
+/// A firm's pool as a check needs it.
+struct PoolState {
+    balance: Decimal,
+    monthly_limit: Option<Decimal>,
+    used_this_month: Decimal,
+}
+
+async fn pool_state(registry: &DbRegistry, firm: Uuid) -> Result<PoolState, MeteringError> {
+    let row = registry
+        .catalog
+        .query_one(stmt(
+            format!(
+                "SELECT p.balance::text AS balance, p.monthly_limit::text AS monthly_limit, \
+                 {POOL_USED} AS used \
+                 FROM global_catalog.firm_credit_pools p WHERE p.firm_id = $1::uuid"
+            ),
+            vec![
+                text_value(firm.to_string()),
+                text_value(ts_param(month_start(Utc::now()))),
+            ],
+        ))
+        .await?
+        .ok_or_else(|| MeteringError::Internal("the firm has no pool".to_string()))?;
+    Ok(PoolState {
+        balance: col_decimal(&row, "balance")?,
+        monthly_limit: col_opt_decimal(&row, "monthly_limit")?,
+        used_this_month: col_decimal(&row, "used")?,
+    })
+}
+
+/// Credits charged to pool `p` since `$2` (a month's start), as text. Charges
+/// only: an operator's adjustment names no run.
+pub(crate) const POOL_USED: &str = "(SELECT COALESCE(SUM(-l.amount), 0)::text \
+     FROM global_catalog.ai_credit_ledger l \
+     WHERE l.pool_firm_id = p.firm_id AND l.run_id IS NOT NULL \
+       AND l.entry_kind IN ('DEBIT', 'ADJUST') AND l.created_at >= $2::timestamptz)";
+
+/// Whether a call that a pool pays for must be refused: as a personal account
+/// with the same balance would be, or when the month's limit is used up.
+pub fn pool_blocked(
+    enforce: bool,
+    priced: bool,
+    balance: Decimal,
+    reserve: Decimal,
+    monthly_limit: Option<Decimal>,
+    used_this_month: Decimal,
+) -> bool {
+    is_blocked(enforce, priced, balance, reserve)
+        || (enforce && priced && monthly_limit.is_some_and(|limit| used_this_month >= limit))
+}
+
+/// A pool's newest ledger rows, as [`ledger`] gives a person's.
+pub async fn pool_ledger(
+    registry: &DbRegistry,
+    firm: Uuid,
+    limit: i64,
+    before: Option<(DateTime<Utc>, Uuid)>,
+) -> Result<(Vec<LedgerEntry>, Option<String>), MeteringError> {
+    ledger_page(registry, "pool_firm_id = $1::uuid", firm, limit, before).await
 }
 
 // ---------------------------------------------------------------------------
@@ -843,6 +992,7 @@ pub async fn ensure_account(registry: &DbRegistry, user_id: Uuid) -> Result<(), 
             &tx,
             &NewEntry {
                 user_id,
+                pool_firm_id: None,
                 tenant_id: None,
                 kind: KIND_SIGNUP,
                 amount: grant,
@@ -891,8 +1041,26 @@ pub async fn ledger(
     limit: i64,
     before: Option<(DateTime<Utc>, Uuid)>,
 ) -> Result<(Vec<LedgerEntry>, Option<String>), MeteringError> {
+    // What a pool paid for is the firm's ledger, not the person's.
+    ledger_page(
+        registry,
+        "user_id = $1::uuid AND pool_firm_id IS NULL",
+        user_id,
+        limit,
+        before,
+    )
+    .await
+}
+
+async fn ledger_page(
+    registry: &DbRegistry,
+    whose: &'static str,
+    id: Uuid,
+    limit: i64,
+    before: Option<(DateTime<Utc>, Uuid)>,
+) -> Result<(Vec<LedgerEntry>, Option<String>), MeteringError> {
     let limit = limit.clamp(1, MAX_LEDGER_LIMIT);
-    let mut values = vec![text_value(user_id.to_string())];
+    let mut values = vec![text_value(id.to_string())];
     let mut keyset = String::new();
     if let Some((at, id)) = before {
         values.push(text_value(ts_param(at)));
@@ -904,7 +1072,7 @@ pub async fn ledger(
         .query_all(stmt(
             format!(
                 "SELECT {ENTRY_COLUMNS} FROM global_catalog.ai_credit_ledger \
-                 WHERE user_id = $1::uuid{keyset} \
+                 WHERE {whose}{keyset} \
                  ORDER BY created_at DESC, entry_id DESC LIMIT {}",
                 limit + 1
             ),
@@ -1083,11 +1251,14 @@ pub fn effective_attribution() -> (Option<String>, Option<String>) {
 // Preflight
 // ---------------------------------------------------------------------------
 
-async fn priced_balance(
+/// The balance that refuses the call, or `None` when it may go ahead.
+async fn blocking_balance(
     registry: &DbRegistry,
     user_id: Uuid,
+    tenant_id: Option<Uuid>,
     provider: Option<&str>,
     model: Option<&str>,
+    reserve: Decimal,
 ) -> Result<Option<Decimal>, MeteringError> {
     let tariff = match provider {
         Some(code) => tariff_for(registry, code, model, Utc::now()).await?,
@@ -1096,7 +1267,24 @@ async fn priced_balance(
     if !tariff.priced() {
         return Ok(None);
     }
-    Ok(Some(balance(registry, user_id).await?))
+    match payer_for(registry, user_id, tenant_id).await? {
+        Payer::Person(user_id) => {
+            let current = balance(registry, user_id).await?;
+            Ok(is_blocked(true, true, current, reserve).then_some(current))
+        }
+        Payer::Firm(firm) => {
+            let pool = pool_state(registry, firm).await?;
+            let blocked = pool_blocked(
+                true,
+                true,
+                pool.balance,
+                reserve,
+                pool.monthly_limit,
+                pool.used_this_month,
+            );
+            Ok(blocked.then_some(pool.balance))
+        }
+    }
 }
 
 /// Refuse to START a priced run when the account is out of credits. Unpriced
@@ -1104,9 +1292,12 @@ async fn priced_balance(
 /// takes the balance negative and the next one is refused. A billing database
 /// that cannot answer never blocks work (the failure is logged). A `model` with
 /// its own price in force counts as priced even when its provider has no rates.
+/// `tenant_id` is the workspace the call is made in: client work of a firm with
+/// a pool is checked against the pool ([`payer_for`]).
 pub async fn preflight(
     registry: &DbRegistry,
     user_id: Uuid,
+    tenant_id: Option<Uuid>,
     provider: Option<&str>,
     model: Option<&str>,
 ) -> Result<(), Insufficient> {
@@ -1117,11 +1308,17 @@ pub async fn preflight(
     if !settings.enforce {
         return Ok(());
     }
-    match priced_balance(registry, user_id, provider, model).await {
-        Ok(Some(current)) if is_blocked(true, true, current, settings.min_reserve) => {
-            Err(Insufficient { balance: current })
-        }
-        Ok(_) => Ok(()),
+    let checked = blocking_balance(
+        registry,
+        user_id,
+        tenant_id,
+        provider,
+        model,
+        settings.min_reserve,
+    );
+    match checked.await {
+        Ok(Some(balance)) => Err(Insufficient { balance }),
+        Ok(None) => Ok(()),
         Err(error) => {
             tracing::error!(%user_id, error = %error, "metering_error: preflight could not read the balance");
             Ok(())
@@ -1167,9 +1364,22 @@ pub struct Pricing {
 struct Billed {
     /// The tariff snapshot of the run's `DEBIT`, when it has one.
     debit: Option<Tariff>,
+    /// The firm whose pool paid the debit, if one did.
+    pool_firm_id: Option<Uuid>,
     prompt: i64,
     completion: i64,
     cached: i64,
+}
+
+/// Serialise the settles of one run (or call key) until the transaction ends.
+async fn lock_run(tx: &DatabaseTransaction, run_id: Uuid) -> Result<(), MeteringError> {
+    let (high, _) = run_id.as_u64_pair();
+    tx.execute(stmt(
+        "SELECT pg_advisory_xact_lock($1::bigint)",
+        vec![Value::from(i64::from_ne_bytes(high.to_ne_bytes()))],
+    ))
+    .await?;
+    Ok(())
 }
 
 async fn billed_for_run(tx: &DatabaseTransaction, run_id: Uuid) -> Result<Billed, MeteringError> {
@@ -1178,7 +1388,7 @@ async fn billed_for_run(tx: &DatabaseTransaction, run_id: Uuid) -> Result<Billed
             "SELECT entry_kind, prompt_tokens, completion_tokens, cached_prompt_tokens, \
              rate_input::text AS rate_input, rate_output::text AS rate_output, \
              multiplier::text AS multiplier, rate_cached_input::text AS rate_cached_input, \
-             price_id::text AS price_id \
+             price_id::text AS price_id, pool_firm_id::text AS pool_firm_id \
              FROM global_catalog.ai_credit_ledger \
              WHERE run_id = $1::uuid AND entry_kind IN ('DEBIT', 'ADJUST') \
              ORDER BY created_at ASC, entry_id ASC",
@@ -1187,6 +1397,7 @@ async fn billed_for_run(tx: &DatabaseTransaction, run_id: Uuid) -> Result<Billed
         .await?;
     let mut billed = Billed {
         debit: None,
+        pool_firm_id: None,
         prompt: 0,
         completion: 0,
         cached: 0,
@@ -1201,6 +1412,7 @@ async fn billed_for_run(tx: &DatabaseTransaction, run_id: Uuid) -> Result<Billed
             .cached
             .saturating_add(col::<i64>(row, "cached_prompt_tokens")?);
         if kind == KIND_DEBIT {
+            billed.pool_firm_id = col_opt_uuid(row, "pool_firm_id")?;
             billed.debit = Some(Tariff {
                 rates: Rates {
                     input_per_1k: col_opt_decimal(row, "rate_input")?,
@@ -1241,6 +1453,7 @@ async fn settle_unattributed(
         &registry.catalog,
         &NewEntry {
             user_id: UNATTRIBUTED_USER,
+            pool_firm_id: None,
             tenant_id: usage.tenant_id,
             kind: KIND_DEBIT,
             amount: Decimal::ZERO,
@@ -1290,9 +1503,20 @@ async fn settle_impl(
         None => Tariff::UNPRICED,
     };
 
+    let mut payer = payer_for(registry, usage.user_id, usage.tenant_id).await?;
+
     let tx = registry.catalog.begin().await?;
-    let balance = lock_balance(&tx, usage.user_id).await?;
+    // Two settles of one run take turns on this lock, whoever pays.
+    lock_run(&tx, usage.run_id).await?;
     let billed = billed_for_run(&tx, usage.run_id).await?;
+    if billed.debit.is_some() {
+        // Late usage goes to whoever paid the debit, even if the person has
+        // since joined or left the firm.
+        payer = billed
+            .pool_firm_id
+            .map_or(Payer::Person(usage.user_id), Payer::Firm);
+    }
+    let balance = lock_balance(&tx, payer).await?;
 
     // What to charge now: the whole run on the first settle; afterwards only
     // the tokens that arrived since, at the rates the debit recorded.
@@ -1329,6 +1553,7 @@ async fn settle_impl(
         &tx,
         &NewEntry {
             user_id: usage.user_id,
+            pool_firm_id: payer.firm(),
             tenant_id: usage.tenant_id,
             kind,
             amount: signed,
@@ -1351,7 +1576,7 @@ async fn settle_impl(
     match inserted {
         Some(entry) => {
             if !signed.is_zero() {
-                write_balance(&tx, usage.user_id, &new_balance).await?;
+                write_balance(&tx, payer, &new_balance).await?;
             }
             tx.commit().await?;
             Ok(Some(entry))
@@ -1521,7 +1746,14 @@ pub async fn preflight_global(registry: &DbRegistry, who: &Who) -> Result<(), In
         return Ok(());
     };
     let (provider, model) = effective_attribution();
-    preflight(registry, user_id, provider.as_deref(), model.as_deref()).await
+    preflight(
+        registry,
+        user_id,
+        who.tenant_id,
+        provider.as_deref(),
+        model.as_deref(),
+    )
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -1539,6 +1771,27 @@ pub async fn grant_in(
     memo: Option<&str>,
     admin: &str,
 ) -> Result<LedgerEntry, MeteringError> {
+    adjust_in(tx, Payer::Person(user_id), amount, memo, admin).await
+}
+
+/// [`grant_in`] for a firm's pool, which must exist.
+pub async fn adjust_pool_in(
+    tx: &DatabaseTransaction,
+    firm: Uuid,
+    amount: Decimal,
+    reason: &str,
+    admin: &str,
+) -> Result<LedgerEntry, MeteringError> {
+    adjust_in(tx, Payer::Firm(firm), amount, Some(reason), admin).await
+}
+
+async fn adjust_in(
+    tx: &DatabaseTransaction,
+    payer: Payer,
+    amount: Decimal,
+    memo: Option<&str>,
+    admin: &str,
+) -> Result<LedgerEntry, MeteringError> {
     if amount.is_zero() {
         return Err(MeteringError::Invalid(
             "amount must not be zero".to_string(),
@@ -1547,7 +1800,7 @@ pub async fn grant_in(
     if amount.abs() > max_credits() {
         return Err(MeteringError::Invalid("amount is too large".to_string()));
     }
-    let balance = lock_balance(tx, user_id).await?;
+    let balance = lock_balance(tx, payer).await?;
     let new_balance = balance
         .checked_add(amount)
         .filter(|b| b.abs() <= max_credits())
@@ -1562,7 +1815,11 @@ pub async fn grant_in(
     let entry = insert_entry(
         tx,
         &NewEntry {
-            user_id,
+            user_id: match payer {
+                Payer::Person(id) => id,
+                Payer::Firm(_) => UNATTRIBUTED_USER,
+            },
+            pool_firm_id: payer.firm(),
             tenant_id: None,
             kind,
             amount,
@@ -1583,8 +1840,26 @@ pub async fn grant_in(
     )
     .await?
     .ok_or_else(|| MeteringError::Internal("the ledger row was not written".to_string()))?;
-    write_balance(tx, user_id, &new_balance).await?;
+    write_balance(tx, payer, &new_balance).await?;
     Ok(entry)
+}
+
+/// One ledger row by id.
+pub async fn entry_by_id<C: ConnectionTrait>(
+    conn: &C,
+    entry_id: Uuid,
+) -> Result<LedgerEntry, MeteringError> {
+    let row = conn
+        .query_one(stmt(
+            format!(
+                "SELECT {ENTRY_COLUMNS} FROM global_catalog.ai_credit_ledger \
+                 WHERE entry_id = $1::uuid"
+            ),
+            vec![text_value(entry_id.to_string())],
+        ))
+        .await?
+        .ok_or_else(|| MeteringError::Internal("the ledger row is missing".to_string()))?;
+    LedgerEntry::from_row(&row)
 }
 
 /// Removes up to `requested` credits (a positive amount) from the account in
@@ -1606,7 +1881,7 @@ pub async fn reverse_in(
     if requested > max_credits() {
         return Err(MeteringError::Invalid("amount is too large".to_string()));
     }
-    let balance = lock_balance(tx, user_id).await?;
+    let balance = lock_balance(tx, Payer::Person(user_id)).await?;
     let removed = requested.min(balance.max(Decimal::ZERO));
     if removed.is_zero() {
         return Ok((Decimal::ZERO, balance));
@@ -1929,6 +2204,9 @@ mod tests {
             rate_cached_input: None,
             cached_prompt_tokens: 0,
             price_id: None,
+            user_id: None,
+            tenant_id: None,
+            pool_firm_id: None,
         };
         let json = entry.json();
         assert_eq!(json["amount"], "-0.500000");
@@ -1969,6 +2247,23 @@ mod tests {
         let plain = Tariff::provider(tariff.rates);
         assert_eq!(charge(1000, 400, 500, &plain), d("5"));
         assert_eq!(charge(0, 0, 0, &tariff), Decimal::ZERO);
+    }
+
+    #[test]
+    fn a_month_starts_on_its_first_day_in_utc() {
+        let at = |text: &str| {
+            DateTime::parse_from_rfc3339(text)
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        assert_eq!(
+            month_start(at("2026-12-25T15:04:05Z")),
+            at("2026-12-01T00:00:00Z")
+        );
+        assert_eq!(
+            month_start(at("2027-01-01T02:00:00+05:30")),
+            at("2026-12-01T00:00:00Z")
+        );
     }
 
     #[test]
@@ -2067,6 +2362,33 @@ mod tests {
                 charge(prompt, prompt.saturating_add(cached), completion, &tariff),
                 charge(prompt, prompt, completion, &tariff)
             );
+        }
+
+        /// Property 14: with no monthly limit a pool is refused exactly when a
+        /// personal account with the same balance would be; with one, also when
+        /// the month's use has reached it; never when enforcement is off or the
+        /// call is unpriced.
+        /// Validates: Requirements 12.4
+        #[test]
+        fn property_14_pool_refusals(
+            enforce in proptest::bool::ANY,
+            priced in proptest::bool::ANY,
+            balance in -5_000_000_i64..5_000_000,
+            reserve in 0_i64..5_000_000,
+            limit in proptest::option::of(0_i64..5_000_000),
+            used in 0_i64..5_000_000,
+        ) {
+            let credits = |units: i64| Decimal::new(units, 6);
+            let (balance, reserve, used) = (credits(balance), credits(reserve), credits(used));
+            let limit = limit.map(credits);
+            let personal = is_blocked(enforce, priced, balance, reserve);
+            proptest::prop_assert_eq!(
+                pool_blocked(enforce, priced, balance, reserve, None, used),
+                personal
+            );
+            let blocked = pool_blocked(enforce, priced, balance, reserve, limit, used);
+            let spent = limit.is_some_and(|limit| used >= limit);
+            proptest::prop_assert_eq!(blocked, enforce && priced && (personal || spent));
         }
 
         /// Property 7: for each credit setting the stored value wins over the

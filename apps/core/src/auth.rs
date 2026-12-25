@@ -75,6 +75,7 @@ pub struct ExternalUser {
     is_system_admin: bool,
     jti: Option<String>,
     session_id: Option<String>,
+    client: Option<String>,
     exp: i64,
 }
 
@@ -105,6 +106,11 @@ impl ExternalUser {
     /// The auth-service session the token belongs to (`session_id`).
     pub fn session_id(&self) -> Option<&str> {
         self.session_id.as_deref()
+    }
+
+    /// The OAuth client the token was issued to, when the token names it.
+    pub fn client(&self) -> Option<&str> {
+        self.client.as_deref()
     }
 
     /// The token's expiry as a Unix timestamp (seconds).
@@ -155,6 +161,8 @@ struct ExternalClaims {
     typ: String,
     jti: Option<String>,
     session_id: Option<String>,
+    client_id: Option<String>,
+    azp: Option<String>,
     central_user_id: Option<String>,
     auth_user_id: Option<String>,
     scopes: Option<Vec<String>>,
@@ -347,6 +355,7 @@ fn project_claims(claims: ExternalClaims) -> ExternalUser {
         is_system_admin,
         jti: clean_id(claims.jti),
         session_id: clean_id(claims.session_id),
+        client: clean_id(claims.client_id).or_else(|| clean_id(claims.azp)),
         exp: claims.exp,
     }
 }
@@ -413,7 +422,15 @@ pub async fn ensure_not_revoked(
     registry: &crate::db::DbRegistry,
     user: &ExternalUser,
 ) -> Result<(), AuthError> {
-    ensure_ids_not_revoked(registry, user.jti(), user.session_id()).await
+    ensure_ids_not_revoked(registry, user.jti(), user.session_id()).await?;
+    // So an operator can see and end the session; never delays the request.
+    crate::admin::account_sessions::seen(
+        registry,
+        user.central_identity_id(),
+        user.session_id(),
+        user.client(),
+    );
+    Ok(())
 }
 
 /// Same gate for call sites whose registry is optional. A token that carries

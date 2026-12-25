@@ -1945,7 +1945,18 @@ async fn copilot_credits(
     )
     .await
     {
-        Ok(body) => Json(body).into_response(),
+        Ok(mut body) => {
+            // Client work of an accounting firm may be paid by the firm: say so,
+            // or a person reads their own balance as what their next run costs.
+            let tenant = Uuid::parse_str(&ctx.tenant_id).ok();
+            let payer = copilot::metering::payer_for(&registry, user_id, tenant).await;
+            body["paid_by"] = match payer {
+                Ok(copilot::metering::Payer::Firm(_)) => "firm",
+                _ => "person",
+            }
+            .into();
+            Json(body).into_response()
+        }
         Err(copilot::metering::MeteringError::Invalid(m)) => error_with_field(
             StatusCode::BAD_REQUEST,
             status_code_label(StatusCode::BAD_REQUEST),

@@ -18,13 +18,18 @@ use serde::de::DeserializeOwned;
 
 use crate::{db::DbRegistry, AppState};
 
+pub mod account_sessions;
+pub mod admins;
 pub mod audit;
 pub mod auth;
 pub mod billing_interface;
+pub mod credit_pools;
 pub mod credits;
 pub mod crypto;
 pub mod discovery;
+pub mod entitlements;
 pub mod error;
+pub mod health;
 pub mod lm_sync;
 pub mod metrics;
 pub mod model_prices;
@@ -34,6 +39,8 @@ pub mod page;
 pub mod plans;
 pub mod presets;
 pub mod providers;
+pub mod reason;
+pub mod roles;
 pub mod session;
 pub mod settings;
 pub mod sql;
@@ -109,9 +116,27 @@ pub(crate) fn registry(state: &AppState) -> Result<&Arc<DbRegistry>, AdminError>
         .ok_or_else(|| AdminError::Internal("catalog database is not configured".to_string()))
 }
 
+/// What a console may build on: a name is listed only when all of its routes
+/// exist here.
+const CAPABILITIES: [&str; 8] = [
+    "model_prices",
+    "admin_roles",
+    "user_sessions",
+    "system_health",
+    "credit_pools",
+    "plan_entitlements",
+    "mutation_reasons",
+    "credit_grant_idempotency",
+];
+
 /// `GET /me`
 async fn me(admin: AdminPrincipal) -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "subject": admin.subject, "scopes": admin.scopes }))
+    Json(serde_json::json!({
+        "subject": admin.subject,
+        "scopes": admin.scopes,
+        "role": admin.role.as_str(),
+        "capabilities": CAPABILITIES,
+    }))
 }
 
 fn path(suffix: &str) -> String {
@@ -122,6 +147,10 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route(&path("/me"), get(me))
         .route(&path("/metrics/overview"), get(metrics::overview))
+        .route(&path("/health"), get(health::read))
+        // Operators
+        .route(&path("/admins"), get(admins::list).post(admins::grant))
+        .route(&path("/admins/{user_id}/revoke"), post(admins::revoke))
         // Tenants
         .route(&path("/tenants"), get(tenants::list))
         .route(&path("/tenants/{id}"), get(tenants::detail))
@@ -148,13 +177,42 @@ pub fn router() -> Router<AppState> {
             &path("/users/{id}/credits"),
             get(credits::user_credits).post(credits::adjust_user_credits),
         )
+        .route(&path("/users/{id}/sessions"), get(account_sessions::list))
+        .route(
+            &path("/users/{id}/sessions/revoke"),
+            post(account_sessions::revoke),
+        )
+        .route(
+            &path("/accounts/{id}/entitlements"),
+            get(entitlements::account),
+        )
         .route(&path("/ai-usage"), get(credits::ai_usage))
+        // Firm credit pools
+        .route(&path("/credit-pools"), get(credit_pools::list))
+        .route(&path("/firms/{id}/credit-pool"), get(credit_pools::detail))
+        .route(
+            &path("/firms/{id}/credit-pool/usage"),
+            get(credit_pools::usage),
+        )
+        .route(
+            &path("/firms/{id}/credit-pool/adjust"),
+            post(credit_pools::adjust),
+        )
+        .route(
+            &path("/firms/{id}/credit-pool/limits"),
+            put(credit_pools::put_limits),
+        )
         // Plans and prices
         .route(&path("/plans"), get(plans::list).post(plans::create))
         .route(&path("/plans/{id}"), patch(plans::update))
         .route(&path("/plans/{id}/archive"), post(plans::archive))
         .route(&path("/plans/{id}/prices"), post(plans::create_price))
         .route(&path("/prices/{id}/archive"), post(plans::archive_price))
+        .route(&path("/entitlements"), get(entitlements::list))
+        .route(
+            &path("/plans/{id}/entitlements"),
+            get(entitlements::plan).put(entitlements::put_plan),
+        )
         // Subscriptions
         .route(&path("/subscriptions"), get(subscriptions::list))
         // AI providers

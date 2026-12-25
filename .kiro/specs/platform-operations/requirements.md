@@ -66,22 +66,66 @@ Words: an **operator** is a platform administrator (an admin token with `platfor
 6.3 The grant and the reserve SHALL be accepted only as plain non-negative decimal strings with at most six places.
 6.4 A change SHALL be audited and SHALL take effect without a restart.
 
-## Part B. Credit pools and firm credits (owner: another session)
+## Part B. The operator platform (owner: model-prices session)
 
-Not written yet.
+The routes the operator console waits for. `docs/admin/api-contract.md` is the contract.
 
-## Part C. Plans and subscriptions (owner: another session)
+Words: a **role** is what an operator may do: viewer, support, operator or owner, each including the one before it. A **pool** is one accounting firm's shared balance of credits. A **personal account** is one person's own balance. **Client work** is a call a person makes in a workspace where their membership comes from a firm. An **entitlement** is a named thing an account may use, either a flag or a limit.
 
-Not written yet.
+### 7. What this core can do
 
-## Part D. AI records and moderation (owner: another session)
+7.1 `GET /me` SHALL give the caller's role and the list of capabilities whose routes exist in this core.
+7.2 A capability SHALL be listed only when all of its routes exist.
 
-Not written yet.
+### 8. Operator roles
 
-## Part E. Admin roles (owner: another session)
+8.1 Every active operator SHALL hold exactly one role. Operators that existed before roles SHALL be owners.
+8.2 A viewer SHALL be able to read. Support SHALL also be able to activate, deactivate and sign out a person. An operator SHALL also be able to make every other change except those in 8.3.
+8.3 Only an owner SHALL be able to manage operators, change platform settings, and create, change, delete or choose the default AI provider.
+8.4 IF an operator's role does not allow a change THEN the system SHALL refuse it with 403 and a sentence that says which role is needed, and SHALL change nothing.
+8.5 A change route that no rule names SHALL be allowed to owners only.
+8.6 Every operator SHALL be able to revoke their own session.
+8.7 An owner SHALL be able to list operators, add one, change one's role and revoke one, each with a reason.
+8.8 The last active owner SHALL NOT be revoked or given a lower role, also when two such requests arrive together. An operator SHALL NOT revoke themselves.
+8.9 The first owner SHALL be created by a documented step outside the API.
 
-Not written yet.
+### 9. Safer changes
 
-## Part F. Health (owner: another session)
+9.1 WHEN a credit adjustment names an idempotency key that was already used THEN the system SHALL answer the first result and change nothing if the account and amount are the same, and SHALL refuse with 409 otherwise.
+9.2 Changes to AI providers, settings, plans, prices and a workspace's subscription SHALL accept a reason and record it in the audit row.
+9.3 The settings answer SHALL say whether the master key for stored secrets is set and usable, and for each setting whether the environment supplies it. It SHALL NOT give any value from the environment.
+
+### 10. A person's sessions
+
+10.1 WHEN a verified token that names a session is accepted THEN the system SHALL record the session, its person, the client that asked for it when the token says so, and when it was first and last seen, without slowing the request or refusing it when the record cannot be written.
+10.2 An operator SHALL be able to list a person's sessions, and to revoke one or all of them with a reason.
+10.3 A revoked session's tokens SHALL be refused by every route that accepts a bearer token, for longer than any access token lives.
+10.4 A session id SHALL NOT appear in an audit row or a log.
+
+### 11. Health
+
+11.1 `GET /health` under the operator API SHALL answer 200 with the state of each part: catalog database, workspace databases, worker, job queue, AI provider, secrets key and billing service.
+11.2 A part that cannot be checked in time SHALL be reported as unknown or down without delaying or failing the others.
+11.3 The answer SHALL NOT hold a secret, an address or a workspace's data.
+
+### 12. Firm credit pools
+
+12.1 WHEN a call is client work of a firm that has a pool THEN it SHALL be charged to that firm's pool, and any other call SHALL be charged to the person's own account.
+12.2 Every charge SHALL record the person and, when there is one, the workspace, whichever account pays.
+12.3 A firm SHALL have a pool from the first time an operator funds it or sets its limits. Until then its people's client work SHALL be charged as before.
+12.4 WHILE a pool pays THEN a call SHALL be refused as out of credits when the pool is at or below zero, below the minimum reserve, or has used its monthly limit, under the same enforcement switch as a personal account.
+12.5 Usage that arrives after a run's debit SHALL be charged to the account that paid the debit.
+12.6 An operator SHALL be able to list pools, read one with its recent entries, read its use this month per client, add or remove credits with a reason and an idempotency key, and set its monthly limit and low-balance mark.
+12.7 A pool's balance SHALL equal the sum of its ledger rows, and no pool row SHALL change a personal balance.
+
+### 13. Entitlements
+
+13.1 The system SHALL publish every entitlement it understands, with a label, a description and whether it is a flag or a limit.
+13.2 An operator SHALL be able to read and replace what a plan carries: entitlement flags, included monthly credits, seats and client workspaces.
+13.3 IF a plan names an entitlement the system does not understand, or a value of the wrong kind, THEN the system SHALL refuse and name it.
+13.4 An operator SHALL be able to read what an account really has, and where each entitlement comes from.
+13.5 The core SHALL hold no price for an entitlement and SHALL name no payment provider.
+
+## Part C. AI records and moderation (not started)
 
 Not written yet.

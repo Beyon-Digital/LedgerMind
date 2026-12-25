@@ -27,6 +27,7 @@ use super::{
     auth::AdminPrincipal,
     crypto::{self, SecretBox, SecretString},
     error::AdminError,
+    reason::{self, noted, OptionalReason},
     registry, sql, validate, AdminJson,
 };
 use crate::{
@@ -908,6 +909,9 @@ pub struct CreateProvider {
     /// Multiplies the whole cost; a decimal string, default "1".
     #[serde(default)]
     credit_multiplier: Option<String>,
+    /// Why, for the audit log.
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 /// `POST /ai/providers`
@@ -917,6 +921,7 @@ pub async fn create(
     AdminJson(body): AdminJson<CreateProvider>,
 ) -> Result<(StatusCode, Json<JsonValue>), AdminError> {
     let registry = registry(&state)?;
+    let reason = reason::clean(body.reason.as_deref())?;
     let code = validate::require_code(&body.code)?;
     let label = validate::clean_text("label", &body.label, 120, false)?;
     let kind = body.kind.trim().to_string();
@@ -1018,24 +1023,27 @@ pub async fn create(
         "ai_provider.create",
         "ai_provider",
         &id.to_string(),
-        json!({
-            "code": code,
-            "kind": kind,
-            "label": label,
-            "endpoint": fields.endpoint,
-            "deployment": fields.deployment,
-            "model_ids": fields.model_ids,
-            "enabled": enabled,
-            "wire_api": wire.as_str(),
-            "preset": preset,
-            "max_output_tokens": max_output_tokens,
-            "context_window": context_window,
-            "capabilities": capabilities,
-            "input_credits_per_1k": rate_text(rates.input_per_1k),
-            "output_credits_per_1k": rate_text(rates.output_per_1k),
-            "credit_multiplier": rates.multiplier.normalize().to_string(),
-            "key_stored": sealed.is_some(),
-        }),
+        noted(
+            json!({
+                "code": code,
+                "kind": kind,
+                "label": label,
+                "endpoint": fields.endpoint,
+                "deployment": fields.deployment,
+                "model_ids": fields.model_ids,
+                "enabled": enabled,
+                "wire_api": wire.as_str(),
+                "preset": preset,
+                "max_output_tokens": max_output_tokens,
+                "context_window": context_window,
+                "capabilities": capabilities,
+                "input_credits_per_1k": rate_text(rates.input_per_1k),
+                "output_credits_per_1k": rate_text(rates.output_per_1k),
+                "credit_multiplier": rates.multiplier.normalize().to_string(),
+                "key_stored": sealed.is_some(),
+            }),
+            &reason,
+        ),
     )
     .await?;
     let row = fetch(&tx, id, false).await?;
@@ -1095,6 +1103,9 @@ pub struct UpdateProvider {
     output_credits_per_1k: Option<Option<String>>,
     #[serde(default)]
     credit_multiplier: Option<String>,
+    /// Why, for the audit log.
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 /// `PATCH /ai/providers/{id}`
@@ -1106,6 +1117,7 @@ pub async fn update(
 ) -> Result<Json<JsonValue>, AdminError> {
     let registry = registry(&state)?;
     let provider_id = sql::parse_uuid(&id, "provider id")?;
+    let reason = reason::clean(body.reason.as_deref())?;
     let new_key = match &body.api_key {
         None => None,
         Some(None) => {
@@ -1293,24 +1305,27 @@ pub async fn update(
         "ai_provider.update",
         "ai_provider",
         &provider_id.to_string(),
-        json!({
-            "code": current.code,
-            "label": label,
-            "endpoint": fields.endpoint,
-            "deployment": fields.deployment,
-            "api_version": fields.api_version,
-            "model_ids": fields.model_ids,
-            "enabled": enabled,
-            "wire_api": wire.as_str(),
-            "preset": preset,
-            "max_output_tokens": max_output_tokens,
-            "context_window": context_window,
-            "capabilities": capabilities,
-            "input_credits_per_1k": rate_text(rates.input_per_1k),
-            "output_credits_per_1k": rate_text(rates.output_per_1k),
-            "credit_multiplier": rates.multiplier.normalize().to_string(),
-            "key_replaced": sealed.is_some(),
-        }),
+        noted(
+            json!({
+                "code": current.code,
+                "label": label,
+                "endpoint": fields.endpoint,
+                "deployment": fields.deployment,
+                "api_version": fields.api_version,
+                "model_ids": fields.model_ids,
+                "enabled": enabled,
+                "wire_api": wire.as_str(),
+                "preset": preset,
+                "max_output_tokens": max_output_tokens,
+                "context_window": context_window,
+                "capabilities": capabilities,
+                "input_credits_per_1k": rate_text(rates.input_per_1k),
+                "output_credits_per_1k": rate_text(rates.output_per_1k),
+                "credit_multiplier": rates.multiplier.normalize().to_string(),
+                "key_replaced": sealed.is_some(),
+            }),
+            &reason,
+        ),
     )
     .await?;
     let updated = fetch(&tx, provider_id, false).await?;
@@ -1330,6 +1345,7 @@ pub async fn set_default(
     State(state): State<AppState>,
     admin: AdminPrincipal,
     Path(id): Path<String>,
+    OptionalReason(reason): OptionalReason,
 ) -> Result<Json<JsonValue>, AdminError> {
     let registry = registry(&state)?;
     let provider_id = sql::parse_uuid(&id, "provider id")?;
@@ -1378,7 +1394,10 @@ pub async fn set_default(
         "ai_provider.set_default",
         "ai_provider",
         &provider_id.to_string(),
-        json!({ "code": locked.code, "previous_default": previous_code }),
+        noted(
+            json!({ "code": locked.code, "previous_default": previous_code }),
+            &reason,
+        ),
     )
     .await?;
     let updated = fetch(&tx, provider_id, false).await?;
@@ -1466,6 +1485,7 @@ pub async fn remove(
     State(state): State<AppState>,
     admin: AdminPrincipal,
     Path(id): Path<String>,
+    OptionalReason(reason): OptionalReason,
 ) -> Result<StatusCode, AdminError> {
     let registry = registry(&state)?;
     let provider_id = sql::parse_uuid(&id, "provider id")?;
@@ -1487,7 +1507,7 @@ pub async fn remove(
         "ai_provider.delete",
         "ai_provider",
         &provider_id.to_string(),
-        json!({ "code": row.code, "kind": row.kind }),
+        noted(json!({ "code": row.code, "kind": row.kind }), &reason),
     )
     .await?;
     tx.commit().await?;

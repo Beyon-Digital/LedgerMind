@@ -14,15 +14,20 @@
 - [x] A9. Docs: `docs/admin/api-contract.md`, `docs/finance-os/operations/ai-credits.md`
 - [x] A10. Checks: `cargo check --lib`, the `cargo test --lib` filters, `cargo clippy --lib -- -D warnings`, `cargo fmt --check`, the two container files
 
-## Part B. Credit pools and firm credits (owner: another session)
+## Part B. The operator platform (owner: model-prices session)
 
-## Part C. Plans and subscriptions (owner: another session)
+- [x] B0. Requirements and design for Part B
+- [ ] B1. `GET /me` with role and capabilities (7.x)
+- [ ] B2. Operator roles, `/admins` (Property 10, Property 11) (8.x)
+- [ ] B3. Idempotent credit changes, reasons, environment flags (9.x)
+- [ ] B4. A person's sessions (10.x)
+- [ ] B5. System health (Property 12) (11.x)
+- [ ] B6. Firm credit pools (Property 13, Property 14) (12.x)
+- [ ] B7. Plan entitlements (Property 15) (13.x)
+- [ ] B8. Container test `admin_operations.rs`
+- [ ] B9. Docs and checks
 
-## Part D. AI records and moderation (owner: another session)
-
-## Part E. Admin roles (owner: another session)
-
-## Part F. Health (owner: another session)
+## Part C. AI records and moderation (not started)
 
 ## Progress log
 
@@ -31,3 +36,6 @@
 - 2026-12-25: found while building: `dsir::LmUsage` carries no cached-token count, so only relay calls are charged at the cached rate (3.3); a provider edit could list a retired model again, now refused (1.10); a call without a run on Azure recorded the first listed model instead of the deployment it called, which would have priced it wrongly.
 - 2026-12-25: A8 done: `admin_ai_models` and `relay_provider_row` pass (1 test each). The container image is older than Postgres 13: use `md5(random()::text)::uuid`, not `gen_random_uuid()`, in catalog SQL.
 - 2026-12-25: A10 done: `cargo check --lib`, `cargo clippy --lib -- -D warnings` and `cargo fmt --check` are clean, and `scripts/public-hygiene-check.sh` finds nothing against `feat/firms-stage-1`.
+- 2026-12-25: B0 written.
+- 2026-12-25: B1 to B7 and the container test are written and NOT ticked. Local builds stopped on the owner's instruction; CI decides. Last local evidence, on the code before the console's contract changes: `cargo test --lib` (admin, copilot, api, auth, firms, workspaces, finance::copilot) 730 passed, Properties 10, 11, 12, 14 and 15 among them; migrations 000020 to 000024 applied twice to Postgres 16. Never compiled: the changes after that run (paged usage, provider changes owner-only, two capability names, `environment_set`, a `null` body read as no reason) and `tests-container/tests/admin_operations.rs`, which holds Property 13. Clippy has not run on Part B.
+- 2026-12-25: found by reading, not by a run: Part A left `tests-container/tests/platform_settings.rs` expecting four settings (there are five since `credits`), and `admin_ai_models.rs` called `preflight` with its old arguments. Both fixed, neither run.

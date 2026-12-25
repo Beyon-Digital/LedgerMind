@@ -23,7 +23,9 @@ use super::{
     auth::AdminPrincipal,
     crypto::{self, SecretBox, SecretString},
     error::AdminError,
-    providers, registry, sql, validate, AdminJson,
+    providers,
+    reason::{self, noted, OptionalReason},
+    registry, sql, validate, AdminJson,
 };
 use crate::{copilot::metering, db::DbRegistry, AppState};
 
@@ -271,7 +273,8 @@ async fn view<C: ConnectionTrait>(conn: &C, key: &str) -> Result<JsonValue, Admi
     let takes = takes_secret(key)?;
     let Some(row) = row else {
         let mut view = json!({"key": key, "value": null, "takes_secret": takes,
-                              "has_secret": false, "secret_hint": null, "updated_at": null});
+                              "has_secret": false, "secret_hint": null, "updated_at": null,
+                              "environment_set": in_environment(key)});
         add_effective(key, &mut view);
         return Ok(view);
     };
@@ -284,9 +287,39 @@ async fn view<C: ConnectionTrait>(conn: &C, key: &str) -> Result<JsonValue, Admi
         "has_secret": sql::get::<bool>(&row, "has_secret")?,
         "secret_hint": sql::get::<Option<String>>(&row, "secret_hint")?,
         "updated_at": crate::render::format_utc_isoformat(updated),
+        "environment_set": in_environment(key),
     });
     add_effective(key, &mut view);
     Ok(view)
+}
+
+/// Whether this process's environment supplies anything for the setting: what
+/// applies while nothing is stored. A yes or no, never the value.
+fn in_environment(key: &str) -> bool {
+    let names: &[&str] = match key {
+        RELAY => &[
+            "RELAY_PROVIDER_CODE",
+            "RELAY_MODEL_ALLOWLIST",
+            "RELAY_UPSTREAM_BASE_URL",
+            "RELAY_UPSTREAM_API_KEY",
+            "RELAY_UPSTREAM_MODEL",
+            "RELAY_MAX_TOKENS",
+            "RELAY_RATE_PER_MIN",
+            "RELAY_CONCURRENCY",
+        ],
+        BILLING_SERVICE => &["BILLING_SERVICE_URL"],
+        WEB_SEARCH => &["WEB_SEARCH_PROVIDER", "BRAVE_SEARCH_API_KEY"],
+        MAIL_GATEWAY => &["MAIL_GATEWAY_URL"],
+        CREDITS => &[
+            metering::SIGNUP_GRANT_ENV,
+            metering::ENFORCE_ENV,
+            metering::MIN_RESERVE_ENV,
+        ],
+        _ => &[],
+    };
+    names
+        .iter()
+        .any(|name| std::env::var(name).is_ok_and(|value| !value.trim().is_empty()))
 }
 
 /// The credit settings as they apply (stored value, else environment, else
@@ -315,7 +348,12 @@ pub async fn list(
     for (key, _) in KNOWN {
         items.push(view(&registry.catalog, key).await?);
     }
-    Ok(Json(json!({ "items": items })))
+    // Without a usable key no secret can be stored or read.
+    let secrets_key = json!({
+        "set": std::env::var(crypto::SECRETS_KEY_ENV).is_ok_and(|v| !v.trim().is_empty()),
+        "usable": SecretBox::from_env().is_ok(),
+    });
+    Ok(Json(json!({ "items": items, "secrets_key": secrets_key })))
 }
 
 #[derive(Deserialize)]
@@ -327,6 +365,9 @@ pub struct Change {
     secret: Option<String>,
     #[serde(default)]
     clear_secret: bool,
+    /// Why, for the audit log.
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 /// `PUT /settings/{key}`
@@ -338,6 +379,7 @@ pub async fn put(
 ) -> Result<Json<JsonValue>, AdminError> {
     let registry = registry(&state)?;
     let takes = takes_secret(&key)?;
+    let reason = reason::clean(body.reason.as_deref())?;
     check(&key, &body.value)?;
     let secret = body.secret.as_deref().map(str::trim);
     if (secret.is_some() || body.clear_secret) && !takes {
@@ -392,7 +434,10 @@ pub async fn put(
         "setting.update",
         "setting",
         &key,
-        json!({ "value": value, "credential_changed": replace }),
+        noted(
+            json!({ "value": value, "credential_changed": replace }),
+            &reason,
+        ),
     )
     .await?;
     tx.commit().await?;
@@ -405,6 +450,7 @@ pub async fn remove(
     State(state): State<AppState>,
     admin: AdminPrincipal,
     Path(key): Path<String>,
+    OptionalReason(reason): OptionalReason,
 ) -> Result<Json<JsonValue>, AdminError> {
     let registry = registry(&state)?;
     takes_secret(&key)?;
@@ -414,7 +460,15 @@ pub async fn remove(
         vec![Value::from(key.clone())],
     ))
     .await?;
-    audit::record(&tx, &admin, "setting.delete", "setting", &key, json!({})).await?;
+    audit::record(
+        &tx,
+        &admin,
+        "setting.delete",
+        "setting",
+        &key,
+        noted(json!({}), &reason),
+    )
+    .await?;
     tx.commit().await?;
     refresh_cache(registry).await;
     Ok(Json(view(&registry.catalog, &key).await?))

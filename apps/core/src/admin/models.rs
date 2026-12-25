@@ -32,6 +32,7 @@ use super::{
     error::AdminError,
     model_prices::{self, PriceRow},
     providers::{self, ProviderRow},
+    reason::{self, noted, OptionalReason},
     registry, sql, validate, AdminJson, AdminQuery,
 };
 use crate::{copilot::lm, db::DbRegistry, AppState};
@@ -427,6 +428,9 @@ pub struct CreateModel {
     /// Publish it at once; default false.
     #[serde(default)]
     publish: bool,
+    /// Why, for the audit log.
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 /// `POST /ai/providers/{id}/models`: add a model by hand.
@@ -438,6 +442,7 @@ pub async fn create(
 ) -> Result<(StatusCode, Json<JsonValue>), AdminError> {
     let registry = registry(&state)?;
     let provider_id = sql::parse_uuid(&id, "provider id")?;
+    let reason = reason::clean(body.reason.as_deref())?;
     let model_id = clean_model_id(&body.model_id)?;
     let label = match body
         .label
@@ -507,15 +512,18 @@ pub async fn create(
         "ai_model.create",
         "ai_model",
         &new_id.to_string(),
-        json!({
-            "provider_code": provider.code,
-            "model_id": model_id,
-            "label": label,
-            "context_window": context_window,
-            "max_output_tokens": max_output_tokens,
-            "capabilities": capabilities,
-            "published": body.publish,
-        }),
+        noted(
+            json!({
+                "provider_code": provider.code,
+                "model_id": model_id,
+                "label": label,
+                "context_window": context_window,
+                "max_output_tokens": max_output_tokens,
+                "capabilities": capabilities,
+                "published": body.publish,
+            }),
+            &reason,
+        ),
     )
     .await?;
     let provider = providers::fetch_row(&tx, provider_id).await?;
@@ -543,6 +551,9 @@ pub struct UpdateModel {
     /// Replaces the model's capability flags; `{}` means "as the provider".
     #[serde(default)]
     capabilities: Option<lm::ProviderCapabilities>,
+    /// Why, for the audit log.
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 /// `PATCH /ai/models/{id}`: label, limits and capability flags.
@@ -554,6 +565,7 @@ pub async fn update(
 ) -> Result<Json<JsonValue>, AdminError> {
     let registry = registry(&state)?;
     let model_ref = sql::parse_uuid(&id, "model id")?;
+    let reason = reason::clean(body.reason.as_deref())?;
     let provider_id = provider_of(&registry.catalog, model_ref).await?;
 
     let tx = registry.catalog.begin().await?;
@@ -592,14 +604,17 @@ pub async fn update(
         "ai_model.update",
         "ai_model",
         &model_ref.to_string(),
-        json!({
-            "provider_code": provider.code,
-            "model_id": current.model_id,
-            "label": label,
-            "context_window": context_window,
-            "max_output_tokens": max_output_tokens,
-            "capabilities": capabilities,
-        }),
+        noted(
+            json!({
+                "provider_code": provider.code,
+                "model_id": current.model_id,
+                "label": label,
+                "context_window": context_window,
+                "max_output_tokens": max_output_tokens,
+                "capabilities": capabilities,
+            }),
+            &reason,
+        ),
     )
     .await?;
     let model = fetch_model(&tx, model_ref).await?;
@@ -616,6 +631,9 @@ pub struct PublishModel {
     /// Make it the model a run gets when it names none.
     #[serde(default)]
     make_default: bool,
+    /// Why, for the audit log.
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 /// The served list with `model_id` first (and, for Azure, as the deployment).
@@ -641,13 +659,14 @@ pub async fn publish(
     let registry = registry(&state)?;
     let model_ref = sql::parse_uuid(&id, "model id")?;
     // The body is optional: none at all publishes without changing the default.
-    let make_default = if body.iter().all(u8::is_ascii_whitespace) {
-        false
+    let body = if body.iter().all(u8::is_ascii_whitespace) {
+        PublishModel::default()
     } else {
         serde_json::from_slice::<PublishModel>(&body)
             .map_err(|error| AdminError::Invalid(error.to_string()))?
-            .make_default
     };
+    let make_default = body.make_default;
+    let reason = reason::clean(body.reason.as_deref())?;
     let provider_id = provider_of(&registry.catalog, model_ref).await?;
 
     let tx = registry.catalog.begin().await?;
@@ -676,12 +695,15 @@ pub async fn publish(
         "ai_model.publish",
         "ai_model",
         &model_ref.to_string(),
-        json!({
-            "provider_code": provider.code,
-            "model_id": current.model_id,
-            "make_default": make_default,
-            "changed": changed,
-        }),
+        noted(
+            json!({
+                "provider_code": provider.code,
+                "model_id": current.model_id,
+                "make_default": make_default,
+                "changed": changed,
+            }),
+            &reason,
+        ),
     )
     .await?;
     let provider = providers::fetch_row(&tx, provider_id).await?;
@@ -718,6 +740,7 @@ pub async fn hide(
     State(state): State<AppState>,
     admin: AdminPrincipal,
     Path(id): Path<String>,
+    OptionalReason(reason): OptionalReason,
 ) -> Result<Json<JsonValue>, AdminError> {
     let registry = registry(&state)?;
     let model_ref = sql::parse_uuid(&id, "model id")?;
@@ -743,11 +766,14 @@ pub async fn hide(
         "ai_model.hide",
         "ai_model",
         &model_ref.to_string(),
-        json!({
-            "provider_code": provider.code,
-            "model_id": current.model_id,
-            "changed": changed,
-        }),
+        noted(
+            json!({
+                "provider_code": provider.code,
+                "model_id": current.model_id,
+                "changed": changed,
+            }),
+            &reason,
+        ),
     )
     .await?;
     let provider = providers::fetch_row(&tx, provider_id).await?;
@@ -766,6 +792,7 @@ pub async fn restore(
     State(state): State<AppState>,
     admin: AdminPrincipal,
     Path(id): Path<String>,
+    OptionalReason(reason): OptionalReason,
 ) -> Result<Json<JsonValue>, AdminError> {
     let registry = registry(&state)?;
     let model_ref = sql::parse_uuid(&id, "model id")?;
@@ -789,11 +816,14 @@ pub async fn restore(
         "ai_model.restore",
         "ai_model",
         &model_ref.to_string(),
-        json!({
-            "provider_code": provider.code,
-            "model_id": current.model_id,
-            "changed": changed,
-        }),
+        noted(
+            json!({
+                "provider_code": provider.code,
+                "model_id": current.model_id,
+                "changed": changed,
+            }),
+            &reason,
+        ),
     )
     .await?;
     let model = fetch_model(&tx, model_ref).await?;
@@ -807,6 +837,7 @@ pub async fn refresh(
     State(state): State<AppState>,
     admin: AdminPrincipal,
     Path(id): Path<String>,
+    OptionalReason(reason): OptionalReason,
 ) -> Result<Json<JsonValue>, AdminError> {
     let registry = registry(&state)?;
     let provider_id = sql::parse_uuid(&id, "provider id")?;
@@ -951,17 +982,20 @@ pub async fn refresh(
         "ai_model.refresh",
         "ai_provider",
         &provider_id.to_string(),
-        json!({
-            "code": provider.code,
-            "host": listing.host,
-            "truncated": listing.truncated,
-            "listed": listing.models.len(),
-            "added": plan.add.len(),
-            "restored": plan.restore.len(),
-            "retired": plan.retire,
-            "held": plan.held.iter().map(|held| held.model_id.clone()).collect::<Vec<_>>(),
-            "retire_skipped": plan.retire_skipped,
-        }),
+        noted(
+            json!({
+                "code": provider.code,
+                "host": listing.host,
+                "truncated": listing.truncated,
+                "listed": listing.models.len(),
+                "added": plan.add.len(),
+                "restored": plan.restore.len(),
+                "retired": plan.retire,
+                "held": plan.held.iter().map(|held| held.model_id.clone()).collect::<Vec<_>>(),
+                "retire_skipped": plan.retire_skipped,
+            }),
+            &reason,
+        ),
     )
     .await?;
     tx.commit().await?;

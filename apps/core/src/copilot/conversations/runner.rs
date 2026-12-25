@@ -669,7 +669,14 @@ impl RunnerEngine {
                 return Ok(());
             }
         }
-        match metering::preflight(&self.registry, user_id, Some(&provider), model.as_deref()).await
+        match metering::preflight(
+            &self.registry,
+            user_id,
+            Uuid::parse_str(&ctx.tenant_id).ok(),
+            Some(&provider),
+            model.as_deref(),
+        )
+        .await
         {
             Ok(()) => Ok(()),
             Err(_) => Err(StartError::InsufficientCredits),
@@ -3396,6 +3403,7 @@ impl Spawned {
                     if metering::preflight(
                         &self.registry,
                         run.proposed_by_user_id,
+                        Uuid::parse_str(&self.ctx.tenant_id).ok(),
                         Some(&provider),
                         model.as_deref(),
                     )

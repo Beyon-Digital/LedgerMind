@@ -21,6 +21,11 @@ mod m20261225_000016_accounting_firms;
 mod m20261226_000017_ai_models;
 mod m20261226_000018_ai_model_prices;
 mod m20261226_000019_ai_ledger_model_price;
+mod m20261225_000020_operator_roles;
+mod m20261225_000021_admin_credit_keys;
+mod m20261225_000022_account_sessions;
+mod m20261225_000023_firm_credit_pools;
+mod m20261225_000024_plan_entitlements;
 
 use m20260824_000001_create_global_catalog::Migration as M20260824_000001;
 
@@ -49,6 +54,11 @@ impl MigratorTrait for Migrator {
             Box::new(m20261226_000017_ai_models::Migration),
             Box::new(m20261226_000018_ai_model_prices::Migration),
             Box::new(m20261226_000019_ai_ledger_model_price::Migration),
+            Box::new(m20261225_000020_operator_roles::Migration),
+            Box::new(m20261225_000021_admin_credit_keys::Migration),
+            Box::new(m20261225_000022_account_sessions::Migration),
+            Box::new(m20261225_000023_firm_credit_pools::Migration),
+            Box::new(m20261225_000024_plan_entitlements::Migration),
         ]
     }
 }

@@ -13,7 +13,11 @@ use serde_json::{json, Value as JsonValue};
 use uuid::Uuid;
 
 use super::{
-    audit, auth::AdminPrincipal, error::AdminError, registry, sql, validate, AdminJson, AdminQuery,
+    audit,
+    auth::AdminPrincipal,
+    error::AdminError,
+    reason::{self, noted, OptionalReason},
+    registry, sql, validate, AdminJson, AdminQuery,
 };
 use crate::{render, AppState};
 
@@ -145,6 +149,9 @@ pub struct CreatePlan {
     name: String,
     #[serde(default)]
     description: String,
+    /// Why, for the audit log.
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 /// `POST /plans`
@@ -154,6 +161,7 @@ pub async fn create(
     AdminJson(body): AdminJson<CreatePlan>,
 ) -> Result<(StatusCode, Json<JsonValue>), AdminError> {
     let registry = registry(&state)?;
+    let reason = reason::clean(body.reason.as_deref())?;
     let code = validate::require_code(&body.code)?;
     let name = validate::clean_text("name", &body.name, 120, false)?;
     let description = validate::clean_text("description", &body.description, 2000, true)?;
@@ -186,7 +194,7 @@ pub async fn create(
         "plan.create",
         "plan",
         &plan_id.to_string(),
-        json!({ "code": code, "name": name }),
+        noted(json!({ "code": code, "name": name }), &reason),
     )
     .await?;
     tx.commit().await?;
@@ -201,6 +209,9 @@ pub struct UpdatePlan {
     name: Option<String>,
     #[serde(default)]
     description: Option<String>,
+    /// Why, for the audit log.
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 /// `PATCH /plans/{id}` — `code` is immutable (unknown field → 422).
@@ -212,6 +223,7 @@ pub async fn update(
 ) -> Result<Json<JsonValue>, AdminError> {
     let registry = registry(&state)?;
     let plan_id = sql::parse_uuid(&id, "plan id")?;
+    let reason = reason::clean(body.reason.as_deref())?;
     if body.name.is_none() && body.description.is_none() {
         return Err(AdminError::invalid("provide name and/or description"));
     }
@@ -247,7 +259,7 @@ pub async fn update(
         "plan.update",
         "plan",
         &plan_id.to_string(),
-        json!({ "name": name, "description": description }),
+        noted(json!({ "name": name, "description": description }), &reason),
     )
     .await?;
     tx.commit().await?;
@@ -259,6 +271,7 @@ pub async fn archive(
     State(state): State<AppState>,
     admin: AdminPrincipal,
     Path(id): Path<String>,
+    OptionalReason(reason): OptionalReason,
 ) -> Result<Json<JsonValue>, AdminError> {
     let registry = registry(&state)?;
     let plan_id = sql::parse_uuid(&id, "plan id")?;
@@ -300,7 +313,7 @@ pub async fn archive(
         "plan.archive",
         "plan",
         &plan_id.to_string(),
-        json!({}),
+        noted(json!({}), &reason),
     )
     .await?;
     tx.commit().await?;
@@ -313,6 +326,9 @@ pub struct CreatePrice {
     currency: String,
     interval: String,
     amount: String,
+    /// Why, for the audit log.
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 /// `POST /plans/{id}/prices`
@@ -324,6 +340,7 @@ pub async fn create_price(
 ) -> Result<(StatusCode, Json<JsonValue>), AdminError> {
     let registry = registry(&state)?;
     let plan_id = sql::parse_uuid(&id, "plan id")?;
+    let reason = reason::clean(body.reason.as_deref())?;
     let currency = body.currency.trim().to_string();
     if !validate::valid_currency(&currency) {
         return Err(AdminError::invalid(
@@ -389,12 +406,15 @@ pub async fn create_price(
         "price.create",
         "price",
         &price_id.to_string(),
-        json!({
-            "plan_id": plan_id.to_string(),
-            "currency": currency,
-            "interval": interval,
-            "amount": amount_text,
-        }),
+        noted(
+            json!({
+                "plan_id": plan_id.to_string(),
+                "currency": currency,
+                "interval": interval,
+                "amount": amount_text,
+            }),
+            &reason,
+        ),
     )
     .await?;
     tx.commit().await?;
@@ -407,6 +427,7 @@ pub async fn archive_price(
     State(state): State<AppState>,
     admin: AdminPrincipal,
     Path(id): Path<String>,
+    OptionalReason(reason): OptionalReason,
 ) -> Result<Json<JsonValue>, AdminError> {
     let registry = registry(&state)?;
     let price_id = sql::parse_uuid(&id, "price id")?;
@@ -435,7 +456,7 @@ pub async fn archive_price(
         "price.archive",
         "price",
         &price_id.to_string(),
-        json!({ "plan_id": plan_id }),
+        noted(json!({ "plan_id": plan_id }), &reason),
     )
     .await?;
     tx.commit().await?;

@@ -28,7 +28,7 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
-use sea_orm::{ConnectionTrait, DbErr, TransactionTrait, Value};
+use sea_orm::{ConnectionTrait, TransactionTrait, Value};
 use serde::Deserialize;
 use serde_json::{json, Value as JsonValue};
 use std::str::FromStr;
@@ -42,7 +42,6 @@ use super::{
 use crate::{
     auth,
     copilot::metering::{self, MeteringError},
-    db::DbRegistry,
     errors::AuthError,
     AppState,
 };
@@ -409,26 +408,8 @@ async fn set_entitlement(
     })))
 }
 
-/// Does the account hold `name` right now (present and not expired)?
-pub async fn has_entitlement(
-    registry: &DbRegistry,
-    account: Uuid,
-    name: &str,
-) -> Result<bool, DbErr> {
-    let row = registry
-        .catalog
-        .query_one(sql::stmt(
-            "SELECT 1 AS one FROM global_catalog.account_entitlements \
-             WHERE account_id = $1::uuid AND entitlement = $2 \
-             AND (expires_at IS NULL OR expires_at > NOW())",
-            vec![
-                Value::from(account.to_string()),
-                Value::from(name.to_string()),
-            ],
-        ))
-        .await?;
-    Ok(row.is_some())
-}
+/// Does the account hold an entitlement right now, from any source?
+pub use super::entitlements::account_has as has_entitlement;
 
 pub fn router() -> Router<AppState> {
     Router::new()

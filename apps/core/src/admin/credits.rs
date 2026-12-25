@@ -3,9 +3,10 @@
 //!
 //! * `GET  /users/{id}/credits?limit=&cursor=` — the same body as the user's
 //!   `GET /api/v1/copilot/credits`, for that user.
-//! * `POST /users/{id}/credits` `{"amount":"50.0","memo":"..."}` — a signed
-//!   grant (positive) or adjustment (negative), audit-logged in the same
-//!   transaction; answers with the new balance.
+//! * `POST /users/{id}/credits` `{"amount":"50.0","memo":"...","idempotency_key":"..."}`
+//!   — a signed grant (positive) or adjustment (negative), audit-logged in the
+//!   same transaction; answers with the new balance. A repeated key with the
+//!   same person and amount answers the first result ([`claim_key`]).
 //! * `GET  /ai-usage?from=&to=&user_id=&model_id=&limit=` — per day and model:
 //!   runs, tokens and credits, from the ledger.
 //!
@@ -17,18 +18,18 @@ use axum::{
 };
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use rust_decimal::Decimal;
-use sea_orm::{ConnectionTrait, TransactionTrait, Value};
+use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait, Value};
 use serde::Deserialize;
 use serde_json::{json, Value as JsonValue};
 use std::str::FromStr;
 use uuid::Uuid;
 
 use super::{
-    audit, auth::AdminPrincipal, error::AdminError, registry, sql, sql::SqlBuilder, validate,
-    AdminJson, AdminQuery,
+    audit, auth::AdminPrincipal, error::AdminError, registry, sql, sql::SqlBuilder,
+    users::require_user, validate, AdminJson, AdminQuery,
 };
 use crate::{
-    copilot::metering::{self, MeteringError},
+    copilot::metering::{self, LedgerEntry, MeteringError},
     AppState,
 };
 
@@ -36,7 +37,7 @@ const DEFAULT_USAGE_LIMIT: i64 = 100;
 const MAX_USAGE_LIMIT: i64 = 500;
 const DEFAULT_USAGE_DAYS: i64 = 30;
 
-fn map_error(error: MeteringError) -> AdminError {
+pub(super) fn map_error(error: MeteringError) -> AdminError {
     match error {
         MeteringError::Invalid(message) => AdminError::Invalid(message),
         MeteringError::Db(error) => AdminError::from(error),
@@ -52,19 +53,6 @@ fn parse_limit(raw: Option<&str>) -> Result<Option<i64>, AdminError> {
             Ok(n) if n >= 1 => Ok(Some(n)),
             _ => Err(AdminError::invalid("limit must be a positive integer")),
         },
-    }
-}
-
-async fn require_user<C: ConnectionTrait>(conn: &C, user_id: Uuid) -> Result<(), AdminError> {
-    let row = conn
-        .query_one(sql::stmt(
-            "SELECT 1 AS one FROM global_catalog.users WHERE id = $1::uuid",
-            vec![Value::from(user_id.to_string())],
-        ))
-        .await?;
-    match row {
-        Some(_) => Ok(()),
-        None => Err(AdminError::not_found("user not found")),
     }
 }
 
@@ -92,6 +80,96 @@ pub struct AdjustBody {
     pub amount: String,
     #[serde(default)]
     pub memo: Option<String>,
+    /// Makes a retry safe: the same key and amount answers the first result.
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+/// An idempotency key: absent or blank is `None`; at most 200 characters.
+pub(super) fn clean_key(raw: Option<&str>) -> Result<Option<String>, AdminError> {
+    match raw.map(str::trim).filter(|key| !key.is_empty()) {
+        None => Ok(None),
+        Some(key) => validate::clean_text("idempotency_key", key, 200, false).map(Some),
+    }
+}
+
+/// Take `key` for a change of `amount` on one account, inside the change's
+/// transaction. `Ok(None)`: the key is new, go ahead, then record the
+/// ledger row it made with [`keep_key`]. `Ok(Some(entry))`: this very change
+/// was already made and this is its ledger row. Any other use of the key is 409.
+/// A second request with the same key waits here until the first is finished.
+pub(super) async fn claim_key(
+    tx: &DatabaseTransaction,
+    key: &str,
+    kind: &'static str,
+    account: Uuid,
+    amount: Decimal,
+) -> Result<Option<LedgerEntry>, AdminError> {
+    tx.execute(sql::stmt(
+        "SELECT pg_advisory_xact_lock(hashtext('admin_credit_keys'), hashtext($1))",
+        vec![Value::from(key.to_string())],
+    ))
+    .await?;
+    let row = tx
+        .query_one(sql::stmt(
+            "SELECT account_kind, account_id::text AS account_id, amount::text AS amount, \
+             entry_id::text AS entry_id \
+             FROM global_catalog.admin_credit_keys WHERE idempotency_key = $1",
+            vec![Value::from(key.to_string())],
+        ))
+        .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let same = sql::get::<String>(&row, "account_kind")? == kind
+        && sql::uuid_col(&row, "account_id")? == account
+        && Decimal::from_str(&sql::get::<String>(&row, "amount")?)
+            .is_ok_and(|stored| stored == amount);
+    if !same {
+        return Err(AdminError::conflict(
+            "the idempotency key was already used for a different change",
+        ));
+    }
+    metering::entry_by_id(tx, sql::uuid_col(&row, "entry_id")?)
+        .await
+        .map(Some)
+        .map_err(map_error)
+}
+
+/// Record the ledger row that `key` made, in the same transaction.
+pub(super) async fn keep_key(
+    tx: &DatabaseTransaction,
+    key: &str,
+    kind: &'static str,
+    account: Uuid,
+    amount: Decimal,
+    entry: &LedgerEntry,
+    actor: &str,
+) -> Result<(), AdminError> {
+    tx.execute(sql::stmt(
+        "INSERT INTO global_catalog.admin_credit_keys \
+         (idempotency_key, account_kind, account_id, amount, entry_id, created_by) \
+         VALUES ($1, $2, $3::uuid, $4::numeric, $5::uuid, $6)",
+        vec![
+            Value::from(key.to_string()),
+            Value::from(kind.to_string()),
+            Value::from(account.to_string()),
+            Value::from(amount.to_string()),
+            Value::from(entry.id.to_string()),
+            Value::from(actor.to_string()),
+        ],
+    ))
+    .await?;
+    Ok(())
+}
+
+fn adjusted(entry: &LedgerEntry, replayed: bool) -> JsonValue {
+    json!({
+        "balance": metering::format_credits(&entry.balance_after),
+        "unit": metering::UNIT,
+        "entry": entry.json(),
+        "replayed": replayed,
+    })
 }
 
 /// The validated parts of an adjustment request.
@@ -121,14 +199,23 @@ pub async fn adjust_user_credits(
     let registry = registry(&state)?;
     let user_id = sql::parse_uuid(&id, "user id")?;
     let (amount, memo) = parse_adjust(&body)?;
+    let key = clean_key(body.idempotency_key.as_deref())?;
     require_user(&registry.catalog, user_id).await?;
     metering::ensure_account(registry, user_id)
         .await
         .map_err(map_error)?;
     let tx = registry.catalog.begin().await?;
+    if let Some(key) = &key {
+        if let Some(first) = claim_key(&tx, key, "PERSON", user_id, amount).await? {
+            return Ok(Json(adjusted(&first, true)));
+        }
+    }
     let entry = metering::grant_in(&tx, user_id, amount, memo.as_deref(), &admin.subject)
         .await
         .map_err(map_error)?;
+    if let Some(key) = &key {
+        keep_key(&tx, key, "PERSON", user_id, amount, &entry, &admin.subject).await?;
+    }
     audit::record(
         &tx,
         &admin,
@@ -147,11 +234,7 @@ pub async fn adjust_user_credits(
     )
     .await?;
     tx.commit().await?;
-    Ok(Json(json!({
-        "balance": metering::format_credits(&entry.balance_after),
-        "unit": metering::UNIT,
-        "entry": entry.json(),
-    })))
+    Ok(Json(adjusted(&entry, false)))
 }
 
 /// A range bound: RFC 3339, or a plain `YYYY-MM-DD` date. A date-only `to` is
@@ -330,6 +413,7 @@ mod tests {
         AdjustBody {
             amount: amount.to_string(),
             memo: memo.map(str::to_string),
+            idempotency_key: None,
         }
     }
 

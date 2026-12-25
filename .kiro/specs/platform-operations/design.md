@@ -115,22 +115,57 @@ Each is one property test of at least 100 cases with no deadline.
 
 Database behaviour (the trigger, append-only prices, the routes, the access check, the audit rows, the ledger snapshot) is proved in `apps/core/tests-container/tests/admin_ai_models.rs`; the relay in `tests-container/tests/relay_provider_row.rs`.
 
-## Part B. Credit pools and firm credits (owner: another session)
+## Part B. The operator platform (owner: model-prices session)
 
-Not designed yet.
+### What exists (read on 2026-12-25)
 
-## Part C. Plans and subscriptions (owner: another session)
+- One gate for every admin route: the `AdminPrincipal` extractor (`admin/auth.rs`), a token scope plus an active `platform_admins` row. Every operator may do everything.
+- Core never holds sessions. It sees verified tokens, some naming a `session_id`, and refuses the ids listed in `revoked_access_tokens`.
+- `ai_credit_accounts` is one balance per person; `ai_credit_ledger` rows name the person, and already the workspace.
+- A firm's person on a client holds an ordinary `tenant_assignments` row marked with `firm_id`.
+- Worker heartbeats and the job queue live in each workspace's own schema.
+- `account_entitlements` holds what the billing interface set. `cloud_workspace` is the only entitlement core acts on.
 
-Not designed yet.
+### Approaches considered
 
-## Part D. AI records and moderation (owner: another session)
+**Enforcing roles.** (1) A check in each handler: one forgotten check is a hole. (2) A role type per handler (`OperatorPrincipal`, `OwnerPrincipal`): safe, but the whole policy is spread over fifteen files. (3) **Chosen: one table of route and role (`admin/roles.rs`), read by the extractor every admin route already goes through.** A change route missing from the table is owners only, and a unit test fails when the router has a change route the table does not name.
 
-Not designed yet.
+**Firm pools.** (1) One accounts table for people and firms, keyed by a new account id: tidy, but it renames the key of a live table and of an append-only ledger, and breaks an older binary during a rolling release. (2) A separate ledger for pools: a run's charge, the usage rollup and the retry rule would each need two reads. (3) **Chosen: a table of pools beside the personal accounts, and one nullable column on the one ledger naming the pool that paid.** Additive, and "who paid" is one column. `user_id` stays the person who made the call.
 
-## Part E. Admin roles (owner: another session)
+**A person's sessions.** (1) Ask the auth service: it offers core no such route. (2) **Chosen: record the sessions core sees**, at most once in five minutes per session and process, off the request path. Core can only list and end sessions it has seen; `docs/admin/api-contract.md` says so.
 
-Not designed yet.
+**Health.** Read per request with short time limits, not collected in the background: nothing to go stale, and it costs nothing when nobody looks.
 
-## Part F. Health (owner: another session)
+### Data (catalog; migrations 000020 to 000024)
+
+| Migration | Adds |
+|---|---|
+| 000020 `operator_roles` | `platform_admins.role` (`owner`, `operator`, `support`, `viewer`; default `owner`, so existing rows keep their power) and `granted_at` |
+| 000021 `admin_credit_keys` | one row per idempotency key of an operator's credit change: account kind and id, amount, the ledger row it made |
+| 000022 `account_sessions` | session id, person, client, first and last seen, revoked at and by |
+| 000023 `firm_credit_pools` | `firm_credit_pools` (firm, balance, monthly limit, low-balance mark) and `ai_credit_ledger.pool_firm_id` |
+| 000024 `plan_entitlements` | plan, entitlement key, value as text |
+
+### Rules
+
+- **Role needed** (`roles::required`): reads and `POST /session/revoke` need viewer; activating, deactivating and signing out a person need support; `/admins`, `/settings` and changes to an AI provider (which holds a key) need owner; the other known changes need operator; anything unknown needs owner.
+- **Operator changes** (`admins::decide`, pure): refuses revoking yourself, revoking or lowering the last owner, and an operator already revoked. The handler holds a table lock, so two owners revoking each other cannot both succeed.
+- **Ending a session** writes its id to `revoked_access_tokens` with no expiry. The auth service does not know, and could mint further tokens for that session, so a short row would let it come back. Signing in again makes a new session.
+- **Who pays** (`metering::payer_for`): the pool of the firm on the caller's `tenant_assignments` row for that workspace, when the firm and its attachment are active and the firm has a pool; otherwise the person. Decided at the check before a run and again when it is settled. A later adjustment goes to whichever account paid the debit.
+- **Pool refusal** (`metering::pool_blocked`): the personal rule, or a monthly limit reached. A month is a calendar month in UTC.
+- **Plan entitlements**: `GET /entitlements` marks each with `enforced`, because core acts on `cloud_workspace` only. Seats, client workspaces and included credits are recorded for the console and the billing side; nothing here limits or grants them yet. An account has a plan's entitlements when it owns a workspace whose subscription to that plan is not cancelled, and `has_entitlement` answers the same way the route does.
+
+### Correctness properties
+
+- **Property 10**: a role may make a change exactly when it is at or above the role the table names; every role may read; a route the table does not name is open to owners only. Validates 8.2 to 8.5.
+- **Property 11**: from any set of operators with an owner, any sequence of accepted changes leaves at least one active owner, and no accepted change is a self-revoke. Validates 8.8.
+- **Property 12**: a health state is `ok` only when every sampled workspace answered, `down` only when none did, and `degraded` otherwise; no detail holds a workspace name or id. Validates 11.1 to 11.3.
+- **Property 13**: for any sequence of client work, other work and pool adjustments, each pool's balance equals the sum of its ledger rows, each person's balance equals the sum of theirs, and every charge names its person. Run against Postgres. Validates 12.1, 12.2, 12.5, 12.7.
+- **Property 14**: with no monthly limit a pool is refused exactly when a personal account with the same balance would be; with one, also when the month's use has reached it; never when enforcement is off or the call is unpriced. Validates 12.4.
+- **Property 15**: a plan's entitlements are accepted exactly when every key is known, appears once and has a value of its kind; what is accepted reads back the same. Validates 13.2, 13.3.
+
+Routes, the access check, idempotent adjustments, reasons in the audit rows and sessions are proved in `apps/core/tests-container/tests/admin_operations.rs`.
+
+## Part C. AI records and moderation (not started)
 
 Not designed yet.
