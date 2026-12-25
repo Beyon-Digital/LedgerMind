@@ -82,11 +82,12 @@ pub enum Target<'a> {
     Server(&'a str),
 }
 
-/// Start the host. The launch secret goes over stdin only.
+/// Start the host. The launch secret and the keychain key go over stdin only.
 pub fn start(
     app: &AppHandle,
     parts: Parts,
     target: Target<'_>,
+    session_key: Option<&str>,
     data_dir: &std::path::Path,
 ) -> Result<(), String> {
     let mut command = Command::new(&parts.node);
@@ -108,6 +109,7 @@ pub fn start(
         "type": "start",
         "dataDir": data_dir,
         "agentBrowser": parts.agent_browser,
+        "sessionKey": session_key,
     });
     match target {
         Target::Local { origin, secret } => {
@@ -218,9 +220,9 @@ impl Agent {
     pub fn stop(&self) {
         drop(lock(&self.input).take());
         if let Some(mut child) = lock(&self.process).take() {
-            if !crate::wait_for_exit(&mut child, Duration::from_secs(5)) {
+            if !crate::runtime::wait_for_exit(&mut child, Duration::from_secs(5)) {
                 let _ = child.kill();
-                let _ = crate::wait_for_exit(&mut child, Duration::from_secs(2));
+                let _ = crate::runtime::wait_for_exit(&mut child, Duration::from_secs(2));
             }
         }
     }

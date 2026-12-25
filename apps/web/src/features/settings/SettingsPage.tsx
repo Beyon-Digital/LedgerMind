@@ -52,6 +52,7 @@ import { AutomationsPage } from "../automations/AutomationsPage";
 import { TaxSetupPanel } from "../tax/TaxSetupPanel";
 import "../tax/tax.css";
 import { AiModelCard } from "./AiModelCard";
+import { BooksOnThisComputer } from "../desktop/BooksOnThisComputer";
 import { EmbeddedPage } from "./EmbeddedPage";
 import { InboundEmailPanel, useEmailInAvailable } from "./InboundEmailPanel";
 import { DataAccessTab } from "../enterprise/DataAccessTab";
@@ -436,6 +437,7 @@ function BusinessTab({ tenant }: { tenant: string }): React.JSX.Element {
           <AiModelCard />
         </section>
       ) : null}
+      <BooksOnThisComputer />
     </div>
   );
 }

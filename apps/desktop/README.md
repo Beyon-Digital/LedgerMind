@@ -3,8 +3,8 @@
 A thin Tauri shell over the **local runtime** (`ledgermind-local`): one process
 embeds Postgres, the document vault, the API/GraphQL perimeter, the SPA, the
 OCR engine, and the MCP endpoints. Everything runs offline on `127.0.0.1`;
-the only network call is hosted LLM inference, and only after the user signs
-in via the Cloud AI card in Settings.
+the only network calls are hosted LLM inference, after the user signs in or
+connects a model in Settings, and a check for updates once that is set up.
 
 ## Workspaces
 
@@ -15,7 +15,7 @@ is `workspaces.json` in the data directory. Opening another restarts the app.
 
 - **On this computer**: its own data directory (`workspaces/<id>`, the first
   one is the data directory itself), so books, files, AI key and Copilot
-  permissions are separate. Only servers can be removed from the list.
+  permissions are separate.
 - **LedgerMind server**: no local runtime starts; the main window shows the
   server's web app, where the person signs in. Data and AI are the server's. The
   address must be `https`, or `http` on this computer. The window gets no IPC and
@@ -23,6 +23,79 @@ is `workspaces.json` in the data directory. Opening another restarts the app.
   Copilot on this computer signs in separately, in the person's browser; the
   server's operator must register the desktop client first (see
   `.kiro/specs/desktop-agent/design.md`).
+
+### Setting one up
+
+A new workspace on this computer asks for the business's name, country, currency and
+the month its financial year starts; the country fills in the rest
+(`apps/web/src/app/country-defaults.ts`). The first start asks before anything is
+opened, or takes a backup or a server instead. The shell hands the answers to the
+runtime as `LEDGERMIND_WORKSPACE_{NAME,COUNTRY,CURRENCY,YEAR_START}`, which reads them
+once, when it opens the books. A workspace from before this is opened as it is.
+
+### Backup, restore, export, removal
+
+Under a workspace's **…** in the Workspaces window (Settings has a way there). The work
+is done by `books/`, a script the bundled Node runs with the workspace's own PostgreSQL
+programs; the shell picks the files, in the system's dialogs.
+
+- **A backup** is one `.lmbackup` file, a plain tar: `about.json`, a dump of each
+  database, the documents, and a list of every file with its SHA-256. It can be made
+  while the books are open. It holds no sign-in, no database password and none of
+  Copilot's permissions. **It is not encrypted: anybody with the file can read the
+  books**, and the window says so.
+- **The key to AI records** (`ai-records-key`, see
+  [AI records](../../docs/finance-os/operations/ai-records.md)) goes in unless the
+  person unticks it. The window says which, when the backup is made and again before it
+  is restored.
+- **A restore** reads and checks the whole file, then builds the books in a folder of
+  their own: the runtime makes an empty database there, the dumps go into it, and the
+  runtime opens the result, which also brings an older backup up to date. Until all of
+  that has worked the books in use are open and untouched. Only then are they closed and
+  four renames made, with a journal: after a stop at any point the next start finishes
+  or undoes them. The books that were replaced are kept until the person deletes them,
+  or restores again, and can be put back.
+- **Restoring without the key** loses no books. If this computer still has the right key
+  it is used. If not, the stored data keys that nothing opens any more are taken out, so
+  that Copilot can start new records; the old records stay, closed.
+- A backup from a newer version is refused. **Only restore a file you trust**: a
+  database dump can hold code that the database then runs.
+- **An export** is a new folder of CSV files: the journal ready to read, every table as
+  it is stored, and the documents. Sealed values, such as bank details, are left out.
+- **Removing** a workspace asks for its name and offers a backup first. The first
+  workspace shares its folder with the app itself, so only its own files go, and the
+  place stays in the list to start again.
+
+## Signing in
+
+Signing in for LedgerMind AI happens in the person's own browser, which comes back
+through the link `ledgermind://auth/callback`. The page makes the PKCE pair and the
+state, the shell opens only a request that has both, and lets the link in only if it
+answers the request that is waiting, once, within ten minutes. The runtime exchanges the
+code, so no token reaches the window. The link has to be registered with the sign-in
+service ([what a release needs](../../docs/deployment/desktop-release.md)). A server's
+own page signs in inside the window as before, unless the server's
+`/runtime-config.json` says `"desktopSignIn": true`, which it should only once its
+client has the link registered.
+
+## Saved sign-ins
+
+The tokens are in `cloud-session.json` and `gmail-session.json` (runtime) and
+`server-session.json` (agent host), sealed with AES-256-GCM. The key is in the operating
+system's keychain, under `app.ledgermind.desktop`; only the shell reads it, and hands it
+on over stdin. The tokens themselves are not there because Windows allows 2,560 bytes an
+entry, less than they need. Files from an earlier version are sealed at the first start.
+
+Where there is no keychain (a Linux desktop without a Secret Service), or a runtime is
+started by hand, the files stay readable by the person's account alone, as before;
+`GET /api/v1/local/status` says which in `cloud.kept_in`. If the key is lost the person
+signs in again.
+
+## One app at a time, and updates
+
+Opening the app again brings the running one forward. Updates are built in but off until
+the owner has supplied a key and an address
+([what a release needs](../../docs/deployment/desktop-release.md)).
 
 ## Layout
 
@@ -32,12 +105,20 @@ apps/desktop/
   src-tauri/
     tauri.conf.json       bundle config (sidecar + web resources)
     tauri.linux.conf.json PostgreSQL runtime dependencies and AppImage libraries
-    src/main.rs           spawn sidecar → wait for server.json → navigate window
+    src/main.rs           windows, menu, plugins: what starts when
+    src/runtime.rs        spawn sidecar → wait for server.json → open the window; close it
+    src/places.rs         the list of workspaces and its window's commands
+    src/books.rs          backup, restore, export and removal: files, order, restart
+    src/signin.rs         the sign-in link: what is opened, what is let back in
+    src/keychain.rs       the key saved sign-ins are sealed with
+    src/update.rs         updates of the app itself
     src/splash.rs         splash screen until the web app has drawn its first screen
     ui/index.html         the splash screen's page (also under the failure message)
   src-tauri/src/agent.rs  agent host process + the "Copilot on this computer" window
   agent-ui/               that window: React on @finops/ui AI Elements, built by Vite
-                          (bundled; the only webview with IPC)
+                          (bundled), and the Workspaces window; the only webviews
+                          with IPC
+  books/                  the backup tool, built into src-tauri/books/books.mjs
   splash-ui/              splash styles (built into src-tauri/ui/ beside index.html)
 packages/agent-host/      Node sidecar: files, terminal, agent-browser, screen, imports
 apps/core/
@@ -113,6 +194,7 @@ npm -w @finops/web run build
 | `POST /api/v1/local/mcp-session` | a token for `/mcp` only, while MCP access is on |
 | `GET /api/v1/local/status` | mode/data-dir/cloud/OCR status |
 | `POST /api/v1/local/cloud/{connect,disconnect}` | hosted LLM on/off |
+| `POST /api/v1/local/cloud/sign-in` | finish a browser sign-in: exchange its code, keep the tokens |
 | `POST /api/v1/media/{id}/extract` | on-device OCR (`ocr` feature) |
 | `POST /mcp` | streamable-HTTP MCP (bearer = session or MCP token) |
 | `ledgermind-mcp` binary | stdio MCP for agent harnesses — proxies `POST /mcp` when the app is running (MCP access must be on), else boots its own embedded runtime |

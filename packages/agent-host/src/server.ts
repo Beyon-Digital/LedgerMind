@@ -1,13 +1,15 @@
 // Signing in to a LedgerMind server, the way a native app does (RFC 8252): the
 // person signs in with the auth service in their own browser, which comes back to
 // a one-shot listener on this computer. The code is bound to this app by PKCE.
-// Only the refresh token is kept, in a file the person's account alone can read.
+// Only the refresh token is kept, in a file the person's account alone can read,
+// sealed with a key from the keychain where there is one.
 
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import { readSaved, writeSaved } from "./sealed.ts";
 
 /** The redirect registered for the desktop client with the auth service. */
 export const CALLBACK_PORT = 47615;
@@ -81,6 +83,7 @@ export class ServerSession {
   readonly local = false;
   readonly url: string;
   private readonly dataDir: string;
+  private readonly key: Buffer | null;
   private readonly openBrowser: (url: string) => void;
   private readonly fetch: typeof fetch;
   private readonly port: number;
@@ -92,6 +95,8 @@ export class ServerSession {
   constructor(options: {
     server: string;
     dataDir: string;
+    /** Seals what is saved; without one it is a file only the person can read. */
+    key?: Buffer | null;
     openBrowser: (url: string) => void;
     fetch?: typeof fetch;
     port?: number;
@@ -99,6 +104,7 @@ export class ServerSession {
   }) {
     this.url = safe(options.server);
     this.dataDir = options.dataDir;
+    this.key = options.key ?? null;
     this.openBrowser = options.openBrowser;
     this.fetch = options.fetch ?? fetch;
     this.port = options.port ?? CALLBACK_PORT;
@@ -116,16 +122,14 @@ export class ServerSession {
 
   private async keep(): Promise<void> {
     await mkdir(this.dataDir, { recursive: true });
-    await rm(this.file, { force: true });
-    await writeFile(this.file, JSON.stringify(this.saved), { mode: 0o600 });
+    await writeSaved(this.file, JSON.stringify(this.saved), this.key);
   }
 
   /** Whether the person is still signed in from before. */
   async restore(): Promise<boolean> {
     this.config = await serverConfig(this.url, this.dataDir, this.fetch);
-    this.saved = await readFile(this.file, "utf8")
-      .then((raw) => JSON.parse(raw) as { refresh?: string; workspace?: string })
-      .catch(() => ({}));
+    const saved = await readSaved(this.file, this.key);
+    this.saved = saved ? (JSON.parse(saved) as { refresh?: string; workspace?: string }) : {};
     if (!this.saved.refresh) return false;
     try {
       await this.renew();

@@ -8,6 +8,9 @@ export interface RuntimeConfig {
   local?: boolean;
   /** Same as `local` but scoped to the packaged Tauri shell. */
   desktop?: boolean;
+  /** A server whose sign-in service knows the desktop app's link: signing in
+   * from the desktop app then happens in the person's own browser. */
+  desktopSignIn?: boolean;
 }
 
 const defaults: RuntimeConfig = {
@@ -33,6 +36,7 @@ export function runtimeConfig(): RuntimeConfig {
     authAudience: injected.authAudience ?? env.VITE_AUTH_AUDIENCE ?? defaults.authAudience,
     local: injected.local,
     desktop: injected.desktop,
+    desktopSignIn: injected.desktopSignIn,
   };
 }
 

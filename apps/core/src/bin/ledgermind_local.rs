@@ -39,6 +39,13 @@ async fn run() {
             std::process::exit(2);
         }
         options.launch_secret = Some(line.trim().to_string());
+        // The second line is the keychain key for saved sign-ins.
+        if std::env::var(core_lib::local::tokens::KEY_STDIN_ENV).as_deref() == Ok("1") {
+            let mut line = String::new();
+            if std::io::stdin().read_line(&mut line).is_ok() && !line.trim().is_empty() {
+                options.session_key = Some(line.trim().to_string());
+            }
+        }
     }
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {

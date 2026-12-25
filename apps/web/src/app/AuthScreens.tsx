@@ -17,6 +17,7 @@ import { commandIdempotencyKey, financeV2Api } from "@finops/api-client";
 import {
   authConfigured,
   beginSignIn,
+  signsInWithBrowser,
   bootstrapLocalSession,
   finishAuthCallback,
   rememberAuthReturnPath,
@@ -93,10 +94,15 @@ function useSignInAction(): { start: () => void; busy: boolean; error: string | 
     if (busy) return;
     setBusy(true);
     setError(null);
-    void beginSignIn().catch((cause: unknown) => {
-      setError(cause instanceof Error ? cause.message : "Sign-in could not start. Try again.");
-      setBusy(false);
-    });
+    void beginSignIn()
+      .then(() => {
+        // The page stays: it goes on in the browser, and can be started again.
+        if (signsInWithBrowser()) setBusy(false);
+      })
+      .catch((cause: unknown) => {
+        setError(cause instanceof Error ? cause.message : "Sign-in could not start. Try again.");
+        setBusy(false);
+      });
   };
   return { start, busy, error };
 }

@@ -13,7 +13,7 @@ The local/desktop runtime is one process: `ledgermind-local` (binary `apps/core/
 
 `local::embedded::run_server` boots Postgres at `127.0.0.1` inside `LEDGERMIND_DATA_DIR`, applies global-catalog + tenant-template migrations (`db::bootstrap`), and listens on `LEDGERMIND_LOCAL_PORT` (default **8480**). Discovery file `server.json` in the data dir carries the port/session for `ledgermind-mcp` and desktop.
 
-Local-only routes added by `app_router_local`: `/api/v1/local/{session,status,cloud/connect,cloud/disconnect}`, `GET /runtime-config.json`, `POST /mcp`, SPA fallback. All `/api/v2/finance/*` commands/reads, `/api/v1/*`, and `/graphql` mount identically to hosted — domain behavior is the same code.
+Local-only routes added by `app_router_local`: `/api/v1/local/{session,status,cloud/connect,cloud/sign-in,cloud/disconnect}`, `GET /runtime-config.json`, `POST /mcp`, SPA fallback. All `/api/v2/finance/*` commands/reads, `/api/v1/*`, and `/graphql` mount identically to hosted — domain behavior is the same code.
 
 ## Environment
 
@@ -22,6 +22,8 @@ Local-only routes added by `app_router_local`: `/api/v1/local/{session,status,cl
 | `LEDGERMIND_DATA_DIR` | data root (embedded PG + media + `server.json`) |
 | `LEDGERMIND_LOCAL_PORT` | listen port (default 8480) |
 | `LEDGERMIND_WEB_DIR` | SPA directory to serve |
+| `LEDGERMIND_WORKSPACE_{NAME,COUNTRY,CURRENCY,YEAR_START}` | what new books start with (desktop shell); without them India, INR, April |
+| `LEDGERMIND_SESSION_KEY_STDIN` | `1`: the second line of stdin is the keychain key that seals saved sign-ins |
 | `LEDGERMIND_AUTH_*` | local auth mode/keys |
 | `LEDGERMIND_CLOUD_LM_*`, `LEDGERMIND_CLOUD_TOKEN*` | optional cloud LM relay for copilot |
 | `LEDGERMIND_LOCAL` | local-mode flag |

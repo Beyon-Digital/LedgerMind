@@ -78,10 +78,7 @@ describe("rebased auth callback presentation", () => {
     window.history.replaceState({}, "", "/auth/callback?code=studio-cloud&state=synthetic-state");
     localStorage.setItem("ledgermind.access_token", "synthetic-local-bearer");
     sessionStorage.setItem("ledgermind.auth_intent", "cloud");
-    const fetcher = vi
-      .fn()
-      .mockResolvedValueOnce(Response.json({ access_token: "synthetic-cloud-token" }))
-      .mockResolvedValueOnce(Response.json({ connected: true }));
+    const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ connected: true }));
     vi.stubGlobal("fetch", fetcher);
     render(
       <StrictMode>
@@ -89,10 +86,9 @@ describe("rebased auth callback presentation", () => {
       </StrictMode>,
     );
     await waitFor(() => expect(window.location.pathname).toBe("/app/settings"));
-    expect(fetcher).toHaveBeenCalledTimes(2);
-    expect(fetcher).toHaveBeenNthCalledWith(
-      2,
-      "/api/v1/local/cloud/connect",
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledWith(
+      "/api/v1/local/cloud/sign-in",
       expect.objectContaining({
         headers: expect.objectContaining({ authorization: "Bearer synthetic-local-bearer" }),
       }),

@@ -38,7 +38,10 @@ that key re-seals these rows at start-up (see "Rotating `ADMIN_SECRETS_KEY`" in
 - Deleting one row of `ai_record_keys` makes that workspace's records unreadable
   for good. The same key seals its webhook signing secrets.
 - A local installation makes its own key once, in `ai-records-key` in its data
-  folder. A copy of the database without that file cannot be read.
+  folder. A copy of the database without that file cannot be read. The desktop app's
+  backup includes the file unless the person leaves it out, and says which. Restoring
+  without it removes the rows of `ai_record_keys` nothing opens any more, so that new
+  calls can be recorded; the old records stay unreadable, the books are whole.
 
 ## When a call cannot be recorded
 

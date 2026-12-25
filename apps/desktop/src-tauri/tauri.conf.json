@@ -37,7 +37,26 @@
     ],
     "resources": {
       "web": "web/",
-      "agent-host": "agent-host/"
+      "agent-host": "agent-host/",
+      "books": "books/"
+    }
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": [
+          "ledgermind"
+        ]
+      }
+    },
+    "updater": {
+      "pubkey": "REPLACE_WITH_UPDATE_PUBLIC_KEY",
+      "endpoints": [
+        "https://updates.invalid/ledgermind/{{target}}/{{arch}}/{{current_version}}"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }
