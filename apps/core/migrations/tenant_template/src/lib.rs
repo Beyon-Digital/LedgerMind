@@ -38,6 +38,7 @@ mod m20261225_000426_document_links;
 mod m20261225_000427_delivery_messages;
 mod m20261225_000428_email_preferences_and_notices;
 mod m20261225_000429_dunning_policies;
+mod m20261225_000431_ai_call_records;
 mod m20261226_000407_bank_statement_formats;
 mod m20261226_000408_bank_rules;
 mod m20261225_000419_chart_account_parents;
@@ -201,6 +202,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_000427_delivery_messages::Migration),
             Box::new(m20261225_000428_email_preferences_and_notices::Migration),
             Box::new(m20261225_000429_dunning_policies::Migration),
+            Box::new(m20261225_000431_ai_call_records::Migration),
         ]
     }
 }
