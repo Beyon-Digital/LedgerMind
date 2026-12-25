@@ -8,9 +8,10 @@
 - [ ] 5. API keys (Property 6)
 - [ ] 6. Webhooks: queue, signing, delivery lane, routes (Properties 8, 9)
 - [ ] 7. Database test `tests/enterprise_controls_db.rs`
-- [ ] 8. `packages/api-client/src/enterprise.ts` with tests
+- [x] 8. `packages/api-client/src/enterprise.ts` with tests
 - [ ] 9. Docs
 
 ## Progress log
 
 - 2026-12-25: 0 written. No local Rust builds: CI compiles and tests.
+- 2026-12-25: 1 to 9 are written. 1 to 7 are NOT ticked: no Rust here has been compiled, tested or linted. What was run: the four migrations applied twice to Postgres 16, with the role guard, the trigger (one delivery per receipt that succeeds, none for one that fails), claiming, finishing and the export statements tried by hand; `cargo fmt --check`; the client's 7 tests, types, lint and format.
