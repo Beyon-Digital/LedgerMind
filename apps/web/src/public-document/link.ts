@@ -9,7 +9,8 @@ export function linkOf(path: string): PublicLink | null {
   const found = /^\/d\/([^/]+)(\/stop)?\/?$/.exec(path);
   if (!found?.[1]) return null;
   try {
-    return { token: decodeURIComponent(found[1]), stop: found[2] !== undefined };
+    const named = decodeURIComponent(found[1]);
+    return { token: named, stop: found[2] !== undefined };
   } catch {
     return null;
   }
