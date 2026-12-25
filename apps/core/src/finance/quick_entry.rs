@@ -13,6 +13,11 @@
 //!   recorded against it. Tax returns read document tax rows, so tax is never
 //!   posted by a bare journal.
 //!
+//! What was bought (an item, or an HSN or SAC code) and a person's own answer on
+//! credit travel on the bill's line, so its tax is claimed or sent to cost by
+//! the rules of any other bill. The previews at the end of this file build the
+//! same line and decide it with the same rules (spec `expense-credit`).
+//!
 //! Authority: the caller must hold every capability the separate steps need.
 //! A bill is only made here when the bill flow would let this person approve
 //! their own (the sole-approver waiver); otherwise `APPROVAL_REQUIRED
@@ -37,11 +42,14 @@ use crate::finance::commands::error::CommandError;
 use crate::finance::commands::types::{BusinessId, NewEffect, OutcomeKind};
 use crate::finance::commands::uow::{self, Execution, Invocation};
 use crate::finance::commercial::documents::types::{
-    DocumentKind, DraftLineSpec, DraftSpec, HeaderTaxIntent, IssueSpec, LineTaxIntent,
-    TaxChoiceSpec,
+    DocumentKind, DraftLineSpec, DraftSpec, HeaderTaxIntent, IssueSpec, ItcOverrideSpec,
+    LineTaxIntent, TaxChoiceSpec,
 };
-use crate::finance::commercial::documents::{drafts, issue, posting, rows as doc_rows};
+use crate::finance::commercial::documents::{
+    calc::ChargeBasis, drafts, issue, posting, rows as doc_rows, unsaved,
+};
 use crate::finance::commercial::master_data::parties;
+use crate::finance::commercial::master_data::types::Party;
 use crate::finance::context::{self, AccountingDate};
 use crate::finance::evidence::links;
 use crate::finance::evidence::types::{LinkInput, LinkKind, TargetKind};
@@ -53,6 +61,7 @@ use crate::finance::settlements::types::{PaymentChannel, PaymentKind, PaymentTar
 use crate::finance::workflow::approval;
 use crate::finance::{payables, receivables};
 use crate::render::format_money;
+use crate::tax::itc::outcome_token;
 
 pub use categorized::OP_CATEGORIZE;
 /// `purchases.expense.record`.
@@ -66,6 +75,48 @@ const MAX_REFERENCE: usize = 80;
 /// determined one.
 const TAX_REASON: &str = "Chosen when recording money already paid or received";
 
+/// What a person says about a purchase so that its tax can be claimed (spec
+/// `expense-credit`): what was bought, as an item or an HSN or SAC code, and
+/// their own answer in place of the rules'.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PurchaseFacts {
+    pub catalog_item_id: Option<Uuid>,
+    pub hsn_sac: Option<String>,
+    pub itc_override: Option<ItcOverrideSpec>,
+}
+
+impl PurchaseFacts {
+    fn is_empty(&self) -> bool {
+        *self == PurchaseFacts::default()
+    }
+
+    /// Add what was stated to a payload or a result. What was not is left out,
+    /// so the digest of every other request stays what it was.
+    fn insert_into(&self, out: &mut Value) {
+        if let Some(id) = self.catalog_item_id {
+            out["catalog_item_id"] = json!(id.to_string());
+        }
+        if let Some(code) = &self.hsn_sac {
+            out["hsn_sac"] = json!(code);
+        }
+        if let Some(stated) = &self.itc_override {
+            out["itc_override"] = json!({
+                "outcome": outcome_token(stated.outcome),
+                "reason": stated.reason,
+            });
+        }
+    }
+
+    /// Whether a recorded result was made with the same facts.
+    fn recorded_in(&self, done: &Value) -> bool {
+        let mut mine = json!({});
+        self.insert_into(&mut mine);
+        ["catalog_item_id", "hsn_sac", "itc_override"]
+            .iter()
+            .all(|key| done[*key] == mine[*key])
+    }
+}
+
 /// `banking.line.categorize` input.
 #[derive(Debug, Clone)]
 pub struct CategorizeSpec {
@@ -75,6 +126,7 @@ pub struct CategorizeSpec {
     pub account_id: Option<Uuid>,
     pub party_id: Option<Uuid>,
     pub tax_code: Option<String>,
+    pub purchase: PurchaseFacts,
     pub memo: String,
     /// Defaults to the line's value date, else its booking date.
     pub accounting_date: Option<AccountingDate>,
@@ -101,6 +153,7 @@ pub struct ExpenseSpec {
     pub account_id: Uuid,
     pub vendor_party_id: Option<Uuid>,
     pub tax_code: Option<String>,
+    pub purchase: PurchaseFacts,
     pub reference: Option<String>,
     pub memo: String,
     pub evidence_id: Option<Uuid>,
@@ -117,6 +170,7 @@ struct Entry<'a> {
     account_id: Uuid,
     party_id: Option<Uuid>,
     tax_code: Option<&'a str>,
+    purchase: &'a PurchaseFacts,
     memo: &'a str,
     reference: Option<&'a str>,
     evidence_id: Option<Uuid>,
@@ -169,18 +223,19 @@ async fn journal_number(tx: &DatabaseTransaction, journal_id: Uuid) -> Result<i6
     row.try_get("", "head_seq").map_err(CommandError::storage)
 }
 
-/// Post one entry inside the command's transaction.
-async fn post(
+/// What an entry would make, checked. Saving and previewing both start here, so
+/// they refuse the same things.
+struct Checked {
+    party: Option<Party>,
+    /// A bill or an invoice, not one journal.
+    as_document: bool,
+}
+
+async fn check(
     tx: &DatabaseTransaction,
-    inv: &Invocation,
+    ctx: &ResolvedExecutionContext,
     entry: &Entry<'_>,
-) -> Result<Posted, CommandError> {
-    let ctx = &inv.context;
-    let memo = checked_memo(entry.memo)?;
-    let reference = entry.reference.map(str::trim).filter(|r| !r.is_empty());
-    if reference.is_some_and(|r| r.chars().count() > MAX_REFERENCE) {
-        return Err(CommandError::forbidden("reference_too_long"));
-    }
+) -> Result<Checked, CommandError> {
     if entry.amount <= Decimal::ZERO {
         return Err(CommandError::forbidden("amount_positive_required"));
     }
@@ -217,11 +272,95 @@ async fn post(
             "vendor_required_for_tax"
         }));
     }
+    let as_document = entry.tax_code.is_some() || (!entry.money_in && party.is_some());
+    // Nothing stated about a purchase is dropped in silence.
+    if !entry.purchase.is_empty() && (entry.money_in || !as_document) {
+        return Err(CommandError::forbidden("purchase_facts_need_a_bill"));
+    }
+    if entry.purchase.itc_override.is_some() && entry.tax_code.is_none() {
+        return Err(CommandError::forbidden("itc_override_needs_a_tax_code"));
+    }
+    if let Some(item) = entry.purchase.catalog_item_id {
+        let found = tx
+            .query_one(sea_orm::Statement::from_sql_and_values(
+                sea_orm::DbBackend::Postgres,
+                "SELECT 1 AS found FROM catalog_items \
+                  WHERE entity_id = $1::uuid AND catalog_item_id = $2::uuid \
+                    AND status = 'ACTIVE'",
+                [ctx.entity_id().to_string().into(), item.to_string().into()],
+            ))
+            .await
+            .map_err(CommandError::storage)?;
+        if found.is_none() {
+            return Err(CommandError::forbidden("item_not_active"));
+        }
+    }
+    Ok(Checked { party, as_document })
+}
+
+/// The only line of the document an entry makes.
+fn document_line(entry: &Entry<'_>, memo: &str) -> DraftLineSpec {
+    DraftLineSpec {
+        catalog_item_id: entry.purchase.catalog_item_id,
+        description: memo.to_string(),
+        quantity: "1".to_string(),
+        unit_price: format_money(&entry.amount),
+        uom_code: None,
+        discount_percent: None,
+        tax_code: entry.tax_code.map(str::to_string),
+        // The amount that moved includes the tax.
+        tax_mode: entry
+            .tax_code
+            .map(|_| crate::tax::types::TaxMode::Inclusive),
+        account_id: Some(entry.account_id),
+        dimension_set_id: None,
+        source_line_ref: None,
+        tax: LineTaxIntent {
+            choice: entry.tax_code.is_none().then_some(TaxChoiceSpec::NoTax),
+            reason: Some(TAX_REASON.to_string()),
+            carry: None,
+            itc_override: entry.purchase.itc_override.clone(),
+            hsn_sac: entry.purchase.hsn_sac.clone(),
+        },
+    }
+}
+
+fn document_kind(entry: &Entry<'_>) -> DocumentKind {
+    if entry.money_in {
+        DocumentKind::Invoice
+    } else {
+        DocumentKind::Bill
+    }
+}
+
+/// The document must come to exactly the money that moved.
+fn ensure_total(entry: &Entry<'_>, gross: Decimal) -> Result<(), CommandError> {
+    if gross != entry.amount {
+        return Err(CommandError::forbidden(format!(
+            "tax_code_changes_total:{}",
+            format_money(&gross)
+        )));
+    }
+    Ok(())
+}
+
+/// Post one entry inside the command's transaction.
+async fn post(
+    tx: &DatabaseTransaction,
+    inv: &Invocation,
+    entry: &Entry<'_>,
+) -> Result<Posted, CommandError> {
+    let ctx = &inv.context;
+    let memo = checked_memo(entry.memo)?;
+    let reference = entry.reference.map(str::trim).filter(|r| !r.is_empty());
+    if reference.is_some_and(|r| r.chars().count() > MAX_REFERENCE) {
+        return Err(CommandError::forbidden("reference_too_long"));
+    }
+    let Checked { party, as_document } = check(tx, ctx, entry).await?;
     if entry.evidence_id.is_some() {
         require(ctx, cap::EVIDENCE_MANAGE)?;
     }
 
-    let as_document = entry.tax_code.is_some() || (!entry.money_in && party.is_some());
     let posted = match (&party, as_document) {
         (Some(party), true) => {
             post_document(tx, inv, entry, party.party_id, memo, reference).await?
@@ -378,28 +517,7 @@ async fn post_document(
             doc_discount_amount: None,
             memo: memo.to_string(),
             source_channel: "API".to_string(),
-            lines: vec![DraftLineSpec {
-                catalog_item_id: None,
-                description: memo.to_string(),
-                quantity: "1".to_string(),
-                unit_price: format_money(&entry.amount),
-                uom_code: None,
-                discount_percent: None,
-                tax_code: entry.tax_code.map(str::to_string),
-                // The amount that moved includes the tax.
-                tax_mode: entry
-                    .tax_code
-                    .map(|_| crate::tax::types::TaxMode::Inclusive),
-                account_id: Some(entry.account_id),
-                dimension_set_id: None,
-                source_line_ref: None,
-                tax: LineTaxIntent {
-                    choice: entry.tax_code.is_none().then_some(TaxChoiceSpec::NoTax),
-                    reason: Some(TAX_REASON.to_string()),
-                    carry: None,
-                    itc_override: None,
-                },
-            }],
+            lines: vec![document_line(entry, memo)],
             tax: HeaderTaxIntent {
                 tax_date: Some(entry.date),
                 ..HeaderTaxIntent::default()
@@ -434,12 +552,7 @@ async fn post_document(
             _ => e.into(),
         }
     })?;
-    if issued.gross_total != entry.amount {
-        return Err(CommandError::forbidden(format!(
-            "tax_code_changes_total:{}",
-            format_money(&issued.gross_total)
-        )));
-    }
+    ensure_total(entry, issued.gross_total)?;
     let entity_id = ctx.entity_id();
     let open_item_id = if entry.money_in {
         receivables::digest::open_item_identity(&entity_id, &draft.header_id)
@@ -593,6 +706,7 @@ pub async fn categorize_line(
     if let Some(id) = spec.payment_run_line_id {
         payload["payment_run_line_id"] = json!(id.to_string());
     }
+    spec.purchase.insert_into(&mut payload);
     let env = envelope(
         ctx,
         OP_CATEGORIZE,
@@ -614,6 +728,11 @@ pub async fn categorize_line(
         })
     })
     .await
+}
+
+/// The day a line's money moved.
+fn line_date(line: &BankLineRow) -> AccountingDate {
+    AccountingDate::from_naive(line.value_date.unwrap_or(line.booking_date))
 }
 
 async fn categorize(
@@ -652,6 +771,7 @@ async fn categorize(
                     && done["book_id"] == json!(spec.book_id.to_string())
                     && done["party_id"] == text(spec.party_id)
                     && done["tax_code"] == json!(spec.tax_code)
+                    && spec.purchase.recorded_in(&done)
             }
         };
         if !same {
@@ -721,9 +841,7 @@ async fn categorize(
         if spec.match_journal_id.is_some() {
             return Err(CommandError::forbidden("payment_or_entry_not_both"));
         }
-        let date = spec.accounting_date.unwrap_or_else(|| {
-            AccountingDate::from_naive(line.value_date.unwrap_or(line.booking_date))
-        });
+        let date = spec.accounting_date.unwrap_or_else(|| line_date(&line));
         let booked =
             confirm::book(tx, inv, run_line_id, &line, spec.book_id, funding_id, date).await?;
         let memo = match spec.memo.trim() {
@@ -742,6 +860,7 @@ async fn categorize(
             },
             party_id: Some(booked.party_id),
             tax_code: None,
+            purchase: PurchaseFacts::default(),
         };
         let mut result =
             explain(tx, inv, spec.book_id, &line, session.as_ref(), &explained).await?;
@@ -781,6 +900,7 @@ async fn categorize(
             },
             party_id: None,
             tax_code: None,
+            purchase: PurchaseFacts::default(),
         };
         let result = explain(tx, inv, spec.book_id, &line, session.as_ref(), &explained).await?;
         return Ok(outcome(
@@ -811,9 +931,7 @@ async fn categorize(
     let account_id = spec
         .account_id
         .ok_or_else(|| CommandError::forbidden("account_required"))?;
-    let date = spec.accounting_date.unwrap_or_else(|| {
-        AccountingDate::from_naive(line.value_date.unwrap_or(line.booking_date))
-    });
+    let date = spec.accounting_date.unwrap_or_else(|| line_date(&line));
     let posted = post(
         tx,
         inv,
@@ -827,6 +945,7 @@ async fn categorize(
             account_id,
             party_id: spec.party_id,
             tax_code: spec.tax_code.as_deref(),
+            purchase: &spec.purchase,
             memo: &spec.memo,
             reference: None,
             evidence_id: None,
@@ -847,6 +966,7 @@ async fn categorize(
         posted,
         party_id: spec.party_id,
         tax_code: spec.tax_code.clone(),
+        purchase: spec.purchase.clone(),
     };
     let result = explain(tx, inv, spec.book_id, &line, session.as_ref(), &explained).await?;
     Ok(outcome(result, &made, spec.book_id))
@@ -860,6 +980,7 @@ struct Explained {
     posted: Posted,
     party_id: Option<Uuid>,
     tax_code: Option<String>,
+    purchase: PurchaseFacts,
 }
 
 /// Mark the line matched, keep its open session consistent, and return the
@@ -898,7 +1019,7 @@ async fn explain(
         )
         .await?;
     }
-    Ok(json!({
+    let mut result = json!({
         "bank_line_id": line.bank_line_id.to_string(),
         "journal_id": by.posted.journal_id.to_string(),
         "journal_number": by.posted.journal_number,
@@ -911,7 +1032,9 @@ async fn explain(
         "tax_code": by.tax_code,
         "memo": by.memo,
         "accounting_date": by.date.to_string(),
-    }))
+    });
+    by.purchase.insert_into(&mut result);
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------
@@ -927,24 +1050,26 @@ pub async fn record_expense(
     spec: ExpenseSpec,
 ) -> Result<Execution, CommandError> {
     require(ctx, cap::PAYMENT_RECORD)?;
+    let mut payload = json!({
+        "book_id": spec.book_id.to_string(),
+        "bank_account_id": spec.bank_account_id.to_string(),
+        "expense_date": spec.expense_date.to_db_string(),
+        "currency": spec.currency,
+        "amount": format_money(&spec.amount),
+        "account_id": spec.account_id.to_string(),
+        "vendor_party_id": text(spec.vendor_party_id),
+        "tax_code": spec.tax_code,
+        "reference": spec.reference,
+        "memo": spec.memo,
+        "evidence_id": text(spec.evidence_id),
+    });
+    spec.purchase.insert_into(&mut payload);
     let env = envelope(
         ctx,
         OP_EXPENSE,
         idempotency_key,
         spec.book_id,
-        json!({
-            "book_id": spec.book_id.to_string(),
-            "bank_account_id": spec.bank_account_id.to_string(),
-            "expense_date": spec.expense_date.to_db_string(),
-            "currency": spec.currency,
-            "amount": format_money(&spec.amount),
-            "account_id": spec.account_id.to_string(),
-            "vendor_party_id": text(spec.vendor_party_id),
-            "tax_code": spec.tax_code,
-            "reference": spec.reference,
-            "memo": spec.memo,
-            "evidence_id": text(spec.evidence_id),
-        }),
+        payload,
         CommandTarget {
             resource_kind: "bank_accounts".to_string(),
             resource_id: spec.bank_account_id.to_string(),
@@ -979,6 +1104,7 @@ pub async fn record_expense(
                     account_id: spec.account_id,
                     party_id: spec.vendor_party_id,
                     tax_code: spec.tax_code.as_deref(),
+                    purchase: &spec.purchase,
                     memo: &spec.memo,
                     reference: spec.reference.as_deref(),
                     evidence_id: spec.evidence_id,
@@ -997,4 +1123,186 @@ pub async fn record_expense(
         })
     })
     .await
+}
+
+// ---------------------------------------------------------------------------
+// previews (spec `expense-credit`, requirement 3)
+// ---------------------------------------------------------------------------
+
+/// Stand in for the text and the accounts a preview does not need.
+const UNWRITTEN: &str = "Not saved yet";
+const NO_BANK: Uuid = Uuid::nil();
+const NO_ACCOUNT: Uuid = Uuid::from_u128(1);
+
+/// An expense being filled in.
+#[derive(Debug, Clone)]
+pub struct ExpensePreview {
+    pub expense_date: AccountingDate,
+    pub currency: String,
+    pub amount: Decimal,
+    pub vendor_party_id: Option<Uuid>,
+    pub tax_code: Option<String>,
+    pub purchase: PurchaseFacts,
+}
+
+/// A bank line being categorised.
+#[derive(Debug, Clone)]
+pub struct LinePreview {
+    pub bank_line_id: Uuid,
+    pub party_id: Option<Uuid>,
+    pub tax_code: Option<String>,
+    pub purchase: PurchaseFacts,
+    pub accounting_date: Option<AccountingDate>,
+}
+
+/// What saving `entry` would make and, for a purchase, how much of its tax would
+/// be claimed, how much would go to cost, and why. Reads only.
+async fn preview(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    entry: &Entry<'_>,
+) -> Result<Value, CommandError> {
+    let Checked { party, as_document } = check(tx, ctx, entry).await?;
+    let zero = format_money(&Decimal::ZERO);
+    let amount = format_money(&entry.amount);
+    let Some(party) = party.filter(|_| as_document) else {
+        return Ok(json!({
+            "makes": "JOURNAL", "currency": entry.currency, "amount": amount, "net": amount,
+            "tax_code": null, "tax": zero, "self_assessed": zero, "components": [],
+            "claimed": zero, "to_cost": zero, "cost": amount,
+            "input_credit": null, "why": "NO_TAX",
+        }));
+    };
+    let kind = document_kind(entry);
+    let spec = document_line(entry, entry.memo);
+    let line = unsaved::line(tx, ctx, kind, party.party_id, &entry.date, &spec).await?;
+    ensure_total(entry, line.calc.gross)?;
+    let mut out = json!({
+        "makes": kind.as_str(),
+        "currency": entry.currency,
+        "amount": amount,
+        "net": format_money(&line.calc.net),
+        "tax_code": line.calc.tax_code,
+        // What the supplier charged, and what the business assesses on itself
+        // under reverse charge. One of them is always zero.
+        "tax": format_money(&line.calc.tax),
+        "self_assessed": format_money(&line.calc.self_assessed),
+        "reverse_charge": line.calc.charge_basis == ChargeBasis::ReverseCharge,
+        "components": line.calc.components.iter().map(|c| json!({
+            "name": c.name, "rate": c.rate, "tax_amount": format_money(&c.tax_amount),
+        })).collect::<Vec<_>>(),
+    });
+    if !entry.money_in {
+        out["claimed"] = json!(format_money(&line.split.claimed));
+        out["to_cost"] = json!(format_money(&line.split.to_cost));
+        out["cost"] = json!(format_money(&(line.calc.net + line.split.to_cost)));
+        out["why"] = json!(line.split.why);
+        out["input_credit"] = json!(line.credit.map(|c| c.to_json()));
+    }
+    Ok(out)
+}
+
+/// `purchases/preview_expense`: what recording this expense would do.
+pub async fn preview_expense(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    spec: &ExpensePreview,
+) -> Result<Value, CommandError> {
+    require(ctx, cap::PAYMENT_RECORD)?;
+    let entry = Entry {
+        money_in: false,
+        book_id: NO_BANK,
+        funding_id: NO_BANK,
+        amount: spec.amount,
+        currency: &spec.currency,
+        date: spec.expense_date,
+        account_id: NO_ACCOUNT,
+        party_id: spec.vendor_party_id,
+        tax_code: spec.tax_code.as_deref(),
+        purchase: &spec.purchase,
+        memo: UNWRITTEN,
+        reference: None,
+        evidence_id: None,
+        channel: PaymentChannel::Manual,
+    };
+    preview(tx, ctx, &entry).await
+}
+
+/// `banking/preview_line`: what categorising this line would do.
+pub async fn preview_line(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    spec: &LinePreview,
+) -> Result<Value, CommandError> {
+    require(ctx, cap::BANK_MATCH)?;
+    let line = recon_rows::fetch_bank_line(tx, ctx.entity_id(), spec.bank_line_id, false)
+        .await?
+        .ok_or_else(|| CommandError::not_found("bank_statement_lines", spec.bank_line_id))?;
+    if line.recon_status != "QUEUED" {
+        return Err(CommandError::forbidden(format!(
+            "line_not_awaiting_review:{}",
+            line.recon_status
+        )));
+    }
+    let entry = Entry {
+        money_in: line.direction == "CREDIT",
+        book_id: NO_BANK,
+        funding_id: NO_BANK,
+        amount: line.amount,
+        currency: &line.currency,
+        date: spec.accounting_date.unwrap_or_else(|| line_date(&line)),
+        account_id: NO_ACCOUNT,
+        party_id: spec.party_id,
+        tax_code: spec.tax_code.as_deref(),
+        purchase: &spec.purchase,
+        memo: UNWRITTEN,
+        reference: None,
+        evidence_id: None,
+        channel: PaymentChannel::BankImport,
+    };
+    let mut out = preview(tx, ctx, &entry).await?;
+    out["bank_line_id"] = json!(line.bank_line_id.to_string());
+    out["accounting_date"] = json!(entry.date.to_db_string());
+    Ok(out)
+}
+
+/// The credit a bank rule's outcome leads to, whatever the amount: worked out on
+/// a sum of 100 dated today. `{makes, why, input_credit}`, or `{problem}` when a
+/// line filed by it would be refused.
+pub async fn preview_rule(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    party_id: Option<Uuid>,
+    tax_code: Option<&str>,
+    purchase: &PurchaseFacts,
+) -> Result<Value, CommandError> {
+    let profile = context::get_entity_profile(tx, ctx.entity_id())
+        .await
+        .map_err(CommandError::from)?
+        .ok_or_else(|| CommandError::dependency("entity_profile_missing"))?;
+    let entry = Entry {
+        money_in: false,
+        book_id: NO_BANK,
+        funding_id: NO_BANK,
+        amount: Decimal::ONE_HUNDRED,
+        currency: profile.functional_currency.as_str(),
+        date: AccountingDate::from_naive(chrono::Utc::now().date_naive()),
+        account_id: NO_ACCOUNT,
+        party_id,
+        tax_code,
+        purchase,
+        memo: UNWRITTEN,
+        reference: None,
+        evidence_id: None,
+        channel: PaymentChannel::BankImport,
+    };
+    match preview(tx, ctx, &entry).await {
+        Ok(found) => Ok(json!({
+            "makes": found["makes"], "why": found["why"], "input_credit": found["input_credit"],
+        })),
+        Err(e) if matches!(e.code(), "FORBIDDEN" | "RESOURCE_NOT_FOUND") => {
+            Ok(json!({ "problem": e.reason() }))
+        }
+        Err(e) => Err(e),
+    }
 }

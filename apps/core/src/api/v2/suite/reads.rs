@@ -256,6 +256,16 @@ pub static READS: &[(&str, &str, &str)] = &[
     ),
     (
         "payments",
+        "preview_vendor_advance",
+        "/api/v2/finance/reads/payments/preview_vendor_advance",
+    ),
+    (
+        "commercial",
+        "issued_input_credit",
+        "/api/v2/finance/reads/commercial/issued_input_credit",
+    ),
+    (
+        "payments",
         "list_waiting",
         "/api/v2/finance/reads/payments/list_waiting",
     ),
@@ -3638,7 +3648,7 @@ async fn preview_rules(
             )
             .await?;
             let mut page = finish(lines, limit, &["booking_date", "bank_line_id"]);
-            crate::api::v2::suite::bank_rules::preview(tx, r.entity(), rule, candidate, &mut page)
+            crate::api::v2::suite::bank_rules::preview(tx, r.ctx, rule, candidate, &mut page)
                 .await?;
             Ok(page)
         })
@@ -3657,6 +3667,65 @@ const PAYMENT_RUN_READ: &[&str] = &[
     cap::PAYMENT_RECORD,
     cap::AUDIT_READ,
 ];
+
+/// `payments/preview_vendor_advance` — the income tax a payment on account to a
+/// vendor would withhold under `section`: `amount` is what the vendor gets.
+async fn preview_vendor_advance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PAYMENT_RUN_READ)?;
+            let required = |field: &str| {
+                r.q_string(field)?
+                    .ok_or_else(|| ApiErr::invalid_field(field, "required"))
+            };
+            let party = r.q_uuid_req("party_id")?;
+            let section = required("section")?;
+            let currency = required("currency")?;
+            let amount = wire::money_v(&Value::String(required("amount")?))
+                .map_err(|e| e.field("amount"))?;
+            let date = r
+                .q_date("accounting_date")?
+                .ok_or_else(|| ApiErr::invalid_field("accounting_date", "required"))?;
+            Ok(crate::finance::settlements::withholding::preview_advance(
+                tx,
+                &r.entity(),
+                &party,
+                &section,
+                &currency,
+                &date,
+                amount,
+            )
+            .await?)
+        })
+    })
+    .await
+}
+
+/// `commercial/issued_input_credit` — what became of the tax on each line of an
+/// issued bill or debit note: claimed as credit or added to the cost, and why.
+async fn issued_input_credit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, DOC_READ)?;
+            let header = r.q_uuid_req("header_id")?;
+            Ok(crate::finance::commercial::documents::input_credit::issued(
+                tx,
+                &r.entity(),
+                &header,
+            )
+            .await?)
+        })
+    })
+    .await
+}
 
 /// `payments/list_waiting` — payments sent to a bank in a file and not recorded
 /// yet, oldest pay date first, each with the statement lines that could confirm
@@ -4284,6 +4353,11 @@ pub fn all_queries() -> Vec<(String, String, String)> {
             "account_number, account_id",
         ),
         (
+            "issued_input_credit",
+            crate::finance::commercial::documents::input_credit::ISSUED.to_string(),
+            "ordinal, line_id",
+        ),
+        (
             "list_waiting",
             crate::finance::payment_runs::store::WAITING.to_string(),
             crate::finance::payment_runs::store::WAITING_ORDER,
@@ -4501,6 +4575,14 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v2/finance/reads/payments/list_runs", get(list_runs))
         .route("/api/v2/finance/reads/payments/get_run", get(get_run))
+        .route(
+            "/api/v2/finance/reads/payments/preview_vendor_advance",
+            get(preview_vendor_advance),
+        )
+        .route(
+            "/api/v2/finance/reads/commercial/issued_input_credit",
+            get(issued_input_credit),
+        )
         .route(
             "/api/v2/finance/reads/payments/list_waiting",
             get(list_waiting),

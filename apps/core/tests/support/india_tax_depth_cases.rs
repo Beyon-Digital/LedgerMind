@@ -7,8 +7,10 @@
 //! journal readers) is the Phase 5c suite's own.
 
 use core_lib::db::DbRegistry;
+use core_lib::finance::commands::error::CommandError;
 use core_lib::finance::commands::uow::Execution;
 use core_lib::finance::commercial::documents::gst_facts;
+use core_lib::finance::commercial::documents::input_credit;
 use core_lib::finance::commercial::documents::types::{
     CancelReplaceSpec, DocumentKind, DraftLineSpec, DraftSpec, IssueSpec, ItcOverrideSpec,
     TaxInputsSpec, WithholdingSpec,
@@ -26,6 +28,9 @@ use core_lib::finance::extensions::types::{
 };
 use core_lib::finance::payables::service as payables;
 use core_lib::finance::payables::PayableError;
+use core_lib::finance::quick_entry::{
+    self, CategorizeSpec, ExpensePreview, ExpenseSpec, LinePreview, PurchaseFacts,
+};
 use core_lib::finance::settlements::service as money;
 use core_lib::finance::settlements::types::{PaymentChannel, PaymentTarget, RecordSpec};
 use core_lib::finance::settlements::withholding::WithholdingInput;
@@ -3371,4 +3376,394 @@ pub async fn p24_tenant_isolation(reg: &DbRegistry, a: &Tenant, b: &Tenant) {
         .expect("read");
     tx.rollback().await.ok();
     assert!(read["items"].as_array().expect("items").is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// credit on money already paid (spec `expense-credit`)
+// ---------------------------------------------------------------------------
+
+/// A bank account over the ledger account `bank`.
+async fn bank_account(reg: &DbRegistry, t: &Tenant, bank: Uuid) -> Uuid {
+    let id = Uuid::new_v4();
+    let (entity, command) = (t.ctx.entity_id(), Uuid::new_v4());
+    base::exec(
+        reg,
+        &t.schema,
+        &format!(
+            "INSERT INTO bank_accounts (bank_account_id, entity_id, account_key, display_name, \
+             currency, external_ref_masked, connector, posting_role, ledger_account_id, status, \
+             opened_command_id, opened_by_kind, opened_by_id) \
+             VALUES ('{id}','{entity}','{id}','Test bank','INR','xxxx','MANUAL','LEDGER', \
+             '{bank}','ACTIVE','{command}','USER','{command}')"
+        ),
+    )
+    .await;
+    id
+}
+
+/// The accounts and people a paid expense needs.
+struct Paid {
+    bank_account: Uuid,
+    cost: Uuid,
+    vendor: Uuid,
+    car: Uuid,
+    service: Uuid,
+}
+
+async fn paid(reg: &DbRegistry, t: &Tenant) -> Paid {
+    base::activate_canonical_lane(reg, t).await;
+    enable_determining_india(reg, t).await;
+    let c = base::cast(reg, t).await;
+    let bank = money_accounts(reg, t).await;
+    let car = item_spec("CAR", CatalogItemKind::Good, Some("8703"), Some("gst-40"));
+    Paid {
+        bank_account: bank_account(reg, t, bank).await,
+        cost: scalar(
+            reg,
+            &t.schema,
+            "SELECT id::text AS v FROM chart_of_accounts WHERE account_number = '5000'",
+        )
+        .await
+        .parse()
+        .expect("cost account"),
+        vendor: c.same_state,
+        car: id_of(&upsert(reg, t, car).await.expect("car")),
+        service: c.service_18,
+    }
+}
+
+fn code(code: &str) -> PurchaseFacts {
+    PurchaseFacts {
+        hsn_sac: Some(code.into()),
+        ..PurchaseFacts::default()
+    }
+}
+
+fn stated(outcome: ItcEligibility, reason: &str) -> Option<ItcOverrideSpec> {
+    Some(ItcOverrideSpec {
+        outcome,
+        reason: Some(reason.into()),
+    })
+}
+
+fn reason_of(e: CommandError) -> String {
+    base::ended(Err(e), |e: &CommandError| e.reason().to_string()).expect_err("refused")
+}
+
+async fn preview_expense(
+    reg: &DbRegistry,
+    t: &Tenant,
+    vendor: Option<Uuid>,
+    amount: Decimal,
+    tax_code: Option<&str>,
+    purchase: &PurchaseFacts,
+) -> Result<Json, String> {
+    let (_conn, tx) = begin(reg, t).await;
+    let spec = ExpensePreview {
+        expense_date: base::date(base::POST_DATE),
+        currency: "INR".into(),
+        amount,
+        vendor_party_id: vendor,
+        tax_code: tax_code.map(str::to_string),
+        purchase: purchase.clone(),
+    };
+    quick_entry::preview_expense(&tx, &t.ctx, &spec)
+        .await
+        .map_err(reason_of)
+}
+
+async fn record_expense(
+    reg: &DbRegistry,
+    t: &Tenant,
+    p: &Paid,
+    vendor: Option<Uuid>,
+    amount: Decimal,
+    tax_code: Option<&str>,
+    purchase: &PurchaseFacts,
+) -> Result<Json, String> {
+    let spec = ExpenseSpec {
+        book_id: t.book_id,
+        bank_account_id: p.bank_account,
+        expense_date: base::date(base::POST_DATE),
+        currency: "INR".into(),
+        amount,
+        account_id: p.cost,
+        vendor_party_id: vendor,
+        tax_code: tax_code.map(str::to_string),
+        purchase: purchase.clone(),
+        reference: None,
+        memo: "Paid by card".into(),
+        evidence_id: None,
+    };
+    base::ended(
+        quick_entry::record_expense(reg, &t.ctx, &key("expense"), spec).await,
+        |e| e.reason().to_string(),
+    )
+}
+
+async fn issued_credit(reg: &DbRegistry, t: &Tenant, header: Uuid) -> Json {
+    let (_conn, tx) = begin(reg, t).await;
+    input_credit::issued(&tx, &t.ctx.entity_id(), &header)
+        .await
+        .expect("issued credit")
+}
+
+/// Property 1 (expense-credit): Preview equals posting. For any amount, tax
+/// code, item, code and answer, what the preview says is claimed and what goes to
+/// cost is what the issued bill posts and what the read of it says, and what the
+/// preview refuses the command refuses for the same reason.
+/// Validates: Requirements 3.1, 3.2.
+pub async fn expense_credit_p1_preview_equals_posting(reg: &DbRegistry, t: &Tenant) {
+    let p = paid(reg, t).await;
+    let what = prop_oneof![
+        Just("nothing"),
+        Just("car"),
+        Just("service"),
+        Just("8703"),
+        Just("998314"),
+        Just("9963"),
+        Just("12"),
+        Just("both"),
+    ];
+    let answer = prop_oneof![
+        3 => Just(None),
+        1 => Just(stated(ItcEligibility::Eligible, "Used to teach driving")),
+        1 => Just(stated(ItcEligibility::Ineligible, "Bought for staff use")),
+        1 => Just(stated(ItcEligibility::Eligible, "because")),
+    ];
+    let tax = prop::sample::select(vec![None, Some("GST5"), Some("GST18"), Some("GST40")]);
+    let p = &p;
+    check(
+        100,
+        (1i64..100_000_000, tax, what, answer, any::<bool>()),
+        |(units, tax, what, answer, vendor)| async move {
+            let amount = Decimal::new(units, 2);
+            let vendor = vendor.then_some(p.vendor);
+            let purchase = PurchaseFacts {
+                catalog_item_id: match what {
+                    "car" | "both" => Some(p.car),
+                    "service" => Some(p.service),
+                    _ => None,
+                },
+                hsn_sac: match what {
+                    "nothing" | "car" | "service" => None,
+                    "both" => Some("8703".into()),
+                    code => Some(code.into()),
+                },
+                itc_override: answer,
+            };
+            let said = preview_expense(reg, t, vendor, amount, tax, &purchase).await;
+            let done = record_expense(reg, t, p, vendor, amount, tax, &purchase).await;
+            let (said, done) = match (said, done) {
+                (Ok(said), Ok(done)) => (said, done),
+                (Err(said), Err(done)) if said == done => return Ok(()),
+                (said, done) => return Err(format!("preview {said:?}, command {done:?}")),
+            };
+            let Some(header) = done["header_id"].as_str() else {
+                return match said["makes"] == "JOURNAL" {
+                    true => Ok(()),
+                    false => Err(format!("a journal was made, not {said}")),
+                };
+            };
+            let header: Uuid = header.parse().map_err(|_| "header id")?;
+            let (mut claimed, mut to_cost) = (Decimal::ZERO, Decimal::ZERO);
+            for (account, debit, _, _) in posted_tax(reg, t, header).await {
+                match account.as_str() {
+                    "5000" => to_cost += debit,
+                    _ => claimed += debit,
+                }
+            }
+            let money = |v: &Decimal| json!(core_lib::render::format_money(v));
+            let read = issued_credit(reg, t, header).await;
+            for (from, what) in [(&said, "preview"), (&read, "read")] {
+                if from["claimed"] != money(&claimed) || from["to_cost"] != money(&to_cost) {
+                    return Err(format!("{what} {from}, posted {claimed} and {to_cost}"));
+                }
+            }
+            if said["why"] != read["lines"][0]["why"]
+                || said["input_credit"] != read["lines"][0]["input_credit"]
+            {
+                return Err(format!("preview {said}, read {read}"));
+            }
+            Ok(())
+        },
+    );
+}
+
+/// Requirements 1.1 to 1.5, 2.1 and 5.1: the same expense goes to cost while
+/// nobody says what it was, and is claimed or blocked once somebody does.
+pub async fn an_expense_says_what_was_bought(reg: &DbRegistry, t: &Tenant) {
+    let p = paid(reg, t).await;
+    let amount = Decimal::from(1180);
+    let vendor = Some(p.vendor);
+    let mut answered = code("8703");
+    answered.itc_override = stated(ItcEligibility::Eligible, "Used to teach driving");
+    for (purchase, claimed, why) in [
+        (PurchaseFacts::default(), "0.0000", "UNDECIDED"),
+        (code("9963"), "0.0000", "UNDECIDED"),
+        (code("8703"), "0.0000", "RULE"),
+        (code("998314"), "180.0000", "NO_RULE_BLOCKS"),
+        (answered, "180.0000", "STATED_BY_PERSON"),
+    ] {
+        let said = preview_expense(reg, t, vendor, amount, Some("GST18"), &purchase)
+            .await
+            .expect("preview");
+        assert_eq!(said["makes"], "BILL");
+        assert_eq!(said["net"], "1000.0000");
+        assert_eq!(said["claimed"], claimed, "{said}");
+        assert_eq!(said["why"], why, "{said}");
+    }
+
+    let done = record_expense(reg, t, &p, vendor, amount, Some("GST18"), &code("998314"))
+        .await
+        .expect("expense");
+    let bill: Uuid = done["header_id"].as_str().expect("bill").parse().unwrap();
+    let codes = |header: Uuid| {
+        format!(
+            "SELECT DISTINCT hsn_sac AS v FROM commercial_line_taxes WHERE header_id = '{header}'"
+        )
+    };
+    assert_eq!(scalar(reg, &t.schema, &codes(bill)).await, "998314");
+    let read = issued_credit(reg, t, bill).await;
+    assert_eq!(read["claimed"], "180.0000");
+    assert_eq!(read["to_cost"], "0.0000");
+    assert_eq!(read["lines"][0]["hsn_sac"], "998314");
+
+    let refused = |vendor, tax, purchase: PurchaseFacts| {
+        let p = &p;
+        async move {
+            record_expense(reg, t, p, vendor, amount, tax, &purchase)
+                .await
+                .expect_err("refused")
+        }
+    };
+    assert_eq!(
+        refused(None, None, code("998314")).await,
+        "purchase_facts_need_a_bill"
+    );
+    let answer_only = PurchaseFacts {
+        itc_override: stated(ItcEligibility::Eligible, "Used to teach driving"),
+        ..PurchaseFacts::default()
+    };
+    assert_eq!(
+        refused(vendor, None, answer_only).await,
+        "itc_override_needs_a_tax_code"
+    );
+    let stranger = PurchaseFacts {
+        catalog_item_id: Some(Uuid::new_v4()),
+        ..PurchaseFacts::default()
+    };
+    assert_eq!(
+        refused(vendor, Some("GST18"), stranger).await,
+        "item_not_active"
+    );
+}
+
+/// Requirements 2.1 and 3.1 for a bank line: previewed, filed with a code, and
+/// not filed again as something else.
+pub async fn a_bank_line_says_what_was_bought(reg: &DbRegistry, t: &Tenant) {
+    let p = paid(reg, t).await;
+    let (line, import, row) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (entity, bank, who) = (t.ctx.entity_id(), p.bank_account, Uuid::new_v4());
+    base::exec(
+        reg,
+        &t.schema,
+        &format!(
+            "INSERT INTO bank_imports (import_id, entity_id, bank_account_id, source_kind, \
+             source_name, source_sha256, content, content_bytes, parser_name, parser_version, \
+             mapping, status, staged_command_id, staged_by_kind, staged_by_id, committed_at) \
+             VALUES ('{import}','{entity}','{bank}','CSV','seed','{0:064x}','\\x00',1,'csv',1, \
+             '{{}}','COMMITTED','{who}','USER','{who}',NOW()); \
+             INSERT INTO bank_import_rows (staged_row_id, import_id, entity_id, \
+             bank_account_id, row_index, source_row_key, raw, status) \
+             VALUES ('{row}','{import}','{entity}','{bank}',1,'{0:064x}','{{}}','COMMITTED'); \
+             INSERT INTO bank_statement_lines (bank_line_id, import_id, staged_row_id, \
+             entity_id, bank_account_id, source_row_key, line_fingerprint, booking_date, \
+             amount, currency, direction, description, raw, commit_command_id) \
+             VALUES ('{line}','{import}','{row}','{entity}','{bank}','{0:064x}','{0:064x}', \
+             '{1}',1180,'INR','DEBIT','Consulting','{{}}','{who}')",
+            line.as_u128(),
+            base::POST_DATE
+        ),
+    )
+    .await;
+    let (_conn, tx) = begin(reg, t).await;
+    let spec = LinePreview {
+        bank_line_id: line,
+        party_id: Some(p.vendor),
+        tax_code: Some("GST18".into()),
+        purchase: code("998314"),
+        accounting_date: None,
+    };
+    let said = quick_entry::preview_line(&tx, &t.ctx, &spec)
+        .await
+        .expect("preview");
+    drop(tx);
+    assert_eq!(said["claimed"], "180.0000", "{said}");
+    assert_eq!(said["accounting_date"], base::POST_DATE);
+
+    let file = |purchase: PurchaseFacts| {
+        let spec = CategorizeSpec {
+            bank_line_id: line,
+            book_id: t.book_id,
+            account_id: Some(p.cost),
+            party_id: Some(p.vendor),
+            tax_code: Some("GST18".into()),
+            purchase,
+            memo: "Consulting".into(),
+            accounting_date: None,
+            match_journal_id: None,
+            confirm_separate_entry: false,
+            payment_run_line_id: None,
+        };
+        async move {
+            base::ended(
+                quick_entry::categorize_line(reg, &t.ctx, &key("line"), spec).await,
+                |e| e.reason().to_string(),
+            )
+        }
+    };
+    let done = file(code("998314")).await.expect("filed");
+    assert_eq!(done["hsn_sac"], "998314");
+    let bill: Uuid = done["header_id"].as_str().expect("bill").parse().unwrap();
+    assert_eq!(issued_credit(reg, t, bill).await["claimed"], "180.0000");
+    let again = file(code("998314")).await.expect("the same again");
+    assert_eq!(again["deduplicated"], true);
+    assert_eq!(
+        file(PurchaseFacts::default()).await,
+        Err("line_already_categorised_differently".to_string())
+    );
+}
+
+/// Requirement 5.2: the preview of a vendor advance is what recording it
+/// withholds.
+pub async fn a_vendor_advance_previews_what_it_withholds(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    enable_determining_india(reg, t).await;
+    enable_withholding(reg, t).await;
+    let bank = money_accounts(reg, t).await;
+    let party = base::cast(reg, t).await.same_state;
+    let entity = t.ctx.entity_id();
+    let date = base::date(base::POST_DATE);
+    let preview = |section: &'static str, cash: Decimal| async move {
+        let (_conn, tx) = begin(reg, t).await;
+        core_lib::finance::settlements::withholding::preview_advance(
+            &tx, &entity, &party, section, "INR", &date, cash,
+        )
+        .await
+        .map_err(|e| e.reason().to_string())
+    };
+    let cash = Decimal::from(900);
+    let said = preview("S2", cash).await.expect("preview");
+    let done = advance(reg, t, party, bank, cash, "S2")
+        .await
+        .expect("advance");
+    assert_eq!(said["amount"], done["withholding"]["amount"]);
+    assert_eq!(said["rate"], done["withholding"]["rate"]);
+    assert_eq!(said["advance"], done["withholding"]["base"]);
+    let section = preview("C1", cash).await.expect_err("not in force");
+    assert_eq!(
+        Err(section),
+        advance(reg, t, party, bank, cash, "C1").await.map(|_| ())
+    );
 }

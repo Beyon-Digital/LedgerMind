@@ -202,9 +202,73 @@ async fn insert(
     Ok(id)
 }
 
-/// Withhold on an advance just paid (requirement 9.1). The cash is what the
-/// vendor got; the advance is the cash and the tax together, and the tax is the
-/// section's rate on that whole.
+/// The tax on an advance of `cash` to a vendor (requirement 9.1). The cash is
+/// what the vendor gets; the advance is the cash and the tax together, and the
+/// tax is the section's rate on that whole. `subject.event` is a payment.
+async fn assess_advance(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    subject: &documents::Subject<'_>,
+    cash: Decimal,
+) -> Result<documents::Assessment, SettlementError> {
+    // The rate first, from the cash, then the whole the cash is what is left of.
+    // A certificate with room for the cash but not for the whole gives way to
+    // the ordinary rate, which makes the whole larger, so it stays out.
+    let first = documents::assess_base(tx, entity_id, subject, cash).await?;
+    let rate = first.determination.rate;
+    let assessed = documents::assess_base(tx, entity_id, subject, whole_of(cash, &rate)?).await?;
+    if assessed.determination.rate == rate {
+        return Ok(assessed);
+    }
+    let whole = whole_of(cash, &assessed.determination.rate)?;
+    Ok(documents::assess_base(tx, entity_id, subject, whole).await?)
+}
+
+/// What recording a vendor advance would withhold (spec `expense-credit` 5.2),
+/// worked out as recording it does. Reads only. Nothing is withheld below the
+/// section's threshold; the bill this money pays for then counts in full.
+pub async fn preview_advance(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    party_id: &Uuid,
+    section: &str,
+    currency: &str,
+    date: &AccountingDate,
+    cash: Decimal,
+) -> Result<Value, SettlementError> {
+    if cash <= Decimal::ZERO {
+        return Err(SettlementError::forbidden("amount_positive_required"));
+    }
+    let subject = documents::Subject {
+        party_id,
+        section,
+        event: Event::VendorPayment,
+        currency,
+        date,
+        catch_up_base: Decimal::ZERO,
+        lock: false,
+    };
+    let assessed = assess_advance(tx, entity_id, &subject, cash).await?;
+    let d = &assessed.determination;
+    Ok(json!({
+        "section": section,
+        "currency": currency,
+        "accounting_date": date.to_db_string(),
+        "cash": format_money(&cash),
+        "rate": d.rate,
+        "rate_source": d.rate_source.as_str(),
+        "certificate_number": d.certificate_number,
+        "deductee_kind": d.deductee_kind.map(|k| k.as_str()),
+        "has_pan": d.has_pan,
+        "amount": format_money(&d.amount),
+        // What the vendor's account is debited: the cash and the tax.
+        "advance": format_money(&(cash + d.amount)),
+        "below_threshold": d.below_threshold,
+        "approximate": assessed.registration.pack.approximate,
+    }))
+}
+
+/// Withhold on an advance just paid (requirement 9.1).
 async fn on_advance(
     tx: &DatabaseTransaction,
     ctx: &ResolvedExecutionContext,
@@ -224,18 +288,7 @@ async fn on_advance(
         catch_up_base: Decimal::ZERO,
         lock: true,
     };
-    // The rate first, from the cash, then the whole the cash is what is left of.
-    // A certificate with room for the cash but not for the whole gives way to
-    // the ordinary rate, which makes the whole larger, so it stays out.
-    let first = documents::assess_base(tx, &entity_id, &subject, spec.amount).await?;
-    let mut rate = first.determination.rate;
-    let mut assessed =
-        documents::assess_base(tx, &entity_id, &subject, whole_of(spec.amount, &rate)?).await?;
-    if assessed.determination.rate != rate {
-        rate = assessed.determination.rate.clone();
-        assessed =
-            documents::assess_base(tx, &entity_id, &subject, whole_of(spec.amount, &rate)?).await?;
-    }
+    let assessed = assess_advance(tx, &entity_id, &subject, spec.amount).await?;
     let amount = assessed.determination.amount;
     if amount.is_zero() {
         // Below the threshold nothing is withheld and nothing is frozen: the

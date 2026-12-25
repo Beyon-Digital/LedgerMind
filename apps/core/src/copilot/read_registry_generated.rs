@@ -6736,8 +6736,7 @@ LIMIT 5
         )
         .await?;
         let mut page = finish(lines, limit, &["booking_date", "bank_line_id"]);
-        crate::api::v2::suite::bank_rules::preview(tx, r.entity(), rule, candidate, &mut page)
-            .await?;
+        crate::api::v2::suite::bank_rules::preview(tx, r.ctx, rule, candidate, &mut page).await?;
         Ok(page)
     }
     // payments.run_candidates
@@ -6788,6 +6787,47 @@ LIMIT 5
         need_any(r, PAYMENT_RUN_READ)?;
         let id = r.q_uuid_req("run_id")?;
         Ok(crate::finance::payment_runs::store::shown(tx, r.entity(), id).await?)
+    }
+    // payments.preview_vendor_advance
+    pub(super) async fn read_payments_preview_vendor_advance<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, PAYMENT_RUN_READ)?;
+        let required = |field: &str| {
+            r.q_string(field)?
+                .ok_or_else(|| ApiErr::invalid_field(field, "required"))
+        };
+        let party = r.q_uuid_req("party_id")?;
+        let section = required("section")?;
+        let currency = required("currency")?;
+        let amount =
+            wire::money_v(&Value::String(required("amount")?)).map_err(|e| e.field("amount"))?;
+        let date = r
+            .q_date("accounting_date")?
+            .ok_or_else(|| ApiErr::invalid_field("accounting_date", "required"))?;
+        Ok(crate::finance::settlements::withholding::preview_advance(
+            tx,
+            &r.entity(),
+            &party,
+            &section,
+            &currency,
+            &date,
+            amount,
+        )
+        .await?)
+    }
+    // commercial.issued_input_credit
+    pub(super) async fn read_commercial_issued_input_credit<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        need_any(r, DOC_READ)?;
+        let header = r.q_uuid_req("header_id")?;
+        Ok(
+            crate::finance::commercial::documents::input_credit::issued(tx, &r.entity(), &header)
+                .await?,
+        )
     }
     // payments.list_waiting
     pub(super) async fn read_payments_list_waiting<'c>(
@@ -8310,6 +8350,14 @@ pub static READS: &[ReadSpec] = &[
         params: &[ReadParam {
             name: "uom_code",
             kind: "string",
+            required: true,
+        }],
+    },
+    ReadSpec {
+        name: "commercial.issued_input_credit",
+        params: &[ReadParam {
+            name: "header_id",
+            kind: "uuid",
             required: true,
         }],
     },
@@ -10387,6 +10435,21 @@ pub static READS: &[ReadSpec] = &[
                 name: "cursor",
                 kind: "string",
                 required: false,
+            },
+        ],
+    },
+    ReadSpec {
+        name: "payments.preview_vendor_advance",
+        params: &[
+            ReadParam {
+                name: "party_id",
+                kind: "uuid",
+                required: true,
+            },
+            ReadParam {
+                name: "accounting_date",
+                kind: "date",
+                required: true,
             },
         ],
     },
@@ -13225,6 +13288,7 @@ pub static TX_READS: &[&str] = &[
     "commercial.get_price",
     "commercial.get_series",
     "commercial.get_uom",
+    "commercial.issued_input_credit",
     "commercial.list_beneficiaries",
     "commercial.list_catalog_items",
     "commercial.list_contacts",
@@ -13325,6 +13389,7 @@ pub static TX_READS: &[&str] = &[
     "payments.get_run",
     "payments.list_runs",
     "payments.list_waiting",
+    "payments.preview_vendor_advance",
     "payments.run_candidates",
     "posting.get_journal",
     "posting.journal_lines",
@@ -14116,6 +14181,11 @@ pub fn in_tx<'c>(
                 .await
                 .map(into_value)
         }),
+        "commercial.issued_input_credit" => boxed(async move {
+            suite_reads::read_commercial_issued_input_credit(r, tx)
+                .await
+                .map(into_value)
+        }),
         "commercial.list_beneficiaries" => boxed(async move {
             suite_reads::read_commercial_list_beneficiaries(r, tx)
                 .await
@@ -14583,6 +14653,11 @@ pub fn in_tx<'c>(
         }),
         "payments.list_waiting" => boxed(async move {
             suite_reads::read_payments_list_waiting(r, tx)
+                .await
+                .map(into_value)
+        }),
+        "payments.preview_vendor_advance" => boxed(async move {
+            suite_reads::read_payments_preview_vendor_advance(r, tx)
                 .await
                 .map(into_value)
         }),

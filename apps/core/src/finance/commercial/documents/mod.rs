@@ -32,6 +32,7 @@ pub mod service;
 pub mod stamp;
 pub mod tax;
 pub mod types;
+pub mod unsaved;
 pub mod withholding;
 
 pub use calc::{

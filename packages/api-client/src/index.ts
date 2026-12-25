@@ -69,7 +69,11 @@ export {
 export type { Streak, TodayCheck, TodayCheckId, TodayInput } from "./today";
 export * from "./types";
 export * from "./copilot-types";
-export { sha256Hex, commandIdempotencyKey, keyedByContent } from "./idempotency";
+export {
+  sha256Hex,
+  commandIdempotencyKey,
+  keyedByContent,
+} from "./idempotency";
 export { financeV2Api, financeV2, unwrapV2Read } from "./finance-v2";
 export { taxV2Api } from "./tax-v2";
 export {
@@ -310,6 +314,7 @@ export * from "./bank-rules";
 export * from "./list-sort";
 export * from "./reports";
 export * from "./budgets";
+export * from "./purchase-credit";
 export { runErrorText } from "./run-error";
 export {
   CLIENT_STATUS_LABELS,

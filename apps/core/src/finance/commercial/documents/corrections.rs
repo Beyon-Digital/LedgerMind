@@ -284,7 +284,10 @@ pub async fn create_correction_draft(
                     account_id: l.account_id,
                     dimension_set_id: l.dimension_set_id,
                     source_line_ref: Some(l.line_id.to_string()),
-                    tax: LineTaxIntent::default(),
+                    tax: LineTaxIntent {
+                        hsn_sac: super::input_credit::stored_code(l),
+                        ..LineTaxIntent::default()
+                    },
                 })
                 .collect()
         }
@@ -521,7 +524,10 @@ pub async fn cancel_replace(
                     account_id: l.account_id,
                     dimension_set_id: l.dimension_set_id,
                     source_line_ref: Some(l.line_id.to_string()),
-                    tax: LineTaxIntent::default(),
+                    tax: LineTaxIntent {
+                        hsn_sac: super::input_credit::stored_code(l),
+                        ..LineTaxIntent::default()
+                    },
                 })
                 .collect()
         }

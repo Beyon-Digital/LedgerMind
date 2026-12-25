@@ -838,6 +838,7 @@ async fn issue_item(
                     reason: Some(NO_TAX_REASON.to_string()),
                     carry: None,
                     itc_override: None,
+                    hsn_sac: None,
                 },
             }],
             tax: HeaderTaxIntent {

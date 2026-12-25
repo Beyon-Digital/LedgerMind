@@ -13,12 +13,16 @@
 //! another answer on the draft with a reason ([`ItcOverrideSpec`]); a model may
 //! not.
 
+use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::finance::commands::uow;
+use crate::finance::commercial::master_data::types::CatalogItemKind;
+use crate::render::format_money;
 use crate::tax::gst::ItcEligibility;
+use crate::tax::hsn;
 use crate::tax::itc::{self, ItcFacts, ItcResult};
 use crate::tax::scheme::{scheme_on, Scheme};
 
@@ -61,6 +65,128 @@ impl From<ItcResult> for LineCredit {
             override_reason: None,
         }
     }
+}
+
+/// How a line's input tax divides between credit and cost, and the token that
+/// says why. The one place both the previews and the read of an issued bill put
+/// the decision into those terms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Split {
+    pub claimed: Decimal,
+    pub to_cost: Decimal,
+    pub why: &'static str,
+}
+
+impl Split {
+    /// `tax` is the line's input tax: what the supplier charged, or what the
+    /// business assesses on itself. `None` means nothing was checked, and the
+    /// tax posts to the input account as [`super::posting`] does.
+    pub fn of(tax: Decimal, credit: Option<&LineCredit>) -> Self {
+        let claims = credit.is_none_or(LineCredit::creditable);
+        let (claimed, to_cost) = match claims {
+            true => (tax, Decimal::ZERO),
+            false => (Decimal::ZERO, tax),
+        };
+        let why = match credit {
+            _ if tax.is_zero() => "NO_TAX",
+            None => "NOT_CHECKED",
+            Some(c) if c.overridden => "STATED_BY_PERSON",
+            Some(c) if c.reason.as_deref() == Some(COMPOSITION_REASON) => "COMPOSITION",
+            Some(c) if c.rule_key.is_some() => "RULE",
+            Some(c) if !c.unevaluated.is_empty() => "UNDECIDED",
+            Some(_) => "NO_RULE_BLOCKS",
+        };
+        Split {
+            claimed,
+            to_cost,
+            why,
+        }
+    }
+}
+
+/// The credit frozen on the lines of an issued bill or debit note
+/// (`expense-credit` requirement 5.1). `$1` entity, `$2` document.
+pub const ISSUED: &str = r#"
+SELECT l.line_id::text AS line_id, l.ordinal::text AS ordinal, l.description,
+       l.catalog_item_id::text AS catalog_item_id, l.account_id::text AS account_id,
+       l.net_amount::text AS net, t.tax_code, t.hsn_sac, t.charge_basis,
+       COALESCE(t.book_currency, h.currency) AS currency,
+       SUM(COALESCE(t.book_tax_amount, t.tax_amount))::text AS tax,
+       MIN(t.itc_eligibility) AS itc_eligibility, BOOL_OR(t.itc_blocked) AS itc_blocked,
+       MIN(t.itc_rule_key) AS itc_rule_key, MIN(t.itc_reason) AS itc_reason,
+       MIN(t.itc_unevaluated::text) AS itc_unevaluated,
+       BOOL_OR(t.itc_overridden) AS itc_overridden,
+       MIN(t.itc_override_reason) AS itc_override_reason
+FROM commercial_headers_v2 h
+JOIN commercial_lines_v2 l ON l.header_id = h.header_id
+LEFT JOIN commercial_line_taxes t ON t.line_id = l.line_id
+WHERE h.entity_id = $1::uuid AND h.header_id = $2::uuid
+  AND h.document_kind IN ('BILL', 'DEBIT_NOTE') AND h.status <> 'DRAFT'
+GROUP BY l.line_id, l.ordinal, l.description, l.catalog_item_id, l.account_id, l.net_amount,
+         t.tax_code, t.hsn_sac, t.charge_basis, COALESCE(t.book_currency, h.currency)
+ORDER BY l.ordinal
+"#;
+
+/// The read of [`ISSUED`], with the totals.
+pub async fn issued(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    header_id: &Uuid,
+) -> Result<Value, DocumentError> {
+    let rows = tx
+        .query_all(ru::stmt(
+            ISSUED,
+            vec![entity_id.to_string().into(), header_id.to_string().into()],
+        ))
+        .await
+        .map_err(DocumentError::storage)?;
+    if rows.is_empty() {
+        return Err(DocumentError::not_found("issued_purchase", *header_id));
+    }
+    let (mut lines, mut claimed, mut to_cost) = (Vec::new(), Decimal::ZERO, Decimal::ZERO);
+    let mut currency = String::new();
+    let mut checked = false;
+    for row in &rows {
+        let credit = frozen(row)?;
+        let tax = match ru::opt_str(row, "tax")? {
+            Some(text) => text
+                .parse()
+                .map_err(|_| DocumentError::dependency("tax_decode"))?,
+            None => Decimal::ZERO,
+        };
+        let split = Split::of(tax, credit.as_ref());
+        claimed += split.claimed;
+        to_cost += split.to_cost;
+        checked |= credit.is_some();
+        currency = ru::req_str(row, "currency")?;
+        let net: Decimal = ru::req_str(row, "net")?
+            .parse()
+            .map_err(|_| DocumentError::dependency("net_decode"))?;
+        lines.push(json!({
+            "line_id": ru::req_str(row, "line_id")?,
+            "ordinal": ru::req_i32(row, "ordinal")?,
+            "description": ru::req_str(row, "description")?,
+            "catalog_item_id": ru::opt_str(row, "catalog_item_id")?,
+            "account_id": ru::opt_str(row, "account_id")?,
+            "net": format_money(&net),
+            "tax_code": ru::opt_str(row, "tax_code")?,
+            "hsn_sac": ru::opt_str(row, "hsn_sac")?,
+            "charge_basis": ru::opt_str(row, "charge_basis")?,
+            "tax": format_money(&tax),
+            "claimed": format_money(&split.claimed),
+            "to_cost": format_money(&split.to_cost),
+            "why": split.why,
+            "input_credit": credit.map(|c| c.to_json()),
+        }));
+    }
+    Ok(json!({
+        "header_id": header_id.to_string(),
+        "currency": currency,
+        "input_credit_checked": checked,
+        "claimed": format_money(&claimed),
+        "to_cost": format_money(&to_cost),
+        "lines": lines,
+    }))
 }
 
 impl LineCredit {
@@ -120,18 +246,57 @@ pub fn stored_override(line: &DocumentLine) -> Option<ItcOverrideSpec> {
     })
 }
 
+/// The HSN or SAC code a saved line states for itself, having no item.
+pub fn stored_code(line: &DocumentLine) -> Option<String> {
+    let code = line.detail.get("hsn_sac")?.as_str()?;
+    Some(code.to_string())
+}
+
 /// The `detail` a draft line is stored with: its override with the reason
-/// trimmed, or an empty object.
+/// trimmed and the code it states, or an empty object.
 pub fn line_detail(tax: &LineTaxIntent) -> Value {
-    match &tax.itc_override {
-        Some(stated) => json!({
-            "itc_override": {
-                "outcome": itc::outcome_token(stated.outcome),
-                "reason": stated_reason(stated.reason.as_deref()),
-            }
-        }),
-        None => json!({}),
+    let mut detail = json!({});
+    if let Some(stated) = &tax.itc_override {
+        detail["itc_override"] = json!({
+            "outcome": itc::outcome_token(stated.outcome),
+            "reason": stated_reason(stated.reason.as_deref()),
+        });
     }
+    if let Some(code) = &tax.hsn_sac {
+        detail["hsn_sac"] = json!(code);
+    }
+    detail
+}
+
+/// Whether a line may state this code (`expense-credit` requirements 1.1 and
+/// 1.2), or why not.
+pub fn check_code(item: Option<Uuid>, code: Option<&str>) -> Result<(), &'static str> {
+    let Some(code) = code else { return Ok(()) };
+    if item.is_some() {
+        return Err("item_or_code_not_both");
+    }
+    let kind = match hsn::is_service_code(code) {
+        true => CatalogItemKind::Service,
+        false => CatalogItemKind::Good,
+    };
+    hsn::validate_code(kind, code)
+}
+
+/// [`check_code`] for every line of a draft. Only a purchase states a code: a
+/// sale is classified by its item.
+pub(super) fn check_codes(
+    kind: DocumentKind,
+    specs: &[DraftLineSpec],
+) -> Result<(), DocumentError> {
+    for (i, spec) in specs.iter().enumerate() {
+        let code = spec.tax.hsn_sac.as_deref();
+        let refused = match code.is_some() && kind.side() != DocumentSide::Payable {
+            true => Err("hsn_sac_on_sale"),
+            false => check_code(spec.catalog_item_id, code),
+        };
+        refused.map_err(|why| DocumentError::forbidden(format!("{why}:{}", i + 1)))?;
+    }
+    Ok(())
 }
 
 /// Check the overrides a draft's lines state (requirement 5.4) and note them in
@@ -171,16 +336,35 @@ pub(super) fn check_overrides(
     Ok(())
 }
 
+/// The parts of a document its credit depends on. A preview has them before
+/// there is a document.
+#[derive(Debug, Clone, Copy)]
+pub struct Purchase {
+    pub kind: DocumentKind,
+    pub party_id: Option<Uuid>,
+    pub original_header_id: Option<Uuid>,
+}
+
+impl Purchase {
+    fn of(header: &DocumentHeader) -> Self {
+        Purchase {
+            kind: header.kind,
+            party_id: header.party_id,
+            original_header_id: header.original_header_id,
+        }
+    }
+}
+
 /// The frozen answer of the issued line this one corrects. `None` when the line
 /// names no taxed line of the original; `Some(None)` when it does and nothing
 /// was decided for that line.
 async fn mirrored(
     tx: &DatabaseTransaction,
-    header: &DocumentHeader,
+    of: &Purchase,
     line: &DocumentLine,
 ) -> Result<Option<Option<LineCredit>>, DocumentError> {
     let (Some(original), Some(source)) = (
-        header.original_header_id,
+        of.original_header_id,
         line.source_line_ref
             .as_deref()
             .and_then(|r| r.parse::<Uuid>().ok()),
@@ -202,26 +386,30 @@ async fn mirrored(
     else {
         return Ok(None);
     };
-    let Some(token) = ru::opt_str(&row, "itc_eligibility")? else {
-        return Ok(Some(None));
+    frozen(&row).map(Some)
+}
+
+/// The answer an issue froze on a tax row, `None` when nothing was decided.
+fn frozen(row: &sea_orm::QueryResult) -> Result<Option<LineCredit>, DocumentError> {
+    let Some(token) = ru::opt_str(row, "itc_eligibility")? else {
+        return Ok(None);
     };
-    let outcome = outcome_of(&token)?;
     let flag = |col: &str| {
         row.try_get::<Option<bool>>("", col)
             .map_err(DocumentError::storage)
             .map(Option::unwrap_or_default)
     };
-    Ok(Some(Some(LineCredit {
-        outcome,
+    Ok(Some(LineCredit {
+        outcome: outcome_of(&token)?,
         blocked: flag("itc_blocked")?,
-        rule_key: ru::opt_str(&row, "itc_rule_key")?,
-        reason: ru::opt_str(&row, "itc_reason")?,
-        unevaluated: ru::opt_json(&row, "itc_unevaluated")?
+        rule_key: ru::opt_str(row, "itc_rule_key")?,
+        reason: ru::opt_str(row, "itc_reason")?,
+        unevaluated: ru::opt_json(row, "itc_unevaluated")?
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default(),
         overridden: flag("itc_overridden")?,
-        override_reason: ru::opt_str(&row, "itc_override_reason")?,
-    })))
+        override_reason: ru::opt_str(row, "itc_override_reason")?,
+    }))
 }
 
 fn outcome_of(token: &str) -> Result<ItcEligibility, DocumentError> {
@@ -247,8 +435,19 @@ pub async fn for_document(
     stamps: &[LineTaxStamp],
     scheme: Scheme,
 ) -> Result<Vec<Option<LineCredit>>, DocumentError> {
+    decide(tx, entity_id, &Purchase::of(header), lines, stamps, scheme).await
+}
+
+async fn decide(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    of: &Purchase,
+    lines: &[DocumentLine],
+    stamps: &[LineTaxStamp],
+    scheme: Scheme,
+) -> Result<Vec<Option<LineCredit>>, DocumentError> {
     debug_assert_eq!(lines.len(), stamps.len());
-    let purchase = header.kind.posts() && header.kind.side() == DocumentSide::Payable;
+    let purchase = of.kind.posts() && of.kind.side() == DocumentSide::Payable;
     if !purchase || stamps.iter().all(|s| s.registration_id.is_none()) {
         return Ok(vec![None; lines.len()]);
     }
@@ -263,13 +462,13 @@ pub async fn for_document(
             .collect());
     }
     let resolver = Engine::load_resolver(tx, *entity_id).await?;
-    let party = load_document_facts(tx, entity_id, header.party_id, &[])
+    let party = load_document_facts(tx, entity_id, of.party_id, &[])
         .await?
         .party;
     let mut out = Vec::with_capacity(lines.len());
     for (line, stamp) in lines.iter().zip(stamps) {
         let decided = match (&line.tax_code, &stamp.registration_id) {
-            (Some(_), Some(registration)) => match mirrored(tx, header, line).await? {
+            (Some(_), Some(registration)) => match mirrored(tx, of, line).await? {
                 Some(frozen) => frozen,
                 None => resolver
                     .descriptor_for(registration)
@@ -330,7 +529,19 @@ pub async fn preview(
     header: &DocumentHeader,
     lines: &[DocumentLine],
 ) -> Result<Vec<Option<LineCredit>>, DocumentError> {
-    if header.kind.side() != DocumentSide::Payable {
+    let (date, _) = HeaderTax::from_detail(&header.detail).tax_date();
+    preview_on(tx, entity_id, &Purchase::of(header), lines, &date).await
+}
+
+/// [`preview`] for lines that need no saved document, on a tax date.
+pub(super) async fn preview_on(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    of: &Purchase,
+    lines: &[DocumentLine],
+    date: &str,
+) -> Result<Vec<Option<LineCredit>>, DocumentError> {
+    if of.kind.side() != DocumentSide::Payable {
         return Ok(vec![None; lines.len()]);
     }
     let items = super::stamp::load_item_tax_facts(tx, entity_id, lines).await?;
@@ -346,12 +557,11 @@ pub async fn preview(
             line.catalog_item_id.and_then(|id| items.get(&id)),
         ));
     }
-    let (date, _) = HeaderTax::from_detail(&header.detail).tax_date();
     let scheme = match super::gst_facts::registration_of(lines, &stamps) {
-        Some(registration) => scheme_on(tx, &registration.to_string(), &date).await?,
+        Some(registration) => scheme_on(tx, &registration.to_string(), date).await?,
         None => Scheme::Regular,
     };
-    for_document(tx, entity_id, header, lines, &stamps, scheme).await
+    decide(tx, entity_id, of, lines, &stamps, scheme).await
 }
 
 /// Note the overrides an issue froze, with the rule each replaced.
@@ -458,11 +668,82 @@ mod tests {
     }
 
     #[test]
+    fn a_code_is_a_purchase_lines_own_and_a_real_one() {
+        let check = |kind, item: Option<Uuid>, code: &str| {
+            let mut line = spec(ItcEligibility::Eligible, None);
+            line.catalog_item_id = item;
+            line.tax.hsn_sac = Some(code.into());
+            check_codes(kind, &[line]).map_err(|e| e.reason().to_string())
+        };
+        assert_eq!(check(DocumentKind::Bill, None, "8703"), Ok(()));
+        assert_eq!(check(DocumentKind::Bill, None, "996331"), Ok(()));
+        assert_eq!(
+            check(DocumentKind::Bill, Some(Uuid::nil()), "8703"),
+            Err("item_or_code_not_both:1".into())
+        );
+        assert_eq!(
+            check(DocumentKind::Bill, None, "87"),
+            Err("invalid_hsn_sac:1".into())
+        );
+        assert_eq!(
+            check(DocumentKind::Invoice, None, "8703"),
+            Err("hsn_sac_on_sale:1".into())
+        );
+    }
+
+    #[test]
+    fn tax_divides_whole_and_says_why() {
+        let tax = Decimal::new(1_800_000, 4);
+        let of = |outcome, rule: Option<&str>, missing: Vec<String>, stated: bool| LineCredit {
+            outcome,
+            blocked: rule.is_some(),
+            rule_key: rule.map(str::to_string),
+            reason: None,
+            unevaluated: missing,
+            overridden: stated,
+            override_reason: None,
+        };
+        let eligible = of(ItcEligibility::Eligible, None, vec![], false);
+        let blocked = of(
+            ItcEligibility::Ineligible,
+            Some("motor-vehicles"),
+            vec![],
+            false,
+        );
+        let unknown = of(itc::UNDECIDED, None, vec!["motor-vehicles".into()], false);
+        let stated = of(
+            ItcEligibility::Eligible,
+            Some("motor-vehicles"),
+            vec![],
+            true,
+        );
+        for (credit, claims, why) in [
+            (None, true, "NOT_CHECKED"),
+            (Some(&eligible), true, "NO_RULE_BLOCKS"),
+            (Some(&blocked), false, "RULE"),
+            (Some(&unknown), unknown.creditable(), "UNDECIDED"),
+            (Some(&stated), true, "STATED_BY_PERSON"),
+            (Some(&LineCredit::under_composition()), false, "COMPOSITION"),
+        ] {
+            let split = Split::of(tax, credit);
+            assert_eq!(split.claimed + split.to_cost, tax, "{why}");
+            assert_eq!(split.claimed == tax, claims, "{why}");
+            assert_eq!(split.why, why);
+        }
+        assert_eq!(Split::of(Decimal::ZERO, Some(&blocked)).why, "NO_TAX");
+    }
+
+    #[test]
     fn a_lines_detail_is_empty_without_an_override() {
         assert_eq!(line_detail(&LineTaxIntent::default()), json!({}));
         assert_eq!(
             line_detail(&spec(ItcEligibility::Ineligible, Some("  Bought for staff use ")).tax),
             json!({"itc_override": {"outcome": "INELIGIBLE", "reason": "Bought for staff use"}})
         );
+        let coded = LineTaxIntent {
+            hsn_sac: Some("8703".into()),
+            ..LineTaxIntent::default()
+        };
+        assert_eq!(line_detail(&coded), json!({"hsn_sac": "8703"}));
     }
 }

@@ -14,12 +14,14 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::api::v2::wire::{self, ApiErr, ParseEnum};
+use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::banking::rules::matcher::{LineFacts, Matcher};
 use crate::finance::banking::rules::{
     self, store, ApplyLine, Direction, RuleDraft, TextOp, OP_APPLY, OP_ARCHIVE, OP_REORDER,
     OP_SET_PAUSED, OP_UPSERT,
 };
 use crate::finance::banking::BankingError;
+use crate::finance::quick_entry;
 use crate::AppState;
 
 impl ParseEnum for Direction {
@@ -36,6 +38,13 @@ impl ParseEnum for TextOp {
 
 /// What a person fills in, from a command payload or a preview candidate.
 fn draft(v: &Value) -> Result<RuleDraft, ApiErr> {
+    if v.get("itc_override").is_some_and(|o| !o.is_null()) {
+        // Said aloud rather than ignored: they would think it was kept.
+        return Err(ApiErr::invalid_field(
+            "itc_override",
+            "decided_for_each_line",
+        ));
+    }
     Ok(RuleDraft {
         name: wire::string_field(v, "name")?,
         direction: wire::enum_field(v, "direction")?,
@@ -46,6 +55,8 @@ fn draft(v: &Value) -> Result<RuleDraft, ApiErr> {
         bank_account_id: wire::opt_uuid_field(v, "bank_account_id")?,
         account_id: wire::uuid_field(v, "account_id")?,
         tax_code: wire::opt_string_field(v, "tax_code")?,
+        catalog_item_id: wire::opt_uuid_field(v, "catalog_item_id")?,
+        hsn_sac: wire::opt_string_field(v, "hsn_sac")?,
         party_id: wire::opt_uuid_field(v, "party_id")?,
         memo: wire::opt_string_field(v, "memo")?,
         priority: wire::opt_i32_field(v, "priority")?,
@@ -148,14 +159,16 @@ async fn apply(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -
 
 /// Turn a page of review-queue lines into the lines the rules match. Adds
 /// `matches` and `winner` to each, `scanned` to the page, and keeps the page's
-/// cursor, which walks the lines rather than the matches.
+/// cursor, which walks the lines rather than the matches. `input_credit` says
+/// what tax the rule under test would claim, when it makes a bill.
 pub(crate) async fn preview(
     tx: &DatabaseTransaction,
-    entity_id: Uuid,
+    ctx: &ResolvedExecutionContext,
     rule_id: Option<Uuid>,
     candidate: Option<Value>,
     page: &mut Value,
 ) -> Result<(), ApiErr> {
+    let entity_id = ctx.entity_id();
     let mut saved = store::active_rules(tx, entity_id).await?;
     let current = match rule_id {
         Some(id) => Some(
@@ -167,6 +180,7 @@ pub(crate) async fn preview(
     };
     // The rule whose lines are wanted; `None` shows every match.
     let mut only = rule_id;
+    let mut tested = current.as_ref().map(|r| r.draft.clone());
     if let Some(candidate) = candidate {
         if !candidate.is_object() {
             return Err(ApiErr::invalid_field("candidate", "expected_object"));
@@ -184,8 +198,17 @@ pub(crate) async fn preview(
             tried.row_version = current.row_version;
         }
         only = Some(tried.rule_id);
+        tested = Some(tried.draft.clone());
         saved.push(tried);
     }
+    let bill = tested.filter(|d| d.direction == Direction::Out && d.makes_a_document());
+    page["input_credit"] = match bill {
+        Some(d) => {
+            let code = d.tax_code.as_deref();
+            quick_entry::preview_rule(tx, ctx, d.party_id, code, &d.purchase()).await?
+        }
+        None => Value::Null,
+    };
     let matcher = Matcher::new(&saved);
     let lines = page["items"].as_array_mut().map(std::mem::take);
     let lines = lines.unwrap_or_default();

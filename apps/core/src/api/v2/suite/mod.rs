@@ -11,6 +11,7 @@ pub mod documents_out;
 pub mod members;
 pub mod onboarding;
 pub mod payment_runs;
+pub mod purchase_credit;
 pub mod reads;
 pub mod reporting;
 pub mod sorting;
@@ -380,6 +381,7 @@ async fn categorize_bank_line(
                 account_id,
                 party_id: c.opt_uuid("party_id")?,
                 tax_code: c.opt_string("tax_code")?,
+                purchase: purchase_credit::facts(c.payload)?,
                 memo,
                 accounting_date: c.opt_date("accounting_date")?,
                 match_journal_id,
@@ -411,6 +413,7 @@ async fn record_expense(
                 account_id: c.uuid("account_id")?,
                 vendor_party_id: c.opt_uuid("vendor_party_id")?,
                 tax_code: c.opt_string("tax_code")?,
+                purchase: purchase_credit::facts(c.payload)?,
                 reference: c.opt_string("reference")?,
                 memo: c.string("memo")?,
                 evidence_id: c.opt_uuid("evidence_id")?,
@@ -432,6 +435,7 @@ pub fn router() -> Router<AppState> {
         .merge(onboarding::router())
         .merge(documents_out::router())
         .merge(payment_runs::router())
+        .merge(purchase_credit::router())
         .merge(reporting::router())
         .route(
             "/api/v2/finance/commands/commercial.bank_detail.store",

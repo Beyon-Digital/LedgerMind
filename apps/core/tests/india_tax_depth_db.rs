@@ -158,6 +158,10 @@ db_case!(p28_the_customer_is_asked_for_what_is_due);
 db_case!(p27_exports_are_deterministic);
 db_case!(exports_say_what_is_missing);
 db_case!(a_cancelled_document_is_not_exported);
+db_case!(expense_credit_p1_preview_equals_posting);
+db_case!(an_expense_says_what_was_bought);
+db_case!(a_bank_line_says_what_was_bought);
+db_case!(a_vendor_advance_previews_what_it_withholds);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p24_tenant_isolation() {

@@ -115,6 +115,7 @@ pub async fn convert_quote(
                         label: format!("Kept from quote {quote_number} line {}", l.ordinal),
                     }),
                     itc_override: None,
+                    hsn_sac: None,
                 },
             }
         })

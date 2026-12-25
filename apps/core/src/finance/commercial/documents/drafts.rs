@@ -34,6 +34,7 @@ pub async fn write_lines(
 ) -> Result<(), DocumentError> {
     let principal_kind = ctx.principal().kind_str();
     input_credit::check_overrides(&doc.header_id, doc.kind, specs, principal_kind)?;
+    input_credit::check_codes(doc.kind, specs)?;
     let inputs: Vec<LineInput<'_>> = specs
         .iter()
         .enumerate()
