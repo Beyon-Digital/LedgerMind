@@ -329,3 +329,4 @@ export type {
   NewFirmLink,
   WorkspaceFirm,
 } from "./firm";
+export * from "./documents-out";
