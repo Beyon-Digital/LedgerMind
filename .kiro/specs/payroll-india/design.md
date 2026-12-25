@@ -236,6 +236,57 @@ The plans are pure and land in S4; commit wiring lands in S7 to S9.
 
 `payroll/packs`, `payroll/settings`, `payroll/components`, `payroll/structures`, `payroll/employees`, `payroll/employee`, `payroll/runs`, `payroll/run`, `payroll/run_lines`, `payroll/payslip`, `payroll/outstanding`, `payroll/salary_payments`, `payroll/liabilities` and `payroll/due_calendar`. Money is decimal text, PAN is masked, and beneficiaries appear only as `account_display`. The TAN shown in settings comes from the withholding registration.
 
+## Registers, salary runs and privacy (25 December 2026)
+
+This section overrides the rest of this document where they differ.
+
+**One run, two sources.** `payroll_runs.source` is `REGISTER` or `COMPUTED`. The tables of S2 (settings), S3 (employees), S5 (runs) and S8 (salary payments) therefore ship with the register import, in `m20261225_000446_payroll.sql`; the calculation slices add to them.
+
+```
+finance/payroll/
+  access.rs     who may use payroll, and from where
+  register.rs   pure: suggest columns, read rows, checks in words
+  registers.rs  read, map, discard, accept
+  setup.rs      settings revisions and the account map
+  employees.rs  enrol (many at once), revise
+  journal.rs    pure: the month's journal
+  runs.rs       submit, withdraw, decide, post, reverse, discard
+  pay.rs        what is owed, salary payment runs, payments recorded and reversed
+  reads.rs      every payroll read
+api/v2/payroll.rs   routes; not in suite/reads.rs, whose reads are offered to the assistant
+```
+
+**Why the file is not media.** Media and evidence are readable with `media:read` and `evidence:read`, which many roles hold. The cells go straight into `payroll_registers.grid`, and the SHA-256 on the receipt says which file it was.
+
+**Salary payment runs.** `payment_runs.purpose` is `BILLS` or `SALARY`. A salary line names an employee, a beneficiary and its revision instead of an intent. Export locks the employees, checks that each is still owed the amount and that the bank details are the ones the run was made with, and then builds the file with the same writers. There is one file pipeline, as the hard-cutover directive requires.
+
+**What stops each way out**
+
+| Way out | What stops it | Test |
+|---|---|---|
+| A role without the capability | `access::require` first in every command and read; `payroll:*` held by owner and admin only, and by a custom role only if the owner adds it; a firm's staff only if the client's ceiling for the firm holds it | Property 24, Property 27 |
+| An API key or service principal | `NEVER_FOR_KEYS`; person-only | Property 27 |
+| The assistant reading | payroll reads are outside the generated registry; `access::require` refuses the assistant's channel even for the owner | Property 27, `no_payroll_read_is_offered` |
+| The assistant writing | every row is `Exclude`; the gate refuses the prefix `payroll.` | Property 14 of ai-first-surface over `PERSON_ONLY_OPS`, reach coverage |
+| Payment-run reads (offered to the assistant) | their SQL asks for purpose `BILLS` | Property 28 |
+| Receipts, audit, effects, approvals, work items | results and refusals are ids and states; the approval binds a digest and previews the month only; notes stay in `payroll_run_events` | Property 28 |
+| Payload digests | a digest of a guessable amount could be tried out, so employee ids are random and never leave payroll reads | by construction |
+| Webhooks | bodies are ids; no event lists a payroll operation | `no_event_names_payroll` |
+| Logs | no logging call in `finance/payroll`; pay types print a placeholder; query logging is off (`db/registry.rs`) | `payroll_writes_no_logs`, Property 26 |
+| Media and search | the file is never stored as media; search covers documents, contacts and accounts | by construction |
+| The ledger | one journal per month and per payment run, by account, naming the month only | Property 12, Property 28 |
+| Browser caches | payroll reads answer `no-store` | DB test |
+
+**What is not stopped, and why.** The month's totals are in the books, as they must be; with one employee the total is that person's pay. A bank statement's own text may name an employee and an amount, and whoever may read the statement (and the assistant working for them) sees that. The owner's own export of the whole workspace includes payroll. An employee's name is in Contacts, as a payee; their pay is not.
+
+**Properties**
+
+- **Property 26: a register is read exactly or not at all.** For any rows and any order and split of columns, writing them as CSV, confirming the columns and reading them back gives the same amounts; changing one figure gives a stopping problem on that row. Validates: Requirements 12.2, 12.3. [`payroll/register.rs`: `property_26_a_register_is_read_exactly_or_refused`]
+- **Property 27: only a person with the capability, in the app.** For any principal kind, channel and set of capabilities, access is given exactly to a person on the app's own channel who holds the capability. Validates: Requirement 14.1. [`payroll/access.rs`: `property_27_only_a_person_with_the_capability_in_the_app`]
+- **Property 28: nothing about pay leaves payroll.** For any register taken through its whole life, no receipt, effect, audit row, approval, work item, evidence row, webhook delivery, and no answer to a member without payroll, holds a name, an individual amount or a total from it, except the month's journal totals in the ledger. Validates: Requirements 14.3, 14.5, 14.6, 14.7. [`tests/payroll_db.rs`: `property_28_nothing_about_pay_leaves_payroll`]
+- **Property 29: accepted rows are the run.** For any clean register, the run's lines, its journal and what each employee is owed all follow from the rows, and reversing leaves every payroll account at zero. Validates: Requirements 12.4, 12.6, 5.5, 5.7. [`tests/payroll_db.rs`: `property_29_a_register_becomes_the_months_journal`]
+- **Property 30: nobody is paid twice.** For any sequence of salary runs, returns, recorded and reversed payments, what is in open runs plus what is paid never exceeds what an employee is owed. Validates: Requirements 13.1, 13.2, 7.1, 7.2. [`tests/payroll_db.rs`: `property_30_nobody_is_paid_more_than_they_are_owed`]
+
 ## Web (`apps/web/src/features/payroll/`)
 
 The route is `/app/tools/payroll`, added to the `RoutePage` switch (`apps/web/src/app/routes.tsx:80`, next to `:243-246`). The nav entry goes in the `people` group (`apps/web/src/app/nav.ts:231-236`) with `requires: "payroll:read"`. `ToolEntry` gains that optional field, and `ToolsPage.tsx` and `AppShell.tsx` filter on `granted_capabilities` from a tenant-scoped `getCapabilityScope` query (`apps/web/src/lib/preferences.ts:154`; the same check as `features/close/ReopenPeriodDialog.tsx:86-90`). Without the capability, the page shows "You don't have access to payroll." with no action. The client lives in `packages/api-client/src/payroll-v2.ts`, following `tax-v2.ts:248-256`.

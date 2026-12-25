@@ -187,7 +187,7 @@ Every amount SHALL be rendered through `format_money`, with tabular numerals in 
 
 7.3 The employee outstanding SHALL be derived from posted lines and payments, never stored on a run line, so posted lines stay immutable.
 
-7.4 No salary payment SHALL be sent to a bank or any connector, and payroll SHALL NOT produce a bank file in this stream.
+7.4 (Replaced by 13.) No salary payment SHALL be sent to a bank or any connector, and payroll SHALL NOT produce a bank file in this stream.
 
 7.5 For payroll's own journals, the movement on the salary payable account SHALL always equal the net pay of posted runs, minus reversed runs, minus recorded payments, plus reversed payments.
 
@@ -206,7 +206,7 @@ The view SHALL be ordered by due date.
 
 8.3 Statutory return files (EPF ECR, ESI monthly contribution, quarterly TDS return, annual salary TDS certificate) are out of scope (see Deferred in `design.md`).
 
-## 9. AI preparation through the gate
+## 9. AI preparation through the gate (withdrawn, see 14.2)
 
 9.1 WHEN the AI prepares or recomputes a draft run THEN it SHALL do so only through the reach tool `payroll.prepare_run`, which runs `payroll.run.prepare` through `act_gate::submit_command`. The supplied facts are: `operation`, `amount` (the run's total net pay), `currency`, `agent_channel`, `agent_profile` and `period_open`. A fact that cannot be established SHALL be left out, so it evaluates UNKNOWN and never grants.
 
@@ -249,9 +249,51 @@ By default only `SYSTEM_ADMIN` and `COMPANY_OWNER` hold them (`roles.rs:46`). Re
 
 10.5 A payroll read or command for another tenant's or entity's id SHALL behave as not found.
 
-10.6 Payroll command results and audit details SHALL carry only ids, states, counts and run-level or payment-level totals, never a per-employee amount or identifier. Approval previews requested by payroll SHALL carry only the month, the run kind and the employee count. In addition, the generic reads `reads/commands/get_receipt`, `reads/commands/read_receipt` and `reads/commands/list_audit_for_command` (`apps/core/src/api/v2/domains/commands.rs:19-90`), and `reads/workflow/list_approvals`, `get_approval` and `list_work_items` (`apps/core/src/api/v2/domains/workflow.rs:397-417`, `apps/core/src/finance/workflow/service.rs:1317-1363`) SHALL replace the result, audit detail, impact preview, amount and currency with a `restricted` marker for any operation that starts with `payroll.` when the caller lacks `payroll:read`.
+10.6 (Replaced by 14.3.) Payroll command results and audit details SHALL carry only ids, states, counts and run-level or payment-level totals, never a per-employee amount or identifier. Approval previews requested by payroll SHALL carry only the month, the run kind and the employee count. In addition, the generic reads `reads/commands/get_receipt`, `reads/commands/read_receipt` and `reads/commands/list_audit_for_command` (`apps/core/src/api/v2/domains/commands.rs:19-90`), and `reads/workflow/list_approvals`, `get_approval` and `list_work_items` (`apps/core/src/api/v2/domains/workflow.rs:397-417`, `apps/core/src/finance/workflow/service.rs:1317-1363`) SHALL replace the result, audit detail, impact preview, amount and currency with a `restricted` marker for any operation that starts with `payroll.` when the caller lacks `payroll:read`.
 
 10.7 The web Tasks inbox (`apps/web/src/features/tasks/decisions.ts:164-184`) SHALL route a `payroll.run.post` approval to the payroll run screen instead of offering the generic decision. Until the mobile payroll screens exist, the mobile Tasks list (`apps/mobile/src/screens/tasks/TasksScreen.tsx:63-86`) SHALL leave out approvals whose operation starts with `payroll.`.
+
+## 12. Registers prepared elsewhere (added 25 December 2026)
+
+Most firms run payroll in another program and only need its result in the books. An imported register becomes a payroll run, so approval, posting, correction and payment are the same whatever the source.
+
+12.1 WHEN a holder of `payroll:prepare` gives a month and a CSV or tab-separated file (`payroll.register.read`) THEN the system SHALL keep its cells, find the heading row and suggest which columns are which. The file SHALL NOT be stored as media, and the command SHALL record only the file's name, month, row count and SHA-256.
+
+12.2 WHEN a person confirms the columns (`payroll.register.map`) THEN employee code, total earnings and net pay SHALL each be named. An amount MAY be the sum of several columns. A column SHALL be used once. Nothing SHALL be read from a register whose columns no person confirmed.
+
+12.3 WHEN a mapped register is shown THEN its problems SHALL be said in words, each with the rows it is about and whether it stops the import. These stop it: an amount that cannot be read for certain, or is negative or finer than a paisa; a row with pay and no employee code; a code used twice; a code no employee has; net pay that is not total earnings less the deductions; deductions that do not add up to the file's own total of them; a totals row that differs from the sum of the rows; a file with no pay in it; a month that already has a live regular run; a month that has not started. These are only pointed out: a name unlike the employee's; an employee who had left; an employee of ours the file leaves out; employee PF or ESI with no employer share.
+
+12.4 WHEN a register is accepted (`payroll.register.accept`) THEN the checks SHALL run again in the same transaction, any stopping problem SHALL refuse it with `register_has_problems`, and otherwise one `REGULAR` run of source `REGISTER` SHALL be created in `DRAFT` with one line per row. The run's lines SHALL be exactly the rows.
+
+12.5 WHEN a register is discarded THEN its cells SHALL be erased. The same file for the same month MAY be read again.
+
+12.6 WHEN a run of either source is posted THEN 5.4 and 5.5 apply, except that a run of source `REGISTER` has nothing to recompute: its stored lines SHALL still give the approved digest. Only the account roles whose total is not zero need an account.
+
+## 13. Paying salaries through payment runs (replaces 7.4 and the first line of Deferred)
+
+13.1 WHEN a holder of `payroll:prepare` and `payment:prepare` prepares a salary payment run (`payroll.pay_run.create`) THEN it SHALL be a payment run of purpose `SALARY` in the same tables, file formats and life cycle as a run of bills, with one line per employee for what they are still owed and is not already in another open run. An employee without active bank details in the vault SHALL be left out by default and refused when named.
+
+13.2 WHEN a salary run is exported, downloaded, changed, cancelled or has a payment returned THEN `payments.run.*` SHALL do it, with the same person-only rules, and SHALL also require `payroll:read`. Without it the run SHALL behave as not found. The approval such a run rests on is the payroll run's own: only pay from posted runs is owed.
+
+13.3 WHEN the bank has paid (`payroll.salary.record_payment` with the run) THEN one journal for the whole amount SHALL be posted by default, so nobody's pay appears in the ledger; the statement's one debit then matches it as any recorded entry. A person MAY ask for one journal per employee, for a bank that debits each payment by itself.
+
+13.4 WHEN a statement line could be an exported salary run or one of its payments THEN `banking.line.categorize` SHALL refuse to file it elsewhere with `confirms_salary_payment` unless the person says it is a separate payment.
+
+## 14. Where salary data may not go (added 25 December 2026; replaces 9 and 10.6)
+
+14.1 Every payroll command and read SHALL require its `payroll:*` capability, a person (never a service principal or an API key) and a request from the app itself (never the assistant's or the worker's channel).
+
+14.2 No payroll read SHALL be in the assistant's read registry, no payroll command SHALL be offered to it, and the gate SHALL refuse every `payroll.*` operation from it. Requirement 9 is withdrawn: no payroll figure is sent to a model, totals included.
+
+14.3 A payroll command's result, refusal, business ids, effects and audit detail SHALL carry only ids, states and versions: no name, no amount, no total and no count of employees. A person's note on a decision or a reversal SHALL be kept with the run, not with the approval.
+
+14.4 Payroll code SHALL write no log line, and the types that hold pay SHALL print as a placeholder.
+
+14.5 No payroll operation SHALL cause a webhook. The export of a salary run causes the existing `payment.released`, which names the run's id only.
+
+14.6 The reads of payment runs, payments waiting for a statement line and suggestions on statement lines SHALL leave salary runs out for everyone; payroll's own reads show them.
+
+14.7 A ledger journal posted by payroll SHALL name the month and nothing else.
 
 ## 11. Web and mobile
 
