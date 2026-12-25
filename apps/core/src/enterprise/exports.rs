@@ -834,6 +834,34 @@ async fn expire(
     Ok(())
 }
 
+/// Whether [`step`] has anything to do.
+pub async fn has_work(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+) -> Result<bool, WorkspaceError> {
+    in_workspace(registry, ctx, |tx| {
+        Box::pin(async move {
+            // Partly migrated workspaces are served too.
+            if !crate::finance::documents_out::table_exists(tx, "workspace_exports").await? {
+                return Ok(false);
+            }
+            let row = tx
+                .query_one(sql(
+                    "SELECT EXISTS (SELECT 1 FROM workspace_exports \
+                                     WHERE (status IN ('QUEUED', 'RUNNING') \
+                                            AND (lease_until IS NULL OR lease_until < now())) \
+                                        OR (status = 'READY' AND expires_at < now()) \
+                                        OR (status = 'FAILED' AND files <> '[]'::jsonb)) AS work",
+                    vec![],
+                ))
+                .await?
+                .ok_or(WorkspaceError::Storage)?;
+            Ok(row.try_get("", "work")?)
+        })
+    })
+    .await
+}
+
 /// One step of one export. `true` when something was done.
 pub async fn step(
     registry: &DbRegistry,

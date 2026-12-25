@@ -10,10 +10,9 @@
 //! The body names what changed by id only; the receiver reads the rest with an
 //! API key, so nothing about the books leaves by this road.
 
-use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::Instant;
 
 use chrono::{DateTime, Duration, Utc};
@@ -30,6 +29,7 @@ use crate::ai_records::{keys, Place};
 use crate::copilot::web::parse_public_url;
 use crate::db::DbRegistry;
 use crate::finance::authorization::ResolvedExecutionContext;
+use crate::finance::jobs::beside::Beside;
 use crate::render::format_utc_isoformat;
 use crate::workspaces::{sql, WorkspaceError};
 
@@ -760,32 +760,11 @@ pub async fn has_work(
     .await
 }
 
-/// Sends beside the worker's pass. A workspace has one batch out at a time and
-/// at most [`WORKSPACES_AT_ONCE`] have one; the rest wait for a later pass,
-/// which starts at another workspace each time.
+/// Sends beside the worker's pass, one batch of a workspace at a time.
 pub struct Courier {
     registry: Arc<DbRegistry>,
     sender: Arc<dyn Sender>,
-    places: Arc<tokio::sync::Semaphore>,
-    out: Arc<Mutex<HashSet<Uuid>>>,
-    tasks: Mutex<tokio::task::JoinSet<()>>,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// A workspace whose batch is out, until the batch ends however it ends.
-struct Out {
-    all: Arc<Mutex<HashSet<Uuid>>>,
-    tenant: Uuid,
-    _place: tokio::sync::OwnedSemaphorePermit,
-}
-
-impl Drop for Out {
-    fn drop(&mut self) {
-        lock(&self.all).remove(&self.tenant);
-    }
+    beside: Beside,
 }
 
 impl Courier {
@@ -793,47 +772,24 @@ impl Courier {
         Courier {
             registry,
             sender,
-            places: Arc::new(tokio::sync::Semaphore::new(WORKSPACES_AT_ONCE)),
-            out: Arc::default(),
-            tasks: Mutex::default(),
+            beside: Beside::new("webhooks.deliver", WORKSPACES_AT_ONCE),
         }
     }
 
     /// Start this workspace's batch and return at once. `false`: its last batch
     /// is still out, or every place is taken.
     pub fn dispatch(&self, ctx: &ResolvedExecutionContext) -> bool {
-        let mut tasks = lock(&self.tasks);
-        while tasks.try_join_next().is_some() {}
-        let tenant = ctx.tenant_id();
-        let Ok(place) = self.places.clone().try_acquire_owned() else {
-            return false;
-        };
-        if !lock(&self.out).insert(tenant) {
-            return false;
-        }
-        let out = Out {
-            all: self.out.clone(),
-            tenant,
-            _place: place,
-        };
         let (registry, sender, ctx) = (self.registry.clone(), self.sender.clone(), ctx.clone());
-        tasks.spawn(async move {
-            let _out = out;
+        let tenant = ctx.tenant_id();
+        self.beside.start(tenant, async move {
             if let Err(error) = deliver_due(&registry, &ctx, &*sender).await {
                 tracing::warn!(%error, %tenant, "webhooks could not be sent");
             }
-        });
-        true
+        })
     }
 
-    /// Let what is out finish, for at most `grace`. What does not is sent again
-    /// when its lease ends.
     pub async fn drain(&self, grace: std::time::Duration) {
-        let mut tasks = std::mem::take(&mut *lock(&self.tasks));
-        let finish = async { while tasks.join_next().await.is_some() {} };
-        if tokio::time::timeout(grace, finish).await.is_err() {
-            tracing::warn!("some webhooks were still being sent when the worker stopped");
-        }
+        self.beside.drain(grace).await;
     }
 }
 
