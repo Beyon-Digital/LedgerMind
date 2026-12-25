@@ -56,7 +56,7 @@ the batch, so the rules are the ones other screens follow.
 - An account matches by number and name, else by name and type, else it is new. A number the chart gives to something else is not taken; a free one is.
 - The source's receivable and payable accounts go to the workspace's control accounts.
 - Several source accounts may go to one account; their balances are added.
-- A contact matches by tax number, else by name. An existing contact is used as it is.
+- A contact matches by tax number, else by name. An existing contact keeps its details; it only becomes a customer or supplier if it was not one.
 - A detail that this workspace cannot store (a phone number with letters) goes into the contact's notes.
 
 A digest of the plan goes with the request to post. The worker plans again under

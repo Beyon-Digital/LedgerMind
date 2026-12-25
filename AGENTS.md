@@ -135,6 +135,11 @@ toolchain:
   secret column in a workspace table goes in `enterprise::exports::SECRET_COLUMNS`.
   `API_KEY_RATE_PER_MIN` (API; default 120) limits each key on each process.
   Runbook: `docs/finance-os/operations/enterprise-controls.md`.
+  Client migration (`src/finance/client_import/`, `/api/v2/finance/imports`) brings
+  books in from Tally, Zoho Books and QuickBooks; `src/finance/migration/` is
+  something else (moving a workspace between versions). A lane whose work can be
+  slow runs it with `finance/jobs/beside.rs`, never inside the pass. Runbook:
+  `docs/finance-os/operations/client-migration.md`.
   Optional live web tools (`web_search`, `web_fetch`, `exchange_rate`; on by
   default): `COPILOT_WEB_TOOLS=off` removes all three from every run.
   `WEB_SEARCH_PROVIDER` (`brave`|`duckduckgo`) and `BRAVE_SEARCH_API_KEY`
