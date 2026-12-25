@@ -3,48 +3,37 @@
 Order: spec, then seventeen slices, each its own branch off `main` and its own pull request, merged in the order below. Local gate before every push: from `apps/core`, `CARGO_INCREMENTAL=0 cargo test`, both `cargo clippy … -- -D warnings` runs, `scripts/run-suite-counted.py` where Docker is available (record when it is not), DB cases on a private Postgres through `LEDGERMIND_TEST_PG_HOST`; for web and mobile, lint at zero warnings, tsc, prettier, tests, the spec token check (`rg -n '#[0-9a-fA-F]{3,8}\b|-\[(#|\d)[^\]]*\]' src --glob '!*.css'` returns nothing) and screenshots at 375px and 1280px in light and dark. Tick a box only with its proof. Every slice that adds a command also adds its authority row (sorted), its reach row (sorted) and regenerates `reach/catalog.txt`; every slice that adds a table appends it to `tests-container/tests/schema_diff.rs`. Every slice whose code touches a new table from an existing shared path follows "Schema presence on shared paths" in `design.md` and adds the absent-table test for that call site. Owner decisions are listed in `design.md`; the defaults below are what gets built unless the owner says otherwise.
 
 - [ ] 0. Spec (requirements, design, tasks) reviewed by the owner, including the 19 default decisions and the review resolutions.
+  - [x] Refreshed for the mail gateway, links and two decimals (25 December 2026).
 
 ## Stream 1: outbound email
 
-- [ ] S1. Mail transport and fail-closed gate (1.1 to 1.6, 1.9)
-  - [ ] `apps/core/src/mail/config.rs`: `MailSettings`, `MailReadiness`, pure `readiness_from`, plaintext only to loopback, `localhost` or a credential-less single-label host, password redaction, `SMTP_PASSWORD_FILE`.
-  - [ ] `mail/gate.rs`: process-scoped `install` and `gate()` (uninstalled is `NOT_CONFIGURED`); installed by `main.rs`, `bin/core_worker.rs` and the local runtime.
-  - [ ] `mail/compose.rs`: header safety, RFC 2047 display names, deterministic `Message-ID`, multipart text, HTML and attachments.
-  - [ ] `mail/smtp.rs`: `SmtpSender` over `lettre` (exact pin, rustls, verified certificates), pure `classify`.
-  - [ ] `OutboundMessage` new fields; `DeliveryAdapter::{dedupes_by_key, customer_facing}`; `RecordedSink` records the new fields.
-  - [ ] Gate check in `document_delivery::service::{dispatch, requeue}` before and inside `uow::execute` (no change to the generated `api/v2/domains/integrations.rs`).
-  - [ ] `api/v2/meta.rs::availability` takes the gate for `mail::SEND_OPERATIONS`; extend its proptest.
-  - [ ] `finance_delivery.rs` fixture installs `MailGate::recording_for_tests()`.
-  - [ ] Optional `mailpit` service under a `mail` profile in `docker-compose.yml`; env list in `AGENTS.md`.
-  - [ ] Tests: Property 1, Property 3, Property 4 (unit proptests); Property 2 in its own binary `apps/core/tests/mail_fail_closed_db.rs`; `finance_delivery.rs` green.
+- [ ] S1. Mail through the gateway, never the internal artifact (1.1 to 1.6) — the transport and `DeliveryPass` exist; the rest lands with S5
+  - [ ] `delivery_messages` pinned at dispatch; the worker parks an unpinned intent for a customer-facing adapter.
+  - [ ] Refusals when the gateway, `PUBLIC_APP_URL` or `DOCUMENT_LINK_SECRET` is unset.
 
-- [ ] S2. At-most-once and the delivery lane, test-bound only (1.6, 1.7)
-  - [ ] Migration `delivery_send_markers` (new file; `PRIMARY KEY (job_id, attempt_no)`; append-only trigger); schema_diff list.
-  - [ ] Per-attempt marker in `worker::prepare` when the adapter does not dedupe by key: park only when a marker for this `(job_id, attempt_no)` has no `delivery_attempts` row; schema probe fails closed (`schema_not_ready`).
-  - [ ] `document_delivery.resend_after_unknown` (suite command, `invoice:issue`, reach `Always`); `requeue` refuses `send_outcome_unknown`.
-  - [ ] `DocumentDeliveryLane`; `HostExtras` and `standard_host_with` (`standard_host` and `standard_host_with_media` delegate unchanged); no production adapter passed yet.
-  - [ ] Tests: Property 5 (including 4xx-then-success); `tests-container/tests/finance_outbound_email.rs` through a Mailpit container pinned by digest with the lane injected; tenant isolation; denied capability; absent-table test.
+- [x] S2. At most once — replaced: the gateway dedupes on `key`, so no send marker or resend acknowledgement is needed (design refresh)
 
 - [ ] S3. Sender profile and presentation facts (2.1 to 2.3)
-  - [ ] Migration `document_presentation` (`sender_profile_revisions`, `commercial_document_presentation` with `missing`, `original_header_id` index if absent); schema_diff list.
-  - [ ] `commercial/documents/presentation.rs`: `build_facts` (never fails on missing data), `capture_at_issue` (called in `issue_document` behind the schema probe), capture-after-issue.
-  - [ ] Commands `commercial.sender_profile.save` (`entity:manage`, reach `Exclude`) and `commercial.document.capture_presentation` (`invoice:issue`, reach `Always`).
-  - [ ] Reads `commercial/get_sender_profile`, `commercial/get_presentation_facts`, `commercial/preview_presentation_gaps`.
-  - [ ] Tests: Property 6 (DB); absent-table test; issue snapshot digests unchanged (documents container suites and `finance_document_math.rs` green).
+  - [ ] Migration `document_presentation` (`sender_logos`, `sender_profile_revisions`, `commercial_document_presentation`); schema_diff list.
+  - [ ] `commercial.sender_profile.save` (`entity:manage`, reach `Exclude`), `commercial.document.capture_presentation` (`invoice:issue`, reach `Always`); capture in `issue_document` behind the probe.
+  - [ ] Reads for the profile, its history and the gaps a draft would record.
+  - [ ] Tests: Property 6 (DB).
 
-- [ ] S4. PDF, email content and production binding (1.8, 1.10a, 2.4 to 2.6, 2.8, 2.11)
-  - [ ] Spike: choose the PDF crate (`krilla` or `pdf-writer` + `subsetter`) by Property 7; record the choice and pin in the Progress Log.
-  - [ ] `apps/core/src/pdf/{model,font,writer,document}.rs`; vendored Noto Sans with `OFL.txt`.
-  - [ ] `mail/templates.rs`: `ledger/document-email` v1 with typed context and escaping.
-  - [ ] Migration `delivery_pdf_and_parts` (`delivery_pdf_artifacts` entity-scoped with `evidence_id`, `delivery_message_parts`); schema_diff list.
-  - [ ] Dispatch and requeue pin the cover and the PDF (evidence recorded as `ensure_artifact` does); prepare builds multipart messages; a customer-facing adapter parks unpinned intents (`content_not_pinned`); v1 body only through `RecordedSink`.
-  - [ ] `core_worker` and the local runtime pass `SmtpSender` to `standard_host_with` when the gate is ready; heartbeat reason when not bound.
-  - [ ] `wire::read_bytes`; `GET reads/commercial/document_pdf`; `requestBytes` in `packages/api-client`.
-  - [ ] Tests: Property 7, Property 8, Property 23 (unit proptests); pinned bytes and evidence on retry (DB); backlog intent parked then requeued with parts (DB); parts-absent branch; Mailpit attachment hash (container).
-  - [ ] Release note: first SMTP deploy parks any backlog for a decision.
+- [ ] S4. PDF and printed amounts (2.4 to 2.7, ADR-0019)
+  - [ ] `render::format_money_printed`, `documents_out/printed.rs`.
+  - [ ] `documents_out/pdf/`: Inter subset, page writer, document and statement templates; crate choice in the Progress Log.
+  - [ ] Migration `customer_statements`; `receivables.statement.prepare`.
+  - [ ] `GET reads/commercial/document_pdf` and `reads/receivables/statement_pdf`.
+  - [ ] Tests: Property 7, Property 8, Property 25, Property 26.
+
+- [ ] S4b. Document links and the customer page (14.1 to 14.7)
+  - [ ] Migration `document_links` (`document_links`, `document_link_views`).
+  - [ ] `commercial.document_link.create | revoke`; public JSON, PDF; rate limit and headers.
+  - [ ] Tests: Property 27 (unit), Property 28 (DB).
 
 - [ ] S5. Send, download and history on screen (2.2 warning, 2.7, 2.9, 2.10)
-  - [ ] Read `integrations/list_document_deliveries` (needs-decision and not-sent reasons).
+  - [ ] Backend: `document_delivery.dispatch` and `requeue` pin the message and link; the worker sends it; Property 23 and Property 24.
+  - [ ] Read `integrations/list_document_deliveries` with link views.
   - [ ] `features/sales/`: `SendDocumentDialog`, `DeliveryHistory`, `DownloadPdfButton` (capture then retry), `EmailNotConfiguredNotice`, `MissingFactsNotice`.
   - [ ] Settings: sender profile section.
   - [ ] Invoice detail, issue step and issued page wired; replace the "Issuing does not email the customer" copy with configuration-true text.
@@ -53,8 +42,8 @@ Order: spec, then seventeen slices, each its own branch off `main` and its own p
 - [ ] S6. Email preferences, manual reminders and send-time checks (1.10b-c, 3.1 to 3.5)
   - [ ] Migration `email_preferences_and_notices` (`party_email_preferences`, `party_email_blocked` with the survivor opt-in rule, `dunning_notices` with `intent_id` index); schema_diff list.
   - [ ] `commercial.party.email_preference.set` (`party:write`, reach `Exclude`, records on `resolve_party`).
-  - [ ] Opt-out refusal in dispatch, requeue and `resend_after_unknown`; cancel in `worker::prepare` for opt-out and for reminders no longer due (`rows::mark_cancelled`, job completed, no work item); schema probes.
-  - [ ] `receivables.reminder.send` (`invoice:issue`, reach `Always`): server-derived local date, header-first locking, `ledger/reminder-email` v1 with escaping, PDF attached or omitted per 2.6, pinned open amount.
+  - [ ] Opt-out refusal in dispatch and requeue; the public unsubscribe; cancel in `worker::prepare` for opt-out and for reminders no longer due (`rows::mark_cancelled`, job completed, no work item); schema probes.
+  - [ ] `receivables.reminder.send` (`invoice:issue`, reach `Always`): server-derived local date, header-first locking, reminder message with escaping, invoice link, pinned open amount.
   - [ ] `act_gate::excluded_reason` prefixes (owner decision 15); reach coverage stays green.
   - [ ] Reads `commercial/get_email_preferences` (with inherited source), `receivables/list_dunning_notices`.
   - [ ] Web: party record Email section (inherited block, opt-in on survivor); Send reminder dialog on the invoice.
@@ -65,7 +54,7 @@ Order: spec, then seventeen slices, each its own branch off `main` and its own p
   - [ ] Commands `receivables.dunning.policy.save | activate | deactivate` (`entity:manage`, reach `Exclude`).
   - [ ] Pure `receivables::dunning::select`.
   - [ ] Internal `receivables.dunning.run` (worker principal only, not mounted, `suite::INTERNAL` in the capability report, reach `NotForModel`, in `excluded_reason`): pages keyed `worker:dunning:<entity>:<date>:<page>`, notices as cursor, header-first locking, savepoint per item with `SKIPPED send_failed:<reason>`.
-  - [ ] `ReceivablesDunning` lane (bound only when mail is ready and a delivery adapter is bound; after the send hour in the entity timezone; pages until none eligible).
+  - [ ] `ReceivablesDunning` lane (does nothing while mail is not configured; after the send hour in the entity timezone; pages until none eligible).
   - [ ] Reads `receivables/get_dunning_policy`; notices by party and by invoice.
   - [ ] Web: reminders settings with the default ladder, inactive until turned on; today's preview; notices on invoice and party.
   - [ ] Tests: Property 10 (unit); Property 11 (DB); `tests-container/tests/finance_dunning.rs` with Mailpit across a gap of days, including a name the font cannot draw; non-worker principal refused; no route; AI origin refused by the gate.
@@ -134,3 +123,8 @@ Order: spec, then seventeen slices, each its own branch off `main` and its own p
   - [ ] Property 20 (reach coverage over every command this spec added, including the internal dunning run) green.
 
 ## Progress log
+
+- 2026-12-25: Spec refreshed. S1 and S2 described SMTP; the mail gateway replaced it, so S1 shrank to pinning the message and S2 is not needed. Links replace attachments. ADR-0019 sets two decimals. The 19 decisions are listed in `design.md`.
+- 2026-12-25: S1, S3, S4, S4b, S5, S6, S7 and S10 backends and the typed client (`packages/api-client/src/documents-out.ts`) written. The owner moved Rust compiling to CI part-way, so **no Rust in these slices has been compiled, linted or tested**, and no PDF has been looked at; their boxes stay open until CI passes. The client type-checks, lints and passes its 9 tests.
+- 2026-12-25: PDF crate: `lopdf` 0.42.0 writes the file and `ttf-parser` 0.25.1 measures and subsets the font. Both were already in the lock file under `pdf-extract`, are MIT or MIT/Apache-2.0, and need no new download. `png` 0.18.1 (logos) and `hmac` 0.12.1 (links) were there too. The typeface is Inter 4.001 (OFL 1.1), as in the web app.
+- 2026-12-25: Found and fixed in S10: the worker's daily recurring scan asked for `policy:manage`, which its `DATA_ENTRY` membership never has, so no recurring invoice was drafted on its own. `projects.recurring.create` ignores the lines it is sent; the client adds them as the first version.

@@ -765,6 +765,18 @@ pub async fn issue_document(
         .await?;
     }
 
+    // 14. Who the document is from and to, frozen beside the snapshot.
+    if crate::finance::documents_out::presentation::KINDS.contains(&header.kind.as_str()) {
+        crate::finance::documents_out::presentation::capture_at_issue(
+            tx,
+            &entity_id,
+            &header.header_id,
+            &inv.command_id,
+        )
+        .await
+        .map_err(DocumentError::storage)?;
+    }
+
     issue_tax::record_issue_audit(&header.header_id, &lines, ctx.principal().kind_str());
 
     Ok(IssueOutcome {

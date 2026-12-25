@@ -88,6 +88,13 @@ pdf-extract = "=0.12.1"
 aes-gcm = "=0.10.3"
 # Email-in (2c-9): parses each message the mail gateway hands over.
 mail-parser = "=0.11.5"
+# Customer documents (finance/documents_out). All three were already in the tree:
+# lopdf and ttf-parser under pdf-extract, png under the OCR image stack.
+lopdf = { version = "=0.42.0", default-features = false }
+ttf-parser = "=0.25.1"
+png = "=0.18.1"
+# Signs document links; already in the tree.
+hmac = "=0.12.1"
 
 # --- local desktop runtime (optional) -------------------------------------
 postgresql_embedded = { version = "0.21.0", optional = true, default-features = false, features = ["tokio", "theseus"] }

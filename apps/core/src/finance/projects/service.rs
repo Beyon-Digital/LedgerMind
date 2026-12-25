@@ -21,7 +21,7 @@ use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use crate::db::DbRegistry;
-use crate::finance::authorization::{roles::capability, ResolvedExecutionContext};
+use crate::finance::authorization::{roles::capability, RequestChannel, ResolvedExecutionContext};
 use crate::finance::commands::envelope::CommandEnvelope;
 use crate::finance::commands::types::{BusinessId, NewEffect, OutcomeKind};
 use crate::finance::commands::uow;
@@ -1550,7 +1550,13 @@ pub async fn scan_recurring(
     idempotency_key: &str,
     spec: RecurringScanSpec,
 ) -> Result<Execution, ProjectsError> {
-    require(ctx, capability::POLICY_MANAGE)?;
+    // The worker is enrolled as DATA_ENTRY and holds no `policy:manage`. What it
+    // does here is draft what a person who does hold it already set up.
+    if ctx.channel() == RequestChannel::Worker {
+        require_any(ctx, &[capability::INVOICE_DRAFT, capability::BILL_DRAFT])?;
+    } else {
+        require(ctx, capability::POLICY_MANAGE)?;
+    }
     let env = envelope(
         ctx,
         OP_RECURRING_SCAN,

@@ -105,6 +105,7 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
     operations.extend(
         ops::INTERNAL
             .iter()
+            .chain(suite::INTERNAL.iter())
             .map(|op| capability_row(op, &ctx, true, vault)),
     );
     let reads: Vec<Value> = ops::READS
@@ -117,6 +118,7 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
         .chain(suite::READS.iter())
         .chain(suite::members::READS.iter())
         .chain(suite::onboarding::READS.iter())
+        .chain(suite::documents_out::READS.iter())
         .map(|(dom, name, route)| {
             json!({
                 "domain": dom,

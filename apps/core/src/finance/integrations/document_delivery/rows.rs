@@ -444,6 +444,35 @@ pub async fn heal_recipient(
     Ok(())
 }
 
+/// Withdraw a queued intent before it is sent — `QUEUED → CANCELLED`, with the
+/// reason the delivery history shows.
+pub async fn mark_cancelled(
+    tx: &DatabaseTransaction,
+    intent: &DeliveryIntent,
+    reason: &str,
+) -> Result<(), DeliveryError> {
+    let res = tx
+        .execute(stmt(
+            "UPDATE delivery_intents SET status = 'CANCELLED', last_error_code = 'WITHDRAWN', \
+               last_error_reason = $3, updated_at = NOW(), row_version = row_version + 1 \
+             WHERE intent_id = $1::uuid AND entity_id = $2::uuid AND status = 'QUEUED'",
+            vec![
+                intent.intent_id.to_string().into(),
+                intent.entity_id.to_string().into(),
+                truncate(reason, 255).into(),
+            ],
+        ))
+        .await
+        .map_err(DeliveryError::storage)?;
+    if res.rows_affected() == 0 {
+        return Err(DeliveryError::version_conflict(
+            "delivery_intent",
+            intent.intent_id,
+        ));
+    }
+    Ok(())
+}
+
 /// Requeue a dead-lettered intent — `DEAD → QUEUED` with a bumped
 /// enqueue generation, fenced by `row_version` like every domain row.
 pub async fn mark_requeued(

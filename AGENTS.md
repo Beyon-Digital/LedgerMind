@@ -80,7 +80,13 @@ toolchain:
   Optional email (2c-9): the app holds no mailbox login. `core-worker` reads and
   sends through a mail gateway (`finance/integrations/mail_gateway.rs` documents
   the HTTP contract), set in admin Settings (`mail_gateway`) or with
-  `MAIL_GATEWAY_URL` and `MAIL_GATEWAY_TOKEN`; unset, queued documents wait.
+  `MAIL_GATEWAY_URL` and `MAIL_GATEWAY_TOKEN`; unset, queued documents wait
+  and new ones are refused (`email_not_configured`).
+  Customer documents (`finance/documents_out/`) also need, on the API and on
+  `core-worker` with the same values, `DOCUMENT_LINK_SECRET` (32 or more random
+  characters; signs links, and changing it closes every link already sent) and
+  `PUBLIC_APP_URL` (the web app's https address; links open at `/d/{token}`).
+  Either unset, links and email are refused and queued email waits.
   Email-in is off unless `INBOUND_EMAIL_AUTHSERV_ID` is set (the only
   `Authentication-Results` writer trusted): then `INBOUND_EMAIL_ADDRESS` (each
   workspace's address is `<local>+<token>@<domain>`, also read by the API to
@@ -197,7 +203,9 @@ toolchain:
 ## Domain invariants (property-test enforced — don't break)
 
 - Money is exact `Decimal`/Monetary_String over `NUMERIC(28,4)`, rendered ONLY
-  through `render::format_money` (exactly 4 fractional digits); timestamps only
+  through `render::format_money` (exactly 4 fractional digits), except what a
+  customer reads (PDF, customer page, email), which prints two decimals through
+  `render::format_money_printed` (ADR-0019); timestamps only
   through `render::format_utc_isoformat` (Python isoformat style, `+00:00`).
   Never binary float anywhere.
 - AI writes are gated, never direct: every ledger mutation flows through the
@@ -218,7 +226,10 @@ toolchain:
   bypasses the gate.
 - Auth failures inside GraphQL become GraphQL errors (context yields no tenant;
   guards raise UNAUTHENTICATED/FORBIDDEN) — never an HTTP 401 short-circuit on
-  `/graphql`. `GET /health` is the only unauthenticated route.
+  `/graphql`. The unauthenticated routes are `GET /health` and the three a
+  customer opens from a signed link, `/api/v2/public/documents/{token}` (`GET`),
+  `/pdf` (`GET`) and `/stop-reminders` (`POST`): each shows or changes only what
+  that one link is for, and answers every closed link the same way.
 - Optimistic concurrency: `expected_version` valid range `0..=i32::MAX-1`;
   failure path must not advance the version.
 - Tenant isolation runs through `db::routing` (transaction-local `search_path`

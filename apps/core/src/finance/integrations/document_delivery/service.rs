@@ -15,6 +15,8 @@ use crate::finance::commands::uow::Execution;
 use crate::finance::commercial::documents::rows as doc_rows;
 use crate::finance::commercial::documents::types::{DocumentKind, DocumentSide};
 
+use crate::finance::documents_out::outbound::Content;
+
 use super::error::DeliveryError;
 use super::intents;
 use super::rows;
@@ -133,7 +135,7 @@ pub async fn dispatch(
                     .map_err(DeliveryError::into_command)?;
             require(&inv.context, delivery_capability(header.kind))
                 .map_err(DeliveryError::into_command)?;
-            let outcome = intents::dispatch(tx, &inv.context, &inv, &spec)
+            let outcome = intents::dispatch(tx, &inv.context, &inv, &spec, &Content::Document)
                 .await
                 .map_err(DeliveryError::into_command)?;
             Ok(uow::succeeded(

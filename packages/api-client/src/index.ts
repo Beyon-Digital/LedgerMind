@@ -383,3 +383,4 @@ export type {
   TemplateApplied,
   TemplateApplyInput,
 } from "./onboarding";
+export * from "./documents-out";

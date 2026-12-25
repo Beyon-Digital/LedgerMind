@@ -27,6 +27,7 @@ use crate::admin::providers::validate_endpoint;
 use crate::admin::settings;
 use crate::db::DbRegistry;
 use crate::finance::authorization::{resolve_worker, RequestSelection};
+use crate::finance::documents_out::links::Signer;
 use crate::finance::evidence::inbound_email::connector::{
     FetchRequest, FetchedMail, MailFuture, MailHandle, MailSource, MailSourceError,
 };
@@ -268,10 +269,14 @@ impl DeliveryAdapter for Gateway {
     ) -> Pin<Box<dyn Future<Output = Result<SendReceipt, Failure>> + Send + 'a>> {
         Box::pin(self.post_mail(msg))
     }
+
+    fn customer_facing(&self) -> bool {
+        true
+    }
 }
 
 /// Sends queued documents once per worker pass. Nothing is claimed while no
-/// gateway is configured, so queued mail waits.
+/// gateway is configured, or while links cannot be made, so queued mail waits.
 pub struct DeliveryPass {
     gateway: Gateway,
     spec: ClaimSpec,
@@ -301,6 +306,11 @@ impl PassSource for DeliveryPass {
         Box::pin(async move {
             let mut lane = LaneReport::default();
             if (self.gateway.endpoint)().is_none() {
+                return Ok(lane);
+            }
+            // Every email holds a link, so without a signer nothing can go out.
+            if let Err(reason) = Signer::from_env() {
+                lane.detail = Some(reason.to_string());
                 return Ok(lane);
             }
             for tenant in tenants {

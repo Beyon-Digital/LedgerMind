@@ -27,7 +27,7 @@
 //!   `disabled_connector` parks a named provider truthfully.
 //! - **Lanes** — `automations.due` (due-dispatch emits
 //!   `agent.automation.run` jobs), `revenue.schedule.scan`,
-//!   `projects.recurring.scan`, `banking.import.process`,
+//!   `projects.recurring.scan`, `receivables.dunning`, `banking.import.process`,
 //!   `migration.backfill.batch`, `agent.run` (the conversation lane that
 //!   runs every model turn of a triggered agent run). Self-claiming lanes
 //!   (banking, migration, agent.run) own their job names — those rows are
@@ -48,7 +48,7 @@ use crate::finance::context::values::AccountingDate;
 use crate::finance::copilot::enterprise::{
     self, LiveModelAdapter, ModelAdapter, PlatformLmSource, RefusingAdapter,
 };
-use crate::finance::{banking, intercompany, migration, projects, revenue};
+use crate::finance::{banking, documents_out, intercompany, migration, projects, revenue};
 
 use super::host;
 use super::worker::{
@@ -291,6 +291,36 @@ impl host::PerEntityLane for RecurringScan {
                 processed: 1,
                 completed: 1,
                 detail: Some("scanned".into()),
+                ..Default::default()
+            })
+        })
+    }
+}
+
+/// `receivables.dunning` — sends the payment reminders that are due today, for
+/// a workspace where a person turned them on.
+struct ReceivablesDunning;
+
+impl host::PerEntityLane for ReceivablesDunning {
+    fn name(&self) -> &'static str {
+        "receivables.dunning"
+    }
+    fn drive<'a>(
+        &'a self,
+        registry: &'a DbRegistry,
+        ctx: &'a ResolvedExecutionContext,
+        _spec: &'a ClaimSpec,
+        stop: &'a AtomicBool,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<host::LaneReport, JobsError>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let ran = documents_out::dunning::run_due(registry, ctx, stop)
+                .await
+                .map_err(|e| JobsError::dependency(format!("dunning:{e}")))?;
+            Ok(host::LaneReport {
+                processed: ran.handled,
+                completed: ran.queued,
                 ..Default::default()
             })
         })
@@ -636,6 +666,7 @@ fn compose_host(
         .lane(Arc::new(AutomationsDue))
         .lane(Arc::new(RevenueScheduleScan))
         .lane(Arc::new(RecurringScan))
+        .lane(Arc::new(ReceivablesDunning))
         .lane(Arc::new(BankingImports))
         .lane(Arc::new(MigrationBackfill))
         .lane(Arc::new(FirmClientSummaries))

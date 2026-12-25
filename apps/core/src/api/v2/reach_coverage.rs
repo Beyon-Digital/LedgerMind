@@ -17,6 +17,7 @@ fn universe() -> BTreeSet<&'static str> {
         .iter()
         .chain(ops::INTERNAL.iter())
         .chain(suite::OPS.iter())
+        .chain(suite::INTERNAL.iter())
         .chain(tax::OPS.iter())
         .chain(activity::OPS.iter())
         .chain(needs_you::OPS.iter())
@@ -64,7 +65,7 @@ fn table_is_sorted_and_every_row_has_a_reason() {
 
 #[test]
 fn internal_ops_are_never_model_surface() {
-    for op in ops::INTERNAL {
+    for op in ops::INTERNAL.iter().chain(suite::INTERNAL) {
         let d = decision_for(op).expect("row").decision;
         assert!(
             matches!(d, Decision::NotForModel | Decision::Exclude),

@@ -220,6 +220,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["bill:approve", "invoice:correct"], false, &[]),
     ),
     (
+        "commercial.document.capture_presentation",
+        p(&["invoice:issue"], false, &["DOCUMENT_PRESENTATION"]),
+    ),
+    (
         "commercial.document.correct",
         p(&["bill:approve", "invoice:correct"], false, &[]),
     ),
@@ -248,6 +252,14 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["bill:approve", "invoice:correct"], false, &[]),
     ),
     (
+        "commercial.document_link.create",
+        p(&["invoice:issue"], false, &["DOCUMENT_LINK"]),
+    ),
+    (
+        "commercial.document_link.revoke",
+        p(&["invoice:issue"], false, &["DOCUMENT_LINK"]),
+    ),
+    (
         "commercial.document_series.upsert",
         p(&["policy:manage"], false, &[]),
     ),
@@ -257,6 +269,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ),
     ("commercial.party.create", p(&["party:write"], false, &[])),
     (
+        "commercial.party.email_preference.set",
+        p(&["party:write"], false, &["EMAIL_PREFERENCE"]),
+    ),
+    (
         "commercial.party.import_rows",
         p(&["party:write"], false, &[]),
     ),
@@ -265,6 +281,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["party:write"], false, &["PARTY_ALIAS"]),
     ),
     ("commercial.party.update", p(&["party:write"], false, &[])),
+    (
+        "commercial.sender_profile.save",
+        p(&["entity:manage"], false, &["SENDER_PROFILE"]),
+    ),
     ("commercial.terms.upsert", p(&["party:write"], false, &[])),
     (
         "consolidation.elimination_rule.create",
@@ -823,7 +843,16 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         "projects.recurring.repair",
         p(&["policy:manage"], false, &[]),
     ),
-    ("projects.recurring.scan", p(&["policy:manage"], false, &[])),
+    // A person needs `policy:manage`; the service lets the worker, which has
+    // only the drafting capabilities, in on its own channel.
+    (
+        "projects.recurring.scan",
+        p(
+            &["bill:draft", "invoice:draft", "policy:manage"],
+            false,
+            &[],
+        ),
+    ),
     (
         "projects.recurring.transition",
         p(&["policy:manage"], false, &[]),
@@ -863,6 +892,22 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["payment:reconcile"], false, &[]),
     ),
     (
+        "receivables.dunning.policy.activate",
+        p(&["entity:manage"], false, &["DUNNING_POLICY"]),
+    ),
+    (
+        "receivables.dunning.policy.deactivate",
+        p(&["entity:manage"], false, &["DUNNING_POLICY"]),
+    ),
+    (
+        "receivables.dunning.policy.save",
+        p(&["entity:manage"], false, &["DUNNING_POLICY"]),
+    ),
+    (
+        "receivables.dunning.run",
+        p(&["invoice:draft"], false, &["PAYMENT_REMINDER"]),
+    ),
+    (
         "receivables.open_item.close",
         p(&["payment:record"], false, &[]),
     ),
@@ -889,6 +934,18 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     (
         "receivables.quote.convert",
         p(&["invoice:draft"], false, &[]),
+    ),
+    (
+        "receivables.reminder.send",
+        p(
+            &["invoice:issue"],
+            false,
+            &["PAYMENT_REMINDER", "DELIVERY_INTENT"],
+        ),
+    ),
+    (
+        "receivables.statement.prepare",
+        p(&["invoice:issue"], false, &["CUSTOMER_STATEMENT"]),
     ),
     (
         "recon.adjustment.record",

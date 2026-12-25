@@ -7,6 +7,7 @@
 //! `wire::read_tx`.
 
 pub mod bank_rules;
+pub mod documents_out;
 pub mod members;
 pub mod onboarding;
 pub mod reads;
@@ -41,7 +42,19 @@ pub static OPS: &[&str] = &[
     crate::finance::setup::opening::OP_REVERSE,
     crate::finance::setup::choices::OP_CHOOSE,
     crate::finance::setup::template::OP_APPLY,
+    crate::finance::documents_out::profile::OP_SAVE,
+    crate::finance::documents_out::presentation::OP_CAPTURE,
+    crate::finance::documents_out::statement::OP_PREPARE,
+    crate::finance::documents_out::links::OP_CREATE,
+    crate::finance::documents_out::links::OP_REVOKE,
+    crate::finance::documents_out::preferences::OP_SET,
+    crate::finance::documents_out::reminders::OP_SEND,
+    crate::finance::documents_out::dunning::OP_SAVE,
+    crate::finance::documents_out::dunning::OP_ACTIVATE,
+    crate::finance::documents_out::dunning::OP_DEACTIVATE,
 ];
+/// Worker operations: on no route, listed so a person can see they exist.
+pub static INTERNAL: &[&str] = &[crate::finance::documents_out::dunning::OP_RUN];
 /// Reads live in [`reads::READS`]; this alias keeps the capability report's
 /// `suite::READS` chain simple.
 pub static READS: &[(&str, &str, &str)] = reads::READS;
@@ -372,6 +385,7 @@ pub fn router() -> Router<AppState> {
         .merge(members::router())
         .merge(bank_rules::router())
         .merge(onboarding::router())
+        .merge(documents_out::router())
         .route(
             "/api/v2/finance/commands/commercial.bank_detail.store",
             post(store_bank_detail),

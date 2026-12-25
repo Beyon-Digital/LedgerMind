@@ -12,6 +12,7 @@ pub mod inbox;
 pub mod meta;
 pub mod needs_you;
 mod ops;
+mod public_documents;
 #[cfg(test)]
 mod reach_coverage;
 pub mod readmodels;
@@ -40,6 +41,7 @@ pub fn v2_router() -> Router<AppState> {
         .merge(autonomy::router())
         .merge(inbox::router())
         .merge(suite::router())
+        .merge(public_documents::router())
 }
 
 #[cfg(test)]
