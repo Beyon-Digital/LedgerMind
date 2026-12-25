@@ -54,3 +54,4 @@ container_case!(
     "gstreturns-00"
 );
 container_case!(p13_history_is_append_only, "gstreturns-01");
+container_case!(previews_follow_issued_documents, "gstreturns-02");

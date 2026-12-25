@@ -8,9 +8,17 @@
 //! another's. Nothing is sent anywhere: a file is prepared, a person uploads
 //! it, and a person records that it was filed.
 
+pub mod books;
 pub mod calendar;
+pub mod classify;
 pub mod preferences;
+#[cfg(test)]
+mod props;
+pub mod reads;
 pub mod rules;
+#[cfg(test)]
+mod testkit;
+pub mod values;
 
 use chrono::{Datelike, Months, NaiveDate};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, DbBackend, QueryResult, Statement, Value};

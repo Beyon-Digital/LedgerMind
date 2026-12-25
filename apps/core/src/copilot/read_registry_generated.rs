@@ -7269,6 +7269,30 @@ mod tax {
                 .ok_or_else(|| ApiErr::invalid_field("limit", format!("expected 1 to {max}"))),
         }
     }
+    /// The return a read is about: `registration_id`, `form`, `period_start`
+    /// (`YYYY-MM`) and `period_months` (1, or 3 for a quarter).
+    fn return_of(
+        r: &wire::ReadCtx<'_>,
+    ) -> Result<(uuid::Uuid, returns::ReturnForm, returns::TaxPeriod), ApiErr> {
+        let registration = r.q_uuid_req("registration_id")?;
+        let form = returns::ReturnForm::parse(&r.q_string_req("form")?)?;
+        let start = r.q_string_req("period_start")?;
+        let months = r.q_i64("period_months")?.unwrap_or(1);
+        Ok((
+            registration,
+            form,
+            returns::TaxPeriod::parse(&start, months)?,
+        ))
+    }
+    fn page_of(r: &wire::ReadCtx<'_>) -> Result<returns::reads::Page, ApiErr> {
+        let offset = match r.q_i64("offset")? {
+            Some(v) => usize::try_from(v)
+                .map_err(|_| ApiErr::invalid_field("offset", "must not be negative"))?,
+            None => 0,
+        };
+        let limit = limit_of(r.q_i64("limit")?, 200, returns::reads::PAGE_MAX)?;
+        Ok(returns::reads::Page { offset, limit })
+    }
     // tax.gst-draft
     pub(super) async fn read_tax_gst_draft<'c>(
         r: &'c ReadCtx<'c>,
@@ -7591,6 +7615,17 @@ mod tax {
         ctx: &'c crate::finance::authorization::ResolvedExecutionContext,
     ) -> super::PrepFut<'c> {
         seed(registry, ctx)
+    }
+    // tax.return-preview
+    pub(super) async fn read_tax_return_preview<'c>(
+        r: &'c ReadCtx<'c>,
+        tx: &'c DatabaseTransaction,
+    ) -> Result<impl Into<Value>, ApiErr> {
+        reg_cmd::require_read(r.ctx)?;
+        let (registration, form, period) = return_of(r)?;
+        let page = page_of(r)?;
+        let entity_id = r.ctx.entity_id();
+        Ok(returns::reads::preview(tx, &entity_id, &registration, form, period, page).await?)
     }
 }
 
@@ -11737,6 +11772,41 @@ pub static READS: &[ReadSpec] = &[
         ],
     },
     ReadSpec {
+        name: "tax.return-preview",
+        params: &[
+            ReadParam {
+                name: "registration_id",
+                kind: "uuid",
+                required: true,
+            },
+            ReadParam {
+                name: "form",
+                kind: "string",
+                required: true,
+            },
+            ReadParam {
+                name: "period_start",
+                kind: "string",
+                required: true,
+            },
+            ReadParam {
+                name: "period_months",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "offset",
+                kind: "int",
+                required: false,
+            },
+            ReadParam {
+                name: "limit",
+                kind: "int",
+                required: false,
+            },
+        ],
+    },
+    ReadSpec {
         name: "tax.unclassified-items",
         params: &[ReadParam {
             name: "limit",
@@ -13144,6 +13214,7 @@ pub static TX_READS: &[&str] = &[
     "tax.registrations",
     "tax.report",
     "tax.resolve",
+    "tax.return-preview",
     "tax.unclassified-items",
     "tax.units",
     "tax.withholding-party",
@@ -14711,6 +14782,9 @@ pub fn in_tx<'c>(
         }
         "tax.report" => boxed(async move { tax::read_tax_report(r, tx).await.map(into_value) }),
         "tax.resolve" => boxed(async move { tax::read_tax_resolve(r, tx).await.map(into_value) }),
+        "tax.return-preview" => {
+            boxed(async move { tax::read_tax_return_preview(r, tx).await.map(into_value) })
+        }
         "tax.unclassified-items" => boxed(async move {
             tax::read_tax_unclassified_items(r, tx)
                 .await

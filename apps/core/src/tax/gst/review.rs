@@ -196,10 +196,10 @@ pub(super) fn validate_statement(input: &SaveDraft) -> Result<(), CommandError> 
                 "the statement must match this return month and GSTIN",
             ));
         }
-        if !bounded_ref(&s.source_ref) || s.records.len() > 100 {
+        if !bounded_ref(&s.source_ref) || s.records.len() > MAX_ROWS {
             return Err(invalid(
                 "gstr2b",
-                "add a source and at most 100 statement records",
+                "add a source and at most 10,000 statement records",
             ));
         }
         if s.unsupported_tables.len() > 32
@@ -272,9 +272,42 @@ fn signed(r: &GstRecord) -> Decimal {
         Decimal::ONE
     }
 }
+/// What the outward section rules read of one record.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::tax) struct SectionFacts<'a> {
+    pub treatment: OutwardTreatment,
+    pub credit_note: bool,
+    /// Two-digit state code, `96` for a place outside India, or empty.
+    pub place_of_supply: &'a str,
+    pub counterparty_gstin: &'a str,
+    /// The whole invoice value as decimal text, or empty.
+    pub invoice_value: &'a str,
+    /// Taxable value, CGST, SGST, IGST and cess, once they are known.
+    pub amounts: Option<[Decimal; 5]>,
+    pub business_gstin: &'a str,
+    /// The month the record is reported in, `YYYY-MM`.
+    pub month: &'a str,
+}
+/// The GSTR-1 and GSTR-3B tables a draft record belongs to.
 fn section(r: &GstRecord, input: &SaveDraft) -> Result<(&'static str, &'static str), &'static str> {
+    section_of(&SectionFacts {
+        treatment: r.outward_treatment,
+        credit_note: r.kind == RecordKind::SaleCredit,
+        place_of_supply: &r.place_of_supply,
+        counterparty_gstin: &r.counterparty_gstin,
+        invoice_value: &r.invoice_value,
+        amounts: amounts(r).ok().flatten(),
+        business_gstin: &input.gstin,
+        month: &input.period,
+    })
+}
+/// The GSTR-1 and GSTR-3B tables an outward record belongs to, or what is
+/// missing to say so.
+pub(in crate::tax) fn section_of(
+    r: &SectionFacts<'_>,
+) -> Result<(&'static str, &'static str), &'static str> {
     use OutwardTreatment::*;
-    let treatment = r.outward_treatment;
+    let treatment = r.treatment;
     if treatment == Unclassified {
         return Err("Choose the outward supply treatment");
     }
@@ -282,11 +315,11 @@ fn section(r: &GstRecord, input: &SaveDraft) -> Result<(&'static str, &'static s
         return Err("Add the place of supply");
     }
     if treatment == DomesticTaxable {
-        let own_state = input.gstin.get(..2).ok_or("Add the business GSTIN")?;
-        if own_state.is_empty() || matches!(r.place_of_supply.as_str(), "96" | "99") {
+        let own_state = r.business_gstin.get(..2).ok_or("Add the business GSTIN")?;
+        if own_state.is_empty() || matches!(r.place_of_supply, "96" | "99") {
             return Err("Review the domestic place of supply and business GSTIN");
         }
-        if let Some(a) = amounts(r).ok().flatten() {
+        if let Some(a) = r.amounts {
             let intra = own_state == r.place_of_supply;
             if (intra && (a[3] != Decimal::ZERO || a[1] != a[2]))
                 || (!intra && (a[1] != Decimal::ZERO || a[2] != Decimal::ZERO))
@@ -298,14 +331,13 @@ fn section(r: &GstRecord, input: &SaveDraft) -> Result<(&'static str, &'static s
     if matches!(
         treatment,
         NilRated | Exempt | NonGst | ExportWithoutTax | SezWithoutTax
-    ) && amounts(r)
-        .ok()
-        .flatten()
+    ) && r
+        .amounts
         .is_some_and(|a| a[1..].iter().any(|n| *n != Decimal::ZERO))
     {
         return Err("This treatment should not carry output tax; review the document");
     }
-    if r.kind == RecordKind::SaleCredit {
+    if r.credit_note {
         if r.counterparty_gstin.is_empty() && !matches!(treatment, ExportWithTax | ExportWithoutTax)
         {
             return Err("Unregistered credit notes need the original B2CL/B2CS treatment reviewed");
@@ -344,11 +376,11 @@ fn section(r: &GstRecord, input: &SaveDraft) -> Result<(&'static str, &'static s
             if !r.counterparty_gstin.is_empty() {
                 ("4-B2B", "3.1(a)")
             } else {
-                if input.gstin.is_empty() {
+                if r.business_gstin.is_empty() {
                     return Err("Add the business GSTIN to identify intra/inter-state sales");
                 }
-                let interstate = r.place_of_supply != input.gstin[..2];
-                let threshold = if input.period.as_str() >= "2024-08" {
+                let interstate = r.place_of_supply != &r.business_gstin[..2];
+                let threshold = if r.month >= "2024-08" {
                     Decimal::from(100000)
                 } else {
                     Decimal::from(250000)
@@ -356,7 +388,7 @@ fn section(r: &GstRecord, input: &SaveDraft) -> Result<(&'static str, &'static s
                 if interstate && r.invoice_value.is_empty() {
                     return Err("Add the complete INR invoice value for B2C classification");
                 }
-                if interstate && money(&r.invoice_value).is_ok_and(|v| v > threshold) {
+                if interstate && money(r.invoice_value).is_ok_and(|v| v > threshold) {
                     ("5-B2CL", "3.1(a)")
                 } else {
                     ("7-B2CS", "3.1(a)")
@@ -366,7 +398,7 @@ fn section(r: &GstRecord, input: &SaveDraft) -> Result<(&'static str, &'static s
         Unclassified => return Err("Choose the outward supply treatment"),
     })
 }
-fn label(code: &str) -> &str {
+pub(in crate::tax) fn label(code: &str) -> &str {
     match code {
         "4-B2B" => "Taxable sales to registered customers",
         "5-B2CL" => "Inter-state consumer invoices above the period threshold",
@@ -654,7 +686,7 @@ pub(super) fn extend_schema(schema: &mut Value) {
     ] {
         statement_record["properties"][name] = json!({"type":"string"});
     }
-    schema["properties"]["gstr2b"] = json!({"type":"object","additionalProperties":false,"required":["source_ref","period","gstin","records"],"properties":{"source_ref":{"type":"string","maxLength":512},"period":{"type":"string"},"gstin":{"type":"string"},"complete":{"type":"boolean"},"unsupported_tables":{"type":"array","maxItems":32,"items":{"type":"string","maxLength":64}},"records":{"type":"array","maxItems":100,"items":statement_record}}});
+    schema["properties"]["gstr2b"] = json!({"type":"object","additionalProperties":false,"required":["source_ref","period","gstin","records"],"properties":{"source_ref":{"type":"string","maxLength":512},"period":{"type":"string"},"gstin":{"type":"string"},"complete":{"type":"boolean"},"unsupported_tables":{"type":"array","maxItems":32,"items":{"type":"string","maxLength":64}},"records":{"type":"array","maxItems":MAX_ROWS,"items":statement_record}}});
 }
 
 #[cfg(test)]

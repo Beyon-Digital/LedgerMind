@@ -122,6 +122,11 @@ pub static READS: &[(&str, &str, &str)] = &[
     ),
     ("tax", "ewaybill", "/api/v2/finance/reads/tax/ewaybill"),
     ("tax", "calendar", "/api/v2/finance/reads/tax/calendar"),
+    (
+        "tax",
+        "return-preview",
+        "/api/v2/finance/reads/tax/return-preview",
+    ),
 ];
 
 pub fn can_configure(ctx: &ResolvedExecutionContext) -> bool {
@@ -559,6 +564,51 @@ async fn filing_calendar(
     .await
 }
 
+/// The return a read is about: `registration_id`, `form`, `period_start`
+/// (`YYYY-MM`) and `period_months` (1, or 3 for a quarter).
+fn return_of(
+    r: &wire::ReadCtx<'_>,
+) -> Result<(uuid::Uuid, returns::ReturnForm, returns::TaxPeriod), ApiErr> {
+    let registration = r.q_uuid_req("registration_id")?;
+    let form = returns::ReturnForm::parse(&r.q_string_req("form")?)?;
+    let start = r.q_string_req("period_start")?;
+    let months = r.q_i64("period_months")?.unwrap_or(1);
+    Ok((
+        registration,
+        form,
+        returns::TaxPeriod::parse(&start, months)?,
+    ))
+}
+
+fn page_of(r: &wire::ReadCtx<'_>) -> Result<returns::reads::Page, ApiErr> {
+    let offset = match r.q_i64("offset")? {
+        Some(v) => usize::try_from(v)
+            .map_err(|_| ApiErr::invalid_field("offset", "must not be negative"))?,
+        None => 0,
+    };
+    let limit = limit_of(r.q_i64("limit")?, 200, returns::reads::PAGE_MAX)?;
+    Ok(returns::reads::Page { offset, limit })
+}
+
+/// What the books give one return right now, without keeping it: its tables,
+/// HSN and document summaries, and what is wrong.
+async fn return_preview(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let (registration, form, period) = return_of(r)?;
+            let page = page_of(r)?;
+            let entity_id = r.ctx.entity_id();
+            Ok(returns::reads::preview(tx, &entity_id, &registration, form, period, page).await?)
+        })
+    })
+    .await
+}
+
 fn export_body(body: &Bytes, known: &[&str]) -> Result<Value, ApiErr> {
     let v: Value =
         serde_json::from_slice(body).map_err(|_| ApiErr::invalid("body_must_be_json"))?;
@@ -895,6 +945,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v2/finance/reads/tax/ewaybill", post(ewaybill))
         .route("/api/v2/finance/reads/tax/calendar", get(filing_calendar))
+        .route(
+            "/api/v2/finance/reads/tax/return-preview",
+            get(return_preview),
+        )
         .route(
             "/api/v2/finance/commands/tax.withholding.party_profile.save",
             post(save_party_withholding),

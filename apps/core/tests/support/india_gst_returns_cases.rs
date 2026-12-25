@@ -10,7 +10,9 @@ use core_lib::db::DbRegistry;
 use core_lib::finance::authorization::{self, ResolvedExecutionContext};
 use core_lib::finance::commands::uow::Execution;
 use core_lib::finance::commands::CommandError;
-use core_lib::tax::returns::{self, preferences, Frequency};
+use core_lib::finance::commercial::documents::types::DocumentKind;
+use core_lib::tax::returns::reads::{self, Page};
+use core_lib::tax::returns::{self, preferences, Frequency, ReturnForm, TaxPeriod};
 use proptest::prelude::*;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
 use serde_json::Value as Json;
@@ -91,6 +93,122 @@ async fn second_registration(reg: &DbRegistry, t: &Tenant, state: &str) -> Uuid 
     )
     .await;
     id
+}
+
+/// Draft and issue one document on `on`: each line is an item and its net
+/// price. The tax is the pack's own.
+async fn issued(
+    reg: &DbRegistry,
+    t: &Tenant,
+    kind: DocumentKind,
+    party: Uuid,
+    lines: &[(Uuid, &str)],
+    on: &str,
+) -> Uuid {
+    let (header, version) = drafted(reg, t, kind, party, lines, on).await;
+    base::issue_on(reg, t, header, version, None, on).await;
+    header
+}
+
+async fn drafted(
+    reg: &DbRegistry,
+    t: &Tenant,
+    kind: DocumentKind,
+    party: Uuid,
+    lines: &[(Uuid, &str)],
+    on: &str,
+) -> (Uuid, i64) {
+    let lines = lines
+        .iter()
+        .map(|(item, price)| {
+            let mut line = base::tline(Some(*item), None);
+            line.unit_price = (*price).to_string();
+            line
+        })
+        .collect();
+    let mut spec = base::tdraft(t, kind, party, lines);
+    spec.tax.tax_date = Some(base::date(on));
+    base::draft(reg, t, spec).await
+}
+
+/// A bill that came through the payables intake, which records the supplier's
+/// own number; its invoice date there is [`base::POST_DATE`].
+async fn registered_bill(
+    reg: &DbRegistry,
+    t: &Tenant,
+    party: Uuid,
+    lines: &[(Uuid, &str)],
+    number: &str,
+    on: &str,
+) -> Uuid {
+    let (header, _) = drafted(reg, t, DocumentKind::Bill, party, lines, on).await;
+    base::register_bill(reg, t, header, number)
+        .await
+        .expect("registered");
+    let version = base::header_version(reg, t, header).await;
+    base::issue_on(reg, t, header, version, None, on).await;
+    header
+}
+
+fn period(start: &str) -> TaxPeriod {
+    TaxPeriod::parse(start, 1).expect("a month")
+}
+
+const ALL: Page = Page {
+    offset: 0,
+    limit: 500,
+};
+
+async fn preview(
+    reg: &DbRegistry,
+    t: &Tenant,
+    registration: &Uuid,
+    form: ReturnForm,
+    month: &str,
+) -> Json {
+    let (_conn, tx) = begin(reg, t).await;
+    let read = reads::preview(
+        &tx,
+        &t.ctx.entity_id(),
+        registration,
+        form,
+        period(month),
+        ALL,
+    )
+    .await
+    .expect("preview");
+    tx.rollback().await.ok();
+    read
+}
+
+/// The rows of a table list as `code taxable igst cgst sgst`.
+fn tables(list: &Json) -> Vec<String> {
+    list.as_array()
+        .expect("tables")
+        .iter()
+        .map(|s| {
+            let text = |v: &Json| v.as_str().unwrap_or_default().to_string();
+            [
+                text(&s["code"]),
+                text(&s["taxable"]),
+                text(&s["tax"]["igst"]),
+                text(&s["tax"]["cgst"]),
+                text(&s["tax"]["sgst"]),
+            ]
+            .join(" ")
+        })
+        .collect()
+}
+
+/// The codes of the exceptions about one document.
+fn codes_of(read: &Json, header: Uuid) -> Vec<String> {
+    read["exceptions"]
+        .as_array()
+        .expect("exceptions")
+        .iter()
+        .filter(|e| e["header_id"] == header.to_string())
+        .map(|e| e["code"].as_str().unwrap_or_default().to_string())
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -244,6 +362,207 @@ pub async fn preferences_drive_each_registrations_calendar(reg: &DbRegistry, t: 
             .next(),
         Some("gst_registration")
     );
+}
+
+// ---------------------------------------------------------------------------
+// Book records (slice 2)
+// ---------------------------------------------------------------------------
+
+/// Requirements 2.1 to 2.11 on documents issued through the real commands: an
+/// invoice at two rates, a consumer sale, an export, a credit note, a void, a
+/// bill from the payables intake, one issued directly and a debit note land in
+/// the tables of their month with the ledger's exact figures, and a sale that
+/// belongs to another GSTIN is in neither.
+pub async fn previews_follow_issued_documents(reg: &DbRegistry, t: &Tenant) {
+    base::activate_canonical_lane(reg, t).await;
+    let own = uuid(&enable_determining_india(reg, t).await);
+    let c = base::cast(reg, t).await;
+    base::exec(
+        reg,
+        &t.schema,
+        &format!(
+            "UPDATE catalog_items SET hsn_sac = '8471', row_version = row_version + 1 \
+             WHERE catalog_item_id = '{}'",
+            c.goods_5
+        ),
+    )
+    .await;
+    let june = "2026-06-15";
+    let (work, goods) = (c.service_18, c.goods_5);
+    let two_rates = issued(
+        reg,
+        t,
+        DocumentKind::Invoice,
+        c.same_state,
+        &[(work, "1000.00000000"), (goods, "200.00000000")],
+        june,
+    )
+    .await;
+    let consumer = issued(
+        reg,
+        t,
+        DocumentKind::Invoice,
+        c.unregistered,
+        &[(work, "100.05000000")],
+        june,
+    )
+    .await;
+    let export = issued(
+        reg,
+        t,
+        DocumentKind::Invoice,
+        c.abroad,
+        &[(work, "5000.00000000")],
+        june,
+    )
+    .await;
+    let voided = issued(
+        reg,
+        t,
+        DocumentKind::Invoice,
+        c.same_state,
+        &[(work, "700.00000000")],
+        june,
+    )
+    .await;
+    base::void_on(reg, t, voided, june).await;
+    let credited = issued(
+        reg,
+        t,
+        DocumentKind::Invoice,
+        c.same_state,
+        &[(work, "300.00000000")],
+        june,
+    )
+    .await;
+    let note = base::correct(reg, t, credited).await;
+    let july = issued(
+        reg,
+        t,
+        DocumentKind::Invoice,
+        c.same_state,
+        &[(work, "900.00000000")],
+        "2026-07-01",
+    )
+    .await;
+
+    let read = preview(reg, t, &own, ReturnForm::Gstr1, "2026-06").await;
+    assert_eq!(
+        tables(&read["sections"]),
+        [
+            "4-B2B 1500.0000 0.0000 122.0000 122.0000",
+            "6A-EXP 5000.0000 0.0000 0.0000 0.0000",
+            "7-B2CS 100.0500 18.0090 0.0000 0.0000",
+            "9B-CDNR -300.0000 0.0000 -27.0000 -27.0000",
+        ]
+    );
+    assert_eq!(read["document_count"], 5);
+    assert_eq!(read["exception_counts"]["blocking"], 0);
+    let listed: Vec<&str> = read["documents"]
+        .as_array()
+        .expect("documents")
+        .iter()
+        .filter_map(|d| d["header_id"].as_str())
+        .collect();
+    for (header, there) in [
+        (two_rates, true),
+        (consumer, true),
+        (export, true),
+        (note, true),
+        (voided, false),
+        (july, false),
+    ] {
+        assert_eq!(listed.contains(&header.to_string().as_str()), there);
+    }
+    let invoices = &read["series"][0];
+    assert_eq!(
+        (&invoices["total"], &invoices["cancelled"], &invoices["net"]),
+        (&Json::from(5), &Json::from(1), &Json::from(4))
+    );
+    // Table 12 nets the credit note and keeps the goods apart.
+    let hsn: Vec<(String, String)> = read["hsn"]
+        .as_array()
+        .expect("hsn")
+        .iter()
+        .map(|r| {
+            (
+                r["hsn"].as_str().unwrap_or_default().to_string(),
+                r["taxable"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    assert!(hsn.contains(&("8471".into(), "200.0000".into())), "{hsn:?}");
+    assert!(
+        hsn.contains(&("998314".into(), "1000.0000".into())),
+        "{hsn:?}"
+    );
+
+    let bill = registered_bill(
+        reg,
+        t,
+        c.same_state,
+        &[(work, "400.00000000")],
+        " s/1 ",
+        june,
+    )
+    .await;
+    let direct = issued(
+        reg,
+        t,
+        DocumentKind::Bill,
+        c.same_state,
+        &[(work, "50.00000000")],
+        june,
+    )
+    .await;
+    let returned = base::correct(reg, t, direct).await;
+    let read = preview(reg, t, &own, ReturnForm::Gstr3b, "2026-06").await;
+    let of = |header: Uuid| -> Json {
+        read["documents"]
+            .as_array()
+            .expect("documents")
+            .iter()
+            .find(|d| d["header_id"] == header.to_string())
+            .cloned()
+            .unwrap_or(Json::Null)
+    };
+    assert_eq!(of(bill)["supplier_ref"]["number"], " s/1 ".trim());
+    assert_eq!(of(bill)["supplier_ref"]["date"], "2026-06-15");
+    assert!(of(direct).get("supplier_ref").is_none());
+    assert_eq!(of(returned)["kind"], "DEBIT_NOTE");
+    assert_eq!(of(bill)["records"][0]["tax"]["cgst"], "36.0000");
+
+    // A second GSTIN sees none of it.
+    let other = second_registration(reg, t, "07").await;
+    let theirs = preview(reg, t, &other, ReturnForm::Gstr3b, "2026-06").await;
+    assert_eq!(theirs["document_count"], 0);
+    assert!(theirs["exceptions"]
+        .as_array()
+        .expect("exceptions")
+        .is_empty());
+    // And a sale with no code is named, not dropped.
+    let (uncoded, version) = drafted(
+        reg,
+        t,
+        DocumentKind::Invoice,
+        c.same_state,
+        &[(work, "10.00000000")],
+        june,
+    )
+    .await;
+    base::issue_on(reg, t, uncoded, version, None, june).await;
+    base::exec(
+        reg,
+        &t.schema,
+        &format!(
+            "ALTER TABLE commercial_line_taxes DISABLE TRIGGER USER; \
+             DELETE FROM commercial_line_taxes WHERE header_id = '{uncoded}'; \
+             ALTER TABLE commercial_line_taxes ENABLE TRIGGER USER"
+        ),
+    )
+    .await;
+    let read = preview(reg, t, &own, ReturnForm::Gstr1, "2026-06").await;
+    assert_eq!(codes_of(&read, uncoded), ["no_gst_code"]);
 }
 
 // ---------------------------------------------------------------------------

@@ -135,3 +135,4 @@ macro_rules! db_case {
 
 db_case!(preferences_drive_each_registrations_calendar);
 db_case!(p13_history_is_append_only);
+db_case!(previews_follow_issued_documents);

@@ -126,3 +126,11 @@ Nothing below has been compiled or run by CI yet: Rust is only built there. A ta
 - **1.4** `tax.filing.preferences.save` and `GET reads/tax/calendar?from&to&registration_id`. A change to or from quarterly filing must start with a quarter.
 - **1.5** Property 10 (unit), Property 13 (its list grows with each slice), preferences and the calendar per registration (DB).
 - **1.6** Web: not done here.
+
+### 25 December 2026: slice 2, written, awaiting CI
+
+- **2.1** `review::section_of` takes explicit facts; the draft lane calls it through its old function, and its tests are unchanged. `key` and `offline_export` are widened in the slices that use them (4 and 6).
+- **2.2, 2.3** `books.rs` (loader and records) and `classify.rs` (tables, HSN, document series). A document names its registration through its facts or its tax rows; one that names another India registration is not loaded.
+- **2.4** `GET reads/tax/return-preview?registration_id&form&period_start&period_months&offset&limit`.
+- **2.5** Properties 1, 2 and 3 (unit), and issued documents previewed with exact values (DB).
+- The working-paper draft holds up to 10,000 rows of each kind instead of 100 (`tax::gst::MAX_ROWS`). A command still carries at most 64 KB, which is reached at roughly 130 full rows, so a client with more documents than that uses the returns prepared from the books.
