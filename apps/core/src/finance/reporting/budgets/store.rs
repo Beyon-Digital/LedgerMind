@@ -69,8 +69,8 @@ JOIN LATERAL (SELECT status FROM gl_budget_status_events x
 JOIN LATERAL (SELECT * FROM gl_budget_revisions x
                WHERE x.budget_id = b.budget_id ORDER BY x.revision DESC LIMIT 1) v ON TRUE
 JOIN LATERAL (
-    SELECT COALESCE(SUM(l.amount) FILTER (WHERE a.account_type = 'REVENUE'), 0) AS revenue,
-           COALESCE(SUM(l.amount) FILTER (WHERE a.account_type = 'EXPENSE'), 0) AS expense,
+    SELECT COALESCE(SUM(l.amount) FILTER (WHERE a.account_type = 'REVENUE'), 0.0000) AS revenue,
+           COALESCE(SUM(l.amount) FILTER (WHERE a.account_type = 'EXPENSE'), 0.0000) AS expense,
            COUNT(DISTINCT l.account_id) AS accounts
       FROM gl_budget_lines l JOIN chart_of_accounts a ON a.id = l.account_id
      WHERE l.budget_id = b.budget_id AND l.revision = v.revision) t ON TRUE

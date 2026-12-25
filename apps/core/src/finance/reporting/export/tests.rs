@@ -74,7 +74,8 @@ proptest! {
     fn property_18_the_csv_says_exactly_what_the_table_says(table in table()) {
         let csv = table.to_csv();
         let body = csv.strip_prefix('\u{feff}').expect("one byte-order mark");
-        prop_assert!(!body.starts_with('\u{feff}') && body.ends_with("\r\n"));
+        let marks = body.starts_with('\u{feff}');
+        prop_assert!(!marks && body.ends_with("\r\n"));
         let mut lines = parse_csv(body).into_iter();
         let labels: Vec<String> = table.columns.iter().map(|c| c.label.clone()).collect();
         prop_assert_eq!(lines.next(), Some(labels));

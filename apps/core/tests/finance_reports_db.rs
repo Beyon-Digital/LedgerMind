@@ -851,6 +851,7 @@ async fn a_budget_is_planned_put_in_force_and_compared_with_the_books() {
     imported["name"] = json!("From a file");
     let imported = w.run(CREATE, imported).await;
     assert_eq!(imported["revenue_total"], money(5 * w.periods.len() as i64));
+    assert_eq!(imported["expense_total"], money(0));
     w.finish().await;
 }
 
