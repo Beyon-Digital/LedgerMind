@@ -453,12 +453,17 @@ WHERE p.entity_id = $1::uuid AND p.party_id = $2::uuid
 pub const Q_LIST_BENEFICIARIES: ReadSql = ReadSql {
     name: "list_beneficiaries",
     sql: r#"
-SELECT beneficiary_id::text AS beneficiary_id, party_id::text AS party_id, label,
-       currency, account_display, status, current_revision, row_version,
-       created_at, updated_at
-FROM beneficiary_details
-WHERE entity_id = $1::uuid AND party_id = $2::uuid
-  AND ($3::text IS NULL OR status = $3::text)
+SELECT d.beneficiary_id::text AS beneficiary_id, d.party_id::text AS party_id, d.label,
+       d.currency, d.account_display, d.status, d.current_revision, d.row_version,
+       d.created_at, d.updated_at,
+       -- Whether a bank file can pay it (`vault::problem_of`).
+       EXISTS (SELECT 1 FROM bank_detail_secrets s
+                WHERE s.secret_ref = d.secret_ref AND s.entity_id = d.entity_id
+                  AND s.retired_at IS NULL
+                  AND s.account_display = d.account_display) AS details_stored
+FROM beneficiary_details d
+WHERE d.entity_id = $1::uuid AND d.party_id = $2::uuid
+  AND ($3::text IS NULL OR d.status = $3::text)
 "#,
     order: "label, beneficiary_id",
 };
@@ -1690,17 +1695,24 @@ SELECT r.payment_id::text AS payment_id,
        CASE r.kind WHEN 'RECEIPT' THEN 'RECEIVED' ELSE 'MADE' END AS direction,
        r.accounting_date::text AS payment_date,
        r.party_id::text AS party_id, p.display_name AS party_name,
-       r.amount::text AS amount, r.currency, r.channel AS method,
+       r.amount::text AS amount, r.currency,
+       -- A payment made by hand: how it was paid and the person's own reference
+       -- (`PaymentRecord::method` and `::reference` say the same).
+       COALESCE(h.paid_by, CASE r.channel WHEN 'SANDBOX' THEN 'MANUAL'
+                                          ELSE r.channel END) AS method,
        CASE WHEN r.source_ref LIKE 'quick:%' THEN NULLIF(substr(r.source_ref, 40), '')
+            WHEN r.source_ref LIKE 'intent:%' THEN h.paid_reference
             ELSE r.source_ref END AS reference,
        r.lifecycle AS status
 FROM payment_records r
 JOIN parties p ON p.party_id = r.party_id
+LEFT JOIN payment_intents h ON h.intent_id = r.intent_id
 WHERE r.entity_id = $1::uuid
   AND r.kind IN ('RECEIPT','PAYMENT')
   AND ($2::text IS NULL OR r.kind = $2::text)
   AND ($3::text IS NULL OR r.party_id IN (SELECT party_family($3::uuid)))
-  AND ($4::text IS NULL OR p.display_name ILIKE $4::text OR r.source_ref ILIKE $4::text)
+  AND ($4::text IS NULL OR p.display_name ILIKE $4::text OR r.source_ref ILIKE $4::text
+       OR h.paid_reference ILIKE $4::text)
   AND ($5::text IS NULL OR (r.accounting_date, r.payment_id) < ($5::date, $6::uuid))
 ORDER BY r.accounting_date DESC, r.payment_id DESC
 LIMIT $7

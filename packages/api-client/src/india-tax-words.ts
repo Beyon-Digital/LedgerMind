@@ -335,6 +335,16 @@ const REFUSALS: Record<string, (first?: string, second?: string) => string> = {
   hsn_heading_unknown: () =>
     "That HSN code is not in the list. Search for the right one.",
   invalid_hsn_sac: () => "Use 4, 6 or 8 digits.",
+  supplier_gstin_invalid: () =>
+    "That is not a valid GSTIN. Check it against the invoice.",
+  supplier_gstin_is_your_own: () =>
+    "That is your own GSTIN. Enter the supplier’s, from their invoice.",
+  supplier_invoice_number_invalid: () =>
+    "Enter the invoice number, up to 100 characters.",
+  supplier_invoice_date_after_claim: () =>
+    "The invoice is dated after the claim. Check its date.",
+  itc_override_needs_supplier_invoice: () =>
+    "To claim this GST, enter the supplier’s GSTIN, invoice number and date.",
   hsn_on_service: () => "An HSN code is for goods. Choose a SAC code.",
   sac_on_goods: () => "A SAC code is for services. Choose an HSN code.",
   sac_unknown: () =>

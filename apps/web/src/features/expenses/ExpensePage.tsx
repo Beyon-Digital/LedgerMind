@@ -18,6 +18,10 @@ import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { suiteKeys } from "../suite/api";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
+import { useTaxCodes } from "../banking/CategorizeDialog";
+import { refusalWords } from "../banking/entryWords";
+import { useIndia } from "../india/useIndia";
+import { positiveDecimalError } from "../money-out/billEntry";
 import {
   moneyOutReads,
   registerClaim,
@@ -26,6 +30,7 @@ import {
   type ClaimReceiptInput,
 } from "../money-out/api";
 import { outcomeOf, searchEmployees, type EmployeeOption } from "./api";
+import { ClaimLineGst, gstFacts, gstMissing, NO_GST, type LineGst } from "./ClaimLineGst";
 import { EmployeePicker } from "./EmployeePicker";
 
 const CATEGORIES = [
@@ -42,6 +47,17 @@ interface DraftLine {
   category: string;
   paid_by: "PERSONAL" | "COMPANY_CARD";
   amount: string;
+  gst: LineGst;
+}
+
+/** A refusal in words, naming its line when there are several. The server ends a
+ * line's reason with its number. */
+function claimRefusal(reason: string, lineCount: number): string {
+  const words = refusalWords(reason);
+  const line = /:(\d+)$/.exec(reason)?.[1];
+  return line && lineCount > 1 && words !== reason && !/^Line \d/.test(words)
+    ? `Line ${line}: ${words}`
+    : words;
 }
 
 function today(): string {
@@ -78,7 +94,14 @@ export function ExpensePage(): React.JSX.Element {
   const [reportDate, setReportDate] = useState(today());
   const [memo, setMemo] = useState("");
   const [lines, setLines] = useState<DraftLine[]>([
-    { description: "", expense_date: today(), category: "TRAVEL", paid_by: "PERSONAL", amount: "" },
+    {
+      description: "",
+      expense_date: today(),
+      category: "TRAVEL",
+      paid_by: "PERSONAL",
+      amount: "",
+      gst: NO_GST,
+    },
   ]);
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
@@ -86,16 +109,21 @@ export function ExpensePage(): React.JSX.Element {
   const [draftSaved, setDraftSaved] = useState(false);
 
   const currency = entity.data?.functional_currency ?? "INR";
+  // GST is claimed only where there is a GST registration to claim it under.
+  const india = useIndia();
+  const codes = useTaxCodes(india.gst !== null);
   const lineComplete = (line: DraftLine) =>
     line.description.trim().length > 0 && line.amount.trim().length > 0;
-  const canSubmit = !!book.data && employee !== null && lines.every(lineComplete) && !busy;
+  const lineReady = (line: DraftLine) => lineComplete(line) && !gstMissing(line.gst, reportDate);
+  const canSubmit = !!book.data && employee !== null && lines.every(lineReady) && !busy;
   const missing: string[] = [];
   if (!employee) missing.push("claimant");
   lines.forEach((line, i) => {
-    if (!lineComplete(line)) {
+    if (!lineReady(line)) {
       const parts = [
         !line.description.trim() ? "description" : null,
         !line.amount.trim() ? "amount" : null,
+        gstMissing(line.gst, reportDate),
       ].filter(Boolean);
       missing.push(`line ${i + 1} ${parts.join(" and ")}`);
     }
@@ -140,7 +168,8 @@ export function ExpensePage(): React.JSX.Element {
           expense_date: line.expense_date,
           category: line.category,
           paid_by: line.paid_by,
-          amount: line.amount,
+          amount: line.amount.trim(),
+          ...gstFacts(line.gst, reportDate),
         }));
         const claimInput = {
           employee_party_id: employee!.id,
@@ -157,8 +186,9 @@ export function ExpensePage(): React.JSX.Element {
         );
         if (registered.receipt.state !== "SUCCEEDED") {
           throw new Error(
-            registered.receipt.error_reason ??
-              "The claim wasn't saved. Nothing was recorded, so it is safe to try again.",
+            registered.receipt.error_reason
+              ? claimRefusal(registered.receipt.error_reason, lines.length)
+              : "The claim wasn't saved. Nothing was recorded, so it is safe to try again.",
           );
         }
         const claim = (registered.receipt.result as { claim?: { claim_id?: string } })?.claim ?? {};
@@ -179,7 +209,7 @@ export function ExpensePage(): React.JSX.Element {
       }
       navigate(`/app/tools/expense/${claimId}/submitted`);
     } catch (reason) {
-      setNotice(queryError(reason));
+      setNotice(claimRefusal(queryError(reason), lines.length));
     } finally {
       setBusy(false);
     }
@@ -243,7 +273,7 @@ export function ExpensePage(): React.JSX.Element {
                     onChange={(event) => setLine(index, { description: event.target.value })}
                   />
                 </FormField>
-                <FormField label={`Amount (${currency})`} required>
+                <FormField label={`Amount (${currency})`} required hint="Including tax">
                   <TextField
                     value={line.amount}
                     inputMode="decimal"
@@ -283,6 +313,22 @@ export function ExpensePage(): React.JSX.Element {
                     <option value="COMPANY_CARD">Company card</option>
                   </Select>
                 </FormField>
+                {india.gst && codes.length > 0 ? (
+                  <div className="col-span-full">
+                    <ClaimLineGst
+                      value={line.gst}
+                      onChange={(gst) => setLine(index, { gst })}
+                      codes={codes}
+                      partyId={employee?.id ?? null}
+                      reportDate={reportDate}
+                      currency={currency}
+                      amount={
+                        positiveDecimalError(line.amount, "amount") ? null : line.amount.trim()
+                      }
+                      disabled={busy}
+                    />
+                  </div>
+                ) : null}
                 {lines.length > 1 ? (
                   <Button
                     variant="ghost"
@@ -307,6 +353,7 @@ export function ExpensePage(): React.JSX.Element {
                       category: "OTHER",
                       paid_by: "PERSONAL",
                       amount: "",
+                      gst: NO_GST,
                     },
                   ])
                 }

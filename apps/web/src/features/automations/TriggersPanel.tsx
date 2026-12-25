@@ -1,10 +1,10 @@
-//! "Automatic AI tasks": the three triggers, each with its state in
+//! "Automatic AI tasks": the triggers, each with its state in
 //! words, who it acts as, today's count against its cap, and one button to turn
-//! it on or pause it. Whatever a trigger drafts waits for a person's approval.
+//! it on or pause it. GST returns ask for their settings first. Whatever a trigger drafts waits for a person's approval.
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Pause, Play } from "@finops/ui/icons";
+import { Pause, Play, Settings } from "@finops/ui/icons";
 
 import type { IconName } from "@finops/icons";
 import {
@@ -22,6 +22,7 @@ import { stale, workspaceKeys } from "../../lib/query";
 import {
   STATUS_LABEL,
   TRIGGERS,
+  GST_RETURNS,
   TriggerError,
   dailyCap,
   findTrigger,
@@ -31,26 +32,41 @@ import {
   runsToday,
   triggerStatus,
   turnOnTrigger,
+  turnOnWith,
   type TriggerDef,
   type TriggerFailure,
   type TriggerKind,
 } from "../../lib/triggers";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
+import { useOpener } from "../../lib/opener";
+import { useIndia } from "../india/useIndia";
+import { ReturnSettingsDialog } from "./ReturnSettingsDialog";
 
 const PROBLEM: Record<TriggerFailure, string> = {
   forbidden: "You don’t have permission to change this. Ask a workspace owner for access.",
   changed:
     "This changed while you were looking, so nothing was applied. The list is up to date; try again.",
   failed: "Could not change this. Nothing was applied, so you can try again.",
+  left_off: "The new settings weren’t saved, and this is now off. Turn it on again.",
 };
 
 const TRIGGER_ICONS: Record<TriggerKind, IconName> = {
   DOCUMENT_REGISTERED: "upload",
   BANK_IMPORT_COMMITTED: "bank",
   DAILY_SWEEP: "calendar",
+  TAX_RETURN_PREP: "tax",
 };
 
-type Change = { def: TriggerDef; rows: readonly AutomationRead[]; to: "on" | "paused" };
+type Change = {
+  def: TriggerDef;
+  rows: readonly AutomationRead[];
+  to: "on" | "paused" | "saved";
+};
+const DONE: Record<Change["to"], string> = {
+  on: "turned on",
+  paused: "paused",
+  saved: "settings saved",
+};
 
 export function TriggersPanel(): React.JSX.Element {
   const tenant = useActiveTenant();
@@ -63,6 +79,9 @@ export function TriggersPanel(): React.JSX.Element {
   });
   const [announce, setAnnounce] = useState("");
   const [problem, setProblem] = useState("");
+  const india = useIndia();
+  const opener = useOpener();
+  const [setting, setSetting] = useState(false);
   const me = sessionUserId();
 
   const refetch = () =>
@@ -74,10 +93,14 @@ export function TriggersPanel(): React.JSX.Element {
 
   const change = useMutation({
     mutationFn: ({ def, rows, to }: Change) =>
-      to === "on" ? turnOnTrigger(def, rows, refetch) : pauseTrigger(def.kind, rows, refetch),
+      to === "paused"
+        ? pauseTrigger(def.kind, rows, refetch)
+        : def.reminder_days
+          ? turnOnWith(def, rows, refetch)
+          : turnOnTrigger(def, rows, refetch),
     onSuccess: (_row, { def, to }) => {
       setProblem("");
-      setAnnounce(`${def.title} ${to === "on" ? "turned on" : "paused"}`);
+      setAnnounce(`${def.title} ${DONE[to]}`);
     },
     onError: (error) => {
       setAnnounce("");
@@ -85,10 +108,19 @@ export function TriggersPanel(): React.JSX.Element {
     },
     // Always read again: on success the row moved, on a conflict the list shows
     // what changed.
-    onSettled: () => queryClient.invalidateQueries({ queryKey }),
+    onSettled: () => {
+      setSetting(false);
+      return queryClient.invalidateQueries({ queryKey });
+    },
   });
 
   const rows = automations.data ?? [];
+  const shown =
+    india.gst || latestTrigger(rows, GST_RETURNS.kind) ? [...TRIGGERS, GST_RETURNS] : TRIGGERS;
+  const openSettings = () => {
+    opener.remember();
+    setSetting(true);
+  };
 
   return (
     <section aria-labelledby="triggers-heading" className="flex flex-col gap-4">
@@ -118,7 +150,7 @@ export function TriggersPanel(): React.JSX.Element {
         />
       ) : (
         <ul className="flex flex-col divide-y divide-border border-y border-border">
-          {TRIGGERS.map((def) => {
+          {shown.map((def) => {
             const row = findTrigger(rows, def.kind);
             const status = triggerStatus(row, latestTrigger(rows, def.kind));
             const pending = change.isPending && change.variables?.def.kind === def.kind;
@@ -156,6 +188,17 @@ export function TriggersPanel(): React.JSX.Element {
                     <p className="text-sm text-text-2">Run limit reached. Turn on to restart.</p>
                   ) : null}
                 </div>
+                {status === "on" && def.reminder_days ? (
+                  <Button
+                    variant="ghost"
+                    disabled={pending}
+                    aria-label={`Settings for ${def.title}`}
+                    onClick={openSettings}
+                  >
+                    <Settings aria-hidden="true" />
+                    Settings
+                  </Button>
+                ) : null}
                 {status === "on" ? (
                   <Button
                     variant="secondary"
@@ -171,7 +214,9 @@ export function TriggersPanel(): React.JSX.Element {
                     variant="secondary"
                     disabled={pending}
                     aria-label={`Turn on ${def.title}`}
-                    onClick={() => change.mutate({ def, rows, to: "on" })}
+                    onClick={() =>
+                      def.reminder_days ? openSettings() : change.mutate({ def, rows, to: "on" })
+                    }
                   >
                     <Play aria-hidden="true" />
                     {pending ? "Turning on…" : "Turn on"}
@@ -182,6 +227,21 @@ export function TriggersPanel(): React.JSX.Element {
           })}
         </ul>
       )}
+      {setting ? (
+        <ReturnSettingsDialog
+          row={findTrigger(rows, GST_RETURNS.kind)}
+          pending={change.isPending}
+          onClose={() => setSetting(false)}
+          onCloseFocus={opener.restore}
+          onSave={(settings) =>
+            change.mutate({
+              def: { ...GST_RETURNS, ...settings },
+              rows,
+              to: findTrigger(rows, GST_RETURNS.kind)?.state === "ACTIVE" ? "saved" : "on",
+            })
+          }
+        />
+      ) : null}
     </section>
   );
 }

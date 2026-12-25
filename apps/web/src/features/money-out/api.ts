@@ -17,6 +17,7 @@ import {
   type CallOptions,
   type ExecutionResult,
   type JsonRecord,
+  type SupplierInvoice,
   type JsonValue,
 } from "@finops/api-client";
 
@@ -268,6 +269,8 @@ export interface ClaimLine {
   rate_id: string | null;
   account_id: string | null;
   tax_code: string | null;
+  /** The supplier's own invoice, given to claim the line's GST. */
+  supplier_invoice?: SupplierInvoice | null;
   row_version: number;
 }
 
@@ -724,6 +727,11 @@ export interface ClaimLineInput {
   rate_kind?: "MILEAGE" | "PER_DIEM";
   account_id?: string;
   tax_code?: string;
+  /** The rest are only for claiming its GST. */
+  catalog_item_id?: string;
+  hsn_sac?: string;
+  itc_override?: JsonRecord;
+  supplier_invoice?: SupplierInvoice;
 }
 
 export interface ClaimReceiptInput {
@@ -774,6 +782,10 @@ export const registerClaim = (
         rate_kind: line.rate_kind ?? null,
         account_id: line.account_id ?? null,
         tax_code: line.tax_code ?? null,
+        ...(line.catalog_item_id ? { catalog_item_id: line.catalog_item_id } : {}),
+        ...(line.hsn_sac ? { hsn_sac: line.hsn_sac } : {}),
+        ...(line.itc_override ? { itc_override: line.itc_override } : {}),
+        ...(line.supplier_invoice ? { supplier_invoice: { ...line.supplier_invoice } } : {}),
       })),
       receipts: spec.receipts.map((receipt) => ({
         line_ordinal: receipt.line_ordinal ?? null,

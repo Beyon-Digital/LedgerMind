@@ -45,7 +45,8 @@ export interface PayWorld {
   vendor: string;
   /** Set to refuse the next command with this reason. */
   refuse: string | null;
-  payee: { account_display: string; status: string };
+  /** Null when the vendor has no saved account. */
+  payee: { account_display: string; status: string; details_stored: boolean } | null;
   currency: string;
   intents: Intent[];
   approvals: Record<string, unknown>[];
@@ -56,7 +57,7 @@ export const payWorld = (over: Partial<PayWorld> = {}): PayWorld => ({
   holder: null,
   vendor: "Dune Logistics",
   refuse: null,
-  payee: { account_display: "****9911", status: "ACTIVE" },
+  payee: { account_display: "****9911", status: "ACTIVE", details_stored: true },
   currency: "INR",
   intents: [],
   approvals: [],
@@ -92,7 +93,7 @@ function candidates(world: PayWorld) {
         intent_id: one.intent_id,
         party_id: VENDOR,
         party_name: world.vendor,
-        payee_account: world.payee.account_display,
+        payee_account: preview.payee_account as string,
         payee_name: preview.payee_name as string | null,
         payee_name_differs: preview.payee_name_differs === true,
         pay_date: String(one.value_date),
@@ -114,7 +115,7 @@ const openItem = (world: PayWorld) => ({
   currency: world.currency,
   open_amount: "4200.5000",
   due_date: "2026-12-18",
-  beneficiary_id: PAYEE,
+  beneficiary_id: world.payee ? PAYEE : null,
   lifecycle: "OPEN",
   hold_state: "NONE",
 });
@@ -137,7 +138,7 @@ export function respondPaying(world: PayWorld, call: Call): Response | undefined
       return data({ party_id: VENDOR, display_name: world.vendor });
     case "commercial/list_beneficiaries":
       return page(
-        world.payee.status === "ACTIVE"
+        world.payee?.status === "ACTIVE"
           ? [
               {
                 beneficiary_id: PAYEE,
@@ -176,8 +177,11 @@ export function respondPaying(world: PayWorld, call: Call): Response | undefined
       return data(world.approvals.find((one) => one.approval_id === param("approval_id")));
     case "settlements/get_intent":
       return data(world.intents.find((one) => one.intent_id === param("intent_id")));
-    case "settlements/get_payment":
+    case "settlements/get_payment": {
+      const paid = world.intents.find((one) => one.payment_id === param("payment_id"));
       return data({
+        method: paid?.paid_by ?? "MANUAL",
+        reference: paid?.paid_reference ?? null,
         payment_id: param("payment_id"),
         party_id: VENDOR,
         book_id: "book-1",
@@ -187,20 +191,33 @@ export function respondPaying(world: PayWorld, call: Call): Response | undefined
         channel: "SANDBOX",
         lifecycle: "RECORDED",
       });
+    }
     case "payments.prepare": {
       const file = payload.connector === "LIVE";
+      const paid_by = payload.paid_by ?? null;
+      const paid_reference = payload.paid_reference ?? null;
+      if (file && !payload.beneficiary_id) return refused("beneficiary_required");
+      if (file && (paid_by || paid_reference)) return refused("paid_by_is_for_hand_payments");
+      if (file && !world.payee?.details_stored) return refused("payee_details_not_in_vault");
+      if (!file && !payload.beneficiary_id && !paid_by) return refused("paid_by_required");
+      if (paid_by === "CHEQUE" && !paid_reference) return refused("cheque_number_required");
       const name = file ? (world.holder ?? world.vendor) : null;
       const at = world.intents.length;
       const intent_id = `${String(at + 1).repeat(8)}-2222-4222-8222-222222222222`;
       const approval_id = `${String(at + 1).repeat(8)}-3333-4333-8333-333333333333`;
       const preview = {
-        payee_account: world.payee.account_display,
+        payee_account: file ? world.payee!.account_display : null,
         payee_name: name,
+        paid_by,
+        paid_reference,
         payee_name_differs: name !== null && letters(name) !== letters(world.vendor),
         vendor_name: world.vendor,
       };
       world.intents.push({
         ...payload,
+        beneficiary_id: payload.beneficiary_id ?? null,
+        paid_by,
+        paid_reference,
         intent_id,
         approval_id,
         payment_id: null,
@@ -239,6 +256,11 @@ export function respondPaying(world: PayWorld, call: Call): Response | undefined
     case "payments.release": {
       const intent = world.intents.find((one) => one.intent_id === payload.intent_id)!;
       if (intent.lifecycle !== "APPROVED") return refused(`lifecycle:${intent.lifecycle}`);
+      if (payload.paid_reference) {
+        if (intent.paid_reference && intent.paid_reference !== payload.paid_reference)
+          return refused("paid_reference_already_given");
+        intent.paid_reference = payload.paid_reference;
+      }
       // The server pays nothing for a file payment released on its own: it parks.
       const recorded = intent.connector === "SANDBOX";
       intent.lifecycle = recorded ? "RELEASED_SANDBOX" : "RELEASE_DISABLED";

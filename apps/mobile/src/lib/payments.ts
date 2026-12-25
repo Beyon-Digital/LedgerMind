@@ -17,6 +17,7 @@ import {
   type CommandReceipt,
   type JsonRecord,
   type JsonValue,
+  type PaidBy,
 } from "@finops/api-client";
 
 import { recoveryRoute } from "./settings";
@@ -47,10 +48,14 @@ export interface PaymentIntent {
   entity_id: string;
   book_id: string;
   party_id: string;
-  beneficiary_id: string;
+  /** None on a payment made by hand. */
+  beneficiary_id: string | null;
   funding_account_id: string;
   value_date: string;
   connector: string;
+  /** By hand: how it was paid, and the person's own reference. */
+  paid_by?: string | null;
+  paid_reference?: string | null;
   targets: PaymentTarget[] | JsonValue;
   /** In words by `stateWords`. */
   lifecycle: string;
@@ -70,6 +75,9 @@ export interface PaymentRecord {
   provider_ref?: string | null;
   book_id?: string | null;
   channel?: string;
+  /** How it was paid, and the person's own reference. */
+  method?: string | null;
+  reference?: string | null;
   /** REVERSED once it was taken back. */
   lifecycle?: string;
   amount?: string;
@@ -409,14 +417,22 @@ export function preparePayload(input: {
   party_id: string;
   book_id: string;
   targets: PaymentTarget[];
-  beneficiary_id: string;
   funding_account_id: string;
   value_date: string;
-  connector: "SANDBOX" | "LIVE";
   ttl_secs?: number;
+  /** A bank file pays an account; by hand, a person says how. */
+  pay:
+    | { connector: "LIVE"; beneficiary_id: string }
+    | {
+        connector: "SANDBOX";
+        paid_by: PaidBy;
+        paid_reference: string | null;
+      };
 }): JsonRecord {
+  const { pay, ...rest } = input;
   return {
-    ...input,
+    ...rest,
+    ...pay,
     targets: input.targets.map((t) => ({ ...t })),
   } as JsonRecord;
 }
@@ -433,11 +449,14 @@ export function releasePayload(
   intentId: string,
   bookId: string,
   accountingDate?: string,
+  /** Only when the payment has none: the server takes it once. */
+  reference?: string | null,
 ): JsonRecord {
   return {
     intent_id: intentId,
     book_id: bookId,
     accounting_date: accountingDate ?? null,
+    ...(reference ? { paid_reference: reference } : {}),
   };
 }
 

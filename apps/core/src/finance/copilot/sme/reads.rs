@@ -1223,6 +1223,8 @@ pub async fn payment_status(
             "funding_account_id": p.funding_account_id.to_string(),
             "source_ref": p.source_ref,
             "channel": p.channel.as_str(),
+            "method": p.method(),
+            "reference": p.reference(),
             "provider": p.provider,
             "provider_event_id": p.provider_event_id,
             "evidence_id": p.evidence_id.map(|e| e.to_string()),

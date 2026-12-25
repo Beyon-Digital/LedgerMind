@@ -412,6 +412,12 @@ impl ParseEnum for crate::finance::settlements::types::IntentConnector {
     }
 }
 
+impl ParseEnum for crate::finance::settlements::types::PaidBy {
+    fn parse_wire(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.as_str() == s)
+    }
+}
+
 impl ParseEnum for crate::finance::settlements::types::PaymentChannel {
     fn parse_wire(s: &str) -> Option<Self> {
         [
@@ -3996,13 +4002,15 @@ pub fn decode_settlements_types_preparespec_v(
         party_id: uuid_field(v, "party_id")?,
         book_id: uuid_field(v, "book_id")?,
         targets: list_field(v, "targets", decode_paymenttarget_v)?,
-        beneficiary_id: uuid_field(v, "beneficiary_id")?,
+        beneficiary_id: opt_uuid_field(v, "beneficiary_id")?,
         funding_account_id: uuid_field(v, "funding_account_id")?,
         value_date: date_field(v, "value_date")?,
         connector: enum_field::<crate::finance::settlements::types::IntentConnector>(
             v,
             "connector",
         )?,
+        paid_by: opt_enum_field::<crate::finance::settlements::types::PaidBy>(v, "paid_by")?,
+        paid_reference: opt_string_field(v, "paid_reference")?,
         ttl_secs: opt_i64_field(v, "ttl_secs")?,
     })
 }
@@ -4042,6 +4050,7 @@ pub fn decode_releasespec_v(
         intent_id: uuid_field(v, "intent_id")?,
         book_id: uuid_field(v, "book_id")?,
         accounting_date: date_field(v, "accounting_date")?,
+        paid_reference: opt_string_field(v, "paid_reference")?,
     })
 }
 
@@ -5868,7 +5877,10 @@ pub fn decode_simulation_types_applyspec_v(
 ) -> Result<crate::finance::simulation::types::ApplySpec, ApiErr> {
     Ok(crate::finance::simulation::types::ApplySpec {
         scenario_id: uuid_field(v, "scenario_id")?,
-        approver_spec: value_field(v, "approver_spec")?,
+        approver_spec: crate::finance::workflow::approval::caller_spec(value_field(
+            v,
+            "approver_spec",
+        )?),
         ttl_secs: opt_i64_field(v, "ttl_secs")?,
         request_nonce: i64_field(v, "request_nonce")?,
     })

@@ -1,6 +1,6 @@
 //! screen.payment-approve (native) — approve or reject a prepared payment. The
-//! account it goes to, and the name a bank file will state, stand above the
-//! buttons; without them there is nothing to approve. Afterwards a payment
+//! account it goes to and the name a bank file will state, or how a person pays
+//! it and their reference, stand above the buttons. Afterwards a payment
 //! the person makes themselves is recorded, and one for a bank file waits here
 //! for a payment run.
 
@@ -122,9 +122,7 @@ export function ApprovePaymentScreen(): React.JSX.Element {
       ) : (
         <View style={{ gap: 14 }}>
           <PaymentCard intent={intent} vendor={payee.vendor} />
-          {payee.account || payee.vendor ? (
-            <PayeeCheck payee={payee} way={way} />
-          ) : null}
+          <PayeeCheck payee={payee} way={way} />
           {stage === "prepared" && !known ? (
             approvalQ.error ? (
               <Notice
@@ -139,7 +137,9 @@ export function ApprovePaymentScreen(): React.JSX.Element {
                   </Button>
                 }
               >
-                Couldn’t load the account it is paid to.
+                {way === "file"
+                  ? "Couldn’t load the account it is paid to."
+                  : "Couldn’t load who it is paid to."}
               </Notice>
             ) : (
               <Notice tone="warning">

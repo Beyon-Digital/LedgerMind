@@ -7,7 +7,8 @@
 //!
 //! The person says how it will be paid. A bank file is offered first; it needs a
 //! payee whose details are stored, a bank account and the books' own currency,
-//! or no payment run would ever take it.
+//! or no payment run would ever take it. A payment made by hand goes to no
+//! account we know: it names no payee and says how it is paid instead.
 //!
 //! Deep-link contract: `?party=<contact-or-party-id>` preselects the vendor;
 //! `?open_item=<id>` adds that open item as a payment target (money-out bill
@@ -28,8 +29,15 @@ import {
   Text,
   TextField,
 } from "@finops/ui";
-import type { JsonRecord } from "@finops/api-client";
-import { RadioGroup, RadioOption, SectionTitle } from "@finops/ui/primitives";
+import { PAID_BY, type JsonRecord, type PaidBy } from "@finops/api-client";
+import {
+  ChoiceTiles,
+  Field,
+  Input,
+  RadioGroup,
+  RadioOption,
+  SectionTitle,
+} from "@finops/ui/primitives";
 
 import { useAttempt } from "../../lib/attempt";
 import { useBaseCurrency } from "../../lib/base-currency";
@@ -43,7 +51,13 @@ import { Card, ErrorState } from "../common/States";
 import { reasonWords } from "../payment-runs/words";
 import { listBankAccounts, listBeneficiaries, suiteKeys, type BankAccount } from "../suite/api";
 import { payeeOption, PayeePicker, type PayeeOption } from "../suite/PayeePicker";
-import { stepRefusal, WAY_WORDS } from "../paying/paymentWords";
+import {
+  MAX_REFERENCE,
+  PAID_BY_WORDS,
+  referenceLabel,
+  stepRefusal,
+  WAY_WORDS,
+} from "../paying/paymentWords";
 import {
   commandErrorText,
   listContacts,
@@ -88,6 +102,11 @@ const postsTo = (bank: BankAccount) =>
     ? (bank.clearing_account_id ?? bank.ledger_account_id)
     : (bank.ledger_account_id ?? bank.clearing_account_id);
 
+/** The bills ticked, and the amount typed for one: all that is open until then. */
+type Picked = Record<string, { amount?: string; picked: boolean }>;
+const amountOf = (item: OpenItem, picked: Picked): string =>
+  (picked[item.open_item_id]?.amount ?? item.open_amount).trim();
+
 /** Today on the person's own clock: a run refuses a day that has passed. */
 function today(): string {
   const now = new Date();
@@ -104,15 +123,17 @@ export function PreparePaymentPage(): React.JSX.Element {
   const bookLoading = bookQuery.isLoading;
   const initial = params();
   const [partyId, setPartyId] = useState<string | null>(initial.get("party"));
-  const [picked, setPicked] = useState<Record<string, { amount: string; picked: boolean }>>(() => {
+  const [picked, setPicked] = useState<Picked>(() => {
     const oi = initial.get("open_item");
-    return oi ? { [oi]: { amount: "", picked: true } } : {};
+    return oi ? { [oi]: { picked: true } } : {};
   });
   const [chosenFundingAccountId, setFundingAccountId] = useState("");
   const [valueDate, setValueDate] = useState(today);
   /** The account chosen here. Until one is, the bills' own is paid. */
   const [chosenPayee, setChosenPayee] = useState<PayeeOption | null>(null);
   const [chosenWay, setChosenWay] = useState<PayWay | null>(null);
+  const [paidBy, setPaidBy] = useState<PaidBy | null>(null);
+  const [reference, setReference] = useState("");
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   // Deep-link `?open_item=<id>` without `?party=` needs the unfiltered open
@@ -175,10 +196,9 @@ export function PreparePaymentPage(): React.JSX.Element {
   const currency = pickedItems[0]?.currency ?? items[0]?.currency ?? null;
   const targets = pickedItems
     .filter((i) => {
-      const amount = picked[i.open_item_id]?.amount;
-      return amount && MONEY_RE.test(amount.trim());
+      return MONEY_RE.test(amountOf(i, picked));
     })
-    .map((i) => ({ open_item_id: i.open_item_id, amount: picked[i.open_item_id]!.amount.trim() }));
+    .map((i) => ({ open_item_id: i.open_item_id, amount: amountOf(i, picked) }));
 
   // Unknown never blocks: the server decides.
   const fileBlocked =
@@ -194,13 +214,18 @@ export function PreparePaymentPage(): React.JSX.Element {
           )
         ? "The account you pay from isn’t one of your bank accounts."
         : null;
-  const way: PayWay = fileBlocked ? "self" : (chosenWay ?? lastPayWay(tenant) ?? "file");
+  // Whether a file could pay as things stand. Unknown counts as yes.
+  const detailsMissing = payee?.stored === false;
+  const payable = payee !== null && !detailsMissing;
+  const way: PayWay = fileBlocked
+    ? "self"
+    : (chosenWay ?? (payable ? (lastPayWay(tenant) ?? "file") : "self"));
   const datePassed = way === "file" && !!valueDate && valueDate < today();
 
   const canSubmit =
     !!partyId &&
     !!bookId &&
-    !!payee &&
+    (way === "file" ? payable : paidBy !== null && (paidBy !== "CHEQUE" || !!reference.trim())) &&
     !!fundingAccountId &&
     !!valueDate &&
     !datePassed &&
@@ -214,10 +239,12 @@ export function PreparePaymentPage(): React.JSX.Element {
         party_id: partyId!,
         book_id: bookId!,
         targets,
-        beneficiary_id: payee!.id,
         funding_account_id: fundingAccountId,
         value_date: valueDate,
-        way,
+        pay:
+          way === "file"
+            ? { way, beneficiary_id: payee!.id }
+            : { way, paid_by: paidBy!, paid_reference: reference.trim() || null },
       });
       return runV2Command("payments.prepare", payload, attempt, {
         bookId,
@@ -319,8 +346,8 @@ export function PreparePaymentPage(): React.JSX.Element {
                     setPicked((p) => ({
                       ...p,
                       [item.open_item_id]: {
+                        ...p[item.open_item_id],
                         picked: e.target.checked,
-                        amount: p[item.open_item_id]?.amount || item.open_amount,
                       },
                     }))
                   }
@@ -341,7 +368,7 @@ export function PreparePaymentPage(): React.JSX.Element {
                     size="sm"
                     inputMode="decimal"
                     aria-label={`Amount for ${item.document_number}`}
-                    value={sel.amount}
+                    value={sel.amount ?? item.open_amount}
                     onChange={(e) =>
                       setPicked((p) => ({
                         ...p,
@@ -351,8 +378,8 @@ export function PreparePaymentPage(): React.JSX.Element {
                         },
                       }))
                     }
-                    error={!MONEY_RE.test((sel.amount ?? "").trim())}
-                    style={{ width: 140 }}
+                    error={!MONEY_RE.test(amountOf(item, picked))}
+                    style={{ width: 200 }}
                   />
                 ) : null}
               </div>
@@ -362,22 +389,73 @@ export function PreparePaymentPage(): React.JSX.Element {
       ) : null}
 
       <Card style={{ marginTop: 12 }}>
-        {pickedItems.length > 0 ? (
-          <div className="mb-4">
-            <PayeePicker
-              label="Pay to"
-              partyId={partyId}
-              currency={currency ?? undefined}
-              value={payee}
-              onChange={setChosenPayee}
-              error={
-                payee || payees.isLoading
-                  ? null
-                  : beneficiaryIds.length > 1
-                    ? "These bills name different accounts. Choose the one to pay."
-                    : "Choose or add the vendor’s bank account."
-              }
-            />
+        {pickedItems.length > 0 && payees.isLoading ? <RowSkeleton /> : null}
+        {pickedItems.length > 0 && !payees.isLoading ? (
+          <div className="mb-4 flex flex-col gap-4">
+            <fieldset className="m-0 min-w-0 border-0 p-0">
+              <legend className="mb-2 p-0 text-sm font-medium text-text">How it’s paid</legend>
+              <RadioGroup
+                value={way}
+                onValueChange={(next) => {
+                  setChosenWay(next as PayWay);
+                  rememberPayWay(tenant, next as PayWay);
+                }}
+                className="sm:grid sm:grid-cols-2"
+              >
+                <RadioOption
+                  value="file"
+                  title={WAY_WORDS.file.title}
+                  description={fileBlocked ?? WAY_WORDS.file.description}
+                  disabled={fileBlocked !== null}
+                />
+                <RadioOption
+                  value="self"
+                  title={WAY_WORDS.self.title}
+                  description={WAY_WORDS.self.description}
+                />
+              </RadioGroup>
+            </fieldset>
+            {way === "file" ? (
+              <PayeePicker
+                label="Pay to"
+                partyId={partyId}
+                currency={currency ?? undefined}
+                value={payee}
+                onChange={setChosenPayee}
+                error={
+                  detailsMissing
+                    ? "This account’s number is not stored. Add the bank details again."
+                    : payee
+                      ? null
+                      : beneficiaryIds.length > 1
+                        ? "These bills name different accounts. Choose the one to pay."
+                        : "Choose or add the vendor’s bank account."
+                }
+              />
+            ) : (
+              <>
+                <ChoiceTiles<PaidBy | "">
+                  layout="bar"
+                  label="Paid by"
+                  value={paidBy ?? ""}
+                  options={PAID_BY.map((value) => ({ value, ...PAID_BY_WORDS[value] }))}
+                  onChange={(next) => next && setPaidBy(next)}
+                />
+                {paidBy ? (
+                  <Field label={referenceLabel(paidBy)} required={paidBy === "CHEQUE"}>
+                    {(control) => (
+                      <Input
+                        {...control}
+                        value={reference}
+                        maxLength={MAX_REFERENCE}
+                        autoComplete="off"
+                        onChange={(event) => setReference(event.target.value)}
+                      />
+                    )}
+                  </Field>
+                ) : null}
+              </>
+            )}
           </div>
         ) : null}
         <div
@@ -421,31 +499,6 @@ export function PreparePaymentPage(): React.JSX.Element {
             />
           </FormField>
         </div>
-        {payee ? (
-          <fieldset className="m-0 mt-5 min-w-0 border-0 p-0">
-            <legend className="mb-2 p-0 text-sm font-medium text-text">How it’s paid</legend>
-            <RadioGroup
-              value={way}
-              onValueChange={(next) => {
-                setChosenWay(next as PayWay);
-                rememberPayWay(tenant, next as PayWay);
-              }}
-              className="sm:grid sm:grid-cols-2"
-            >
-              <RadioOption
-                value="file"
-                title={WAY_WORDS.file.title}
-                description={fileBlocked ?? WAY_WORDS.file.description}
-                disabled={fileBlocked !== null}
-              />
-              <RadioOption
-                value="self"
-                title={WAY_WORDS.self.title}
-                description={WAY_WORDS.self.description}
-              />
-            </RadioGroup>
-          </fieldset>
-        ) : null}
         {pickedItems.length ? (
           <div style={{ marginTop: 14 }}>
             <Text variant="small" color="tertiary" style={{ display: "block" }}>
@@ -480,14 +533,11 @@ export function PreparePaymentPage(): React.JSX.Element {
 
 /** String-sum of picked target amounts (bigint, 4dp scale) — display only,
  * the server computes the authoritative total. Never a float. */
-function itemsTotalString(
-  items: OpenItem[],
-  picked: Record<string, { amount: string; picked: boolean }>,
-): string {
+function itemsTotalString(items: OpenItem[], picked: Picked): string {
   let total = 0n;
   for (const i of items) {
-    const a = picked[i.open_item_id]?.amount?.trim();
-    if (!a || !MONEY_RE.test(a)) continue;
+    const a = amountOf(i, picked);
+    if (!MONEY_RE.test(a)) continue;
     const neg = a.startsWith("-");
     const [whole = "0", frac = ""] = a.replace(/^-/, "").split(".");
     const scaled = BigInt(whole) * 10000n + BigInt((frac + "0000").slice(0, 4));

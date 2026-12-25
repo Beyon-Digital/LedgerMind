@@ -1,5 +1,5 @@
 //! screen.payment-release (native) — "Record payment": the person has paid an
-//! approved bill from their bank, and this posts it and settles its bills. The
+//! approved bill themselves, and this posts it and settles its bills. The
 //! app sends no money. A payment for a bank file is never recorded here: its
 //! payment run pays it.
 
@@ -29,8 +29,10 @@ import {
   releasePayload,
   runV2Command,
 } from "../../lib/payments";
+import { purchaseKeys } from "../../lib/purchases";
 import { invalidateLedgerWrites, stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
+import { ReferenceField } from "../paying/HandFields";
 import { PayeeCheck, PaymentCard, usePaymentApproval } from "../paying/parts";
 
 export function ReleasePaymentScreen(): React.JSX.Element {
@@ -40,6 +42,7 @@ export function ReleasePaymentScreen(): React.JSX.Element {
   const { intent: intentId } = useLocalSearchParams<{ intent?: string }>();
   const tenant = useActiveTenant();
   const [accountingDate, setAccountingDate] = useState(() => today());
+  const [reference, setReference] = useState("");
 
   const intentQ = useQuery({
     queryKey: workspaceKeys.paymentIntent(intentId ?? "none", tenant),
@@ -57,7 +60,12 @@ export function ReleasePaymentScreen(): React.JSX.Element {
     mutationFn: async () =>
       runV2Command(
         "payments.release",
-        releasePayload(intentId!, intent!.book_id, accountingDate),
+        releasePayload(
+          intentId!,
+          intent!.book_id,
+          accountingDate,
+          intent!.paid_reference ? null : reference.trim(),
+        ),
         {
           bookId: intent!.book_id,
           recovery: {
@@ -72,6 +80,8 @@ export function ReleasePaymentScreen(): React.JSX.Element {
         qc.invalidateQueries({
           queryKey: [...workspaceKeys.tenant(tenant), "approvals"],
         }),
+        // The bills it settles, and Payments made.
+        qc.invalidateQueries({ queryKey: purchaseKeys.moneyOut(tenant) }),
         invalidateLedgerWrites(qc, tenant),
       ]);
       // Anything else is not recorded, and the payment says where it stands.
@@ -104,9 +114,7 @@ export function ReleasePaymentScreen(): React.JSX.Element {
       ) : (
         <View style={{ gap: 14 }}>
           <PaymentCard intent={intent} vendor={payee.vendor} />
-          {payee.account || payee.vendor ? (
-            <PayeeCheck payee={payee} way={way} />
-          ) : null}
+          <PayeeCheck payee={payee} way={way} />
           {record.error ? (
             <Notice tone="danger" title="Not recorded">
               {stepRefusal(record.error)}
@@ -114,9 +122,13 @@ export function ReleasePaymentScreen(): React.JSX.Element {
           ) : null}
           {stage === "approved" && way === "self" ? (
             <>
-              <CardShell icon="send" title="Pay it from your bank">
-                <NText variant="small" color={colors.textSecondary}>
-                  Recording it settles the bills. No money is sent.
+              <CardShell icon="check" title="Once it’s paid">
+                <NText
+                  variant="small"
+                  color={colors.textSecondary}
+                  style={{ marginBottom: 14 }}
+                >
+                  No money is sent.
                 </NText>
                 <FormField label="Paid on">
                   <DateField
@@ -125,6 +137,13 @@ export function ReleasePaymentScreen(): React.JSX.Element {
                     onChange={setAccountingDate}
                   />
                 </FormField>
+                {intent.paid_reference ? null : (
+                  <ReferenceField
+                    paidBy={intent.paid_by}
+                    value={reference}
+                    onChange={setReference}
+                  />
+                )}
               </CardShell>
               <Button
                 block

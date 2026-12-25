@@ -16,7 +16,7 @@ import {
 } from "@finops/ui-native";
 
 import { ScreenShell } from "../../components/shell";
-import { paidTo, payeeShown, wayOf } from "../../lib/payment-words";
+import { byHand, paidTo, payeeShown, wayOf } from "../../lib/payment-words";
 import {
   isPaymentApproval,
   listApprovals,
@@ -48,13 +48,19 @@ function Payments({
     <CardShell icon={icon} title={title}>
       {rows.map((approval) => {
         const day = approval.impact_preview?.value_date;
+        const shown = payeeShown(approval);
         return (
           <ListRow
             key={approval.approval_id}
             icon="payments"
-            title={paidTo(payeeShown(approval).vendor)}
+            title={paidTo(shown.vendor)}
             subtitle={
-              typeof day === "string" ? `Pay date ${shortDate(day)}` : undefined
+              [
+                typeof day === "string" ? `Pay date ${shortDate(day)}` : null,
+                byHand(shown),
+              ]
+                .filter(Boolean)
+                .join(" · ") || undefined
             }
             trailingTop={
               approval.amount

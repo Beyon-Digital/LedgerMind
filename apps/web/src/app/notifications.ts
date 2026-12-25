@@ -2,6 +2,7 @@
 
 import type { NeedItem, NeedOpen } from "@finops/api-client";
 
+import { returnRoute } from "../features/gst-returns/api";
 import { settingsHref } from "./nav";
 
 /** The number shown beside the bell: the count as text, capped so it stays one
@@ -65,6 +66,9 @@ export function openHref(open: NeedOpen | null, ownerId?: string): string | null
       return "/app/money/bank";
     case "evidence":
       return "/app/money/evidence";
+    case "tax_return":
+      // Named by our own reader, as an address (`gst-returns/tasks.ts`).
+      return open.id && returnRoute(open.id) ? open.id : null;
     case "work_item":
       return settingsHref("audit");
     default:

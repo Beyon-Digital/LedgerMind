@@ -327,6 +327,14 @@ pub async fn request(
                 approval_id,
             ));
         }
+        // Whoever asked first set who may decide. A request with other rules is
+        // not the same request, so it never takes that one over.
+        if existing.approver_spec != input.approver_spec {
+            return Err(WorkflowError::idempotency_conflict(
+                "approvals",
+                approval_id,
+            ));
+        }
         return Ok(RequestOutcome {
             approval: existing,
             deduplicated: true,
@@ -1057,6 +1065,32 @@ fn sod_of(spec: &serde_json::Value) -> &str {
     spec.get("sod").and_then(|s| s.as_str()).unwrap_or("none")
 }
 
+/// Set to `false` on an approval whose requester chose who may decide it, so
+/// that naming only oneself is not being the only person who could.
+const SOLE_APPROVER_WAIVER: &str = "sole_approver_waiver";
+
+/// The approver rules of a request that came from outside the server. The
+/// requester may say how many must approve and narrow who, but not that they may
+/// approve it themselves: a second person decides, unless anybody may and the
+/// workspace has one member.
+pub fn caller_spec(spec: serde_json::Value) -> serde_json::Value {
+    let mut rules = match spec {
+        serde_json::Value::Object(rules) => rules,
+        _ => serde_json::Map::new(),
+    };
+    // Only the policy engine records itself as the one that decides.
+    rules.remove("decider");
+    rules.remove(SOLE_APPROVER_WAIVER);
+    rules.insert("sod".into(), SOD_REQUESTER_NEQ_APPROVER.into());
+    let anybody = rules
+        .get("kind")
+        .is_none_or(|kind| kind.as_str() == Some("any_member"));
+    if !anybody {
+        rules.insert(SOLE_APPROVER_WAIVER.into(), false.into());
+    }
+    serde_json::Value::Object(rules)
+}
+
 /// [`waiver_needs_members`] with the waiver switch passed in.
 pub fn waiver_needs_members_with(
     ctx: &ResolvedExecutionContext,
@@ -1067,6 +1101,7 @@ pub fn waiver_needs_members_with(
     sod_of(spec) == SOD_REQUESTER_NEQ_APPROVER
         && requester_of(approval) == Some(ctx.principal().id())
         && waiver_enabled
+        && spec.get(SOLE_APPROVER_WAIVER) != Some(&serde_json::Value::Bool(false))
         && matches!(ctx.principal(), Principal::User(_))
         && quorum_of(spec) <= 1
 }

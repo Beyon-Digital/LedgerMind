@@ -1713,6 +1713,9 @@ impl RowJson for crate::finance::receivables::types::SettlementSource {
 impl RowJson for crate::finance::settlements::types::PaymentRecord {
     fn into_json(self) -> Value {
         let mut o = Map::new();
+        // What a person calls them; `channel` and `source_ref` stay as recorded.
+        o.insert("method".to_string(), Value::from(self.method()));
+        o.insert("reference".to_string(), Value::from(self.reference()));
         o.insert("payment_id".to_string(), wire::uuid_json(&self.payment_id));
         o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
         o.insert(
@@ -1832,8 +1835,10 @@ impl RowJson for crate::finance::settlements::types::PaymentIntent {
             "party_id": wire::uuid_json(&self.party_id),
             "book_id": wire::uuid_json(&self.book_id),
             "currency": Value::String(self.currency),
-            "beneficiary_id": wire::uuid_json(&self.beneficiary_id),
+            "beneficiary_id": match self.beneficiary_id { Some(x) => wire::uuid_json(&x), None => Value::Null },
             "beneficiary_revision": Value::from(self.beneficiary_revision),
+            "paid_by": Value::from(self.paid_by.map(|x| x.as_str())),
+            "paid_reference": Value::from(self.paid_reference),
             "funding_account_id": wire::uuid_json(&self.funding_account_id),
             "value_date": wire::date_json(&self.value_date),
             "connector": Value::String(self.connector.as_str().to_string()),

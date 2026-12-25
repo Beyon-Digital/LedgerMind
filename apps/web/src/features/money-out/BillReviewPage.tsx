@@ -23,6 +23,8 @@ import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { getDocumentHeader, listDocumentLines } from "../money-in/api";
 import { SectionCard } from "../money-in/shared";
 import { useTotalsPreview } from "../money-in/InvoiceTotalsPreview";
+import { usePayBill } from "../paying/usePayBill";
+import { IssuedCredit } from "../india/IssuedCredit";
 import { LineTaxSection } from "../suite/LineTaxSection";
 import { WithholdingSection } from "../suite/WithholdingSection";
 import type { ExecutionResult } from "@finops/api-client";
@@ -112,6 +114,7 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
     staleTime: stale.accounts,
   });
   const bill = detail.data?.bill ?? null;
+  const pay = usePayBill(bill);
   const documentKey = workspaceKeys.moneyDocument(bill?.header_id ?? "none", tenant);
   const headerQuery = useQuery({
     queryKey: [...documentKey, "header"],
@@ -451,9 +454,17 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
                 </>
               ) : null}
               {bill.lifecycle === "POSTED" ? (
-                <Button onClick={() => navigate(`/app/money/bills/${bill.bill_id}/approved`)}>
-                  Open the approved bill
-                </Button>
+                <>
+                  {pay.href ? (
+                    <Button onClick={() => navigate(pay.href!)}>Pay this bill</Button>
+                  ) : null}
+                  <Button
+                    variant={pay.href ? "secondary" : "primary"}
+                    onClick={() => navigate(`/app/money/bills/${bill.bill_id}/approved`)}
+                  >
+                    Open the approved bill
+                  </Button>
+                </>
               ) : null}
               {terminal && bill.lifecycle !== "POSTED" ? (
                 <Text variant="small" color="secondary">
@@ -491,6 +502,7 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
           </SectionCard>
         </div>
       </div>
+      {bill.lifecycle === "POSTED" ? <IssuedCredit headerId={bill.header_id} /> : null}
       {showTax && taxHeader && linesQuery.data ? (
         <div className="flex max-w-reading flex-col gap-6">
           <LineTaxSection

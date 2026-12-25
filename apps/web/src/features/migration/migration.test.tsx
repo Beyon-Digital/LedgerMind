@@ -312,6 +312,45 @@ it("maps an account to one that is here, and reviews again", async () => {
   );
 });
 
+it("puts a contact the import would make onto one that is here", async () => {
+  const contact = {
+    key: "k-dune",
+    name: "Dune Logistic",
+    customer: false,
+    vendor: true,
+    party_id: null,
+    new: true,
+    chosen: false,
+    notes: null,
+  };
+  const server = world((call) => {
+    if (call.name === `${ROOT}/i-1`) return data(checkedItem);
+    if (call.name === `${ROOT}/i-1/review`) return data(review({}));
+    if (call.name === `${ROOT}/i-1/review/contacts`)
+      return data({ items: [contact], total: 1, offset: 0 });
+    if (call.name === `${ROOT}/i-1/choices`) return data(review({ digest: "d-2" }));
+    if (call.name === "commercial/search_parties")
+      return page([{ party_id: "p-9", display_name: "Dune Logistics", email: null }]);
+    return undefined;
+  });
+  const user = userEvent.setup();
+  mount(<ImportPage importId="i-1" />);
+  await user.click(await screen.findByRole("tab", { name: "Contacts" }));
+  await user.click(await screen.findByRole("button", { name: "Change where Dune Logistic goes" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Where Dune Logistic goes" }));
+  expect(dialog.getByRole("radio", { name: "A new contact" })).toBeChecked();
+  await user.click(dialog.getByRole("radio", { name: "A contact here" }));
+  await user.click(dialog.getByRole("button", { name: "Save" }));
+  expect(dialog.getByText("Choose a contact.")).toBeVisible();
+  await user.click(dialog.getByRole("combobox", { name: /Contact/ }));
+  await user.click(await screen.findByRole("option", { name: /Dune Logistics/ }));
+  await user.click(dialog.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(sent(server, "/i-1/choices")[0]!.body).toEqual({
+    contacts: { "k-dune": { action: "use", party_id: "p-9" } },
+  });
+});
+
 it("posts the review that was approved, and reviews again when the books moved", async () => {
   let current = checkedItem;
   let moved = true;

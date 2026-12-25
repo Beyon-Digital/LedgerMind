@@ -6,6 +6,7 @@ import {
   scaledMoney,
   type CallOptions,
   type JsonRecord,
+  type PayeeDetailsStored,
 } from "@finops/api-client";
 
 import { read, readPage, run } from "./items";
@@ -279,7 +280,7 @@ export const listPartyDocuments = (
     options,
   );
 
-export interface Beneficiary {
+export interface Beneficiary extends PayeeDetailsStored {
   beneficiary_id: string;
   label: string;
   currency: string;

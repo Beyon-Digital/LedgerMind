@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import {
+  Keyboard,
   Platform,
   StyleSheet,
   type StyleProp,
@@ -105,6 +106,7 @@ export function DatePicker({
         invalid={invalid}
         onPress={() => {
           setDraft(day ?? new Date());
+          Keyboard.dismiss();
           setOpen(true);
         }}
         style={style}

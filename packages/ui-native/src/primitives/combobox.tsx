@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import type { StyleProp, ViewStyle } from "react-native";
+import { Keyboard, type StyleProp, type ViewStyle } from "react-native";
 
 import { NText, SearchField } from "../atoms";
 import { ListRow } from "../molecules";
@@ -103,7 +103,11 @@ export function Combobox({
         label={label}
         disabled={disabled}
         invalid={invalid}
-        onPress={() => setOpen(true)}
+        onPress={() => {
+          // Else it comes back after the choice, over what the choice brings.
+          Keyboard.dismiss();
+          setOpen(true);
+        }}
         style={style}
       />
       <Sheet open={open} title={label} onClose={close}>

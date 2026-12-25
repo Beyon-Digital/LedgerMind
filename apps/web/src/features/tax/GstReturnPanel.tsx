@@ -114,32 +114,34 @@ export function GstReturnPanel({ tenant }: { tenant: string }): React.JSX.Elemen
       : null;
   return (
     <section className="flex flex-col gap-4">
-      {gstins.length > 1 ? (
-        <Field label="GSTIN" className="w-full sm:max-w-sm">
-          {(control) => (
-            <Select
-              id={control.id}
-              value={registration?.id ?? SHARED}
-              onValueChange={setChosen}
-              disabled={monthLocked}
-              options={[
-                ...gstins.map((entry) => ({ value: entry.id, label: entry.registration_number })),
-                { value: SHARED, label: "Papers not kept by GSTIN" },
-              ]}
-            />
-          )}
-        </Field>
-      ) : null}
-      <label className="lm-tax-field">
-        Return month
-        <input
-          aria-label="Return month"
-          disabled={monthLocked}
-          type="month"
-          value={period}
-          onChange={(e) => setPeriod(e.target.value)}
-        />
-      </label>
+      <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2">
+        {gstins.length > 1 ? (
+          <Field label="GSTIN">
+            {(control) => (
+              <Select
+                id={control.id}
+                value={registration?.id ?? SHARED}
+                onValueChange={setChosen}
+                disabled={monthLocked}
+                options={[
+                  ...gstins.map((entry) => ({ value: entry.id, label: entry.registration_number })),
+                  { value: SHARED, label: "Papers not kept by GSTIN" },
+                ]}
+              />
+            )}
+          </Field>
+        ) : null}
+        <label className="lm-tax-field">
+          Return month
+          <input
+            aria-label="Return month"
+            disabled={monthLocked}
+            type="month"
+            value={period}
+            onChange={(e) => setPeriod(e.target.value)}
+          />
+        </label>
+      </div>
       {monthLocked && <p>Save or discard changes first.</p>}
       {/^\d{4}-\d{2}$/.test(period) && (
         <GstEditor

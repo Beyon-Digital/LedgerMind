@@ -2923,6 +2923,18 @@ pub async fn log_all(
     panic!("the log never ended");
 }
 
+/// Lengthen the log until the owner reads more than `entries` in it.
+pub async fn lengthen_log(reg: &DbRegistry, world: &World, entries: usize) {
+    let owner = &world.owner;
+    let held = log_all(reg, world, &owner.ctx, &Filter::default(), 200, wide())
+        .await
+        .len();
+    let tools = core_lib::copilot::tools::UNGATED_MUTATION_TOOLS;
+    for (_, tool) in (held..=entries).zip(tools.iter().cycle()) {
+        fabricate_tool_call(reg, world, tool, world.env.ctx.tenant_id(), owner.user).await;
+    }
+}
+
 fn keys_of(items: &[Json]) -> Vec<String> {
     items
         .iter()

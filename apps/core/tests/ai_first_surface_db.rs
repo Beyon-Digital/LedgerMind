@@ -17,6 +17,8 @@
 //! live in `tests/support/ai_first_surface_cases.rs`, shared with the container
 //! suite (`tests-container/tests/ai_first_surface.rs`). Properties 6, 9, 10, 11, 13,
 //! 15, 17, 18, 19, 22, 23 and 24 are driven here by proptest over one shared database each.
+//! Those that list everything a workspace holds (6, 11, 18 and 19) get a new workspace
+//! every [`CASES_PER_WORLD`] cases; a long history is proved by `the_log_corpus_holds`.
 
 #[path = "support/ai_first_surface_cases.rs"]
 mod cases;
@@ -34,8 +36,15 @@ use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 use sea_orm::{ConnectionTrait, Database, DatabaseConnection};
 use sea_orm_migration::MigratorTrait;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use uuid::Uuid;
+
+/// How many cases of a property that lists a whole workspace share one. Each
+/// case lists all that the cases before it left, down to one item a page, so
+/// with one workspace for all the time grows with the square of their number.
+/// A new workspace takes about as long as one such case.
+const CASES_PER_WORLD: u32 = 10;
 
 struct TestDb {
     admin: DatabaseConnection,
@@ -196,12 +205,6 @@ async fn the_corpus_holds() {
     for case in cases::corpus_context() {
         cases::p24_record_context(&db.registry, &world, &here, &there, &case).await;
     }
-    for case in cases::corpus_log() {
-        cases::p18_activity_entries(&db.registry, &world, &case).await;
-    }
-    for case in cases::corpus_visibility() {
-        cases::p19_visibility(&db.registry, &world, &case).await;
-    }
     for case in cases::corpus_presets() {
         cases::p22_preset_application(&db.registry, &world, &case).await;
     }
@@ -211,6 +214,29 @@ async fn the_corpus_holds() {
     for case in cases::corpus_coming() {
         cases::p17_coming_up_over_the_database(&db.registry, &world, &case).await;
     }
+    db.finish().await;
+}
+
+/// The fixed corpus of the activity log, on a workspace of its own. The last case
+/// reads a history longer than one page and one chunk of the default scan hold.
+#[tokio::test]
+async fn the_log_corpus_holds() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let world = setup_world(&db).await;
+    for case in cases::corpus_log() {
+        cases::p18_activity_entries(&db.registry, &world, &case).await;
+    }
+    for case in cases::corpus_visibility() {
+        cases::p19_visibility(&db.registry, &world, &case).await;
+    }
+    cases::lengthen_log(&db.registry, &world, 220).await;
+    let case = cases::corpus_log()
+        .into_iter()
+        .find(|case| case.page == 5 && case.chunk == 4)
+        .expect("a case with a middling page");
+    cases::p18_activity_entries(&db.registry, &world, &case).await;
     db.finish().await;
 }
 
@@ -241,6 +267,16 @@ fn drive<T: std::fmt::Debug>(
     strategy: impl Strategy<Value = T>,
     body: impl Fn(&tokio::runtime::Runtime, &Arc<DbRegistry>, &World, T),
 ) {
+    drive_renewing(cases, cases, strategy, body);
+}
+
+/// [`drive`] with a new world every `per_world` cases.
+fn drive_renewing<T: std::fmt::Debug>(
+    cases: u32,
+    per_world: u32,
+    strategy: impl Strategy<Value = T>,
+    body: impl Fn(&tokio::runtime::Runtime, &Arc<DbRegistry>, &World, T),
+) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -248,7 +284,8 @@ fn drive<T: std::fmt::Debug>(
     let Some(db) = runtime.block_on(TestDb::create()) else {
         return;
     };
-    let world = runtime.block_on(setup_world(&db));
+    let world: RefCell<Option<World>> = RefCell::new(None);
+    let ran = Cell::new(0_u32);
     let mut runner = TestRunner::new(Config {
         cases,
         max_shrink_iters: 8,
@@ -256,7 +293,12 @@ fn drive<T: std::fmt::Debug>(
         ..Config::default()
     });
     let outcome = runner.run(&strategy, |case| {
-        body(&runtime, &db.registry, &world, case);
+        if ran.replace(ran.get() + 1).is_multiple_of(per_world) {
+            world.replace(Some(runtime.block_on(setup_world(&db))));
+        }
+        let world = world.borrow();
+        let world = world.as_ref().expect("made before the first case");
+        body(&runtime, &db.registry, world, case);
         Ok(())
     });
     runtime.block_on(db.finish());
@@ -273,8 +315,9 @@ fn drive<T: std::fmt::Debug>(
 /// Validates: Requirements 1.2, 1.1.
 #[test]
 fn p11_done_for_you_membership() {
-    drive(
+    drive_renewing(
         100,
+        CASES_PER_WORLD,
         (
             prop::collection::vec((outcome(), 1u64..=25_000_000), 1..=4),
             1usize..=5,
@@ -399,11 +442,9 @@ fn p6_needs_you_isolation() {
     let Some(db) = runtime.block_on(TestDb::create()) else {
         return;
     };
-    let worlds = [
-        runtime.block_on(setup_world(&db)),
-        runtime.block_on(setup_world(&db)),
-    ];
-    let expected = Expected::default();
+    // Two workspaces, and what each of their members must be shown.
+    let worlds: RefCell<Option<([World; 2], Expected)>> = RefCell::new(None);
+    let ran = Cell::new(0_u32);
     let step = (0usize..2, who(), proposal()).prop_map(|(workspace, owner, shape)| ProposalStep {
         workspace,
         owner,
@@ -418,10 +459,19 @@ fn p6_needs_you_isolation() {
     let outcome = runner.run(
         &prop::collection::vec(step, 1..=4).prop_map(|steps| IsolationCase { steps }),
         |case| {
+            if ran.replace(ran.get() + 1).is_multiple_of(CASES_PER_WORLD) {
+                let both = [
+                    runtime.block_on(setup_world(&db)),
+                    runtime.block_on(setup_world(&db)),
+                ];
+                worlds.replace(Some((both, Expected::default())));
+            }
+            let held = worlds.borrow();
+            let (worlds, expected) = held.as_ref().expect("made before the first case");
             runtime.block_on(cases::p6_needs_you_isolation(
                 &db.registry,
                 [&worlds[0], &worlds[1]],
-                &expected,
+                expected,
                 &case,
             ));
             Ok(())
@@ -573,8 +623,9 @@ fn p18_activity_entries() {
             from,
             to,
         });
-    drive(
+    drive_renewing(
         100,
+        CASES_PER_WORLD,
         (
             prop::collection::vec(attempt(), 1..=5),
             1usize..=5,
@@ -601,8 +652,9 @@ fn p18_activity_entries() {
 /// Validates: Requirements 6.4, 6.6.
 #[test]
 fn p19_activity_visibility() {
-    drive(
+    drive_renewing(
         100,
+        CASES_PER_WORLD,
         (
             prop_oneof![Just(Who::Owner), Just(Who::Manager)],
             any::<bool>(),

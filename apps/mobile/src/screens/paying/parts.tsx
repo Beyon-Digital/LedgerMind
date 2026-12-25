@@ -7,8 +7,9 @@ import { formatAmount } from "@finops/api-client";
 import { CardShell, Kv, Notice } from "@finops/ui-native";
 
 import {
-  WAY_WORDS,
+  paidHow,
   paidTo,
+  referenceLabel,
   stateWords,
   wayOf,
   type PayWay,
@@ -78,7 +79,13 @@ export function PaymentCard({
   return (
     <CardShell icon="payments" title={paidTo(vendor)}>
       <Kv label="Amount" value={formatAmount(intent.total, intent.currency)} />
-      <Kv label="How" value={WAY_WORDS[way].title} />
+      <Kv label="How it’s paid" value={paidHow(intent)} />
+      {intent.paid_reference ? (
+        <Kv
+          label={referenceLabel(intent.paid_by)}
+          value={intent.paid_reference}
+        />
+      ) : null}
       <Kv label="Pay date" value={shortDate(intent.value_date)} />
       {targets.map((target) => (
         <Kv
@@ -100,12 +107,14 @@ export function PayeeCheck({
 }: {
   payee: PayeeShown;
   way: PayWay;
-}): React.JSX.Element {
+}): React.JSX.Element | null {
+  // By hand it goes to no account we know, and the vendor is already named.
+  if (!payee.account) return null;
   return (
     <>
       <CardShell icon="bank" title="Pay to">
         {payee.vendor ? <Kv label="Vendor" value={payee.vendor} /> : null}
-        {payee.account ? <Kv label="Account" value={payee.account} /> : null}
+        <Kv label="Account" value={payee.account} />
         {way === "file" && payee.name ? (
           <Kv label="Name in the bank file" value={payee.name} />
         ) : null}

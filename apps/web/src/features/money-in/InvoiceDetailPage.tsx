@@ -19,6 +19,7 @@ import { queryError, shortDate } from "../../lib/ui-hooks";
 import { PortalFiles } from "../india/PortalFiles";
 import { IssuedTax } from "../suite/IssuedTax";
 import { InvoiceDeliveryPanel } from "../sales/InvoiceDelivery";
+import { IssuedCredit } from "../india/IssuedCredit";
 import {
   getDocumentHeader,
   getOpenItemDetailByHeader,
@@ -286,6 +287,9 @@ export function InvoiceDetailPage({
           tax
         />
       </SectionCard>
+      {header.kind === "DEBIT_NOTE" && header.status !== "DRAFT" ? (
+        <IssuedCredit headerId={header.header_id} />
+      ) : null}
 
       {isIssued ? (
         <>

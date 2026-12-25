@@ -20,11 +20,12 @@ import {
   type CommandReceipt,
   type JsonRecord,
   type JsonValue,
+  type PaidBy,
 } from "@finops/api-client";
 
 import type { Attempt } from "../../lib/attempt";
 import { routeCommandError } from "../common/RecoveryPages";
-import { WIRE_WAY, type PayWay } from "../paying/paymentWords";
+import { WIRE_WAY } from "../paying/paymentWords";
 
 // ---------------------------------------------------------------------------
 // Wire row types (mirroring api/v2/rows.rs RowJson shapes)
@@ -40,7 +41,8 @@ export interface PaymentIntent {
   party_id: string;
   book_id: string;
   currency: string;
-  beneficiary_id: string;
+  /** Null only for a payment made by hand. */
+  beneficiary_id: string | null;
   beneficiary_revision: number | null;
   funding_account_id: string;
   value_date: string;
@@ -52,6 +54,9 @@ export interface PaymentIntent {
   effect_id: string | null;
   payment_id: string | null;
   lifecycle: string;
+  /** By hand only: how it was paid, and the person's own reference. */
+  paid_by?: string | null;
+  paid_reference?: string | null;
   event_seq: number;
   row_version: number;
 }
@@ -68,6 +73,9 @@ export interface PaymentRecord {
   funding_account_id: string | null;
   source_ref: string | null;
   channel: string;
+  /** How it moved and the person's own reference, never our own codes or ids. */
+  method?: string | null;
+  reference?: string | null;
   provider_ref: string | null;
   provider_status: string | null;
   settlement_side: string | null;
@@ -425,20 +433,28 @@ export function preparePayload(input: {
   party_id: string;
   book_id: string;
   targets: PaymentTarget[];
-  beneficiary_id: string;
   funding_account_id: string;
   value_date: string;
-  way: PayWay;
+  /** Who a bank file pays, or how it is paid by hand: never both. */
+  pay:
+    | { way: "file"; beneficiary_id: string }
+    | { way: "self"; paid_by: PaidBy; paid_reference: string | null };
   ttl_secs?: number | null;
 }): JsonRecord {
+  const { pay } = input;
   return {
     party_id: input.party_id,
     book_id: input.book_id,
     targets: input.targets.map((t) => ({ open_item_id: t.open_item_id, amount: t.amount })),
-    beneficiary_id: input.beneficiary_id,
     funding_account_id: input.funding_account_id,
     value_date: input.value_date,
-    connector: WIRE_WAY[input.way],
+    connector: WIRE_WAY[pay.way],
+    ...(pay.way === "file"
+      ? { beneficiary_id: pay.beneficiary_id }
+      : {
+          paid_by: pay.paid_by,
+          ...(pay.paid_reference ? { paid_reference: pay.paid_reference } : {}),
+        }),
     ttl_secs: input.ttl_secs ?? null,
   };
 }
@@ -455,8 +471,15 @@ export function releasePayload(
   intentId: string,
   bookId: string,
   accountingDate: string,
+  /** Given once, for a payment that has none yet. */
+  reference: string | null = null,
 ): JsonRecord {
-  return { intent_id: intentId, book_id: bookId, accounting_date: accountingDate };
+  return {
+    intent_id: intentId,
+    book_id: bookId,
+    accounting_date: accountingDate,
+    ...(reference ? { paid_reference: reference } : {}),
+  };
 }
 
 /** Intent lifecycle → where the record sits in the three-role flow. */

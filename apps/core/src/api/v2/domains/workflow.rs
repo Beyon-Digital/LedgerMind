@@ -56,13 +56,15 @@ async fn c_workflow_approval_request(
     wire::command(state, headers, body, "workflow.approval.request", |c| {
         Box::pin(async move {
             let input_v = specs::decode_newapproval(c)?;
-            Ok(crate::finance::workflow::service::request_approval(
-                c.registry,
-                c.ctx,
-                c.key(),
-                input_v,
+            Ok(
+                crate::finance::workflow::service::request_approval_from_caller(
+                    c.registry,
+                    c.ctx,
+                    c.key(),
+                    input_v,
+                )
+                .await?,
             )
-            .await?)
         })
     })
     .await

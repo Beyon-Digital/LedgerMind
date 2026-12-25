@@ -19,10 +19,10 @@ import { moneyOutReads } from "../../lib/money-out";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
+import { PayBillButton } from "../paying/PayBillButton";
 import { BillFacts, LIFECYCLE_WORDS } from "./BillFacts";
 
-/** screen.bill-approved — "Bill approved, not paid". The payment CTA opens the
- * payments lane (`/payments`). */
+/** screen.bill-approved — a bill on the books, and the way to pay it. */
 export function BillApprovedScreen(): React.JSX.Element {
   const { colors } = useTheme();
   const router = useRouter();
@@ -74,15 +74,20 @@ export function BillApprovedScreen(): React.JSX.Element {
     <ScreenShell route="/money/bills" title="Bill approved">
       <CompletionHero
         title="Bill approved"
-        detail="On the books. Approval is not payment."
+        detail="On the books"
         primaryAction={
-          <Button
-            icon="wallet"
-            onPress={() => router.push("/payments" as never)}
-            block
-          >
-            Go to payments
-          </Button>
+          <PayBillButton
+            bill={bill}
+            otherwise={
+              <Button
+                icon="wallet"
+                onPress={() => router.push("/payments" as never)}
+                block
+              >
+                Go to payments
+              </Button>
+            }
+          />
         }
       >
         <Badge tone="success">
@@ -96,11 +101,7 @@ export function BillApprovedScreen(): React.JSX.Element {
       >
         <BillFacts bill={bill} />
       </CardShell>
-      <CardShell
-        icon="calendar"
-        title="Payment schedule"
-        subtitle="Due dates and states from the posted schedule"
-      >
+      <CardShell icon="calendar" title="Payment schedule">
         {schedule.isLoading ? (
           <NText variant="small" color={colors.textTertiary}>
             Loading schedule…
@@ -117,8 +118,7 @@ export function BillApprovedScreen(): React.JSX.Element {
           />
         ) : rows.length === 0 ? (
           <NText variant="small" color={colors.textTertiary}>
-            No schedule yet — the payable materialises on the next projection
-            pass.
+            No due date yet.
           </NText>
         ) : (
           rows.map((row) => (
@@ -141,20 +141,6 @@ export function BillApprovedScreen(): React.JSX.Element {
             />
           ))
         )}
-      </CardShell>
-      <CardShell
-        icon="arrow"
-        title="What's next"
-        subtitle="This lane stops at approval"
-      >
-        <NText variant="small" color={colors.textSecondary}>
-          Paying a bill is a separate, guarded step — the payments lane handles
-          bank runs, allocations, and releases.
-        </NText>
-        <NText variant="caption" color={colors.textTertiary}>
-          The payments lane ships with the money-out payments phase — this route
-          is its entry placeholder.
-        </NText>
       </CardShell>
       {bill.evidence_id ? (
         <Button

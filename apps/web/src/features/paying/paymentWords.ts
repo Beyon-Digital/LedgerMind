@@ -2,7 +2,14 @@
 //! where it stands and what comes next, who it goes to, and why a step was
 //! refused. The mobile app says the same (`apps/mobile/src/lib/payment-words.ts`).
 
-import { ApiError, type JsonValue } from "@finops/api-client";
+import {
+  ApiError,
+  PAID_BY,
+  type HandPaymentRefusal,
+  type JsonValue,
+  type PaidBy,
+} from "@finops/api-client";
+import type { IconName } from "@finops/icons";
 
 import type { PayWay } from "../../lib/pay-way";
 import { PAYEE_REASONS, RUNS } from "../payment-runs/words";
@@ -31,6 +38,45 @@ export const WAY_WORDS: Record<PayWay, { title: string; description: string; fac
     fact: "By hand",
   },
 };
+
+/** How a payment made by hand was paid. */
+export const PAID_BY_WORDS: Record<PaidBy, { label: string; icon: IconName; reference: string }> = {
+  CASH: { label: "Cash", icon: "money", reference: "Reference" },
+  CHEQUE: { label: "Cheque", icon: "document", reference: "Cheque number" },
+  BANK_TRANSFER: { label: "Bank transfer", icon: "bank", reference: "Bank reference" },
+  UPI: { label: "UPI", icon: "send", reference: "UPI reference" },
+  OTHER: { label: "Other", icon: "more", reference: "Reference" },
+};
+/** The most characters a reference may have. */
+export const MAX_REFERENCE = 64;
+
+const paidBy = (code: string | null | undefined): PaidBy | null =>
+  PAID_BY.find((one) => one === code) ?? null;
+
+/** What a reference is called for the way it was paid. */
+export const referenceLabel = (code: string | null | undefined): string =>
+  PAID_BY_WORDS[paidBy(code) ?? "OTHER"].reference;
+
+/** How a payment is paid, for anybody reading it: "Cheque", "With a bank file". */
+export const paidHow = (payment: { connector: string; paid_by?: string | null }): string => {
+  const code = wayOf(payment.connector) === "self" ? paidBy(payment.paid_by) : null;
+  return code ? PAID_BY_WORDS[code].label : WAY_WORDS[wayOf(payment.connector)].fact;
+};
+
+const METHOD_WORDS: Record<string, string> = {
+  MANUAL: "Recorded by hand",
+  BANK_IMPORT: "From a bank statement",
+};
+
+/** How a recorded payment moved, from the code the server gives. */
+export function methodWords(method: string | null | undefined): string | null {
+  if (!method) return null;
+  const known = paidBy(method);
+  if (known) return PAID_BY_WORDS[known].label;
+  if (METHOD_WORDS[method]) return METHOD_WORDS[method];
+  const plain = method.toLowerCase().replace(/_/g, " ");
+  return plain.charAt(0).toUpperCase() + plain.slice(1);
+}
 
 export function stateWords(lifecycle: string | null | undefined, way: PayWay): string {
   switch (lifecycle) {
@@ -81,7 +127,7 @@ export function nextStep(
             href: RUNS,
           }
         : {
-            words: "Next, pay it from your bank and record it.",
+            words: "Next, pay the vendor and record it.",
             label: "Record payment",
             href: at("release"),
           };
@@ -110,6 +156,9 @@ export interface PayeeShown {
   /** The name the bank file will state. Only a file states one. */
   name: string | null;
   differs: boolean;
+  /** How it is paid by hand, and the person's own reference. */
+  paidBy: PaidBy | null;
+  reference: string | null;
 }
 
 const text = (value: unknown): string | null =>
@@ -124,6 +173,8 @@ export function payeeShown(
     account: text(preview.payee_account),
     name: text(preview.payee_name),
     differs: preview.payee_name_differs === true,
+    paidBy: paidBy(text(preview.paid_by)),
+    reference: text(preview.paid_reference),
   };
 }
 
@@ -133,8 +184,21 @@ export const differsWords = (name: string, vendor: string | null): string =>
     ? `The bank file will name “${name}”, not “${vendor}”.`
     : `The bank file will name “${name}”, which is not the vendor’s name.`;
 
+/** Every refusal of a payment made by hand: a new one does not compile until it
+ * has words. */
+export const HAND_REFUSALS: Record<HandPaymentRefusal, string> = {
+  paid_by_required: "Choose how it’s paid: cash, cheque, bank transfer, UPI or other.",
+  cheque_number_required: "Enter the cheque number.",
+  paid_reference_invalid: `Use up to ${MAX_REFERENCE} characters for the reference, on one line.`,
+  paid_reference_already_given: "This payment already has another reference. Open it again.",
+  paid_by_is_for_hand_payments:
+    "A bank file pays this, so it takes no cheque number or reference. Open it again.",
+  beneficiary_required: "Choose the vendor’s bank account, or pay it yourself.",
+};
+
 const REASONS: ReadonlyArray<readonly [RegExp, string]> = [
   ...PAYEE_REASONS,
+  ...Object.entries(HAND_REFUSALS).map(([code, words]) => [new RegExp(code), words] as const),
   [/self_approval/, "You prepared this payment, so somebody else has to approve it."],
   [
     /beneficiary_inactive/,

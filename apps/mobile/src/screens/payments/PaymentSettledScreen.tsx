@@ -18,7 +18,13 @@ import {
 } from "@finops/ui-native";
 
 import { ScreenShell } from "../../components/shell";
-import { WIRE_WAY, payeeShown } from "../../lib/payment-words";
+import {
+  WIRE_WAY,
+  givenReference,
+  methodWords,
+  payeeShown,
+  referenceLabel,
+} from "../../lib/payment-words";
 import {
   getPaymentIntent,
   getPaymentRecord,
@@ -84,6 +90,8 @@ export function PaymentSettledScreen(): React.JSX.Element {
   // A payment made by hand has a reference the server made up, not the bank's.
   const bankReference =
     payment?.channel === WIRE_WAY.self ? null : (payment?.provider_ref ?? null);
+  const how = methodWords(payment?.method);
+  const reference = givenReference(payment?.reference);
   return (
     <ScreenShell route="/payments" title="Payment">
       {intentQ.isLoading || paymentQ.isLoading ? (
@@ -127,7 +135,11 @@ export function PaymentSettledScreen(): React.JSX.Element {
             {payment.accounting_date ? (
               <Kv label="Date" value={shortDate(payment.accounting_date)} />
             ) : null}
-            {bankReference ? (
+            {how ? <Kv label="How it was paid" value={how} /> : null}
+            {reference ? (
+              <Kv label={referenceLabel(payment.method)} value={reference} />
+            ) : null}
+            {bankReference && bankReference !== reference ? (
               <Kv label="Bank reference" value={bankReference} />
             ) : null}
             {payment.unapplied_amount != null ? (

@@ -16,6 +16,7 @@ import {
   type PurchasePreview,
 } from "@finops/api-client";
 
+import { tidyGstin, validGstin } from "./gstin";
 import { hsnSacError } from "./items";
 import { stale, workspaceKeys } from "./query";
 import { useActiveTenant } from "./ui-hooks";
@@ -28,7 +29,44 @@ export interface Bought {
   code: string;
   /** Their own answer, when they do not leave it to the rules. */
   answer: { outcome: "ELIGIBLE" | "INELIGIBLE"; reason: string } | null;
+  /** Whose invoice a claim's line is for. Elsewhere the vendor says it. */
+  supplier?: Supplier;
 }
+
+/** The supplier's own invoice behind a line of a claim, as typed. */
+export interface Supplier {
+  gstin: string;
+  number: string;
+  date: string;
+}
+
+export const NO_SUPPLIER: Supplier = { gstin: "", number: "", date: "" };
+
+/** What is wrong with each part, once any of it is filled in: it is needed
+ * whole, or not at all. `by` is the day the claim is handed in. */
+export function supplierErrors(
+  supplier: Supplier,
+  by: string,
+): Partial<Record<keyof Supplier, string>> {
+  const gstin = tidyGstin(supplier.gstin);
+  const number = supplier.number.trim();
+  if (!gstin && !number && !supplier.date) return {};
+  return {
+    ...(validGstin(gstin)
+      ? {}
+      : { gstin: gstin ? "Check the GSTIN." : "Enter the GSTIN." }),
+    ...(number ? {} : { number: "Enter the invoice number." }),
+    ...(!supplier.date
+      ? { date: "Enter the invoice date." }
+      : supplier.date > by
+        ? { date: "This is after the claim’s date." }
+        : {}),
+  };
+}
+
+const supplierGiven = (supplier: Supplier | undefined): boolean =>
+  !!supplier &&
+  !!(supplier.gstin.trim() || supplier.number.trim() || supplier.date);
 
 export const NOTHING_SAID: Bought = {
   taxCode: "",
@@ -41,19 +79,27 @@ export const NOTHING_SAID: Bought = {
 export function boughtProblem(
   bought: Bought,
   partyId: string,
-): "vendor" | "code" | "reason" | null {
+  /** The day a claim is handed in. */
+  by = "9999-12-31",
+): "vendor" | "code" | "supplier" | "reason" | null {
   if (!bought.taxCode) return null;
   if (!partyId) return "vendor";
   if (!bought.itemId && hsnSacError(bought.code)) return "code";
+  if (
+    bought.supplier &&
+    Object.keys(supplierErrors(bought.supplier, by)).length > 0
+  )
+    return "supplier";
   if (bought.answer && statedReasonError(bought.answer.reason) !== null)
     return "reason";
   return null;
 }
 
 /** The fields both commands and both previews take, and none left empty. */
-export function boughtFields(
-  bought: Bought,
-): PurchaseFacts & { tax_code?: string } {
+export function boughtFields(bought: Bought): PurchaseFacts & {
+  tax_code?: string;
+  supplier_invoice?: { gstin: string; number: string; date: string };
+} {
   if (!bought.taxCode) return {};
   const code = bought.code.trim();
   return {
@@ -71,13 +117,24 @@ export function boughtFields(
           },
         }
       : {}),
+    ...(bought.supplier && supplierGiven(bought.supplier)
+      ? {
+          supplier_invoice: {
+            gstin: tidyGstin(bought.supplier.gstin),
+            number: bought.supplier.number.trim(),
+            date: bought.supplier.date,
+          },
+        }
+      : {}),
   };
 }
 
-/** What is being paid: an expense not saved yet, or a line of a statement. */
+/** What is being paid: an expense not saved yet, a line of a statement, or a
+ * line of a claim. */
 export type Purchase =
   | { kind: "expense"; date: string; currency: string; amount: string }
-  | { kind: "line"; bankLineId: string };
+  | { kind: "line"; bankLineId: string }
+  | { kind: "claim"; date: string; currency: string; amount: string };
 
 const ask = (
   purchase: Purchase,
@@ -96,10 +153,21 @@ const ask = (
         },
         { signal },
       )
-    : purchaseCredit.previewLine(
-        { bank_line_id: purchase.bankLineId, party_id: partyId, ...fields },
-        { signal },
-      );
+    : purchase.kind === "claim"
+      ? purchaseCredit.previewClaimLine(
+          {
+            report_date: purchase.date,
+            currency: purchase.currency,
+            amount: purchase.amount,
+            party_id: partyId,
+            ...fields,
+          },
+          { signal },
+        )
+      : purchaseCredit.previewLine(
+          { bank_line_id: purchase.bankLineId, party_id: partyId, ...fields },
+          { signal },
+        );
 
 /** How long typing has to rest before the server is asked. */
 const REST_MS = 350;
@@ -129,7 +197,8 @@ export function useCreditPreview(
   partyId: string,
 ): CreditPreview {
   const tenant = useActiveTenant();
-  const problem = boughtProblem(bought, partyId);
+  const by = purchase?.kind === "claim" ? purchase.date : undefined;
+  const problem = boughtProblem(bought, partyId, by);
   // An answer without its reason is not one yet: what the rules say still shows.
   const said = problem === "reason" ? { ...bought, answer: null } : bought;
   const ready =
@@ -163,9 +232,10 @@ export const creditShown = (
   bought: Bought,
   partyId: string,
   preview: CreditPreview,
+  by?: string,
 ): boolean =>
   !bought.taxCode ||
-  (boughtProblem(bought, partyId) === null && preview.data !== undefined);
+  (boughtProblem(bought, partyId, by) === null && preview.data !== undefined);
 
 const some = (amount: string | undefined) =>
   amount !== undefined && scaledMoney(amount) !== 0n;
@@ -195,7 +265,9 @@ export function creditOutcome(
   const credit = preview.input_credit ?? null;
   const why = preview.why ?? "NO_TAX";
   const toCost = some(preview.to_cost);
-  const undecided = why === "UNDECIDED" && toCost;
+  const open = why === "UNDECIDED" && toCost;
+  // Nothing finds a claim's tax in GSTR-2B but the supplier's own invoice.
+  const unproven = !!bought.supplier && !supplierGiven(bought.supplier);
   const code = bought.itemId ? "" : bought.code.trim();
   return {
     tax: {
@@ -206,21 +278,23 @@ export function creditOutcome(
     toCost: preview.to_cost ?? null,
     cost: preview.cost ?? null,
     why:
-      undecided && code
+      open && code
         ? `Added to the cost: ${code} is too short to decide. Enter the full code.`
-        : undecided && bought.itemId
+        : open && bought.itemId
           ? "Added to the cost: this item’s code does not decide it."
           : why === "RULE"
             ? `${creditView(credit)?.label ?? "Not creditable"}. Added to the cost.`
             : creditWhyWords(why, credit),
-    undecided,
+    undecided: open || why === "NO_SUPPLIER_INVOICE",
     // Without credit rules, and under composition, there is no answer to give.
     change:
       !credit || credit.overridden || why === "COMPOSITION"
         ? null
-        : toCost
-          ? "claim"
-          : "decline",
+        : !toCost
+          ? "decline"
+          : unproven
+            ? null
+            : "claim",
   };
 }
 
@@ -239,6 +313,20 @@ const REFUSALS: ReadonlyArray<readonly [RegExp, string]> = [
     "That tax code changes the total. Choose another.",
   ],
   [/tax_code_not_active/, "That tax code is not in use. Choose another."],
+  [/supplier_gstin_invalid/, "Check the supplier’s GSTIN."],
+  [
+    /supplier_gstin_is_your_own/,
+    "That GSTIN is your own. Enter the supplier’s.",
+  ],
+  [/supplier_invoice_number_invalid/, "Check the supplier’s invoice number."],
+  [
+    /supplier_invoice_date_after_claim/,
+    "The supplier’s invoice is dated after the claim.",
+  ],
+  [
+    /itc_override_needs_supplier_invoice/,
+    "To claim it, enter the supplier’s GSTIN, invoice number and date.",
+  ],
   [
     /RATE_REQUIRED|foreign_currency/,
     "Only your books’ currency can be recorded here.",
@@ -253,6 +341,15 @@ export function purchaseRefusal(error: unknown): string | null {
   // It has one line, which nobody sees as a line.
   const words = indiaTaxRefusal(text)?.replace(/^(Line \d+|A line): /, "");
   return words ? words[0]!.toUpperCase() + words.slice(1) : null;
+}
+
+/** The same for a claim, whose lines are seen: which one it is about. */
+export function claimRefusal(error: unknown): string | null {
+  const words = purchaseRefusal(error);
+  const line = /:(\d+)\b/.exec(
+    error instanceof Error ? error.message : "",
+  )?.[1];
+  return words && line ? `Line ${line}: ${words}` : words;
 }
 
 /** The workspace's tax codes in use, as choices. */

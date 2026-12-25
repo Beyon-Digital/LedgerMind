@@ -31,6 +31,7 @@ function attached(): void {
       highest_role: "FINANCE_MANAGER",
       attached_at: "2026-12-01T00:00:00Z",
       people: 3,
+      direct: [],
     },
   ];
 }
@@ -118,6 +119,50 @@ describe("WorkspaceFirmsCard", () => {
     expect(await dialog.findByRole("alert")).toHaveTextContent(
       "We couldn’t find that. It may have been removed.",
     );
+  });
+
+  it("lists the firm's people the owner let in, who stay when it ends, and removes one", async () => {
+    const user = userEvent.setup();
+    attached();
+    world.workspaceFirms[OPEN_TENANT]![0]!.direct = [
+      { membership_id: "m-7", user_id: "u-7", role: "DATA_ENTRY" },
+    ];
+    world.workspaceMembers = [
+      {
+        membership_id: "m-7",
+        user_id: "u-7",
+        role: "DATA_ENTRY",
+        granted_scopes: [],
+        version: 3,
+        label: "Meera, audit help",
+        is_you: false,
+        created_at: "2026-12-02T00:00:00Z",
+      },
+    ];
+    show();
+    const list = within(
+      await screen.findByRole("list", { name: "People of Rao & Co you let in yourself" }),
+    );
+    expect(await list.findByText("Meera, audit help")).toBeVisible();
+    expect(list.getByText("Data entry · since Dec 2, 2026")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "End Rao & Co" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("The person you let in yourself stays.");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+    await user.click(await screen.findByRole("button", { name: "Remove Meera, audit help" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("list", { name: /you let in yourself/ })).toBeNull(),
+    );
+    expect(screen.getByText("Rao & Co")).toBeVisible();
+    expect(writes(world)).toEqual([
+      {
+        method: "POST",
+        path: "/api/v2/finance/identity/members/m-7/end",
+        body: { expected_version: 3 },
+      },
+    ]);
   });
 
   it("draws nothing when no firm is attached", async () => {

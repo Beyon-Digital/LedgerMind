@@ -61,6 +61,8 @@ function roleOptions(
   highest: string,
   own: readonly FirmCustomRole[],
   keep?: string,
+  /** What `keep` is called, when it is not in `own`. */
+  keepName?: string | null,
 ): Array<{ value: string; label: string }> {
   const roles: string[] = assignableRoles(highest);
   // A role held from before the client lowered its highest role stays listed.
@@ -69,7 +71,7 @@ function roleOptions(
     ...roles.map((value) => ({ value, label: roleLabel(value) })),
     ...own.map((role) => ({ value: `${OWN}${role.id}`, label: role.name })),
     ...(keep?.startsWith(OWN) && !own.some((role) => `${OWN}${role.id}` === keep)
-      ? [{ value: keep, label: keep.slice(OWN.length) }]
+      ? [{ value: keep, label: keepName ?? "Custom role" }]
       : []),
   ];
 }
@@ -77,13 +79,9 @@ function roleOptions(
 /** A role the client defined, told apart from a built-in one in a choice. */
 const OWN = "own:";
 
-/** What a person holds, as a choice. The server names a client's own role but
- * does not say which it is, and names are unique within a workspace. */
-function heldRole(person: FirmAssignment, own: readonly FirmCustomRole[]): string {
-  if (!person.custom_role_name) return person.role;
-  const role = own.find((candidate) => candidate.name === person.custom_role_name);
-  return `${OWN}${role?.id ?? person.custom_role_name}`;
-}
+/** What a person holds, as a choice. */
+const heldRole = (person: FirmAssignment): string =>
+  person.custom_role_id ? `${OWN}${person.custom_role_id}` : person.role;
 
 const putOnClient = (firm: string, tenant: string, user: string, role: string) =>
   role.startsWith(OWN)
@@ -354,7 +352,7 @@ function People({ firm, client }: { firm: Firm; client: FirmClient }): React.JSX
           <TableBody>
             {assignments.data.map((person) => {
               const name = memberName(person);
-              const held = heldRole(person, own);
+              const held = heldRole(person);
               const role = (
                 <Select
                   aria-label={`Role for ${name}`}
@@ -364,7 +362,7 @@ function People({ firm, client }: { firm: Firm; client: FirmClient }): React.JSX
                       changeRole.mutate({ user: person.user_id, role: next });
                     }
                   }}
-                  options={roleOptions(client.highest_role, own, held)}
+                  options={roleOptions(client.highest_role, own, held, person.custom_role_name)}
                   disabled={busy === person.user_id}
                   className={compact ? undefined : "min-w-menu"}
                 />

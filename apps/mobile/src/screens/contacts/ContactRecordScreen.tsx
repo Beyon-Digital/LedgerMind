@@ -375,6 +375,12 @@ function Details({
                   key={b.beneficiary_id}
                   title={b.label}
                   subtitle={`${b.account_display} · ${b.currency}`}
+                  value={
+                    b.details_stored === false
+                      ? "Account number not stored"
+                      : undefined
+                  }
+                  tone="danger"
                 />
               ))}
               {add("Add bank details", { kind: "bank" })}

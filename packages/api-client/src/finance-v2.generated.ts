@@ -4826,11 +4826,16 @@ export interface TypesPrepareSpec {
   party_id: UuidString;
   book_id: UuidString;
   targets: PaymentTarget[];
-  beneficiary_id: UuidString;
+  /** Required for a payment that goes in a bank file. */
+  beneficiary_id?: UuidString | null;
   funding_account_id: UuidString;
   value_date: string /* YYYY-MM-DD */;
   connector: "live" | "sandbox";
   ttl_secs: number | null;
+  /** Payments made by hand only (`PaidBy` in `payment-runs.ts`). */
+  paid_by?: string | null;
+  /** The person's own reference; for a cheque, its number. At most 64 characters. */
+  paid_reference?: string | null;
 }
 export interface CostingPolicySetSpec {
   book_id: UuidString;
@@ -5010,6 +5015,8 @@ export interface ReleaseSpec {
   intent_id: UuidString;
   book_id: UuidString;
   accounting_date: string /* YYYY-MM-DD */;
+  /** The reference of a payment made by hand, when it had none before. */
+  paid_reference?: string | null;
 }
 export interface UnappliedApplySpec {
   payment_id: UuidString;

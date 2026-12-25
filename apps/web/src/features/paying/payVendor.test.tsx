@@ -17,7 +17,8 @@ import { PaymentsPage } from "../payments/PaymentsPage";
 import { PreparePaymentPage } from "../payments/PreparePage";
 import { ReleasePaymentPage } from "../payments/ReleasePage";
 import { PaymentSentPage } from "../payments/SentPage";
-import { payWorld, respondPaying, runTakes, VENDOR, type PayWorld } from "./standIn";
+import { PaymentSettledPage } from "../payments/SettledPage";
+import { ITEM, payWorld, respondPaying, runTakes, VENDOR, type PayWorld } from "./standIn";
 
 const PAGES: Record<string, () => React.JSX.Element> = {
   "/app/money/payments": PaymentsPage,
@@ -25,6 +26,7 @@ const PAGES: Record<string, () => React.JSX.Element> = {
   "/app/money/payments/approve": ApprovePaymentPage,
   "/app/money/payments/release": ReleasePaymentPage,
   "/app/money/payments/sent": PaymentSentPage,
+  "/app/money/payments/settled": PaymentSettledPage,
   "/app/money/payments/runs": RunsPage,
   "/app/money/payments/runs/new": NewRunPage,
 };
@@ -68,6 +70,12 @@ function speaksPlainly() {
 }
 const user = userEvent.setup();
 const press = async (name: string) => user.click(await screen.findByRole("button", { name }));
+const payMyself = async (how: string) => {
+  await user.click(await screen.findByRole("radio", { name: /I’ll pay it myself/ }));
+  await user.click(await screen.findByRole("radio", { name: how }));
+};
+/** A labelled fact, by its label. */
+const fact = async (label: string) => (await screen.findByText(label)).parentElement!;
 const pickBill = async () => user.click(await screen.findByRole("checkbox", { name: "Pay B-104" }));
 
 describe("one payment of each kind", () => {
@@ -107,18 +115,37 @@ describe("one payment of each kind", () => {
   it("by hand: approved, it is recorded, and no run ever sees it", async () => {
     const server = open();
     await pickBill();
-    await user.click(await screen.findByRole("radio", { name: /I’ll pay it myself/ }));
+    await payMyself("Cheque");
+    // A cheque is nothing without its number.
+    expect(screen.getByRole("button", { name: "Prepare payment" })).toBeDisabled();
+    await user.type(screen.getByLabelText(/Cheque number/), " 000412 ");
     await press("Prepare payment");
-    // Nothing is said about a name in a file: there is no file.
-    expect(await screen.findByText("****9911")).toBeVisible();
+    // What is approved is how it is paid: no account, and no name in a file.
+    expect(await fact("How it’s paid")).toHaveTextContent("Cheque");
+    expect(await fact("Cheque number")).toHaveTextContent("000412");
+    expect(screen.queryByText("****9911")).toBeNull();
     expect(screen.queryByText("Name in the bank file")).toBeNull();
+    speaksPlainly();
     await press("Approve payment");
-    expect(await screen.findByText(/No money is sent: pay it from your bank/)).toBeVisible();
+    expect(await screen.findByText(/No money is sent/)).toBeVisible();
+    expect(await fact("Cheque number")).toHaveTextContent("000412");
+    expect(screen.queryByLabelText(/Cheque number/)).toBeNull();
     speaksPlainly();
     await press("Record payment");
     expect(await screen.findByRole("heading", { name: "Payment recorded" })).toBeVisible();
     expect(world.intents.map((one) => one.lifecycle)).toEqual(["RELEASED_SANDBOX"]);
     expect(server.commands("payments.release")).toHaveLength(1);
+    expect(server.commands("payments.prepare")[0]!.body!.payload).toMatchObject({
+      paid_by: "CHEQUE",
+      paid_reference: "000412",
+    });
+    expect(server.commands("payments.prepare")[0]!.body!.payload).not.toHaveProperty(
+      "beneficiary_id",
+    );
+    await press("View payment");
+    expect(await fact("How it was paid")).toHaveTextContent("Cheque");
+    expect(await fact("Cheque number")).toHaveTextContent("000412");
+    speaksPlainly();
     cleanup();
 
     window.history.replaceState({}, "", "/app/money/payments/runs");
@@ -233,11 +260,84 @@ describe("the choice of how to pay", () => {
   });
 
   it("asks for an account when the bill's is no longer in use", async () => {
-    world.payee.status = "RETIRED";
+    world.payee!.status = "RETIRED";
     open();
     await pickBill();
+    // Without an account to pay, by hand is what is offered.
+    const file = await screen.findByRole("radio", { name: /Pay with a bank file/ });
+    expect(file).not.toBeChecked();
+    await user.click(file);
     expect(await screen.findByText("Choose or add the vendor’s bank account.")).toBeVisible();
-    expect(screen.queryByRole("radio", { name: /Pay with a bank file/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Prepare payment" })).toBeDisabled();
+  });
+
+  it("says up front when the account's number is not stored", async () => {
+    world.payee!.details_stored = false;
+    open();
+    await pickBill();
+    await user.click(await screen.findByRole("radio", { name: /Pay with a bank file/ }));
+    expect(await screen.findByText(/This account’s number is not stored/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Prepare payment" })).toBeDisabled();
+  });
+});
+
+describe("a vendor with no saved account", () => {
+  beforeEach(() => {
+    world.payee = null;
+    window.history.replaceState(
+      {},
+      "",
+      `/app/money/payments/prepare?party=${VENDOR}&open_item=${ITEM}`,
+    );
+  });
+
+  it("is paid by hand straight from the bill, and the reference can come when recording", async () => {
+    const server = open();
+    // The bill is picked with all that is owed on it, and only how is asked.
+    expect(await screen.findByLabelText("Amount for B-104")).toHaveValue("4200.5000");
+    expect(await screen.findByRole("radio", { name: /I’ll pay it myself/ })).toBeChecked();
+    expect(screen.queryByRole("combobox", { name: /Pay to/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Prepare payment" })).toBeDisabled();
+    await user.click(screen.getByRole("radio", { name: "UPI" }));
+    speaksPlainly();
+    await press("Prepare payment");
+    expect(await fact("How it’s paid")).toHaveTextContent("UPI");
+    expect(screen.queryByText("UPI reference")).toBeNull();
+    await press("Approve payment");
+    await user.type(await screen.findByLabelText("UPI reference"), "4271 8891");
+    await press("Record payment");
+    expect(await screen.findByRole("heading", { name: "Payment recorded" })).toBeVisible();
+    expect(await fact("UPI reference")).toHaveTextContent("4271 8891");
+    expect(server.commands("payments.release")[0]!.body!.payload).toMatchObject({
+      paid_reference: "4271 8891",
+    });
+  });
+
+  it.each(["Cash", "Bank transfer", "Other"])(
+    "can be paid by %s with no reference",
+    async (how) => {
+      const server = open();
+      await user.click(await screen.findByRole("radio", { name: how }));
+      await press("Prepare payment");
+      expect(await fact("How it’s paid")).toHaveTextContent(how);
+      await press("Approve payment");
+      await press("Record payment");
+      expect(await screen.findByRole("heading", { name: "Payment recorded" })).toBeVisible();
+      expect(server.commands("payments.release")[0]!.body!.payload).not.toHaveProperty(
+        "paid_reference",
+      );
+    },
+  );
+
+  it("names how it is paid in the approver's list", async () => {
+    open();
+    await user.click(await screen.findByRole("radio", { name: "Cheque" }));
+    await user.type(screen.getByLabelText(/Cheque number/), "000412");
+    await press("Prepare payment");
+    await screen.findByText("How it’s paid");
+    cleanup();
+    window.history.replaceState({}, "", "/app/money/payments");
+    mount(<App />);
+    expect(await screen.findByText(/ · Cheque 000412$/)).toBeVisible();
   });
 });

@@ -82,10 +82,11 @@ pub struct IntentMaterial<'a> {
     pub currency: &'a str,
     /// Sorted target list (open item ids + amounts).
     pub targets: &'a serde_json::Value,
-    /// Beneficiary pinned at prepare.
-    pub beneficiary_id: &'a Uuid,
-    /// Live beneficiary revision at prepare.
-    pub beneficiary_revision: i64,
+    /// Beneficiary pinned at prepare, with its live revision.
+    pub beneficiary: Option<(Uuid, i64)>,
+    /// How a payment made by hand was paid, and its reference if known.
+    pub paid_by: Option<&'a str>,
+    pub paid_reference: Option<&'a str>,
     /// Account the money leaves from.
     pub funding_account_id: &'a Uuid,
     /// Declared value date (iso string).
@@ -99,20 +100,28 @@ pub struct IntentMaterial<'a> {
 /// The bound material as canonical json — the approval's `bound_digest`
 /// is `intent_digest` over this document.
 pub fn intent_material(f: &IntentMaterial<'_>) -> serde_json::Value {
-    serde_json::json!({
+    let mut material = serde_json::json!({
         "contract": "payments.intent/v1",
         "entity_id": f.entity_id.to_string(),
         "book_id": f.book_id.to_string(),
         "party_id": f.party_id.to_string(),
         "currency": f.currency,
         "targets": f.targets,
-        "beneficiary_id": f.beneficiary_id.to_string(),
-        "beneficiary_revision": f.beneficiary_revision.to_string(),
+        "beneficiary_id": f.beneficiary.map(|(id, _)| id.to_string()),
+        "beneficiary_revision": f.beneficiary.map(|(_, revision)| revision.to_string()),
         "funding_account_id": f.funding_account_id.to_string(),
         "value_date": f.value_date,
         "connector": f.connector,
         "total": f.total,
-    })
+    });
+    // Only when said, so that every other intent keeps the digest it had.
+    if let Some(paid_by) = f.paid_by {
+        material["paid_by"] = paid_by.into();
+    }
+    if let Some(reference) = f.paid_reference {
+        material["paid_reference"] = reference.into();
+    }
+    material
 }
 
 /// `sha256` of the canonical intent material — the `bound_digest` the
