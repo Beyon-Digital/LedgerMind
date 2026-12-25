@@ -1,7 +1,7 @@
 //! Payments workspace (replaces the `/app/tools/payments` placeholder) —
 //! the three-role entry: preparers start here, approvers see the requested
-//! queue, releasers see approved intents awaiting release. In-flight and
-//! settled intents show their real lifecycle.
+//! queue, releasers see approved payments waiting to be recorded. Each row says
+//! who is paid; nothing here is known by an id.
 //!
 //! `screen.payment-prepare/approve/release/sent/settled` hang off this page.
 
@@ -11,10 +11,12 @@ import { PageHeader, RowSkeleton, TaskRow } from "@finops/ui";
 import { SectionTitle } from "@finops/ui/primitives";
 
 import { HeaderAction } from "../../app/HeaderAction";
+import { formatDate } from "../../lib/dates";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { Card, ErrorState } from "../common/States";
 import { PaymentApprovalQueue, usePaymentApprovals } from "./ApprovePage";
+import { paidTo, useVendorNames } from "./names";
 import {
   getPaymentIntent,
   intentStage,
@@ -52,11 +54,11 @@ function useApprovedIntents() {
 function stageTarget(stage: ReturnType<typeof intentStage>): string {
   switch (stage) {
     case "approved":
-      return "Ready to release";
+      return "Ready to record";
     case "released":
-      return "In flight / settled";
+      return "Recorded";
     case "parked":
-      return "Release parked";
+      return "Not recorded";
     default:
       return "Decided";
   }
@@ -89,6 +91,7 @@ function rowHref(stage: ReturnType<typeof intentStage>, intentId: string): strin
 export function PaymentsPage(): React.JSX.Element {
   const approved = useApprovedIntents();
   const waiting = usePaymentApprovals();
+  const names = useVendorNames((approved.data ?? []).map(({ intent }) => intent?.party_id));
   // A list with nothing in it gets no heading. When both are empty, one sentence says so.
   const waitingShown = waiting.queue.isLoading || !!waiting.queue.error || waiting.rows.length > 0;
   const pastApprovalShown =
@@ -120,7 +123,7 @@ export function PaymentsPage(): React.JSX.Element {
       {pastApprovalShown ? (
         <Card style={{ marginTop: 12 }}>
           <SectionTitle icon="send" className="mb-3">
-            Approved &amp; released
+            Approved and recorded
           </SectionTitle>
           {approved.isLoading ? <RowSkeleton /> : null}
           {approved.error ? (
@@ -133,12 +136,13 @@ export function PaymentsPage(): React.JSX.Element {
               <div key={approval.approval_id} style={{ marginBottom: 8 }}>
                 <TaskRow
                   icon={stageIcon(stage)}
-                  title={
-                    intent
-                      ? `Pay ${intent.beneficiary_id.slice(0, 8)}…`
-                      : `Payment ${intentId.slice(0, 8)}…`
-                  }
-                  subtitle={`Value ${intent?.value_date ?? "—"} · ${stageTarget(stage)}`}
+                  title={paidTo(names.get(intent?.party_id ?? ""))}
+                  subtitle={[
+                    formatDate(intent?.value_date, { dateStyle: "medium" }),
+                    stageTarget(stage),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                   status={{
                     label: lifecycleLabel(intent?.lifecycle),
                     tone: stage === "released" ? "success" : "accent",

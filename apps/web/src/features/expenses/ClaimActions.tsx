@@ -118,7 +118,7 @@ export function ClaimActions({ claim }: { claim: ClaimRow }) {
 
   return (
     <div className="flex flex-col items-start gap-2 sm:items-end">
-      <div className="flex flex-wrap gap-2">
+      <div className="flex gap-2">
         {claim.lifecycle === "DRAFT" ? (
           <>
             <Button size="compact" onClick={() => void submit()} disabled={busy}>

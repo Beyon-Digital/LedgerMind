@@ -173,10 +173,11 @@
   border-color: var(--lm-accent-default);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--lm-accent-default) 18%, transparent);
 }
-.fu-field input,
 .fu-field:has(textarea) {
   border-radius: var(--lm-radius-multiline, 16px);
 }
+/* The field draws the box: what is typed into has none of its own. */
+.fu-field input,
 .fu-field textarea {
   border: none;
   outline: none;

@@ -1,27 +1,9 @@
-//! Small pieces the firm screens share: where focus returns after a dialog, and
-//! the one-time link with its Copy button.
+//! Small pieces the firm screens share: a member's name, and the one-time link
+//! with its Copy button.
 
 import { useRef, useState } from "react";
 import { Copy } from "@finops/ui/icons";
 import { Button, DialogClose, Field, Input } from "@finops/ui/primitives";
-
-/** Where focus goes when a dialog opened from a control closes. A dialog opened
- * by state has no trigger for Radix to return to, so the page remembers it. */
-export function useOpener(): { remember: () => void; restore: (event: Event) => void } {
-  const opener = useRef<HTMLElement | null>(null);
-  return {
-    remember: () => {
-      opener.current =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    },
-    restore: (event) => {
-      // A control that is gone (a removed row, a closed menu) cannot take it.
-      if (!opener.current?.isConnected) return;
-      event.preventDefault();
-      opener.current.focus();
-    },
-  };
-}
 
 /**
  * A link that is shown once. The address is held by the caller in component

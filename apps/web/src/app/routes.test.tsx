@@ -9,6 +9,11 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
+/** A page's code is fetched and compiled when it is first opened. That takes as
+ * long as the machine takes, so the wait is for the page and not for a second;
+ * a page that never comes still fails. */
+const FETCH = { timeout: 20_000 };
+
 function open(address: string) {
   window.history.replaceState(null, "", address);
   render(
@@ -28,10 +33,14 @@ describe("routes", () => {
     ["/app/purchases/expenses/new", "New expense"],
     ["/app/money/bank/review", "To review"],
     ["/app/tools/contacts", "Contacts"],
-  ])("has a screen at %s", async (address, title) => {
-    open(address);
-    expect(await screen.findByRole("heading", { level: 1, name: title })).toBeVisible();
-  });
+  ])(
+    "has a screen at %s",
+    async (address, title) => {
+      open(address);
+      expect(await screen.findByRole("heading", { level: 1, name: title }, FETCH)).toBeVisible();
+    },
+    30_000,
+  );
 
   it("holds a page's place, without words, while its code is fetched", async () => {
     const placeholder = () => document.querySelector('[data-slot="page-loading"]');
@@ -40,14 +49,14 @@ describe("routes", () => {
     expect(placeholder()).toHaveAttribute("aria-busy", "true");
     expect(placeholder()).toHaveTextContent("");
     expect(placeholder()?.querySelector('[data-slot="skeleton"]')).not.toBeNull();
-    expect(await screen.findByRole("heading", { level: 1 })).toBeVisible();
+    expect(await screen.findByRole("heading", { level: 1 }, FETCH)).toBeVisible();
     expect(placeholder()).toBeNull();
 
     cleanup();
     open("/app/tools/assets");
     expect(placeholder()).toBeNull();
     expect(screen.getByRole("heading", { level: 1 })).toBeVisible();
-  });
+  }, 30_000);
 
   it.each(["/app/home", "/app/nowhere"])("shows %s at once, with nothing to fetch", (address) => {
     open(address);

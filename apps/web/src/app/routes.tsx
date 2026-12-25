@@ -3,10 +3,6 @@ import { Skeleton } from "@finops/ui/primitives";
 
 import { NotFoundPage } from "../features/common/NotFoundPage";
 import { HomePage } from "../features/home/HomePage";
-// These two still open with the app: `money-out/BillNewRoute.test.tsx` reads
-// them in the same tick it renders. Fetch them like the rest once it waits.
-import { BillNewPage } from "../features/money-out/BillNewPage";
-import { BillReviewPage } from "../features/money-out/BillReviewPage";
 import { useActiveTenant } from "../lib/ui-hooks";
 import { replace } from "../lib/router";
 import { lazyPage } from "./lazy-page";
@@ -131,6 +127,12 @@ const ReceiptRecordedPage = lazyPage(() =>
 );
 const BillApprovedPage = lazyPage(() =>
   import("../features/money-out/BillApprovedPage").then((m) => m.BillApprovedPage),
+);
+const BillNewPage = lazyPage(() =>
+  import("../features/money-out/BillNewPage").then((m) => m.BillNewPage),
+);
+const BillReviewPage = lazyPage(() =>
+  import("../features/money-out/BillReviewPage").then((m) => m.BillReviewPage),
 );
 const BillsPage = lazyPage(() =>
   import("../features/money-out/BillsPage").then((m) => m.BillsPage),

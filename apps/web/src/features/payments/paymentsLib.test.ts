@@ -5,12 +5,13 @@ import {
   extractUuid,
   intentStage,
   isPaymentApproval,
+  lifecycleLabel,
   parseTargets,
   preparePayload,
 } from "./paymentsLib";
 
 describe("payments.prepare payload", () => {
-  it("keeps spec fields flat and the connector UPPER_SNAKE", () => {
+  it("keeps spec fields flat, and names the one way that can complete", () => {
     const payload = preparePayload({
       party_id: "p1",
       book_id: "b1",
@@ -18,7 +19,6 @@ describe("payments.prepare payload", () => {
       beneficiary_id: "ben",
       funding_account_id: "fa",
       value_date: "2026-10-06",
-      connector: "SANDBOX",
     });
     expect(payload.connector).toBe("SANDBOX");
     expect(payload.targets).toEqual([{ open_item_id: "o1", amount: "10.0000" }]);
@@ -51,6 +51,16 @@ describe("intentStage", () => {
     expect(intentStage(undefined)).toBe("closed");
   });
 
+  it("is said without the server's own words, and never claims money was sent", () => {
+    const words = ["PREPARED", "APPROVED", "RELEASED_SANDBOX", "RELEASE_DISABLED", "SOMETHING_NEW"];
+    expect(words.map(lifecycleLabel)).toEqual([
+      "Awaiting approval",
+      "Approved",
+      "Recorded",
+      "Not recorded",
+      "Unknown",
+    ]);
+  });
 });
 
 describe("parseTargets", () => {

@@ -1,8 +1,9 @@
-//! screen.payment-release (decision, role=releaser) — "Payment release".
+//! screen.payment-release (decision, role=releaser) — "Record payment".
 //!
-//! Claims the approved external effect via `payments.release {intent_id,
-//! book_id, accounting_date}`. LIVE connectors park RELEASE_DISABLED — that
-//! state renders honestly here. A lost/unknown command response routes to
+//! `payments.release {intent_id, book_id, accounting_date}` posts the approved
+//! payment and settles its bills. No bank connection exists yet, so nothing is
+//! sent, and the screen says so before the button is pressed. A payment that
+//! was prepared for one parks as RELEASE_DISABLED and is shown as not recorded. A lost/unknown command response routes to
 //! screen.unknown via routeCommandError (NEVER re-submits a fresh payment);
 //! after a successful release we still read `settlements/get_intent` and
 //! `integrations/get_dispatch_by_intent` for the DEFINITIVE status before
@@ -21,15 +22,18 @@ import {
   TextField,
 } from "@finops/ui";
 
+import { formatDate } from "../../lib/dates";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { Card, ErrorState } from "../common/States";
 import { DecisionKv, DecisionScaffold } from "../common/DecisionScaffold";
+import { paidTo, useBankAccountWords, useBillNumbers, useVendorNames } from "./names";
 import {
   commandErrorText,
   getPaymentIntent,
   intentStage,
   lifecycleLabel,
+  parseTargets,
   releasePayload,
   runV2Command,
 } from "./paymentsLib";
@@ -43,7 +47,7 @@ export function ReleasePaymentPage(): React.JSX.Element {
   const intentId = params().get("intent");
   const [accountingDate, setAccountingDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [disabledWorkItem, setDisabledWorkItem] = useState<string | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
 
   const intentQ = useQuery({
     queryKey: workspaceKeys.paymentIntent(intentId ?? ""),
@@ -64,26 +68,26 @@ export function ReleasePaymentPage(): React.JSX.Element {
       await qc.invalidateQueries({ queryKey: workspaceKeys.books() });
       const lifecycle = typeof out.result.lifecycle === "string" ? out.result.lifecycle : null;
       if (lifecycle === "RELEASE_DISABLED") {
-        // Honest parked state — the server created a payables-queue work item.
-        setDisabledWorkItem(
-          typeof out.result.work_item_id === "string" ? out.result.work_item_id : "created",
-        );
+        setUnavailable(true);
         return;
       }
-      // Released: the sent surface polls intent+dispatch for a definitive
-      // provider state before claiming anything.
       navigate(`/app/money/payments/sent?intent=${intentId}`);
     },
     onError: (e) => setSubmitError(commandErrorText(e)),
   });
 
   const intent = intentQ.data;
+  const vendor = useVendorNames([intent?.party_id]).get(intent?.party_id ?? "");
+  const account = useBankAccountWords(intent?.party_id, intent?.beneficiary_id);
+  const items = parseTargets(intent?.targets).map((target) => target.open_item_id);
+  const billNumbers = useBillNumbers(items, intent?.book_id);
+  const numbers = items.flatMap((id) => billNumbers.get(id) ?? []);
   const stage = intentStage(intent?.lifecycle);
 
   if (!intentId) {
     return (
       <div className="lm-page">
-        <PageHeader title="Payment release" />
+        <PageHeader title="Record payment" />
         <Card>
           <EmptyState
             icon="payments"
@@ -102,7 +106,7 @@ export function ReleasePaymentPage(): React.JSX.Element {
   if (intentQ.error) {
     return (
       <div className="lm-page">
-        <PageHeader title="Payment release" />
+        <PageHeader title="Record payment" />
         <ErrorState error={intentQ.error} onRetry={() => intentQ.refetch()} />
       </div>
     );
@@ -110,7 +114,7 @@ export function ReleasePaymentPage(): React.JSX.Element {
   if (intentQ.isLoading || !intent) {
     return (
       <div className="lm-page">
-        <PageHeader title="Payment release" />
+        <PageHeader title="Record payment" />
         <Card>
           <RowSkeleton />
         </Card>
@@ -119,44 +123,54 @@ export function ReleasePaymentPage(): React.JSX.Element {
   }
 
   const releasable = stage === "approved";
-  const sandbox = intent.connector === "SANDBOX";
 
   return (
     <div className="lm-page">
-      <PageHeader title="Payment release" />
+      <PageHeader title="Record payment" />
       <DecisionScaffold
-        title={sandbox ? "Release via sandbox connector" : "Release to the provider"}
-        body={releasable ? "This moves money and cannot be undone." : undefined}
+        title={paidTo(vendor)}
+        body={
+          releasable
+            ? "Records the payment and settles its bills. No money is sent: pay it from your bank."
+            : undefined
+        }
         amount={intent.total}
         currency={intent.currency}
         status={lifecycleLabel(intent.lifecycle)}
         statusTone={releasable ? "accent" : stage === "released" ? "success" : "neutral"}
         notice={
           submitError
-            ? { tone: "danger", title: "Release not recorded", body: submitError }
-            : disabledWorkItem
+            ? { tone: "danger", title: "Not recorded", body: submitError }
+            : unavailable
               ? {
                   tone: "warning",
-                  title: "Live release disabled",
-                  body: `Not sent · see the audit log (${disabledWorkItem.slice(0, 8)}…)`,
+                  title: "Not recorded",
+                  body: "This payment was set up for a bank connection that is not available. Prepare it again.",
                 }
               : null
         }
         actions={[
           {
-            label: "Release payment",
+            label: "Record payment",
             onPress: () => release.mutate(),
             variant: "primary",
-            disabled: !releasable || release.isPending || !!disabledWorkItem,
+            disabled: !releasable || release.isPending || unavailable,
             loading: release.isPending,
           },
         ]}
       >
         <div style={{ display: "flex", gap: 24, flexWrap: "wrap", marginTop: 14 }}>
-          <DecisionKv label="Approved via" value={`approval ${intent.approval_id?.slice(0, 8)}…`} />
-          <DecisionKv label="Value date" value={intent.value_date} />
-          <DecisionKv label="Connector" value={intent.connector} />
-          <DecisionKv label="Digest" value={`${intent.intent_digest.slice(0, 12)}…`} />
+          {account ? <DecisionKv label="Bank account" value={account} /> : null}
+          <DecisionKv
+            label="Date"
+            value={formatDate(intent.value_date, { dateStyle: "medium" }) ?? "—"}
+          />
+          {numbers.length > 0 ? (
+            <DecisionKv
+              label={numbers.length === 1 ? "Bill" : "Bills"}
+              value={numbers.join(", ")}
+            />
+          ) : null}
         </div>
         {releasable ? (
           <FormField label="Accounting date" required style={{ marginTop: 14, maxWidth: 240 }}>
@@ -173,20 +187,20 @@ export function ReleasePaymentPage(): React.JSX.Element {
           <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 14 }}>
             <Spinner />
             <Text variant="small" color="secondary">
-              Releasing…
+              Recording…
             </Text>
           </div>
         ) : null}
-        {stage === "released" && !disabledWorkItem ? (
+        {stage === "released" && !unavailable ? (
           <EmptyState
             icon="check"
-            title="Already released"
+            title="Already recorded"
             action={
               <Button
                 size="sm"
                 onClick={() => navigate(`/app/money/payments/sent?intent=${intentId}`)}
               >
-                Track status
+                View payment
               </Button>
             }
           />

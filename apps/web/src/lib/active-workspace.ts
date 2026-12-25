@@ -8,6 +8,7 @@
  * (which defaults to the first mapping) and is then re-persisted.
  */
 
+import { forgetListViews } from "./list-views";
 import { forgetWorkspaceOrder } from "./workspace-order";
 
 export interface WorkspaceRef {
@@ -175,6 +176,7 @@ export function clearWorkspace(): void {
     /* ignore */
   }
   forgetWorkspaceOrder();
+  forgetListViews();
   bump(true, /* sessionEnded */ true);
 }
 

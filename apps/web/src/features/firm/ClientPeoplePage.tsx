@@ -44,11 +44,12 @@ import {
 
 import { HeaderAction } from "../../app/HeaderAction";
 import { useViewport } from "../../app/viewport";
+import { useOpener } from "../../lib/opener";
 import { workspaceKeys } from "../../lib/query";
 import { navigate, replace } from "../../lib/router";
 import { roleLabel } from "../settings/team-roles";
 import { firmErrorMessage, firmKeys, useFirmContext } from "./api";
-import { memberName, useOpener } from "./parts";
+import { memberName } from "./parts";
 
 const PAGE = "mx-auto flex w-full max-w-app flex-col gap-4";
 const CLIENTS = "/app/firm";

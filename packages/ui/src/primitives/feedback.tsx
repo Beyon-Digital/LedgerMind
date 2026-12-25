@@ -21,7 +21,7 @@ export function Badge({
     <span
       data-slot="badge"
       className={cn(
-        "inline-flex items-center rounded-full border px-2 text-xs font-medium",
+        "inline-flex items-center rounded-full border px-2 text-xs font-medium whitespace-nowrap",
         tones[tone],
         className,
       )}

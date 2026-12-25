@@ -152,6 +152,70 @@ describe("To review", () => {
   });
 });
 
+describe("many lines at once", () => {
+  const all = [
+    line({ suggestion: { match_id: "m1", session_id: "s1", label: "Bill B-7" } }),
+    line({ bank_line_id: "l2", description: "Card fee" }),
+    line({ bank_line_id: "l3", description: "Stamp duty" }),
+  ];
+  const selectAll = (user: ReturnType<typeof userEvent.setup>) =>
+    screen
+      .findByRole("checkbox", { name: "Select all lines to review" })
+      .then((box) => user.click(box));
+
+  it("matches the suggested ones and categorizes the rest to one account, a command each", async () => {
+    const server = world(all, (call) => {
+      if (call.name === "reconciliation/fetch_match")
+        return data({ match_id: "m1", state: "CONFIRMED", row_version: 5 });
+      if (call.name === "recon.match.commit") return done();
+      if (call.name === "banking.line.categorize")
+        return call.body!.payload!.bank_line_id === "l3"
+          ? receipt("DENIED", { error_code: "PERIOD_CLOSED", error_reason: "period_closed" })
+          : done();
+      return undefined;
+    });
+    const user = userEvent.setup();
+    mount(<ReviewQueuePage />);
+    await selectAll(user);
+    await user.click(screen.getByRole("button", { name: "Match 1" }));
+    await user.click(
+      within(screen.getByRole("dialog", { name: "Match 1 line?" })).getByRole("button", {
+        name: "Match",
+      }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(server.commands().map((c) => c.name)).toEqual(["recon.match.commit"]);
+
+    await user.click(screen.getByRole("button", { name: "Categorize 2" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Categorize 2 lines?" }));
+    await user.click(dialog.getByRole("button", { name: "Categorize" }));
+    expect(dialog.getByRole("alert")).toHaveTextContent("Choose an account.");
+    expect(server.commands("banking.line.categorize")).toHaveLength(0);
+    await user.click(dialog.getByRole("combobox", { name: /Account/ }));
+    await user.click(await screen.findByRole("option", { name: /Rent/ }));
+    await user.click(dialog.getByRole("button", { name: "Categorize" }));
+    const after = await screen.findByRole("dialog", { name: "1 line posted, 1 not" });
+    expect(within(after).getByRole("listitem")).toHaveTextContent(
+      "Stamp duty Nov 20That period is closed.",
+    );
+    expect(server.commands("banking.line.categorize").map((c) => c.body!.payload)).toEqual([
+      { bank_line_id: "l2", book_id: "book-1", account_id: "acc-1", memo: "Card fee" },
+      { bank_line_id: "l3", book_id: "book-1", account_id: "acc-1", memo: "Stamp duty" },
+    ]);
+  });
+
+  it("offers Set aside and Exclude only when a chosen line is in an open reconciliation", async () => {
+    world([line({ open_session_id: "s1" }), line({ bank_line_id: "l2", description: "Loose" })]);
+    const user = userEvent.setup();
+    mount(<ReviewQueuePage />);
+    await user.click(await screen.findByRole("checkbox", { name: /^Select Loose/ }));
+    expect(screen.queryByRole("button", { name: /^Exclude/ })).toBeNull();
+    await user.click(screen.getByRole("checkbox", { name: /^Select Office rent/ }));
+    expect(screen.getByRole("button", { name: "Set aside 1" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Exclude 1" })).toBeVisible();
+  });
+});
+
 describe("a payment already in the books", () => {
   const recorded = line({
     recorded_entry: {

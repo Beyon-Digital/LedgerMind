@@ -41,6 +41,7 @@ import {
 } from "../lib/active-workspace";
 import { useCopilotConversations } from "../lib/copilot-hooks";
 import { useInboxCount } from "../lib/inbox-hooks";
+import { useOpener } from "../lib/opener";
 import { stale, workspaceKeys } from "../lib/query";
 import { goBack, navigate, usePathname, useSearch, Link } from "../lib/router";
 import { desktop } from "../lib/desktop";
@@ -62,6 +63,8 @@ import {
 import { parentScreen, showsBack } from "./back";
 import { WorkspacePicker } from "../features/workspace/WorkspacePicker";
 import { BackStepContext, type BackStep } from "./back-step";
+import { shortcutGroups, useShortcuts, useShortcutsOn } from "./shortcuts";
+import { ShortcutsHelp } from "./ShortcutsHelp";
 import { SuggestedActions } from "./SuggestedActions";
 import { contextSearch } from "./copilot-record";
 import { CopilotDock } from "./CopilotDock";
@@ -77,21 +80,6 @@ import { WorkspaceCard } from "./WorkspaceCard";
 import { useDocumentTitle } from "./useDocumentTitle";
 import { useSections } from "./useSections";
 import { useViewport } from "./viewport";
-
-/** Where focus goes when an overlay that was opened from a control closes. */
-function useOpener(): { remember: () => void; restore: (event: Event) => void } {
-  const opener = useRef<HTMLElement | null>(null);
-  return {
-    remember: () => {
-      opener.current =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    },
-    restore: (event) => {
-      event.preventDefault();
-      opener.current?.focus();
-    },
-  };
-}
 
 /** The shell, with the record a person has open held above the page and the docked
  * panel, so the composer's chip outlives the panel opening and closing. */
@@ -132,6 +120,9 @@ function DesktopWorkspaces({ onChoose }: { onChoose: () => void }): React.JSX.El
     </>
   );
 }
+
+/** What finds the shortcuts in search. */
+const SHORTCUT_WORDS = "keyboard shortcuts keys help";
 
 /** The Copilot shortcut as this computer writes it. */
 function shortcutHint(): string {
@@ -349,11 +340,30 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
         .slice(0, 6)
     : [];
 
+  // From three letters: one or two would bring it up for almost anything.
+  const findsShortcuts = needle.length > 2 && SHORTCUT_WORDS.includes(needle);
+
   const switchWorkspace = () => {
     workspaceOpener.remember();
     setNavigationOpen(false);
     setWorkspaceOpen(true);
   };
+
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const shortcutsOpener = useOpener();
+  const openShortcuts = () => {
+    shortcutsOpener.remember();
+    setShortcutsOpen(true);
+  };
+  const shortcuts = shortcutGroups({
+    sections,
+    go: navigate,
+    search: openSearch,
+    switchWorkspace,
+    help: openShortcuts,
+  });
+  const [shortcutsOn] = useShortcutsOn();
+  useShortcuts(shortcuts, shortcutsOn);
 
   return (
     <div className={`lm-shell${isChat ? " lm-shell--chat" : ""}`}>
@@ -603,6 +613,15 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
           <DesktopWorkspaces onChoose={() => setWorkspaceOpen(false)} />
         </DialogContent>
       </Dialog>
+      <Dialog open={shortcutsOpen} onOpenChange={setShortcutsOpen}>
+        <DialogContent
+          title="Keyboard shortcuts"
+          size="lg"
+          onCloseAutoFocus={shortcutsOpener.restore}
+        >
+          <ShortcutsHelp groups={shortcuts} />
+        </DialogContent>
+      </Dialog>
       <Dialog open={searchOpen} onOpenChange={setSearchOpen}>
         <DialogContent
           title="Search LedgerMind"
@@ -634,6 +653,17 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
                 onClick={() => choosePage(entry.href)}
               />
             ))}
+            {/* Also the way back to them once they are turned off. */}
+            {findsShortcuts ? (
+              <ActionRow
+                label="Keyboard shortcuts"
+                icon="tools"
+                onClick={() => {
+                  setSearchOpen(false);
+                  setShortcutsOpen(true);
+                }}
+              />
+            ) : null}
             {chatResults.length ? (
               <Text variant="caption" color="tertiary">
                 Recent chats
@@ -650,7 +680,7 @@ function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.E
             <RecordResults
               key={tenant}
               query={searchText}
-              nothingElse={pageResults.length === 0 && chatResults.length === 0}
+              nothingElse={pageResults.length === 0 && chatResults.length === 0 && !findsShortcuts}
               onChoose={choosePage}
             />
             {needle ? (

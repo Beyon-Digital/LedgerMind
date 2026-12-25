@@ -47,7 +47,7 @@ function world(discard?: Response) {
   });
 }
 
-it("shows a draft with customer, reference, date and total, reopening the draft", async () => {
+it("shows a draft with customer, reference and total, reopening the draft", async () => {
   world();
   mount(<IncomingPage />);
   const link = await screen.findByRole("link", { name: /Harbour Cafe/ });
@@ -55,10 +55,10 @@ it("shows a draft with customer, reference, date and total, reopening the draft"
     "href",
     "/app/money/invoices/11111111-1111-4111-8111-111111111111/edit",
   );
-  expect(link).toHaveTextContent("DRAFT-0007");
-  expect(link).toHaveTextContent("Nov 2");
-  expect(link).toHaveTextContent("$1,250.50");
-  expect(link).toHaveTextContent("Draft");
+  const row = link.closest("tr");
+  expect(row).toHaveTextContent("DRAFT-0007");
+  expect(row).toHaveTextContent("$1,250.50");
+  expect(row).toHaveTextContent("Draft");
 });
 
 it("discards a draft only after confirmation, sending the row version", async () => {

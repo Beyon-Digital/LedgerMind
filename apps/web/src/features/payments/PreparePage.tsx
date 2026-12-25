@@ -1,7 +1,7 @@
 //! screen.payment-prepare (decision, role=preparer) — "Prepare a payment".
 //!
-//! Creates a payments intent via `payments.prepare` (flat payload, UPPER_SNAKE
-//! connector, `x-book-id` scope). The intent carries a bound approval — a
+//! Creates a payments intent via `payments.prepare` (flat payload, `x-book-id`
+//! scope). The intent carries a bound approval — a
 //! DIFFERENT principal approves it later (`requester_neq_approver` SoD is
 //! enforced server-side); this screen only prepares, it never approves.
 //!
@@ -27,6 +27,7 @@ import {
 import type { JsonRecord } from "@finops/api-client";
 import { Disclosure, SectionTitle } from "@finops/ui/primitives";
 
+import { formatDate } from "../../lib/dates";
 import { navigate } from "../../lib/router";
 import { displayMoney, usePrimaryBook } from "../../lib/finance";
 import { stale, workspaceKeys } from "../../lib/query";
@@ -81,7 +82,6 @@ export function PreparePaymentPage(): React.JSX.Element {
   });
   const [chosenFundingAccountId, setFundingAccountId] = useState("");
   const [valueDate, setValueDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [connector, setConnector] = useState<"SANDBOX" | "LIVE">("SANDBOX");
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   // Deep-link `?open_item=<id>` without `?party=` needs the unfiltered open
@@ -149,7 +149,6 @@ export function PreparePaymentPage(): React.JSX.Element {
         beneficiary_id: beneficiaryId!,
         funding_account_id: fundingAccountId,
         value_date: valueDate,
-        connector,
       });
       return runV2Command("payments.prepare", payload, {
         bookId,
@@ -260,7 +259,7 @@ export function PreparePaymentPage(): React.JSX.Element {
                     {item.document_number}
                   </Text>
                   <Text variant="small" color="tertiary" style={{ display: "block" }}>
-                    Due {item.due_date} · open{" "}
+                    Due {formatDate(item.due_date, { dateStyle: "medium" })} · open{" "}
                     <MoneyText amount={item.open_amount} currency={item.currency} variant="small" />
                     {item.hold_state.toUpperCase() === "ON_HOLD" ? " · on hold" : ""}
                     {!item.beneficiary_id ? " · no bank account" : ""}
@@ -357,17 +356,6 @@ export function PreparePaymentPage(): React.JSX.Element {
                 onChange={(e) => setValueDate(e.target.value)}
                 aria-label="Value date"
               />
-            </FormField>
-            <FormField label="Connector">
-              <Select
-                size="lg"
-                value={connector}
-                onChange={(e) => setConnector(e.target.value as "SANDBOX" | "LIVE")}
-                aria-label="Connector"
-              >
-                <option value="SANDBOX">Sandbox</option>
-                <option value="LIVE">Live</option>
-              </Select>
             </FormField>
           </div>
         </Disclosure>

@@ -3,7 +3,7 @@
 //! matched after a one-line confirmation; any other is categorized. Setting aside and excluding belong to a reconciliation, so
 //! they are offered only for a line in an open one.
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, MoreHorizontal } from "@finops/ui/icons";
 import { ApiError, commandIdempotencyKey, formatAmount, type JsonRecord } from "@finops/api-client";
@@ -20,13 +20,17 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
   EmptyState,
+  EntityPicker,
   Field,
   IconChip,
   InlineError,
   Input,
+  PaginationLoadMore,
   Skeleton,
+  type PickerItem,
 } from "@finops/ui/primitives";
 
+import { usePrimaryBook } from "../../lib/finance";
 import {
   invalidateLedgerWrites,
   invalidateMoneyInWrites,
@@ -35,9 +39,23 @@ import {
 } from "../../lib/query";
 import { currentPath, Link, replace, useSearch } from "../../lib/router";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
+import {
+  BulkBar,
+  exportRows,
+  ListTable,
+  ListTools,
+  moneyOrder,
+  SortReach,
+  useListSelection,
+  useListView,
+  useSortedRows,
+  type BulkAction,
+  type BulkContext,
+  type ListColumn,
+} from "../common/list";
 import { accountSummaries, listKeys, reviewQueue, type ReviewLine } from "../lists/api";
-import { command, failureMessage, resultOf, succeeded } from "../suite/api";
-import { fetchMatch, matchCommitPayload, matchConfirmPayload } from "./bankingLib";
+import { command, failureMessage, resultOf, searchAccounts, succeeded } from "../suite/api";
+import { fetchMatch, fetchSession, matchCommitPayload, matchConfirmPayload } from "./bankingLib";
 import { CategorizeDialog, useLineBook } from "./CategorizeDialog";
 import { EntryRefused } from "./entryWords";
 
@@ -50,12 +68,19 @@ type Pending =
   | { kind: "aside"; line: ReviewLine }
   | { kind: "exclude"; line: ReviewLine };
 
+const directionWords = (line: ReviewLine) => (line.direction === "IN" ? "Money in" : "Money out");
 const lineName = (line: ReviewLine) =>
   line.payee ?? line.description ?? line.reference ?? "Bank line";
 
-/** Runs one command, keyed by its content so a retry replays it. */
-async function send(operation: string, payload: JsonRecord, bookId?: string | null) {
-  const key = commandIdempotencyKey(operation, payload);
+/** Runs one command, keyed by its content so a retry replays it. A list of
+ * lines names its attempt as well, so a line that was refused is judged again. */
+async function send(
+  operation: string,
+  payload: JsonRecord,
+  bookId?: string | null,
+  attempt?: string,
+) {
+  const key = commandIdempotencyKey(operation, attempt ? { payload, attempt } : payload);
   let result;
   try {
     result = await command(operation, payload, key, {}, bookId);
@@ -73,18 +98,32 @@ async function send(operation: string, payload: JsonRecord, bookId?: string | nu
 }
 
 /** Confirm then commit the suggested match, from whichever step it has reached. */
-async function matchLine(matchId: string): Promise<void> {
+async function matchLine(matchId: string, attempt?: string): Promise<void> {
   const match = await fetchMatch(matchId);
   if (!match) throw new Error("That suggestion is gone. Reload and try again.");
   if (match.state === "COMMITTED") return;
   let version: number | null = match.row_version;
   if (match.state === "PROPOSED") {
-    const confirmed = await send("recon.match.confirm", matchConfirmPayload(matchId, version));
+    const confirmed = await send(
+      "recon.match.confirm",
+      matchConfirmPayload(matchId, version),
+      null,
+      attempt,
+    );
     const next = resultOf(confirmed).row_version;
     version = typeof next === "number" ? next : null;
   }
-  await send("recon.match.commit", matchCommitPayload(matchId, version));
+  await send("recon.match.commit", matchCommitPayload(matchId, version), null, attempt);
 }
+
+/** Points the line at the entry already in the books: nothing is posted. */
+const matchEntry = (line: ReviewLine, journalId: string, bookId: string, attempt?: string) =>
+  send(
+    "banking.line.categorize",
+    { bank_line_id: line.bank_line_id, book_id: bookId, match_journal_id: journalId },
+    bookId,
+    attempt,
+  );
 
 function ConfirmDialog({
   pending,
@@ -124,16 +163,7 @@ function ConfirmDialog({
   const run = useMutation({
     mutationFn: async () => {
       if (recorded) {
-        // Points the line at the entry already there: nothing is posted.
-        await send(
-          "banking.line.categorize",
-          {
-            bank_line_id: line.bank_line_id,
-            book_id: bookId!,
-            match_journal_id: recorded.journal_id,
-          },
-          bookId,
-        );
+        await matchEntry(line, recorded.journal_id, bookId!);
         return;
       }
       if (kind === "match") {
@@ -194,94 +224,251 @@ function ConfirmDialog({
   );
 }
 
-function Line({
+function LineActions({
   line,
   onAct,
 }: {
   line: ReviewLine;
   onAct: (pending: Pending) => void;
 }): React.JSX.Element {
-  const incoming = line.direction === "IN";
   const name = lineName(line);
   return (
-    <li className="flex flex-col gap-2 rounded-card border border-border bg-surface p-3 md:flex-row md:items-center md:gap-4">
-      <div className="flex min-w-0 flex-1 items-center gap-3">
-        <IconChip icon={incoming ? "money-in" : "money-out"} />
-        <div className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-base font-medium text-text">{name}</span>
-          <span className="truncate text-xs text-text-3">
-            {`${shortDate(line.booking_date)} · ${line.bank_account_name}`}
-          </span>
-          {line.recorded_entry ? (
-            <span className="truncate text-sm text-text-2">
-              {`${line.recorded_entry.label} · ${shortDate(line.recorded_entry.accounting_date)}`}
-            </span>
-          ) : line.suggestion ? (
-            <span className="truncate text-sm text-text-2">{line.suggestion.label}</span>
-          ) : null}
-        </div>
-        <div className="flex shrink-0 flex-col items-end">
-          <span className="text-base font-semibold whitespace-nowrap tabular-nums text-text">
-            {formatAmount(line.amount, line.currency)}
-          </span>
-          <span className="text-xs text-text-3">{incoming ? "Money in" : "Money out"}</span>
-        </div>
-      </div>
-      <div className="flex shrink-0 items-center justify-end gap-2">
-        {line.recorded_entry ? (
-          <Button
-            variant="ghost"
-            size="compact"
-            aria-label={`Not the same payment: ${name}`}
-            onClick={() => onAct({ kind: "separate", line })}
-          >
-            Not the same payment
-          </Button>
-        ) : null}
-        {line.recorded_entry || line.suggestion ? (
-          <Button
-            size="compact"
-            aria-label={`Match ${name}`}
-            onClick={() => onAct({ kind: "match", line })}
-          >
-            <Check aria-hidden="true" />
-            Match
-          </Button>
-        ) : (
-          <Button
-            size="compact"
-            aria-label={`Categorize ${name}`}
-            onClick={() => onAct({ kind: "categorize", line })}
-          >
-            Categorize
-          </Button>
-        )}
-        {line.open_session_id ? (
-          <DropdownMenu modal={false}>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" aria-label={`More for ${name}`}>
-                <MoreHorizontal aria-hidden="true" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {line.suggestion && !line.recorded_entry ? (
-                <DropdownMenuItem onSelect={() => onAct({ kind: "categorize", line })}>
-                  Categorize
-                </DropdownMenuItem>
-              ) : null}
-              <DropdownMenuItem onSelect={() => onAct({ kind: "aside", line })}>
-                Set aside
+    <div className="flex flex-wrap items-center justify-end gap-2">
+      {line.recorded_entry ? (
+        <Button
+          variant="ghost"
+          size="compact"
+          aria-label={`Not the same payment: ${name}`}
+          className="whitespace-normal md:whitespace-nowrap"
+          onClick={() => onAct({ kind: "separate", line })}
+        >
+          Not the same payment
+        </Button>
+      ) : null}
+      {line.recorded_entry || line.suggestion ? (
+        <Button
+          size="compact"
+          aria-label={`Match ${name}`}
+          onClick={() => onAct({ kind: "match", line })}
+        >
+          <Check aria-hidden="true" />
+          Match
+        </Button>
+      ) : (
+        <Button
+          size="compact"
+          aria-label={`Categorize ${name}`}
+          onClick={() => onAct({ kind: "categorize", line })}
+        >
+          Categorize
+        </Button>
+      )}
+      {line.open_session_id ? (
+        <DropdownMenu modal={false}>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="icon" aria-label={`More for ${name}`}>
+              <MoreHorizontal aria-hidden="true" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {line.suggestion && !line.recorded_entry ? (
+              <DropdownMenuItem onSelect={() => onAct({ kind: "categorize", line })}>
+                Categorize
               </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => onAct({ kind: "exclude", line })}>
-                Exclude
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ) : null}
-      </div>
-    </li>
+            ) : null}
+            <DropdownMenuItem onSelect={() => onAct({ kind: "aside", line })}>
+              Set aside
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => onAct({ kind: "exclude", line })}>
+              Exclude
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : null}
+    </div>
   );
 }
+
+const suggestionOf = (line: ReviewLine): string | null =>
+  line.recorded_entry?.label ?? line.suggestion?.label ?? null;
+const canMatch = (line: ReviewLine) => line.recorded_entry != null || line.suggestion != null;
+
+function lineColumns(onAct: (pending: Pending) => void): ListColumn<ReviewLine>[] {
+  return [
+    {
+      id: "line",
+      label: "Line",
+      lead: true,
+      sortBy: lineName,
+      csv: [
+        { label: "Payee", value: (line) => line.payee },
+        { label: "Description", value: (line) => line.description },
+        { label: "Reference", value: (line) => line.reference },
+      ],
+      cell: (line) => (
+        <span className="flex min-w-0 items-center gap-3">
+          <IconChip
+            icon={line.direction === "IN" ? "money-in" : "money-out"}
+            size="sm"
+            className="hidden md:inline-flex"
+          />
+          <span className="min-w-0 text-base font-medium">{lineName(line)}</span>
+        </span>
+      ),
+    },
+    {
+      id: "date",
+      label: "Date",
+      sortBy: (line) => line.booking_date,
+      csv: [{ label: "Date", value: (line) => line.booking_date }],
+      cell: (line) => <span className="whitespace-nowrap">{shortDate(line.booking_date)}</span>,
+    },
+    {
+      id: "account",
+      label: "Bank account",
+      sortBy: (line) => line.bank_account_name,
+      csv: [{ label: "Bank account", value: (line) => line.bank_account_name }],
+      cell: (line) => line.bank_account_name,
+    },
+    {
+      id: "suggestion",
+      label: "Suggestion",
+      sortBy: suggestionOf,
+      csv: [{ label: "Suggestion", value: suggestionOf }],
+      cell: (line, place) =>
+        line.recorded_entry
+          ? `${line.recorded_entry.label} · ${shortDate(line.recorded_entry.accounting_date)}`
+          : (line.suggestion?.label ?? (place === "under" ? null : "—")),
+    },
+    {
+      id: "amount",
+      label: "Amount",
+      numeric: true,
+      phone: "end",
+      sortBy: (line) => moneyOrder(line.amount, line.currency),
+      csv: [
+        { label: "Amount", value: (line) => line.amount },
+        { label: "Currency", value: (line) => line.currency },
+        { label: "Direction", value: directionWords },
+      ],
+      cell: (line) => (
+        <>
+          <span className="block font-medium">{formatAmount(line.amount, line.currency)}</span>
+          <span className="block text-xs text-text-3">{directionWords(line)}</span>
+        </>
+      ),
+    },
+    {
+      id: "actions",
+      label: "Actions",
+      controls: true,
+      cell: (line) => <LineActions line={line} onAct={onAct} />,
+    },
+  ];
+}
+
+/** What can be done with many lines at once. Each line is its own command, in
+ * the books of its open reconciliation or else the primary ones. */
+function useLineActions(): BulkAction<ReviewLine>[] {
+  const book = usePrimaryBook();
+  const [account, setAccount] = useState<PickerItem | null>(null);
+  const bookOf = async (line: ReviewLine): Promise<string> => {
+    const id = line.open_session_id
+      ? (await fetchSession(line.open_session_id))?.book_id
+      : book.data;
+    if (!id) throw new Error("The books for this line could not be read.");
+    return id;
+  };
+  const resolve = (operation: string) => (line: ReviewLine, context: BulkContext) =>
+    send(
+      operation,
+      {
+        session_id: line.open_session_id!,
+        bank_line_id: line.bank_line_id,
+        reason: context.reason || null,
+      },
+      null,
+      context.attempt,
+    );
+  return [
+    {
+      id: "match",
+      label: "Match",
+      done: "matched",
+      consequence: "Each to its own suggestion.",
+      applies: canMatch,
+      run: async (line, { attempt }) => {
+        if (line.recorded_entry) {
+          await matchEntry(line, line.recorded_entry.journal_id, await bookOf(line), attempt);
+        } else await matchLine(line.suggestion!.match_id, attempt);
+      },
+    },
+    {
+      id: "categorize",
+      label: "Categorize",
+      done: "posted",
+      applies: (line) => !canMatch(line),
+      missing: account ? null : "Choose an account.",
+      fields: (
+        <Field label="Account" required>
+          {(control) => (
+            <EntityPicker<PickerItem>
+              {...control}
+              value={account}
+              onChange={setAccount}
+              search={async (q, signal) => {
+                const found = await searchAccounts(
+                  { q: q || undefined, limit: 25 },
+                  { signal },
+                  book.data,
+                );
+                return found.items
+                  .filter((a) => a.is_active)
+                  .map((a) => ({ id: a.id, label: a.account_name, detail: a.account_number }));
+              }}
+              placeholder="Choose an account"
+              searchPlaceholder="Search accounts"
+              emptyText="No accounts found"
+            />
+          )}
+        </Field>
+      ),
+      run: async (line, { attempt }) => {
+        const bookId = await bookOf(line);
+        await send(
+          "banking.line.categorize",
+          {
+            bank_line_id: line.bank_line_id,
+            book_id: bookId,
+            account_id: account!.id,
+            memo: lineName(line).slice(0, 255),
+          },
+          bookId,
+          attempt,
+        );
+      },
+    },
+    {
+      id: "aside",
+      label: "Set aside",
+      done: "set aside",
+      applies: (line) => line.open_session_id != null,
+      run: resolve("recon.line.park"),
+    },
+    {
+      id: "exclude",
+      label: "Exclude",
+      done: "excluded",
+      danger: true,
+      reason: { required: true },
+      applies: (line) => line.open_session_id != null,
+      run: resolve("recon.line.ignore"),
+    },
+  ];
+}
+
+const lineId = (line: ReviewLine) => line.bank_line_id;
+const lineTitle = (line: ReviewLine) => `${lineName(line)} ${shortDate(line.booking_date)}`;
 
 export function ReviewQueuePage(): React.JSX.Element {
   const tenant = useActiveTenant();
@@ -308,35 +495,47 @@ export function ReviewQueuePage(): React.JSX.Element {
       ),
     getNextPageParam: (last) => last.next_cursor ?? undefined,
   });
-  const lines = queue.data?.pages.flatMap((page) => page.items) ?? [];
+  const loaded = useMemo(() => queue.data?.pages.flatMap((page) => page.items) ?? [], [queue.data]);
+  const chooseAccount = (next: string) =>
+    replace(next === ALL ? currentPath() : `${currentPath()}?account=${encodeURIComponent(next)}`);
+  const view = useListView<ReviewLine>({
+    list: "bank-review",
+    columns: lineColumns(setPending),
+    filters: { account: account === ALL ? "" : account },
+    onFilters: (filters) => chooseAccount(filters.account || ALL),
+  });
+  const { rows: lines, loadingAll, partial } = useSortedRows(view, loaded, queue);
+  const selection = useListSelection(lines.map(lineId));
+  const actions = useLineActions();
   // A filter is offered only when there is more than one place to look.
   const waiting = (summaries.data ?? []).filter(
     (s) => s.to_review_count > 0 || s.bank_account_id === account,
   );
 
-  const done = () => {
-    setPending(null);
+  const refresh = () =>
     void Promise.all([
       queryClient.invalidateQueries({ queryKey: workspaceKeys.banking(tenant) }),
       queryClient.invalidateQueries({ queryKey: [...workspaceKeys.tenant(tenant), "money-out"] }),
       invalidateLedgerWrites(queryClient, tenant),
       invalidateMoneyInWrites(queryClient, tenant),
     ]);
+  const done = () => {
+    setPending(null);
+    refresh();
   };
 
   return (
     <div className="mx-auto flex w-full max-w-app flex-col gap-4">
-      <PageHeader title="To review" />
+      <PageHeader
+        title="To review"
+        actions={<ListTools view={view} rows={lines} file="bank-lines" />}
+      />
       {waiting.length > 1 ? (
         <ChoiceTiles<string>
           layout="bar"
           label="Bank account"
           value={account}
-          onChange={(next) =>
-            replace(
-              next === ALL ? currentPath() : `${currentPath()}?account=${encodeURIComponent(next)}`,
-            )
-          }
+          onChange={chooseAccount}
           options={[
             { value: ALL, label: "All accounts", icon: "bank" },
             ...waiting.map((s) => ({
@@ -376,19 +575,33 @@ export function ReviewQueuePage(): React.JSX.Element {
           }
         />
       ) : (
-        <ul aria-label="Lines to review" className="m-0 flex list-none flex-col gap-2 p-0">
-          {lines.map((line) => (
-            <Line key={line.bank_line_id} line={line} onAct={setPending} />
-          ))}
-        </ul>
+        <ListTable
+          label="Lines to review"
+          view={view}
+          rows={lines}
+          rowId={lineId}
+          rowName={lineTitle}
+          selection={selection}
+          busy={loadingAll}
+        />
       )}
-      {queue.hasNextPage ? (
-        <div>
-          <Button disabled={queue.isFetchingNextPage} onClick={() => void queue.fetchNextPage()}>
-            {queue.isFetchingNextPage ? "Loading" : "Show more"}
-          </Button>
-        </div>
-      ) : null}
+      <PaginationLoadMore
+        hasMore={queue.hasNextPage}
+        pending={queue.isFetchingNextPage || loadingAll}
+        onLoadMore={() => void queue.fetchNextPage()}
+        label="Show more"
+      />
+      {partial ? <SortReach count={lines.length} /> : null}
+      <BulkBar
+        rows={lines}
+        selection={selection}
+        rowId={lineId}
+        rowName={lineTitle}
+        noun={{ one: "line", many: "lines" }}
+        actions={actions}
+        onExport={(chosen) => exportRows("bank-lines", view.visible, chosen)}
+        onDone={refresh}
+      />
       {pending?.kind === "categorize" ? (
         <CategorizeDialog
           line={pending.line}

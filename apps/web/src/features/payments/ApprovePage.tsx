@@ -1,4 +1,4 @@
-//! screen.payment-approve (decision, role=approver) — "Approve, then release".
+//! screen.payment-approve (decision, role=approver) — "Approve a payment".
 //!
 //! Reads `settlements/get_intent` + `workflow/get_approval`; the decision
 //! posts `payments.approve {intent_id, decision:"APPROVE"|"REJECT", reason?}`.
@@ -24,10 +24,19 @@ import {
 } from "@finops/ui";
 import { SectionTitle } from "@finops/ui/primitives";
 
+import { formatDate } from "../../lib/dates";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { Card, ErrorState } from "../common/States";
 import { DecisionKv, DecisionScaffold } from "../common/DecisionScaffold";
+import {
+  billName,
+  paidTo,
+  useBankAccountWords,
+  useBillNumbers,
+  useIntents,
+  useVendorNames,
+} from "./names";
 import {
   approvePayload,
   commandErrorText,
@@ -68,6 +77,8 @@ export function PaymentApprovalQueue({
   quietWhenEmpty?: boolean;
 }): React.JSX.Element | null {
   const { queue, rows } = usePaymentApprovals(limit);
+  const intents = useIntents(rows.map((row) => row.source_id));
+  const names = useVendorNames([...intents.values()].map((intent) => intent.party_id));
 
   if (queue.isLoading) return <RowSkeleton />;
   if (queue.error) return <ErrorState error={queue.error} onRetry={() => queue.refetch()} />;
@@ -77,20 +88,33 @@ export function PaymentApprovalQueue({
   return (
     <>
       {rows.map((a) => (
-        <QueueRow key={a.approval_id} approval={a} />
+        <QueueRow
+          key={a.approval_id}
+          approval={a}
+          vendor={names.get(intents.get(a.source_id ?? "")?.party_id ?? "")}
+          due={intents.get(a.source_id ?? "")?.value_date}
+        />
       ))}
     </>
   );
 }
 
-function QueueRow({ approval }: { approval: ApprovalRow }): React.JSX.Element {
+function QueueRow({
+  approval,
+  vendor,
+  due,
+}: {
+  approval: ApprovalRow;
+  vendor: string | undefined;
+  due: string | undefined;
+}): React.JSX.Element {
   const intentId = approval.source_id ?? "";
   return (
     <div style={{ marginBottom: 8 }}>
       <TaskRow
         icon="payments"
-        title="Payment approval"
-        subtitle={`Intent ${intentId.slice(0, 8)}…`}
+        title={paidTo(vendor)}
+        subtitle={formatDate(due, { dateStyle: "medium" }) ?? undefined}
         status={{ label: "Requested", tone: "accent" }}
         amount={approval.amount ?? undefined}
         currency={approval.currency ?? null}
@@ -146,6 +170,15 @@ export function ApprovePaymentPage(): React.JSX.Element {
     onError: (e) => setSubmitError(commandErrorText(e)),
   });
 
+  const intent = intentQ.data;
+  const targets = parseTargets(intent?.targets);
+  const vendor = useVendorNames([intent?.party_id]).get(intent?.party_id ?? "");
+  const bills = useBillNumbers(
+    targets.map((target) => target.open_item_id),
+    intent?.book_id,
+  );
+  const account = useBankAccountWords(intent?.party_id, intent?.beneficiary_id);
+
   if (!intentId) {
     return (
       <div className="lm-page">
@@ -157,7 +190,6 @@ export function ApprovePaymentPage(): React.JSX.Element {
     );
   }
 
-  const intent = intentQ.data;
   const stage = intentStage(intent?.lifecycle);
   const approval = approvalQ.data;
 
@@ -186,19 +218,20 @@ export function ApprovePaymentPage(): React.JSX.Element {
     );
   }
 
-  const targets = parseTargets(intent.targets);
   const canDecide = stage === "prepared" && !decide.isPending && !decided;
 
   return (
     <div className="lm-page">
-      <PageHeader title="Approve, then release" />
+      <PageHeader title="Approve a payment" />
       <DecisionScaffold
-        title={`Pay ${targets.length} bill${targets.length === 1 ? "" : "s"}`}
+        title={
+          vendor ? paidTo(vendor) : `Pay ${targets.length} bill${targets.length === 1 ? "" : "s"}`
+        }
         body={
           decided === "REJECT"
             ? undefined
             : stage === "prepared"
-              ? "Check the amount, beneficiary and date before you approve."
+              ? undefined
               : lifecycleLabel(intent.lifecycle)
         }
         amount={intent.total}
@@ -212,9 +245,7 @@ export function ApprovePaymentPage(): React.JSX.Element {
               : "accent"
         }
         notice={
-          submitError
-            ? { tone: "danger", title: "Decision not recorded", body: submitError }
-            : null
+          submitError ? { tone: "danger", title: "Decision not recorded", body: submitError } : null
         }
         actions={[
           {
@@ -234,19 +265,21 @@ export function ApprovePaymentPage(): React.JSX.Element {
         ]}
       >
         <div style={{ display: "flex", gap: 24, flexWrap: "wrap", marginTop: 14 }}>
-          <DecisionKv label="Value date" value={intent.value_date} />
-          <DecisionKv label="Connector" value={intent.connector} />
+          {account ? <DecisionKv label="Bank account" value={account} /> : null}
           <DecisionKv
-            label="Beneficiary"
-            value={`${intent.beneficiary_id.slice(0, 8)}… (rev ${intent.beneficiary_revision ?? "—"})`}
+            label="Date"
+            value={formatDate(intent.value_date, { dateStyle: "medium" }) ?? "—"}
           />
           {approval?.expires_at ? (
-            <DecisionKv label="Approval expires" value={approval.expires_at.slice(0, 10)} />
+            <DecisionKv
+              label="Approve by"
+              value={formatDate(approval.expires_at, { dateStyle: "medium" }) ?? "—"}
+            />
           ) : null}
         </div>
         <div style={{ marginTop: 14 }}>
           <SectionTitle icon="receipt" as="h3" className="mb-2">
-            Targets
+            Bills
           </SectionTitle>
           {targets.map((t) => (
             <div
@@ -258,8 +291,8 @@ export function ApprovePaymentPage(): React.JSX.Element {
                 borderTop: "1px solid var(--lm-border-default)",
               }}
             >
-              <Text variant="small" color="primary" className="fu-mono">
-                {t.open_item_id.slice(0, 8)}…
+              <Text variant="small" color="primary">
+                {billName(bills.get(t.open_item_id))}
               </Text>
               <MoneyText
                 amount={t.amount}
@@ -290,7 +323,7 @@ export function ApprovePaymentPage(): React.JSX.Element {
                   size="sm"
                   onClick={() => navigate(`/app/money/payments/release?intent=${intentId}`)}
                 >
-                  Go to release
+                  Record payment
                 </Button>
               ) : undefined
             }

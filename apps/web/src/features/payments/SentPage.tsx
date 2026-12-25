@@ -1,10 +1,7 @@
-//! screen.payment-sent (workspace: provider-accepted-not-settled) —
-//! "Sent, awaiting bank".
+//! screen.payment-sent — "Payment recorded".
 //!
-//! Polls `settlements/get_intent` + until
-//! the payment is recorded in a terminal state — the payment screen only
-//! renders what the wire actually reports. SETTLED hands off to
-//! screen.payment-settled; FAILED/REFUNDED/CHARGEBACK render verbatim.
+//! Reads `settlements/get_intent` until the payment is recorded, and says only
+//! what the server reports: recorded or not yet. Nothing here says it was sent.
 //!
 //! Route: `/app/money/payments/sent?intent=<id>`.
 
@@ -12,16 +9,13 @@ import { useQuery } from "@tanstack/react-query";
 import { EmptyState, Kv, PageHeader, RecordRow, Text } from "@finops/ui";
 import { Button, CompletionHero, SectionTitle } from "@finops/ui/primitives";
 
+import { formatDate } from "../../lib/dates";
 import { navigate } from "../../lib/router";
 import { workspaceKeys } from "../../lib/query";
 import { CompletionSkeleton } from "../common/CompletionSkeleton";
 import { Card, ErrorState } from "../common/States";
-import {
-  getPaymentIntent,
-  intentStage,
-  lifecycleLabel,
-  parseTargets,
-} from "./paymentsLib";
+import { billName, useBankAccountWords, useBillNumbers, useVendorNames } from "./names";
+import { getPaymentIntent, intentStage, lifecycleLabel, parseTargets } from "./paymentsLib";
 import { formatAmount } from "@finops/api-client";
 
 function params(): URLSearchParams {
@@ -35,7 +29,7 @@ export function PaymentSentPage(): React.JSX.Element {
     queryKey: workspaceKeys.paymentIntent(intentId ?? ""),
     queryFn: ({ signal }) => getPaymentIntent(intentId!, { signal }),
     enabled: !!intentId,
-    // Release is still settling — keep the record fresh until terminal.
+    // Keep it fresh until it is recorded.
     refetchInterval: (q) => {
       const stage = intentStage((q.state.data as { lifecycle?: string } | null)?.lifecycle);
       return stage === "released" ? false : 3000;
@@ -43,10 +37,19 @@ export function PaymentSentPage(): React.JSX.Element {
     staleTime: 0,
   });
 
+  const intent = intentQ.data;
+  const vendor = useVendorNames([intent?.party_id]).get(intent?.party_id ?? "");
+  const account = useBankAccountWords(intent?.party_id, intent?.beneficiary_id);
+  const targets = parseTargets(intent?.targets);
+  const bills = useBillNumbers(
+    targets.map((target) => target.open_item_id),
+    intent?.book_id,
+  );
+
   if (!intentId) {
     return (
       <div className="lm-page">
-        <PageHeader title="Sent, awaiting bank" />
+        <PageHeader title="Payment" />
         <Card>
           <EmptyState
             icon="payments"
@@ -62,13 +65,12 @@ export function PaymentSentPage(): React.JSX.Element {
     );
   }
 
-  const intent = intentQ.data;
   const stage = intentStage(intent?.lifecycle);
 
   if (intentQ.error) {
     return (
       <div className="lm-page">
-        <PageHeader title="Sent, awaiting bank" />
+        <PageHeader title="Payment" />
         <ErrorState
           error={intentQ.error}
           onRetry={() => {
@@ -90,15 +92,17 @@ export function PaymentSentPage(): React.JSX.Element {
     );
   }
 
-  const title = settled ? "Payment recorded" : "Sent, awaiting bank";
-  const detail = `Released ${intent.value_date} via ${intent.connector.toLowerCase()}`;
+  const title = settled ? "Payment recorded" : lifecycleLabel(intent.lifecycle);
+  const detail = [vendor, formatDate(intent.value_date, { dateStyle: "medium" })]
+    .filter(Boolean)
+    .join(" · ");
   const next =
     settled && paymentId ? (
       <Button
         variant="primary"
         onClick={() => navigate(`/app/money/payments/settled?intent=${intentId}`)}
       >
-        View settled payment
+        View payment
       </Button>
     ) : (
       <Button variant="primary" onClick={() => navigate("/app/tools/payments")}>
@@ -120,20 +124,19 @@ export function PaymentSentPage(): React.JSX.Element {
             </Text>
           }
         />
-        <Kv label="Beneficiary" value={`${intent.beneficiary_id.slice(0, 8)}…`} />
-        <Kv label="Value date" value={intent.value_date} />
-        <Kv label="Effect" value={intent.effect_id?.slice(0, 12) ?? "—"} />
+        {account ? <Kv label="Bank account" value={account} /> : null}
+        <Kv label="Date" value={formatDate(intent.value_date, { dateStyle: "medium" }) ?? "—"} />
       </Card>
 
       <Card style={{ marginTop: 12 }}>
         <SectionTitle icon="money-out" className="mb-2">
-          Pays
+          Bills
         </SectionTitle>
-        {parseTargets(intent.targets).map((t) => (
+        {targets.map((t) => (
           <RecordRow
             key={t.open_item_id}
             icon="document"
-            title={`Open item ${t.open_item_id.slice(0, 8)}…`}
+            title={billName(bills.get(t.open_item_id))}
             trailingTop={
               <Text variant="strong" color="primary">
                 {formatAmount(t.amount, intent.currency)}

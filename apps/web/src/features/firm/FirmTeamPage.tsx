@@ -43,10 +43,11 @@ import {
 
 import { HeaderAction } from "../../app/HeaderAction";
 import { useViewport } from "../../app/viewport";
+import { useOpener } from "../../lib/opener";
 import { workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
 import { EXPIRY_OPTIONS, firmErrorMessage, firmKeys, memberLinkUrl, useFirmContext } from "./api";
-import { OneTimeLink, memberName, useOpener } from "./parts";
+import { OneTimeLink, memberName } from "./parts";
 
 const TITLE = "Team";
 const PAGE = "mx-auto flex w-full max-w-app flex-col gap-4";

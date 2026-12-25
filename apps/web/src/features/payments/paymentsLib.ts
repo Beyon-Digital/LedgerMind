@@ -304,6 +304,19 @@ export function listOpenItems(
   );
 }
 
+/** `payables/get_open_item` — one bill's payable, for its number. */
+export function getOpenItem(
+  openItemId: string,
+  bookId: string | null,
+  options: CallOptions = {},
+): Promise<OpenItem | null> {
+  return readFound<OpenItem>(
+    "/api/v2/finance/reads/payables/get_open_item",
+    { open_item_id: openItemId },
+    bookId ? { ...options, headers: { "x-book-id": bookId, ...options.headers } } : options,
+  );
+}
+
 /** `commercial/list_contacts` — kind "VENDOR"|"CUSTOMER" — vendor picklist
  * for payment-prepare. */
 export function listContacts(
@@ -397,6 +410,13 @@ export async function runV2Command(
 // Pure helpers (unit-tested)
 // ---------------------------------------------------------------------------
 
+/** How a payment is carried out. The server has two ways and neither sends
+ * money: SANDBOX records the payment, posting it and settling its bills, and
+ * LIVE is always parked as unavailable. So there is nothing to choose, and the
+ * screens say "recorded", never "sent". Revisit both when a bank connection
+ * ships. */
+const CONNECTOR = "SANDBOX";
+
 /** payments.prepare payload — flat spec fields, UPPER_SNAKE connector. */
 export function preparePayload(input: {
   party_id: string;
@@ -405,7 +425,6 @@ export function preparePayload(input: {
   beneficiary_id: string;
   funding_account_id: string;
   value_date: string;
-  connector: "SANDBOX" | "LIVE";
   ttl_secs?: number | null;
 }): JsonRecord {
   return {
@@ -415,7 +434,7 @@ export function preparePayload(input: {
     beneficiary_id: input.beneficiary_id,
     funding_account_id: input.funding_account_id,
     value_date: input.value_date,
-    connector: input.connector,
+    connector: CONNECTOR,
     ttl_secs: input.ttl_secs ?? null,
   };
 }
@@ -460,17 +479,17 @@ export function lifecycleLabel(lifecycle: string | null | undefined): string {
     case "PREPARED":
       return "Awaiting approval";
     case "APPROVED":
-      return "Approved — ready to release";
+      return "Approved";
     case "RELEASED_SANDBOX":
-      return "Released";
+      return "Recorded";
     case "RELEASE_DISABLED":
-      return "Release unavailable";
+      return "Not recorded";
     case "REJECTED":
       return "Rejected";
     case "CANCELLED":
       return "Cancelled";
     default:
-      return lifecycle ?? "Unknown";
+      return "Unknown";
   }
 }
 

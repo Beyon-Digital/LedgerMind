@@ -19,6 +19,7 @@ import { navigate } from "../../lib/router";
 import { DiscardDraft } from "../money-in/DraftInvoices";
 import { documentPath } from "../money-in/kinds";
 import { listWithStatus } from "./api";
+import { useDiscardDrafts } from "./documentActions";
 import { DocumentList, STATUS_WORDS } from "./DocumentList";
 
 /** Only an issued invoice can be credited. */
@@ -34,6 +35,7 @@ async function creditable(q: string, signal: AbortSignal): Promise<PickerItem[]>
 }
 
 export function CreditNotesPage(): React.JSX.Element {
+  const discard = useDiscardDrafts();
   const [choosing, setChoosing] = useState(false);
   useNewParam(() => setChoosing(true));
   const choose = () => setChoosing(true);
@@ -41,8 +43,8 @@ export function CreditNotesPage(): React.JSX.Element {
     <>
       <DocumentList
         kind="CREDIT_NOTE"
+        bulk={[discard]}
         title="Credit notes"
-        noun="credit notes"
         icon="document"
         actions={<HeaderAction icon={Plus} label="New credit note" primary onClick={choose} />}
         emptyMessage="No credit notes yet."

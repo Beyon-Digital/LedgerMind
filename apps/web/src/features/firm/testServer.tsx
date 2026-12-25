@@ -6,6 +6,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { vi } from "vitest";
 import { configureClientEnvironment } from "@finops/api-client";
 
+// Loading this wires the app's own server. It comes first, so a page fetched
+// later in a test cannot bring it in over the stand-in.
+import "../../lib/accounting-api";
 import { clearWorkspace, resolveActiveWorkspace } from "../../lib/active-workspace";
 import { OPEN_TENANT, respond, type Call, type World } from "./standIn";
 

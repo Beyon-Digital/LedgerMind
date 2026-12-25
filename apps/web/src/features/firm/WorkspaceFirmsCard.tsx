@@ -22,11 +22,11 @@ import {
   toast,
 } from "@finops/ui/primitives";
 
+import { useOpener } from "../../lib/opener";
 import { isLocalRuntime } from "../../lib/runtime-config";
 import { useActiveTenant } from "../../lib/ui-hooks";
 import { initialsOf, roleLabel } from "../settings/team-roles";
 import { firmErrorMessage, firmKeys, isForbidden, isNotFound } from "./api";
-import { useOpener } from "./parts";
 
 function roleOptions(keep: string): Array<{ value: string; label: string }> {
   const roles: string[] = [...FIRM_CLIENT_ROLES];

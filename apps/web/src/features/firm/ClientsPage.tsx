@@ -67,6 +67,7 @@ import { useViewport } from "../../app/viewport";
 import { accountingApi } from "../../lib/accounting-api";
 import { selectWorkspace } from "../../lib/active-workspace";
 import { formatDate } from "../../lib/dates";
+import { useOpener } from "../../lib/opener";
 import { stale, workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
 import { isLocalRuntime } from "../../lib/runtime-config";
@@ -86,7 +87,7 @@ import {
   firmKeys,
   useFirmContext,
 } from "./api";
-import { OneTimeLink, useOpener } from "./parts";
+import { OneTimeLink } from "./parts";
 
 const TITLE = "Clients";
 const PAGE = "mx-auto flex w-full max-w-app flex-col gap-4";
