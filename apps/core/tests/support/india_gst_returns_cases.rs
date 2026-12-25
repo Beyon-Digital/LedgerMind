@@ -11,6 +11,7 @@ use std::sync::Mutex;
 
 use core_lib::db::DbRegistry;
 use core_lib::finance::authorization::{self, ResolvedExecutionContext};
+use core_lib::finance::commands::types::CommandEffect;
 use core_lib::finance::commands::uow::Execution;
 use core_lib::finance::commands::CommandError;
 use core_lib::finance::commercial::documents::service as documents;
@@ -21,6 +22,8 @@ use core_lib::finance::evidence::service as evidence;
 use core_lib::finance::evidence::types::{
     EncryptionStatus, OriginChannel, RecordDocumentInput, RetentionClass,
 };
+use core_lib::finance::payables::service as payables;
+use core_lib::finance::payables::types::{DecideSpec, PostSpec, SubmitSpec};
 use core_lib::finance::posting::{post_journal, JournalPosting, PostingLine};
 use core_lib::media::MediaBackend;
 use core_lib::tax::commands::{self as tax_commands, RegistrationRef};
@@ -69,6 +72,38 @@ async fn begin(reg: &DbRegistry, t: &Tenant) -> (DatabaseConnection, DatabaseTra
 /// How a command ended: its result, or the reason it was refused.
 fn ended(result: Result<Execution, CommandError>) -> Result<Json, String> {
     base::ended(result, |e| e.reason().to_string())
+}
+
+/// Send one command twice with the same key and return its result. The second
+/// answer is the first receipt again, and nothing was written for it.
+async fn sent_twice<F>(reg: &DbRegistry, t: &Tenant, send: impl Fn() -> F) -> Json
+where
+    F: std::future::Future<Output = Result<Execution, CommandError>>,
+{
+    let written = "SELECT (SELECT count(*) FROM command_receipts) || ' ' \
+         || (SELECT count(*) FROM command_effects) || ' ' \
+         || (SELECT count(*) FROM book_journals) || ' ' \
+         || (SELECT count(*) FROM tax_return_filings) || ' ' \
+         || (SELECT count(*) FROM tax_return_settlements) AS v";
+    let (first, first_effects) = match send().await {
+        Ok(Execution::Committed { receipt, effects }) => (receipt, effects),
+        other => panic!("the first send ended {other:?}"),
+    };
+    assert_eq!(first.state.as_str(), "SUCCEEDED", "{first:?}");
+    let before = base::scalar(reg, &t.schema, written).await;
+    let (again, again_effects) = match send().await {
+        Ok(Execution::Replay { receipt, effects }) => (receipt, effects),
+        other => panic!("the second send ended {other:?}"),
+    };
+    assert_eq!(base::scalar(reg, &t.schema, written).await, before);
+    assert_eq!(again.command_id, first.command_id);
+    assert_eq!(again.payload_digest, first.payload_digest);
+    assert_eq!(again.state.as_str(), first.state.as_str());
+    assert_eq!(again.result, first.result);
+    let ids =
+        |list: &[CommandEffect]| -> BTreeSet<Uuid> { list.iter().map(|e| e.effect_id).collect() };
+    assert_eq!(ids(&again_effects), ids(&first_effects));
+    first.result.expect("a result")
 }
 
 fn uuid(s: &str) -> Uuid {
@@ -155,7 +190,9 @@ async fn drafted(
 }
 
 /// A bill that came through the payables intake, which records the supplier's
-/// own number; its invoice date there is [`base::POST_DATE`].
+/// own number: registered, submitted, approved and posted, as the app does it.
+/// Its invoice date is [`base::POST_DATE`]. The person is the workspace's only
+/// approver, so may approve their own.
 async fn registered_bill(
     reg: &DbRegistry,
     t: &Tenant,
@@ -165,11 +202,44 @@ async fn registered_bill(
     on: &str,
 ) -> Uuid {
     let (header, _) = drafted(reg, t, DocumentKind::Bill, party, lines, on).await;
-    base::register_bill(reg, t, header, number)
+    let registered = base::register_bill(reg, t, header, number)
         .await
         .expect("registered");
-    let version = base::header_version(reg, t, header).await;
-    base::issue_on(reg, t, header, version, None, on).await;
+    let bill_id = uuid(registered["bill"]["bill_id"].as_str().expect("a bill"));
+    let why = |e: &core_lib::finance::payables::PayableError| e.reason().to_string();
+    let submit = SubmitSpec {
+        bill_id,
+        accounting_date: base::date(on),
+    };
+    base::ended(
+        payables::submit_bill(reg, &t.ctx, &key("submit"), submit).await,
+        why,
+    )
+    .expect("submitted");
+    let approve = DecideSpec {
+        bill_id,
+        decision: "APPROVE".into(),
+        reason: None,
+    };
+    base::ended(
+        payables::decide_bill(reg, &t.ctx, &key("approve"), approve).await,
+        why,
+    )
+    .expect("approved");
+    let post = PostSpec {
+        bill_id,
+        header_id: header,
+        book_id: t.book_id,
+        accounting_date: base::date(on),
+        expected_version: base::header_version(reg, t, header).await,
+    };
+    base::ended(
+        payables::post_bill(reg, &t.ctx, &key("post"), post).await,
+        why,
+    )
+    .expect("posted");
+    let kept = format!("SELECT lifecycle AS v FROM ap_bills WHERE header_id = '{header}'");
+    assert_eq!(base::scalar(reg, &t.schema, &kept).await, "POSTED");
     header
 }
 
@@ -481,6 +551,26 @@ pub async fn previews_follow_issued_documents(reg: &DbRegistry, t: &Tenant) {
     );
     assert_eq!(read["document_count"], 5);
     assert_eq!(read["exception_counts"]["blocking"], 0);
+    // The note is supplied where its invoice was, and says so itself. One that
+    // froze no place, as notes did at first, is still in its table.
+    let place = format!(
+        "SELECT place_of_supply AS v FROM commercial_document_gst_facts \
+         WHERE header_id = '{note}'"
+    );
+    assert_eq!(base::scalar(reg, &t.schema, &place).await, "27");
+    base::exec(
+        reg,
+        &t.schema,
+        &format!(
+            "ALTER TABLE commercial_document_gst_facts DISABLE TRIGGER USER; \
+             UPDATE commercial_document_gst_facts SET place_of_supply = NULL \
+             WHERE header_id = '{note}'; \
+             ALTER TABLE commercial_document_gst_facts ENABLE TRIGGER USER"
+        ),
+    )
+    .await;
+    let older = preview(reg, t, &own, ReturnForm::Gstr1, "2026-06").await;
+    assert_eq!(older["sections"], read["sections"]);
     let listed: Vec<&str> = read["documents"]
         .as_array()
         .expect("documents")
@@ -1782,12 +1872,11 @@ pub async fn p12_filing_is_a_persons_direct_act(reg: &DbRegistry, t: &Tenant) {
 
     let good = filing_of(reg, t, own, one, june, proof).await;
     let once = key("once");
-    let mut receipts = Vec::new();
-    for _ in 0..2 {
-        let done = filing::mark_filed(reg, &t.ctx, &once, good.clone(), day(LATER)).await;
-        receipts.push(ended(done).expect("filed"));
-    }
-    assert_eq!(receipts[0], receipts[1]);
+    let done = sent_twice(reg, t, || {
+        filing::mark_filed(reg, &t.ctx, &once, good.clone(), day(LATER))
+    })
+    .await;
+    assert_eq!(done["arn"], ARN);
     assert_eq!(
         file(reg, &t.ctx, good).await,
         Err("already_filed".to_string())
@@ -2429,14 +2518,12 @@ pub async fn a_settlement_clears_the_tax_and_carries_the_credit(reg: &DbRegistry
     let journals = "SELECT count(*)::text AS v FROM book_journals";
     let before = count(reg, &t.schema, journals).await;
     let once = key("once");
-    let mut receipts = Vec::new();
-    for _ in 0..2 {
-        let done = settle::settle(reg, &t.ctx, &once, due.clone(), day(LATER)).await;
-        receipts.push(ended(done).expect("settled"));
-    }
-    assert_eq!(receipts[0], receipts[1]);
+    let done = sent_twice(reg, t, || {
+        settle::settle(reg, &t.ctx, &once, due.clone(), day(LATER))
+    })
+    .await;
     assert_eq!(count(reg, &t.schema, journals).await, before + 1);
-    let done = &receipts[0];
+    assert_eq!(count(reg, &t.schema, rows).await, 1);
     let map: std::collections::HashMap<String, String> = serde_json::from_str(
         &base::scalar(
             reg,

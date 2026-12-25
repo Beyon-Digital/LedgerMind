@@ -379,7 +379,8 @@ const HEADER_SQL: &str = "SELECT h.header_id::text AS header_id, h.document_kind
         o.document_number AS original_number, o.gross_total::text AS original_gross, \
         COALESCE(o.issue_date, o.accounting_date) AS original_date, \
         COALESCE(f.registration_id, x.registration_id)::text AS registration_id, \
-        f.header_id IS NOT NULL AS has_facts, f.supply_type, f.place_of_supply, \
+        f.header_id IS NOT NULL AS has_facts, f.supply_type, \
+        COALESCE(f.place_of_supply, fo.place_of_supply) AS place_of_supply, \
         f.reverse_charge, f.document_title, f.counterparty_gstin, f.counterparty_treatment, \
         f.counterparty_snapshot->>'name' AS facts_party, f.line_facts::text AS line_facts, \
         b.vendor_reference, b.vendor_invoice_date \
@@ -392,6 +393,7 @@ const HEADER_SQL: &str = "SELECT h.header_id::text AS header_id, h.document_kind
          ORDER BY (t.registration_id = $2::uuid) DESC LIMIT 1) x ON TRUE \
      LEFT JOIN parties p ON p.party_id = h.party_id \
      LEFT JOIN commercial_headers_v2 o ON o.header_id = h.original_header_id \
+     LEFT JOIN commercial_document_gst_facts fo ON fo.header_id = h.original_header_id \
      LEFT JOIN ap_bills b ON b.header_id = h.header_id AND b.entity_id = h.entity_id \
      WHERE h.entity_id = $1::uuid AND h.status IN ('ISSUED', 'VOID') \
        AND h.document_kind = ANY($3::text[]) \
