@@ -211,6 +211,16 @@ const FirmJoinPage = lazyPage(() =>
 const FirmTeamPage = lazyPage(() =>
   import("../features/firm/FirmTeamPage").then((m) => m.FirmTeamPage),
 );
+const SetupPage = lazyPage(() => import("../features/setup/SetupPage").then((m) => m.SetupPage));
+const ChartSetupPage = lazyPage(() =>
+  import("../features/setup/ChartSetupPage").then((m) => m.ChartSetupPage),
+);
+const OpeningPage = lazyPage(() =>
+  import("../features/setup/OpeningPage").then((m) => m.OpeningPage),
+);
+const FirmTemplatesPage = lazyPage(() =>
+  import("../features/setup/FirmTemplatesPage").then((m) => m.FirmTemplatesPage),
+);
 const JoinPage = lazyPage(() => import("../features/workspace/JoinPage").then((m) => m.JoinPage));
 const WorkspacePage = lazyPage(() =>
   import("../features/workspace/WorkspacePage").then((m) => m.WorkspacePage),
@@ -372,6 +382,14 @@ function OpenPage({ path }: { path: string }): React.JSX.Element {
       return <FirmAttachPage />;
     case "/app/firm/join":
       return <FirmJoinPage />;
+    case "/app/firm/templates":
+      return <FirmTemplatesPage />;
+    case "/app/setup":
+      return <SetupPage />;
+    case "/app/setup/chart":
+      return <ChartSetupPage />;
+    case "/app/setup/opening":
+      return <OpeningPage />;
     case "/app/settings":
       return <SettingsPage />;
     // ── Sales, purchases and banking ──

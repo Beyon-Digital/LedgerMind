@@ -119,6 +119,7 @@ export const SECTIONS: Section[] = [
     { label: "Journal entries", href: "/app/tools/journal" },
     { label: "Close books", href: "/app/tools/close" },
     { label: "Fixed assets", href: "/app/tools/assets" },
+    { label: "Setup", href: "/app/setup" },
   ]),
   // Returns and tax setup share one screen, which has its own tabs.
   { id: "tax", label: "Tax", icon: "tax", href: "/app/tools/tax", pages: [] },

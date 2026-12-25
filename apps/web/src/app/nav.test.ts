@@ -54,6 +54,7 @@ describe("the standard menu", () => {
       "Journal entries",
       "Close books",
       "Fixed assets",
+      "Setup",
     ]);
   });
 
