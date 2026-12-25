@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { desktopBuildEnvironment, resetBundleOutput, resolveTarget, targets, verifyInputs } from './desktop-build.mjs';
-import { collectArtifacts, releaseVersion, verifyArtifacts, verifyRemoteRelease } from './desktop-artifacts.mjs';
+import { desktopBuildEnvironment, editionBuild, editions, resetBundleOutput, resolveTarget, takeEdition, targets, updateAddress, verifyInputs } from './desktop-build.mjs';
+import { collectArtifacts, isPreview, releaseVersion, updateManifest, verifyArtifacts, verifyRemoteRelease } from './desktop-artifacts.mjs';
 
 const source = 'a'.repeat(40);
 const version = '0.2.0';
@@ -87,21 +87,30 @@ test('a restored cache cannot mix old installers into a fresh build', (t) => {
   assert.throws(() => resetBundleOutput(dir, '../../elsewhere'), /Unsupported bundle target/);
 });
 
-function installers(t) {
+function installers(t, made = ['official'], signed = false) {
   const dir = fixture(t);
   const out = join(dir, 'release');
-  for (const [platform, entries] of Object.entries({
+  for (const edition of made) for (const [platform, entries] of Object.entries({
     'linux-x86_64': [['deb', '.deb'], ['rpm', '.rpm'], ['appimage', '.AppImage']],
     'windows-x86_64': [['msi', '.msi'], ['nsis', '.exe']],
     'macos-aarch64': [['dmg', '.dmg']],
     'macos-x86_64': [['dmg', '.dmg']],
   })) {
-    const bundleDir = join(dir, platform);
+    const bundleDir = join(dir, `${platform}-${edition}`);
+    const name = edition === 'official' ? 'LedgerMind' : 'LedgerMind Community';
     for (const [format, suffix] of entries) {
       mkdirSync(join(bundleDir, format), { recursive: true });
-      writeFileSync(join(bundleDir, format, `LedgerMind${suffix}`), `${platform} ${format} installer fixture`);
+      writeFileSync(join(bundleDir, format, `${name}${suffix}`), `${platform} ${format} ${edition} installer fixture`);
+      if (signed && edition === 'official' && format !== 'dmg') {
+        writeFileSync(join(bundleDir, format, `${name}${suffix}.sig`), `signature of ${platform} ${format}\n`);
+      }
     }
-    collectArtifacts({ bundleDir, outputDir: out, platform, source, version });
+    if (signed && edition === 'official' && platform.startsWith('macos-')) {
+      mkdirSync(join(bundleDir, 'macos'));
+      writeFileSync(join(bundleDir, 'macos', `${name}.app.tar.gz`), `${platform} app`);
+      writeFileSync(join(bundleDir, 'macos', `${name}.app.tar.gz.sig`), `signature of ${platform} app\n`);
+    }
+    collectArtifacts({ bundleDir, outputDir: out, platform, source, version, edition });
   }
   return out;
 }
@@ -154,17 +163,18 @@ test('unmanifested assets cannot be attached to a release', (t) => {
 });
 
 function remoteDraft(t) {
-  const dir = installers(t);
-  verifyArtifacts({ dir, source, version });
+  const dir = installers(t, editions);
+  verifyArtifacts({ dir, source, version, expected: editions });
   const assets = readdirSync(dir).map((name) => {
     const bytes = readFileSync(join(dir, name));
     return { name, state: 'uploaded', size: bytes.length, digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}` };
   });
-  return { dir, source, tag: `desktop-v${version}`, release: { draft: true, tag_name: `desktop-v${version}` }, assets };
+  return { dir, source, tag: `desktop-v${version}`, release: { draft: true, prerelease: true, tag_name: `desktop-v${version}` }, assets };
 }
 
 test('publication verifies all remote draft bytes, including manifests and checksums', (t) => {
-  assert.equal(verifyRemoteRelease(remoteDraft(t)), 13);
+  // Fourteen installers, a manifest for each platform and edition, and the two lists.
+  assert.equal(verifyRemoteRelease(remoteDraft(t)), 24);
 });
 
 test('retrying a draft cannot publish extra or duplicate remote assets', (t) => {
@@ -189,7 +199,7 @@ test('a released or retagged draft cannot pass the final publisher gate', (t) =>
   const draft = remoteDraft(t);
   draft.release.draft = false;
   assert.throws(() => verifyRemoteRelease(draft), /must remain a draft/);
-  draft.release = { draft: true, tag_name: 'desktop-v9.0.0' };
+  draft.release = { draft: true, prerelease: true, tag_name: 'desktop-v9.0.0' };
   assert.throws(() => verifyRemoteRelease(draft), /must remain a draft/);
 });
 
@@ -222,4 +232,95 @@ test('the shell forwards every request the Copilot window sends, and nothing the
   assert.deepEqual([...sent].filter((name) => !allowed.includes(name)).sort(), [], 'sent by the window but refused by the shell');
   const host = readFileSync(join(root, 'packages/agent-host/src/protocol.ts'), 'utf8');
   assert.deepEqual(allowed.filter((name) => !new RegExp(`\\b${name}:`).test(host)).sort(), [], 'allowed by the shell but unknown to the host');
+});
+
+test('a release carries both editions, under names that cannot be mixed up', (t) => {
+  const dir = installers(t, editions);
+  assert.equal(verifyArtifacts({ dir, source, version, expected: editions }).length, 8);
+  const files = readdirSync(dir);
+  assert.ok(files.includes('linux-x86_64-LedgerMind.deb'));
+  assert.ok(files.includes('linux-x86_64-LedgerMind-Community.deb'), 'GitHub would turn a space into a dot');
+  rmSync(join(dir, 'windows-x86_64-community.json'));
+  assert.throws(() => verifyArtifacts({ dir, source, version, expected: editions }), /ENOENT/);
+});
+
+test('a build that made one edition cannot pass as the other', (t) => {
+  const dir = installers(t, editions);
+  const manifest = readFileSync(join(dir, 'macos-aarch64.json'), 'utf8');
+  writeFileSync(join(dir, 'macos-aarch64-community.json'), manifest);
+  assert.throws(() => verifyArtifacts({ dir, source, version, expected: editions }), /mismatch for macos-aarch64/);
+});
+
+test('the open source app is built with none of our services', () => {
+  const ours = {
+    LEDGERMIND_AUTH_ISSUER_URL: 'https://a.example', LEDGERMIND_AUTH_CLIENT_ID: 'c', LEDGERMIND_AUTH_AUDIENCE: 'x',
+    TAURI_SIGNING_PRIVATE_KEY: 'fixture', TAURI_SIGNING_PRIVATE_KEY_PASSWORD: 'fixture', DESKTOP_UPDATE_PUBLIC_KEY: 'fixture',
+  };
+  const environment = Object.freeze({ ...ours, PATH: '/bin', GITHUB_REPOSITORY: 'owner/name' });
+  const community = editionBuild('community', environment);
+  assert.deepEqual(community.env, { PATH: '/bin', GITHUB_REPOSITORY: 'owner/name' });
+  assert.deepEqual(community.configs, ['src-tauri/community.conf.json']);
+  const official = editionBuild('official', environment);
+  assert.deepEqual(official.env, environment);
+  const config = JSON.parse(official.configs[0]);
+  assert.equal(config.bundle.createUpdaterArtifacts, true);
+  assert.deepEqual(config.plugins.updater.endpoints, [updateAddress('owner/name')]);
+});
+
+test('updates need both halves of the key, and are off without either', () => {
+  assert.deepEqual(editionBuild('official', {}).configs, []);
+  assert.throws(() => editionBuild('official', { DESKTOP_UPDATE_PUBLIC_KEY: 'fixture' }), /incomplete/);
+  assert.throws(() => editionBuild('official', { TAURI_SIGNING_PRIVATE_KEY: 'fixture' }), /incomplete/);
+});
+
+test('the edition is chosen by name and never reaches Tauri', () => {
+  assert.deepEqual(takeEdition(['--debug']), { edition: 'official', rest: ['--debug'] });
+  assert.deepEqual(takeEdition(['--edition', 'community', '--debug']), { edition: 'community', rest: ['--debug'] });
+  assert.throws(() => takeEdition(['--edition', 'other']), /Unknown edition/);
+  assert.throws(() => takeEdition(['--edition']), /Unknown edition/);
+});
+
+test('the open source edition is another app, with no link of ours', () => {
+  const read = (name) => JSON.parse(readFileSync(new URL(`../apps/desktop/src-tauri/${name}`, import.meta.url), 'utf8'));
+  const [official, community] = [read('tauri.conf.json'), read('community.conf.json')];
+  assert.notEqual(community.identifier, official.identifier);
+  assert.notEqual(community.productName, official.productName);
+  assert.equal(community.plugins['deep-link'], null);
+  assert.deepEqual(official.plugins['deep-link'].desktop.schemes, ['ledgermind']);
+  assert.match(official.plugins.updater.pubkey, /^REPLACE_/, 'the key comes from the release build, not the repository');
+  assert.equal(official.bundle.macOS.entitlements, './Entitlements.plist');
+});
+
+test('installed apps learn of a signed release, by kind of installer', (t) => {
+  const dir = installers(t, editions, true);
+  const manifests = verifyArtifacts({ dir, source, version, expected: editions });
+  const updates = updateManifest({ manifests, tag: 'desktop-v0.2.0', repository: 'owner/name', date: '2026-12-25T00:00:00Z' });
+  assert.equal(updates.version, '0.2.0');
+  assert.deepEqual(Object.keys(updates.platforms).sort(), [
+    'darwin-aarch64', 'darwin-x86_64', 'linux-x86_64-appimage', 'linux-x86_64-deb', 'linux-x86_64-rpm',
+    'windows-x86_64-msi', 'windows-x86_64-nsis',
+  ]);
+  assert.deepEqual(updates.platforms['darwin-aarch64'], {
+    signature: 'signature of macos-aarch64 app',
+    url: 'https://github.com/owner/name/releases/download/desktop-v0.2.0/macos-aarch64-LedgerMind.app.tar.gz',
+  });
+  assert.equal(readFileSync(join(dir, 'SHA256SUMS'), 'utf8').trim().split('\n').length, 16);
+  writeFileSync(join(dir, 'macos-aarch64-LedgerMind.app.tar.gz'), 'tampered');
+  assert.throws(() => verifyArtifacts({ dir, source, version, expected: editions }), /Update checksum/);
+});
+
+test('an unsigned release tells nobody to update, and a partly signed one is refused', (t) => {
+  const unsigned = verifyArtifacts({ dir: installers(t), source, version });
+  const ask = (manifests) => updateManifest({ manifests, tag: 'desktop-v0.2.0', repository: 'owner/name', date: '' });
+  assert.equal(ask(unsigned), null);
+  const signed = verifyArtifacts({ dir: installers(t, ['official'], true), source, version });
+  assert.throws(() => ask([...signed.slice(0, 3), unsigned[3]]), /No signed update for macos-x86_64/);
+});
+
+test('versions before 1.0 are published as previews, and only those', (t) => {
+  assert.equal(isPreview('desktop-v0.9.9'), true);
+  assert.equal(isPreview('desktop-v1.0.0'), false);
+  const draft = remoteDraft(t);
+  draft.release.prerelease = false;
+  assert.throws(() => verifyRemoteRelease(draft), /marked as a preview/);
 });

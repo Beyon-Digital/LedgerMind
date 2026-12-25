@@ -11,15 +11,17 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use keyring::{Entry, Error};
 
-const SERVICE: &str = "app.ledgermind.desktop";
 const ACCOUNT: &str = "saved-sign-ins";
 const LENGTH: usize = 32;
 
 /// The key, made on first use, as base64. An error means this computer has no
 /// keychain that can be used now: sign-ins are then kept in files only the
 /// person's account can read, as before.
-pub fn session_key() -> Result<String, String> {
-    let entry = Entry::new(SERVICE, ACCOUNT).map_err(|error| error.to_string())?;
+///
+/// `app` is the app's identifier: the two editions are separate apps, and each
+/// keeps its own key.
+pub fn session_key(app: &str) -> Result<String, String> {
+    let entry = Entry::new(app, ACCOUNT).map_err(|error| error.to_string())?;
     match entry.get_secret() {
         Ok(key) if key.len() == LENGTH => return Ok(STANDARD.encode(key)),
         // Not this app's; a sign-in it could open does not exist.

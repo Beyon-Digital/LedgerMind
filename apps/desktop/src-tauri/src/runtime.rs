@@ -18,7 +18,7 @@ use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use crate::{
     agent, books, keychain,
     places::{self, Place},
-    sidecar_path, splash, update,
+    sidecar_path, signin, splash, update,
 };
 
 /// This launch's secret. It reaches the two sidecars over stdin and the main
@@ -136,8 +136,8 @@ pub fn quietly(app: &AppHandle, command: &mut Command) -> Result<(), String> {
 }
 
 /// The key saved sign-ins are sealed with, or `None` where there is no keychain.
-fn session_key() -> Option<String> {
-    keychain::session_key()
+fn session_key(app: &AppHandle) -> Option<String> {
+    keychain::session_key(&app.config().identifier)
         .inspect_err(|error| eprintln!("the keychain cannot be used: {error}"))
         .ok()
 }
@@ -153,7 +153,7 @@ pub fn start(app: &AppHandle, place: Place, data_dir: PathBuf) {
         }
         let opened = recovered.and_then(|()| {
             let secret = new_secret()?;
-            let key = session_key();
+            let key = session_key(&app);
             spawn_local(&app, &data_dir, &secret, key.as_deref(), &place)?;
             app.manage(LaunchSecret(secret));
             Ok(key)
@@ -175,7 +175,8 @@ pub async fn start_server(app: AppHandle, origin: String, data_dir: PathBuf) {
         show_failure(&app, &error);
         return;
     }
-    let key = tauri::async_runtime::spawn_blocking(session_key)
+    let asking = app.clone();
+    let key = tauri::async_runtime::spawn_blocking(move || session_key(&asking))
         .await
         .ok()
         .flatten();
@@ -381,6 +382,7 @@ fn open_main(app: &tauri::AppHandle, origin: &str, secret: &str) -> Result<(), S
         .initialization_script(places::web_script(
             origin,
             Some(&places::Places::load(&app.state::<places::Started>().root)),
+            signin::link(app),
         ))
         .on_navigation(places::intercept(app.clone(), origin.to_string(), true));
     splash::hold(window, origin)
@@ -400,7 +402,7 @@ fn open_server(app: &tauri::AppHandle, origin: &str) -> Result<(), String> {
         .inner_size(1320.0, 860.0)
         .min_inner_size(960.0, 640.0)
         .center()
-        .initialization_script(places::web_script(origin, None))
+        .initialization_script(places::web_script(origin, None, signin::link(app)))
         .on_navigation(places::intercept(app.clone(), origin.to_string(), false));
     splash::hold(window, origin)
         .build()

@@ -512,7 +512,11 @@ pub struct View {
 
 /// Tells the web app it is inside the desktop app, and what it may offer. A
 /// server's page is told nothing about the person's other workspaces.
-pub fn web_script(origin: &str, places: Option<&Places>) -> String {
+pub fn web_script(origin: &str, places: Option<&Places>, sign_in: Option<&str>) -> String {
+    let mut info = serde_json::json!({});
+    if let Some(link) = sign_in {
+        info["signIn"] = link.into();
+    }
     let origin = serde_json::to_string(origin).unwrap_or_default();
     let list = places.map_or_else(Vec::new, |places| {
         places
@@ -528,11 +532,8 @@ pub fn web_script(origin: &str, places: Option<&Places>) -> String {
             })
             .collect()
     });
-    let list = serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string());
-    format!(
-        "if (window.location.origin === {origin}) window.__LEDGERMIND_DESKTOP__ = {{ places: {list}, signIn: \"{}\" }};",
-        crate::signin::RETURN_LINK
-    )
+    info["places"] = Value::Array(list);
+    format!("if (window.location.origin === {origin}) window.__LEDGERMIND_DESKTOP__ = {info};")
 }
 
 /// What a link from the web app asks for.
@@ -982,11 +983,16 @@ mod tests {
     fn a_server_page_is_told_of_no_workspaces() {
         let mut places = Places::default();
         places.add_server("app.example.com").unwrap();
-        let server = web_script("https://app.example.com", None);
-        assert!(server.contains("places: []"), "{server}");
-        assert!(server.contains("signIn: \"ledgermind://auth/callback\""));
-        let local = web_script("http://127.0.0.1:1", Some(&places));
+        let server = web_script(
+            "https://app.example.com",
+            None,
+            Some("ledgermind://auth/callback"),
+        );
+        assert!(server.contains(r#""places":[]"#), "{server}");
+        assert!(server.contains(r#""signIn":"ledgermind://auth/callback""#));
+        let local = web_script("http://127.0.0.1:1", Some(&places), None);
         assert!(local.contains("This computer") && local.contains("app.example.com"));
+        assert!(!local.contains("signIn"), "no link, no offer: {local}");
         assert!(local.starts_with("if (window.location.origin === \"http://127.0.0.1:1\")"));
     }
 }

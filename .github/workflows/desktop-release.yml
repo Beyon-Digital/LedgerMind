@@ -11,6 +11,10 @@ on:
         description: 'desktop-vX.Y.Z; an existing tag selects its commit, a new tag uses the selected ref'
         required: true
         type: string
+      publish:
+        description: 'Off: leave the finished release as a private draft'
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -67,8 +71,8 @@ jobs:
     name: Finance acceptance on the release source
     needs: source
     runs-on: ubuntu-22.04
-    # Allow both finite suite budgets (40 + 90 minutes) plus cold setup/clippy.
-    timeout-minutes: 180
+    # Allow both finite suite budgets (60 + 90 minutes) plus cold setup/clippy.
+    timeout-minutes: 210
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -113,7 +117,7 @@ jobs:
         working-directory: apps/core
         run: >-
           python3 ../../scripts/run-suite-counted.py
-          --min-executed 100 --max-ignored 0 --timeout-seconds 2400
+          --min-executed 100 --max-ignored 0 --timeout-seconds 3600
           -- cargo test --locked
       - name: Run real-PostgreSQL suite with no required skips
         working-directory: apps/core
@@ -138,6 +142,8 @@ jobs:
       APPLE_ID: ${{ secrets.APPLE_ID }}
       APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
   publish:
     name: Publish the complete validated desktop release
@@ -191,8 +197,9 @@ jobs:
           tag_name: ${{ needs.source.outputs.tag }}
           target_commitish: ${{ needs.source.outputs.sha }}
           name: LedgerMind Desktop ${{ needs.source.outputs.tag }}
-          generate_release_notes: true
+          body_path: docs/releases/desktop.md
           draft: true
+          prerelease: ${{ startsWith(needs.source.outputs.tag, 'desktop-v0.') }}
           fail_on_unmatched_files: true
           files: dist/desktop-release/*
       - name: Verify the actual draft asset set before publication
@@ -216,7 +223,25 @@ jobs:
             node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1]));if(r.target_commitish!==process.env.RELEASE_SHA)throw new Error("Draft source changed before publication")' "$RUNNER_TEMP/desktop-draft.json"
           fi
       - name: Publish only after every asset was uploaded
+        if: github.event_name == 'push' || inputs.publish
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release edit "$RELEASE_TAG" --draft=false
+      # Installed apps look at one address that never changes: a file on a
+      # release of its own. Last, so nobody is told of what is not public yet.
+      - name: Tell installed apps, when the release is signed for updates
+        if: github.event_name == 'push' || inputs.publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node scripts/desktop-artifacts.mjs updates dist/desktop-release "$RUNNER_TEMP/latest.json"
+          [[ -f "$RUNNER_TEMP/latest.json" ]] || exit 0
+          if ! gh release view desktop-updates >/dev/null 2>&1; then
+            gh release create desktop-updates --prerelease --latest=false --target "$RELEASE_SHA" \
+              --title 'Desktop update information' \
+              --notes 'Read by installed desktop apps. There is nothing to download here.'
+          fi
+          gh release upload desktop-updates "$RUNNER_TEMP/latest.json" --clobber

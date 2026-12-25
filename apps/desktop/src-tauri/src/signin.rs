@@ -140,6 +140,18 @@ impl SignIn {
     }
 }
 
+/// The link, when this build registers it with the operating system. The open
+/// source build does not: it has no sign-in service of its own, and must not
+/// answer for the official app when both are installed.
+pub fn link(app: &AppHandle) -> Option<&'static str> {
+    app.config()
+        .plugins
+        .0
+        .get("deep-link")
+        .is_some_and(|config| !config.is_null())
+        .then_some(RETURN_LINK)
+}
+
 /// Open a sign-in the window asked for in the system browser.
 pub fn begin(app: &AppHandle, url: &Url, origin: &str) {
     let Some(state) = requested_state(url) else {
